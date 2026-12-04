@@ -1,8 +1,10 @@
 # What works and what does not yet
 
-[עברית](../he/status.md) | [User guide](README.md)
+[×¢××¨××ª](../he/status.md) | [User guide](README.md)
 
-State of version 0.1.0-alpha.1, 3 December 2026 (main at `9909fbd`). This
+State of the coming version 0.1.0-alpha.2, 4 December 2026 (main at
+`41f55fc`); version 0.1.0-alpha.1 lacks what the
+[release notes](../../release/RELEASE_NOTES-0.1.0-alpha.2.md) list. This
 page is derived from the project's plan documents; each line names its
 source in a hidden comment. When a plan document changes, this page is
 updated with it.
@@ -75,20 +77,23 @@ DirGo also in ADR 0140. -->
 | --- | --- |
 | Installing Andruna | One installer for x64 and ARM64 PCs, per user, without administrator rights. It picks the build for your processor and prepares Android's runtime and framework for your PC while it installs. |
 | Installing apps | `.apk` files and the bundle formats `.apks`, `.xapk`, `.apkm` and `.zip` (not encrypted). Andruna checks the developer's signature, shows the app's name, icon, version, certificate and requested permissions before installing, and compiles the app for your PC. While it installs, the dialog shows each step (copying, checking the signature, native libraries, preparing the app for your PC, finishing) with how far it is; preparing the app shows a moving bar, because that step cannot tell how far it is. Cancel stops the install and removes what it wrote. |
-| Opening apps | From the Start menu or the Andruna library. Each app opens in its own window with a title bar. |
-| App windows | Every app window can be resized, snapped and maximized. Apps that support it adapt to the new size; apps that do not keep their layout, centered or scaled down. A new window opens in a phone portrait size by default; you can choose another size (phone or tablet, portrait or landscape, or large) for all apps or per app, and Andruna remembers where you last left each app's window. |
+| Opening apps | From the Start menu or the Andruna library. Each app opens in its own window with a title bar. A window in the app's colors, with its icon, shows at once while the app starts. |
+| App windows | Every app window can be resized, snapped and maximized. Apps that support it adapt to the new size; apps that do not keep their layout, centered or scaled down. A new window opens in a phone portrait size by default; you can choose another size (phone or tablet, portrait or landscape, or large) for all apps or per app, and Andruna remembers where you last left each app's window. The title bar takes the app's color, with text and buttons chosen for contrast; a setting brings back the Windows look for all apps. |
 | Dialogs and menus | An app's dialogs, pop-up menus and drop-down lists open in its window and take input. |
 | Graphics | Apps that draw through `SurfaceView`, `GLSurfaceView` or `TextureView`, or with OpenGL ES from native code, show their content in the window. |
 | Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. |
 | Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC, FLAC, Ogg Vorbis and Opus). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; media apps pause or lower their sound for each other as on a phone. |
 | Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC and others when their Windows extension is installed), from files and from the internet; video plays in the app's window. |
-| Camera | Apps that use Android's older camera interface see your PC's cameras (front and back) after you allow the camera: Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
+| Camera | Apps see your PC's cameras (front and back) after you allow the camera, through Android's older camera interface and the newer one (Camera2, CameraX): preview, analysing frames and taking pictures. Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
 | Shared storage | Each app has shared storage of its own, inside its data. An app that asks for access to all files gets it only after you allow it in Andruna's dialog. |
 | Microphone | Apps can record from your PC's microphone after you allow it: Andruna asks with an Android-style dialog ("While using the app", "Only this time", "Don't allow") the first time an app asks. |
 | Location | Apps can ask for your location: Andruna asks with the same kind of dialog, where you can also allow only an approximate location. The position comes from Windows' location service. When Windows has none, you can choose a location by hand, from an offline list of cities or on a map, for one app or for all apps. |
 | Bluetooth | Apps can use your PC's Bluetooth after you allow "nearby devices": they see the paired devices, scan for Bluetooth Low Energy devices and talk to them. Apps cannot switch Bluetooth on or off; Windows' settings do that. |
 | Media controls | A playing app shows in Windows' media controls with its title, artist and artwork; the media keys and Windows' buttons control it. |
 | Web pages inside apps | Apps that show web pages (Android's WebView) show them through Microsoft Edge WebView2, with scripts, links, cookies, typing (also Hebrew), file choosing and downloads. |
+| Links | A web link, an e-mail address, a phone number or a store link that no Android app handles opens in the Windows program registered for it (your default browser, your mail program). Only the app you are using can open one, and link types that could run a script or open a file on your PC are refused. |
+| Language | Apps use the preferred languages you set in Windows, in the same order, with right-to-left layout for Hebrew. An app's own language choice is kept. |
+| Confirming it is you | An app that asks for a fingerprint, a face or the screen lock shows Windows Hello's dialog over its window, and can keep keys that work only after it. This needs a Windows Hello PIN set up in Windows. |
 | Native code | Apps with native libraries for x64 run them on x64 PCs. Apps whose native code is only for 64-bit ARM run on x64 PCs through Andruna's translation, which is slower than native code (see below). On ARM64 PCs, 64-bit ARM code runs directly. |
 | Notifications | An app's notifications appear as Windows notifications; clicking one opens the app. Short messages ("toasts") appear as a bubble at the bottom of the app's window. |
 | Alarms and scheduled work | Apps can set alarms and schedule work while Andruna runs. |
@@ -100,7 +105,7 @@ DirGo also in ADR 0140. -->
 | Removing apps | From the app's page in Andruna, or from Windows "Installed apps". You can keep the app's data. Clearing an app's cache or data is on its page too. Clearing an app's data or removing it also removes its notifications, alarms, scheduled work and shortcuts. |
 | The Andruna app | Library with search, app page, Diagnostics (including how app keys are protected on this PC) and Settings, in English and Hebrew, light and dark. |
 | Isolation | Every app process runs in its own Windows AppContainer, separate from your files and from other apps. Network access follows the app's Android Internet permission; the microphone is opened by Andruna's service for apps you allowed ([Privacy](privacy.md)). |
-| Problems | A crash dialog that explains what happened, and **Report a problem** / **Suggest a feature**, which prepare a GitHub issue after showing you what will be shared ([Reporting a problem](reporting-problems.md)). |
+| Problems | A crash dialog that explains what happened, and **Report a problem** / **Suggest a feature**, which show you what will be shared and then send it for you as a public GitHub issue, or prepare one for you to file yourself ([Reporting a problem](reporting-problems.md)). |
 | Background use | Andruna's service starts with the first app and stops by itself 45 seconds after the last app and the Andruna app were closed. |
 | Removing Andruna | A clean uninstall that asks whether to keep your apps and their data. |
 
@@ -122,7 +127,12 @@ Keys: ADR 0091. Clipboard and file picker: ADR 0073, 0074, 0090. Clear
 data: merges 7a60ac4, 4bfa0b8. Isolation: ADR 0100, 0101, 0134.
 Problem reports: ui/README.md "Diagnostics", merge ca1182a. Idle stop:
 ADR 0132. Video and media: ADR 0150. Camera: ADR 0151; media store:
-ADR 0128 amendment. Shared storage and all files access: ADR 0146 and its
+ADR 0128 amendment; Camera2: ADR 0156
+(crates/andruna-sysd/tests/camera2_app.rs). Starting window: ADR 0165.
+App window below the title bar and its color: ADR 0163, 0166. Links: ADR
+0160. Language: ADR 0139 amendments of 2026-12-03 and 2026-12-04. Windows
+Hello: ADR 0169 (crates/andruna-sysd/tests/hello.rs). Sending a report:
+ADR 0161. Shared storage and all files access: ADR 0146 and its
 amendment. Proxy and CA stores: ADR 0148. -->
 
 ## What does not work yet
@@ -130,7 +140,9 @@ amendment. Proxy and CA stores: ADR 0148. -->
 | Area | State in this version | Planned |
 | --- | --- | --- |
 | **Google services** | None. Apps that need Google Play services, Google sign-in or Google push messages will not work. | Phase 7 |
-| Camera: gaps | Apps that use the newer camera interface (Camera2) see no camera; video recording, autofocus and flash are not there yet. | Phase 6 |
+| Camera: gaps | Video recording, autofocus control, flash and zoom are not there yet; pictures carry no orientation information. | Phase 6 |
+| Links: gaps | A sign-in that opens the browser and should return to the app stays in the browser. Links from Windows do not open Android apps. | Later |
+| Windows Hello: gaps | Windows' dialog always offers the PIN, so an app that asks for a fingerprint or a face only may get a PIN. Apps that insist on a "strong" biometric are told this PC has none. | Later |
 | Sensors | Not available: apps see a device without them. | Phase 6 |
 | Bluetooth: gaps | Classic Bluetooth connections (sockets), pairing from an app, advertising and acting as a Bluetooth LE device are not there yet; headphones and speakers work through Windows itself. | Later |
 | Location: gaps | No "Allow all the time": apps get positions only as Android's "while using the app". No address lookup (geocoder), geofences or satellite details. | Later |
@@ -143,8 +155,10 @@ amendment. Proxy and CA stores: ADR 0148. -->
 | Developer tools (`adb`) | Not available. | Later |
 
 <!-- Google services: docs/spec/07-google-services.md; roadmap phase 7
-(microG deferred, maintainer decision 5fbf1f6). Camera: ADR 0151
-(Camera2 not offered yet; no recording, autofocus or flash). Sensors:
+(microG deferred, maintainer decision 5fbf1f6). Camera: ADR 0151, 0156
+(no recording, autofocus, flash or zoom; no EXIF orientation). Links: ADR
+0160 (direction B not implemented). Windows Hello: ADR 0169
+"Consequences". Sensors:
 ADR 0125 (services answer as a device without the feature). Bluetooth:
 ADR 0135 "Not yet". Location: ADR 0136 "Consequences" (not done: precise
 switch, geocoder, geofences, GNSS status; background location never
