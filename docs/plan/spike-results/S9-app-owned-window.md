@@ -12,6 +12,15 @@ Question: does a WebView2 child of a top-level window created inside the
 same AppContainer take a real click (pointerdown, mousedown and click all
 reach the page)?
 
+**Answer: yes.** A top-level window owned by the app process in its
+AppContainer (plain or styled like the task window with DirectComposition)
+takes a real mouse click: pointerdown, mousedown and click all reach the
+page. A WebView host in the AppContainer adopted as a child of a window of
+a higher-integrity process does not: the mouse press is lost and only the
+release arrives, with or without `EnableMouseInPointer` in the host. Touch
+reaches the page in every layout tested. See the manual mouse run of
+15:24 below.
+
 ### What was built
 
 - `andruna-webview-probe` has two new modes. `click-owned`: the probe,
@@ -107,10 +116,10 @@ layout, not left-over state. The script and tests now handle it:
 - the page reports `pointerType` with each press, every result line ends
   with `pointerType=mouse|touch|pen`, and the prompt asks for the mouse.
 
-### Not verified yet: the real click
+### The real mouse click (manual run of 2026-12-04 15:24)
 
-Whether a real mouse press reaches the page needs one manual mouse click
-per variant. Before handing the run over, all seven windows were checked
+One manual mouse click per variant, by the maintainer. Before handing the
+run over, all seven windows were checked
 with posted clicks only (no real input): plain, adopted,
 adopted-appcontainer and both owned variants (`click_control`, and the
 `appcontainer` file 6 of 6), and task and task-mip (the task test in the
@@ -130,16 +139,30 @@ owned-appcontainer-dcomp. Each waits up to 30 s for a mouse click. The
 script ends with one `manual-result <variant>: ... pointerType=...` line
 per variant; logs in `out\real-click`.
 
-| Variant | pointerType | down | click |
-| --- | --- | --- | --- |
-| plain | pending | pending | pending |
-| adopted | pending | pending | pending |
-| adopted-appcontainer | pending | pending | pending |
-| task | pending | pending | pending |
-| task-mip | pending | pending | pending |
-| owned-appcontainer | pending | pending | pending |
-| owned-appcontainer-dcomp | pending | pending | pending |
+| Variant | Window and host | Input | down | click | Events the page reported |
+| --- | --- | --- | --- | --- | --- |
+| plain | one medium process, host top-level | mouse | yes | yes | pointerdown (mouse), mousedown, mouseup, click |
+| adopted | one medium process, host adopted | mouse | yes | yes | pointerdown (mouse), mousedown, mouseup, click |
+| adopted-appcontainer | parent medium, host low (AppContainer) | mouse | no | no | pointerup, mouseup only (three clicks) |
+| task | task window medium (sysd), host low | mouse | no | no | pointerup (mouse), mouseup only |
+| task-mip | as task, host calls EnableMouseInPointer | mouse | no | no | pointerup (mouse), mouseup only |
+| owned-appcontainer | window and host low, one AppContainer process | mouse | yes | yes | pointerdown (mouse), mousedown, pointerup, mouseup, click |
+| owned-appcontainer-dcomp | as above, DComp task-style window | mouse | yes | yes | pointerdown (mouse), mousedown, pointerup, mouseup, click |
 
-Expected, if the integrity difference is the whole cause of the lost mouse
-press: `adopted` and both `owned` variants yes/yes; `adopted-appcontainer`
-and `task` no press.
+The adopted-appcontainer line logs `pointerType=none` because the type is
+reported with pointerdown, which never arrived; the maintainer used the
+mouse. In this run the view was created on the first attempt (no retry).
+
+### Conclusion
+
+- The lost mouse press follows the integrity difference between the WebView
+  host and its top-level window, not sysd, the task window's
+  DirectComposition content or the Android path: the same host in an
+  AppContainer loses the press when adopted into a plain window of a
+  medium-integrity test process, and keeps it when the top-level window is
+  created by the contained process itself, plain or DComp-styled.
+- `EnableMouseInPointer` in the host does not help (task-mip).
+- A top-level window owned by the app in its AppContainer takes a real
+  mouse click. For the decision this spike feeds, this rules in option 1
+  (the app process owns its window) on the input question; parts B to D
+  answer its cost and what the window keeps.
