@@ -28,6 +28,10 @@
   ['mouseover', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'pointercancel', 'blur'].forEach(function (t) {
     b.addEventListener(t, function () { Android.event(t); });
   });
+  // The device of each press and release (mouse, touch or pen).
+  ['pointerdown', 'pointerup'].forEach(function (t) {
+    b.addEventListener(t, function (e) { Android.event('type ' + e.pointerType); });
+  });
   window.addEventListener('blur', function () { Android.event('window-blur'); });
   b.onclick = function () {
     document.getElementById('overlay').remove();

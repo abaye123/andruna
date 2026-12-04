@@ -249,6 +249,13 @@ fn setup(name: &str) -> Option<Setup> {
         );
         return None;
     }
+    // Passed to the app's process: its WebView host takes the mouse as
+    // pointer messages (the issue #2 experiment in andruna-webview).
+    if let Ok(v) = std::env::var("ANDRUNA_MOUSE_IN_POINTER") {
+        config
+            .environment
+            .push(format!("ANDRUNA_MOUSE_IN_POINTER={v}"));
+    }
     if let Ok(d) = std::env::var("ANDRUNA_GLES_DEVICE") {
         config.environment.push(format!("ANDRUNA_GLES_DEVICE={d}"));
     }
@@ -1321,8 +1328,15 @@ fn an_html_button_in_a_webview_takes_a_real_mouse_click() {
             .iter()
             .any(|e| e == "event pointerdown" || e == "event mousedown");
         let click = ev.iter().any(|e| e == "event click");
+        // The page reports each pointer event's type ("event type mouse").
+        let kind = ev
+            .iter()
+            .find_map(|e| e.strip_prefix("event type "))
+            .unwrap_or("unknown");
+        let mip = std::env::var("ANDRUNA_MOUSE_IN_POINTER").as_deref() == Ok("1");
         eprintln!(
-            "manual-result task: down={} click={}",
+            "manual-result task{}: pointerType={kind} down={} click={}",
+            if mip { "-mip" } else { "" },
             yes(down),
             yes(click)
         );

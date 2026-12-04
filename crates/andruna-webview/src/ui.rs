@@ -340,6 +340,15 @@ pub(crate) fn run(shared: Arc<Shared>, started: Arc<(Mutex<bool>, Condvar)>) {
         // Pixels as the compositor and the app count them.
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    // Experiment for issue #2 (ANDRUNA_MOUSE_IN_POINTER=1): the host
+    // process takes the mouse as pointer messages, as touch arrives, to see
+    // whether a mouse press on a WebView in a task window then avoids the
+    // mouse activation that drops it. Off by default.
+    if std::env::var("ANDRUNA_MOUSE_IN_POINTER").as_deref() == Ok("1") {
+        // SAFETY: no pointers; changes this process's mouse input mode.
+        let r = unsafe { windows::Win32::UI::Input::Pointer::EnableMouseInPointer(true) };
+        log(format_args!("mouse in pointer: {r:?}"));
+    }
     if let Err(e) = register_classes() {
         log(format_args!("window classes: {e}"));
         signal();
