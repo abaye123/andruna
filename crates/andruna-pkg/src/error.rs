@@ -15,7 +15,7 @@ pub enum Code {
     Io,
     /// The file is not a zip archive an APK can be, or the archive is
     /// damaged (bad central directory, overlapping entries, bad CRC,
-    /// unsupported compression, zip64, duplicate entry names).
+    /// unsupported compression, zip64 in an APK, duplicate entry names).
     InvalidArchive,
     /// An entry is not aligned as Android requires (for example
     /// `resources.arsc` compressed or not 4-byte aligned in an APK that

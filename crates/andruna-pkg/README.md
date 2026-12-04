@@ -8,7 +8,7 @@ The package manager backend, used by andruna-sysd
 
 | Module | What |
 | --- | --- |
-| `zip` | Zip reader with Android's checks (one end record reaching the end of the file, central directory adjacent to it, no zip64, stored/deflated only, local headers matching, no overlaps, unique names, CRC-32) |
+| `zip` | Zip reader with Android's checks (one end record reaching the end of the file, central directory adjacent to it, no zip64 except for bundle files, stored/deflated only, local headers matching, no overlaps, unique names, CRC-32) |
 | `axml` | Binary XML (`ResXMLTree`): string pools (UTF-8 and UTF-16), resource map, typed values |
 | `arsc` | `resources.arsc`: dense, sparse and 16-bit entry tables, compact entries, configurations; lookup by locale (`iw`/`he` equivalent), density (`anydpi` first) and SDK |
 | `manifest` | Package, versions (with `versionCodeMajor`), SDKs (codenames count as too new), application label and icon, activities and aliases with intent filters, permissions, `extractNativeLibs` |

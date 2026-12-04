@@ -885,7 +885,8 @@ pub(crate) fn stage_observed(
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         let map = MappedFile::open(p).map_err(io_err(p))?;
-        let z = match Archive::parse(&map) {
+        // A bundle may be zip64; an APK may not (Android's rule).
+        let z = match Archive::parse_bundle(&map) {
             Ok(z) => z,
             Err(e) if ext != "apk" && (ext == "apkm" || zip::is_encryption_error(&e)) => {
                 return Err(encrypted(&file));
@@ -893,6 +894,10 @@ pub(crate) fn stage_observed(
             Err(e) => return Err(e.context(&file)),
         };
         if z.find("AndroidManifest.xml").is_some() {
+            if z.is_zip64() {
+                let e = Error::new(Code::InvalidArchive, "an APK must not be a zip64 archive");
+                return Err(e.context(&file));
+            }
             let dst = dir.join(format!("in-{}.apk", out.apks.len()));
             copy_file(p, &dst, &mut t)?;
             out.apks.push(dst);

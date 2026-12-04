@@ -83,6 +83,92 @@ impl ZipWriter {
         self.parts().join_with(&[])
     }
 
+    /// The archive as a writer that always uses zip64 writes it (as for a
+    /// file of 4 GiB or more): every size and offset is all ones in its
+    /// 32-bit field and real in a zip64 extra field, and a zip64 end
+    /// record and its locator precede the end record. Alignment is not
+    /// applied. Not an APK: Android refuses zip64.
+    pub fn finish_zip64(&self) -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut cd = Vec::new();
+        for e in &self.entries {
+            let crc = crc32fast::hash(&e.data);
+            let (method, payload): (u16, Vec<u8>) = if e.deflate {
+                (8, miniz_oxide::deflate::compress_to_vec(&e.data, 6))
+            } else {
+                (0, e.data.clone())
+            };
+            let offset = body.len() as u64;
+            let name = e.name.as_bytes();
+            for (out, sig, central) in [
+                (&mut body, 0x0403_4b50u32, false),
+                (&mut cd, 0x0201_4b50u32, true),
+            ] {
+                out.extend_from_slice(&sig.to_le_bytes());
+                if central {
+                    out.extend_from_slice(&45u16.to_le_bytes()); // version made by
+                }
+                out.extend_from_slice(&45u16.to_le_bytes()); // version needed
+                out.extend_from_slice(&0u16.to_le_bytes()); // flags
+                out.extend_from_slice(&method.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes()); // time
+                out.extend_from_slice(&0x21u16.to_le_bytes()); // date
+                out.extend_from_slice(&crc.to_le_bytes());
+                out.extend_from_slice(&u32::MAX.to_le_bytes()); // compressed size
+                out.extend_from_slice(&u32::MAX.to_le_bytes()); // size
+                out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                // The zip64 field: size, compressed size and, in the
+                // central directory, the local header's offset.
+                let wide: u16 = if central { 24 } else { 16 };
+                out.extend_from_slice(&(4 + wide).to_le_bytes());
+                if central {
+                    out.extend_from_slice(&0u16.to_le_bytes()); // comment
+                    out.extend_from_slice(&0u16.to_le_bytes()); // disk
+                    out.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+                    out.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+                    out.extend_from_slice(&u32::MAX.to_le_bytes()); // offset
+                }
+                out.extend_from_slice(name);
+                out.extend_from_slice(&1u16.to_le_bytes());
+                out.extend_from_slice(&wide.to_le_bytes());
+                out.extend_from_slice(&(e.data.len() as u64).to_le_bytes());
+                out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+                if central {
+                    out.extend_from_slice(&offset.to_le_bytes());
+                }
+            }
+            body.extend_from_slice(&payload);
+        }
+        let mut out = body;
+        let cd_offset = out.len() as u64;
+        out.extend_from_slice(&cd);
+        let record = out.len() as u64;
+        let n = self.entries.len() as u64;
+        out.extend_from_slice(&0x0606_4b50u32.to_le_bytes());
+        out.extend_from_slice(&44u64.to_le_bytes()); // size of the rest
+        out.extend_from_slice(&45u16.to_le_bytes());
+        out.extend_from_slice(&45u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // this disk
+        out.extend_from_slice(&0u32.to_le_bytes()); // directory's disk
+        out.extend_from_slice(&n.to_le_bytes());
+        out.extend_from_slice(&n.to_le_bytes());
+        out.extend_from_slice(&(cd.len() as u64).to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0x0706_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // the record's disk
+        out.extend_from_slice(&record.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes()); // disks
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&u16::MAX.to_le_bytes());
+        out.extend_from_slice(&u16::MAX.to_le_bytes());
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
     pub fn parts(&self) -> ZipParts {
         let mut body = Vec::new();
         let mut cd = Vec::new();

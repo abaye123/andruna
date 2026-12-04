@@ -720,12 +720,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd (a dump of the failed process when `processFailed` arrives) rather
   than through WebView2's in-container handler.
   (`crates/andruna-webview/src/ui.rs`, `BROWSER_ARGUMENTS`)
-- **Large bundles** (ADR 0149) - the zip reader refuses zip64, so an
-  `.xapk` or `.apks` of 4 GiB or more (games with big OBB files) cannot
-  be installed. Proper: zip64 for bundle files only (APKs keep Android's
-  rule), in `crates/andruna-pkg/src/zip.rs`. An app's countries and device
-  groups are not known, so conditional modules and asset slices for them
-  are left out (`bundle.rs`).
+- **Bundle targeting** (ADR 0149) - an app's countries and device groups
+  are not known, so conditional modules and asset slices for them are left
+  out (`crates/andruna-pkg/src/bundle.rs`).
+- **APKs of 4 GiB inside a bundle** (ADR 0149) - a bundle file may be
+  zip64, but each APK in it keeps Android's rule (no zip64), and a bundle
+  is mapped whole to be read, so it needs that much address space, not
+  memory. No change planned: Android installs no such APK either.
 - **Toasts** - custom-view toasts (and text toasts from apps targeting
   Android 10 or older) are not shown; early `cancelToast` is not
   forwarded. (ADR 0096)

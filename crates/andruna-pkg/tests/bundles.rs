@@ -384,6 +384,10 @@ fn table_of_contents_selection() {
 }
 
 fn xapk(package_in_obb_path: &str, obb: &[u8], version: u32) -> Vec<u8> {
+    xapk_writer(package_in_obb_path, obb, version).finish()
+}
+
+fn xapk_writer(package_in_obb_path: &str, obb: &[u8], version: u32) -> ZipWriter {
     let mut b = base();
     b.version_code = version;
     let mk = |name: &str, abi: Option<&str>| {
@@ -427,7 +431,206 @@ fn xapk(package_in_obb_path: &str, obb: &[u8], version: u32) -> Vec<u8> {
     ));
     w.add(ZipEntry::stored("icon.png", vec![0; 16]));
     w.add(ZipEntry::deflated(&obb_path, obb.to_vec()));
-    w.finish()
+    w
+}
+
+#[test]
+fn zip64_xapk_installs_and_a_zip64_apk_is_refused() {
+    let env = Env::new("zip64");
+    let obb: Vec<u8> = (0..300_000u32).map(|i| (i % 241) as u8).collect();
+    let bytes = xapk_writer(PKG, &obb, 1).finish_zip64();
+    let r = env.store.install(&[env.write("b.xapk", &bytes)]).unwrap();
+    assert_eq!(r.obbs, 1);
+    assert_eq!(r.record.splits, ["config.x86_64", "config.xxhdpi"]);
+    let dir = obb_dir(&env.store.data_dir(PKG), PKG);
+    assert!(std::fs::read(dir.join(format!("main.1.{PKG}.obb"))).unwrap() == obb);
+
+    // A file with a manifest is an APK, whatever its name: Android does
+    // not read zip64, so neither does the install.
+    let mut w = ZipWriter::new();
+    w.add(ZipEntry::stored("AndroidManifest.xml", vec![0; 8]));
+    w.add(ZipEntry::stored("classes.dex", vec![0; 8]));
+    let apk = w.finish_zip64();
+    for name in ["zip64.apk", "zip64.zip"] {
+        let e = env.store.install(&[env.write(name, &apk)]).unwrap_err();
+        assert_eq!(e.code, Code::InvalidArchive, "{e}");
+        assert!(e.message.contains("zip64"), "{e}");
+    }
+    assert_eq!(env.store.get(PKG).unwrap().version_code, 1);
+}
+
+/// One stored entry of [`write_big_xapk`]: its local record is written to
+/// `out` and its central directory entry is added to `cd`. Sizes and the
+/// offset go into zip64 fields only where they do not fit 32 bits, as
+/// most writers do.
+fn stored_entry(
+    out: &mut (impl std::io::Write + std::io::Seek),
+    cd: &mut Vec<u8>,
+    name: &str,
+    size: u64,
+    mut fill: impl FnMut(&mut [u8], u64),
+) {
+    use std::io::SeekFrom;
+    let offset = out.stream_position().unwrap();
+    let big = size >= u32::MAX as u64;
+    let short = if big { u32::MAX } else { size as u32 };
+    let header = |crc: u32| {
+        let mut h = Vec::new();
+        h.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        h.extend_from_slice(&45u16.to_le_bytes());
+        h.extend_from_slice(&[0; 6]); // flags, method, time
+        h.extend_from_slice(&0x21u16.to_le_bytes());
+        h.extend_from_slice(&crc.to_le_bytes());
+        h.extend_from_slice(&short.to_le_bytes());
+        h.extend_from_slice(&short.to_le_bytes());
+        h.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        h.extend_from_slice(&(if big { 20u16 } else { 0 }).to_le_bytes());
+        h.extend_from_slice(name.as_bytes());
+        if big {
+            h.extend_from_slice(&1u16.to_le_bytes());
+            h.extend_from_slice(&16u16.to_le_bytes());
+            h.extend_from_slice(&size.to_le_bytes());
+            h.extend_from_slice(&size.to_le_bytes());
+        }
+        h
+    };
+    out.write_all(&header(0)).unwrap();
+    let mut crc = crc32fast::Hasher::new();
+    let mut buf = vec![0u8; 4 << 20];
+    let mut done = 0u64;
+    while done < size {
+        let n = buf.len().min((size - done) as usize);
+        fill(&mut buf[..n], done);
+        crc.update(&buf[..n]);
+        out.write_all(&buf[..n]).unwrap();
+        done += n as u64;
+    }
+    let crc = crc.finalize();
+    let end = out.stream_position().unwrap();
+    out.seek(SeekFrom::Start(offset)).unwrap();
+    out.write_all(&header(crc)).unwrap();
+    out.seek(SeekFrom::Start(end)).unwrap();
+
+    let far = offset >= u32::MAX as u64;
+    let wide: u16 = (if big { 16 } else { 0 }) + (if far { 8 } else { 0 });
+    cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    cd.extend_from_slice(&45u16.to_le_bytes());
+    cd.extend_from_slice(&45u16.to_le_bytes());
+    cd.extend_from_slice(&[0; 6]);
+    cd.extend_from_slice(&0x21u16.to_le_bytes());
+    cd.extend_from_slice(&crc.to_le_bytes());
+    cd.extend_from_slice(&short.to_le_bytes());
+    cd.extend_from_slice(&short.to_le_bytes());
+    cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    cd.extend_from_slice(&(if wide > 0 { wide + 4 } else { 0 }).to_le_bytes());
+    cd.extend_from_slice(&[0; 12]); // comment, disk, attributes
+    cd.extend_from_slice(&(if far { u32::MAX } else { offset as u32 }).to_le_bytes());
+    cd.extend_from_slice(name.as_bytes());
+    if wide > 0 {
+        cd.extend_from_slice(&1u16.to_le_bytes());
+        cd.extend_from_slice(&wide.to_le_bytes());
+        if big {
+            cd.extend_from_slice(&size.to_le_bytes());
+            cd.extend_from_slice(&size.to_le_bytes());
+        }
+        if far {
+            cd.extend_from_slice(&offset.to_le_bytes());
+        }
+    }
+}
+
+/// The content of the big expansion file at `at`.
+fn big_obb_fill(buf: &mut [u8], at: u64) {
+    for (i, b) in buf.iter_mut().enumerate() {
+        let p = at + i as u64;
+        *b = (p ^ (p >> 20)) as u8;
+    }
+}
+
+const BIG_OBB: u64 = (4 << 30) + (3 << 20) + 17;
+
+/// Writes an XAPK whose expansion file is larger than 4 GiB and comes
+/// first, so its sizes and every later entry's offset need zip64.
+fn write_big_xapk(path: &Path) {
+    let obb_path = format!("Android/obb/{PKG}/main.1.{PKG}.obb");
+    let manifest = serde_json::json!({
+        "xapk_version": 2,
+        "package_name": PKG,
+        "version_code": "1",
+        "split_apks": [{"file": "org.example.bundle.apk", "id": "base"}],
+        "expansions": [
+            {"file": obb_path, "install_location": "EXTERNAL_STORAGE", "install_path": obb_path}
+        ]
+    });
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    let mut cd = Vec::new();
+    stored_entry(&mut out, &mut cd, &obb_path, BIG_OBB, big_obb_fill);
+    let mut small = |name: &str, data: Vec<u8>| {
+        stored_entry(&mut out, &mut cd, name, data.len() as u64, |buf, at| {
+            buf.copy_from_slice(&data[at as usize..at as usize + buf.len()]);
+        });
+    };
+    small("manifest.json", serde_json::to_vec(&manifest).unwrap());
+    small("org.example.bundle.apk", signed(&base()));
+    use std::io::{Seek, Write};
+    let cd_offset = out.stream_position().unwrap();
+    out.write_all(&cd).unwrap();
+    let record = out.stream_position().unwrap();
+    let mut end = Vec::new();
+    end.extend_from_slice(&0x0606_4b50u32.to_le_bytes());
+    end.extend_from_slice(&44u64.to_le_bytes());
+    end.extend_from_slice(&45u16.to_le_bytes());
+    end.extend_from_slice(&45u16.to_le_bytes());
+    end.extend_from_slice(&[0; 8]);
+    end.extend_from_slice(&3u64.to_le_bytes());
+    end.extend_from_slice(&3u64.to_le_bytes());
+    end.extend_from_slice(&(cd.len() as u64).to_le_bytes());
+    end.extend_from_slice(&cd_offset.to_le_bytes());
+    end.extend_from_slice(&0x0706_4b50u32.to_le_bytes());
+    end.extend_from_slice(&0u32.to_le_bytes());
+    end.extend_from_slice(&record.to_le_bytes());
+    end.extend_from_slice(&1u32.to_le_bytes());
+    end.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    end.extend_from_slice(&[0; 4]);
+    end.extend_from_slice(&3u16.to_le_bytes());
+    end.extend_from_slice(&3u16.to_le_bytes());
+    end.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+    end.extend_from_slice(&u32::MAX.to_le_bytes());
+    end.extend_from_slice(&0u16.to_le_bytes());
+    out.write_all(&end).unwrap();
+    out.flush().unwrap();
+}
+
+/// The real case: a bundle file larger than 4 GiB. It writes and reads
+/// about 13 GiB of disk, so it runs only when asked:
+///
+/// ```text
+/// cargo test -p andruna-pkg --test bundles -- --ignored xapk_larger_than_4_gib
+/// ```
+#[test]
+#[ignore = "writes about 13 GiB to the temporary directory"]
+fn xapk_larger_than_4_gib_installs() {
+    use std::io::Read;
+    let env = Env::new("big");
+    let file = env.dir.join("big.xapk");
+    write_big_xapk(&file);
+    assert!(std::fs::metadata(&file).unwrap().len() > 1 << 32);
+    let r = env.store.install(std::slice::from_ref(&file)).unwrap();
+    assert_eq!(r.obbs, 1);
+    let dir = obb_dir(&env.store.data_dir(PKG), PKG);
+    let obb = dir.join(format!("main.1.{PKG}.obb"));
+    assert_eq!(std::fs::metadata(&obb).unwrap().len(), BIG_OBB);
+    let mut f = std::fs::File::open(&obb).unwrap();
+    let mut got = vec![0u8; 4 << 20];
+    let mut want = vec![0u8; 4 << 20];
+    let mut at = 0u64;
+    while at < BIG_OBB {
+        let n = got.len().min((BIG_OBB - at) as usize);
+        f.read_exact(&mut got[..n]).unwrap();
+        big_obb_fill(&mut want[..n], at);
+        assert!(got[..n] == want[..n], "the file differs near {at}");
+        at += n as u64;
+    }
 }
 
 #[test]

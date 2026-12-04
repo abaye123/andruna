@@ -70,8 +70,13 @@ form one complete app".
   apps whose modules or splits need a camera, a country or an ABI the PC
   lacks get the same choice a device with this spec gets.
 - Bundle entries are extracted in pieces (an OBB is not held in memory).
-  The zip reader still refuses zip64, so a bundle of 4 GiB or more cannot
-  be installed (quality debt).
+  A bundle file may be zip64 (amended 2026-12-04), so one of 4 GiB or
+  more, as games with big OBB files are packed, installs: the zip reader
+  reads the zip64 end record, its locator and the zip64 field of an entry
+  for bundle files, with the same checks as before (one directory that
+  ends at its end record, both end records agreeing, no overlaps). An APK,
+  alone or inside a bundle, keeps Android's rule and is refused when it
+  is zip64.
 - Tests build APK sets with `toc.pb` written at test time (variants,
   ABI, density and language splits, feature, on-demand, conditional and
   asset modules), XAPKs with OBB files, APKM and zip files, and the
