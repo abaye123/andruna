@@ -182,8 +182,19 @@ fn manual_result(name: &str, ev: &[String]) {
         .iter()
         .any(|e| e == "event pointerdown" || e == "event mousedown");
     let click = ev.iter().any(|e| e == "event click");
+    // The pointer types of the presses (`event type mouse`, `touch`, `pen`).
+    let mut types: Vec<&str> = ev
+        .iter()
+        .filter_map(|e| e.strip_prefix("event type "))
+        .collect();
+    types.dedup();
+    let types = if types.is_empty() {
+        "none".to_string()
+    } else {
+        types.join("+")
+    };
     eprintln!(
-        "manual-result {name}: down={} click={}",
+        "manual-result {name}: down={} click={} pointer={types}",
         yes(down),
         yes(click)
     );

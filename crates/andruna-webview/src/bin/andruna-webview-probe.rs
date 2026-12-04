@@ -352,7 +352,13 @@ fn main() {
         println!("{e}");
         let _ = std::io::stdout().flush();
         match e["ev"].as_str() {
-            Some("created") if e["ok"] != true => std::process::exit(1),
+            Some("created") if e["ok"] != true => {
+                eprintln!(
+                    "andruna-webview-probe: the view was not created ({}); exiting",
+                    e["error"]
+                );
+                std::process::exit(1)
+            }
             Some("console") if click && e["message"] == "event click" => {
                 reload = Some(Instant::now() + Duration::from_millis(1000));
             }

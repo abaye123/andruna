@@ -71,7 +71,16 @@ impl Pkg {
 impl Drop for Pkg {
     fn drop(&mut self) {
         let _ = appcontainer::uninstall(&self.name, &self.salt);
-        let _ = std::fs::remove_dir_all(&self.root);
+        // The browser processes of a killed probe hold the profile for a
+        // moment after it ends.
+        let end = Instant::now() + Duration::from_secs(10);
+        while std::fs::remove_dir_all(&self.root).is_err() && self.root.exists() {
+            if Instant::now() > end {
+                eprintln!("leftover: {} could not be removed", self.root.display());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
 }
 
@@ -332,6 +341,54 @@ fn click_page() -> String {
     url
 }
 
+/// How often a click test starts the probe again when its view was not
+/// created (WebView2 now and then answers the controller request with
+/// E_ABORT, 0x80004004, in the adopted-appcontainer layout).
+const CREATE_ATTEMPTS: u32 = 3;
+
+/// Waits for the page's first `button x y` report: `Err` with the reason
+/// when the probe reports that the view was not created, or when nothing
+/// came within 60 s.
+fn first_button(rx: &mpsc::Receiver<String>) -> Result<(i32, i32), String> {
+    let r = pump_until(|| {
+        let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
+        if l.contains("\"ev\":\"created\"") && !l.contains("\"ok\":true") {
+            return Some(Err(format!("the view was not created: {l}")));
+        }
+        let m = console_message(&l)?;
+        let v: Vec<i32> = m
+            .strip_prefix("button ")?
+            .split(' ')
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        Some(Ok((v[0], v[1])))
+    });
+    r.unwrap_or_else(|| Err("the page did not report its button within 60 s".into()))
+}
+
+/// Gives the browser processes of a killed probe time to end before the
+/// next start.
+fn settle_browsers() {
+    let end = Instant::now() + Duration::from_secs(2);
+    pump_until(|| (Instant::now() > end).then_some(()));
+}
+
+/// The pointer types (`mouse`, `touch`, `pen`) of the presses the page
+/// reported (`event type <pointerType>`), for the manual result line.
+fn pointer_types(events: &[String]) -> String {
+    let mut t: Vec<&str> = events
+        .iter()
+        .filter_map(|e| e.strip_prefix("event type "))
+        .collect();
+    t.dedup();
+    if t.is_empty() {
+        "none".into()
+    } else {
+        t.join("+")
+    }
+}
+
 /// The console message of a probe line (`{"ev":"console",...}`).
 fn console_message(line: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -366,14 +423,6 @@ fn a_click_reaches_a_contained_view_adopted_into_another_process_window() {
     // A plain window (with a redirection bitmap and a background), so the
     // person at the PC sees the window and the page in it.
     let parent = parent_window_ex(WINDOW_EX_STYLE(0));
-    let (p, rx) = start(&pkg, &[Capability::Runtime], "click", &click_page(), 0);
-    let child: isize = pump_until(|| {
-        let l = rx.try_recv().ok()?;
-        fail_on_process_failure(&l);
-        l.strip_prefix("hwnd ").map(|h| h.parse().unwrap())
-    })
-    .expect("the probe offers its window");
-    andruna_compositor::sys::win::adopt_child(Hwnd(parent.0 as isize), child, p.pid).unwrap();
     let button = |rx: &mpsc::Receiver<String>| -> (i32, i32) {
         pump_until(|| {
             let l = rx.try_recv().ok()?;
@@ -388,7 +437,27 @@ fn a_click_reaches_a_contained_view_adopted_into_another_process_window() {
         })
         .expect("the page reports its button")
     };
-    let (bx, by) = button(&rx);
+    let mut attempt = 0;
+    let (p, rx, child, (bx, by)) = loop {
+        attempt += 1;
+        let (p, rx) = start(&pkg, &[Capability::Runtime], "click", &click_page(), 0);
+        let child: isize = pump_until(|| {
+            let l = rx.try_recv().ok()?;
+            fail_on_process_failure(&l);
+            l.strip_prefix("hwnd ").map(|h| h.parse().unwrap())
+        })
+        .expect("the probe offers its window");
+        andruna_compositor::sys::win::adopt_child(Hwnd(parent.0 as isize), child, p.pid).unwrap();
+        match first_button(&rx) {
+            Ok(b) => break (p, rx, child, b),
+            Err(e) if attempt < CREATE_ATTEMPTS => {
+                eprintln!("retry adopted-appcontainer: attempt {attempt}: {e}");
+                p.kill();
+                settle_browsers();
+            }
+            Err(e) => panic!("adopted-appcontainer: {e} (after {attempt} attempts)"),
+        }
+    };
     let host = HWND(child as *mut _);
     let mut r = RECT::default();
     // SAFETY: a query of the probe's window.
@@ -491,9 +560,10 @@ fn a_click_reaches_a_contained_view_adopted_into_another_process_window() {
             .any(|e| e == "event pointerdown" || e == "event mousedown");
         let click = events.iter().any(|e| e == "event click");
         eprintln!(
-            "manual-result adopted-appcontainer: down={} click={}",
+            "manual-result adopted-appcontainer: down={} click={} pointer={}",
             yes(down),
-            yes(click)
+            yes(click),
+            pointer_types(&events)
         );
         eprintln!("manual adopted-appcontainer: {events:?}");
     }
@@ -614,20 +684,32 @@ fn owned_click(variant: &str, mode: &str) {
         );
     }
     let pkg = Pkg::install(if dcomp { "owndc" } else { "own" });
-    let (p, rx) = start(&pkg, &[Capability::Runtime], mode, &click_page(), 0);
-    let mut owner = 0isize;
-    let child: isize = pump_until(|| {
-        let l = rx.try_recv().ok()?;
-        fail_on_process_failure(&l);
-        assert!(!l.starts_with("error "), "{l}");
-        if let Some(h) = l.strip_prefix("owner ") {
-            owner = h.parse().unwrap();
+    let mut attempt = 0;
+    let (p, rx, owner, child, (bx, by)) = loop {
+        attempt += 1;
+        let (p, rx) = start(&pkg, &[Capability::Runtime], mode, &click_page(), 0);
+        let mut owner = 0isize;
+        let child: isize = pump_until(|| {
+            let l = rx.try_recv().ok()?;
+            fail_on_process_failure(&l);
+            assert!(!l.starts_with("error "), "{l}");
+            if let Some(h) = l.strip_prefix("owner ") {
+                owner = h.parse().unwrap();
+            }
+            l.strip_prefix("hwnd ").map(|h| h.parse().unwrap())
+        })
+        .expect("the probe offers its window");
+        assert_ne!(owner, 0, "the probe names its own window first");
+        match first_button(&rx) {
+            Ok(b) => break (p, rx, HWND(owner as *mut _), child, b),
+            Err(e) if attempt < CREATE_ATTEMPTS => {
+                eprintln!("retry {variant}: attempt {attempt}: {e}");
+                p.kill();
+                settle_browsers();
+            }
+            Err(e) => panic!("{variant}: {e} (after {attempt} attempts)"),
         }
-        l.strip_prefix("hwnd ").map(|h| h.parse().unwrap())
-    })
-    .expect("the probe offers its window");
-    assert_ne!(owner, 0, "the probe names its own window first");
-    let owner = HWND(owner as *mut _);
+    };
     let host = HWND(child as *mut _);
     let button = |rx: &mpsc::Receiver<String>| -> (i32, i32) {
         pump_until(|| {
@@ -643,7 +725,6 @@ fn owned_click(variant: &str, mode: &str) {
         })
         .expect("the page reports its button")
     };
-    let (bx, by) = button(&rx);
 
     // Both windows belong to the contained process, and the view's window
     // is a child of the contained top-level window.
@@ -841,9 +922,10 @@ fn owned_click(variant: &str, mode: &str) {
             .any(|e| e == "event pointerdown" || e == "event mousedown");
         let click = events.iter().any(|e| e == "event click");
         eprintln!(
-            "manual-result {variant}: down={} click={}",
+            "manual-result {variant}: down={} click={} pointer={}",
             yes(down),
-            yes(click)
+            yes(click),
+            pointer_types(&events)
         );
         eprintln!("manual {variant}: {events:?}");
     }

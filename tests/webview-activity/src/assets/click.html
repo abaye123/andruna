@@ -28,6 +28,8 @@
   ['mouseover', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'pointercancel', 'blur'].forEach(function (t) {
     b.addEventListener(t, function () { Android.event(t); });
   });
+  // The kind of the press: mouse, touch or pen.
+  b.addEventListener('pointerdown', function (e) { Android.event('type ' + e.pointerType); });
   window.addEventListener('blur', function () { Android.event('window-blur'); });
   b.onclick = function () {
     document.getElementById('overlay').remove();

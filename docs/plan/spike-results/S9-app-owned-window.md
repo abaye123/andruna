@@ -71,6 +71,42 @@ Note: the test thread must be per-monitor DPI aware (as the probe's windows
 are); otherwise the positions of the probe's windows are scaled for the test
 and the posted click lands outside the button. The test sets it.
 
+### Manual run of 2026-12-04 15:08
+
+The maintainer ran `real-click.ps1 -Manual`. In the task and owned windows
+the press was a touch on the touch screen, not a mouse click (the script
+did not yet ask for the mouse or log the pointer type), so this run gives
+no mouse result for them.
+
+| Variant | Input | down | click |
+| --- | --- | --- | --- |
+| plain | mouse | yes | yes |
+| adopted | mouse | yes | yes |
+| adopted-appcontainer | none | the view was not created (white window) | |
+| owned-appcontainer-dcomp | touch | yes | yes |
+| owned-appcontainer | touch | yes | yes |
+| task | mouse | no | no |
+| task | touch | yes | yes |
+
+The adopted-appcontainer window stayed white: the probe's
+`CreateCoreWebView2Controller` completed with E_ABORT (0x80004004), the
+probe exited, and the test waited 60 s for a page that would not come.
+It did not reproduce in 11 automated runs afterwards (alone, and after the
+control test as in the script), and no browser process or package folder
+of an earlier run was left at that time, so the cause is an intermittent
+abort of the controller request in this cross-process, cross-integrity
+layout, not left-over state. The script and tests now handle it:
+
+- the tests detect a view that was not created and start the probe again
+  (up to 3 attempts, each logged as `retry ...` in red);
+- the probe writes why it exits;
+- the script refuses to start while a click test of an earlier run still
+  runs, stops WebView2 processes of earlier test packages and removes their
+  folders, prints `NO RESULT for: ...` for a variant without a result line
+  and exits with 1;
+- the page reports `pointerType` with each press, every result line ends
+  with `pointer=mouse|touch|pen`, and the prompt asks for the mouse.
+
 ### Not verified yet: the real click
 
 Whether a real mouse press reaches the page needs one manual click per
