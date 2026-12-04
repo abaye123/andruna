@@ -560,7 +560,7 @@ fn a_click_reaches_a_contained_view_adopted_into_another_process_window() {
             .any(|e| e == "event pointerdown" || e == "event mousedown");
         let click = events.iter().any(|e| e == "event click");
         eprintln!(
-            "manual-result adopted-appcontainer: down={} click={} pointer={}",
+            "manual-result adopted-appcontainer: down={} click={} pointerType={}",
             yes(down),
             yes(click),
             pointer_types(&events)
@@ -922,7 +922,7 @@ fn owned_click(variant: &str, mode: &str) {
             .any(|e| e == "event pointerdown" || e == "event mousedown");
         let click = events.iter().any(|e| e == "event click");
         eprintln!(
-            "manual-result {variant}: down={} click={} pointer={}",
+            "manual-result {variant}: down={} click={} pointerType={}",
             yes(down),
             yes(click),
             pointer_types(&events)

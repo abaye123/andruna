@@ -194,7 +194,7 @@ fn manual_result(name: &str, ev: &[String]) {
         types.join("+")
     };
     eprintln!(
-        "manual-result {name}: down={} click={} pointer={types}",
+        "manual-result {name}: down={} click={} pointerType={types}",
         yes(down),
         yes(click)
     );

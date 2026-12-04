@@ -105,33 +105,41 @@ layout, not left-over state. The script and tests now handle it:
   folders, prints `NO RESULT for: ...` for a variant without a result line
   and exits with 1;
 - the page reports `pointerType` with each press, every result line ends
-  with `pointer=mouse|touch|pen`, and the prompt asks for the mouse.
+  with `pointerType=mouse|touch|pen`, and the prompt asks for the mouse.
 
 ### Not verified yet: the real click
 
-Whether a real mouse press reaches the page needs one manual click per
-variant. Command (from this checkout, everything prebuilt; the `task`
-variant runs in the `p6-ogenplay-dialog` worktree, same commit 77273030,
-whose guest is staged):
+Whether a real mouse press reaches the page needs one manual mouse click
+per variant. Before handing the run over, all seven windows were checked
+with posted clicks only (no real input): plain, adopted,
+adopted-appcontainer and both owned variants (`click_control`, and the
+`appcontainer` file 6 of 6), and task and task-mip (the task test in the
+`p6-ogenplay-dialog` worktree at commit 521984b6, with and without
+`ANDRUNA_MOUSE_IN_POINTER=1`); each window showed its page and the posted
+click reached it. Command (from this checkout, everything prebuilt; the
+task variants run in that worktree, whose guest is staged):
 
 ```powershell
 cd C:\dev\andruna\.claude\worktrees\agent-af8ded71370f1beee
 powershell -ExecutionPolicy Bypass -File tests\webview-activity\real-click.ps1 -Manual -TaskTree C:\dev\andruna\.claude\worktrees\agent-adbbc8bbc2dabf9d9
 ```
 
-Order of windows: plain, adopted, adopted-appcontainer,
-owned-appcontainer-dcomp, owned-appcontainer, task. Each waits up to 30 s.
-The script ends with one `manual-result <variant>: down=... click=...` line
+Order of windows: plain, adopted, adopted-appcontainer, task, task-mip
+(the WebView host calls EnableMouseInPointer), owned-appcontainer,
+owned-appcontainer-dcomp. Each waits up to 30 s for a mouse click. The
+script ends with one `manual-result <variant>: ... pointerType=...` line
 per variant; logs in `out\real-click`.
 
-| Variant | down | click |
-| --- | --- | --- |
-| plain | pending | pending |
-| adopted | pending | pending |
-| adopted-appcontainer | pending | pending |
-| owned-appcontainer | pending | pending |
-| owned-appcontainer-dcomp | pending | pending |
-| task | pending | pending |
+| Variant | pointerType | down | click |
+| --- | --- | --- | --- |
+| plain | pending | pending | pending |
+| adopted | pending | pending | pending |
+| adopted-appcontainer | pending | pending | pending |
+| task | pending | pending | pending |
+| task-mip | pending | pending | pending |
+| owned-appcontainer | pending | pending | pending |
+| owned-appcontainer-dcomp | pending | pending | pending |
 
-Expected, if the integrity difference is the whole cause: `adopted` and
-both `owned` variants yes/yes; `adopted-appcontainer` and `task` no press.
+Expected, if the integrity difference is the whole cause of the lost mouse
+press: `adopted` and both `owned` variants yes/yes; `adopted-appcontainer`
+and `task` no press.

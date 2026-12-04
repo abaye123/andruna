@@ -96,14 +96,10 @@ $names = @{
 }
 
 # Runs a test, streaming its output to a log; shows the prompt when a
-# variant waits for the click. With $rename, the test's variant name
-# ("task") is logged under another ("task-mip").
-function Invoke-ClickTest([string]$log, [string[]]$cargoArgs, [string]$rename = "") {
+# variant waits for the click.
+function Invoke-ClickTest([string]$log, [string[]]$cargoArgs) {
     & cargo @cargoArgs 2>&1 | ForEach-Object {
         $line = "$_"
-        if ($rename) {
-            $line = $line -replace "^(manual(-result)?|manual: click now) task\b", "`$1 $rename"
-        }
         Add-Content -Path $log -Value $line -Encoding utf8
         if ($line -match "^manual: click now (\S+)") {
             Write-Host ""
@@ -139,7 +135,7 @@ $cm = 0
 if ($Manual) {
     # The task test again, its WebView host calling EnableMouseInPointer.
     $env:ANDRUNA_MOUSE_IN_POINTER = "1"
-    $cm = Invoke-ClickTest $taskMip $taskArgs "task-mip"
+    $cm = Invoke-ClickTest $taskMip $taskArgs
     Remove-Item Env:ANDRUNA_MOUSE_IN_POINTER -ErrorAction SilentlyContinue
 }
 if ($TaskTree) { Pop-Location }
@@ -166,8 +162,8 @@ if ($Manual) {
     if ($missing) {
         Write-Host ("NO RESULT for: " + ($missing -join ", ") + " (see the logs; the window did not get ready)") -ForegroundColor Red
     }
-    if (Select-String $logs -Pattern "^manual-result .*pointer=none" -Quiet) {
-        Write-Host "pointer=none: no press reached the page, or its page does not report the pointer type." -ForegroundColor DarkGray
+    if (Select-String $logs -Pattern "^manual-result .*pointerType=none" -Quiet) {
+        Write-Host "pointerType=none: no press reached the page, or its page does not report the pointer type." -ForegroundColor DarkGray
     }
 } else {
     Select-String $control -Pattern "^control |panicked" | ForEach-Object { $_.Line }
