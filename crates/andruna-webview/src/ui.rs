@@ -262,6 +262,16 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             adopted(wp.0 as u32, lp.0 != 0);
             LRESULT(0)
         }
+        // Activation reaching the host window (a diagnostic for presses
+        // on the WebView in a task window); handled as before.
+        WM_MOUSEACTIVATE | WM_POINTERACTIVATE | WM_ACTIVATE | WM_NCACTIVATE => {
+            log(format_args!(
+                "activation: msg={msg:#x} wparam={:#x} lparam={:#x}",
+                wp.0, lp.0
+            ));
+            // SAFETY: forwarding the message as received.
+            unsafe { DefWindowProcW(h, msg, wp, lp) }
+        }
         // A host window that gets the focus from outside (the task window,
         // a tab key) gives it to the WebView. Focus that comes from the
         // browser's own windows (inside the host) is the browser moving it
