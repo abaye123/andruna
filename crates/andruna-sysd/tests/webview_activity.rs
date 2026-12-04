@@ -799,6 +799,43 @@ fn an_apk_given_in_the_environment_shows_its_window() {
         write_png(&path, &img);
         eprintln!("screenshot: {}", path.display());
     }
+    let task = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
+    // ANDRUNA_WEBVIEW_POST="x,y": a click posted (no real input) to the
+    // window at that point of the task window's client area, as in the
+    // screenshots; the windows there are logged, then a screenshot.
+    if let Some((x, y)) = std::env::var("ANDRUNA_WEBVIEW_POST")
+        .ok()
+        .and_then(|v| {
+            v.split_once(',')
+                .map(|(a, b)| (a.trim().parse::<i32>(), b.trim().parse::<i32>()))
+        })
+        .and_then(|(a, b)| Some((a.ok()?, b.ok()?)))
+    {
+        let (ox, oy) = win::client_origin(task);
+        let (sx, sy) = (ox + x, oy + y);
+        let chain = hit_chain(task, sx, sy);
+        eprintln!("post: the windows at {x},{y}: {chain:#?}");
+        post_click(chain.last().expect("a window").hwnd, sx, sy);
+        std::thread::sleep(Duration::from_secs(3));
+        let img = supervisor.windows().screenshot(window).expect("screenshot");
+        let path = shots.join(format!("{package}-posted.png"));
+        write_png(&path, &img);
+        eprintln!("screenshot: {}", path.display());
+    }
+    // ANDRUNA_WEBVIEW_HOLD=seconds: the window stays for a person to click
+    // (no input from the test), then a screenshot.
+    if let Some(n) = std::env::var("ANDRUNA_WEBVIEW_HOLD")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        let _ = supervisor.windows().focus_package(&package);
+        eprintln!("manual: click now task ({n} s)");
+        std::thread::sleep(Duration::from_secs(n));
+        let img = supervisor.windows().screenshot(window).expect("screenshot");
+        let path = shots.join(format!("{package}-after-hold.png"));
+        write_png(&path, &img);
+        eprintln!("screenshot: {}", path.display());
+    }
     supervisor.shutdown();
     let _ = std::fs::copy(&env.log, shots.join(format!("{package}-sysd.log")));
 }
@@ -945,6 +982,57 @@ struct Hit {
     disabled: bool,
     transparent: bool,
     layered: bool,
+    /// The mandatory integrity level of the window's process (0x1000 low,
+    /// 0x2000 medium, 0x3000 high; 0 when it cannot be read).
+    integrity: u32,
+}
+
+/// The mandatory integrity level of the process that owns window `hwnd`
+/// (0 when it cannot be read).
+fn integrity_of(hwnd: isize) -> u32 {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+    use windows::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+        TOKEN_QUERY, TokenIntegrityLevel,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    // SAFETY: queries with a window handle, a process handle and a token
+    // handle opened here and closed before returning; the buffer outlives
+    // the reads of the label it holds.
+    unsafe {
+        GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid));
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return 0;
+        };
+        let mut t = HANDLE::default();
+        let ok = OpenProcessToken(p, TOKEN_QUERY, &mut t).is_ok();
+        let _ = CloseHandle(p);
+        if !ok {
+            return 0;
+        }
+        let mut buf = [0u8; 128];
+        let mut n = 0u32;
+        let got = GetTokenInformation(
+            t,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            buf.len() as u32,
+            &mut n,
+        )
+        .is_ok();
+        let _ = CloseHandle(t);
+        if !got {
+            return 0;
+        }
+        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let sid = label.Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        *GetSidSubAuthority(sid, count as u32 - 1)
+    }
 }
 
 /// The windows from `task` down to the deepest visible child at screen
@@ -992,6 +1080,7 @@ fn hit_chain(task: win::Hwnd, x: i32, y: i32) -> Vec<Hit> {
             disabled: style & WS_DISABLED.0 != 0,
             transparent: ex & WS_EX_TRANSPARENT.0 != 0,
             layered: ex & WS_EX_LAYERED.0 != 0,
+            integrity: integrity_of(h.0 as isize),
         });
         let mut p = POINT { x, y };
         // SAFETY: a window handle and a valid point.
