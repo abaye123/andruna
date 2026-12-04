@@ -177,6 +177,7 @@ dependencies = [
  "andruna-seqpacket",
  "png",
  "windows",
+ "windows-core",
  "windows-future",
 ]
 

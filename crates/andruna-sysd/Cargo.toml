@@ -44,7 +44,19 @@ andruna-compositor = { path = "../andruna-compositor" }
 png = "0.17"
 # tests/media_controls.rs: Windows' own media session list (the media
 # overlay's), to check what it shows and press its buttons (ADR 0133).
-windows = { version = "0.62", features = ["Media_Control"] }
+windows = { version = "0.62", features = [
+    "Media_Control",
+    # examples/aow_security_probe (spike S9 task T1): job UI limits, hooks,
+    # raw input, key state, desktops, the IME and a drop target.
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemServices",
+    "Win32_UI_Input",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_TextServices",
+] }
+# The same example: `#[implement]` (its drop target) names windows_core.
+windows-core = "0.62"
 
 [dependencies.windows]
 version = "0.62"
