@@ -69,6 +69,18 @@ andruna-seqpacket = { path = "../andruna-seqpacket" }
 # `producer::RemoteSurface` as an EGL window target (app processes).
 andruna-gles = { path = "../andruna-gles", optional = true }
 
+[dev-dependencies]
+# examples/aow_probe (spike S9 part D): a package's AppContainer and the
+# launch of a process in it.
+andruna-sysd = { path = "../andruna-sysd" }
+# The same example: the clipboard, the key state type of a drop target, and
+# the object array of a jump list.
+windows = { version = "0.62", features = [
+    "Win32_System_DataExchange",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell_Common",
+] }
+
 [features]
 gles = ["dep:andruna-gles"]
 
