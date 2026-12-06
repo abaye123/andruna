@@ -91,6 +91,8 @@ mod kind {
     pub const HELLO_STATUS: u16 = 0x0370;
     pub const HELLO_VERIFY: u16 = 0x0371;
     pub const HELLO_CANCEL: u16 = 0x0372;
+    pub const PASSKEY: u16 = 0x0373;
+    pub const PASSKEY_CANCEL: u16 = 0x0374;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -106,6 +108,7 @@ mod kind {
     pub const HELLO_STATE: u16 = 0x038D;
     pub const HELLO_RESULT: u16 = 0x038E;
     pub const SENSOR_REPLY: u16 = 0x038F;
+    pub const PASSKEY_REPLY: u16 = 0x0393;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -325,6 +328,27 @@ pub mod hello {
     pub const FAILED: u8 = 9;
 }
 
+/// The errors of a [`Reply::Passkey`] (ADR 0177): WebAuthn's DOM error
+/// names, and three of Credential Manager's own.
+pub mod passkey {
+    /// The user closed Windows' dialog.
+    pub const USER_CANCELED: &str = "UserCanceled";
+    /// No passkey of the relying party (an assertion).
+    pub const NO_CREDENTIAL: &str = "NoCredential";
+    /// sysd stopped or the request could not reach Windows.
+    pub const INTERRUPTED: &str = "Interrupted";
+    pub const NOT_ALLOWED: &str = "NotAllowedError";
+    pub const SECURITY: &str = "SecurityError";
+    pub const INVALID_STATE: &str = "InvalidStateError";
+    pub const NOT_SUPPORTED: &str = "NotSupportedError";
+    pub const CONSTRAINT: &str = "ConstraintError";
+    pub const ABORT: &str = "AbortError";
+    pub const TIMEOUT: &str = "TimeoutError";
+    pub const DATA: &str = "DataError";
+    pub const ENCODING: &str = "EncodingError";
+    pub const UNKNOWN: &str = "UnknownError";
+}
+
 /// Windows Hello as sysd sees it (ADR 0169), the answer to a
 /// [`Call::HelloStatus`].
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -496,6 +520,23 @@ pub enum Call {
     /// it ends with [`hello::CANCELED`], recording nothing. [`Reply::Done`]
     /// (also when it already ended).
     HelloCancel { caller: Caller, request: u32 },
+    /// A passkey request of the `credential` service (ADR 0177): `json`
+    /// is the app's WebAuthn request JSON (androidx.credentials'
+    /// `requestJson`), a registration with `create`, else an assertion.
+    /// sysd checks the relying party against the caller's asset links,
+    /// writes the client data with the caller's origin and asks Windows'
+    /// WebAuthn API over the caller's task window. Answered with
+    /// [`Reply::Passkey`]; `request` names it for [`Call::PasskeyCancel`].
+    Passkey {
+        caller: Caller,
+        request: u32,
+        create: bool,
+        json: String,
+    },
+    /// Cancels the caller's passkey `request` (the app's
+    /// `CancellationSignal`): it ends with the error `AbortError`.
+    /// [`Reply::Done`] (also when it already ended).
+    PasskeyCancel { caller: Caller, request: u32 },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -580,6 +621,13 @@ pub enum Reply {
     /// other outcome codes).
     HelloResult {
         outcome: u8,
+    },
+    /// How a [`Call::Passkey`] ended: on success `error` is empty and
+    /// `json` is the WebAuthn response JSON; else `error` names the error
+    /// ([`passkey`]'s names) and `json` is empty.
+    Passkey {
+        error: String,
+        json: String,
     },
     Error {
         code: ErrorCode,
@@ -1057,6 +1105,23 @@ impl Message {
                     w.u32(*request);
                     kind::HELLO_CANCEL
                 }
+                Call::Passkey {
+                    caller,
+                    request,
+                    create,
+                    json,
+                } => {
+                    w.caller(caller);
+                    w.u32(*request);
+                    w.bool(*create);
+                    w.str(json);
+                    kind::PASSKEY
+                }
+                Call::PasskeyCancel { caller, request } => {
+                    w.caller(caller);
+                    w.u32(*request);
+                    kind::PASSKEY_CANCEL
+                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -1143,6 +1208,11 @@ impl Message {
                 Reply::HelloResult { outcome } => {
                     w.u8(*outcome);
                     kind::HELLO_RESULT
+                }
+                Reply::Passkey { error, json } => {
+                    w.str(error);
+                    w.str(json);
+                    kind::PASSKEY_REPLY
                 }
                 Reply::Error { code, message } => {
                     w.u16(code.to_u16());
@@ -1312,6 +1382,20 @@ impl Message {
                 secure_user_id: r.u64()?,
             })),
             kind::HELLO_RESULT => Message::Reply(Reply::HelloResult { outcome: r.u8()? }),
+            kind::PASSKEY => Message::Call(Call::Passkey {
+                caller: r.caller()?,
+                request: r.u32()?,
+                create: r.bool()?,
+                json: r.str()?,
+            }),
+            kind::PASSKEY_CANCEL => Message::Call(Call::PasskeyCancel {
+                caller: r.caller()?,
+                request: r.u32()?,
+            }),
+            kind::PASSKEY_REPLY => Message::Reply(Reply::Passkey {
+                error: r.str()?,
+                json: r.str()?,
+            }),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::LOCATION_CHANGED => {
                 Message::Notice(Notice::LocationChanged { package: r.str()? })
@@ -1602,6 +1686,24 @@ mod tests {
             })),
             Message::Reply(Reply::HelloResult {
                 outcome: hello::CANCELED,
+            }),
+            Message::Call(Call::Passkey {
+                caller: c.clone(),
+                request: 4,
+                create: true,
+                json: "{\"challenge\":\"AAEC\"}".into(),
+            }),
+            Message::Call(Call::PasskeyCancel {
+                caller: c.clone(),
+                request: 4,
+            }),
+            Message::Reply(Reply::Passkey {
+                error: String::new(),
+                json: "{\"id\":\"AQ\"}".into(),
+            }),
+            Message::Reply(Reply::Passkey {
+                error: passkey::SECURITY.into(),
+                json: String::new(),
             }),
             Message::Reply(Reply::Done),
             Message::Reply(Reply::Clip(Some(clip()))),

@@ -76,6 +76,8 @@ pub struct Broker {
     uri: Option<Arc<crate::uri::UriHandoff>>,
     /// Windows Hello for the apps (ADR 0169).
     hello: Option<Arc<crate::hello::HelloService>>,
+    /// Passkeys for the apps (ADR 0177).
+    passkeys: Option<Arc<crate::passkey::PasskeyService>>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -141,12 +143,19 @@ impl Broker {
             shared_storage: None,
             uri: None,
             hello: None,
+            passkeys: None,
         }
     }
 
     /// Serves Windows Hello too (ADR 0169).
     pub fn with_hello(mut self, hello: Arc<crate::hello::HelloService>) -> Self {
         self.hello = Some(hello);
+        self
+    }
+
+    /// Serves passkeys too (ADR 0177).
+    pub fn with_passkeys(mut self, passkeys: Arc<crate::passkey::PasskeyService>) -> Self {
+        self.passkeys = Some(passkeys);
         self
     }
 
@@ -213,7 +222,9 @@ impl Broker {
             | Call::UriHandoff { caller, .. }
             | Call::HelloStatus { caller }
             | Call::HelloVerify { caller, .. }
-            | Call::HelloCancel { caller, .. } => caller,
+            | Call::HelloCancel { caller, .. }
+            | Call::Passkey { caller, .. }
+            | Call::PasskeyCancel { caller, .. } => caller,
         }
     }
 
@@ -409,6 +420,22 @@ impl Broker {
                     _ => h.call(HelloCall::Status),
                 }
             }
+            Call::Passkey {
+                caller,
+                request,
+                create,
+                json,
+            } => match &self.passkeys {
+                Some(p) => p.call(&caller, request, create, &json),
+                None => Reply::error(ErrorCode::Unsupported, "no passkeys in this sysd"),
+            },
+            Call::PasskeyCancel { caller, request } => match &self.passkeys {
+                Some(p) => {
+                    p.cancel(&caller, request);
+                    Reply::Done
+                }
+                None => Reply::error(ErrorCode::Unsupported, "no passkeys in this sysd"),
+            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),

@@ -99,6 +99,19 @@ public final class BrokerCodec {
     public static final int HELLO_STATE = 0x038D;
     /** How a verification ended: {@link Message#outcome}. */
     public static final int HELLO_RESULT = 0x038E;
+    /**
+     * A passkey request of the credential service (ADR 0177): {@link Message#request},
+     * {@link Message#flag} (create), {@link Message#name} (the WebAuthn request JSON);
+     * PASSKEY_REPLY.
+     */
+    public static final int PASSKEY = 0x0373;
+    /** Cancels the caller's passkey {@link Message#request}: DONE. */
+    public static final int PASSKEY_CANCEL = 0x0374;
+    /**
+     * How a passkey request ended: {@link Message#errorMessage} (empty on success, else the
+     * error's name), {@link Message#name} (the WebAuthn response JSON).
+     */
+    public static final int PASSKEY_REPLY = 0x0393;
 
     /** Windows Hello availability and outcome codes (andruna_ipc::broker::hello). */
     public static final int HELLO_AVAILABLE = 0;
@@ -436,6 +449,9 @@ public final class BrokerCodec {
             case HELLO_STATE -> w.u8(m.availability).u8(m.sensors).u8(m.enrolled)
                     .u64(m.secureUserId);
             case HELLO_RESULT -> w.u8(m.outcome);
+            case PASSKEY -> w.caller(m.caller).u32(m.request).bool(m.flag).str(m.name);
+            case PASSKEY_CANCEL -> w.caller(m.caller).u32(m.request);
+            case PASSKEY_REPLY -> w.str(m.errorMessage).str(m.name);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY -> w.bytes(m.data);
             case BLUETOOTH, SENSOR -> w.caller(m.caller).bytes(m.data);
@@ -701,6 +717,20 @@ public final class BrokerCodec {
                 m.secureUserId = r.u64();
             }
             case HELLO_RESULT -> m.outcome = r.u8();
+            case PASSKEY -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.flag = r.bool();
+                m.name = r.str();
+            }
+            case PASSKEY_CANCEL -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+            }
+            case PASSKEY_REPLY -> {
+                m.errorMessage = r.str();
+                m.name = r.str();
+            }
             case KEYSTORE -> {
                 m.caller = r.caller();
                 m.data = r.bytes();

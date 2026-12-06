@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -117,14 +118,26 @@ pub struct Keystore {
     device_locked: LockCheck,
     /// The user's secure id: what keys requiring user authentication are
     /// bound to (`USER_SECURE_ID`), the gatekeeper's root SID (ADR 0169).
-    user_sid: u64,
+    /// A new one replaces it when the user's Windows Hello PIN is removed
+    /// ([`Keystore::credential_removed`]).
+    user_sid: AtomicU64,
     /// When the user was last verified (ms since the Unix epoch), for keys
     /// with an authentication timeout.
     last_auth_ms: Mutex<Option<i64>>,
 }
 
-/// The user's secure id kept in `dir`, made (random, positive as a Java
-/// long, not 0) the first time.
+/// A new random user secure id: positive as a Java long, not 0.
+fn new_user_sid() -> cng::Result<u64> {
+    loop {
+        let b = cng::random(8)?;
+        let v = u64::from_le_bytes(b.try_into().unwrap()) & (u64::MAX >> 1);
+        if v != 0 {
+            return Ok(v);
+        }
+    }
+}
+
+/// The user's secure id kept in `dir`, made the first time.
 fn load_user_sid(dir: &Path) -> Result<u64, OpenError> {
     let path = dir.join(USER_SID_FILE);
     if let Ok(b) = std::fs::read(&path)
@@ -135,13 +148,7 @@ fn load_user_sid(dir: &Path) -> Result<u64, OpenError> {
             return Ok(v);
         }
     }
-    let v = loop {
-        let b = cng::random(8)?;
-        let v = u64::from_le_bytes(b.try_into().unwrap()) & (u64::MAX >> 1);
-        if v != 0 {
-            break v;
-        }
-    };
+    let v = new_user_sid()?;
     std::fs::write(&path, v.to_le_bytes()).map_err(OpenError::Io)?;
     Ok(v)
 }
@@ -321,7 +328,7 @@ impl Keystore {
             store,
             state: Mutex::new(State::default()),
             device_locked: Box::new(|| false),
-            user_sid,
+            user_sid: AtomicU64::new(user_sid),
             last_auth_ms: Mutex::new(None),
         })
     }
@@ -329,7 +336,28 @@ impl Keystore {
     /// The user's secure id (ADR 0169): the root SID the framework binds
     /// keys requiring user authentication to.
     pub fn user_secure_id(&self) -> u64 {
-        self.user_sid
+        self.user_sid.load(Ordering::SeqCst)
+    }
+
+    /// The user's Windows Hello PIN was removed (Windows Hello is not set
+    /// up any more): as Android does when the lock screen credential is
+    /// removed, every key bound to the user's authentication becomes
+    /// permanently unusable (`KEY_PERMANENTLY_INVALIDATED`, which the app
+    /// sees as `KeyPermanentlyInvalidatedException`), also after a new PIN
+    /// is set up. The user's secure id is replaced by a new one, kept in
+    /// the keystore's directory, and the last verification is forgotten.
+    /// Returns the new secure id.
+    pub fn credential_removed(&self) -> KsResult<u64> {
+        let v = new_user_sid()?;
+        std::fs::write(self.dir.join(USER_SID_FILE), v.to_le_bytes()).map_err(|e| {
+            err(
+                error::SYSTEM_ERROR,
+                format!("writing the user's secure id: {e}"),
+            )
+        })?;
+        self.user_sid.store(v, Ordering::SeqCst);
+        *self.last_auth_ms.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Ok(v)
     }
 
     /// Records a verification of the user at `at_ms` (ms since the Unix
@@ -366,14 +394,18 @@ impl Keystore {
         if params.has(tag::NO_AUTH_REQUIRED) || !params.has(tag::USER_SECURE_ID) {
             return Ok(None);
         }
+        let sid = self.user_secure_id();
         let bound = params.iter().any(|p| {
-            p.tag == tag::USER_SECURE_ID
-                && p.value == crate::params::Value::Long(self.user_sid as i64)
+            p.tag == tag::USER_SECURE_ID && p.value == crate::params::Value::Long(sid as i64)
         });
         if !bound {
+            // Bound to a secure id that is no longer the user's: the
+            // Windows Hello PIN it was made under was removed, or it was
+            // never Andruna's. No verification can unlock it again.
             return Err(err(
-                error::KEY_USER_NOT_AUTHENTICATED,
-                "the key is bound to a secure user id Windows Hello does not verify",
+                error::KEY_PERMANENTLY_INVALIDATED,
+                "the key was invalidated: it is bound to a secure user id Windows Hello no longer \
+                 verifies",
             ));
         }
         let types = params.int(tag::USER_AUTH_TYPE).unwrap_or(0);

@@ -79,6 +79,8 @@ public final class SystemServer {
         s.put(TrustService.NAME, new TrustService(hello));
         s.put(AuthService.NAME, new AuthService(control, hello));
         s.put(GateKeeperService.NAME, new GateKeeperService(hello));
+        // Passkeys on Windows' WebAuthn API (ADR 0177).
+        s.put(CredentialManagerService.NAME, new CredentialManagerService(control));
         s.put(MediaSessionService.NAME, new MediaSessionService(control));
         // The services apps ask for by name (ADR 0139).
         s.put(UiModeManagerService.NAME, new UiModeManagerService());
@@ -111,7 +113,7 @@ public final class SystemServer {
         s.put(LauncherAppsService.NAME, new LauncherAppsService(control, packages));
         s.put(DeviceIdleControllerService.NAME, new DeviceIdleControllerService());
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
-        s.put(WindowManagerService.NAME, new WindowManagerService(display, control));
+        s.put(WindowManagerService.NAME, new WindowManagerService(display, control, hello));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(InputManagerService.NAME, new InputManagerService());
         s.put(ClipboardService.NAME, new ClipboardService(control));
@@ -121,6 +123,7 @@ public final class SystemServer {
         s.put(AudioService.NAME, audio);
         atm.setPickers(new Pickers(control, atm));
         atm.setPermissionRequests(new PermissionRequests(control, atm));
+        atm.setConfirmCredential(new ConfirmCredential(control, atm, hello));
         atm.setPackages(packages);
         s.put(ActivityTaskManagerService.NAME, atm);
         ActivityManagerService am =

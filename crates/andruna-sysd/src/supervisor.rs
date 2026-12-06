@@ -110,6 +110,9 @@ pub struct Supervisor {
     stopping: AtomicBool,
     /// Windows' media controls of the packages' sessions (ADR 0133).
     media: std::sync::OnceLock<Arc<crate::media::MediaControls>>,
+    /// Passkeys for the apps (ADR 0177), made on first use
+    /// ([`Supervisor::passkeys`]).
+    passkeys: std::sync::OnceLock<Arc<crate::passkey::PasskeyService>>,
     /// Task windows.
     windows: Arc<WindowManager>,
     /// Whether the close handler of `windows` is set.
@@ -252,6 +255,7 @@ impl Supervisor {
             )),
             stopping: AtomicBool::new(false),
             media: std::sync::OnceLock::new(),
+            passkeys: std::sync::OnceLock::new(),
             windows: {
                 // Window sizes: the manager's choices and the remembered
                 // placements in system\ (ADR 0109).
@@ -699,6 +703,38 @@ impl Supervisor {
         &self.windows
     }
 
+    /// The SHA-256 digests (lowercase hex) of `package`'s signing
+    /// certificates.
+    pub fn signers(&self, package: &str) -> Vec<String> {
+        self.store.signers(package)
+    }
+
+    /// Passkeys for the apps (ADR 0177): Windows' WebAuthn API over the
+    /// app's task window, relying parties checked against their asset
+    /// links on the network and the package's signing certificates.
+    pub fn passkeys(self: &Arc<Self>) -> Arc<crate::passkey::PasskeyService> {
+        self.passkeys
+            .get_or_init(|| {
+                let me = Arc::downgrade(self);
+                let windows = self.windows.clone();
+                crate::passkey::PasskeyService::new(
+                    Box::new(crate::passkey::WindowsAuthenticator),
+                    Arc::new(crate::passkey::fetch::Https),
+                    Box::new(move |package| {
+                        me.upgrade()
+                            .map(|s| s.store.signers(package))
+                            .unwrap_or_default()
+                    }),
+                    Box::new(move |package| {
+                        windows
+                            .window_of(package)
+                            .and_then(|w| windows.native_window(w))
+                    }),
+                )
+            })
+            .clone()
+    }
+
     /// Windows' media controls of the packages' media sessions: Windows'
     /// buttons go to the session through the system server (ADR 0133).
     pub fn media(self: &Arc<Self>) -> Arc<crate::media::MediaControls> {
@@ -1103,6 +1139,7 @@ impl Supervisor {
             Broker::new(self.clipboard().clone(), self.documents.clone())
                 .with_keystore(self.keystore.clone())
                 .with_uri_handoff(self.uri_handoff.clone())
+                .with_passkeys(self.passkeys())
                 .with_hello({
                     // Windows Hello's dialog is owned by the app's task
                     // window (ADR 0169).

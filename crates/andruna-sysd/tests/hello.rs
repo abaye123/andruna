@@ -24,10 +24,15 @@ const OTHER: &str = "org.example.other";
 struct Scripted {
     availability: AtomicU8,
     answer: AtomicU8,
+    /// Whether a Windows Hello credential exists: `NO`, `YES` or `UNSURE`.
+    credential: AtomicU8,
     shown: Mutex<Vec<(isize, String)>>,
 }
 
 const WAIT: u8 = 255;
+const NO: u8 = 0;
+const YES: u8 = 1;
+const UNSURE: u8 = 2;
 
 struct Shared(Arc<Scripted>);
 
@@ -54,6 +59,14 @@ impl Verifier for Shared {
             std::thread::sleep(Duration::from_millis(10));
         }
         hello::CANCELED
+    }
+
+    fn credential_set_up(&self) -> Option<bool> {
+        match self.0.credential.load(Ordering::SeqCst) {
+            NO => Some(false),
+            YES => Some(true),
+            _ => None,
+        }
     }
 }
 
@@ -103,6 +116,7 @@ fn verifications_unlock_keys_bound_to_the_user() {
     let user = Arc::new(Scripted {
         availability: AtomicU8::new(hello::NOT_CONFIGURED),
         answer: AtomicU8::new(hello::VERIFIED),
+        credential: AtomicU8::new(UNSURE),
         shown: Mutex::new(Vec::new()),
     });
     let service = HelloService::new(
@@ -208,6 +222,101 @@ fn verifications_unlock_keys_bound_to_the_user() {
     assert!(!waiting.is_finished());
     service.cancel(&caller(APP), 6);
     assert_eq!(waiting.join().unwrap(), hello::CANCELED);
+
+    drop(ks);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The user removes the Windows Hello PIN: keys bound to the user's
+/// authentication are invalidated for good (`KEY_PERMANENTLY_INVALIDATED`,
+/// the app's `KeyPermanentlyInvalidatedException`), as Android does when
+/// the lock screen credential is removed. Only when Windows confirms that
+/// no Windows Hello credential is left; a busy, policy-disabled or silent
+/// Windows Hello keeps the user's secure id and keys.
+#[test]
+fn removing_the_windows_hello_pin_invalidates_keys_bound_to_the_user() {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("sysd-hello-removed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let keystore = KeystoreService::with_choice(Layout::new(root.clone()), Choice::Software);
+    keystore.start();
+    let ks = keystore.get(OPEN_WAIT).unwrap();
+    let user = Arc::new(Scripted {
+        availability: AtomicU8::new(hello::AVAILABLE),
+        answer: AtomicU8::new(hello::VERIFIED),
+        credential: AtomicU8::new(YES),
+        shown: Mutex::new(Vec::new()),
+    });
+    // A new service for each state: a service reuses its answer briefly.
+    let service = || {
+        HelloService::new(
+            Box::new(Shared(user.clone())),
+            keystore.clone(),
+            Box::new(|p| (p == APP).then_some(0x1234)),
+        )
+    };
+    let sid = service().status().secure_user_id;
+    assert_ne!(sid, 0);
+    ks.generate(APP, "timed", &key(sid, Some(30)), false)
+        .unwrap();
+    let timed = KeyRef::Alias("timed".into());
+    assert_eq!(
+        service().verify(&caller(APP), 1, "Unlock", 0),
+        hello::VERIFIED
+    );
+    let s = ks.begin(APP, &timed, &enc()).unwrap();
+    ks.abort(APP, s.op).unwrap();
+
+    // Busy, disabled by a policy or no answer: the secure id stays.
+    for a in [
+        hello::DEVICE_BUSY,
+        hello::DISABLED_BY_POLICY,
+        hello::UNKNOWN,
+    ] {
+        user.availability.store(a, Ordering::SeqCst);
+        assert_eq!(service().status().secure_user_id, sid, "availability {a}");
+    }
+    // Not set up, but Windows still reports a credential or does not say:
+    // no secure id for new keys, and nothing is invalidated.
+    user.availability
+        .store(hello::NOT_CONFIGURED, Ordering::SeqCst);
+    for c in [YES, UNSURE] {
+        user.credential.store(c, Ordering::SeqCst);
+        assert_eq!(service().status().secure_user_id, 0);
+        assert_eq!(ks.user_secure_id(), sid);
+    }
+    let s = ks.begin(APP, &timed, &enc()).unwrap();
+    ks.abort(APP, s.op).unwrap();
+
+    // The PIN is gone: the key can never be used again.
+    user.credential.store(NO, Ordering::SeqCst);
+    assert_eq!(service().status().secure_user_id, 0);
+    assert_ne!(ks.user_secure_id(), sid);
+    assert_eq!(
+        ks.begin(APP, &timed, &enc()).unwrap_err().code,
+        error::KEY_PERMANENTLY_INVALIDATED
+    );
+
+    // A new PIN: a new secure id, the old key stays invalid even after a
+    // verification, a new key works.
+    user.availability.store(hello::AVAILABLE, Ordering::SeqCst);
+    user.credential.store(YES, Ordering::SeqCst);
+    let svc = service();
+    let new_sid = svc.status().secure_user_id;
+    assert_ne!(new_sid, 0);
+    assert_ne!(new_sid, sid);
+    assert_eq!(new_sid, ks.user_secure_id());
+    assert_eq!(svc.verify(&caller(APP), 2, "Unlock", 0), hello::VERIFIED);
+    assert_eq!(
+        ks.begin(APP, &timed, &enc()).unwrap_err().code,
+        error::KEY_PERMANENTLY_INVALIDATED
+    );
+    ks.generate(APP, "new", &key(new_sid, Some(30)), false)
+        .unwrap();
+    let new = KeyRef::Alias("new".into());
+    let s = ks.begin(APP, &new, &enc()).unwrap();
+    ks.abort(APP, s.op).unwrap();
 
     drop(ks);
     let _ = std::fs::remove_dir_all(&root);

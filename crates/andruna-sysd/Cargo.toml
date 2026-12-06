@@ -70,6 +70,7 @@ features = [
     "Foundation",
     "Media",
     "Storage_Streams",
+    "Security_Credentials",
     "Security_Credentials_UI",
     "Win32_Devices_BiometricFramework",
     "Win32_Devices_DeviceAndDriverInstallation",
@@ -83,6 +84,8 @@ features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinHttp",
+    # Passkeys through Windows' WebAuthn API (ADR 0177).
+    "Win32_Networking_WindowsWebServices",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",

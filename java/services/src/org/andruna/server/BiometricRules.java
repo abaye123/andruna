@@ -162,6 +162,67 @@ public final class BiometricRules {
         }
     }
 
+    // Activity.RESULT_OK and RESULT_CANCELED.
+    public static final int ACTIVITY_RESULT_OK = -1;
+    public static final int ACTIVITY_RESULT_CANCELED = 0;
+
+    /**
+     * KeyguardManager's ACTION_CONFIRM_DEVICE_CREDENTIAL and its
+     * per-user form, the intents createConfirmDeviceCredentialIntent makes.
+     */
+    static final String ACTION_CONFIRM_DEVICE_CREDENTIAL =
+            "android.app.action.CONFIRM_DEVICE_CREDENTIAL";
+    static final String ACTION_CONFIRM_DEVICE_CREDENTIAL_WITH_USER =
+            "android.app.action.CONFIRM_DEVICE_CREDENTIAL_WITH_USER";
+    /** KeyguardManager.EXTRA_TITLE and EXTRA_DESCRIPTION. */
+    static final String EXTRA_TITLE = "android.app.extra.TITLE";
+    static final String EXTRA_DESCRIPTION = "android.app.extra.DESCRIPTION";
+
+    /** Whether an activity start with this action confirms the device credential. */
+    public static boolean confirmsCredential(String action) {
+        return ACTION_CONFIRM_DEVICE_CREDENTIAL.equals(action)
+                || ACTION_CONFIRM_DEVICE_CREDENTIAL_WITH_USER.equals(action);
+    }
+
+    /**
+     * The activity result of a confirmation of the device credential: OK
+     * only when Windows Hello verified the user; anything else (the user
+     * closed the dialog, no Windows Hello, an app without a window) is
+     * RESULT_CANCELED, as the confirmation screen's result on Android.
+     */
+    public static int confirmCredentialResult(int outcome) {
+        return outcome == BrokerCodec.HELLO_VERIFIED ? ACTIVITY_RESULT_OK
+                : ACTIVITY_RESULT_CANCELED;
+    }
+
+    /** The text of Windows Hello's dialog: the non-empty parts, one per line. */
+    public static String dialogText(CharSequence... parts) {
+        StringBuilder sb = new StringBuilder();
+        for (CharSequence c : parts) {
+            if (c != null && c.length() > 0) {
+                if (sb.length() > 0) {
+                    sb.append('\n');
+                }
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The user's secure id the gatekeeper serves: sysd's answer; when sysd
+     * cannot be asked (UNKNOWN with no id), the last one it gave, so that
+     * a moment without an answer never makes the framework take the
+     * user's keys for invalidated (it does when the key's id is not the
+     * gatekeeper's).
+     */
+    public static long secureUserId(int availability, long reported, long lastKnown) {
+        if (reported != 0) {
+            return reported;
+        }
+        return availability == BrokerCodec.HELLO_UNKNOWN ? lastKnown : 0;
+    }
+
     /**
      * The result type of a successful verification. Windows does not say
      * whether the user used a biometric or the PIN; when the app allowed

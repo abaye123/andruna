@@ -53,6 +53,12 @@ pub trait Verifier: Send + Sync {
     /// the user; the outcome code. Returns [`hello::CANCELED`] soon after
     /// `cancel` is set.
     fn verify(&self, hwnd: isize, message: &str, cancel: &Cancel) -> u8;
+    /// Whether Windows Hello is set up for the user (a PIN exists), asked
+    /// apart from the dialog's availability
+    /// (`KeyCredentialManager.IsSupportedAsync`); `None` when Windows
+    /// does not answer. Asked only when the availability says Windows
+    /// Hello is not set up, before keys are invalidated for that.
+    fn credential_set_up(&self) -> Option<bool>;
 }
 
 /// The task window of a package (its Windows window handle).
@@ -71,6 +77,10 @@ pub struct HelloService {
     cached: Mutex<Option<(Instant, HelloState)>>,
     /// The verification showing now: Windows shows one at a time.
     active: Mutex<Option<Active>>,
+    /// The removal of the user's Windows Hello PIN was acted on (keys
+    /// bound to the user invalidated); cleared when Windows Hello is
+    /// available again.
+    removal_handled: AtomicBool,
 }
 
 fn now_ms() -> i64 {
@@ -78,6 +88,19 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Whether keys may be bound to the user's authentication in this
+/// availability (the gatekeeper's secure user id is not 0): while Windows
+/// Hello is set up, also while it is busy, disabled by a policy or did
+/// not answer, so that a passing state never makes the framework treat
+/// the user's keys as invalidated. Not without a Windows Hello PIN or
+/// device.
+pub fn has_secure_user_id(availability: u8) -> bool {
+    !matches!(
+        availability,
+        hello::NOT_CONFIGURED | hello::DEVICE_NOT_PRESENT
+    )
 }
 
 /// Windows' `UserConsentVerifierAvailability` as an availability code.
@@ -118,7 +141,34 @@ impl HelloService {
             window_of,
             cached: Mutex::new(None),
             active: Mutex::new(None),
+            removal_handled: AtomicBool::new(false),
         })
+    }
+
+    /// Windows Hello is not set up for the user any more (its PIN was
+    /// removed, or it never was): as Android does when the lock screen
+    /// credential is removed, keys bound to the user's authentication are
+    /// invalidated for good (a new secure user id). Done once per removal,
+    /// and only when Windows confirms through a second question that no
+    /// Windows Hello credential exists, so that an availability answer
+    /// that does not mean a removal never costs the user their keys.
+    fn credential_gone(&self) {
+        if self.removal_handled.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.verifier.credential_set_up() != Some(false) {
+            return;
+        }
+        match self.keystore.get(OPEN_WAIT) {
+            Ok(ks) => match ks.credential_removed() {
+                Ok(_) => {
+                    self.removal_handled.store(true, Ordering::SeqCst);
+                    info!("hello_credential_removed");
+                }
+                Err(e) => warn!("hello_credential_removed_failed", error = e.message),
+            },
+            Err(e) => warn!("hello_no_keystore", error = e),
+        }
     }
 
     /// Windows Hello's state, and the user's secure id while Windows
@@ -134,7 +184,12 @@ impl HelloService {
         }
         let availability = self.verifier.availability();
         let (sensors, enrolled) = self.verifier.biometrics();
-        let secure_user_id = if availability == hello::AVAILABLE {
+        match availability {
+            hello::NOT_CONFIGURED => self.credential_gone(),
+            hello::AVAILABLE => self.removal_handled.store(false, Ordering::SeqCst),
+            _ => {}
+        }
+        let secure_user_id = if has_secure_user_id(availability) {
             match self.keystore.get(OPEN_WAIT) {
                 Ok(ks) => ks.user_secure_id(),
                 Err(e) => {
@@ -260,6 +315,7 @@ pub struct WindowsVerifier;
 mod win {
     use std::time::{Duration, Instant};
 
+    use windows::Security::Credentials::KeyCredentialManager;
     use windows::Security::Credentials::UI::{
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
@@ -313,6 +369,17 @@ mod win {
                 return None;
             }
             std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    /// `KeyCredentialManager.IsSupportedAsync`: whether the user can use
+    /// Windows Hello keys, which needs a Windows Hello PIN.
+    pub fn credential_set_up() -> Option<bool> {
+        apartment();
+        let op = KeyCredentialManager::IsSupportedAsync().ok()?;
+        match wait::<bool>(&op, CALL_LIMIT, None) {
+            Some(Ok(b)) => Some(b),
+            _ => None,
         }
     }
 
@@ -433,6 +500,10 @@ impl Verifier for WindowsVerifier {
     fn verify(&self, hwnd: isize, message: &str, cancel: &Cancel) -> u8 {
         win::verify(hwnd, message, cancel)
     }
+
+    fn credential_set_up(&self) -> Option<bool> {
+        win::credential_set_up()
+    }
 }
 
 #[cfg(test)]
@@ -462,7 +533,11 @@ mod tests {
         let v = WindowsVerifier;
         let a = v.availability();
         let (sensors, enrolled) = v.biometrics();
-        eprintln!("Windows Hello: availability {a}, sensors {sensors:#x}, enrolled {enrolled:#x}");
+        let credential = v.credential_set_up();
+        eprintln!(
+            "Windows Hello: availability {a}, sensors {sensors:#x}, enrolled {enrolled:#x}, \
+             credential {credential:?}"
+        );
         assert!(a <= hello::UNKNOWN);
         assert_eq!(enrolled & !sensors, 0);
         assert!(sensors & !(hello::FINGERPRINT | hello::FACE | hello::IRIS) == 0);

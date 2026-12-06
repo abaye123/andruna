@@ -146,6 +146,41 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-sysd/src/hello.rs, java/services AuthService,
   p6-windows-hello, ADR 0169)
 
+- **Windows Hello: removal of the PIN noticed when asked** - keys bound
+  to the user are invalidated when sysd next asks Windows Hello's state
+  (an app's `canAuthenticate`, a key generation, `isDeviceSecure`) and
+  finds the PIN gone, not at the moment the user removes it; a PIN
+  removed and set up again while no app asked leaves the keys valid.
+  Proper: watch Windows Hello's credential changes (the Passport
+  container's change notification, or the user's NGC key container) and
+  invalidate at the change. (crates/andruna-sysd/src/hello.rs,
+  hello/gaps, ADR 0169 amendment)
+
+- **Credential confirmation without the app's theme** -
+  `createConfirmDeviceCredentialIntent` shows Windows Hello's dialog over
+  the app's window; there is no confirmation activity, so an app that
+  waits for its own activity to stop (onStop) before the result does not
+  see it (the activity is paused, as under a dialog). Proper: a
+  translucent confirmation activity in the app's task. (java/services
+  ConfirmCredential, hello/gaps, ADR 0169 amendment)
+
+- **Passkeys: asset links in memory, no `include`** - sysd keeps a
+  relying party's Digital Asset Links answer for an hour in memory only
+  (fetched again after a restart) and does not follow statements that
+  `include` another file, so a relying party that publishes its app
+  statement only through an include gets `SecurityError`. Proper: follow
+  includes (bounded depth and count, HTTPS only) and keep answers in
+  sysd's data with their HTTP caching headers. (crates/andruna-sysd/src/passkey.rs,
+  hello/passkeys, ADR 0177)
+
+- **Passkeys: no conditional UI or provider services** - Credential
+  Manager answers only passkey create and get through Windows' dialog;
+  `prepareGetCredential`, `getCandidateCredentials` (autofill of passkeys
+  in text fields), passwords and third-party credential provider services
+  are not offered. Proper: a provider list backed by Windows' credential
+  store and the conditional UI on Windows' WebAuthn API version 7+.
+  (java/services CredentialManagerService, hello/passkeys, ADR 0177)
+
 - **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
   ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
   mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and
