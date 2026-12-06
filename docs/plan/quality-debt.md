@@ -890,6 +890,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **microG system packages: shortcuts of the first version** (ADR 0178) -
+  sysd reads the tier file (`system\google-tier.txt`) with its own
+  reader until part B's `gms::tier` lands, and only a test sets it
+  until part B's sign-in writes it; turning it on or off
+  reaches the framework at the system server's next start, not at once.
+  A system package can still be uninstalled through the pipe like any
+  app (Android refuses), and the manager has no way yet to open
+  microG's settings. microG is not in the CI installer job
+  (`-NoRuntime`), so the staged `microg\` is checked only by release
+  builds. Proper: the tier kept by sysd's Google services state with
+  the account (part B) and announced to a running system server, an
+  uninstall refused for system packages with its own error code, the
+  manager's Google page opening microG's settings activity, and a
+  release-like installer job. (crates/andruna-sysd/src/microg.rs,
+  crates/andruna-sysd/src/pkg.rs, installer/build.ps1, issue 20)
+
 - **Installer of record: no detection or suggestion dialog yet** (ADR
   0174) - the setting, its storage, the curated list, the exact
   framework values and the report on a manual change are done; the

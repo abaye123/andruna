@@ -836,3 +836,53 @@ fn a_cancelled_update_keeps_the_installed_version() {
         .unwrap();
     assert_eq!(r.record.version_code, 2);
 }
+
+/// A system package Andruna ships (microG, ADR 0178): no shortcut and no
+/// uninstall entry, also when it replaces an install by the user, and an
+/// update by the user keeps it a system package. Another key is refused as
+/// for any package.
+#[test]
+fn a_system_package_is_not_on_the_desktop() {
+    let env = Env::new("system");
+    let mut spec = ApkSpec::new("org.example.system");
+    let v1 = env.apk("v1.apk", &spec, key());
+    // First installed by the user: a shortcut and an uninstall entry.
+    let user = env.store.install(std::slice::from_ref(&v1)).unwrap();
+    assert!(!user.record.system);
+    let link = user.record.launchers[0].shortcut.clone().unwrap();
+    let key_path = user.record.uninstall_key.clone().unwrap();
+    assert!(link.exists());
+
+    spec.version_code = 2;
+    let v2 = env.apk("v2.apk", &spec, key());
+    let r = env.store.install_system(&[v2], &|_| false).unwrap();
+    assert!(r.updated);
+    assert!(r.record.system);
+    assert_eq!(r.shortcuts, 0);
+    assert!(r.record.launchers.iter().all(|l| l.shortcut.is_none()));
+    assert_eq!(r.record.uninstall_key, None);
+    assert!(!link.exists(), "the user's shortcut is removed");
+    assert!(sys::read_user_string(&key_path, "DisplayName").is_err());
+    assert_eq!(r.record.uid, user.record.uid);
+
+    // An update through the ordinary install keeps it a system package.
+    spec.version_code = 3;
+    let v3 = env.apk("v3.apk", &spec, key());
+    let r3 = env.store.install(&[v3]).unwrap();
+    assert!(r3.record.system);
+    assert_eq!(r3.shortcuts, 0);
+    assert!(!env.dir.join("Programs").join("Test App.lnk").exists());
+    assert!(env.store.get("org.example.system").unwrap().system);
+
+    // Another key: refused, nothing changes.
+    spec.version_code = 4;
+    let foreign = env.apk("foreign.apk", &spec, other_key());
+    assert_eq!(
+        env.store
+            .install_system(&[foreign], &|_| false)
+            .unwrap_err()
+            .code,
+        Code::SignerMismatch
+    );
+    assert_eq!(env.store.get("org.example.system").unwrap().version_code, 3);
+}

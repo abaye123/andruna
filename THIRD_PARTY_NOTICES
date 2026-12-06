@@ -1010,6 +1010,27 @@ OpenStreetMap map tiles (shown, not shipped)
   License (ODbL) 1.0, https://www.openstreetmap.org/copyright. Nothing of
   OpenStreetMap is stored in or shipped with Andruna.
 
+microG (GmsCore and its Companion; Google services tier 1, ADR 0178)
+  Version: 0.3.18.252432 (com.google.android.gms 252432036,
+  com.android.vending 84022636), the release's APKs unmodified and signed
+  by microG's own key, pinned by SHA-256 in microg.json
+  Source: https://github.com/microg/GmsCore/releases/tag/v0.3.18.252432
+  (code: https://github.com/microg/GmsCore)
+  License: Apache-2.0 (full text below, under "License texts of the
+  runtime"); the APKs carry the notices of the libraries microG includes.
+  Shipped in: microg\ of the install folder, installed by sysd as system
+  packages.
+
+  Copyright (c) microG Project Team
+
+  Licensed under the Apache License, Version 2.0 (the "License"); you may
+  not use these files except in compliance with the License. Unless
+  required by applicable law or agreed to in writing, software distributed
+  under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES
+  OR CONDITIONS OF ANY KIND, either express or implied. See the License for
+  the specific language governing permissions and limitations under the
+  License.
+
 License texts of the runtime
 ----------------------------
 
