@@ -127,6 +127,9 @@ public final class SystemServer {
                 new ActivityManagerService(control, packages, atm, new SettingsProvider());
         AppServices appServices = new AppServices(packages);
         am.setAppServices(appServices);
+        // The accounts are kept by sysd (ADR 0181).
+        s.put(AccountManagerService.NAME,
+                new AccountManagerService(control, am::sendSystemBroadcast));
         // Persisted jobs are kept across runs in the system server's data.
         JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
                 new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),

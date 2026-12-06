@@ -890,6 +890,28 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
+- **Google account picture not kept** - `GoogleAccount` answers an empty
+  `avatar_png`; the account store keeps no picture yet. Proper: microG
+  hands the picture it fetched to sysd with the account (user data), and
+  sysd answers it. (gms/account-store, ADR 0181)
+- **Sign-in end found by polling microG's task window** - sysd checks
+  every 200 ms whether microG's task window is open to learn that the
+  sign-in screen closed, and deletes microG's whole WebView2 profile (not
+  only the sign-in's). Proper: the window manager tells sysd when a task
+  closes, and the sign-in gets a WebView2 profile of its own that microG's
+  other WebViews do not share. (gms/sign-in, ADR 0180)
+- **Account manager without authenticator sessions** - the system
+  server's `account` service answers `getAuthToken` only with a token
+  microG already issued for the calling app, and grants no account
+  visibility to apps other than microG (they see no account). Proper: bind
+  microG's authenticator service for new tokens, `addAccount` and
+  `confirmCredentials`, and keep per-package visibility in sysd's account
+  store. (gms/account-manager, ADR 0181)
+- **Scoped tokens kept without expiry** - sysd keeps the scoped tokens
+  microG issued per package until they are invalidated or the user signs
+  out; it does not track their expiry time. Proper: keep the expiry with
+  each token and drop expired ones. (gms/account-store, ADR 0181)
+
 - **Installer of record: no detection or suggestion dialog yet** (ADR
   0174) - the setting, its storage, the curated list, the exact
   framework values and the report on a manual change are done; the

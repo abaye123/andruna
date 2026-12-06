@@ -76,6 +76,8 @@ pub struct Broker {
     uri: Option<Arc<crate::uri::UriHandoff>>,
     /// Windows Hello for the apps (ADR 0169).
     hello: Option<Arc<crate::hello::HelloService>>,
+    /// The account manager's accounts (ADR 0181).
+    accounts: Option<Arc<crate::gms::GoogleServices>>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -141,7 +143,14 @@ impl Broker {
             shared_storage: None,
             uri: None,
             hello: None,
+            accounts: None,
         }
+    }
+
+    /// Serves the account manager's calls too (ADR 0181).
+    pub fn with_accounts(mut self, accounts: Arc<crate::gms::GoogleServices>) -> Self {
+        self.accounts = Some(accounts);
+        self
     }
 
     /// Serves Windows Hello too (ADR 0169).
@@ -213,7 +222,8 @@ impl Broker {
             | Call::UriHandoff { caller, .. }
             | Call::HelloStatus { caller }
             | Call::HelloVerify { caller, .. }
-            | Call::HelloCancel { caller, .. } => caller,
+            | Call::HelloCancel { caller, .. }
+            | Call::Account { caller, .. } => caller,
         }
     }
 
@@ -221,8 +231,9 @@ impl Broker {
     pub fn call(&self, call: Call, peer: &Peer) -> Reply {
         // The system server asks for the radio for itself too (the
         // adapter's state, one scan for all apps): its caller is `android`.
+        // So does the account manager (its own account list, ADR 0181).
         let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
-            if caller.package == "android");
+            | Call::Account { caller, .. } if caller.package == "android");
         if !system && let Err(r) = package_ok(Self::caller(&call)) {
             return r;
         }
@@ -409,6 +420,13 @@ impl Broker {
                     _ => h.call(HelloCall::Status),
                 }
             }
+            // The caller is identified again there: its uid must be the
+            // package's, and only microG signed by its own key is the Google
+            // account's authenticator.
+            Call::Account { caller, request } => match &self.accounts {
+                Some(a) => a.call(&caller, &request),
+                None => Reply::error(ErrorCode::Unsupported, "no accounts in this sysd"),
+            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),
@@ -442,6 +460,12 @@ impl Broker {
         // with the channel.
         *self.sensors.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(andruna_sensors::service::Service::new());
+        if let Some(accounts) = &self.accounts {
+            let s5 = sender.clone();
+            accounts.set_accounts_changed_sink(Box::new(move || {
+                s5.send(0, &Message::Notice(Notice::AccountsChanged));
+            }));
+        }
         if let Some(watch) = &self.location_changes {
             let s4 = sender.clone();
             watch(Box::new(move |package: &str| {

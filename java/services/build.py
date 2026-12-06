@@ -77,6 +77,7 @@ INTERFACES = [
     "android.system.keystore2.IKeystoreService",
     "android.system.keystore2.IKeystoreSecurityLevel",
     "android.system.keystore2.IKeystoreOperation",
+    "android.accounts.IAccountManager",
     "android.media.session.ISessionManager",
     "android.media.session.ISession",
     "android.media.session.ISessionController",
@@ -203,7 +204,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
               ("org.andruna.server.SensorWireTest", ["org/andruna/server/SensorWire.java"],
-               ROOT / "crates" / "andruna-sensors" / "tests" / "golden" / "v1-sensors.txt")]
+               ROOT / "crates" / "andruna-sensors" / "tests" / "golden" / "v1-sensors.txt"),
+              ("org.andruna.server.AccountWireTest", ["org/andruna/server/AccountWire.java"],
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-account.txt")]
 
 
 def host_tests(out):
