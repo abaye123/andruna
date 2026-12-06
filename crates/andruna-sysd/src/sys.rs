@@ -930,8 +930,111 @@ pub fn shell_open_uri(uri: &str) -> io::Result<()> {
     r
 }
 
+/// Encrypts `plain` with DPAPI for the current Windows user (ADR 0181):
+/// only this user, on this PC, can decrypt it ([`dpapi_unprotect`]).
+/// `entropy` binds the blob to its use; Windows never shows a prompt.
+pub fn dpapi_protect(plain: &[u8], entropy: &[u8]) -> io::Result<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: plain.len() as u32,
+        pbData: plain.as_ptr() as *mut u8,
+    };
+    let extra = CRYPT_INTEGER_BLOB {
+        cbData: entropy.len() as u32,
+        pbData: entropy.as_ptr() as *mut u8,
+    };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: the input blobs point to the borrowed slices, which outlive
+    // the call and are only read; `out` receives a LocalAlloc buffer,
+    // copied and freed by `take_blob`.
+    unsafe {
+        CryptProtectData(
+            &input,
+            PCWSTR::null(),
+            Some(&extra),
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+        .map_err(to_io)?;
+        Ok(take_blob(out, false))
+    }
+}
+
+/// Decrypts a blob of [`dpapi_protect`] made with the same `entropy` by
+/// the same Windows user.
+pub fn dpapi_unprotect(blob: &[u8], entropy: &[u8]) -> io::Result<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: blob.len() as u32,
+        pbData: blob.as_ptr() as *mut u8,
+    };
+    let extra = CRYPT_INTEGER_BLOB {
+        cbData: entropy.len() as u32,
+        pbData: entropy.as_ptr() as *mut u8,
+    };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: as in `dpapi_protect`; the plain text is zeroed before its
+    // buffer is freed.
+    unsafe {
+        CryptUnprotectData(
+            &input,
+            None,
+            Some(&extra),
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+        .map_err(to_io)?;
+        Ok(take_blob(out, true))
+    }
+}
+
+/// Copies a blob DPAPI allocated and frees it (zeroed first when `wipe`).
+///
+/// # Safety
+/// `b` must be a blob DPAPI returned, not freed yet.
+unsafe fn take_blob(
+    b: windows::Win32::Security::Cryptography::CRYPT_INTEGER_BLOB,
+    wipe: bool,
+) -> Vec<u8> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    if b.pbData.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: DPAPI returned `cbData` bytes at `pbData`, owned by us until
+    // LocalFree.
+    unsafe {
+        let v = std::slice::from_raw_parts(b.pbData, b.cbData as usize).to_vec();
+        if wipe {
+            std::ptr::write_bytes(b.pbData, 0, b.cbData as usize);
+        }
+        LocalFree(Some(HLOCAL(b.pbData as *mut c_void)));
+        v
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dpapi_round_trips_and_needs_the_same_entropy() {
+        let plain = b"made-up master token, not a real one";
+        let blob = super::dpapi_protect(plain, b"a").unwrap();
+        assert!(!blob.windows(plain.len()).any(|w| w == plain));
+        assert_eq!(super::dpapi_unprotect(&blob, b"a").unwrap(), plain);
+        assert!(super::dpapi_unprotect(&blob, b"b").is_err());
+        let mut damaged = blob.clone();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 0x55;
+        assert!(super::dpapi_unprotect(&damaged, b"a").is_err());
+    }
+
     #[test]
     fn network_totals_count_up() {
         // Every Windows PC has the table; the counters never go back.

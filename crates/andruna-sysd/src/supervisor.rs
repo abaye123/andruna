@@ -139,6 +139,9 @@ pub struct Supervisor {
     /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
     /// decides ([`WindowManager::package_jobs`]).
     package_jobs: Mutex<Option<bool>>,
+    /// The Google account and the tier (ADR 0181), made on first use
+    /// ([`Supervisor::google`]).
+    google: std::sync::OnceLock<Arc<crate::gms::GoogleServices>>,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -271,6 +274,7 @@ impl Supervisor {
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
             package_jobs: Mutex::new(None),
+            google: std::sync::OnceLock::new(),
         })
     }
 
@@ -1096,12 +1100,49 @@ impl Supervisor {
         &self.uri_handoff
     }
 
+    /// The Google account, its tokens and the tier (ADR 0181).
+    pub fn google(self: &Arc<Self>) -> &Arc<crate::gms::GoogleServices> {
+        self.google.get_or_init(|| {
+            let me = Arc::downgrade(self);
+            let me2 = Arc::downgrade(self);
+            let layout = self.layout.clone();
+            crate::gms::GoogleServices::new(
+                &self.layout.root.join("system"),
+                crate::gms::Authenticator::microg(),
+                crate::gms::Hooks {
+                    identity: Box::new(move |package: &str| {
+                        let s = me.upgrade()?;
+                        let p = s.store.get(package).ok()??;
+                        Some(crate::gms::Identity {
+                            uid: p.uid,
+                            signers: s.store.signers(package),
+                        })
+                    }),
+                    data_dir: Box::new(move |package: &str| {
+                        crate::appcontainer::data_dir(&layout, package)
+                    }),
+                    stop: Box::new(move |package: &str| {
+                        let Some(s) = me2.upgrade() else { return };
+                        if s.stop(package).is_err() {
+                            return;
+                        }
+                        let until = Instant::now() + Duration::from_secs(10);
+                        while s.host_pid(package).is_some() && Instant::now() < until {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                    }),
+                },
+            )
+        })
+    }
+
     /// The services of the broker channel to the system server.
     pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
         let me = Arc::downgrade(self);
         Arc::new(
             Broker::new(self.clipboard().clone(), self.documents.clone())
                 .with_keystore(self.keystore.clone())
+                .with_accounts(self.google().clone())
                 .with_uri_handoff(self.uri_handoff.clone())
                 .with_hello({
                     // Windows Hello's dialog is owned by the app's task

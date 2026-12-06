@@ -39,6 +39,7 @@ pub mod camera_source;
 pub mod events;
 pub mod features;
 pub mod framework;
+pub mod gms;
 pub mod hardening;
 pub mod hello;
 pub mod host;

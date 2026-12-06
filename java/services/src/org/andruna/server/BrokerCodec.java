@@ -99,6 +99,15 @@ public final class BrokerCodec {
     public static final int HELLO_STATE = 0x038D;
     /** How a verification ended: {@link Message#outcome}. */
     public static final int HELLO_RESULT = 0x038E;
+    /**
+     * An account manager request for the caller (ADR 0181): {@link Message#data}
+     * is an andruna_ipc::account request; ACCOUNT_REPLY.
+     */
+    public static final int ACCOUNT = 0x037A;
+    /** An andruna_ipc::account response in {@link Message#data}. */
+    public static final int ACCOUNT_REPLY = 0x0394;
+    /** The accounts sysd keeps changed without a call (the user signed out). */
+    public static final int ACCOUNTS_CHANGED = 0x03C4;
 
     /** Windows Hello availability and outcome codes (andruna_ipc::broker::hello). */
     public static final int HELLO_AVAILABLE = 0;
@@ -437,8 +446,10 @@ public final class BrokerCodec {
                     .u64(m.secureUserId);
             case HELLO_RESULT -> w.u8(m.outcome);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
-            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY -> w.bytes(m.data);
-            case BLUETOOTH, SENSOR -> w.caller(m.caller).bytes(m.data);
+            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY ->
+                    w.bytes(m.data);
+            case BLUETOOTH, SENSOR, ACCOUNT -> w.caller(m.caller).bytes(m.data);
+            case ACCOUNTS_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
             case LOCATION -> w.caller(m.caller).u8(m.locationMode).bool(m.satellite)
                     .u32(m.maxAgeMs).u32(m.timeoutMs);
@@ -705,11 +716,13 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
-            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY -> m.data = r.bytes();
-            case BLUETOOTH, SENSOR -> {
+            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY ->
+                    m.data = r.bytes();
+            case BLUETOOTH, SENSOR, ACCOUNT -> {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
+            case ACCOUNTS_CHANGED -> { }
             case PERM_REQUEST -> {
                 m.caller = r.caller();
                 m.permissions = r.strs();

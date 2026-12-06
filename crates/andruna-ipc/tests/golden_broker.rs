@@ -5,10 +5,11 @@
 //! `ANDRUNA_BLESS=1 cargo test -p andruna-ipc --test golden_broker`
 //! rewrites it after an intended change.
 
+use andruna_ipc::account;
 use andruna_ipc::broker::{
     Call, Caller, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Fix, Grant, HelloState,
-    LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, decode_single, doc_flags,
-    fix_source, hello,
+    LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, Secret, decode_single,
+    doc_flags, fix_source, hello,
 };
 
 const PATH: &str = "tests/golden/v1-broker.txt";
@@ -424,6 +425,31 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             "reply.error",
             24,
             Message::Reply(Reply::error(ErrorCode::Denied, "no grant")),
+        ),
+        (
+            "call.account",
+            60,
+            Message::Call(Call::Account {
+                caller: c.clone(),
+                request: account::Request::Token {
+                    account: account::Account::new("user@example.org", "com.google"),
+                    token_type: "oauth2:email".into(),
+                    package: "com.example.notes".into(),
+                }
+                .encode(),
+            }),
+        ),
+        (
+            "reply.account",
+            60,
+            Message::Reply(Reply::Account(
+                account::Response::Value(Some(Secret::from("ya29.made-up-token"))).encode(),
+            )),
+        ),
+        (
+            "notice.accounts_changed",
+            0,
+            Message::Notice(Notice::AccountsChanged),
         ),
         (
             "notice.clip_changed",
