@@ -70,6 +70,13 @@ public static class SysdWire
         public const ushort GetInstallerSource = 0x0070;
         public const ushort SetInstallerSource = 0x0071;
 
+        // 0x0080..=0x008F: the Google account and the Google services tier (ADR 0181).
+        public const ushort GetGoogleAccount = 0x0080;
+        public const ushort BeginGoogleSignIn = 0x0081;
+        public const ushort CancelGoogleSignIn = 0x0082;
+        public const ushort GoogleSignOut = 0x0083;
+        public const ushort WaitGoogleAccount = 0x0084;
+
         public const ushort Pong = 0x8001;
         public const ushort StatusReply = 0x8002;
         public const ushort Started = 0x8003;
@@ -94,6 +101,7 @@ public static class SysdWire
         public const ushort InstallProgress = 0x8061;
         public const ushort InstallCancelNoted = 0x8062;
         public const ushort InstallerSource = 0x8070;
+        public const ushort GoogleAccount = 0x8080;
         public const ushort Error = 0x80FF;
     }
 
@@ -141,6 +149,10 @@ public static class SysdWire
                 break;
             case Kind.CancelInstall:
                 w.U64(request.InstallId);
+                break;
+            case Kind.WaitGoogleAccount:
+                w.U32(request.Sequence);
+                w.U32(request.TimeoutMs);
                 break;
             case Kind.GetInstallerSource:
                 w.Str(request.Package ?? string.Empty);
@@ -277,6 +289,7 @@ public static class SysdWire
             Kind.InstallCancelNoted => new SysdResponse.InstallCancelNoted(r.Bool()),
             Kind.InstallerSource => new SysdResponse.InstallerSource(new InstallerSourceInfo(
                 (InstallerChoice)r.U8(), r.Bool(), r.U64(), r.Str())),
+            Kind.GoogleAccount => new SysdResponse.GoogleAccount(r.GoogleAccount()),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
         };
@@ -634,6 +647,18 @@ public static class SysdWire
             return new DialogBatch(cancelled, dialog);
         }
 
+        /// <summary>The GoogleAccount body (0x8080); an empty picture is none.</summary>
+        public GoogleAccountState GoogleAccount()
+        {
+            var seq = U32();
+            var tier = (GoogleTier)U8();
+            var signIn = (GoogleSignInState)U8();
+            var outcome = (GoogleSignInOutcome)U8();
+            var email = Str();
+            var avatar = Bytes();
+            return new GoogleAccountState(seq, tier, signIn, outcome, email, avatar.Length > 0 ? new PngImage(avatar) : null, Str());
+        }
+
         public ManualLocation? Manual() => Bool() ? new ManualLocation(I32(), I32(), U32(), Str()) : null;
 
         public PickOutcome PickOutcome()
@@ -719,7 +744,7 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     /// <summary>WaitInstall and CancelInstall: the install's handle.</summary>
     public ulong InstallId { get; init; }
 
-    /// <summary>WaitInstall: the sequence number of the last progress seen (0 for none).</summary>
+    /// <summary>WaitInstall: the sequence number of the last progress seen (0 for none); WaitGoogleAccount: the last state's.</summary>
     public uint Sequence { get; init; }
 
     /// <summary>SetInstallerSource: the user's choice.</summary>
@@ -794,6 +819,22 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest FinishPicker(ulong id, IReadOnlyList<string> paths) =>
         new(SysdWire.Kind.FinishPicker) { DialogId = id, Paths = paths };
+
+    /// <summary>The Google account and tier (GetGoogleAccount, 0x0080).</summary>
+    public static SysdRequest GetGoogleAccount { get; } = new(SysdWire.Kind.GetGoogleAccount);
+
+    /// <summary>Opens Google's sign-in page (BeginGoogleSignIn, 0x0081).</summary>
+    public static SysdRequest BeginGoogleSignIn { get; } = new(SysdWire.Kind.BeginGoogleSignIn);
+
+    /// <summary>Closes the running sign-in (CancelGoogleSignIn, 0x0082).</summary>
+    public static SysdRequest CancelGoogleSignIn { get; } = new(SysdWire.Kind.CancelGoogleSignIn);
+
+    /// <summary>Removes the account and turns microG off (GoogleSignOut, 0x0083).</summary>
+    public static SysdRequest GoogleSignOut { get; } = new(SysdWire.Kind.GoogleSignOut);
+
+    /// <summary>The state once its sequence number is past <paramref name="after"/>, or after the timeout (WaitGoogleAccount, 0x0084).</summary>
+    public static SysdRequest WaitGoogleAccount(uint after, uint timeoutMs) =>
+        new(SysdWire.Kind.WaitGoogleAccount) { Sequence = after, TimeoutMs = timeoutMs };
 
     /// <summary>What Windows can tell, and the locations chosen for <paramref name="package"/> and all apps.</summary>
     public static SysdRequest GetLocationSettings(string package) => new(SysdWire.Kind.GetLocationSettings, package);
@@ -874,6 +915,9 @@ public abstract record SysdResponse
 
     /// <summary>GetInstallerSource's and SetInstallerSource's answer (0x8070).</summary>
     public sealed record InstallerSource(InstallerSourceInfo Value) : SysdResponse;
+
+    /// <summary>The answer to every Google account request (0x8080).</summary>
+    public sealed record GoogleAccount(GoogleAccountState Value) : SysdResponse;
 
     public sealed record Error(SysdErrorCode Code, string Message) : SysdResponse;
 }

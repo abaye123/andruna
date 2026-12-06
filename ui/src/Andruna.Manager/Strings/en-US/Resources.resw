@@ -24,6 +24,141 @@
   <data name="NavSettings" xml:space="preserve">
     <value>Settings</value>
   </data>
+  <data name="NavGoogle" xml:space="preserve">
+    <value>Google</value>
+  </data>
+  <data name="GoogleTitle" xml:space="preserve">
+    <value>Google services</value>
+  </data>
+  <data name="GoogleIntro" xml:space="preserve">
+    <value>Many apps use Google's services to sign in, receive messages and check their licence. You choose how much of them Andruna offers.</value>
+  </data>
+  <data name="GoogleCurrentHeader" xml:space="preserve">
+    <value>What runs now</value>
+  </data>
+  <data name="GoogleTierNoneTitle" xml:space="preserve">
+    <value>No Google services</value>
+  </data>
+  <data name="GoogleTierNoneDescription" xml:space="preserve">
+    <value>Apps see no Google services, as on a phone without them. Apps that don't need them work as usual. Sign in with a Google account to turn on microG.</value>
+  </data>
+  <data name="GoogleTierMicroGTitle" xml:space="preserve">
+    <value>microG</value>
+  </data>
+  <data name="GoogleTierMicroGDescription" xml:space="preserve">
+    <value>microG, free software that stands in for Google's services, runs for your apps. They can sign in with Google, receive push messages, check their licence and use fused location.</value>
+  </data>
+  <data name="GoogleAccountHeader" xml:space="preserve">
+    <value>Account</value>
+  </data>
+  <data name="GoogleSignInTitle" xml:space="preserve">
+    <value>Sign in with a Google account</value>
+  </data>
+  <data name="GoogleSignInDescription" xml:space="preserve">
+    <value>Google's own sign-in page opens in a window. Your password goes only to Google; Andruna never sees it.</value>
+  </data>
+  <data name="GoogleSignInButton" xml:space="preserve">
+    <value>Sign in</value>
+  </data>
+  <data name="GoogleSigningIn" xml:space="preserve">
+    <value>Google's sign-in page is open. Finish signing in there, or cancel.</value>
+  </data>
+  <data name="GoogleCancelSignInButton" xml:space="preserve">
+    <value>Cancel sign-in</value>
+  </data>
+  <data name="GoogleSignedInAsFormat" xml:space="preserve">
+    <value>Signed in as &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="GoogleSignedInDescription" xml:space="preserve">
+    <value>Apps that use Google's services get this account through microG.</value>
+  </data>
+  <data name="GoogleSignOutButton" xml:space="preserve">
+    <value>Sign out</value>
+  </data>
+  <data name="GoogleOpenMicroGSettings" xml:space="preserve">
+    <value>Open microG settings</value>
+  </data>
+  <data name="GoogleSignOutConfirmTitle" xml:space="preserve">
+    <value>Sign out of Google?</value>
+  </data>
+  <data name="GoogleSignOutConfirmMessage" xml:space="preserve">
+    <value>Andruna removes the account and its sign-in from this PC and turns microG off. Apps that use the account lose it until you sign in again.</value>
+  </data>
+  <data name="GoogleSignInCancelled" xml:space="preserve">
+    <value>The sign-in was cancelled.</value>
+  </data>
+  <data name="GoogleSignInFailedTitle" xml:space="preserve">
+    <value>The sign-in didn't finish</value>
+  </data>
+  <data name="GoogleSignInFailedMessage" xml:space="preserve">
+    <value>Try again. If it keeps failing, report a problem from Diagnostics.</value>
+  </data>
+  <data name="GoogleSignInUnavailableTitle" xml:space="preserve">
+    <value>Sign-in isn't available</value>
+  </data>
+  <data name="GoogleSignInUnavailableMessage" xml:space="preserve">
+    <value>This installation of Andruna can't sign in to Google. Reinstalling Andruna may help.</value>
+  </data>
+  <data name="GoogleReasonFormat" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; Reason: &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="GoogleNotSupportedTitle" xml:space="preserve">
+    <value>Not available in this version</value>
+  </data>
+  <data name="GoogleNotSupportedMessage" xml:space="preserve">
+    <value>This version of the Andruna service can't sign in to Google yet. Update Andruna to use Google's services.</value>
+  </data>
+  <data name="GoogleOpenMicroGFailedTitle" xml:space="preserve">
+    <value>microG settings couldn't be opened</value>
+  </data>
+  <data name="GoogleOpenMicroGFailedFormat" xml:space="preserve">
+    <value>Andruna couldn't start microG (&#x2068;{0}&#x2069;).</value>
+  </data>
+  <data name="GoogleLaterHeader" xml:space="preserve">
+    <value>Later</value>
+  </data>
+  <data name="GoogleTierGoogleTitle" xml:space="preserve">
+    <value>Google's own services</value>
+  </data>
+  <data name="GoogleTierGoogleLabel" xml:space="preserve">
+    <value>Later, experimental</value>
+  </data>
+  <data name="GoogleTierGoogleDescription" xml:space="preserve">
+    <value>Google Play services and the Play Store, which you download yourself, for apps that need Google's own services. Planned for a later version as an experimental option.</value>
+  </data>
+  <data name="GoogleNeverHeader" xml:space="preserve">
+    <value>Not available with any choice</value>
+  </data>
+  <data name="GoogleNeverIntro" xml:space="preserve">
+    <value>These Google features don't work in Andruna, with or without a Google account. Apps that rely on them, most banking and payment apps among them, will refuse to run or will offer less.</value>
+  </data>
+  <data name="GoogleNeverIntegrityTitle" xml:space="preserve">
+    <value>Play Integrity and SafetyNet</value>
+  </data>
+  <data name="GoogleNeverIntegrityText" xml:space="preserve">
+    <value>Apps use these to ask Google whether the device is a phone Google approved. Andruna runs apps on a PC and doesn't pretend to be such a phone, so apps are told the check isn't available.</value>
+  </data>
+  <data name="GoogleNeverPlayProtectTitle" xml:space="preserve">
+    <value>Play Protect certification</value>
+  </data>
+  <data name="GoogleNeverPlayProtectText" xml:space="preserve">
+    <value>Google grants it only to devices that passed its own tests. Andruna isn't such a device and never claims to be.</value>
+  </data>
+  <data name="GoogleNeverBillingTitle" xml:space="preserve">
+    <value>Play Billing</value>
+  </data>
+  <data name="GoogleNeverBillingText" xml:space="preserve">
+    <value>Purchases inside apps through Google Play need Google's own services on a device Google approved. Apps are told billing isn't available.</value>
+  </data>
+  <data name="GoogleNeverWidevineTitle" xml:space="preserve">
+    <value>Widevine</value>
+  </data>
+  <data name="GoogleNeverWidevineText" xml:space="preserve">
+    <value>Streaming apps use it to play protected videos. Its keys come only with devices Google approved, so protected videos don't play.</value>
+  </data>
+  <data name="GooglePrivacyNote" xml:space="preserve">
+    <value>Andruna sends nothing to Google on its own. Only when you sign in does Google's page receive what you type into it; microG then talks to Google for the apps that use it.</value>
+  </data>
   <data name="NavStarOnGitHub" xml:space="preserve">
     <value>Star us on GitHub</value>
   </data>

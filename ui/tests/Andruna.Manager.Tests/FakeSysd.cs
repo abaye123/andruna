@@ -403,6 +403,18 @@ internal static class TestWire
                 U64(src.VersionCode);
                 Str(src.Signers);
                 break;
+            case SysdResponse.GoogleAccount { Value: var g }:
+                kind = SysdWire.Kind.GoogleAccount;
+                U32(g.Sequence);
+                body.Add((byte)g.Tier);
+                body.Add((byte)g.SignIn);
+                body.Add((byte)g.Outcome);
+                Str(g.Email);
+                var avatar = g.Avatar?.Bytes ?? [];
+                U32((uint)avatar.Length);
+                body.AddRange(avatar);
+                Str(g.Message);
+                break;
             case SysdResponse.Error e:
                 kind = SysdWire.Kind.Error;
                 U16((ushort)e.Code);
@@ -567,6 +579,7 @@ internal static class TestWire
             SysdWire.Kind.InstallPackage or SysdWire.Kind.BeginInstall => new SysdRequest(kind) { Paths = Strs() },
             SysdWire.Kind.WaitInstall => new SysdRequest(kind) { InstallId = U64(), Sequence = U32(), TimeoutMs = U32() },
             SysdWire.Kind.CancelInstall => new SysdRequest(kind) { InstallId = U64() },
+            SysdWire.Kind.WaitGoogleAccount => new SysdRequest(kind) { Sequence = U32(), TimeoutMs = U32() },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },

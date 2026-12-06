@@ -1093,3 +1093,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   removed by `cargo xtask clean-profiles --apply` or `s7 cleanup`. The
   proper fix: one shared test-directory helper (a small dev-only crate)
   used by every crate's tests. (p6-profile-ledger, ADR 0162)
+- **Google wire goldens copied into the manager's tests** - the Rust
+  goldens `crates/andruna-ipc/tests/golden/v1-google.txt` come with the
+  account store (gms/account-store); until that lands,
+  `ui/tests/Andruna.Manager.Tests/GoogleWireTests.cs` holds the same lines
+  and checks them against the file only when it exists. Proper: read the
+  file, as `GoldenWireTests` does, once it is on main. (gms/manager-page)
+- **Google page not in the manager end-to-end run** - the page is checked
+  by view model tests against a test sysd and by screenshots; the CI
+  manager end-to-end run uses a sysd without the Google account requests.
+  Proper: a step in `tests/manager-e2e/run.ps1` that opens the page and
+  checks the tier once sysd answers them. (gms/manager-page)

@@ -20,10 +20,10 @@
   this setting. If a report cannot be sent, the Andruna app tries again
   the next time it starts, at most three times. This is part of the
   [terms](terms.md) the installer shows.
-- **No other connections of its own**, except two you start yourself.
+- **No other connections of its own**, except the ones you start yourself.
   The Andruna app and the Andruna service do not connect to the internet:
-  no update checks, no accounts, no advertising. (This version has no
-  automatic updates and no Google services.) The exceptions:
+  no update checks, no advertising. (This version has no automatic
+  updates.) The exceptions:
   - When you choose a location by hand and open the map, the Andruna app
     loads the map's pictures from OpenStreetMap while you look at it, so
     OpenStreetMap sees your internet address and the area you look at.
@@ -35,6 +35,15 @@
     service sees your internet address (it uses it only to limit how many
     reports one network sends, for an hour). See
     [Reporting a problem](reporting-problems.md).
+  - When you choose **Sign in** on the **Google** page, Google's own
+    sign-in page opens and receives what you type into it, as on any
+    Google sign-in; Andruna never sees your password. Andruna keeps the
+    account's sign-in on this PC only, protected by Windows. After that,
+    microG (which runs only while you are signed in) talks to Google for
+    the apps that use Google's services, as Google Play services would
+    on a phone. Without a sign-in nothing is sent to Google, and Andruna
+    sends nothing to Google of its own. **Sign out** removes the account
+    and its sign-in from this PC and turns microG off.
 - **Apps you install** may use the network if they declare Android's
   Internet permission. What they send is up to them and their developer's
   privacy policy. Andruna's isolation keeps them away from your files and
@@ -106,7 +115,9 @@ services/report-worker, rate limit keys in src/report.js rateLimits); the
 automatic installer report: ADR 0174 and docs/spec/06-compatibility-policy.md
 "Installer of record set by the user" (worker POST /installer, the
 manager's queue of at most 3 attempts); docs/spec/01-product.md M-5 (telemetry off by default); self-update:
-roadmap phase 8; Google services: roadmap phase 7; INTERNET capability:
+roadmap phase 8; Google services: roadmap phase 7, docs/spec/07-google-services.md
+(sign-in page: ADR 0180; the account store in sysd, encrypted with DPAPI: ADR 0181;
+the manager's Google page: ui/src/Andruna.Manager/Pages/GooglePage.xaml); INTERNET capability:
 crates/andruna-sysd/src/appcontainer/mod.rs capabilities_for. The promise
 in the last paragraph follows 01-product.md M-5 (off by default); the
 maintainer should confirm it (preview checklist, open questions).

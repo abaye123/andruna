@@ -120,7 +120,7 @@ public interface IDialogClient
 /// BUILTIN\Administrators, while sysd names the user SID as the owner, so an
 /// elevated manager would reject its own sysd.
 /// </remarks>
-public sealed class SysdClient : ISysdClient, IDialogClient, IDisposable
+public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClient, IDisposable
 {
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;
@@ -256,6 +256,31 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IDisposable
     {
         var r = await RequestAsync(SysdRequest.SetManualLocation(package, location), ct).ConfigureAwait(false);
         return r.Value is SysdResponse.ManualLocationSet ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
+    }
+
+    public Task<SysdResult<GoogleAccountState>> GetGoogleAccountAsync(CancellationToken ct = default) =>
+        GoogleAsync(SysdRequest.GetGoogleAccount, null, ct);
+
+    public Task<SysdResult<GoogleAccountState>> BeginGoogleSignInAsync(CancellationToken ct = default) =>
+        GoogleAsync(SysdRequest.BeginGoogleSignIn, null, ct);
+
+    public Task<SysdResult<GoogleAccountState>> CancelGoogleSignInAsync(CancellationToken ct = default) =>
+        GoogleAsync(SysdRequest.CancelGoogleSignIn, null, ct);
+
+    public Task<SysdResult<GoogleAccountState>> GoogleSignOutAsync(CancellationToken ct = default) =>
+        GoogleAsync(SysdRequest.GoogleSignOut, null, ct);
+
+    public Task<SysdResult<GoogleAccountState>> WaitGoogleAccountAsync(uint after, uint timeoutMs, CancellationToken ct = default)
+    {
+        // The answer may take the whole wait; the call timeout comes on top.
+        timeoutMs = Math.Min(timeoutMs, IGoogleAccountClient.MaxWaitMs);
+        return GoogleAsync(SysdRequest.WaitGoogleAccount(after, timeoutMs), TimeSpan.FromMilliseconds(timeoutMs) + _callTimeout, ct);
+    }
+
+    private async Task<SysdResult<GoogleAccountState>> GoogleAsync(SysdRequest request, TimeSpan? timeout, CancellationToken ct)
+    {
+        var r = await RequestAsync(request, ct, timeout).ConfigureAwait(false);
+        return r.Value is SysdResponse.GoogleAccount g ? SysdResult<GoogleAccountState>.Ok(g.Value) : Unexpected<GoogleAccountState>(r);
     }
 
     public async Task<SysdResult<MissingFunctionReport>> GetMissingFunctionsAsync(string package, CancellationToken ct = default)

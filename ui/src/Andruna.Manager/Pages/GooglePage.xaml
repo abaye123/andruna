@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Andruna.Manager.Pages.GooglePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:l="using:Andruna.Manager.Localization"
+    xmlns:local="using:Andruna.Manager.Pages">
+
+    <ScrollViewer>
+        <!-- The grid fills the viewport and centers the width-limited panel: centered by the scroll
+             presenter itself, the panel moved past the left edge in right-to-left layout. -->
+        <Grid>
+        <StackPanel Padding="36,20,36,36" MaxWidth="1000" HorizontalAlignment="Stretch">
+            <TextBlock Text="{l:Str Key=GoogleTitle}" Style="{StaticResource TitleTextBlockStyle}" />
+            <TextBlock Text="{l:Str Key=GoogleIntro}" Margin="0,8,0,0" TextWrapping="Wrap" />
+
+            <InfoBar Margin="0,16,0,0" IsOpen="{x:Bind Vm.HasProblem, Mode=OneWay}" Severity="Error" IsClosable="False"
+                     Title="{x:Bind Vm.ProblemTitle, Mode=OneWay}" Message="{x:Bind Vm.ProblemMessage, Mode=OneWay}" />
+            <InfoBar Margin="0,16,0,0" IsOpen="{x:Bind Vm.HasNotice, Mode=OneWay}" Severity="Informational" IsClosable="False"
+                     Message="{x:Bind Vm.Notice, Mode=OneWay}" />
+
+            <!-- The tier: what sysd reports, in plain words. -->
+            <TextBlock Text="{l:Str Key=GoogleCurrentHeader}" Style="{StaticResource SectionHeaderStyle}" />
+            <Border Style="{StaticResource CardStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE753;" FontSize="20" VerticalAlignment="Top" Margin="0,2,0,0" />
+                    <StackPanel Grid.Column="1" Spacing="2">
+                        <TextBlock Text="{x:Bind Vm.TierTitle, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock Text="{x:Bind Vm.TierDescription, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- The account: sign in, the sign-in in progress, or the account signed in. -->
+            <TextBlock Text="{l:Str Key=GoogleAccountHeader}" Style="{StaticResource SectionHeaderStyle}" />
+            <StackPanel Spacing="4">
+                <Border Style="{StaticResource CardStyle}" Visibility="{x:Bind local:Ui.Visible(Vm.ShowSignIn), Mode=OneWay}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE77B;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=GoogleSignInTitle}" TextWrapping="Wrap" />
+                            <TextBlock Text="{l:Str Key=GoogleSignInDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="2" VerticalAlignment="Center" MinWidth="120" Style="{StaticResource AccentButtonStyle}"
+                                Content="{l:Str Key=GoogleSignInButton}" IsEnabled="{x:Bind Vm.CanSignIn, Mode=OneWay}"
+                                Click="OnSignInClick" />
+                    </Grid>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Visibility="{x:Bind local:Ui.Visible(Vm.IsSigningIn), Mode=OneWay}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ProgressRing Width="20" Height="20" IsActive="{x:Bind Vm.IsSigningIn, Mode=OneWay}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{l:Str Key=GoogleSigningIn}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" VerticalAlignment="Center" Content="{l:Str Key=GoogleCancelSignInButton}"
+                                IsEnabled="{x:Bind Vm.CanCancelSignIn, Mode=OneWay}" Click="OnCancelSignInClick" />
+                    </Grid>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Visibility="{x:Bind local:Ui.Visible(Vm.ShowAccount), Mode=OneWay}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE77B;" FontSize="20" VerticalAlignment="Top" Margin="0,2,0,0" />
+                        <StackPanel Grid.Column="1" Spacing="2">
+                            <TextBlock Text="{x:Bind Vm.AccountText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            <TextBlock Text="{l:Str Key=GoogleSignedInDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            <HyperlinkButton Margin="-12,4,0,0" Padding="12,4" Content="{l:Str Key=GoogleOpenMicroGSettings}"
+                                             Click="OnOpenMicroGClick" />
+                        </StackPanel>
+                        <Button Grid.Column="2" VerticalAlignment="Top" MinWidth="120" Content="{l:Str Key=GoogleSignOutButton}"
+                                IsEnabled="{x:Bind Vm.CanSignOut, Mode=OneWay}" Click="OnSignOutClick" />
+                    </Grid>
+                </Border>
+
+                <TextBlock Text="{l:Str Key=GooglePrivacyNote}" Margin="0,4,0,0" Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Tier 2: shown so the choice is known, never selectable in this version. -->
+            <TextBlock Text="{l:Str Key=GoogleLaterHeader}" Style="{StaticResource SectionHeaderStyle}" />
+            <Border Style="{StaticResource CardStyle}">
+                <Grid ColumnSpacing="16" Opacity="0.6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE7B8;" FontSize="20" VerticalAlignment="Top" Margin="0,2,0,0" />
+                    <StackPanel Grid.Column="1" Spacing="2">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="{l:Str Key=GoogleTierGoogleTitle}" VerticalAlignment="Center" />
+                            <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                <TextBlock Text="{l:Str Key=GoogleTierGoogleLabel}" Style="{StaticResource CaptionTextBlockStyle}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Text="{l:Str Key=GoogleTierGoogleDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent=""
+                                  IsOn="False" IsEnabled="False" AutomationProperties.Name="{l:Str Key=GoogleTierGoogleTitle}" />
+                </Grid>
+            </Border>
+
+            <!-- What no tier offers. Fixed text: it does not depend on anything sysd reports. -->
+            <TextBlock Text="{l:Str Key=GoogleNeverHeader}" Style="{StaticResource SectionHeaderStyle}" />
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{l:Str Key=GoogleNeverIntro}" TextWrapping="Wrap" />
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{l:Str Key=GoogleNeverIntegrityTitle}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock Text="{l:Str Key=GoogleNeverIntegrityText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{l:Str Key=GoogleNeverPlayProtectTitle}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock Text="{l:Str Key=GoogleNeverPlayProtectText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{l:Str Key=GoogleNeverBillingTitle}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock Text="{l:Str Key=GoogleNeverBillingText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{l:Str Key=GoogleNeverWidevineTitle}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock Text="{l:Str Key=GoogleNeverWidevineText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Page>

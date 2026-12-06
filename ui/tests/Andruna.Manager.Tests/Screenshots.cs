@@ -86,6 +86,9 @@ public class Screenshots
 
         var crashSent = 1;
 
+        // The Google account (ADR 0181): none at first; signed in for the google-signed-in images.
+        using var google = new FakeGoogleAccount();
+
         // The system dialog the next WaitDialog hands out (sysd's dialog queue), once.
         DialogBody? nextDialog = null;
         byte[] Dialog(uint id, SysdRequest req)
@@ -103,7 +106,7 @@ public class Screenshots
             return TestWire.Encode(new SysdResponse.Dialogs(new DialogBatch([], dialog)), id);
         }
 
-        byte[]? Handle(uint id, SysdRequest req) => req.Kind switch
+        byte[]? Handle(uint id, SysdRequest req) => google.Answer(id, req) ?? req.Kind switch
         {
             SysdWire.Kind.WaitDialog => Dialog(id, req),
             SysdWire.Kind.DialogShown => TestWire.Encode(new SysdResponse.DialogShownNoted(), id),
@@ -146,6 +149,7 @@ public class Screenshots
                 foreach (var (name, args) in new (string, string[])[]
                          {
                              ("library", ["--page", "library"]),
+                             ("google", ["--page", "google"]),
                              ("app", ["--app", "com.example.notes"]),
                              ("install", ["--install", apk]),
                              ("install-many", ["--install", bigApk]),
@@ -156,6 +160,13 @@ public class Screenshots
                 {
                     Run(args, settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"{name}-{suffix}.png"));
                 }
+
+                // The Google page with an account signed in: microG, the address, the link to its settings.
+                google.FinishSignIn("someone@example.org");
+                Run(["--page", "google"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"google-signed-in-{suffix}.png"));
+                Run(["--page", "google"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"narrow-google-signed-in-{suffix}.png"),
+                    new Dictionary<string, string> { ["ANDRUNA_MANAGER_DEBUG_WIDTH"] = "640" });
+                google.Change(s => s with { Tier = GoogleTier.None, Outcome = GoogleSignInOutcome.None, Email = string.Empty });
 
                 // The library as a list (the view choice is kept in the settings file).
                 var listSettings = Path.Combine(work, $"settings-list-{suffix}.json");
@@ -231,6 +242,8 @@ public class Screenshots
             }
         }
 
+        // Ends the Google account's waits, so the test sysd stops at once.
+        google.Dispose();
         Directory.Delete(work, recursive: true);
     }
 
