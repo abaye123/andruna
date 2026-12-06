@@ -393,6 +393,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stops loopback or the microphone (measured, ADR 0114). Proper: a
   package identity per app (ADR 0114, option 2), measured for whether
   the audio service then refuses both. (ADR 0114, ADR 0134)
+- **Microphone setting read from the consent store** - sysd reads
+  Windows' microphone privacy switches from the capability access
+  manager's registry values (ADR 0176), a layout Windows does not
+  document; if it changes, the check reads "no entry" and only the audio
+  engine's own refusal applies. The use notice is a Windows notification
+  shown by the management app (none when the manager does not run).
+  Proper: a supported API for the desktop-app consent when Windows offers
+  one, and a notice drawn by sysd itself. (`crates/andruna-media/src/privacy.rs`,
+  ADR 0176)
 - **Capture gaps** - not implemented on the brokered capture (ADR 0134):
   AudioRecord marker and periodic position events (the values are kept,
   no event is sent), a preferred input other than the default, the

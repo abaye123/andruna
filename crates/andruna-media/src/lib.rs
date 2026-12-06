@@ -70,6 +70,7 @@ pub mod host_codec;
 pub mod mformat;
 pub mod mtype;
 pub mod oggdec;
+pub mod privacy;
 pub mod pump;
 pub mod remote;
 pub mod ring;
