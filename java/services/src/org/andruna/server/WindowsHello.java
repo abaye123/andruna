@@ -22,6 +22,8 @@ public final class WindowsHello {
     private long mStateAt;
     /** elapsedRealtime of the last verification in this system server, or -1. */
     private volatile long mLastVerified = -1;
+    /** The last secure user id sysd gave, for moments it cannot be asked. */
+    private volatile long mLastSecureUserId;
 
     public WindowsHello(Control control) {
         mControl = control;
@@ -89,10 +91,18 @@ public final class WindowsHello {
         return state().availability == BrokerCodec.HELLO_AVAILABLE;
     }
 
-    /** The user's secure id, 0 while Windows Hello cannot verify the user. */
+    /**
+     * The user's secure id: 0 without a Windows Hello PIN (sysd decides);
+     * the last known one while sysd cannot be asked
+     * ({@link BiometricRules#secureUserId}).
+     */
     public long secureUserId() {
         BrokerCodec.Message s = state();
-        return s.availability == BrokerCodec.HELLO_AVAILABLE ? s.secureUserId : 0;
+        long sid = BiometricRules.secureUserId(s.availability, s.secureUserId, mLastSecureUserId);
+        if (sid != 0) {
+            mLastSecureUserId = sid;
+        }
+        return sid;
     }
 
     /**

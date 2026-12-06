@@ -153,6 +153,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Control mControl;
     private Pickers mPickers;
     private PermissionRequests mPermissionRequests;
+    private ConfirmCredential mConfirmCredential;
     private Packages mPackages;
     private OtherApps mOtherApps;
 
@@ -206,6 +207,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mPermissionRequests = requests;
     }
 
+    /** Answers KeyguardManager's credential confirmation with Windows Hello (ADR 0169). */
+    void setConfirmCredential(ConfirmCredential confirm) {
+        mConfirmCredential = confirm;
+    }
+
     @Override
     public int startActivity(IApplicationThread caller, String callingPackage,
             String callingFeatureId, Intent intent, String resolvedType, IBinder resultTo,
@@ -225,6 +231,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
                     : null;
             return mPermissionRequests.startAllFiles(callingPackage, intent, source,
+                    result != null && result.uid == uid ? result : null, resultWho,
+                    requestCode);
+        }
+        if (mConfirmCredential != null && ConfirmCredential.matches(intent)) {
+            ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
+                    : null;
+            return mConfirmCredential.start(intent, source,
                     result != null && result.uid == uid ? result : null, resultWho,
                     requestCode);
         }

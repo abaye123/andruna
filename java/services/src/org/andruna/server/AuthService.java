@@ -161,17 +161,7 @@ public final class AuthService extends UnsupportedIAuthService {
 
     /** The text of Windows Hello's dialog: the prompt's title and description. */
     static String message(PromptInfo p) {
-        StringBuilder sb = new StringBuilder();
-        for (CharSequence c : new CharSequence[] {p.getTitle(), p.getSubtitle(),
-                p.getDescription()}) {
-            if (c != null && c.length() > 0) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
-                sb.append(c);
-            }
-        }
-        return sb.toString();
+        return BiometricRules.dialogText(p.getTitle(), p.getSubtitle(), p.getDescription());
     }
 
     private static void error(IBiometricServiceReceiver receiver, int error) {

@@ -757,7 +757,8 @@ fn refused_parameters_and_limits() {
         ks.generate(A, "rr", &rr, false).unwrap_err().code,
         error::ROLLBACK_RESISTANCE_UNAVAILABLE
     );
-    // A key bound to a secure user id that is not the user's.
+    // A key bound to a secure user id that is not the user's: no
+    // verification can unlock it.
     let mut auth = aes_params(128, block_mode::CBC, padding::PKCS7);
     auth.retain(|p| p.tag != tag::NO_AUTH_REQUIRED);
     auth.push(KeyParam::long(tag::USER_SECURE_ID, 42));
@@ -771,7 +772,7 @@ fn refused_parameters_and_limits() {
     ks.record_user_auth(now_ms());
     assert_eq!(
         ks.begin(A, &alias("auth"), &enc).unwrap_err().code,
-        error::KEY_USER_NOT_AUTHENTICATED
+        error::KEY_PERMANENTLY_INVALIDATED
     );
     // Validity dates.
     let mut expired = aes_params(128, block_mode::CBC, padding::PKCS7);
@@ -1017,6 +1018,146 @@ fn per_use_keys_need_a_verification_for_each_operation() {
         Response::Started(s) => assert!(s.challenge.is_some()),
         other => panic!("{other:?}"),
     }
+}
+
+/// What `BiometricPrompt.CryptoObject` unlocks besides a `Cipher`: a
+/// `Signature` (EC) and a `Mac` (HMAC) of a key for every use, each
+/// operation with its own challenge (ADR 0169).
+#[test]
+fn per_use_signature_and_mac_keys_need_a_verification() {
+    let t = open("auth-sign-mac", Choice::Software).unwrap();
+    let ks = t.ks();
+    let sid = ks.user_secure_id();
+    let bound = |mut p: Vec<KeyParam>| {
+        p.push(KeyParam::long(tag::USER_SECURE_ID, sid as i64));
+        p.push(int(
+            tag::USER_AUTH_TYPE,
+            authenticator::PASSWORD | authenticator::FINGERPRINT,
+        ));
+        p
+    };
+    ks.generate(
+        A,
+        "sig",
+        &bound(vec![
+            int(tag::ALGORITHM, algorithm::EC),
+            int(tag::EC_CURVE, ec_curve::P_256),
+            int(tag::PURPOSE, purpose::SIGN),
+            int(tag::DIGEST, digest::SHA_2_256),
+        ]),
+        false,
+    )
+    .unwrap();
+    ks.generate(
+        A,
+        "mac",
+        &bound(vec![
+            int(tag::ALGORITHM, algorithm::HMAC),
+            int(tag::KEY_SIZE, 256),
+            int(tag::PURPOSE, purpose::SIGN),
+            int(tag::DIGEST, digest::SHA_2_256),
+            int(tag::MIN_MAC_LENGTH, 128),
+        ]),
+        false,
+    )
+    .unwrap();
+    let sign = [
+        int(tag::PURPOSE, purpose::SIGN),
+        int(tag::DIGEST, digest::SHA_2_256),
+    ];
+    let mac = [
+        int(tag::PURPOSE, purpose::SIGN),
+        int(tag::DIGEST, digest::SHA_2_256),
+        int(tag::MAC_LENGTH, 256),
+    ];
+    for (name, params) in [("sig", &sign[..]), ("mac", &mac[..])] {
+        // Without a verification for its challenge the operation fails.
+        let s = ks.begin(A, &alias(name), params).unwrap();
+        assert!(s.challenge.is_some(), "{name}");
+        assert_eq!(
+            ks.update(A, s.op, b"message").unwrap_err().code,
+            error::KEY_USER_NOT_AUTHENTICATED,
+            "{name}"
+        );
+        // With one it signs.
+        let s = ks.begin(A, &alias(name), params).unwrap();
+        assert!(ks.authorize_challenge(A, s.challenge.unwrap()), "{name}");
+        ks.update(A, s.op, b"message").unwrap();
+        let out = ks.finish(A, s.op, b"", None).unwrap();
+        assert!(!out.is_empty(), "{name}");
+    }
+}
+
+/// Removing the Windows Hello PIN invalidates every key bound to the
+/// user's authentication for good, as removing the lock screen credential
+/// does on Android: `KEY_PERMANENTLY_INVALIDATED`
+/// (`KeyPermanentlyInvalidatedException`), also once a new PIN is set up
+/// and the user is verified again. Keys made afterwards work.
+#[test]
+fn removing_the_credential_invalidates_keys_bound_to_the_user() {
+    let mut t = open("auth-removed", Choice::Software).unwrap();
+    let ks = t.ks();
+    let old = ks.user_secure_id();
+    ks.generate(
+        A,
+        "timed",
+        &user_auth_key(old, authenticator::PASSWORD, Some(30)),
+        false,
+    )
+    .unwrap();
+    ks.generate(
+        A,
+        "each",
+        &user_auth_key(old, authenticator::PASSWORD, None),
+        false,
+    )
+    .unwrap();
+    ks.generate(
+        A,
+        "plain",
+        &aes_params(128, block_mode::CBC, padding::PKCS7),
+        false,
+    )
+    .unwrap();
+    ks.record_user_auth(now_ms());
+    run(ks, A, &alias("timed"), &CBC_ENC, b"x", None).unwrap();
+
+    let new = ks.credential_removed().unwrap();
+    assert_ne!(new, old);
+    assert_ne!(new, 0);
+    assert!(new as i64 > 0);
+    assert_eq!(ks.user_secure_id(), new);
+    for name in ["timed", "each"] {
+        assert_eq!(
+            ks.begin(A, &alias(name), &CBC_ENC).unwrap_err().code,
+            error::KEY_PERMANENTLY_INVALIDATED,
+            "{name}"
+        );
+    }
+    // The last verification is forgotten with the credential.
+    ks.generate(
+        A,
+        "after",
+        &user_auth_key(new, authenticator::PASSWORD, Some(30)),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        ks.begin(A, &alias("after"), &CBC_ENC).unwrap_err().code,
+        error::KEY_USER_NOT_AUTHENTICATED
+    );
+    // A new verification unlocks the new key, never the old ones.
+    ks.record_user_auth(now_ms());
+    run(ks, A, &alias("after"), &CBC_ENC, b"x", None).unwrap();
+    assert_eq!(
+        ks.begin(A, &alias("timed"), &CBC_ENC).unwrap_err().code,
+        error::KEY_PERMANENTLY_INVALIDATED
+    );
+    // Keys without user authentication are not touched.
+    run(ks, A, &alias("plain"), &CBC_ENC, b"x", None).unwrap();
+    // The new secure id is kept.
+    t.reopen(Choice::Software);
+    assert_eq!(t.ks().user_secure_id(), new);
 }
 
 #[test]
