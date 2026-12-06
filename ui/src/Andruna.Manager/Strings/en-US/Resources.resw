@@ -725,6 +725,12 @@ Andruna doesn't attach the file by itself: after the GitHub page opens, drag the
   <data name="DiagRefresh" xml:space="preserve">
     <value>Refresh</value>
   </data>
+  <data name="MicrophoneInUseTitle" xml:space="preserve">
+    <value>{0} is using the microphone</value>
+  </data>
+  <data name="MicrophoneInUseText" xml:space="preserve">
+    <value>The app is recording audio. This notice goes away when it stops.</value>
+  </data>
   <data name="CrashWindowTitle" xml:space="preserve">
     <value>Andruna</value>
   </data>

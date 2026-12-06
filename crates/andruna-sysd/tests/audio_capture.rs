@@ -5,12 +5,16 @@
 //! asks with `requestPermissions`, and this test answers sysd's permission
 //! dialog as the manager would. The first run is denied; the second run is
 //! allowed "only this time" and records 500 ms on each of the three
-//! through sysd's capture channel; when that process ends, the grant ends
-//! with it.
+//! through sysd's capture channel, then 2 s of float stereo AudioRecord and
+//! 2 s of MediaRecorder into an M4A file (ADR 0176); when that process
+//! ends, the grant ends with it. Without an audio input the second run
+//! expects Android's errors (AudioRecord uninitialized, MediaRecorder's
+//! prepare throwing IOException), never silence.
 //!
-//! Needs what crates/andruna-sysd/tests/audio_app.rs needs and an active
-//! audio input; skipped without them unless `ANDRUNA_REQUIRE_GUEST=1` /
-//! `ANDRUNA_REQUIRE_FRAMEWORK=1` / `ANDRUNA_REQUIRE_AUDIO=1`.
+//! Needs what crates/andruna-sysd/tests/audio_app.rs needs; skipped
+//! without it unless `ANDRUNA_REQUIRE_GUEST=1` /
+//! `ANDRUNA_REQUIRE_FRAMEWORK=1`. `ANDRUNA_REQUIRE_AUDIO=1` fails it on a
+//! machine without an audio input.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -123,12 +127,14 @@ fn record_audio_is_asked_for_and_capture_goes_through_sysd() {
     let Some((art, _)) = common::guest() else {
         return;
     };
-    if andruna_media::devices::default_device(true).is_none() {
+    // Without a microphone the app still runs: every API must report
+    // Android's error, never record silence (ADR 0176).
+    let has_input = andruna_media::devices::default_device(true).is_some();
+    if !has_input {
         if std::env::var_os("ANDRUNA_REQUIRE_AUDIO").is_some() {
             panic!("no audio input on this machine");
         }
-        eprintln!("skipped: no audio input on this machine");
-        return;
+        eprintln!("no audio input on this machine: expecting honest errors");
     }
     let system: PathBuf = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
         .map(PathBuf::from)
@@ -225,6 +231,21 @@ fn record_audio_is_asked_for_and_capture_goes_through_sysd() {
     let seen = run(&sup, &log_file, choice::ALLOW_ONCE);
     assert_eq!(find(&seen, "result "), format!("result 7 {MIC}=granted"));
     assert_eq!(find(&seen, "permission after "), "permission after granted");
+    if !has_input {
+        assert!(find(&seen, "record ").starts_with("record uninitialized"));
+        let float = find(&seen, "float ");
+        assert!(
+            float == "float min -1" || float == "float uninitialized",
+            "{float}"
+        );
+        assert_eq!(
+            find(&seen, "recorder "),
+            "recorder prepare threw java.io.IOException"
+        );
+        let rec = store.get(PACKAGE).unwrap();
+        assert!(!rec.runtime.is_granted(MIC), "{:?}", rec.runtime);
+        return;
+    }
     let record = find(&seen, "record frames=");
     assert!(record.contains("recording=true"), "{record}");
     assert_eq!(num(record, "rate"), 48_000);
@@ -236,6 +257,20 @@ fn record_audio_is_asked_for_and_capture_goes_through_sysd() {
     let opensl = find(&seen, "opensl callbacks=");
     assert!(num(opensl, "callbacks") >= 30, "{opensl}");
     assert!(num(opensl, "position") >= 300, "{opensl}");
+    // 2 s of float stereo at 16 kHz, converted by Windows' engine; a real
+    // microphone is never exactly silent.
+    let float = find(&seen, "float frames=");
+    assert!(num(float, "frames") >= 30_000, "{float}");
+    assert_eq!(num(float, "channels"), 2, "{float}");
+    assert!(num(float, "rms_ppm") > 0, "{float}");
+    // 2 s with MediaRecorder: an MPEG-4 file of AAC (about 32 KB at
+    // 128 kbit/s; the floor leaves room for a quiet room's smaller frames).
+    let recorder = find(&seen, "recorder bytes=");
+    assert!(recorder.contains("box=ftyp"), "{recorder}");
+    assert!(num(recorder, "bytes") > 4_000, "{recorder}");
+    let log = std::fs::read_to_string(&log_file).unwrap();
+    assert!(log.contains("event=microphone_in_use package=org.andruna.capture active=true"));
+    assert!(log.contains("event=microphone_in_use package=org.andruna.capture active=false"));
     let log = std::fs::read_to_string(&log_file).unwrap();
     assert!(log.contains("event=capture_requested package=org.andruna.capture allowed=false"));
     assert!(log.contains("event=capture_requested package=org.andruna.capture allowed=true"));

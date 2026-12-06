@@ -1774,6 +1774,20 @@ impl Supervisor {
                     .is_some_and(|s| s.may_use(&name, crate::permissions::RECORD_AUDIO))
             }))
         };
+        // While the app captures, the manager shows that it uses the
+        // microphone (ADR 0176).
+        let microphone_use: Option<crate::apps::UseSink> = capture.as_ref().map(|_| {
+            let me = Arc::downgrade(self);
+            let name = pkg.name.clone();
+            Arc::new(move |active: bool| {
+                if let Some(s) = me.upgrade() {
+                    s.events.publish(EventKind::MicrophoneInUse {
+                        package: name.clone(),
+                        active,
+                    });
+                }
+            }) as crate::apps::UseSink
+        });
         // Cameras too, after the CAMERA check (ADR 0151).
         let camera: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
         {
@@ -1805,6 +1819,7 @@ impl Supervisor {
             label: presentation.label.as_deref(),
             icon: presentation.icon.as_deref(),
             capture,
+            microphone_use,
             camera,
             camera_images,
             package_job: self.package_jobs(),

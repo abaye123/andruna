@@ -103,6 +103,7 @@ public static class SysdWire
         public const ushort NotificationPosted = 1;
         public const ushort NotificationRemoved = 2;
         public const ushort AppCrashed = 3;
+        public const ushort MicrophoneInUse = 4;
     }
 
     /// <summary>Dialog types inside a dialog.</summary>
@@ -599,6 +600,7 @@ public static class SysdWire
                     EventType.NotificationPosted => ReadNotification(ref body, seq, time),
                     EventType.NotificationRemoved => new SysdEvent.NotificationRemoved(seq, time, body.Str(), body.I32(), body.Str()),
                     EventType.AppCrashed => new SysdEvent.AppCrashed(seq, time, body.Str(), body.U32(), body.U32(), body.Str()),
+                    EventType.MicrophoneInUse => new SysdEvent.MicrophoneInUse(seq, time, body.Str(), body.Bool()),
                     _ => new SysdEvent.Unknown(seq, time, type),
                 };
                 if (e is not SysdEvent.Unknown)

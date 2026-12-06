@@ -286,6 +286,11 @@ internal static class TestWire
                             U32(c.ExitCode);
                             Str(c.Reason);
                             break;
+                        case SysdEvent.MicrophoneInUse m:
+                            type = SysdWire.EventType.MicrophoneInUse;
+                            Str(m.Package);
+                            body.Add(m.Active ? (byte)1 : (byte)0);
+                            break;
                         case SysdEvent.Unknown u:
                             type = u.Type;
                             break;

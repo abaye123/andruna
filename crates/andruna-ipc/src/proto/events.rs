@@ -32,6 +32,7 @@ mod event_type {
     pub const NOTIFICATION_POSTED: u16 = 1;
     pub const NOTIFICATION_REMOVED: u16 = 2;
     pub const APP_CRASHED: u16 = 3;
+    pub const MICROPHONE_IN_USE: u16 = 4;
 }
 
 /// One entry of the missing-function counters
@@ -93,6 +94,10 @@ pub enum EventKind {
         /// empty when the process ended without a report.
         reason: String,
     },
+    /// An app started using the microphone (its first capture started,
+    /// `active`), or stopped (its last capture stopped or closed, or its
+    /// process ended) (type 4; ADR 0176).
+    MicrophoneInUse { package: String, active: bool },
     /// An event type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -182,6 +187,11 @@ pub(super) fn write_event(w: &mut Writer, e: &Event) {
             body.str(reason);
             event_type::APP_CRASHED
         }
+        EventKind::MicrophoneInUse { package, active } => {
+            body.str(package);
+            body.u8(u8::from(*active));
+            event_type::MICROPHONE_IN_USE
+        }
         // Never produced by a server; written with an empty body.
         EventKind::Unknown(t) => *t,
     };
@@ -235,6 +245,10 @@ pub(super) fn read_events(r: &mut Reader<'_>) -> Result<Vec<Event>, DecodeError>
                 pid: b.u32()?,
                 exit_code: b.u32()?,
                 reason: b.str()?,
+            },
+            event_type::MICROPHONE_IN_USE => EventKind::MicrophoneInUse {
+                package: b.str()?,
+                active: b.bool()?,
             },
             t => {
                 b.0 = &[];
@@ -315,7 +329,46 @@ mod tests {
                     reason: "java.lang.IllegalStateException".into(),
                 },
             },
+            Event {
+                seq: 4,
+                time_ms: 3,
+                kind: EventKind::MicrophoneInUse {
+                    package: "org.example.notes".into(),
+                    active: true,
+                },
+            },
+            Event {
+                seq: 5,
+                time_ms: 4,
+                kind: EventKind::MicrophoneInUse {
+                    package: "org.example.notes".into(),
+                    active: false,
+                },
+            },
         ]
+    }
+
+    /// The microphone event's body: the package, then 1 or 0.
+    #[test]
+    fn microphone_in_use_body() {
+        let mut w = Writer(Vec::new());
+        let e = Event {
+            seq: 7,
+            time_ms: 8,
+            kind: EventKind::MicrophoneInUse {
+                package: "a.b".into(),
+                active: true,
+            },
+        };
+        write_event(&mut w, &e);
+        // seq, time, type 4, body length 6: "a.b" (u16 length 3), 1.
+        let mut want = Vec::new();
+        want.extend_from_slice(&7u64.to_le_bytes());
+        want.extend_from_slice(&8u64.to_le_bytes());
+        want.extend_from_slice(&4u16.to_le_bytes());
+        want.extend_from_slice(&6u32.to_le_bytes());
+        want.extend_from_slice(&[3, 0, b'a', b'.', b'b', 1]);
+        assert_eq!(w.0, want);
     }
 
     #[test]

@@ -1100,18 +1100,10 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
     if (registerMediaExtractor(env) != 0) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "MediaExtractor not registered");
     }
-    // MediaRecorder's static block loads this library and calls its
-    // native_init; AudioRecord uses MediaRecorder's constants and checks.
-    // Recording to a file is not implemented (no encoders): its other
-    // natives are not registered (docs/plan/quality-debt.md).
-    if (jclass rec = env->FindClass("android/media/MediaRecorder")) {
-        static const JNINativeMethod kInit[] = {
-                {"native_init", "()V", reinterpret_cast<void*>(+[](JNIEnv*, jclass) {})},
-        };
-        if (env->RegisterNatives(rec, kInit, 1) < 0) env->ExceptionClear();
-        env->DeleteLocalRef(rec);
-    } else {
-        env->ExceptionClear();
+    // MediaRecorder (media_recorder.cpp, ADR 0176): its static block loads
+    // this library and calls native_init; AudioRecord uses its constants.
+    if (registerMediaRecorder(env) != 0) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "MediaRecorder not registered");
     }
     return JNI_VERSION_1_4;
 }

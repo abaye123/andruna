@@ -331,6 +331,9 @@ pub struct StartContext<'a> {
     /// Decides each capture the app opens (the package's `RECORD_AUDIO`
     /// check, ADR 0134); `None`: the process gets no capture channel.
     pub capture: Option<CaptureCheck>,
+    /// Told when the app starts using the microphone (`true`: its first
+    /// capture started) and stops (`false`); sysd shows it (ADR 0176).
+    pub microphone_use: Option<UseSink>,
     /// Decides each camera the app opens (the package's `CAMERA` check,
     /// ADR 0151); `None`: the process gets no camera channel.
     pub camera: Option<CaptureCheck>,
@@ -345,6 +348,39 @@ pub struct StartContext<'a> {
 
 /// Whether the app may capture now (it may ask the user first).
 pub type CaptureCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Called when a device starts (`true`) or stops (`false`) being used.
+pub type UseSink = Arc<dyn Fn(bool) + Send + Sync>;
+
+/// sysd's side of an app's captures (andruna-media's `remote::Hooks`):
+/// Windows' microphone setting, logged when it refuses, and the
+/// microphone's use, logged and passed on.
+struct CaptureHooks {
+    package: String,
+    on_use: Option<UseSink>,
+}
+
+impl andruna_media::remote::Hooks for CaptureHooks {
+    fn consent(&self) -> andruna_media::privacy::Consent {
+        let c = andruna_media::privacy::microphone();
+        if !c.allowed() {
+            warn!(
+                "microphone_off_in_windows",
+                package = self.package,
+                setting = c.name()
+            );
+        }
+        c
+    }
+
+    fn in_use(&self, active: bool) {
+        let p = &self.package;
+        info!("microphone_in_use", package = p, active = active);
+        if let Some(f) = &self.on_use {
+            f(active);
+        }
+    }
+}
 
 /// The environment entry naming the position of the capture control
 /// channel's handle among the values of [`CHANNEL_ENV`]; the data
@@ -600,14 +636,23 @@ pub fn start_host(
     {
         drop((control_client, data_client));
         let package = pkg.name.clone();
+        let hooks = CaptureHooks {
+            package: pkg.name.clone(),
+            on_use: ctx.microphone_use.clone(),
+        };
         let served = thread::Builder::new()
             .name(format!("capture-{}", p.pid))
             .spawn(move || {
-                andruna_media::remote::serve(File::from(control), File::from(data), move || {
-                    let ok = check();
-                    info!("capture_requested", package = package, allowed = ok);
-                    ok
-                })
+                andruna_media::remote::serve_with(
+                    File::from(control),
+                    File::from(data),
+                    move || {
+                        let ok = check();
+                        info!("capture_requested", package = package, allowed = ok);
+                        ok
+                    },
+                    &hooks,
+                )
             });
         if let Err(e) = served {
             p.kill();

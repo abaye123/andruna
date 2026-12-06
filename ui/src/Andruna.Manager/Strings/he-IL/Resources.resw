@@ -725,6 +725,12 @@ Andruna לא מצרפת את הקובץ בעצמה: אחרי שהדף ב-GitHub 
   <data name="DiagRefresh" xml:space="preserve">
     <value>רענון</value>
   </data>
+  <data name="MicrophoneInUseTitle" xml:space="preserve">
+    <value>{0} משתמשת במיקרופון</value>
+  </data>
+  <data name="MicrophoneInUseText" xml:space="preserve">
+    <value>האפליקציה מקליטה שמע. ההודעה תיעלם כשההקלטה תיפסק.</value>
+  </data>
   <data name="CrashWindowTitle" xml:space="preserve">
     <value>Andruna</value>
   </data>

@@ -7,6 +7,9 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
 import android.media.MediaRecorder;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
@@ -17,7 +20,10 @@ import android.util.Log;
  * AAudio input stream and an OpenSL ES recorder open (they must not without
  * it), then asks for the permission with {@code requestPermissions}. With
  * the result it reports the permission again and, when granted, records
- * 500 ms on each of the three (the frames each delivered).
+ * 500 ms on each of the three (the frames each delivered), then 2 s on a
+ * float stereo 16 kHz AudioRecord (frames, level) and 2 s with MediaRecorder
+ * into an M4A file (its size and first box). Without a microphone each
+ * reports the error Android gives (ADR 0176).
  *
  * <p>Each event is logged as a warning ("capture-app: ..."), which sysd's
  * log keeps; crates/andruna-sysd/tests/audio_capture.rs answers the
@@ -77,6 +83,8 @@ public class MainActivity extends Activity {
                 report("record " + audioRecord(500));
                 report("aaudio " + aaudioCapture(500));
                 report("opensl " + openslCapture(500));
+                report("float " + floatRecord(2000));
+                report("recorder " + mediaRecorder(2000));
             } else {
                 report("record denied " + audioRecord(100));
             }
@@ -121,5 +129,87 @@ public class MainActivity extends Activity {
         return "frames=" + frames + " recording=" + (state == AudioRecord.RECORDSTATE_RECORDING)
                 + " rate=" + r.getSampleRate() + " min=" + min + " timestamp=" + t + ":"
                 + ts.framePosition;
+    }
+
+    /**
+     * Records `ms` on a float stereo 16 kHz AudioRecord (Windows' engine
+     * converts the rate and the channels); frames and the RMS level.
+     */
+    static String floatRecord(int ms) {
+        int rate = 16000;
+        int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_STEREO,
+                AudioFormat.ENCODING_PCM_FLOAT);
+        if (min <= 0) {
+            return "min " + min;
+        }
+        AudioRecord r = new AudioRecord.Builder()
+                .setAudioSource(MediaRecorder.AudioSource.MIC)
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
+                        .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT).build())
+                .setBufferSizeInBytes(Math.max(min, rate * 8 / 5))
+                .build();
+        if (r.getState() != AudioRecord.STATE_INITIALIZED) {
+            r.release();
+            return "uninitialized";
+        }
+        float[] buf = new float[rate / 50 * 2];
+        long frames = 0;
+        double sum = 0;
+        r.startRecording();
+        long end = SystemClock.uptimeMillis() + ms;
+        while (SystemClock.uptimeMillis() < end) {
+            int n = r.read(buf, 0, buf.length, AudioRecord.READ_BLOCKING);
+            if (n < 0) {
+                r.release();
+                return "read error " + n;
+            }
+            for (int i = 0; i < n; i++) {
+                sum += buf[i] * buf[i];
+            }
+            frames += n / 2;
+        }
+        int channels = r.getChannelCount();
+        r.stop();
+        r.release();
+        double rms = frames > 0 ? Math.sqrt(sum / (frames * 2)) : 0;
+        return "frames=" + frames + " channels=" + channels + " rms_ppm="
+                + Math.round(rms * 1e6);
+    }
+
+    /** Records `ms` with MediaRecorder into an M4A file; its size and first box. */
+    String mediaRecorder(int ms) {
+        File f = new File(getCacheDir(), "note.m4a");
+        MediaRecorder m = new MediaRecorder(this);
+        try {
+            m.setAudioSource(MediaRecorder.AudioSource.MIC);
+            m.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            m.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            m.setAudioSamplingRate(44100);
+            m.setAudioEncodingBitRate(128000);
+            m.setOutputFile(f);
+            try {
+                m.prepare();
+            } catch (IOException | RuntimeException e) {
+                return "prepare threw " + e.getClass().getName();
+            }
+            m.start();
+            SystemClock.sleep(ms / 2);
+            int amplitude = m.getMaxAmplitude();
+            SystemClock.sleep(ms - ms / 2);
+            m.stop();
+            byte[] head = new byte[8];
+            try (FileInputStream in = new FileInputStream(f)) {
+                if (in.read(head) != 8) {
+                    return "short file bytes=" + f.length();
+                }
+            }
+            return "bytes=" + f.length() + " box=" + new String(head, 4, 4, "US-ASCII")
+                    + " amplitude=" + amplitude;
+        } catch (IOException | RuntimeException e) {
+            return "threw " + e;
+        } finally {
+            m.release();
+        }
     }
 }
