@@ -1,0 +1,637 @@
+//! The account store's rules, sign-in and sign-out, with packages and a
+//! sign-in page made up for the test (the real page is Google's, shown by
+//! microG: ADR 0180).
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::*;
+
+const MICROG_CERT: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
+const OTHER_CERT: &str = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22";
+const MASTER: &str = "aas_et/MADE-UP-MASTER-TOKEN-FOR-TESTS";
+const APP_A: &str = "com.example.alpha";
+const APP_B: &str = "com.example.beta";
+
+struct Fixture {
+    dir: PathBuf,
+    google: Arc<GoogleServices>,
+    stops: Arc<AtomicU32>,
+    microg: Arc<Mutex<Vec<bool>>>,
+    changed: Arc<AtomicU32>,
+}
+
+fn identity(package: &str) -> Option<Identity> {
+    let (uid, cert) = match package {
+        MICROG_PACKAGE => (10_010, MICROG_CERT),
+        APP_A => (10_100, OTHER_CERT),
+        APP_B => (10_101, OTHER_CERT),
+        _ => return None,
+    };
+    Some(Identity {
+        uid: Some(uid),
+        signers: vec![cert.into()],
+    })
+}
+
+fn fixture(name: &str) -> Fixture {
+    let dir = std::env::temp_dir().join(format!("andruna-gms-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let stops = Arc::new(AtomicU32::new(0));
+    let data = dir.join("data");
+    let s2 = stops.clone();
+    let google = GoogleServices::new(
+        &dir.join("system"),
+        Authenticator {
+            package: MICROG_PACKAGE.into(),
+            signers: vec![MICROG_CERT.to_uppercase()],
+        },
+        Hooks {
+            identity: Box::new(identity),
+            data_dir: Box::new(move |p: &str| data.join(p)),
+            stop: Box::new(move |_: &str| {
+                s2.fetch_add(1, Ordering::SeqCst);
+            }),
+        },
+    );
+    let microg = Arc::new(Mutex::new(Vec::new()));
+    let m2 = microg.clone();
+    google.set_microg_listener(Box::new(move |on| m2.lock().unwrap().push(on)));
+    let changed = Arc::new(AtomicU32::new(0));
+    let c2 = changed.clone();
+    google.set_accounts_changed_sink(Box::new(move || {
+        c2.fetch_add(1, Ordering::SeqCst);
+    }));
+    Fixture {
+        dir,
+        google,
+        stops,
+        microg,
+        changed,
+    }
+}
+
+fn caller(package: &str) -> Caller {
+    Caller {
+        uid: identity(package).and_then(|i| i.uid).unwrap_or(99_999),
+        package: package.into(),
+    }
+}
+
+fn account() -> Account {
+    Account::new("user@example.org", GOOGLE_ACCOUNT_TYPE)
+}
+
+fn call(
+    g: &GoogleServices,
+    c: &Caller,
+    r: account::Request,
+) -> Result<account::Response, ErrorCode> {
+    match g.call(c, &r.encode()) {
+        Reply::Account(b) => Ok(account::Response::decode(b.expose()).unwrap()),
+        Reply::Error { code, .. } => Err(code),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn add(g: &GoogleServices) -> Result<account::Response, ErrorCode> {
+    call(
+        g,
+        &caller(MICROG_PACKAGE),
+        account::Request::Add {
+            account: account(),
+            password: Secret::from(MASTER),
+            user_data: vec![("GoogleUserId".into(), Secret::from("made-up-id"))],
+        },
+    )
+}
+
+fn value(r: Result<account::Response, ErrorCode>) -> Option<Vec<u8>> {
+    match r {
+        Ok(account::Response::Value(v)) => v.map(|s| s.expose().to_vec()),
+        other => panic!("expected a value, got {other:?}"),
+    }
+}
+
+fn set_token(g: &GoogleServices, c: &Caller, package: &str, token: &str) -> Result<(), ErrorCode> {
+    call(
+        g,
+        c,
+        account::Request::SetToken {
+            account: account(),
+            token_type: "oauth2:email".into(),
+            package: package.into(),
+            token: Some(Secret::from(token)),
+        },
+    )
+    .map(|_| ())
+}
+
+fn token(g: &GoogleServices, c: &Caller, package: &str) -> Result<account::Response, ErrorCode> {
+    call(
+        g,
+        c,
+        account::Request::Token {
+            account: account(),
+            token_type: "oauth2:email".into(),
+            package: package.into(),
+        },
+    )
+}
+
+#[test]
+fn the_master_token_is_stored_encrypted_and_read_back_by_microg_only() {
+    let f = fixture("roundtrip");
+    assert_eq!(add(&f.google), Ok(account::Response::Done));
+    assert_eq!(f.google.tier(), tiers::MICROG);
+    assert_eq!(f.google.state().email, "user@example.org");
+    // On disk only as a DPAPI blob.
+    let raw = std::fs::read(f.dir.join("system").join("accounts.dat")).unwrap();
+    assert!(!raw.windows(MASTER.len()).any(|w| w == MASTER.as_bytes()));
+    // sysd starts again: the account and its token are there.
+    let again = GoogleServices::new(
+        &f.dir.join("system"),
+        Authenticator {
+            package: MICROG_PACKAGE.into(),
+            signers: vec![MICROG_CERT.into()],
+        },
+        Hooks {
+            identity: Box::new(identity),
+            data_dir: Box::new(|p: &str| PathBuf::from(p)),
+            stop: Box::new(|_: &str| {}),
+        },
+    );
+    let get = |c: &Caller| {
+        call(
+            &again,
+            c,
+            account::Request::Get {
+                account: account(),
+                key: String::new(),
+            },
+        )
+    };
+    assert_eq!(
+        value(get(&caller(MICROG_PACKAGE))),
+        Some(MASTER.as_bytes().to_vec())
+    );
+    // No app reads it, nor the user data.
+    assert_eq!(get(&caller(APP_A)), Err(ErrorCode::Denied));
+    let user_data = call(
+        &again,
+        &caller(APP_A),
+        account::Request::Get {
+            account: account(),
+            key: "GoogleUserId".into(),
+        },
+    );
+    assert_eq!(user_data, Err(ErrorCode::Denied));
+    // Every app may list it (the system server applies Android's
+    // visibility rules), only Google accounts are kept.
+    assert_eq!(
+        call(&again, &caller(APP_A), account::Request::List),
+        Ok(account::Response::Accounts(vec![account()]))
+    );
+    let other = call(
+        &again,
+        &caller(MICROG_PACKAGE),
+        account::Request::Add {
+            account: Account::new("x", "com.example.account"),
+            password: Secret::default(),
+            user_data: vec![],
+        },
+    );
+    assert_eq!(other, Err(ErrorCode::Unsupported));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn a_package_is_the_authenticator_by_name_and_certificate() {
+    let f = fixture("authenticator");
+    // An app may not add the account.
+    let by_app = call(
+        &f.google,
+        &caller(APP_A),
+        account::Request::Add {
+            account: account(),
+            password: Secret::from(MASTER),
+            user_data: vec![],
+        },
+    );
+    assert_eq!(by_app, Err(ErrorCode::Denied));
+    // microG's name with a uid that is not microG's: not identified.
+    let spoofed = Caller {
+        uid: 10_100,
+        package: MICROG_PACKAGE.into(),
+    };
+    let r = call(
+        &f.google,
+        &spoofed,
+        account::Request::Add {
+            account: account(),
+            password: Secret::from(MASTER),
+            user_data: vec![],
+        },
+    );
+    assert_eq!(r, Err(ErrorCode::Denied));
+    // An unknown package, and the system server's name with another uid.
+    assert_eq!(
+        call(
+            &f.google,
+            &caller("com.example.missing"),
+            account::Request::List
+        ),
+        Err(ErrorCode::Denied)
+    );
+    let fake_system = Caller {
+        uid: 10_100,
+        package: "android".into(),
+    };
+    assert_eq!(
+        call(&f.google, &fake_system, account::Request::List),
+        Err(ErrorCode::Denied)
+    );
+    // microG signed by another key is an ordinary app.
+    let g2 = GoogleServices::new(
+        &f.dir.join("system2"),
+        Authenticator {
+            package: MICROG_PACKAGE.into(),
+            signers: vec![OTHER_CERT.replace('b', "c")],
+        },
+        Hooks {
+            identity: Box::new(identity),
+            data_dir: Box::new(|p: &str| PathBuf::from(p)),
+            stop: Box::new(|_: &str| {}),
+        },
+    );
+    assert_eq!(add(&g2), Err(ErrorCode::Denied));
+    // One Google account.
+    assert_eq!(add(&f.google), Ok(account::Response::Done));
+    let second = call(
+        &f.google,
+        &caller(MICROG_PACKAGE),
+        account::Request::Add {
+            account: Account::new("other@example.org", GOOGLE_ACCOUNT_TYPE),
+            password: Secret::from(MASTER),
+            user_data: vec![],
+        },
+    );
+    assert_eq!(second, Err(ErrorCode::Invalid));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn an_app_reads_only_the_tokens_issued_for_it() {
+    let f = fixture("isolation");
+    add(&f.google).unwrap();
+    let (a, b) = (caller(APP_A), caller(APP_B));
+    set_token(&f.google, &a, APP_A, "ya29.MADE-UP-FOR-ALPHA").unwrap();
+    // The authenticator keeps one for B (a token it issued for B).
+    set_token(
+        &f.google,
+        &caller(MICROG_PACKAGE),
+        APP_B,
+        "ya29.MADE-UP-FOR-BETA",
+    )
+    .unwrap();
+    assert_eq!(
+        value(token(&f.google, &a, APP_A)),
+        Some(b"ya29.MADE-UP-FOR-ALPHA".to_vec())
+    );
+    assert_eq!(
+        value(token(&f.google, &b, APP_B)),
+        Some(b"ya29.MADE-UP-FOR-BETA".to_vec())
+    );
+    // Neither reads nor writes the other's.
+    assert_eq!(token(&f.google, &b, APP_A), Err(ErrorCode::Denied));
+    assert_eq!(token(&f.google, &a, APP_B), Err(ErrorCode::Denied));
+    assert_eq!(
+        set_token(&f.google, &b, APP_A, "ya29.MADE-UP-OVERWRITE"),
+        Err(ErrorCode::Denied)
+    );
+    // B claiming to be A (A's name, B's uid) is not identified.
+    let claimed = Caller {
+        uid: 10_101,
+        package: APP_A.into(),
+    };
+    assert_eq!(token(&f.google, &claimed, APP_A), Err(ErrorCode::Denied));
+    // B invalidating A's token (it knows the string) changes nothing.
+    call(
+        &f.google,
+        &b,
+        account::Request::Invalidate {
+            account_type: GOOGLE_ACCOUNT_TYPE.into(),
+            token: Secret::from("ya29.MADE-UP-FOR-ALPHA"),
+        },
+    )
+    .unwrap();
+    assert!(value(token(&f.google, &a, APP_A)).is_some());
+    // A invalidates its own.
+    call(
+        &f.google,
+        &a,
+        account::Request::Invalidate {
+            account_type: GOOGLE_ACCOUNT_TYPE.into(),
+            token: Secret::from("ya29.MADE-UP-FOR-ALPHA"),
+        },
+    )
+    .unwrap();
+    assert_eq!(value(token(&f.google, &a, APP_A)), None);
+    assert!(value(token(&f.google, &b, APP_B)).is_some());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn signing_out_removes_the_account_tokens_and_check_in_state() {
+    let f = fixture("signout");
+    add(&f.google).unwrap();
+    set_token(&f.google, &caller(APP_A), APP_A, "ya29.MADE-UP").unwrap();
+    let data = f.dir.join("data").join(MICROG_PACKAGE);
+    for c in checkin_files(&data) {
+        std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+        std::fs::write(&c, "<map><long name=\"androidId\" value=\"1\" /></map>").unwrap();
+    }
+    let kept = data
+        .join("data")
+        .join("user")
+        .join("0")
+        .join(MICROG_PACKAGE)
+        .join("shared_prefs")
+        .join("other.xml");
+    std::fs::write(&kept, "<map />").unwrap();
+    assert_eq!(f.google.tier(), tiers::MICROG);
+
+    let s = f.google.sign_out().unwrap();
+    assert_eq!(s.tier, tiers::NONE);
+    assert!(s.email.is_empty());
+    assert_eq!(f.google.tier(), tiers::NONE);
+    assert!(!f.dir.join("system").join("accounts.dat").exists());
+    for c in checkin_files(&data) {
+        assert!(!c.exists(), "{} is left", c.display());
+    }
+    assert!(kept.exists(), "only the check-in state goes");
+    assert_eq!(f.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(f.changed.load(Ordering::SeqCst), 1);
+    assert_eq!(f.microg.lock().unwrap().last(), Some(&false));
+    // Nothing of the account is left to anyone.
+    assert_eq!(
+        call(&f.google, &caller(MICROG_PACKAGE), account::Request::List),
+        Ok(account::Response::Accounts(vec![]))
+    );
+    assert_eq!(
+        token(&f.google, &caller(APP_A), APP_A),
+        Err(ErrorCode::NotFound)
+    );
+    // Signing out again is harmless.
+    assert!(f.google.sign_out().is_ok());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+/// A sign-in page that records what it was asked.
+#[derive(Default)]
+struct Page {
+    starts: AtomicU32,
+    cancels: AtomicU32,
+    fail: bool,
+}
+
+impl SignInDriver for Page {
+    fn start(&self) -> Result<(), String> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        if self.fail {
+            Err("the sign-in screen did not start".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn cancel(&self) {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_cancelled_sign_in_leaves_tier_0() {
+    let f = fixture("cancel");
+    // No page: sign-in is unavailable, honestly.
+    let s = f.google.begin_sign_in();
+    assert_eq!(s.outcome, SignInOutcome::Unavailable);
+    assert_eq!(s.sign_in, SignInState::Idle);
+
+    let page = Arc::new(Page::default());
+    f.google.set_driver(page.clone());
+    let s = f.google.begin_sign_in();
+    assert_eq!(s.sign_in, SignInState::Running);
+    assert_eq!(page.starts.load(Ordering::SeqCst), 1);
+    // microG is enabled for the sign-in, tier 0 is kept.
+    assert!(f.google.microg_enabled());
+    assert_eq!(s.tier, tiers::NONE);
+    // A second begin while it runs starts nothing.
+    f.google.begin_sign_in();
+    assert_eq!(page.starts.load(Ordering::SeqCst), 1);
+    // The manager waits for the end.
+    let g = f.google.clone();
+    let waiter = std::thread::spawn(move || g.wait(s.seq, Duration::from_secs(20)));
+    std::thread::sleep(Duration::from_millis(50));
+    let s = f.google.cancel_sign_in();
+    assert_eq!(s.outcome, SignInOutcome::Cancelled);
+    assert_eq!(s.sign_in, SignInState::Idle);
+    assert_eq!(s.tier, tiers::NONE);
+    assert_eq!(page.cancels.load(Ordering::SeqCst), 1);
+    assert!(!f.google.microg_enabled());
+    assert_eq!(f.microg.lock().unwrap().last(), Some(&false));
+    assert_eq!(waiter.join().unwrap().outcome, SignInOutcome::Cancelled);
+    // The page closing afterwards changes nothing.
+    f.google.sign_in_closed(None);
+    assert_eq!(f.google.state().outcome, SignInOutcome::Cancelled);
+
+    // The user closes the page.
+    f.google.begin_sign_in();
+    f.google.sign_in_closed(None);
+    assert_eq!(f.google.state().outcome, SignInOutcome::Cancelled);
+    // The page reports an error.
+    f.google.begin_sign_in();
+    f.google
+        .sign_in_closed(Some("the page could not load".into()));
+    let s = f.google.state();
+    assert_eq!(s.outcome, SignInOutcome::Failed);
+    assert_eq!(s.message, "the page could not load");
+    assert_eq!(f.google.tier(), tiers::NONE);
+
+    // A sign-in that ends with the account: tier 1.
+    f.google.begin_sign_in();
+    add(&f.google).unwrap();
+    let s = f.google.state();
+    assert_eq!(s.outcome, SignInOutcome::SignedIn);
+    assert_eq!(s.sign_in, SignInState::Idle);
+    assert_eq!(s.tier, tiers::MICROG);
+    assert!(f.google.microg_enabled());
+    // Signed in: a new sign-in is refused until sign-out.
+    assert_eq!(f.google.begin_sign_in().outcome, SignInOutcome::Failed);
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn a_page_that_does_not_start_fails_the_sign_in() {
+    let f = fixture("nostart");
+    f.google.set_driver(Arc::new(Page {
+        fail: true,
+        ..Default::default()
+    }));
+    let s = f.google.begin_sign_in();
+    assert_eq!(s.outcome, SignInOutcome::Failed);
+    assert_eq!(s.sign_in, SignInState::Idle);
+    assert_eq!(s.tier, tiers::NONE);
+    assert!(!f.google.microg_enabled());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+/// microG's screen, made up: a window flag, starts and stops counted.
+struct FakeScreen {
+    open: Arc<std::sync::atomic::AtomicBool>,
+    starts: Arc<AtomicU32>,
+    stops: Arc<AtomicU32>,
+    profile: PathBuf,
+}
+
+fn screen(f: &Fixture, opens: bool) -> (FakeScreen, signin::Screen) {
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let starts = Arc::new(AtomicU32::new(0));
+    let stops = Arc::new(AtomicU32::new(0));
+    let profile = f.dir.join("data").join(MICROG_PACKAGE).join("webview2");
+    let (o1, o2, o3) = (open.clone(), open.clone(), open.clone());
+    let (s1, s2) = (starts.clone(), stops.clone());
+    let s = signin::Screen {
+        start: Box::new(move || {
+            s1.fetch_add(1, Ordering::SeqCst);
+            if opens {
+                o1.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        }),
+        open: Box::new(move || o2.load(Ordering::SeqCst)),
+        stop: Box::new(move || {
+            s2.fetch_add(1, Ordering::SeqCst);
+            o3.store(false, Ordering::SeqCst);
+        }),
+        profile: profile.clone(),
+    };
+    (
+        FakeScreen {
+            open,
+            starts,
+            stops,
+            profile,
+        },
+        s,
+    )
+}
+
+fn wait_for(f: &Fixture, what: impl Fn(&GoogleAccountState) -> bool) -> GoogleAccountState {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let s = f.google.state();
+        if what(&s) || Instant::now() > until {
+            return s;
+        }
+        f.google.wait(s.seq, Duration::from_millis(200));
+    }
+}
+
+fn cookie(profile: &Path) -> PathBuf {
+    let c = profile.join("EBWebView").join("Default").join("Cookies");
+    std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+    std::fs::write(&c, "made-up cookie of a sign-in").unwrap();
+    c
+}
+
+#[test]
+fn closing_microgs_screen_cancels_and_throws_the_profile_away() {
+    let f = fixture("screen-close");
+    let (fake, s) = screen(&f, true);
+    let old = cookie(&fake.profile);
+    f.google.set_driver(Arc::new(signin::MicrogSignIn::new(
+        s,
+        Arc::downgrade(&f.google),
+    )));
+    let st = f.google.begin_sign_in();
+    assert_eq!(st.sign_in, SignInState::Running);
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
+    // The profile of an earlier sign-in is gone before the screen opens.
+    assert!(!old.exists());
+    let during = cookie(&fake.profile);
+    // The user closes the window.
+    fake.open.store(false, Ordering::SeqCst);
+    let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
+    assert_eq!(st.outcome, SignInOutcome::Cancelled);
+    assert_eq!(st.tier, tiers::NONE);
+    assert!(!during.exists(), "the sign-in's cookies are deleted");
+    assert!(fake.stops.load(Ordering::SeqCst) >= 2);
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn a_sign_in_that_adds_the_account_stays_signed_in_when_the_screen_closes() {
+    let f = fixture("screen-success");
+    let (fake, s) = screen(&f, true);
+    f.google.set_driver(Arc::new(signin::MicrogSignIn::new(
+        s,
+        Arc::downgrade(&f.google),
+    )));
+    f.google.begin_sign_in();
+    let during = cookie(&fake.profile);
+    // microG adds the account, then finishes its screen.
+    add(&f.google).unwrap();
+    fake.open.store(false, Ordering::SeqCst);
+    let until = Instant::now() + Duration::from_secs(20);
+    while during.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!during.exists());
+    let st = f.google.state();
+    assert_eq!(st.outcome, SignInOutcome::SignedIn);
+    assert_eq!(st.tier, tiers::MICROG);
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn a_screen_that_never_opens_fails_the_sign_in() {
+    let f = fixture("screen-never");
+    let (fake, s) = screen(&f, false);
+    f.google
+        .set_driver(Arc::new(signin::MicrogSignIn::with_open_timeout(
+            s,
+            Arc::downgrade(&f.google),
+            Duration::from_millis(300),
+        )));
+    f.google.begin_sign_in();
+    let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
+    assert_eq!(st.outcome, SignInOutcome::Failed);
+    assert_eq!(st.message, "microG's sign-in screen did not open");
+    assert_eq!(st.tier, tiers::NONE);
+    assert!(!f.google.microg_enabled());
+    assert!(fake.stops.load(Ordering::SeqCst) >= 2);
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn cancelling_from_the_manager_closes_microgs_screen() {
+    let f = fixture("screen-cancel");
+    let (fake, s) = screen(&f, true);
+    f.google.set_driver(Arc::new(signin::MicrogSignIn::new(
+        s,
+        Arc::downgrade(&f.google),
+    )));
+    f.google.begin_sign_in();
+    let during = cookie(&fake.profile);
+    let st = f.google.cancel_sign_in();
+    assert_eq!(st.outcome, SignInOutcome::Cancelled);
+    let until = Instant::now() + Duration::from_secs(20);
+    while (fake.open.load(Ordering::SeqCst) || during.exists()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!fake.open.load(Ordering::SeqCst), "microG is stopped");
+    assert!(!during.exists());
+    // The watcher of the cancelled run reports nothing more.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(f.google.state().outcome, SignInOutcome::Cancelled);
+    let _ = std::fs::remove_dir_all(&f.dir);
+}

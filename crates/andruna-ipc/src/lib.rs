@@ -6,6 +6,8 @@
 //! halves of it so they cannot drift apart:
 //!
 //! - [`proto`]: versioned, length-prefixed messages and their encoding.
+//! - [`account`]: the account manager's requests on the broker channel
+//!   (ADR 0181).
 //! - [`host`]: the channel between sysd and an app host process
 //!   (inherited anonymous pipes).
 //! - [`pipe`]: endpoint names, the pipe's security descriptor, the server
@@ -16,6 +18,7 @@
 //!
 //! See README.md for the message list.
 
+pub mod account;
 pub mod broker;
 pub mod drive;
 pub mod host;

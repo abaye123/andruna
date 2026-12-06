@@ -1,0 +1,722 @@
+//! Google services in sysd (ADR 0004, ADR 0180, ADR 0181): the Google
+//! account, its master token and the tier.
+//!
+//! - The account manager of the system server keeps no accounts: every
+//!   operation comes here on the broker channel
+//!   ([`andruna_ipc::broker::Call::Account`]) and is answered from the
+//!   [`store::AccountStore`], encrypted with DPAPI for the Windows user.
+//! - Who may do what is decided here, from the caller sysd identified: the
+//!   broker's caller is the app the system server took from the Binder
+//!   caller's uid, which sysd assigned from the process's AppContainer; sysd
+//!   checks that the uid is the package's and reads the package's signing
+//!   certificates from its own package store. Only microG, by its package
+//!   name and its signing certificate ([`MICROG_SIGNERS`]), is the Google
+//!   account's authenticator: it alone adds the account (the master token
+//!   is its password), reads and changes it. An app reads only the scoped
+//!   tokens kept for its own package, never the master token.
+//! - One Google account. Signing in turns tier 1 on; signing out removes
+//!   the account and its tokens, stops microG, deletes microG's check-in
+//!   state and turns tier 1 off ([`GoogleServices::sign_out`]).
+//! - The management app sees the e-mail address, the picture, the tier and
+//!   the sign-in state ([`andruna_ipc::proto::GoogleAccountState`]); never
+//!   a token.
+//!
+//! Nothing here connects to a server: the sign-in is Google's page shown
+//! by microG's own sign-in screen (ADR 0180), and microG talks to Google.
+
+pub mod signin;
+pub mod store;
+pub mod tier;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use andruna_ipc::account::{self, Account, Secret};
+use andruna_ipc::broker::{Caller, ErrorCode, Reply};
+use andruna_ipc::proto::google::tier as tiers;
+use andruna_ipc::proto::{GoogleAccountState, SignInOutcome, SignInState};
+
+use crate::{info, warn};
+
+/// microG's package name (its GmsCore).
+pub const MICROG_PACKAGE: &str = "com.google.android.gms";
+
+/// The account type of Google accounts.
+pub const GOOGLE_ACCOUNT_TYPE: &str = "com.google";
+
+/// SHA-256 digests (lowercase hex) of the signing certificate of the
+/// microG build Andruna ships. Set with the microG package (ADR 0004);
+/// while empty, no package is the Google account's authenticator and a
+/// sign-in cannot add the account (it fails honestly).
+pub const MICROG_SIGNERS: &[&str] = &[];
+
+/// The system server's own uid (`Process.SYSTEM_UID`) and package.
+const SYSTEM_UID: u32 = 1000;
+const SYSTEM_PACKAGE: &str = "android";
+
+/// The longest account name kept (an e-mail address).
+const MAX_NAME: usize = 320;
+
+/// The package that is the authenticator of Google accounts.
+#[derive(Clone, Debug)]
+pub struct Authenticator {
+    pub package: String,
+    /// Its signing certificates' SHA-256 digests (lowercase hex); a package
+    /// signed by none of them is not the authenticator.
+    pub signers: Vec<String>,
+}
+
+impl Authenticator {
+    /// microG, as shipped.
+    pub fn microg() -> Self {
+        Self {
+            package: MICROG_PACKAGE.into(),
+            signers: MICROG_SIGNERS.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+}
+
+/// What sysd knows of an installed package.
+#[derive(Clone, Debug, Default)]
+pub struct Identity {
+    /// The Android uid sysd gave it.
+    pub uid: Option<u32>,
+    /// Its signing certificates' SHA-256 digests (lowercase hex).
+    pub signers: Vec<String>,
+}
+
+/// Looks up an installed package by name ([`Hooks::identity`]).
+pub type IdentityLookup = Box<dyn Fn(&str) -> Option<Identity> + Send + Sync>;
+
+/// What the service needs from the rest of sysd.
+pub struct Hooks {
+    /// The installed package of this name, if any.
+    pub identity: IdentityLookup,
+    /// A package's data directory (the guest tree mounted as `/`).
+    pub data_dir: Box<dyn Fn(&str) -> PathBuf + Send + Sync>,
+    /// Stops a package's process and waits for it to end.
+    pub stop: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+/// Shows Google's sign-in page (ADR 0180). [`SignInDriver::start`] returns
+/// at once; when the page closes, the driver calls
+/// [`GoogleServices::sign_in_closed`].
+pub trait SignInDriver: Send + Sync {
+    fn start(&self) -> Result<(), String>;
+    /// Closes the page; the driver still reports the close.
+    fn cancel(&self);
+}
+
+/// Who a broker caller is to the account store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// The system server itself.
+    System,
+    /// The Google account's authenticator (microG).
+    Authenticator,
+    /// Any other installed app.
+    App,
+}
+
+#[derive(Default)]
+struct State {
+    seq: u32,
+    sign_in: SignInState,
+    outcome: SignInOutcome,
+    message: String,
+}
+
+type Listener = Box<dyn Fn(bool) + Send + Sync>;
+type Sink = Box<dyn Fn() + Send + Sync>;
+
+/// The Google account, the tier and the sign-in.
+pub struct GoogleServices {
+    system_dir: PathBuf,
+    store: store::AccountStore,
+    authenticator: Authenticator,
+    hooks: Hooks,
+    state: Mutex<State>,
+    changed: Condvar,
+    driver: Mutex<Option<Arc<dyn SignInDriver>>>,
+    microg_listener: Mutex<Option<Listener>>,
+    accounts_changed: Mutex<Option<Sink>>,
+}
+
+fn error(code: ErrorCode, message: impl Into<String>) -> Reply {
+    Reply::error(code, message)
+}
+
+fn answer(r: account::Response) -> Reply {
+    Reply::Account(r.encode())
+}
+
+fn io_error(e: std::io::Error) -> Reply {
+    error(ErrorCode::Io, format!("cannot keep the account: {e}"))
+}
+
+/// microG's check-in state in its data directory: the `checkin` shared
+/// preferences of its credential and device protected storage.
+pub fn checkin_files(data: &Path) -> Vec<PathBuf> {
+    ["user", "user_de"]
+        .iter()
+        .map(|base| {
+            data.join("data")
+                .join(base)
+                .join("0")
+                .join(MICROG_PACKAGE)
+                .join("shared_prefs")
+                .join("checkin.xml")
+        })
+        .collect()
+}
+
+impl GoogleServices {
+    /// The service with its files in `system_dir` (sysd's `system\`).
+    pub fn new(system_dir: &Path, authenticator: Authenticator, hooks: Hooks) -> Arc<Self> {
+        Arc::new(Self {
+            system_dir: system_dir.to_path_buf(),
+            store: store::AccountStore::new(system_dir),
+            authenticator,
+            hooks,
+            state: Mutex::new(State::default()),
+            changed: Condvar::new(),
+            driver: Mutex::new(None),
+            microg_listener: Mutex::new(None),
+            accounts_changed: Mutex::new(None),
+        })
+    }
+
+    /// Shows the sign-in page through `driver` (ADR 0180).
+    pub fn set_driver(&self, driver: Arc<dyn SignInDriver>) {
+        *self.driver.lock().unwrap_or_else(|e| e.into_inner()) = Some(driver);
+    }
+
+    /// Told whether microG is to be enabled, at every change: while tier 1
+    /// is on or a sign-in runs.
+    pub fn set_microg_listener(&self, f: Listener) {
+        *self
+            .microg_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// Told when the accounts change without a call of the system server
+    /// (a sign-out): the broker sends `AccountsChanged`.
+    pub fn set_accounts_changed_sink(&self, f: Sink) {
+        *self
+            .accounts_changed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// The tier kept on disk.
+    pub fn tier(&self) -> u8 {
+        tier::get(&self.system_dir)
+    }
+
+    /// Whether microG is to be enabled: tier 1, or a sign-in runs.
+    pub fn microg_enabled(&self) -> bool {
+        self.tier() == tiers::MICROG
+            || self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running
+    }
+
+    fn google_account(&self) -> Option<Account> {
+        self.store
+            .accounts()
+            .ok()?
+            .into_iter()
+            .find(|a| a.account_type == GOOGLE_ACCOUNT_TYPE)
+    }
+
+    /// The state for the management app.
+    pub fn state(&self) -> GoogleAccountState {
+        let email = self.google_account().map(|a| a.name).unwrap_or_default();
+        let tier = self.tier();
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        GoogleAccountState {
+            seq: s.seq,
+            tier,
+            sign_in: s.sign_in,
+            outcome: s.outcome,
+            email,
+            avatar_png: Vec::new(),
+            message: s.message.clone(),
+        }
+    }
+
+    /// The state once its `seq` is past `after`, or after `timeout`.
+    pub fn wait(&self, after: u32, timeout: Duration) -> GoogleAccountState {
+        let until = Instant::now() + timeout;
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while s.seq == after {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            s = self
+                .changed
+                .wait_timeout(s, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        drop(s);
+        self.state()
+    }
+
+    /// Changes the state, wakes the waiters and tells the microG listener.
+    fn update(&self, f: impl FnOnce(&mut State)) {
+        {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            f(&mut s);
+            s.seq = s.seq.wrapping_add(1);
+        }
+        self.changed.notify_all();
+        let on = self.microg_enabled();
+        if let Some(l) = &*self
+            .microg_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            l(on);
+        }
+    }
+
+    fn end_sign_in(&self, outcome: SignInOutcome, message: String) {
+        self.update(|s| {
+            s.sign_in = SignInState::Idle;
+            s.outcome = outcome;
+            s.message = message;
+        });
+    }
+
+    /// Opens Google's sign-in page. Answers at once: running, or why it
+    /// cannot (signed in already, no microG, no sign-in page).
+    pub fn begin_sign_in(&self) -> GoogleAccountState {
+        if self.google_account().is_some() {
+            self.update(|s| {
+                s.outcome = SignInOutcome::Failed;
+                s.message = "a Google account is signed in; sign out first".into();
+            });
+            return self.state();
+        }
+        {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.sign_in == SignInState::Running {
+                drop(s);
+                return self.state();
+            }
+        }
+        if (self.hooks.identity)(&self.authenticator.package).is_none() {
+            self.end_sign_in(SignInOutcome::Unavailable, "microG is not installed".into());
+            return self.state();
+        }
+        let driver = self
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(driver) = driver else {
+            self.end_sign_in(
+                SignInOutcome::Unavailable,
+                "this sysd cannot show the sign-in page".into(),
+            );
+            return self.state();
+        };
+        // microG is enabled for the sign-in (the listener hears it) before
+        // its sign-in screen starts.
+        self.update(|s| {
+            s.sign_in = SignInState::Running;
+            s.message.clear();
+        });
+        info!("google_sign_in_started");
+        if let Err(e) = driver.start() {
+            warn!("google_sign_in_failed", reason = e);
+            self.end_sign_in(SignInOutcome::Failed, e);
+        }
+        self.state()
+    }
+
+    /// Closes a running sign-in: it ends as cancelled.
+    pub fn cancel_sign_in(&self) -> GoogleAccountState {
+        let running =
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running;
+        if running {
+            if let Some(d) = &*self.driver.lock().unwrap_or_else(|e| e.into_inner()) {
+                d.cancel();
+            }
+            self.end_sign_in(SignInOutcome::Cancelled, String::new());
+            info!("google_sign_in_cancelled");
+        }
+        self.state()
+    }
+
+    /// The driver's report that the sign-in page closed: with `error`, it
+    /// failed; without, and without an account, the user cancelled. An
+    /// account added meanwhile already ended it as signed in.
+    pub fn sign_in_closed(&self, error: Option<String>) {
+        let running =
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running;
+        if !running {
+            return;
+        }
+        match error {
+            Some(e) => {
+                warn!("google_sign_in_failed", reason = e);
+                self.end_sign_in(SignInOutcome::Failed, e);
+            }
+            None => {
+                info!("google_sign_in_cancelled");
+                self.end_sign_in(SignInOutcome::Cancelled, String::new());
+            }
+        }
+    }
+
+    /// Signs out: the Google account, its master token and every token
+    /// issued for it go, microG stops and its check-in state is deleted,
+    /// and tier 1 turns off. Every step is tried; the first failure is
+    /// returned after the others ran.
+    pub fn sign_out(&self) -> Result<GoogleAccountState, String> {
+        let mut first: Option<String> = None;
+        let mut fail = |what: &str, e: &dyn std::fmt::Display| {
+            warn!("google_sign_out_step_failed", step = what, error = e);
+            first.get_or_insert_with(|| format!("{what}: {e}"));
+        };
+        if self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running
+            && let Some(d) = &*self.driver.lock().unwrap_or_else(|e| e.into_inner())
+        {
+            d.cancel();
+        }
+        (self.hooks.stop)(&self.authenticator.package);
+        let removed = self.store.with(|a| {
+            let before = a.len();
+            a.retain(|k, _| k.account_type != GOOGLE_ACCOUNT_TYPE);
+            let n = before - a.len();
+            (n, n > 0)
+        });
+        let removed = match removed {
+            Ok(n) => n,
+            Err(e) => {
+                fail("the account", &e);
+                // The file is the account: delete it rather than keep it.
+                if let Err(e) = self.store.clear() {
+                    fail("the account file", &e);
+                }
+                0
+            }
+        };
+        let data = (self.hooks.data_dir)(&self.authenticator.package);
+        for f in checkin_files(&data) {
+            match std::fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => fail("microG's check-in state", &e),
+            }
+        }
+        if let Err(e) = tier::set(&self.system_dir, tiers::NONE) {
+            fail("the tier", &e);
+        }
+        self.update(|s| {
+            s.sign_in = SignInState::Idle;
+            s.outcome = SignInOutcome::None;
+            s.message.clear();
+        });
+        if let Some(f) = &*self
+            .accounts_changed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            f();
+        }
+        info!("google_signed_out", accounts_removed = removed);
+        match first {
+            None => Ok(self.state()),
+            Some(e) => Err(e),
+        }
+    }
+
+    fn role(&self, caller: &Caller) -> Option<Role> {
+        if caller.package == SYSTEM_PACKAGE {
+            return (caller.uid == SYSTEM_UID).then_some(Role::System);
+        }
+        let id = (self.hooks.identity)(&caller.package)?;
+        if id.uid.is_some_and(|u| u != caller.uid) {
+            return None;
+        }
+        let signed = id.signers.iter().any(|s| {
+            self.authenticator
+                .signers
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(s))
+        });
+        Some(if caller.package == self.authenticator.package && signed {
+            Role::Authenticator
+        } else {
+            Role::App
+        })
+    }
+
+    /// Answers an account manager call of the broker channel for `caller`.
+    pub fn call(&self, caller: &Caller, request: &Secret) -> Reply {
+        let req = match account::Request::decode(request.expose()) {
+            Ok(r) => r,
+            Err(e) => {
+                return error(
+                    ErrorCode::Invalid,
+                    format!("malformed account request: {e}"),
+                );
+            }
+        };
+        let Some(role) = self.role(caller) else {
+            return error(
+                ErrorCode::Denied,
+                format!(
+                    "{} is not an installed package with that uid",
+                    caller.package
+                ),
+            );
+        };
+        let auth = role == Role::Authenticator;
+        let google = |a: &Account| a.account_type == GOOGLE_ACCOUNT_TYPE;
+        let not_google = || {
+            error(
+                ErrorCode::Unsupported,
+                "only Google accounts are kept (ADR 0181)",
+            )
+        };
+        let denied = || {
+            error(
+                ErrorCode::Denied,
+                "only the account's authenticator may do this",
+            )
+        };
+        match req {
+            account::Request::List => match self.store.accounts() {
+                Ok(v) => answer(account::Response::Accounts(
+                    v.into_iter().filter(google).collect(),
+                )),
+                Err(e) => io_error(e),
+            },
+            account::Request::Add {
+                account,
+                password,
+                user_data,
+            } => {
+                if !google(&account) {
+                    return not_google();
+                }
+                if !auth {
+                    return denied();
+                }
+                if account.name.is_empty() || account.name.len() > MAX_NAME {
+                    return error(ErrorCode::Invalid, "not an account name");
+                }
+                let added = self.store.with(|a| {
+                    if a.contains_key(&account) {
+                        return (Err("the account exists"), false);
+                    }
+                    if a.keys().any(google) {
+                        return (
+                            Err("one Google account is kept; the user signs out first"),
+                            false,
+                        );
+                    }
+                    let e = store::Entry {
+                        password,
+                        user_data: user_data.into_iter().collect(),
+                        tokens: Default::default(),
+                    };
+                    a.insert(account, e);
+                    (Ok(()), true)
+                });
+                match added {
+                    Ok(Ok(())) => {
+                        self.signed_in();
+                        answer(account::Response::Done)
+                    }
+                    Ok(Err(why)) => error(ErrorCode::Invalid, why),
+                    Err(e) => io_error(e),
+                }
+            }
+            account::Request::Remove { account } => {
+                if !google(&account) {
+                    return not_google();
+                }
+                if !auth {
+                    return denied();
+                }
+                match self.store.with(|a| {
+                    let had = a.remove(&account).is_some();
+                    (had, had)
+                }) {
+                    Ok(true) => {
+                        info!("google_account_removed_by_authenticator");
+                        answer(account::Response::Done)
+                    }
+                    Ok(false) => error(ErrorCode::NotFound, "no such account"),
+                    Err(e) => io_error(e),
+                }
+            }
+            account::Request::Get { account, key } => {
+                if !google(&account) {
+                    return not_google();
+                }
+                if !auth {
+                    return denied();
+                }
+                match self.store.with(|a| {
+                    let v = a.get(&account).map(|e| {
+                        if key.is_empty() {
+                            Some(e.password.clone()).filter(|p| !p.is_empty())
+                        } else {
+                            e.user_data.get(&key).cloned()
+                        }
+                    });
+                    (v, false)
+                }) {
+                    Ok(Some(v)) => answer(account::Response::Value(v)),
+                    Ok(None) => error(ErrorCode::NotFound, "no such account"),
+                    Err(e) => io_error(e),
+                }
+            }
+            account::Request::Set {
+                account,
+                key,
+                value,
+            } => {
+                if !google(&account) {
+                    return not_google();
+                }
+                if !auth {
+                    return denied();
+                }
+                match self.store.with(|a| match a.get_mut(&account) {
+                    None => (false, false),
+                    Some(e) => {
+                        if key.is_empty() {
+                            e.password = value.unwrap_or_default();
+                        } else {
+                            match value {
+                                Some(v) => {
+                                    e.user_data.insert(key, v);
+                                }
+                                None => {
+                                    e.user_data.remove(&key);
+                                }
+                            }
+                        }
+                        (true, true)
+                    }
+                }) {
+                    Ok(true) => answer(account::Response::Done),
+                    Ok(false) => error(ErrorCode::NotFound, "no such account"),
+                    Err(e) => io_error(e),
+                }
+            }
+            account::Request::Token {
+                account,
+                token_type,
+                package,
+            } => {
+                if !google(&account) {
+                    return not_google();
+                }
+                if !(auth || (role == Role::App && caller.package == package)) {
+                    return error(
+                        ErrorCode::Denied,
+                        "an app reads only the tokens issued for it",
+                    );
+                }
+                match self.store.with(|a| {
+                    let v = a
+                        .get(&account)
+                        .map(|e| e.tokens.get(&(package, token_type)).cloned());
+                    (v, false)
+                }) {
+                    Ok(Some(v)) => answer(account::Response::Value(v)),
+                    Ok(None) => error(ErrorCode::NotFound, "no such account"),
+                    Err(e) => io_error(e),
+                }
+            }
+            account::Request::SetToken {
+                account,
+                token_type,
+                package,
+                token,
+            } => {
+                if !google(&account) {
+                    return not_google();
+                }
+                if !(auth || (role == Role::App && caller.package == package)) {
+                    return error(
+                        ErrorCode::Denied,
+                        "an app keeps only the tokens issued for it",
+                    );
+                }
+                if !andruna_ipc::is_valid_package_name(&package) {
+                    return error(ErrorCode::Invalid, "not a package name");
+                }
+                match self.store.with(|a| match a.get_mut(&account) {
+                    None => (false, false),
+                    Some(e) => {
+                        let key = (package, token_type);
+                        match token {
+                            Some(t) => {
+                                e.tokens.insert(key, t);
+                            }
+                            None => {
+                                e.tokens.remove(&key);
+                            }
+                        }
+                        (true, true)
+                    }
+                }) {
+                    Ok(true) => answer(account::Response::Done),
+                    Ok(false) => error(ErrorCode::NotFound, "no such account"),
+                    Err(e) => io_error(e),
+                }
+            }
+            account::Request::Invalidate {
+                account_type,
+                token,
+            } => {
+                if account_type != GOOGLE_ACCOUNT_TYPE {
+                    return not_google();
+                }
+                if role == Role::System {
+                    return denied();
+                }
+                let own = caller.package.clone();
+                match self.store.with(|a| {
+                    let mut n = 0;
+                    for (acc, e) in a.iter_mut() {
+                        if acc.account_type != GOOGLE_ACCOUNT_TYPE {
+                            continue;
+                        }
+                        let before = e.tokens.len();
+                        e.tokens
+                            .retain(|(pkg, _), t| t != &token || (!auth && pkg != &own));
+                        n += before - e.tokens.len();
+                    }
+                    ((), n > 0)
+                }) {
+                    Ok(()) => answer(account::Response::Done),
+                    Err(e) => io_error(e),
+                }
+            }
+        }
+    }
+
+    /// The authenticator added the Google account: the sign-in (if one
+    /// ran) ended well and tier 1 is on.
+    fn signed_in(&self) {
+        if let Err(e) = tier::set(&self.system_dir, tiers::MICROG) {
+            warn!("google_tier_not_kept", error = e);
+        }
+        info!("google_signed_in");
+        self.end_sign_in(SignInOutcome::SignedIn, String::new());
+    }
+}
+
+#[cfg(test)]
+mod tests;

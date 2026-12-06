@@ -24,6 +24,7 @@ use std::io::{self, Read, Write};
 
 mod dialogs;
 mod events;
+pub mod google;
 mod install;
 mod location;
 
@@ -35,6 +36,7 @@ pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification,
     is_valid_activity_name,
 };
+pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 pub use install::{InstallProgress, InstallStage};
 pub use location::{MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation};
 
@@ -104,6 +106,14 @@ mod kind {
     pub const GET_INSTALLER_SOURCE: u16 = 0x0070;
     pub const SET_INSTALLER_SOURCE: u16 = 0x0071;
 
+    // 0x0080..=0x008F (responses 0x8080..=0x808F): the Google account
+    // (ADR 0180, ADR 0181). See proto/google.rs.
+    pub const GET_GOOGLE_ACCOUNT: u16 = 0x0080;
+    pub const BEGIN_GOOGLE_SIGN_IN: u16 = 0x0081;
+    pub const CANCEL_GOOGLE_SIGN_IN: u16 = 0x0082;
+    pub const GOOGLE_SIGN_OUT: u16 = 0x0083;
+    pub const WAIT_GOOGLE_ACCOUNT: u16 = 0x0084;
+
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
     pub const STARTED: u16 = 0x8003;
@@ -131,6 +141,7 @@ mod kind {
     pub const INSTALL_PROGRESS: u16 = 0x8061;
     pub const INSTALL_CANCEL_NOTED: u16 = 0x8062;
     pub const INSTALLER_SOURCE: u16 = 0x8070;
+    pub const GOOGLE_ACCOUNT: u16 = 0x8080;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -394,6 +405,20 @@ pub enum Request {
     /// decides), [`INSTALLER_ON`] or [`INSTALLER_OFF`]; answered with
     /// [`Response::InstallerSource`].
     SetInstallerSource { package: String, choice: u8 },
+    /// The Google account and tier (ADR 0181): answered with
+    /// [`Response::GoogleAccount`]. From the management app only.
+    GetGoogleAccount,
+    /// Opens Google's sign-in page (ADR 0180); answered at once with
+    /// [`Response::GoogleAccount`] (running, or why it cannot start). The
+    /// end comes through [`Request::WaitGoogleAccount`].
+    BeginGoogleSignIn,
+    /// Closes the running sign-in: it ends as cancelled, tier 0.
+    CancelGoogleSignIn,
+    /// Removes the account, its tokens and microG's check-in state, and
+    /// turns tier 1 off.
+    GoogleSignOut,
+    /// Waits until the state's `seq` is past `after`, or `timeout_ms`.
+    WaitGoogleAccount { after: u32, timeout_ms: u32 },
 }
 
 /// [`Request::SetInstallerSource`]: no choice of the user, the list decides.
@@ -566,6 +591,9 @@ pub enum Response {
         version_code: u64,
         signers: String,
     },
+    /// The answer to the Google account requests: e-mail, picture, tier
+    /// and sign-in state; never a token.
+    GoogleAccount(GoogleAccountState),
     Error {
         code: ErrorCode,
         message: String,
@@ -1113,6 +1141,16 @@ impl Request {
                 w.u8(*choice);
                 w
             }
+            Self::GetGoogleAccount => Writer::new(kind::GET_GOOGLE_ACCOUNT, id),
+            Self::BeginGoogleSignIn => Writer::new(kind::BEGIN_GOOGLE_SIGN_IN, id),
+            Self::CancelGoogleSignIn => Writer::new(kind::CANCEL_GOOGLE_SIGN_IN, id),
+            Self::GoogleSignOut => Writer::new(kind::GOOGLE_SIGN_OUT, id),
+            Self::WaitGoogleAccount { after, timeout_ms } => {
+                let mut w = Writer::new(kind::WAIT_GOOGLE_ACCOUNT, id);
+                w.u32(*after);
+                w.u32(*timeout_ms);
+                w
+            }
         };
         w.0
     }
@@ -1203,6 +1241,14 @@ impl Request {
             kind::SET_INSTALLER_SOURCE => Self::SetInstallerSource {
                 package: r.str()?,
                 choice: r.u8()?,
+            },
+            kind::GET_GOOGLE_ACCOUNT => Self::GetGoogleAccount,
+            kind::BEGIN_GOOGLE_SIGN_IN => Self::BeginGoogleSignIn,
+            kind::CANCEL_GOOGLE_SIGN_IN => Self::CancelGoogleSignIn,
+            kind::GOOGLE_SIGN_OUT => Self::GoogleSignOut,
+            kind::WAIT_GOOGLE_ACCOUNT => Self::WaitGoogleAccount {
+                after: r.u32()?,
+                timeout_ms: r.u32()?,
             },
             k => return Err(DecodeError::UnknownKind(k)),
         };
@@ -1413,6 +1459,11 @@ impl Response {
                 w.str(signers);
                 w
             }
+            Self::GoogleAccount(s) => {
+                let mut w = Writer::new(kind::GOOGLE_ACCOUNT, id);
+                google::write_state(&mut w, s);
+                w
+            }
             Self::Error { code, message } => {
                 let mut w = Writer::new(kind::ERROR, id);
                 w.u16(code.to_u16());
@@ -1560,6 +1611,7 @@ impl Response {
                 version_code: r.u64()?,
                 signers: r.str()?,
             },
+            kind::GOOGLE_ACCOUNT => Self::GoogleAccount(google::read_state(&mut r)?),
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),
                 message: r.str()?,
