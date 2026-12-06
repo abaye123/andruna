@@ -20,7 +20,10 @@
 //!   for SoundPool and OpenSL ES file players;
 //! - MediaExtractor ([`extractor`]), MediaCodec's decoders ([`codec`]) and
 //!   MediaCodecList ([`codecs`]) on Media Foundation (ADR 0150), whose host
-//!   functions are in [`host_codec`].
+//!   functions are in [`host_codec`];
+//! - MediaRecorder's audio ([`recorder`], ADR 0176): the brokered capture
+//!   encoded by Media Foundation's sink writer, host functions in
+//!   [`host_recorder`].
 //!
 //! Each stream has its own render or capture thread (MMCSS "Pro Audio")
 //! and a ring buffer between it and the guest's writer or reader
@@ -67,10 +70,13 @@ pub mod extractor;
 pub mod format;
 pub mod host;
 pub mod host_codec;
+pub mod host_recorder;
 pub mod mformat;
 pub mod mtype;
 pub mod oggdec;
+pub mod privacy;
 pub mod pump;
+pub mod recorder;
 pub mod remote;
 pub mod ring;
 pub mod stream;
@@ -94,6 +100,7 @@ pub mod errno {
     pub const EBUSY: i32 = -16;
     pub const ENOENT: i32 = -2;
     pub const ENODEV: i32 = -19;
+    pub const ENODATA: i32 = -61;
     pub const EFBIG: i32 = -27;
     pub const ENOSPC: i32 = -28;
     pub const EINVAL: i32 = -22;
@@ -125,6 +132,7 @@ pub fn register() {
         let mut s = host::symbols();
         s.extend(host_codec::symbols());
         s.extend(camera_host::symbols());
+        s.extend(host_recorder::symbols());
         andruna_linker::host::register(&s);
     });
 }

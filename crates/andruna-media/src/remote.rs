@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use crate::errno;
 use crate::format::Encoding;
+use crate::privacy::Consent;
 use crate::ring::Ring;
 use crate::stream::{Config, Direction, Info, State, Status, Stream};
 
@@ -473,13 +474,66 @@ impl Served {
     }
 }
 
+/// What sysd does around an app's captures besides opening the microphone
+/// (ADR 0176).
+pub trait Hooks {
+    /// Windows' microphone privacy setting, read before each open: a
+    /// capture it refuses fails with `-EACCES`, as when the app lacks
+    /// `RECORD_AUDIO`.
+    fn consent(&self) -> Consent {
+        crate::privacy::microphone()
+    }
+
+    /// Called with `true` when the process's first capture starts and
+    /// with `false` when its last one stops or closes (sysd shows that the
+    /// app uses the microphone in between).
+    fn in_use(&self, active: bool) {
+        let _ = active;
+    }
+}
+
+/// The hooks of [`serve`]: Windows' setting, nothing shown.
+pub struct DefaultHooks;
+
+impl Hooks for DefaultHooks {}
+
 /// Serves one app process's capture channels until the process closes
 /// them (sysd runs it on a thread of its own). `allow` decides each open:
 /// the package's `RECORD_AUDIO` check (it may ask the user). Only the
 /// default microphone is opened; loopback never.
-pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool) {
+pub fn serve(control: File, data: File, allow: impl Fn() -> bool) {
+    serve_with(control, data, allow, &DefaultHooks)
+}
+
+/// The streams of the process that run now; tells `hooks` when the first
+/// starts and the last stops.
+struct InUse<'a> {
+    running: std::collections::HashSet<u32>,
+    hooks: &'a dyn Hooks,
+}
+
+impl InUse<'_> {
+    fn started(&mut self, id: u32) {
+        if self.running.insert(id) && self.running.len() == 1 {
+            self.hooks.in_use(true);
+        }
+    }
+
+    fn stopped(&mut self, id: u32) {
+        if self.running.remove(&id) && self.running.is_empty() {
+            self.hooks.in_use(false);
+        }
+    }
+}
+
+/// [`serve`] with the given hooks.
+pub fn serve_with(mut control: File, data: File, allow: impl Fn() -> bool, hooks: &dyn Hooks) {
     let writer = Arc::new(Mutex::new(data));
     let mut streams: HashMap<u32, Served> = HashMap::new();
+    let mut use_ = InUse {
+        running: Default::default(),
+        hooks,
+    };
     let mut buf = vec![0u8; MAX_MESSAGE];
     loop {
         let n = match control.read(&mut buf) {
@@ -491,7 +545,7 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool) {
         };
         let mut reply = header(REPLY, id);
         let status: i32 = match kind {
-            OPEN => match open_served(id, body, &allow, &writer, &streams) {
+            OPEN => match open_served(id, body, &allow, hooks, &writer, &streams) {
                 Ok((s, info)) => {
                     streams.insert(id, s);
                     put(&mut reply, 0);
@@ -515,12 +569,19 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool) {
                 Err(e) => e,
             },
             START => match streams.get(&id) {
-                Some(s) => s.stream.start(),
+                Some(s) => {
+                    let r = s.stream.start();
+                    if r == 0 {
+                        use_.started(id);
+                    }
+                    r
+                }
                 None => errno::EINVAL,
             },
             STOP => match streams.get(&id) {
                 Some(s) => {
                     s.stream.stop();
+                    use_.stopped(id);
                     0
                 }
                 None => errno::EINVAL,
@@ -528,6 +589,7 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool) {
             CLOSE => match streams.remove(&id) {
                 Some(s) => {
                     s.end();
+                    use_.stopped(id);
                     0
                 }
                 None => errno::EINVAL,
@@ -539,8 +601,9 @@ pub fn serve(mut control: File, data: File, allow: impl Fn() -> bool) {
             break;
         }
     }
-    for (_, s) in streams.drain() {
+    for (id, s) in streams.drain() {
         s.end();
+        use_.stopped(id);
     }
 }
 
@@ -548,6 +611,7 @@ fn open_served(
     id: u32,
     body: &[u8],
     allow: &impl Fn() -> bool,
+    hooks: &dyn Hooks,
     writer: &Arc<Mutex<File>>,
     streams: &HashMap<u32, Served>,
 ) -> Result<(Served, Info), i32> {
@@ -557,6 +621,19 @@ fn open_served(
     }
     let encoding = Encoding::from_u32(w[2]).ok_or(errno::EINVAL)?;
     if !allow() {
+        return Err(errno::EACCES);
+    }
+    // Windows' own switch: refused as Android refuses a capture, never
+    // opened to deliver silence (ADR 0176).
+    let consent = hooks.consent();
+    if !consent.allowed() {
+        crate::log(
+            true,
+            format_args!(
+                "capture refused: Windows' microphone setting ({})",
+                consent.name()
+            ),
+        );
         return Err(errno::EACCES);
     }
     let cfg = Config {

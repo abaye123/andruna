@@ -90,8 +90,32 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             case SysdEvent.AppCrashed c when CrashesFromEvents:
                 crashes.ShowCrash(Explain(c, labelOf(c.Package) ?? c.Package, strings));
                 break;
+            case SysdEvent.MicrophoneInUse m:
+                // A silent notification while the app records, removed when
+                // it stops (ADR 0176); it opens the app.
+                if (m.Active)
+                {
+                    var appLabel = labelOf(m.Package) ?? m.Package;
+                    toasts.Show(new ToastRequest(
+                        MicrophoneTag,
+                        GroupFor(m.Package),
+                        strings.Format("MicrophoneInUseTitle", appLabel),
+                        strings.Get("MicrophoneInUseText"),
+                        appLabel,
+                        OpenArguments(m.Package),
+                        Silent: true));
+                }
+                else
+                {
+                    toasts.Remove(MicrophoneTag, GroupFor(m.Package));
+                }
+
+                break;
         }
     }
+
+    /// <summary>The tag of an app's microphone notification (never an Android notification's: those are "id:tag").</summary>
+    public const string MicrophoneTag = "andruna:microphone";
 
     /// <summary>IMPORTANCE_LOW: shown without sound.</summary>
     public const byte LowImportance = 2;

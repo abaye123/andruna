@@ -393,6 +393,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stops loopback or the microphone (measured, ADR 0114). Proper: a
   package identity per app (ADR 0114, option 2), measured for whether
   the audio service then refuses both. (ADR 0114, ADR 0134)
+- **Microphone setting read from the consent store** - sysd reads
+  Windows' microphone privacy switches from the capability access
+  manager's registry values (ADR 0176), a layout Windows does not
+  document; if it changes, the check reads "no entry" and only the audio
+  engine's own refusal applies. The use notice is a Windows notification
+  shown by the management app (none when the manager does not run).
+  Proper: a supported API for the desktop-app consent when Windows offers
+  one, and a notice drawn by sysd itself. (`crates/andruna-media/src/privacy.rs`,
+  ADR 0176)
 - **Capture gaps** - not implemented on the brokered capture (ADR 0134):
   AudioRecord marker and periodic position events (the values are kept,
   no event is sent), a preferred input other than the default, the
@@ -402,13 +411,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Windows processes it (no unprocessed source, no echo cancellation of
   Andruna's own output). Each capture is a sysd stream plus one copy and
   a pipe hop per period. Proper: each as an app needs it. (ADR 0134)
-- **No MediaRecorder** - MediaRecorder's class initializes (its
-  `native_init`, which AudioRecord needs), but its other natives are not
-  registered: recording to a file needs encoders (AAC, AMR, Opus), so
-  `new MediaRecorder()` fails with `UnsatisfiedLinkError`. Proper:
-  MediaRecorder on the brokered capture and Media Foundation's encoders,
-  failing honestly (`prepare` throws `IOException`) for formats without
-  one. (aosp/guest/jni/media_player.cpp, ADR 0134)
+- **MediaRecorder: audio only, file in memory** - MediaRecorder records
+  AAC (MPEG-4, 3GPP, ADTS) and AMR-NB (3GPP, raw) from the default
+  microphone (ADR 0176). The file is built in host memory and written to
+  the app's descriptor at `stop`, so a crash loses the recording and a
+  long one holds its whole size in memory; `setNextOutputFile`, video
+  sources, AMR-WB, HE-AAC, Opus and Vorbis fail (IllegalStateException
+  or `prepare`'s IOException); rates and bit rates are rounded to what
+  Windows' AAC encoder takes; routing (`setPreferredDevice`) keeps the
+  default input. Proper: a byte stream over the app's descriptor, the
+  missing encoders in the process, video through the camera broker.
+  (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
 - **Runtime permissions only for some groups** - `RUNTIME` lists the
   microphone, the camera, nearby devices and location; the other dangerous
   permissions an app requests are still granted at install, and the

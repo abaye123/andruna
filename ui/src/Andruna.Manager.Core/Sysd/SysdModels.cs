@@ -181,6 +181,9 @@ public abstract record SysdEvent(ulong Seq, ulong TimeMs)
     /// <summary>An app's process ended abnormally (type 3).</summary>
     public sealed record AppCrashed(ulong Seq, ulong TimeMs, string Package, uint Pid, uint ExitCode, string Reason) : SysdEvent(Seq, TimeMs);
 
+    /// <summary>An app started (<paramref name="Active"/>) or stopped using the microphone (type 4, ADR 0176).</summary>
+    public sealed record MicrophoneInUse(ulong Seq, ulong TimeMs, string Package, bool Active) : SysdEvent(Seq, TimeMs);
+
     /// <summary>An event type this version does not know.</summary>
     public sealed record Unknown(ulong Seq, ulong TimeMs, ushort Type) : SysdEvent(Seq, TimeMs);
 }

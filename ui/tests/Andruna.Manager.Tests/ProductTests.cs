@@ -177,6 +177,24 @@ public class NotificationBridgeTests
         Assert.Equal(("com.example.a", activity), NotificationBridge.TargetToOpen(args));
 
     [Fact]
+    public void Microphone_InUseShowsASilentNotice_RemovedWhenItStops()
+    {
+        var (bridge, toasts, _) = Create();
+
+        bridge.OnEvent(new SysdEvent.MicrophoneInUse(1, 0, "com.example.chat", true));
+        bridge.OnEvent(new SysdEvent.MicrophoneInUse(2, 0, "com.example.chat", false));
+
+        var toast = Assert.Single(toasts.Shown);
+        Assert.Equal(NotificationBridge.MicrophoneTag, toast.Tag);
+        Assert.Equal("com.example.chat", toast.Group);
+        Assert.Equal("MicrophoneInUseTitle:Chat", toast.Title);
+        Assert.Equal("MicrophoneInUseText", toast.Text);
+        Assert.True(toast.Silent);
+        Assert.Equal("com.example.chat", NotificationBridge.PackageToOpen(toast.Arguments));
+        Assert.Equal([(NotificationBridge.MicrophoneTag, "com.example.chat")], toasts.Removed);
+    }
+
+    [Fact]
     public void Removal_RemovesTheSameTagAndGroup_EmptyTitleUsesTheLabel()
     {
         var (bridge, toasts, _) = Create();

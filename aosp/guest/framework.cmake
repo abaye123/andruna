@@ -246,7 +246,8 @@ foreach(t soundpool media_jni)
     set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_player.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_common.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_codec.cpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_extractor.cpp")
+      "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_extractor.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_recorder.cpp")
   endif()
   add_library(${t}_none SHARED ${_src})
   target_link_libraries(${t}_none PRIVATE aosp_android art_root_log art_root_nativehelper)
