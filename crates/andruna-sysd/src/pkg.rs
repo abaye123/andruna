@@ -469,6 +469,9 @@ pub fn list_info(store: &Store, loc: &str) -> Response {
     let packages = store
         .list()
         .into_iter()
+        // System packages Andruna ships (microG, ADR 0178) are not among
+        // the user's apps.
+        .filter(|r| !r.system)
         .map(|r| {
             let dir = store.app_dir(&r.package);
             let icon = |name: &str| {

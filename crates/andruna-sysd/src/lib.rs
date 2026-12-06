@@ -36,12 +36,14 @@ pub mod drive;
 
 pub mod cacerts;
 pub mod camera_source;
+pub mod checkin;
 pub mod events;
 pub mod features;
 pub mod framework;
 pub mod hardening;
 pub mod hello;
 pub mod host;
+pub mod identity;
 pub mod ime;
 pub mod input;
 pub mod installer_source;
@@ -52,6 +54,7 @@ pub mod locales;
 pub mod location;
 pub mod log;
 pub mod media;
+pub mod microg;
 pub mod packages;
 pub mod permissions;
 pub mod pkg;
@@ -749,6 +752,19 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         activity.clone(),
     )?);
     runtime::prepare_in_background(&layout, &store);
+    // microG as system packages (ADR 0178), from the install folder, off
+    // the start path: installed at the first start and after an update
+    // that brings a newer version; hidden from the framework while Google
+    // services are off.
+    {
+        let store = store.clone();
+        let sup = supervisor.clone();
+        let exe_dir = exe_dir.clone();
+        let running = move |p: &str| sup.host_pid(p).is_some();
+        let _ = std::thread::Builder::new()
+            .name("microg-install".into())
+            .spawn(move || microg::install_at_start(&store, &exe_dir, &running));
+    }
     {
         // The starting windows of packages installed before ADR 0165.
         let store = store.clone();

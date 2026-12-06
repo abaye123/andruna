@@ -440,6 +440,10 @@ fn attach_for(
         properties: fw.map_or(vec![], |f| {
             let mut p = f.properties.clone();
             p.extend(crate::locales::properties(&crate::locales::current()));
+            // The device identity (the PC's manufacturer and model,
+            // Andruna's brand and fingerprint), which `Build` reports and
+            // microG's check-in sends.
+            p.extend(crate::identity::DeviceIdentity::current().properties());
             p
         }),
         local_proxies: crate::proxy::local_endpoints(),

@@ -1,0 +1,22 @@
+{
+  "comment": "microG, shipped with Andruna as system packages (docs/decisions/0178-microg-fetched-pinned-and-installed.md). Fetched at build time by `cargo xtask fetch-microg`, never committed. To update: change version, release and each package's file, version_code, sha256 and size together, from the release's published digests.",
+  "version": "0.3.18.252432",
+  "release": "https://github.com/microg/GmsCore/releases/download/v0.3.18.252432/",
+  "signer": "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165",
+  "packages": [
+    {
+      "name": "com.google.android.gms",
+      "file": "com.google.android.gms-252432036.apk",
+      "version_code": 252432036,
+      "sha256": "1094fa60ace2367ac52bd08d1bd4f33fa8144ba930e355121b28234b8ebbf382",
+      "size": 108520063
+    },
+    {
+      "name": "com.android.vending",
+      "file": "com.android.vending-84022636.apk",
+      "version_code": 84022636,
+      "sha256": "3f1bde2f72bca746fbb53b61a32c2a85fcb026f886ee96d6fe9a05de9a6c6d5b",
+      "size": 4212484
+    }
+  ]
+}

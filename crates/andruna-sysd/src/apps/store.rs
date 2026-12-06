@@ -403,6 +403,15 @@ impl DatabaseStore {
     pub fn new(db: std::sync::Arc<andruna_pkg::store::Store>, records: RecordStore) -> Self {
         Self { db, records }
     }
+
+    /// A database record the supervisor sees: none for a system package
+    /// while Google services are off (microG at tier 0, ADR 0178), so it
+    /// neither starts nor reaches the framework's package queries.
+    fn visible(&self, package: &str) -> Option<andruna_pkg::db::PackageRecord> {
+        self.db
+            .get(package)
+            .filter(|r| !crate::microg::hidden(&self.records.layout.root, r))
+    }
 }
 
 /// What the supervisor needs from a database record. An APK's activities
@@ -422,14 +431,21 @@ pub fn from_database(r: &andruna_pkg::db::PackageRecord) -> io::Result<Installed
 
 impl PackageStore for DatabaseStore {
     fn names(&self) -> Vec<String> {
-        self.db.list().into_iter().map(|r| r.package).collect()
+        let root = &self.records.layout.root;
+        self.db
+            .list()
+            .into_iter()
+            .filter(|r| !crate::microg::hidden(root, r))
+            .map(|r| r.package)
+            .collect()
     }
 
     fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
-        match self.db.get(package) {
-            Some(r) => from_database(&r).map(Some),
-            None => self.records.get(package),
+        if self.db.get(package).is_some() {
+            let r = self.visible(package);
+            return r.map(|r| from_database(&r)).transpose();
         }
+        self.records.get(package)
     }
 
     fn runtime(&self, package: &str) -> Option<RuntimeInfo> {

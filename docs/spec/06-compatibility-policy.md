@@ -56,7 +56,7 @@ as an ADR and listed here.
 | A PC camera is offered both as a front-facing and as a rear-facing camera, so apps that ask for either one find it | Accepted by the maintainer, 2026-12-02 |
 | Camera orientation relative to the display, since Windows delivers upright frames | Accepted by the maintainer, 2026-12-02 |
 | Device identity: the PC's real manufacturer and model; Andruna's own brand, product, device and fingerprint | Accepted by the maintainer, 2026-12-02 |
-| microG presented with Google's public signing certificate, only when signed by microG's key | Proposed, decision deferred to phase 7 by the maintainer ([Google services](07-google-services.md)) |
+| microG presented with Google's public signing certificate: `PackageManager` reports it for `com.google.android.gms` and `com.android.vending` only when the installed package has that name and microG's certificate is its only signer; any other package, one with those names signed by another key included, gets its own signature | Proposed for phase 7 ([ADR 0179](../decisions/0179-microg-signature-for-microg-only.md), [Google services](07-google-services.md)) |
 | Windows accent color as Android's dynamic color source | Accepted by the maintainer, 2026-12-02 |
 | System property defaults (SDK level, ABI, Andruna's brand, product and device) | Accepted ([ADR 0019](../decisions/0019-system-property-defaults.md)) |
 | File modes stored by lx, initial umask 077, resource limits of the real process | Accepted ([ADR 0020](../decisions/0020-lx-file-modes-and-limits.md)) |

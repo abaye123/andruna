@@ -203,7 +203,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
               ("org.andruna.server.SensorWireTest", ["org/andruna/server/SensorWire.java"],
-               ROOT / "crates" / "andruna-sensors" / "tests" / "golden" / "v1-sensors.txt")]
+               ROOT / "crates" / "andruna-sensors" / "tests" / "golden" / "v1-sensors.txt"),
+              ("org.andruna.server.MicrogSignatureTest",
+               ["org/andruna/server/MicrogSignature.java"], ROOT / "microg.json")]
 
 
 def host_tests(out):
