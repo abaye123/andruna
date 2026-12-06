@@ -73,6 +73,11 @@ pub struct PackageRecord {
     /// The user's answers for the runtime permissions (ADR 0134).
     #[serde(default)]
     pub runtime: crate::permissions::RuntimeState,
+    /// A system package Andruna ships and installs itself (microG, ADR
+    /// 0178): no Start menu shortcut and no uninstall entry, and an update
+    /// keeps it a system package.
+    #[serde(default)]
+    pub system: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -218,6 +223,7 @@ pub(crate) mod tests {
             compile: "compiled".into(),
             uninstall_key: None,
             runtime: Default::default(),
+            system: false,
         }
     }
 

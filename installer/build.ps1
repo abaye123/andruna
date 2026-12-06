@@ -48,7 +48,12 @@ Builds the Andruna installer (ADR 0017).
    from -WebkitJar, ANDRUNA_WEBKIT_JAR or out\webkit\andruna-webkit.jar
    (python java/webkit/build.py); a missing one fails the build too, and
    -NoWebView builds an installer whose apps get no WebView (creating one
-   fails as on a device without a WebView package).
+   fails as on a device without a WebView package). microG (ADR 0178),
+   the release files pinned in microg.json, comes with the framework as
+   microg\ from -MicrogDir, ANDRUNA_MICROG_DIR or out\microg (cargo xtask
+   fetch-microg), checked against the pinned SHA-256; a missing or
+   different file fails the build, and -NoMicrog builds an installer
+   without Google services.
 3. Publishes Andruna.Manager self-contained for each architecture and stages
    the Rust executables next to it.
 4. Signs every .exe and .dll in the staged files that has no signature yet
@@ -104,6 +109,8 @@ param(
     [string] $WebkitJar,
     [string] $HwuiDirX64,
     [string] $HwuiDirArm64,
+    [switch] $NoMicrog,
+    [string] $MicrogDir,
     [string] $SymbolsDir
 )
 
@@ -556,6 +563,24 @@ function Resolve-WebkitJar {
     $p
 }
 
+# microG's release files (ADR 0178), fetched by cargo xtask fetch-microg and
+# checked here again against microg.json: the same files for both
+# architectures (microG's APKs carry native code for both).
+function Resolve-MicrogFiles {
+    $dir = if ($MicrogDir) { $MicrogDir } elseif ($env:ANDRUNA_MICROG_DIR) { $env:ANDRUNA_MICROG_DIR } else { Join-Path $Repo 'out\microg' }
+    $dir = [IO.Path]::GetFullPath($dir)
+    $pin = Get-Content -Raw (Join-Path $Repo 'microg.json') | ConvertFrom-Json
+    foreach ($p in $pin.packages) {
+        $f = Join-Path $dir $p.file
+        if (-not (Test-Path $f)) {
+            throw "No $($p.file) in $dir. Fetch microG $($pin.version) with cargo xtask fetch-microg, point -MicrogDir or ANDRUNA_MICROG_DIR at the files, or pass -NoMicrog for an installer without Google services."
+        }
+        $sha = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLowerInvariant()
+        if ($sha -ne $p.sha256) { throw "$f has SHA-256 $sha; microg.json pins $($p.sha256)" }
+        $f
+    }
+}
+
 function Get-HwuiProblem([string] $Dir, [string] $A) {
     foreach ($l in $HwuiRequired) {
         $p = Join-Path $Dir $l
@@ -666,6 +691,7 @@ if (-not $NoRuntime) {
         $webkitJarPath = if ($NoWebView) { $null } else { Resolve-WebkitJar }
         $hwuiDirs = @{}
         foreach ($a in $Arch) { $hwuiDirs[$a] = Resolve-HwuiDir $a }
+        $microgFiles = if ($NoMicrog) { @() } else { @(Resolve-MicrogFiles) }
     }
 }
 $sizes = @()
@@ -775,6 +801,17 @@ foreach ($a in $Arch) {
                 Write-Host "  andruna-webkit.jar: none (-NoWebView), apps get no WebView"
             }
             Copy-Graphics $hwuiDirs[$a] $stage $symDir $llvmMingw
+            # microG (ADR 0178): sysd installs it as system packages from
+            # microg\ at its next start.
+            if ($microgFiles.Count -gt 0) {
+                $microgStage = Join-Path $stage 'microg'
+                New-Item -ItemType Directory -Force $microgStage | Out-Null
+                foreach ($f in $microgFiles) { Copy-Item $f $microgStage }
+                Write-Host "  microG: $(Format-MiB (Get-DirSize $microgStage)) staged"
+            }
+            else {
+                Write-Host "  microG: none (-NoMicrog), no Google services"
+            }
             Write-Host "  framework ($a): $(Format-MiB (Get-DirSize (Join-Path $stage 'art\framework'))) of jars staged"
         }
         elseif (-not (Get-FrameworkProblem (Join-Path $stage 'art'))) {
