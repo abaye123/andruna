@@ -777,18 +777,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   processes of one container and one integrity level), so only
   `ensure_environment` in `crates/andruna-webview/src/ui.rs` and the
   environment's process change. (aow/t9-webview, ADR 0172)
-- **App-owned window: a second Direct3D device per app** - with
-  `window_owner = "app"` the compositor in the app process creates its
-  own Direct3D 11 device, Direct2D device and DirectWrite factory
-  (`andruna_compositor::sys::gfx::create_d3d`), next to the device the
-  app's renderer already has. The app process's private working set is
-  about 20 MiB larger than on the sysd path (94 to 100 MiB against 72 to
-  77 MiB, Notally, 2048 and Editor, 2026-12-07), and sysd keeps its own
-  compositor. Proper: one Direct3D 11 device per app process, shared by
-  the compositor and the renderer, and the caption drawn without a
-  Direct2D device of its own; measure again against part B of spike S9.
+- **App-owned window: Direct2D per app process** - with
+  `window_owner = "app"` the app's compositor and ANGLE share one
+  Direct3D 11 device (`andruna_gles::device`, ADR 0172 amendment "one
+  Direct3D device per app process"), which saves about 10 MiB private
+  per app process in a probe. The app path was about 20 MiB above the
+  sysd path before (94 to 100 MiB against 72 to 77 MiB, Notally, 2048
+  and Editor, 2026-12-07); the app sweep has not been measured again
+  with the shared device. What is left is the compositor's own Direct2D
+  device, DirectComposition device and DirectWrite factory (about 5 to
+  6 MiB at the first drawing). Proper: measure the sweep again, then
+  draw the caption without a Direct2D device of its own if the rest is
+  worth it; give the compositor a recovery path for a lost device.
   (crates/andruna-compositor/src/sys/gfx.rs,
-  crates/andruna-app/src/window_host.rs, aow/t11-default, ADR 0172)
+  crates/andruna-gles/src/device.rs, ADR 0172)
 - **App-owned window: the WebView click test posts its press** -
   `tests/webview_activity.rs` clicks the page of a WebView activity in
   the app's own window (`window_owner = "app"`) with posted
