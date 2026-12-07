@@ -521,6 +521,14 @@ public final class WindowSession extends UnsupportedIWindowSession
     private int relayoutChild(State s, TaskWindows.Window w, WindowManager.LayoutParams attrs,
             int requestedWidth, int requestedHeight, int viewVisibility,
             WindowRelayoutResult out, SurfaceControl outSurface) {
+        // ViewRootImpl sends its attributes only when they changed (null
+        // otherwise, as WindowManagerService's relayoutWindow takes them):
+        // a relayout for a new size keeps the window's last ones. Taking
+        // null for hidden removed a dialog's surface when the task window
+        // became narrower than the dialog, leaving its WebView alone.
+        if (attrs == null) {
+            attrs = s.attrs;
+        }
         if (viewVisibility != View.VISIBLE || outSurface == null || attrs == null) {
             if (s.child >= 0) {
                 mWindows.removeSurface(s.packageName, s.child);
@@ -538,8 +546,10 @@ public final class WindowSession extends UnsupportedIWindowSession
             s.surface = -1;
             return 0;
         }
-        s.attrs = new WindowManager.LayoutParams();
-        s.attrs.copyFrom(attrs);
+        if (attrs != s.attrs) {
+            s.attrs = new WindowManager.LayoutParams();
+            s.attrs.copyFrom(attrs);
+        }
         s.requestedWidth = requestedWidth;
         s.requestedHeight = requestedHeight;
         Rect task = new Rect(w.left, w.top, w.left + w.width, w.top + w.height);

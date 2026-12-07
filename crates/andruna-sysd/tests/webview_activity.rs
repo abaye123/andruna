@@ -1205,18 +1205,26 @@ fn check_banner(img: &Image) -> Result<(u32, u32, u32, u32), String> {
         return Err(format!("image {image:?} not below page {page:?}"));
     }
     // Around the dialog: the activity, dimmed by the dialog's dimAmount.
+    // Above the dialog always; beside it when the window is wider than the
+    // dialog (a window narrower than the dialog, such as the phone preset
+    // on a 1024x768 display at 96 DPI, has the dialog across its width).
     let dimmed = |c: u8| (c as f32 * (1.0 - DIALOG_DIM)).round() as u8;
     let want = (
         dimmed(DIALOG_BACKGROUND.0),
         dimmed(DIALOG_BACKGROUND.1),
         dimmed(DIALOG_BACKGROUND.2),
     );
-    let at = (page.0 / 2, (page.1 + page.3) / 2);
-    let got = rgb(img, at.0, at.1);
-    if !near(got, want, 10) {
-        return Err(format!(
-            "{got:?} at {at:?} beside the dialog, not the dimmed activity {want:?}"
-        ));
+    let mut at = vec![(cx, panel.1.saturating_sub(12))];
+    if page.0 >= 16 {
+        at.push((page.0 / 2, (page.1 + page.3) / 2));
+    }
+    for at in at {
+        let got = rgb(img, at.0, at.1);
+        if !near(got, want, 10) {
+            return Err(format!(
+                "{got:?} at {at:?} around the dialog, not the dimmed activity {want:?}"
+            ));
+        }
     }
     Ok(page)
 }
@@ -1226,8 +1234,9 @@ fn check_banner(img: &Image) -> Result<(u32, u32, u32, u32), String> {
 /// promotional banner): the dim layer shows (FLAG_DIM_BEHIND), the
 /// WebView's window sits where the WebView is in the dialog (not at the
 /// task window's corner), is cut where the close button is, and follows
-/// the dialog when the task window grows and when it is maximized (the
-/// window manager lays the dialog out again).
+/// the dialog when the task window grows, when it is maximized and when
+/// it is narrower than the dialog (the window manager lays the dialog out
+/// again).
 #[test]
 fn a_webview_in_a_dimming_dialog_follows_the_dialog() {
     let Some(env) = setup("webview-dialog") else {
@@ -1294,5 +1303,31 @@ fn a_webview_in_a_dimming_dialog_follows_the_dialog() {
     win::maximize(hwnd);
     let max = settle("3-maximized");
     assert!(max.width >= grown.width, "the window is maximized");
+
+    // Narrower than the dialog (as the phone preset is on a small display
+    // at 96 DPI): the dialog spans the window, cut at its right edge, and
+    // the WebView's window still follows it. The window keeps a part of
+    // the close button.
+    let page = check_banner(&max).expect("banner");
+    let dialog = (page.2 - page.0) as i32;
+    win::restore(hwnd);
+    std::thread::sleep(Duration::from_millis(500));
+    let restored = win::window_rect(hwnd);
+    let shot = supervisor.windows().screenshot(window).expect("screenshot");
+    let frame = restored.width() - shot.width as i32;
+    win::set_window_rect(
+        hwnd,
+        andruna_compositor::geom::Rect {
+            left: restored.left,
+            top: restored.top,
+            right: restored.left + frame + dialog - dialog / 20,
+            bottom: restored.bottom,
+        },
+    );
+    let narrow = settle("4-narrow");
+    assert!(
+        (narrow.width as i32) < dialog,
+        "the window is narrower than the dialog"
+    );
     supervisor.shutdown();
 }
