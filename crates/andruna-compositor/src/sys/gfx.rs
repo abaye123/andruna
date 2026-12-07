@@ -25,6 +25,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+    ID3D11Multithread,
 };
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -107,13 +108,55 @@ pub struct Gfx {
     pub warp: bool,
     /// The content of opaque surfaces' backings.
     black: std::cell::OnceCell<IDCompositionSurface>,
+    /// The device's lock, held across each drawing and commit when the
+    /// device is shared with another user (ANGLE in an app process).
+    shared: Option<ID3D11Multithread>,
+}
+
+/// Holds a shared device's lock until dropped.
+struct DeviceLock<'a>(Option<&'a ID3D11Multithread>);
+
+impl Drop for DeviceLock<'_> {
+    fn drop(&mut self) {
+        if let Some(m) = self.0 {
+            // SAFETY: pairs the `Enter` of `Gfx::lock` on this thread.
+            unsafe { m.Leave() }
+        }
+    }
 }
 
 impl Gfx {
     /// Creates the devices on the default adapter (WARP when there is no
     /// hardware device, as on some CI machines).
     pub fn new() -> io::Result<Gfx> {
-        let (d3d, warp) = create_d3d()?;
+        Gfx::on(None)
+    }
+
+    /// Creates the devices on `shared` (a device with BGRA support another
+    /// user of this process draws with too, and whether it is WARP), or on
+    /// a device of their own when there is none or it was removed. On a
+    /// shared device, multithread protection is turned on and the device's
+    /// lock is held across each Direct2D drawing and each commit, so the
+    /// other user's calls on the immediate context do not interleave with
+    /// Direct2D's (ADR 0172).
+    pub fn on(shared: Option<(ID3D11Device, bool)>) -> io::Result<Gfx> {
+        // SAFETY: a COM call on a live device.
+        let shared = shared.filter(|(d, _)| unsafe { d.GetDeviceRemovedReason() }.is_ok());
+        let lock = match &shared {
+            Some((d, _)) => {
+                let mt: ID3D11Multithread = d.cast().map_err(to_io)?;
+                // SAFETY: a COM call; protection only adds locking.
+                unsafe {
+                    let _ = mt.SetMultithreadProtected(true);
+                }
+                Some(mt)
+            }
+            None => None,
+        };
+        let (d3d, warp) = match shared {
+            Some(s) => s,
+            None => create_d3d()?,
+        };
         // SAFETY: COM calls on freshly created objects with valid
         // arguments.
         unsafe {
@@ -132,12 +175,28 @@ impl Gfx {
                 dwrite,
                 warp,
                 black: std::cell::OnceCell::new(),
+                shared: lock,
             })
         }
     }
 
+    /// Whether the device is shared with another user of the process.
+    pub fn shared(&self) -> bool {
+        self.shared.is_some()
+    }
+
+    /// Takes the shared device's lock (recursive), if the device is shared.
+    fn lock(&self) -> DeviceLock<'_> {
+        if let Some(m) = &self.shared {
+            // SAFETY: a COM call; `DeviceLock` leaves on this thread.
+            unsafe { m.Enter() }
+        }
+        DeviceLock(self.shared.as_ref())
+    }
+
     /// Applies all changes made since the last commit.
     pub fn commit(&self) -> io::Result<()> {
+        let _lock = self.lock();
         // SAFETY: a COM call without arguments.
         unsafe { self.dcomp.Commit() }.map_err(to_io)
     }
@@ -200,6 +259,7 @@ impl Gfx {
     }
 
     fn surface(&self, size: Size) -> io::Result<IDCompositionSurface> {
+        let _lock = self.lock();
         // SAFETY: a COM call with valid arguments.
         unsafe {
             self.dcomp.CreateSurface(
@@ -219,6 +279,7 @@ impl Gfx {
         f: impl FnOnce(&ID2D1DeviceContext) -> windows::core::Result<()>,
     ) -> io::Result<()> {
         let mut offset = POINT::default();
+        let _lock = self.lock();
         // SAFETY: BeginDraw/EndDraw bracket the drawing; the context is
         // used only between them. `offset` is a valid out pointer.
         unsafe {

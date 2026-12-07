@@ -315,8 +315,12 @@ fn device_type() -> isize {
     }
 }
 
-/// The default display: ANGLE on Direct3D 11.
+/// The default display: ANGLE on Direct3D 11, on the process's device
+/// ([`crate::device`]) when ANGLE takes it.
 pub fn default_display() -> usize {
+    if let Some(d) = crate::device::display() {
+        return d;
+    }
     let Some(f) = angle_fn!("eglGetPlatformDisplay", fn(u32, usize, usize) -> usize) else {
         return 0;
     };
