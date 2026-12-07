@@ -178,7 +178,7 @@ ui/README.md "App page". Updates: roadmap phase
 8. Reinstall: e2e.md "Not done / not verified". adb: 01-product.md P-40.
 Apps that own their window: ADR 0172, docs/plan/app-owned-window.md (T7:
 starting window hand-over and foreground; setting window_owner, default
-sysd). -->
+app since T11, sysd the fallback). -->
 
 ## Known issues
 

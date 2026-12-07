@@ -155,6 +155,17 @@ pub fn install(
 /// andruna-gles' guest libraries in `gles` beside andruna-app
 /// (`ANDRUNA_GLES_GUEST`, default `out/gles/x64/guest`). Without them the
 /// framework processes run without the android.graphics natives.
+/// Copies `from` to `to` unless `to` already has the same bytes: the
+/// system root is shared by the tests of a binary, and an app process of
+/// an earlier test may still have the library mapped while it exits
+/// (Windows refuses to write a mapped file).
+fn copy_if_changed(from: &Path, to: &Path) {
+    if std::fs::read(to).ok() == Some(std::fs::read(from).unwrap()) {
+        return;
+    }
+    std::fs::copy(from, to).unwrap();
+}
+
 pub fn stage_graphics(system: &Path, app_exe: &Path) {
     let hwui = repo().join(r"out\guest\x64\hwui\out");
     let lib = system.join("lib64");
@@ -167,13 +178,13 @@ pub fn stage_graphics(system: &Path, app_exe: &Path) {
             "libnativewindow.so",
             "libnativedisplay.so",
         ] {
-            std::fs::copy(hwui.join(f), lib.join(f)).unwrap();
+            copy_if_changed(&hwui.join(f), &lib.join(f));
         }
         // Andruna's view natives (ADR 0085), in hwui
         // outputs that have them.
         for f in ["libandruna_view.so"] {
             if hwui.join(f).is_file() {
-                std::fs::copy(hwui.join(f), lib.join(f)).unwrap();
+                copy_if_changed(&hwui.join(f), &lib.join(f));
             }
         }
     }

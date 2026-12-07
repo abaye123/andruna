@@ -20,9 +20,30 @@ use andruna_compositor::geom::Size;
 use andruna_sysd::framework::WindowInfo;
 use andruna_sysd::wm::{TaskSpec, WindowManager, WindowNotice};
 
+/// A window manager with sysd's own task windows (`window_owner = "sysd"`,
+/// the fallback of ADR 0172): this test drives sysd's compositor, which has
+/// no window to open when the apps own theirs. `None` (reported) when
+/// `ANDRUNA_WINDOW_OWNER` asks for the apps' windows.
+fn sysd_windows(name: &str) -> Option<std::sync::Arc<WindowManager>> {
+    use andruna_sysd::wm::{WindowOwner, WindowSettings};
+    if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::Sysd) {
+        eprintln!("skipped: ANDRUNA_WINDOW_OWNER chooses the apps' windows");
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("andruna-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("window-settings.txt"), "window_owner=sysd\n").unwrap();
+    let wm = WindowManager::new();
+    wm.set_window_settings(Some(WindowSettings::new(dir)));
+    Some(wm)
+}
+
 #[test]
 fn task_window_notices_for_the_window_service() {
-    let wm = WindowManager::new();
+    let Some(wm) = sysd_windows("window-service") else {
+        return;
+    };
     let (tx, rx) = mpsc::channel();
     let tx = std::sync::Mutex::new(tx);
     wm.set_listener(Some(Box::new(move |n| {

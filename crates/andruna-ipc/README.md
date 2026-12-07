@@ -308,6 +308,10 @@ does not know a kind refuses the message and ends the channel.
 | BindChildInput | 0x020F | sysd to app | `u64` child, `u64` surface (0: none), rectangle, `u32` flags (0x1 touch-modal, 0x2 focusable, 0x4 watch-outside) |
 | RemoveChildInput | 0x0210 | sysd to app | `u64` child |
 | UnplaceChildInput | 0x0211 | sysd to app | `u64` child |
+| AddSurface | 0x0212 | sysd to app | `u32` id, `i32` z (above 0), rectangle, `bool` translucent: add a further window's surface (ADR 0108) |
+| LayoutSurface | 0x0213 | sysd to app | `u64` surface, rectangle |
+| DimSurface | 0x0214 | sysd to app | `u64` surface, `u16` per mille (at most 1000; 0: no dim) |
+| RemoveSurface | 0x0215 | sysd to app | `u64` surface |
 | Created | 0x0281 | app to sysd | `u64` HWND |
 | Configuration | 0x0282 | app to sysd | Android configuration, content rectangle, scale, letterboxed, `u32` changes, display |
 | Placement | 0x0283 | app to sysd | `i32` left, top, width and height in DIP |
@@ -324,12 +328,18 @@ does not know a kind refuses the message and ends the channel.
 | Captured | 0x028E | app to sysd | `u32` id, optional (`u64` section handle in the app, `u32` width, height) |
 | InputChannel | 0x028F | app to sysd | `u32` id, optional `u64` handle in the app: its end of a new seqpacket pair, given up; sysd takes it with `DuplicateHandle` and `DUPLICATE_CLOSE_SOURCE` and checks it is a seqpacket |
 | ChildInput | 0x0290 | app to sysd | `u32` id, optional (`u64` child id, not 0, `u64` handle in the app as for InputChannel) |
+| SurfaceAdded | 0x0291 | app to sysd | `u32` id, optional `u64` surface id in the app's compositor (not 0, not 1, the main surface, below 2^32) |
 
 The app is not trusted: sysd decodes with `FromApp::decode_untrusted`,
 which checks ranges, lengths, enumerations and handle forms, and passes
 each message through a `Session`, which refuses messages out of order
-(anything before `Created`, replies to requests sysd did not make). A
-refusal ends the channel. `tests/window_validation.rs` also runs a
+(anything before `Created`, replies to requests sysd did not make, a
+surface id the window already has; a window has at most `MAX_SURFACES`
+further surfaces and waiting surface requests). sysd checks the surface
+requests it sends with `ToApp::check_surface` (z above 0, a frame of at
+least one pixel in range, a dim of at most 1000, never the main surface)
+and the app checks them again before it applies them. A refusal ends the
+channel. `tests/window_validation.rs` also runs a
 mutation fuzz test of both decoders.
 
 ## Driver channel

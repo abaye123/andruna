@@ -777,13 +777,31 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   processes of one container and one integrity level), so only
   `ensure_environment` in `crates/andruna-webview/src/ui.rs` and the
   environment's process change. (aow/t9-webview, ADR 0172)
-- **App-owned window: the real-mouse WebView test uses the probe's
-  window** - `tests/app_window.rs` checks the click in a plain top-level
-  window that `andruna-webview-probe` opens in the package's container,
-  not in andruna-compositor's task window in andruna-app with a guest
-  (that needs a staged guest and the farm's stages). Proper: the same
-  click in an app's WebView activity with `window_owner = "app"` in the
-  app sweep (task T11). (aow/t9-webview, ADR 0172)
+- **App-owned window: a second Direct3D device per app** - with
+  `window_owner = "app"` the compositor in the app process creates its
+  own Direct3D 11 device, Direct2D device and DirectWrite factory
+  (`andruna_compositor::sys::gfx::create_d3d`), next to the device the
+  app's renderer already has. The app process's private working set is
+  about 20 MiB larger than on the sysd path (94 to 100 MiB against 72 to
+  77 MiB, Notally, 2048 and Editor, 2026-12-07), and sysd keeps its own
+  compositor. Proper: one Direct3D 11 device per app process, shared by
+  the compositor and the renderer, and the caption drawn without a
+  Direct2D device of its own; measure again against part B of spike S9.
+  (crates/andruna-compositor/src/sys/gfx.rs,
+  crates/andruna-app/src/window_host.rs, aow/t11-default, ADR 0172)
+- **App-owned window: the WebView click test posts its press** -
+  `tests/webview_activity.rs` clicks the page of a WebView activity in
+  the app's own window (`window_owner = "app"`) with posted
+  `WM_LBUTTONDOWN` and `WM_LBUTTONUP` to the WebView's input window, so
+  CI and agents do not move the desktop's real mouse. The real mouse
+  press, the case integrity levels used to drop, is checked only by the
+  ignored test
+  `a_real_mouse_click_reaches_the_page_of_a_webview_activity_in_the_apps_own_window`
+  (`SendInput` with `ANDRUNA_TEST_DESKTOP_INPUT=1`, otherwise a person
+  clicks) and by `tests/app_window.rs` in the probe's window. Proper: run
+  the ignored test on a desktop of its own in CI (a runner session no
+  one uses). (crates/andruna-sysd/tests/webview_activity.rs,
+  aow/t11-default, ADR 0172)
 - **Task description label and icon not on the Windows window** -
   `Activity.setTaskDescription` is kept by the activity task service per
   package; its colors reach the title bar (ADR 0166), but its label and

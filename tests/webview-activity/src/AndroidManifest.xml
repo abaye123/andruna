@@ -16,5 +16,8 @@
              task window's title bar must stay above it. -->
         <activity android:name=".TopActivity" android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+        <!-- A page that is one big button reporting every press on it. -->
+        <activity android:name=".ClickActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
     </application>
 </manifest>

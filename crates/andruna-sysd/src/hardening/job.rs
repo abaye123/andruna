@@ -6,9 +6,10 @@
 //! ADR 0172): [`crate::apps::start_host`] starts an app through [`launch`]
 //! when its [`crate::apps::StartContext::package_job`] is set, which the
 //! supervisor does while [`crate::supervisor::Supervisor::package_jobs`]
-//! is on (with `window_owner = "app"`, the settings file or
-//! `ANDRUNA_WINDOW_OWNER`). With the default `window_owner = "sysd"`
-//! every app process stays directly in the supervisor's job, as before.
+//! is on (with `window_owner = "app"`: the settings file,
+//! `ANDRUNA_WINDOW_OWNER`; the default). With the fallback
+//! `window_owner = "sysd"` every app process stays directly in the
+//! supervisor's job, as before.
 //!
 //! The processes an app starts (WebView2's browser, renderer and GPU
 //! processes) inherit the job: it does not allow breakaway. The job ends

@@ -11,8 +11,9 @@
 //! the count for longer runs.
 
 use andruna_ipc::window::{
-    AndroidConfig, Capture, Display, FromApp, ImeEvent, Invalid, Layout, MAX_ERROR_TEXT,
-    MAX_IME_TEXT, MAX_PENDING, Placement, Rect, Session, Step, ToApp,
+    AndroidConfig, Capture, Display, FromApp, ImeEvent, Invalid, Layout, MAIN_SURFACE, MAX_COORD,
+    MAX_ERROR_TEXT, MAX_EXTENT, MAX_IME_TEXT, MAX_PENDING, MAX_SURFACES, Placement, Rect, Session,
+    Step, ToApp,
 };
 
 fn layout() -> Layout {
@@ -289,6 +290,119 @@ fn input_channel_replies_need_a_request() {
     assert!(s.accept(&child(0)).is_ok());
     assert!(s.sent(&ToApp::ChildInput { id: 999 }));
     assert!(!s.sent(&ToApp::ChildInput { id: 1000 }));
+}
+
+#[test]
+fn surface_answers_are_checked() {
+    let added = |surface| FromApp::SurfaceAdded { id: 1, surface };
+    assert_eq!(added(Some(2)).validate(), Ok(()));
+    assert_eq!(added(Some(u64::from(u32::MAX))).validate(), Ok(()));
+    assert_eq!(added(None).validate(), Ok(()));
+    refused(&added(Some(0)), "surface");
+    refused(&added(Some(MAIN_SURFACE)), "surface");
+    refused(&added(Some(1 << 32)), "surface");
+}
+
+#[test]
+fn surface_requests_are_checked_before_they_are_sent() {
+    let add = |z, rect| ToApp::AddSurface {
+        id: 1,
+        z,
+        rect,
+        translucent: false,
+    };
+    let frame = Rect::new(0, 0, 100, 50);
+    assert_eq!(add(1, frame).check_surface(), Ok(()));
+    assert_eq!(add(1, frame).check_surface(), Ok(()));
+    assert_eq!(
+        add(0, frame).check_surface(),
+        Err(Invalid::Field("z")),
+        "not above the main surface"
+    );
+    for bad in [
+        Rect::new(0, 0, 0, 50),
+        Rect::new(10, 0, 5, 50),
+        Rect::new(0, 0, MAX_EXTENT + 1, 50),
+        Rect::new(MAX_COORD + 1, 0, MAX_COORD + 2, 50),
+    ] {
+        assert_eq!(
+            add(1, bad).check_surface(),
+            Err(Invalid::Field("rect")),
+            "{bad:?}"
+        );
+    }
+    let layout = |surface| ToApp::LayoutSurface {
+        surface,
+        rect: frame,
+    };
+    assert_eq!(layout(2).check_surface(), Ok(()));
+    for s in [0, MAIN_SURFACE, 1 << 32] {
+        assert_eq!(layout(s).check_surface(), Err(Invalid::Field("surface")));
+        assert_eq!(
+            ToApp::RemoveSurface { surface: s }.check_surface(),
+            Err(Invalid::Field("surface"))
+        );
+    }
+    let dim = |per_mille| ToApp::DimSurface {
+        surface: 2,
+        per_mille,
+    };
+    assert_eq!(dim(0).check_surface(), Ok(()));
+    assert_eq!(dim(1000).check_surface(), Ok(()));
+    assert_eq!(dim(1001).check_surface(), Err(Invalid::Field("per_mille")));
+    assert_eq!(ToApp::Focus.check_surface(), Ok(()));
+}
+
+#[test]
+fn surfaces_are_answered_once_unique_and_limited() {
+    let mut s = Session::new();
+    assert!(s.accept(&FromApp::Created { hwnd: 0x10 }).is_ok());
+    let add = |id| ToApp::AddSurface {
+        id,
+        z: 1,
+        rect: Rect::new(0, 0, 10, 10),
+        translucent: false,
+    };
+    let added = |id, surface| FromApp::SurfaceAdded {
+        id,
+        surface: Some(surface),
+    };
+    // An answer without a request.
+    assert!(s.accept(&added(1, 2)).is_err());
+    // Each answer once.
+    assert!(s.sent(&add(1)));
+    assert!(s.accept(&added(1, 2)).is_ok());
+    assert!(s.has_surface(2));
+    assert!(s.accept(&added(1, 3)).is_err());
+    // An id the window already has.
+    assert!(s.sent(&add(2)));
+    assert!(s.accept(&added(2, 2)).is_err());
+    // A refused add adds nothing.
+    assert!(s.sent(&add(3)));
+    assert!(
+        s.accept(&FromApp::SurfaceAdded {
+            id: 3,
+            surface: None
+        })
+        .is_ok()
+    );
+    // Removed: gone, and its id may come back.
+    assert!(s.sent(&ToApp::RemoveSurface { surface: 2 }));
+    assert!(!s.has_surface(2));
+    assert!(s.sent(&add(4)));
+    assert!(s.accept(&added(4, 2)).is_ok());
+
+    // At most MAX_SURFACES surfaces and requests together.
+    let mut s = Session::new();
+    assert!(s.accept(&FromApp::Created { hwnd: 0x10 }).is_ok());
+    for id in 0..MAX_SURFACES as u32 {
+        assert!(s.sent(&add(id)));
+        assert!(s.accept(&added(id, u64::from(id) + 2)).is_ok());
+    }
+    assert!(!s.sent(&add(999)), "the window has as many as it may");
+    assert!(s.sent(&ToApp::RemoveSurface { surface: 2 }));
+    assert!(s.sent(&add(999)));
+    assert!(!s.sent(&add(1000)), "a waiting request counts");
 }
 
 #[test]

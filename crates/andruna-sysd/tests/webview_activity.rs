@@ -104,13 +104,19 @@ fn write_png(path: &Path, img: &Image) {
 struct Reports {
     log: PathBuf,
     seen: usize,
+    /// The log's lines of earlier tests of this process (see [`SYSD_LOG`]).
+    base: usize,
+    /// The app's package.
+    package: &'static str,
 }
 
 impl Reports {
     fn all(&self) -> Vec<String> {
         let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let package = format!("package={} ", self.package);
         text.lines()
-            .filter(|l| l.contains("event=app_output") && l.contains(PACKAGE))
+            .skip(self.base)
+            .filter(|l| l.contains("event=app_output") && l.contains(&package))
             .filter_map(|l| {
                 let i = l.find("): webview: ")? + "): webview: ".len();
                 let v = &l[i..];
@@ -185,6 +191,8 @@ fn json_field(json: &str, key: &str) -> String {
 struct Setup {
     root: PathBuf,
     log: PathBuf,
+    /// The log's lines before this test's (see [`SYSD_LOG`]).
+    base: usize,
     store: Arc<andruna_pkg::store::Store>,
     supervisor: Arc<Supervisor>,
     _inputd: Option<Arc<InputServices>>,
@@ -192,9 +200,28 @@ struct Setup {
     _binder: Binder,
 }
 
+/// A test that fails does not leave its apps running for the next test
+/// of the binary (shutting down twice is harmless).
+impl Drop for Setup {
+    fn drop(&mut self) {
+        self.supervisor.shutdown();
+    }
+}
+
+/// sysd's log of this process: sysd's log is set up once per process, in
+/// the data root of the first test that starts sysd, and the later tests
+/// of the binary write to it too.
+static SYSD_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// Starts what the WebView tests need; `None` (reported) when a part is
 /// not built or staged.
 fn setup(name: &str) -> Option<Setup> {
+    setup_with(name, None)
+}
+
+/// As [`setup`], with `window_owner` (ADR 0172) written to the window
+/// settings file when given.
+fn setup_with(name: &str, window_owner: Option<&str>) -> Option<Setup> {
     let (art, _) = common::guest()?;
     let system = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
         .map(PathBuf::from)
@@ -225,8 +252,16 @@ fn setup(name: &str) -> Option<Setup> {
         .join(format!("andruna-sysd-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
+    if let Some(owner) = window_owner {
+        std::fs::create_dir_all(root.join("system")).unwrap();
+        std::fs::write(
+            root.join("system").join("window-settings.txt"),
+            format!("window_owner={owner}\n"),
+        )
+        .unwrap();
+    }
     let _ = andruna_sysd::log::init(&root, "sysd");
-    let log = root.join("sysd.log");
+    let log = SYSD_LOG.get_or_init(|| root.join("sysd.log")).clone();
     eprintln!("log: {}", log.display());
     let layout = Layout::new(root.clone());
     let mut config = common::host_config(&root, &art, true)?;
@@ -303,9 +338,14 @@ fn setup(name: &str) -> Option<Setup> {
             )
             .collect(),
     ));
+    let base = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .count();
     Some(Setup {
         root,
         log,
+        base,
         store,
         supervisor,
         _inputd: inputd,
@@ -345,7 +385,12 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         .expect("the first frame");
     let img = supervisor.windows().screenshot(window).expect("screenshot");
     write_png(&root.join("0-first-frame.png"), &img);
-    let mut r = Reports { log, seen: 0 };
+    let mut r = Reports {
+        log,
+        seen: 0,
+        base: env.base,
+        package: PACKAGE,
+    };
     let t = Duration::from_secs(60);
 
     // The provider's user agent: Android WebView's, with WebView2's version.
@@ -472,43 +517,86 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     }
     // Keys type the characters of the active Windows layout, as a
     // keyboard does: the US layout for this process (the compositor's
-    // thread), so H and I type Latin letters.
+    // thread), so H and I type Latin letters. With `window_owner = "app"`
+    // the compositor's thread is the app's, in another process, which
+    // keeps the user's layout; there the test gives the input services
+    // the layout's key character map itself, as sysd does when the
+    // focused app reports a layout from Windows' list (ADR 0172).
     use andruna_compositor::sys::{ime, inject};
     let hwnd = win::Hwnd(wm.native_window(window).expect("hwnd"));
     const WM_INPUTLANGCHANGE: u32 = 0x51;
+    let app_owned = wm.window_owner() == andruna_sysd::wm::WindowOwner::App;
+    let switch_layout = |hkl: isize| {
+        if app_owned {
+            use andruna_compositor::input::kcm::{self, Mods};
+            let kcm = kcm::generate(|scan, mods: Mods| ime::key_output(hkl, scan, mods));
+            env._inputd
+                .as_ref()
+                .expect("andruna_inputd")
+                .set_layout(&kcm)
+                .expect("the layout's key character map");
+        } else {
+            inject::post(hwnd, WM_INPUTLANGCHANGE, 0, hkl).unwrap();
+        }
+    };
     let us = ime::load_layout("00000409").expect("the US layout");
     let users = ime::current_layout();
     assert!(ime::activate_for_process(us));
-    inject::post(hwnd, WM_INPUTLANGCHANGE, 0, us).unwrap();
+    switch_layout(us);
     std::thread::sleep(Duration::from_millis(500));
     key(keycode::H, vec![]);
     key(keycode::I, vec![]);
     assert_eq!(r.wait_any("js-done typed hi", t), "");
     ime::activate_for_process(users);
-    inject::post(hwnd, WM_INPUTLANGCHANGE, 0, users).unwrap();
+    switch_layout(users);
     eprintln!("input: two keys reached the page through the activity's window");
     // Hebrew text committed as an IME commits it: the WebView's
     // InputConnection gives it to the page; it lays out right to left.
-    wm.drive(
-        window,
-        &Gesture::Text("\u{5e9}\u{5dc}\u{5d5}\u{5dd}".into()),
-    )
-    .unwrap();
-    let end = Instant::now() + t;
-    let mut typed = String::new();
-    while typed != "hi\u{5e9}\u{5dc}\u{5d5}\u{5dd}" {
-        assert!(Instant::now() < end, "committed text in the field: {typed}");
-        std::thread::sleep(Duration::from_millis(100));
-        typed = r
-            .all()
-            .iter()
-            .rev()
-            .find_map(|l| l.strip_prefix("js-done typed ").map(str::to_string))
-            .unwrap_or_default();
+    // With `window_owner = "app"` the commit comes back from the app's
+    // window, and sysd forwards IME text only while that window has the
+    // foreground (ADR 0172): there the window takes it, as a user's click
+    // gives it, and the step is skipped where it cannot (a shared desktop).
+    let commit = !app_owned || {
+        wm.focus_package(PACKAGE);
+        // Windows may refuse the foreground (the user works in another
+        // window): only the window's real foreground counts.
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            // SAFETY: no arguments; returns a window handle or null.
+            let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            if fg.0 as isize == hwnd.0 {
+                break true;
+            }
+            if Instant::now() > end {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    if commit {
+        wm.drive(
+            window,
+            &Gesture::Text("\u{5e9}\u{5dc}\u{5d5}\u{5dd}".into()),
+        )
+        .unwrap();
+        let end = Instant::now() + t;
+        let mut typed = String::new();
+        while typed != "hi\u{5e9}\u{5dc}\u{5d5}\u{5dd}" {
+            assert!(Instant::now() < end, "committed text in the field: {typed}");
+            std::thread::sleep(Duration::from_millis(100));
+            typed = r
+                .all()
+                .iter()
+                .rev()
+                .find_map(|l| l.strip_prefix("js-done typed ").map(str::to_string))
+                .unwrap_or_default();
+        }
+        eprintln!("input: committed Hebrew text reached the page: {typed}");
+        // Right to left: the Hebrew part of the text lays out as RTL.
+        assert_eq!(r.wait_any("js-done rtl ", t), "true rtl");
+    } else {
+        eprintln!("input: committed text skipped: the app's window cannot take the foreground");
     }
-    eprintln!("input: committed Hebrew text reached the page: {typed}");
-    // Right to left: the Hebrew part of the text lays out as RTL.
-    assert_eq!(r.wait_any("js-done rtl ", t), "true rtl");
 
     // The back key (Alt+Left, Android's back in a task window): the app
     // goes back in the WebView's history.
@@ -732,7 +820,12 @@ fn a_webview_at_the_top_of_an_immersive_activity_leaves_the_title_bar() {
         .windows()
         .first_frame(window, Duration::from_secs(60))
         .expect("the first frame");
-    let mut r = Reports { log, seen: 0 };
+    let mut r = Reports {
+        log,
+        seen: 0,
+        base: env.base,
+        package: PACKAGE,
+    };
     r.wait("top-finished ", Duration::from_secs(60));
     let h = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
     let dpi = win::dpi(h);
@@ -776,6 +869,225 @@ fn a_webview_at_the_top_of_an_immersive_activity_leaves_the_title_bar() {
         assert_eq!(win::nc_hit_test(h, x, y), want, "button {i} at ({x}, {y})");
     }
     supervisor.shutdown();
+}
+
+/// The first window of class `class` among the descendants of `parent`.
+fn find_descendant(parent: win::Hwnd, class: &str) -> Option<win::Hwnd> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
+    use windows::core::BOOL;
+    struct Search {
+        class: Vec<u16>,
+        found: Option<isize>,
+    }
+    extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the `Search` passed below, alive for the whole
+        // enumeration; the class name buffer has the size passed.
+        unsafe {
+            let s = &mut *(lp.0 as *mut Search);
+            let mut buf = [0u16; 128];
+            let n = GetClassNameW(h, &mut buf) as usize;
+            if buf[..n] == s.class[..] {
+                s.found = Some(h.0 as isize);
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut s = Search {
+        class: class.encode_utf16().collect(),
+        found: None,
+    };
+    // SAFETY: the callback only uses `s` during the call.
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(HWND(parent.0 as *mut _)),
+            Some(each),
+            LPARAM(&mut s as *mut _ as isize),
+        );
+    }
+    s.found.map(win::Hwnd)
+}
+
+/// The process of window `h`.
+fn pid_of(h: win::Hwnd) -> u32 {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    // SAFETY: a window query with a valid out pointer.
+    let _ = unsafe { GetWindowThreadProcessId(HWND(h.0 as *mut _), Some(&mut pid)) };
+    pid
+}
+
+/// The top-level window that `h` is a child of.
+fn root_of(h: win::Hwnd) -> win::Hwnd {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    // SAFETY: a window query; no pointers.
+    win::Hwnd(unsafe { GetAncestor(HWND(h.0 as *mut _), GA_ROOT) }.0 as isize)
+}
+
+/// How the press on the page is made.
+#[derive(Clone, Copy, PartialEq)]
+enum Press {
+    /// `WM_LBUTTONDOWN` and `WM_LBUTTONUP` posted to the page's window:
+    /// no input on the desktop, runs anywhere.
+    Posted,
+    /// A real mouse click: `SendInput` with `ANDRUNA_TEST_DESKTOP_INPUT=1`
+    /// (moves the pointer), else by the person at the PC.
+    Real,
+}
+
+/// `ClickActivity` (a page that is one big button) in the task window the
+/// app process owns (`window_owner = "app"`, ADR 0172): the WebView's
+/// windows belong to the app's own top-level window, never to a window
+/// of sysd's process (this test's), and a press on the page reaches it.
+fn click_in_a_webview_activity(name: &str, press: Press) {
+    use andruna_sysd::wm::WindowOwner;
+    if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+        eprintln!("skipped: ANDRUNA_WINDOW_OWNER chooses sysd's task windows");
+        return;
+    }
+    let Some(env) = setup_with(name, Some("app")) else {
+        return;
+    };
+    let (root, log, store, supervisor) = (
+        env.root.clone(),
+        env.log.clone(),
+        env.store.clone(),
+        env.supervisor.clone(),
+    );
+    assert_eq!(
+        supervisor.windows().window_owner(),
+        andruna_sysd::wm::WindowOwner::App
+    );
+    let apk =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
+    let report = store.install(&[apk]).expect("install");
+    assert_eq!(report.record.package, PACKAGE);
+    let (pid, _) = supervisor
+        .start_activity(PACKAGE, "org.andruna.webview.ClickActivity")
+        .expect("start");
+    let window = supervisor
+        .windows()
+        .window_of(PACKAGE)
+        .expect("a task window");
+    supervisor
+        .wait_resumed(PACKAGE, Duration::from_secs(180))
+        .expect("the activity resumed");
+    supervisor
+        .windows()
+        .first_frame(window, Duration::from_secs(60))
+        .expect("the first frame");
+    let mut r = Reports {
+        log,
+        seen: 0,
+        base: env.base,
+        package: PACKAGE,
+    };
+    r.wait("click-finished ", Duration::from_secs(60));
+    r.wait_any("click-console press ready", Duration::from_secs(30));
+    let h = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
+    assert!(win::is_window_of(h, pid), "the task window is the app's");
+
+    // The page's own window (in WebView2's browser process), under the
+    // view's host window in the app's task window.
+    let end = Instant::now() + Duration::from_secs(20);
+    let page = loop {
+        if let Some(p) = find_descendant(h, "Chrome_RenderWidgetHostHWND") {
+            break p;
+        }
+        assert!(Instant::now() < end, "the page's window did not appear");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let host = find_descendant(h, "Andruna.WebView").expect("the view's host window");
+    assert_eq!(pid_of(host), pid, "the view's host window is the app's");
+    assert_eq!(root_of(page).0, h.0, "the page is in the app's task window");
+    assert_ne!(
+        pid_of(root_of(page)),
+        std::process::id(),
+        "the page's top-level window belongs to sysd's process"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let img = supervisor.windows().screenshot(window).expect("screenshot");
+    write_png(&root.join("click.png"), &img);
+    eprintln!("screenshot: {}", root.join("click.png").display());
+
+    let page_size = win::client_size(page);
+    let (cx, cy) = (page_size.width / 2, page_size.height / 2);
+    match press {
+        Press::Posted => {
+            use andruna_compositor::sys::inject;
+            const WM_LBUTTONDOWN: u32 = 0x0201;
+            const WM_LBUTTONUP: u32 = 0x0202;
+            let at = ((cy as isize) << 16) | cx as isize;
+            // wParam: MK_LBUTTON.
+            inject::post(page, WM_LBUTTONDOWN, 1, at).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            inject::post(page, WM_LBUTTONUP, 0, at).unwrap();
+        }
+        Press::Real => {
+            let at = win::client_to_screen(
+                page,
+                andruna_compositor::geom::Rect::from_size(cx, cy, Default::default()),
+            );
+            if std::env::var("ANDRUNA_TEST_DESKTOP_INPUT").as_deref() == Ok("1") {
+                supervisor.windows().focus_package(PACKAGE);
+                std::thread::sleep(Duration::from_millis(300));
+                andruna_compositor::sys::inject::mouse_click(at.left, at.top).expect("SendInput");
+            } else {
+                eprintln!("== Click the green X button in the window 'WebView test'");
+                eprintln!("== with the MOUSE (not the touch screen), within 50 s.");
+            }
+        }
+    }
+    let wait = if press == Press::Real && std::env::var_os("ANDRUNA_TEST_DESKTOP_INPUT").is_none() {
+        Duration::from_secs(50)
+    } else {
+        Duration::from_secs(20)
+    };
+    r.wait("click-console press click ", wait);
+    let got: Vec<String> = r
+        .all()
+        .into_iter()
+        .filter_map(|l| l.strip_prefix("click-console press ").map(str::to_string))
+        .collect();
+    for want in ["pointerdown", "mousedown", "click"] {
+        assert!(
+            got.iter().any(|g| g.starts_with(want)),
+            "no {want} reached the page: {got:?}"
+        );
+    }
+    println!(
+        "webview click ({}): {got:?}",
+        if press == Press::Real {
+            "real"
+        } else {
+            "posted"
+        }
+    );
+    supervisor.shutdown();
+}
+
+/// A press on the page of an app's WebView activity reaches the page with
+/// the app's own task window (ADR 0172; the reason for the change: a
+/// WebView2 host adopted into sysd's task window lost real mouse presses).
+/// Posted to the page's window, so it touches nothing on the desktop.
+#[test]
+fn a_click_reaches_the_page_of_a_webview_activity_in_the_apps_own_window() {
+    click_in_a_webview_activity("webview-click", Press::Posted);
+}
+
+/// The same with a real mouse click, which is what the adopted WebView
+/// lost. Needs a desktop: by the person at the PC, or with
+/// `ANDRUNA_TEST_DESKTOP_INPUT=1` through `SendInput` (moves the pointer;
+/// only on a machine nobody uses, such as a CI runner with a desktop):
+/// `cargo test -p andruna-sysd --test webview_activity -- --ignored
+/// a_real_mouse_click --nocapture`.
+#[test]
+#[ignore = "needs real mouse input on a desktop"]
+fn a_real_mouse_click_reaches_the_page_of_a_webview_activity_in_the_apps_own_window() {
+    click_in_a_webview_activity("webview-real-click", Press::Real);
 }
 
 /// An app's WebView, for checking an app that is not in the repository:
@@ -927,7 +1239,12 @@ fn a_webview_in_a_dimming_dialog_follows_the_dialog() {
     let report = env.store.install(&[apk]).expect("install");
     let package = report.record.package.clone();
     assert_eq!(package, "org.andruna.webview.dialog");
-    let mut r = Reports { log, seen: 0 };
+    let mut r = Reports {
+        log,
+        seen: 0,
+        base: env.base,
+        package: "org.andruna.webview.dialog",
+    };
     supervisor.start(&package).expect("start");
     let window = supervisor
         .windows()

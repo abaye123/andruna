@@ -89,6 +89,7 @@ use andruna_compositor::toast::{Anchor, Toast};
 use crate::{info, warn};
 
 pub mod app_input;
+pub mod app_surface;
 pub mod broker;
 mod hardened;
 pub mod settings;
@@ -749,7 +750,7 @@ impl WindowManager {
     }
 
     /// Who owns the next task window: the window settings, else
-    /// `ANDRUNA_WINDOW_OWNER`, else sysd.
+    /// `ANDRUNA_WINDOW_OWNER`, else the app (ADR 0172).
     pub fn window_owner(&self) -> WindowOwner {
         match self.window_settings() {
             Some(s) => s.window_owner(),
@@ -997,7 +998,10 @@ impl WindowManager {
         if !self.state().tasks.contains_key(&window) {
             return Err(io::Error::other("no such task window"));
         }
-        self.not_brokered(window)?;
+        // The app's own window: its compositor adds the surface.
+        if self.brokered(window) {
+            return self.app_add_surface(window, z, rect, translucent);
+        }
         let c = self.compositor()?;
         let sid = c.add_app_surface(
             window,
@@ -1034,6 +1038,9 @@ impl WindowManager {
         if !self.is_child(window, sid) {
             return Err(io::Error::other("not a child surface of the window"));
         }
+        if self.brokered(window) {
+            return self.app_layout_surface(window, sid, rect);
+        }
         let c = self.compositor()?;
         c.move_surface(window, sid, rect.left, rect.top)?;
         c.resize_surface(
@@ -1055,6 +1062,9 @@ impl WindowManager {
         if !self.is_child(window, sid) {
             return Err(io::Error::other("not a child surface of the window"));
         }
+        if self.brokered(window) {
+            return self.app_dim_surface(window, sid, amount);
+        }
         self.compositor()?.set_surface_dim(window, sid, amount)
     }
 
@@ -1074,6 +1084,9 @@ impl WindowManager {
         };
         if !removed {
             return Err(io::Error::other("not a child surface of the window"));
+        }
+        if self.brokered(window) {
+            return self.app_remove_surface(window, sid);
         }
         self.compositor()?.remove_surface(window, sid)
     }
@@ -1618,17 +1631,6 @@ impl WindowManager {
             .tasks
             .get(&window)
             .is_some_and(|t| t.owner == WindowOwner::App)
-    }
-
-    /// An error for calls that need sysd's own window.
-    fn not_brokered(&self, window: WindowId) -> io::Result<()> {
-        if self.brokered(window) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "the app process owns this window",
-            ));
-        }
-        Ok(())
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<WindowId, AppSlot>> {
@@ -2505,27 +2507,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The default path is unchanged: without settings (or with
-    /// `window_owner=sysd`) windows are sysd's, and the app process
-    /// inherits sysd's window channel only, with no pipes and no
-    /// `ANDRUNA_WINDOW_CHANNEL`.
+    /// The fallback path is unchanged: without settings windows are the
+    /// apps' (ADR 0172); with `window_owner=sysd` they are sysd's, and the
+    /// app process inherits sysd's window channel only, with no pipes and
+    /// no `ANDRUNA_WINDOW_CHANNEL`.
     #[test]
     fn sysd_windows_pass_no_window_pipes() {
         if WindowOwner::from_env().is_none() {
             let wm = WindowManager::new();
-            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            assert_eq!(wm.window_owner(), WindowOwner::App);
             let dir =
                 std::env::temp_dir().join(format!("andruna-wm-default-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
-            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            assert_eq!(wm.window_owner(), WindowOwner::App);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("window-settings.txt"), "window_owner=sysd\n").unwrap();
             assert_eq!(wm.window_owner(), WindowOwner::Sysd);
             let _ = std::fs::remove_dir_all(&dir);
         }
 
-        // sysd's own window, as `open_task` builds it on the default path.
+        // sysd's own window, as `open_task` builds it on the sysd path.
         let (_, app_end) = InputChannel::pair(DEFAULT_CAPACITY).unwrap();
         let sysd = OpenedTask {
             window: WindowId(1),

@@ -39,10 +39,16 @@ The task list is section 4 of Part C ("Work breakdown") on branch
 | T11 | Tests and the app sweep on the new path; latency and memory against Part B | main | `aow/t11-tests` | T5 to T9 |
 | T12 | Spec and component docs, quality-debt entries | second | `aow/t12-docs` | T11 |
 
+T11 is done (2026-12-07, branch `aow/t11-default`): the tests and the
+app sweep's window stage pass on the new path, which is now the default;
+the numbers are in ADR 0172's amendment of that date.
+
 ## Rules
 
-- The new path is behind a sysd setting (`window_owner = "app" | "sysd"`,
-  default `"sysd"` until T11 passes). Both paths stay working until then.
+- The new path is behind a sysd setting (`window_owner = "app" | "sysd"`).
+  The default was `"sysd"` until T11 passed; it is `"app"` since
+  2026-12-07 (ADR 0172 amendment), and `"sysd"` stays working as the
+  fallback.
 - T2 is the contract. T2 pushes its message types early; T3, T4 and T6
   merge `aow/t2-protocol` into their branches as it moves, and nobody else
   edits the protocol module: ask the T2 owner.

@@ -51,10 +51,10 @@ use andruna_ipc::window::{self as w, FromApp, ToApp};
 /// Who owns an app's task window (sysd's `window_owner` setting).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WindowOwner {
-    /// sysd's compositor (ADR 0055): the default.
-    #[default]
+    /// sysd's compositor (ADR 0055): the fallback.
     Sysd,
-    /// The app process (ADR 0172).
+    /// The app process (ADR 0172): the default.
+    #[default]
     App,
 }
 
@@ -299,6 +299,9 @@ pub struct WindowHost {
     /// task T7) until the compositor reports it shown.
     replacing: Arc<AtomicBool>,
     events: Option<std::thread::JoinHandle<()>>,
+    /// The further windows' surfaces sysd added on the window channel
+    /// (`crate::window_surface`).
+    surfaces: Mutex<Vec<SurfaceId>>,
 }
 
 /// The main surface's id. sysd names it to the window service without
@@ -376,6 +379,7 @@ impl WindowHost {
                 }),
                 replacing,
                 events: Some(thread),
+                surfaces: Mutex::new(Vec::new()),
             },
             connection,
         ))
@@ -405,6 +409,11 @@ impl WindowHost {
     /// channels, child windows).
     pub fn compositor(&self) -> &Compositor {
         self.c()
+    }
+
+    /// The further windows' surfaces added on the window channel.
+    pub(crate) fn surfaces(&self) -> std::sync::MutexGuard<'_, Vec<SurfaceId>> {
+        self.surfaces.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn set_caption(&self, f: impl FnOnce(&mut Caption)) -> io::Result<()> {
@@ -471,6 +480,12 @@ impl WindowHost {
             | ToApp::BindChildInput { .. }
             | ToApp::RemoveChildInput { .. }
             | ToApp::UnplaceChildInput { .. } => return self.apply_input(m),
+            // The surfaces of the app's further windows (dialogs, popups),
+            // added by this process's compositor (`crate::window_surface`).
+            ToApp::AddSurface { .. }
+            | ToApp::LayoutSurface { .. }
+            | ToApp::DimSurface { .. }
+            | ToApp::RemoveSurface { .. } => return self.apply_surface(m),
         }
         Ok(None)
     }
@@ -699,8 +714,8 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_setting_defaults_to_sysd() {
-        assert_eq!(WindowOwner::default(), WindowOwner::Sysd);
+    fn the_owner_setting_defaults_to_the_app() {
+        assert_eq!(WindowOwner::default(), WindowOwner::App);
         assert_eq!(WindowOwner::parse("app"), Some(WindowOwner::App));
         assert_eq!(WindowOwner::parse(" sysd "), Some(WindowOwner::Sysd));
         assert_eq!(WindowOwner::parse("launcher"), None);
@@ -865,6 +880,92 @@ mod tests {
     /// The window's main surface reaches the guest's end of the window
     /// channel under the id the window service names to the guest (sysd's
     /// `APP_MAIN_SURFACE`), as `andruna_window_surface(1)` asks for it.
+    /// A further window's surface (a dialog; ADR 0108) on sysd's request:
+    /// added above the main surface and offered on the window's channel
+    /// in this process under the id the answer names; moved, resized and
+    /// dimmed; removed. Requests for the main surface, unknown surfaces
+    /// and out of range values are refused.
+    #[test]
+    fn further_windows_surfaces_are_added_on_sysds_request() {
+        let s = w::Spec {
+            starting_window: None,
+            icon: Vec::new(),
+            placement: None,
+            client_size: Some((400, 600)),
+            ..spec()
+        };
+        let (host, connection) = WindowHost::open(&s, |_: FromApp| {}).unwrap();
+        let add = |id, z, rect| ToApp::AddSurface {
+            id,
+            z,
+            rect,
+            translucent: true,
+        };
+        let id = match host.apply(add(7, 2, w::Rect::new(40, 100, 360, 300))) {
+            Ok(Some(FromApp::SurfaceAdded {
+                id: 7,
+                surface: Some(id),
+            })) => id,
+            other => panic!("{other:?}"),
+        };
+        assert_ne!(id, MAIN_SURFACE.0);
+        let dialog = connection
+            .surface(id, Duration::from_secs(10))
+            .expect("the dialog's surface is not offered");
+        assert_eq!(dialog.z(), 2);
+        assert_eq!(dialog.size(), (320, 200));
+        // A new frame resizes the producer's buffers.
+        host.apply(ToApp::LayoutSurface {
+            surface: id,
+            rect: w::Rect::new(20, 80, 380, 330),
+        })
+        .unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while dialog.size() != (360, 250) && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(dialog.size(), (360, 250));
+        host.apply(ToApp::DimSurface {
+            surface: id,
+            per_mille: 600,
+        })
+        .unwrap();
+        // Refused: not above the main surface, an empty frame, the main
+        // surface, a surface this channel did not add, too much dim.
+        for bad in [
+            add(8, 0, w::Rect::new(0, 0, 10, 10)),
+            add(9, 1, w::Rect::default()),
+        ] {
+            assert!(matches!(
+                host.apply(bad),
+                Ok(Some(FromApp::SurfaceAdded { surface: None, .. }))
+            ));
+        }
+        for bad in [
+            ToApp::RemoveSurface {
+                surface: MAIN_SURFACE.0,
+            },
+            ToApp::RemoveSurface { surface: id + 100 },
+            ToApp::DimSurface {
+                surface: id,
+                per_mille: 1001,
+            },
+        ] {
+            assert!(host.apply(bad).is_err());
+        }
+        // Removed: detached, and gone from what may be changed.
+        host.apply(ToApp::RemoveSurface { surface: id }).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while dialog.is_open() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!dialog.is_open(), "the removed surface stays attached");
+        assert!(host.apply(ToApp::RemoveSurface { surface: id }).is_err());
+        host.apply(ToApp::Close).unwrap();
+        drop(connection);
+        drop(host);
+    }
+
     #[test]
     fn the_main_surface_is_attached_as_the_surface_sysd_names() {
         assert_eq!(MAIN_SURFACE, andruna_sysd::wm::broker::APP_MAIN_SURFACE);

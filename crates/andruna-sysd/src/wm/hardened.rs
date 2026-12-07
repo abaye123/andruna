@@ -197,15 +197,15 @@ mod tests {
         dir
     }
 
-    /// One switch: `window_owner=app` in the settings file turns package
-    /// jobs on, `sysd` (the default) leaves them off.
+    /// One switch: `window_owner=app` in the settings file (and the
+    /// default) turns package jobs on, `sysd` leaves them off.
     #[test]
     fn package_jobs_follow_the_window_owner_setting() {
         if WindowOwner::from_env().is_some() {
             return;
         }
         let wm = WindowManager::new();
-        assert!(!wm.package_jobs());
+        assert!(wm.package_jobs());
         let dir = settings("jobs", "window_owner=app\n");
         wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
         assert!(wm.package_jobs());
