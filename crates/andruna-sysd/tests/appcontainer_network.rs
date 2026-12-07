@@ -463,10 +463,6 @@ fn local_proxy_connector(list: &str) {
         let mut line = String::new();
         input.read_line(&mut line).unwrap();
         let w: Vec<&str> = line.split_whitespace().collect();
-        // For the parent's log: how far a probe that never reports got.
-        if let Some(head) = w.get(..2) {
-            println!("\nanswered {}", head.join(" "));
-        }
         Some(match w.as_slice() {
             ["connected", "ok", hex] => Ok((0..hex.len())
                 .step_by(2)
