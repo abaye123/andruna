@@ -198,10 +198,7 @@ mod tests {
         };
         // SAFETY: COM calls on a live device.
         unsafe {
-            assert_ne!(
-                d.GetCreationFlags() & D3D11_CREATE_DEVICE_BGRA_SUPPORT.0 as u32,
-                0
-            );
+            assert_ne!(d.GetCreationFlags() & D3D11_CREATE_DEVICE_BGRA_SUPPORT.0, 0);
             let mt: ID3D11Multithread = d.cast().unwrap();
             assert!(mt.GetMultithreadProtected().as_bool());
         }

@@ -108,10 +108,9 @@ void main(){o=c;}\0";
         }
         f::<unsafe extern "C" fn(u32)>("glLinkProgram")(program);
         f::<unsafe extern "C" fn(u32)>("glUseProgram")(program);
-        let loc = f::<unsafe extern "C" fn(u32, *const u8) -> i32>("glGetUniformLocation")(
-            program,
-            b"c\0".as_ptr(),
-        );
+        let loc = f::<unsafe extern "C" fn(u32, *const std::ffi::c_char) -> i32>(
+            "glGetUniformLocation",
+        )(program, c"c".as_ptr());
         assert!(loc >= 0, "the program links");
         let uniform = f::<unsafe extern "C" fn(i32, f32, f32, f32, f32)>("glUniform4f");
         let draw = f::<unsafe extern "C" fn(u32, i32, i32)>("glDrawArrays");
