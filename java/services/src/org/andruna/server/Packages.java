@@ -387,7 +387,28 @@ public final class Packages {
                 a.applicationInfo = pi.applicationInfo;
             }
         }
+        // microG, and microG only: Google's public certificate (ADR 0179).
+        if (MicrogSignature.applies(name, mControl.signers(name))) {
+            signAsGoogle(pi, flags);
+        }
         return pi;
+    }
+
+    /** Google's public certificate in {@code pi}, as {@code flags} ask for it. */
+    private static void signAsGoogle(PackageInfo pi, int flags) {
+        android.content.pm.Signature sig =
+                new android.content.pm.Signature(MicrogSignature.googleCertificate());
+        if ((flags & android.content.pm.PackageManager.GET_SIGNATURES) != 0) {
+            pi.signatures = new android.content.pm.Signature[] {sig};
+        }
+        if ((flags & android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES) != 0) {
+            pi.signingInfo = new android.content.pm.SigningInfo(
+                    new android.content.pm.SigningDetails(
+                            new android.content.pm.Signature[] {sig},
+                            android.content.pm.SigningDetails.SignatureSchemeVersion
+                                    .SIGNING_BLOCK_V3,
+                            null, null));
+        }
     }
 
     /**
