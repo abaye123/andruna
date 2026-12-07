@@ -53,7 +53,7 @@ reported as such in the results and does not fail the run.
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1
-powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1 -Installer out\installer\Andruna-0.1.0-alpha.2-setup-arm64-x64.exe
+powershell -ExecutionPolicy Bypass -File tests\e2e\run.ps1 -Installer out\installer\Andruna-0.1.0-alpha.3-setup-arm64-x64.exe
 #>
 [CmdletBinding()]
 param(
