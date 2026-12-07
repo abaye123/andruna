@@ -460,6 +460,10 @@ struct ServerState {
 struct Shared {
     state: Mutex<ServerState>,
     wake: Condvar,
+    /// Tests: runs once when the dispatcher found no connection waiting
+    /// and is about to sleep, with the server's lock held.
+    #[cfg(test)]
+    before_sleep: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>>,
 }
 
 impl Shared {
@@ -494,6 +498,8 @@ impl DisplayEventServer {
         let shared = Arc::new(Shared {
             state: Mutex::new(ServerState::default()),
             wake: Condvar::new(),
+            #[cfg(test)]
+            before_sleep: Mutex::new(None),
         });
         let s = shared.clone();
         let join = std::thread::Builder::new()
@@ -562,8 +568,17 @@ fn read_requests(c: Arc<Connection>) {
                 // Unknown records are ignored: the app is untrusted and
                 // can only affect its own connection.
                 if let Some(r) = Request::decode(&m) {
+                    // The dispatcher checks whether a connection waits
+                    // and goes to sleep under the server's lock. The
+                    // request is applied under it too, or it can land
+                    // between that check and the sleep and its wakeup be
+                    // lost: the vsync would never come. Lock order:
+                    // server, then connection, as in the dispatcher.
+                    let server = c.server.upgrade();
+                    let guard = server.as_ref().map(|s| s.lock());
                     c.lock().apply(r);
-                    if let Some(s) = c.server.upgrade() {
+                    drop(guard);
+                    if let Some(s) = server {
                         s.wake.notify_all();
                     }
                 }
@@ -608,6 +623,10 @@ fn dispatch(shared: Arc<Shared>, timer: Option<i64>) {
                 // idles) and sleep until a request.
                 rx = None;
                 idle = 0;
+                #[cfg(test)]
+                if let Some(f) = shared.before_sleep.lock().unwrap().take() {
+                    f();
+                }
                 g = shared.wake.wait(g).unwrap_or_else(|e| e.into_inner());
             }
             g.conns.clone()
@@ -836,5 +855,37 @@ mod tests {
             }
         }
         assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn a_request_as_the_dispatcher_goes_to_sleep_is_not_lost() {
+        // The dispatcher finds no connection waiting and is about to
+        // sleep when the app asks for a vsync: the request must still
+        // wake it (a windowless app's first frame waited forever).
+        let server = DisplayEventServer::start_timer(P60).unwrap();
+        let (c, app) = server.connect(None, None).unwrap();
+        let (at_tx, at_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        *server.shared.before_sleep.lock().unwrap() = Some(Box::new(move || {
+            let _ = at_tx.send(());
+            let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        }));
+        // Wake the dispatcher with a request that wants nothing, so it
+        // goes back to sleep through the hook.
+        app.send(&Request::Rate(0).encode(), How::Block).unwrap();
+        at_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the dispatcher goes to sleep");
+        app.send(&Request::Next.encode(), How::Block).unwrap();
+        // Give the request time to land before the dispatcher sleeps.
+        let end = std::time::Instant::now() + Duration::from_millis(300);
+        while !c.pacing().pending && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done_tx.send(()).unwrap();
+        let m = app
+            .recv(Some(Duration::from_secs(2)))
+            .expect("the vsync asked for while the dispatcher went to sleep");
+        assert!(matches!(Event::decode(&m), Some(Event::Vsync(..))));
     }
 }
