@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.hello">
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <application android:label="Hello test" android:hasCode="true">
+        <!-- Everything up to Windows Hello's answer: no person needed. -->
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Prompts a person at the PC answers. -->
+        <activity android:name=".PersonActivity" android:exported="true" />
+    </application>
+</manifest>

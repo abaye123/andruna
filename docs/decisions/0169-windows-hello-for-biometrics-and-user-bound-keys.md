@@ -60,4 +60,41 @@ dialog (`UserConsentVerifier`).
   is verified again. Keys survive.
 - The prompt's negative button text and the `BiometricManager.Strings`
   labels are not shown or served; Windows' dialog has its own Cancel.
-- `IWindowManager.isKeyguardSecure` is not answered yet.
+- `IWindowManager.isKeyguardSecure` is not answered yet (answered since
+  the amendment below).
+
+## Amendment, 2026-12-06: the gaps apps hit
+- **`KeyguardManager.isKeyguardSecure`** (`IWindowManager.isKeyguardSecure`)
+  is answered as `isDeviceSecure`.
+- **`createConfirmDeviceCredentialIntent`.** Andruna has no Settings app:
+  the system server answers `ACTION_CONFIRM_DEVICE_CREDENTIAL` (and its
+  per-user form) itself. It pauses the app's activity, shows Windows
+  Hello's dialog over the app's window with the intent's title and
+  description, and returns `RESULT_OK` only when Windows verified the user
+  (the verification is recorded in the keystore, so keys with a timeout
+  become usable), else `RESULT_CANCELED`; then the activity resumes.
+- **Keys invalidated when the credential goes.** Android invalidates every
+  key bound to the user's authentication when the lock screen credential
+  is removed. Andruna does the same when the Windows Hello PIN is removed:
+  when Windows reports Windows Hello as not set up and confirms through a
+  second question (`KeyCredentialManager.IsSupportedAsync`) that no Windows
+  Hello credential is left, sysd's keystore replaces the user's secure id
+  by a new random one and forgets the last verification. Keys bound to the
+  old id fail with `KEY_PERMANENTLY_INVALIDATED`, which the app sees as
+  `KeyPermanentlyInvalidatedException`, also after a new PIN is set up.
+  A busy, policy-disabled or silent Windows Hello keeps the id, and the
+  system server keeps the last id it got while sysd does not answer, so a
+  passing state never costs the user's keys.
+- **Not invalidated:** enrolling or removing a face or fingerprint. Andruna
+  offers no `BIOMETRIC_STRONG`, so no key is bound to the enrolled
+  biometrics (`setInvalidatedByBiometricEnrollment` has nothing to act
+  on); keys bound to the device credential survive, as on Android.
+- **CryptoObject.** `BiometricPrompt` unlocks a `Cipher`, a `Signature` or
+  a `Mac` of a key for every use (`setUserAuthenticationParameters(0, ...)`)
+  through the operation's challenge, with `BIOMETRIC_STRONG |
+  DEVICE_CREDENTIAL` as apps ask; a key with a timeout and
+  `AUTH_DEVICE_CREDENTIAL` is usable for its timeout after any
+  verification. Tests: `crates/andruna-keystore/tests/keystore.rs`,
+  `crates/andruna-sysd/tests/hello.rs` and the guest test
+  `crates/andruna-sysd/tests/hello_app.rs` (`tests/hello-app`), whose
+  prompts for a person run with `ANDRUNA_HELLO_HUMAN=1`.

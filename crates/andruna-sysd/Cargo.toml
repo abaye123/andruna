@@ -70,6 +70,7 @@ features = [
     "Foundation",
     "Media",
     "Storage_Streams",
+    "Security_Credentials",
     "Security_Credentials_UI",
     "Win32_Devices_BiometricFramework",
     "Win32_Devices_DeviceAndDriverInstallation",

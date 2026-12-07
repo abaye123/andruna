@@ -210,6 +210,9 @@ pub mod error {
     pub const PERMISSION_DENIED: i32 = 6;
     pub const KEY_NOT_FOUND: i32 = 7;
     pub const VALUE_CORRUPTED: i32 = 8;
+    /// keystore2's ResponseCode: a key bound to the user's authentication
+    /// that can never be unlocked again (`KeyPermanentlyInvalidatedException`).
+    pub const KEY_PERMANENTLY_INVALIDATED: i32 = 17;
     pub const INVALID_ARGUMENT_RESPONSE: i32 = 20;
     pub const TOO_MUCH_DATA: i32 = 21;
 }

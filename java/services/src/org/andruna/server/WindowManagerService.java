@@ -16,18 +16,23 @@ import org.andruna.server.gen.UnsupportedIWindowManager;
  *
  * <p>Implemented: openSession, getCurrentAnimatorScale (1, the default of
  * the animator duration scale setting), hasNavigationBar (false: a PC has
- * no navigation bar). Other methods: Android's unsupported path.
+ * no navigation bar), isKeyguardSecure (KeyguardManager.isKeyguardSecure:
+ * whether Windows Hello can verify the user, as isDeviceSecure, ADR 0169).
+ * Other methods: Android's unsupported path.
  */
 public final class WindowManagerService extends UnsupportedIWindowManager {
     public static final String NAME = "window";
     private final Control.DisplaySpec mDisplay;
     private final Control mControl;
+    private final WindowsHello mHello;
     private final Coverage mCoverage;
 
-    public WindowManagerService(Control.DisplaySpec display, Control control) {
+    public WindowManagerService(Control.DisplaySpec display, Control control,
+            WindowsHello hello) {
         super(Permissions.Enforcer.INSTANCE);
         mDisplay = display;
         mControl = control;
+        mHello = hello;
         mCoverage = new Coverage(NAME, getClass(), IWindowManager.Stub.class);
     }
 
@@ -57,5 +62,10 @@ public final class WindowManagerService extends UnsupportedIWindowManager {
     @Override
     public boolean hasNavigationBar(int displayId) {
         return false;
+    }
+
+    @Override
+    public boolean isKeyguardSecure(int userId) {
+        return mHello.secure();
     }
 }

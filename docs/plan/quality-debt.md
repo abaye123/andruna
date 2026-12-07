@@ -146,6 +146,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-sysd/src/hello.rs, java/services AuthService,
   p6-windows-hello, ADR 0169)
 
+- **Windows Hello: removal of the PIN noticed when asked** - keys bound
+  to the user are invalidated when sysd next asks Windows Hello's state
+  (an app's `canAuthenticate`, a key generation, `isDeviceSecure`) and
+  finds the PIN gone, not at the moment the user removes it; a PIN
+  removed and set up again while no app asked leaves the keys valid.
+  Proper: watch Windows Hello's credential changes (the Passport
+  container's change notification, or the user's NGC key container) and
+  invalidate at the change. (crates/andruna-sysd/src/hello.rs,
+  hello/gaps, ADR 0169 amendment)
+
+- **Credential confirmation without the app's theme** -
+  `createConfirmDeviceCredentialIntent` shows Windows Hello's dialog over
+  the app's window; there is no confirmation activity, so an app that
+  waits for its own activity to stop (onStop) before the result does not
+  see it (the activity is paused, as under a dialog). Proper: a
+  translucent confirmation activity in the app's task. (java/services
+  ConfirmCredential, hello/gaps, ADR 0169 amendment)
+
 - **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
   ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
   mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and

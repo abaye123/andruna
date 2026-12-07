@@ -126,6 +126,31 @@ public final class BiometricRulesTest {
                 "credential allowed: device credential");
         check(resultType(BIOMETRIC_WEAK) == RESULT_BIOMETRIC, "biometric only: biometric");
 
+        // KeyguardManager.createConfirmDeviceCredentialIntent: its actions,
+        // and RESULT_OK only for a verification.
+        check(confirmsCredential("android.app.action.CONFIRM_DEVICE_CREDENTIAL"),
+                "confirm credential action");
+        check(confirmsCredential("android.app.action.CONFIRM_DEVICE_CREDENTIAL_WITH_USER"),
+                "confirm credential with user action");
+        check(!confirmsCredential("android.intent.action.VIEW") && !confirmsCredential(null),
+                "other actions");
+        check(confirmCredentialResult(BrokerCodec.HELLO_VERIFIED) == ACTIVITY_RESULT_OK,
+                "verified: RESULT_OK");
+        for (int o = 1; o <= BrokerCodec.HELLO_FAILED; o++) {
+            check(confirmCredentialResult(o) == ACTIVITY_RESULT_CANCELED,
+                    "outcome " + o + ": RESULT_CANCELED");
+        }
+        check(dialogText("Title", null, "", "Description").equals("Title\nDescription"),
+                "dialog text");
+        check(dialogText().isEmpty(), "empty dialog text");
+
+        // The gatekeeper's secure user id: sysd's, the last known one only
+        // while sysd cannot be asked, 0 without a Windows Hello PIN.
+        check(secureUserId(BrokerCodec.HELLO_AVAILABLE, 7, 5) == 7, "sid: sysd's");
+        check(secureUserId(BrokerCodec.HELLO_UNKNOWN, 0, 5) == 5, "sid: last known");
+        check(secureUserId(BrokerCodec.HELLO_NOT_CONFIGURED, 0, 5) == 0, "sid: no PIN");
+        check(secureUserId(BrokerCodec.HELLO_DEVICE_NOT_PRESENT, 0, 5) == 0, "sid: no device");
+
         // The real state of this machine, when given.
         if (args.length > 0) {
             String[] w = args[0].split(",");
