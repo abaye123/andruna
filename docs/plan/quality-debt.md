@@ -1000,6 +1000,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `avatar_png`; the account store keeps no picture yet. Proper: microG
   hands the picture it fetched to sysd with the account (user data), and
   sysd answers it. (gms/account-store, ADR 0181)
+- **Sign-in end found by polling microG's task window** - sysd checks
+  every 200 ms whether microG's task window is open to learn that the
+  sign-in screen closed, and deletes microG's whole WebView2 profile (not
+  only the sign-in's). Proper: the window manager tells sysd when a task
+  closes, and the sign-in gets a WebView2 profile of its own that microG's
+  other WebViews do not share. (gms/sign-in, ADR 0180)
 - **Scoped tokens kept without expiry** - sysd keeps the scoped tokens
   microG issued per package until they are invalidated or the user signs
   out; it does not track their expiry time. Proper: keep the expiry with

@@ -24,6 +24,7 @@
 //! Nothing here connects to a server: the sign-in is Google's page shown
 //! by microG's own sign-in screen (ADR 0180), and microG talks to Google.
 
+pub mod signin;
 pub mod store;
 pub mod tier;
 
