@@ -3,8 +3,8 @@
 [עברית](../he/manager.md) | [User guide](README.md)
 
 The Andruna app (in Start: "Andruna") is where you install and manage
-Android apps. It has three pages on the left: **Library**, **Diagnostics**
-and **Settings**.
+Android apps. It has four pages on the left: **Library**, **Google**,
+**Diagnostics** and **Settings**.
 
 Andruna's work is done by a background service, the Andruna service. It
 starts when you open the Andruna app or an Android app, and stops by itself
@@ -37,6 +37,26 @@ does not answer, the pages say so instead of showing an empty list.
 - **Diagnostics** opens the Diagnostics page for this app.
 - **Uninstall**, with "Keep the app's data".
 - **Graphics processor** shows "Not available yet".
+
+## Google
+
+- **What runs now**: **No Google services** (the default: apps see no
+  Google services, as on a phone without them) or **microG** (after you
+  sign in: apps can sign in with Google, receive push messages, check
+  their licence and use fused location). microG is free software that
+  stands in for Google's services.
+- **Sign in** opens Google's own sign-in page in a window. Your password
+  goes only to Google; Andruna never sees it. While the page is open you
+  can **Cancel sign-in**. Once you are signed in, the page shows the
+  account's address, **Open microG settings** and **Sign out**, which
+  removes the account from this PC and turns microG off.
+- **Google's own services** (Google Play services and the Play Store) are
+  shown as "Later, experimental" and cannot be turned on in this version.
+- **Not available with any choice**: Play Integrity and SafetyNet, Play
+  Protect certification, Play Billing and Widevine do not work in
+  Andruna, with or without an account, and the page says why. Apps that
+  rely on them, most banking and payment apps among them, will refuse to
+  run or will offer less.
 
 ## Diagnostics
 
@@ -82,7 +102,9 @@ to show these windows and notifications. It exits when the service stops.
 
 <!-- Sources: ui/README.md "Pages", "Command line and instances" (background
 manager exits when sysd is gone), "System dialogs", "Notifications";
-ui/src/Andruna.Manager/MainWindow.xaml (three navigation items);
+ui/src/Andruna.Manager/MainWindow.xaml (four navigation items);
+ui/src/Andruna.Manager/Pages/GooglePage.xaml and docs/spec/07-google-services.md (Google page;
+sign-in and sign-out through sysd, ADR 0180 and ADR 0181);
 ui/src/Andruna.Manager/Pages/AppPage.xaml (not available yet: GPU); strings in ui/src/Andruna.Manager/Strings/en-US/Resources.resw.
 Service idle stop: crates/andruna-sysd/src/lib.rs DEFAULT_IDLE_TIMEOUT,
 crates/andruna-sysd/src/activity.rs. Apps do not run yet:

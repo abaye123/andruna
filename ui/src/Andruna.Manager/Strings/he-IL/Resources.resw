@@ -24,6 +24,141 @@
   <data name="NavSettings" xml:space="preserve">
     <value>הגדרות</value>
   </data>
+  <data name="NavGoogle" xml:space="preserve">
+    <value>שירותי &#x2066;Google&#x2069;</value>
+  </data>
+  <data name="GoogleTitle" xml:space="preserve">
+    <value>שירותי &#x2066;Google&#x2069;</value>
+  </data>
+  <data name="GoogleIntro" xml:space="preserve">
+    <value>אפליקציות רבות נעזרות בשירותים של &#x2066;Google&#x2069; כדי להתחבר, לקבל הודעות ולבדוק את הרישיון שלהן. אתם בוחרים כמה מהם &#x2066;Andruna&#x2069; תציע.</value>
+  </data>
+  <data name="GoogleCurrentHeader" xml:space="preserve">
+    <value>מה פועל עכשיו</value>
+  </data>
+  <data name="GoogleTierNoneTitle" xml:space="preserve">
+    <value>ללא שירותי &#x2066;Google&#x2069;</value>
+  </data>
+  <data name="GoogleTierNoneDescription" xml:space="preserve">
+    <value>האפליקציות רואות שאין שירותי &#x2066;Google&#x2069;, כמו בטלפון שאין בו אותם. אפליקציות שלא צריכות אותם עובדות כרגיל. התחברו לחשבון &#x2066;Google&#x2069; כדי להפעיל את &#x2066;microG&#x2069;.</value>
+  </data>
+  <data name="GoogleTierMicroGTitle" xml:space="preserve">
+    <value>microG</value>
+  </data>
+  <data name="GoogleTierMicroGDescription" xml:space="preserve">
+    <value>&#x200F;&#x2066;microG&#x2069;, תוכנה חופשית שמחליפה את השירותים של &#x2066;Google&#x2069;, פועלת בשביל האפליקציות שלכם. הן יכולות להתחבר עם &#x2066;Google&#x2069;, לקבל הודעות בדחיפה, לבדוק את הרישיון שלהן ולהשתמש במיקום המשולב.</value>
+  </data>
+  <data name="GoogleAccountHeader" xml:space="preserve">
+    <value>חשבון</value>
+  </data>
+  <data name="GoogleSignInTitle" xml:space="preserve">
+    <value>התחברות עם חשבון &#x2066;Google&#x2069;</value>
+  </data>
+  <data name="GoogleSignInDescription" xml:space="preserve">
+    <value>דף ההתחברות של &#x2066;Google&#x2069; עצמה נפתח בחלון. הסיסמה שלכם עוברת רק אל &#x2066;Google&#x2069;; &#x2066;Andruna&#x2069; לא רואה אותה לעולם.</value>
+  </data>
+  <data name="GoogleSignInButton" xml:space="preserve">
+    <value>התחברות</value>
+  </data>
+  <data name="GoogleSigningIn" xml:space="preserve">
+    <value>דף ההתחברות של &#x2066;Google&#x2069; פתוח. סיימו להתחבר שם, או בטלו.</value>
+  </data>
+  <data name="GoogleCancelSignInButton" xml:space="preserve">
+    <value>ביטול ההתחברות</value>
+  </data>
+  <data name="GoogleSignedInAsFormat" xml:space="preserve">
+    <value>החשבון המחובר: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="GoogleSignedInDescription" xml:space="preserve">
+    <value>אפליקציות שמשתמשות בשירותים של &#x2066;Google&#x2069; מקבלות את החשבון הזה דרך &#x2066;microG&#x2069;.</value>
+  </data>
+  <data name="GoogleSignOutButton" xml:space="preserve">
+    <value>התנתקות</value>
+  </data>
+  <data name="GoogleOpenMicroGSettings" xml:space="preserve">
+    <value>פתיחת ההגדרות של &#x2066;microG&#x2069;</value>
+  </data>
+  <data name="GoogleSignOutConfirmTitle" xml:space="preserve">
+    <value>להתנתק מ-&#x2066;Google&#x2069;?</value>
+  </data>
+  <data name="GoogleSignOutConfirmMessage" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; תסיר מהמחשב את החשבון ואת ההתחברות שלו ותכבה את &#x2066;microG&#x2069;. אפליקציות שמשתמשות בחשבון יאבדו אותו עד שתתחברו שוב.</value>
+  </data>
+  <data name="GoogleSignInCancelled" xml:space="preserve">
+    <value>ההתחברות בוטלה.</value>
+  </data>
+  <data name="GoogleSignInFailedTitle" xml:space="preserve">
+    <value>ההתחברות לא הושלמה</value>
+  </data>
+  <data name="GoogleSignInFailedMessage" xml:space="preserve">
+    <value>נסו שוב. אם זה חוזר על עצמו, דווחו על בעיה מדף האבחון.</value>
+  </data>
+  <data name="GoogleSignInUnavailableTitle" xml:space="preserve">
+    <value>אי אפשר להתחבר</value>
+  </data>
+  <data name="GoogleSignInUnavailableMessage" xml:space="preserve">
+    <value>ההתקנה הזו של &#x2066;Andruna&#x2069; לא יכולה להתחבר ל-&#x2066;Google&#x2069;. התקנה מחדש של &#x2066;Andruna&#x2069; עשויה לעזור.</value>
+  </data>
+  <data name="GoogleReasonFormat" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069; הסיבה: &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="GoogleNotSupportedTitle" xml:space="preserve">
+    <value>לא זמין בגרסה הזו</value>
+  </data>
+  <data name="GoogleNotSupportedMessage" xml:space="preserve">
+    <value>הגרסה הזו של השירות של &#x2066;Andruna&#x2069; עדיין לא יכולה להתחבר ל-&#x2066;Google&#x2069;. עדכנו את &#x2066;Andruna&#x2069; כדי להשתמש בשירותים של &#x2066;Google&#x2069;.</value>
+  </data>
+  <data name="GoogleOpenMicroGFailedTitle" xml:space="preserve">
+    <value>לא הצלחנו לפתוח את ההגדרות של &#x2066;microG&#x2069;</value>
+  </data>
+  <data name="GoogleOpenMicroGFailedFormat" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; לא הצליחה להפעיל את &#x2066;microG&#x2069; (&#x2068;{0}&#x2069;).</value>
+  </data>
+  <data name="GoogleLaterHeader" xml:space="preserve">
+    <value>בהמשך</value>
+  </data>
+  <data name="GoogleTierGoogleTitle" xml:space="preserve">
+    <value>השירותים של &#x2066;Google&#x2069; עצמה</value>
+  </data>
+  <data name="GoogleTierGoogleLabel" xml:space="preserve">
+    <value>בהמשך, ניסיוני</value>
+  </data>
+  <data name="GoogleTierGoogleDescription" xml:space="preserve">
+    <value>שירותי &#x2066;Google Play&#x2069; וחנות &#x2066;Play&#x2069;, שתורידו בעצמכם, לאפליקציות שצריכות את השירותים של &#x2066;Google&#x2069; עצמה. מתוכנן לגרסה מאוחרת יותר כאפשרות ניסיונית.</value>
+  </data>
+  <data name="GoogleNeverHeader" xml:space="preserve">
+    <value>לא זמין בשום בחירה</value>
+  </data>
+  <data name="GoogleNeverIntro" xml:space="preserve">
+    <value>היכולות האלה של &#x2066;Google&#x2069; לא עובדות ב-&#x2066;Andruna&#x2069;, עם חשבון &#x2066;Google&#x2069; או בלעדיו. אפליקציות שנשענות עליהן, וביניהן רוב אפליקציות הבנקים והתשלומים, יסרבו לפעול או יציעו פחות.</value>
+  </data>
+  <data name="GoogleNeverIntegrityTitle" xml:space="preserve">
+    <value>&#x200F;&#x2066;Play Integrity&#x2069; ו-&#x2066;SafetyNet&#x2069;</value>
+  </data>
+  <data name="GoogleNeverIntegrityText" xml:space="preserve">
+    <value>אפליקציות משתמשות בהן כדי לשאול את &#x2066;Google&#x2069; אם המכשיר הוא טלפון ש-&#x2066;Google&#x2069; אישרה. &#x2066;Andruna&#x2069; מריצה אפליקציות במחשב ולא מתחזה לטלפון כזה, ולכן האפליקציות מקבלות תשובה שהבדיקה לא זמינה.</value>
+  </data>
+  <data name="GoogleNeverPlayProtectTitle" xml:space="preserve">
+    <value>אישור &#x2066;Play Protect&#x2069;</value>
+  </data>
+  <data name="GoogleNeverPlayProtectText" xml:space="preserve">
+    <value>&#x200F;&#x2066;Google&#x2069; נותנת אותו רק למכשירים שעברו את הבדיקות שלה. &#x2066;Andruna&#x2069; אינה מכשיר כזה ולעולם לא טוענת שהיא כזו.</value>
+  </data>
+  <data name="GoogleNeverBillingTitle" xml:space="preserve">
+    <value>Play Billing</value>
+  </data>
+  <data name="GoogleNeverBillingText" xml:space="preserve">
+    <value>רכישות בתוך אפליקציות דרך &#x2066;Google Play&#x2069; צריכות את השירותים של &#x2066;Google&#x2069; עצמה במכשיר ש-&#x2066;Google&#x2069; אישרה. האפליקציות מקבלות תשובה שהחיוב לא זמין.</value>
+  </data>
+  <data name="GoogleNeverWidevineTitle" xml:space="preserve">
+    <value>Widevine</value>
+  </data>
+  <data name="GoogleNeverWidevineText" xml:space="preserve">
+    <value>אפליקציות של סרטונים משתמשות בו כדי לנגן סרטונים מוגנים. המפתחות שלו מגיעים רק עם מכשירים ש-&#x2066;Google&#x2069; אישרה, ולכן סרטונים מוגנים לא מתנגנים.</value>
+  </data>
+  <data name="GooglePrivacyNote" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; לא שולחת דבר ל-&#x2066;Google&#x2069; מעצמה. רק כשאתם מתחברים, הדף של &#x2066;Google&#x2069; מקבל את מה שאתם מקלידים בו; אחר כך &#x2066;microG&#x2069; מתקשרת עם &#x2066;Google&#x2069; בשביל האפליקציות שמשתמשות בה.</value>
+  </data>
   <data name="NavStarOnGitHub" xml:space="preserve">
     <value>תנו לנו כוכב ב-&#x2066;GitHub&#x2069;</value>
   </data>

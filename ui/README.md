@@ -69,6 +69,17 @@ andruna-launch starts it with `--background` after it started an app.
   Cancel. Refusals (bad
   signature, other signer, processor, Android version, downgrade) are
   explained. The manager parses nothing itself (04-security.md).
+- **Google** (M-4, docs/spec/07-google-services.md): the tier sysd reports
+  (none, or microG after sign-in) with what it gives; Sign in
+  (BeginGoogleSignIn: sysd opens Google's page), Cancel sign-in, Sign out
+  (after a confirmation), the account's address and "Open microG
+  settings" (andruna-launch with microG's package). The page follows sysd
+  with GetGoogleAccount, then WaitGoogleAccount on a connection of its
+  own, so the end of a sign-in on Google's page reaches it. Google's own
+  services are shown as "later, experimental" and cannot be turned on;
+  what no tier offers (Play Integrity and SafetyNet, Play Protect
+  certification, Play Billing, Widevine) is fixed text. A sysd without
+  the requests answers UnknownRequest and the page says so.
 - **App page** (M-2): header with icon, label, package, version; Open
   (andruna-launch), Pin to Start (creates the app's Start menu shortcut and
   says how to pin it; Windows allows only the user to pin), permissions
