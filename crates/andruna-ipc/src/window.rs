@@ -51,10 +51,14 @@
 //!    [`FromApp::Idle`], [`ToApp::CaptureMinimized`] with
 //!    [`FromApp::Captured`], [`ToApp::InputChannel`] with
 //!    [`FromApp::InputChannel`], [`ToApp::ChildInput`] with
-//!    [`FromApp::ChildInput`].
+//!    [`FromApp::ChildInput`], [`ToApp::AddSurface`] with
+//!    [`FromApp::SurfaceAdded`].
 //! 6. Any time after a child's channel exists: sysd sends
 //!    [`ToApp::BindChildInput`], [`ToApp::UnplaceChildInput`] and
-//!    [`ToApp::RemoveChildInput`] for it.
+//!    [`ToApp::RemoveChildInput`] for it. Any time after a further
+//!    window's surface exists (a dialog, a popup; ADR 0108): sysd sends
+//!    [`ToApp::LayoutSurface`], [`ToApp::DimSurface`] and
+//!    [`ToApp::RemoveSurface`] for it.
 //! 7. sysd: [`ToApp::Close`]; app: [`FromApp::Destroyed`] when the window
 //!    is gone. The window also ends with the process.
 
@@ -85,6 +89,14 @@ pub const MAX_DPI: u32 = 4 * 480;
 /// Longest location hold in [`LocationUse::Position`], in milliseconds.
 pub const MAX_HOLD_MS: u32 = 24 * 60 * 60 * 1000;
 
+/// The main surface's id in an app-owned window: the first surface of the
+/// app's compositor, named to the window service by sysd. A further
+/// window's surface ([`FromApp::SurfaceAdded`]) is never this id.
+pub const MAIN_SURFACE: u64 = 1;
+/// The most further windows' surfaces ([`ToApp::AddSurface`]) one window
+/// has at a time.
+pub const MAX_SURFACES: usize = 64;
+
 /// [`ToApp::BindChildInput`] `flags`: the window is touch-modal.
 pub const CHILD_INPUT_TOUCH_MODAL: u32 = 0x1;
 /// [`ToApp::BindChildInput`] `flags`: the window can take focus.
@@ -111,6 +123,10 @@ mod kind {
     pub const BIND_CHILD_INPUT: u16 = 0x020F;
     pub const REMOVE_CHILD_INPUT: u16 = 0x0210;
     pub const UNPLACE_CHILD_INPUT: u16 = 0x0211;
+    pub const ADD_SURFACE: u16 = 0x0212;
+    pub const LAYOUT_SURFACE: u16 = 0x0213;
+    pub const DIM_SURFACE: u16 = 0x0214;
+    pub const REMOVE_SURFACE: u16 = 0x0215;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -128,6 +144,7 @@ mod kind {
     pub const CAPTURED: u16 = 0x028E;
     pub const INPUT_CHANNEL_CREATED: u16 = 0x028F;
     pub const CHILD_INPUT_CREATED: u16 = 0x0290;
+    pub const SURFACE_ADDED: u16 = 0x0291;
 }
 
 // ---------------------------------------------------------------------------
@@ -476,6 +493,33 @@ pub enum ToApp {
     UnplaceChildInput {
         child: u64,
     },
+    /// Add a surface for a further window of the app (a dialog, a popup;
+    /// ADR 0108) above the main surface: `z` (above 0) orders the surfaces,
+    /// `rect` is its frame in the app's window pixels, `translucent`
+    /// whether what is below shows through. Answered by
+    /// [`FromApp::SurfaceAdded`].
+    AddSurface {
+        id: u32,
+        z: i32,
+        rect: Rect,
+        translucent: bool,
+    },
+    /// A further window's surface has a new frame (app's window pixels).
+    LayoutSurface {
+        surface: u64,
+        rect: Rect,
+    },
+    /// A further window's surface dims what is below it
+    /// (`FLAG_DIM_BEHIND`) by `per_mille` / 1000 (`dimAmount`, at most
+    /// 1000); 0: it does not.
+    DimSurface {
+        surface: u64,
+        per_mille: u16,
+    },
+    /// Remove a further window's surface.
+    RemoveSurface {
+        surface: u64,
+    },
 }
 
 /// The app to sysd. Untrusted: see [`FromApp::decode_untrusted`].
@@ -554,6 +598,15 @@ pub enum FromApp {
         id: u32,
         /// `(child id, handle)`.
         channel: Option<(u64, u64)>,
+    },
+    /// The answer to [`ToApp::AddSurface`]: the surface's id in the app's
+    /// compositor (not [`MAIN_SURFACE`], not 0), or `None` when the app
+    /// could not add it. The window service gives that id to the further
+    /// window, whose drawing takes the surface from the window's channel
+    /// in the app's process.
+    SurfaceAdded {
+        id: u32,
+        surface: Option<u64>,
     },
 }
 
@@ -1024,6 +1077,36 @@ impl ToApp {
                 w.u64(*child);
                 w.0
             }
+            Self::AddSurface {
+                id,
+                z,
+                rect,
+                translucent,
+            } => {
+                let mut w = W::new(kind::ADD_SURFACE);
+                w.u32(*id);
+                w.i32(*z);
+                w.rect(*rect);
+                w.bool(*translucent);
+                w.0
+            }
+            Self::LayoutSurface { surface, rect } => {
+                let mut w = W::new(kind::LAYOUT_SURFACE);
+                w.u64(*surface);
+                w.rect(*rect);
+                w.0
+            }
+            Self::DimSurface { surface, per_mille } => {
+                let mut w = W::new(kind::DIM_SURFACE);
+                w.u64(*surface);
+                w.u16(*per_mille);
+                w.0
+            }
+            Self::RemoveSurface { surface } => {
+                let mut w = W::new(kind::REMOVE_SURFACE);
+                w.u64(*surface);
+                w.0
+            }
         }
     }
 
@@ -1122,6 +1205,21 @@ impl ToApp {
             },
             kind::REMOVE_CHILD_INPUT => Self::RemoveChildInput { child: r.u64()? },
             kind::UNPLACE_CHILD_INPUT => Self::UnplaceChildInput { child: r.u64()? },
+            kind::ADD_SURFACE => Self::AddSurface {
+                id: r.u32()?,
+                z: r.i32()?,
+                rect: r.rect()?,
+                translucent: r.bool()?,
+            },
+            kind::LAYOUT_SURFACE => Self::LayoutSurface {
+                surface: r.u64()?,
+                rect: r.rect()?,
+            },
+            kind::DIM_SURFACE => Self::DimSurface {
+                surface: r.u64()?,
+                per_mille: r.u16()?,
+            },
+            kind::REMOVE_SURFACE => Self::RemoveSurface { surface: r.u64()? },
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1271,6 +1369,12 @@ impl FromApp {
                 });
                 w.0
             }
+            Self::SurfaceAdded { id, surface } => {
+                let mut w = W::new(kind::SURFACE_ADDED);
+                w.u32(*id);
+                w.opt(*surface, W::u64);
+                w.0
+            }
         }
     }
 
@@ -1377,6 +1481,10 @@ impl FromApp {
             kind::CHILD_INPUT_CREATED => Self::ChildInput {
                 id: r.u32()?,
                 channel: r.opt(|r| Ok((r.u64()?, r.u64()?)))?,
+            },
+            kind::SURFACE_ADDED => Self::SurfaceAdded {
+                id: r.u32()?,
+                surface: r.opt(R::u64)?,
             },
             k => return Err(DecodeError::UnknownKind(k)),
         };
@@ -1492,6 +1600,62 @@ impl FromApp {
                 }
                 None => Ok(()),
             },
+            // The app's compositor counts surface ids from 1, the main
+            // surface; sysd also refuses an id the window already has
+            // ([`Session::accept`]).
+            Self::SurfaceAdded { id: _, surface } => match surface {
+                Some(s) if *s == 0 || *s == MAIN_SURFACE || *s > u64::from(u32::MAX) => {
+                    Err(Invalid::Field("surface"))
+                }
+                _ => Ok(()),
+            },
+        }
+    }
+}
+
+impl ToApp {
+    /// Checks the values of a request to add or change a further
+    /// window's surface before it is sent, and before the app applies it:
+    /// `z` above the main surface, a frame inside the coordinate range
+    /// with a size of at least one pixel, a dim of at most 1000 per mille,
+    /// and never the main surface. Other messages pass.
+    pub fn check_surface(&self) -> Result<(), Invalid> {
+        let frame = |r: Rect| {
+            check_rect("rect", r)?;
+            if r.right <= r.left || r.bottom <= r.top {
+                return Err(Invalid::Field("rect"));
+            }
+            Ok(())
+        };
+        let surface = |s: u64| {
+            if s == 0 || s == MAIN_SURFACE || s > u64::from(u32::MAX) {
+                return Err(Invalid::Field("surface"));
+            }
+            Ok(())
+        };
+        match self {
+            Self::AddSurface { z, rect, .. } => {
+                if *z <= 0 {
+                    return Err(Invalid::Field("z"));
+                }
+                frame(*rect)
+            }
+            Self::LayoutSurface { surface: s, rect } => {
+                surface(*s)?;
+                frame(*rect)
+            }
+            Self::DimSurface {
+                surface: s,
+                per_mille,
+            } => {
+                surface(*s)?;
+                if *per_mille > 1000 {
+                    return Err(Invalid::Field("per_mille"));
+                }
+                Ok(())
+            }
+            Self::RemoveSurface { surface: s } => surface(*s),
+            _ => Ok(()),
         }
     }
 }
@@ -1655,6 +1819,10 @@ pub struct Session {
     captures: Vec<u32>,
     inputs: Vec<u32>,
     child_inputs: Vec<u32>,
+    surface_requests: Vec<u32>,
+    /// The further windows' surfaces the app added and sysd did not
+    /// remove.
+    surfaces: Vec<u64>,
     commits: u32,
 }
 
@@ -1674,6 +1842,12 @@ impl Session {
         self.created
     }
 
+    /// Whether `surface` is a further window's surface the app added on
+    /// this window and sysd did not remove.
+    pub fn has_surface(&self, surface: u64) -> bool {
+        self.surfaces.contains(&surface)
+    }
+
     /// Records a message sysd sends. Returns false when too many requests
     /// of its kind wait for an answer; sysd then does not send it.
     pub fn sent(&mut self, m: &ToApp) -> bool {
@@ -1683,6 +1857,18 @@ impl Session {
             ToApp::CaptureMinimized { id } => (&mut self.captures, *id),
             ToApp::InputChannel { id } => (&mut self.inputs, *id),
             ToApp::ChildInput { id } => (&mut self.child_inputs, *id),
+            ToApp::AddSurface { id, .. } => {
+                // Each request may add one surface: no more are asked for
+                // than the window may have.
+                if self.surfaces.len() + self.surface_requests.len() >= MAX_SURFACES {
+                    return false;
+                }
+                (&mut self.surface_requests, *id)
+            }
+            ToApp::RemoveSurface { surface } => {
+                self.surfaces.retain(|s| s != surface);
+                return true;
+            }
             ToApp::ImeCommitted { .. } => {
                 self.commits = self.commits.saturating_sub(1);
                 return true;
@@ -1717,6 +1903,15 @@ impl Session {
             FromApp::Captured { id, .. } => take(&mut self.captures, *id, "Captured")?,
             FromApp::InputChannel { id, .. } => take(&mut self.inputs, *id, "InputChannel")?,
             FromApp::ChildInput { id, .. } => take(&mut self.child_inputs, *id, "ChildInput")?,
+            FromApp::SurfaceAdded { id, surface } => {
+                take(&mut self.surface_requests, *id, "SurfaceAdded")?;
+                if let Some(s) = surface {
+                    if self.surfaces.contains(s) {
+                        return Err(Invalid::OutOfOrder("a surface id the window already has"));
+                    }
+                    self.surfaces.push(*s);
+                }
+            }
             FromApp::ImeCommit { .. } => {
                 if self.commits >= MAX_PENDING_COMMITS {
                     return Err(Invalid::OutOfOrder("too many IME commits waiting"));

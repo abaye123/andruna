@@ -89,6 +89,7 @@ use andruna_compositor::toast::{Anchor, Toast};
 use crate::{info, warn};
 
 pub mod app_input;
+pub mod app_surface;
 pub mod broker;
 mod hardened;
 pub mod settings;
@@ -997,7 +998,10 @@ impl WindowManager {
         if !self.state().tasks.contains_key(&window) {
             return Err(io::Error::other("no such task window"));
         }
-        self.not_brokered(window)?;
+        // The app's own window: its compositor adds the surface.
+        if self.brokered(window) {
+            return self.app_add_surface(window, z, rect, translucent);
+        }
         let c = self.compositor()?;
         let sid = c.add_app_surface(
             window,
@@ -1034,6 +1038,9 @@ impl WindowManager {
         if !self.is_child(window, sid) {
             return Err(io::Error::other("not a child surface of the window"));
         }
+        if self.brokered(window) {
+            return self.app_layout_surface(window, sid, rect);
+        }
         let c = self.compositor()?;
         c.move_surface(window, sid, rect.left, rect.top)?;
         c.resize_surface(
@@ -1055,6 +1062,9 @@ impl WindowManager {
         if !self.is_child(window, sid) {
             return Err(io::Error::other("not a child surface of the window"));
         }
+        if self.brokered(window) {
+            return self.app_dim_surface(window, sid, amount);
+        }
         self.compositor()?.set_surface_dim(window, sid, amount)
     }
 
@@ -1074,6 +1084,9 @@ impl WindowManager {
         };
         if !removed {
             return Err(io::Error::other("not a child surface of the window"));
+        }
+        if self.brokered(window) {
+            return self.app_remove_surface(window, sid);
         }
         self.compositor()?.remove_surface(window, sid)
     }
@@ -1618,17 +1631,6 @@ impl WindowManager {
             .tasks
             .get(&window)
             .is_some_and(|t| t.owner == WindowOwner::App)
-    }
-
-    /// An error for calls that need sysd's own window.
-    fn not_brokered(&self, window: WindowId) -> io::Result<()> {
-        if self.brokered(window) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "the app process owns this window",
-            ));
-        }
-        Ok(())
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, HashMap<WindowId, AppSlot>> {

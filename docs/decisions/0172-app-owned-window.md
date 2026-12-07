@@ -92,3 +92,25 @@ alternative of the app process owning its window:
   remains while any window (toasts, captures, the sysd path) needs it.
 - Amends ADRs 0055, 0086, 0116, 0164 and 0165, and spec 04's threat
   model. Plan and tasks: `docs/plan/app-owned-window.md`.
+
+## Amendment (2026-12-07): further windows' surfaces on the window channel
+- With `window_owner = "app"` sysd refused the window service's surfaces
+  for an app's further windows (dialogs, popups, menus; ADR 0108), so
+  none of them was drawn and a dialog did not dim what is behind it. The
+  window channel now carries them: `AddSurface` (answered by
+  `SurfaceAdded` with the surface id in the app's compositor),
+  `LayoutSurface`, `DimSurface` and `RemoveSurface`. The app's compositor
+  adds the surface above the main one and offers it on the window's
+  channel in the app's process, where the further window's drawing takes
+  it by the id the window service names; the dim layer, the occluders and
+  the app's area that keep WebView windows below a dialog are the same
+  compositor code as in sysd's window.
+- sysd sends a request only for the task window of the package the system
+  server names, checks it first (z above the main surface, a frame in
+  range of at least one pixel, a dim of at most 1000 per mille, never the
+  main surface), and the app checks it again. The app's answer is
+  validated and passed through the window's `Session`: an answer to a
+  request sysd made, an id the window does not have yet, not the main
+  surface. A window has at most `MAX_SURFACES` (64) further surfaces and
+  waiting requests; layout, dim and removal go only to surfaces the app
+  added on that window. A late answer's surface is removed again.

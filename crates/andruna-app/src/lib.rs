@@ -38,6 +38,7 @@ pub mod memory_maps;
 pub mod surfaces;
 pub mod window_host;
 pub mod window_input;
+pub mod window_surface;
 
 pub use layout::{ArtRoot, Layout};
 

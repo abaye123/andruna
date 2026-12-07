@@ -556,11 +556,24 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     // window, and sysd forwards IME text only while that window has the
     // foreground (ADR 0172): there the window takes it, as a user's click
     // gives it, and the step is skipped where it cannot (a shared desktop).
-    let commit = !app_owned || wm.focus_package(PACKAGE) == Some(true);
-    if commit {
-        if app_owned {
-            std::thread::sleep(Duration::from_millis(300));
+    let commit = !app_owned || {
+        wm.focus_package(PACKAGE);
+        // Windows may refuse the foreground (the user works in another
+        // window): only the window's real foreground counts.
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            // SAFETY: no arguments; returns a window handle or null.
+            let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            if fg.0 as isize == hwnd.0 {
+                break true;
+            }
+            if Instant::now() > end {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
+    };
+    if commit {
         wm.drive(
             window,
             &Gesture::Text("\u{5e9}\u{5dc}\u{5d5}\u{5dd}".into()),

@@ -276,6 +276,30 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
             "to_app.unplace_child_input",
             ToApp::UnplaceChildInput { child: 3 },
         ),
+        (
+            "to_app.add_surface",
+            ToApp::AddSurface {
+                id: 16,
+                z: 2,
+                rect: Rect::new(84, 491, 534, 881),
+                translucent: true,
+            },
+        ),
+        (
+            "to_app.layout_surface",
+            ToApp::LayoutSurface {
+                surface: 2,
+                rect: Rect::new(-20, 40, 600, 1200),
+            },
+        ),
+        (
+            "to_app.dim_surface",
+            ToApp::DimSurface {
+                surface: 2,
+                per_mille: 600,
+            },
+        ),
+        ("to_app.remove_surface", ToApp::RemoveSurface { surface: 2 }),
     ]
 }
 
@@ -421,6 +445,20 @@ pub fn from_app() -> Vec<(&'static str, FromApp)> {
             FromApp::ChildInput {
                 id: 15,
                 channel: None,
+            },
+        ),
+        (
+            "from_app.surface_added",
+            FromApp::SurfaceAdded {
+                id: 16,
+                surface: Some(2),
+            },
+        ),
+        (
+            "from_app.surface_added_none",
+            FromApp::SurfaceAdded {
+                id: 17,
+                surface: None,
             },
         ),
     ]

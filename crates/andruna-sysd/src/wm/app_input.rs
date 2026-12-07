@@ -180,8 +180,13 @@ impl WindowManager {
     }
 
     /// Sends the request `make` builds with a new id and waits for the
-    /// app's answer.
-    fn ask_app(&self, window: WindowId, make: impl FnOnce(u32) -> ToApp) -> io::Result<FromApp> {
+    /// app's answer (InputChannels here, surfaces in
+    /// [`super::app_surface`]).
+    pub(super) fn ask_app(
+        &self,
+        window: WindowId,
+        make: impl FnOnce(u32) -> ToApp,
+    ) -> io::Result<FromApp> {
         let id = self.input_replies.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::sync_channel(1);
         self.input_replies.waiting().insert((window, id), tx);
@@ -189,7 +194,7 @@ impl WindowManager {
             rx.recv_timeout(REPLY_TIMEOUT).map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "the app did not answer the InputChannel request",
+                    "the app did not answer the request",
                 )
             })
         } else {
@@ -210,7 +215,11 @@ impl WindowManager {
     /// passed on (`Effect::Other`) and hands them to the waiting request.
     pub(super) fn take_input_replies(&self, window: WindowId, mut o: Outcome) -> Outcome {
         o.effects.retain(|e| match e {
-            Effect::Other(m @ (FromApp::InputChannel { .. } | FromApp::ChildInput { .. })) => {
+            Effect::Other(
+                m @ (FromApp::InputChannel { .. }
+                | FromApp::ChildInput { .. }
+                | FromApp::SurfaceAdded { .. }),
+            ) => {
                 self.input_reply(window, m.clone());
                 false
             }
@@ -221,7 +230,9 @@ impl WindowManager {
 
     fn input_reply(&self, window: WindowId, m: FromApp) {
         let id = match &m {
-            FromApp::InputChannel { id, .. } | FromApp::ChildInput { id, .. } => *id,
+            FromApp::InputChannel { id, .. }
+            | FromApp::ChildInput { id, .. }
+            | FromApp::SurfaceAdded { id, .. } => *id,
             _ => return,
         };
         let waiter = self.input_replies.waiting().remove(&(window, id));
@@ -236,9 +247,16 @@ impl WindowManager {
         self.discard(window, &unclaimed);
     }
 
-    /// Closes the handle an answer names in the app's process.
+    /// Closes the handle an answer names in the app's process, or removes
+    /// the surface an answer added, when nobody waits for it.
     fn discard(&self, window: WindowId, m: &FromApp) {
         let value = match m {
+            FromApp::SurfaceAdded {
+                surface: Some(s), ..
+            } => {
+                self.send(window, ToApp::RemoveSurface { surface: *s });
+                return;
+            }
             FromApp::InputChannel {
                 handle: Some(h), ..
             } => *h,
