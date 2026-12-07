@@ -26,6 +26,11 @@ fn temp_system() -> PathBuf {
     s
 }
 
+/// sysd's own task windows (`window_owner = "sysd"`, the fallback of ADR
+/// 0172), in every settings file this test writes: it drives sysd's
+/// compositor.
+const SYSD_WINDOWS: &str = "window_owner=sysd\n";
+
 fn open(wm: &Arc<WindowManager>) -> Option<(WindowId, win::Hwnd)> {
     let task = match wm.open_task(&TaskSpec {
         package: PACKAGE.into(),
@@ -82,11 +87,17 @@ fn wait_file(path: &Path, want: &str) -> String {
 fn windows_open_at_the_preset_and_where_the_user_left_them() {
     win::init_thread();
     let system = temp_system();
+    use andruna_sysd::wm::WindowOwner;
+    if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::Sysd) {
+        eprintln!("skipped: ANDRUNA_WINDOW_OWNER chooses the apps' windows");
+        return;
+    }
     let settings = WindowSettings::new(system.clone());
+    std::fs::write(settings.settings_file(), SYSD_WINDOWS).unwrap();
     let wm = WindowManager::new();
     wm.set_window_settings(Some(settings.clone()));
 
-    // First launch, no settings file: phone portrait.
+    // First launch, no window size choices: phone portrait.
     let Some((w, h)) = open(&wm) else { return };
     let dpi = win::dpi(h);
     assert_eq!(
@@ -134,7 +145,9 @@ fn windows_open_at_the_preset_and_where_the_user_left_them() {
     // saved size): the preset.
     std::fs::write(
         settings.settings_file(),
-        format!("default=phone_portrait\nremember=yes\napp.{PACKAGE}=tablet_landscape\n"),
+        format!(
+            "{SYSD_WINDOWS}default=phone_portrait\nremember=yes\napp.{PACKAGE}=tablet_landscape\n"
+        ),
     )
     .unwrap();
     std::fs::remove_file(&saved).unwrap();
@@ -146,7 +159,11 @@ fn windows_open_at_the_preset_and_where_the_user_left_them() {
     close(&wm, w);
 
     // Remembering off: the user's size is not saved, a saved one not used.
-    std::fs::write(settings.settings_file(), "default=large\nremember=no\n").unwrap();
+    std::fs::write(
+        settings.settings_file(),
+        format!("{SYSD_WINDOWS}default=large\nremember=no\n"),
+    )
+    .unwrap();
     let (w, h) = open(&wm).expect("window");
     assert_eq!(win::client_size(h), preset_size(h, SizePreset::Large));
     win::set_window_rect(h, outer);

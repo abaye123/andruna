@@ -51,10 +51,10 @@ use andruna_ipc::window::{self as w, FromApp, ToApp};
 /// Who owns an app's task window (sysd's `window_owner` setting).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WindowOwner {
-    /// sysd's compositor (ADR 0055): the default.
-    #[default]
+    /// sysd's compositor (ADR 0055): the fallback.
     Sysd,
-    /// The app process (ADR 0172).
+    /// The app process (ADR 0172): the default.
+    #[default]
     App,
 }
 
@@ -714,8 +714,8 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_setting_defaults_to_sysd() {
-        assert_eq!(WindowOwner::default(), WindowOwner::Sysd);
+    fn the_owner_setting_defaults_to_the_app() {
+        assert_eq!(WindowOwner::default(), WindowOwner::App);
         assert_eq!(WindowOwner::parse("app"), Some(WindowOwner::App));
         assert_eq!(WindowOwner::parse(" sysd "), Some(WindowOwner::Sysd));
         assert_eq!(WindowOwner::parse("launcher"), None);

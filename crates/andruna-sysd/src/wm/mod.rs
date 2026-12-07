@@ -750,7 +750,7 @@ impl WindowManager {
     }
 
     /// Who owns the next task window: the window settings, else
-    /// `ANDRUNA_WINDOW_OWNER`, else sysd.
+    /// `ANDRUNA_WINDOW_OWNER`, else the app (ADR 0172).
     pub fn window_owner(&self) -> WindowOwner {
         match self.window_settings() {
             Some(s) => s.window_owner(),
@@ -2507,27 +2507,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The default path is unchanged: without settings (or with
-    /// `window_owner=sysd`) windows are sysd's, and the app process
-    /// inherits sysd's window channel only, with no pipes and no
-    /// `ANDRUNA_WINDOW_CHANNEL`.
+    /// The fallback path is unchanged: without settings windows are the
+    /// apps' (ADR 0172); with `window_owner=sysd` they are sysd's, and the
+    /// app process inherits sysd's window channel only, with no pipes and
+    /// no `ANDRUNA_WINDOW_CHANNEL`.
     #[test]
     fn sysd_windows_pass_no_window_pipes() {
         if WindowOwner::from_env().is_none() {
             let wm = WindowManager::new();
-            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            assert_eq!(wm.window_owner(), WindowOwner::App);
             let dir =
                 std::env::temp_dir().join(format!("andruna-wm-default-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
-            assert_eq!(wm.window_owner(), WindowOwner::Sysd);
+            assert_eq!(wm.window_owner(), WindowOwner::App);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("window-settings.txt"), "window_owner=sysd\n").unwrap();
             assert_eq!(wm.window_owner(), WindowOwner::Sysd);
             let _ = std::fs::remove_dir_all(&dir);
         }
 
-        // sysd's own window, as `open_task` builds it on the default path.
+        // sysd's own window, as `open_task` builds it on the sysd path.
         let (_, app_end) = InputChannel::pair(DEFAULT_CAPACITY).unwrap();
         let sysd = OpenedTask {
             window: WindowId(1),

@@ -138,9 +138,16 @@ impl WindowManager {
     }
 
     /// Removes a further window's surface the app added (the caller took
-    /// it out of the window's children).
+    /// it out of the window's children). A window whose channel is closed
+    /// (the app exited or was stopped) has no surfaces left to remove: its
+    /// compositor went with the app's process, so the removal is done.
     pub(super) fn app_remove_surface(&self, window: WindowId, sid: SurfaceId) -> io::Result<()> {
-        self.send_surface(window, ToApp::RemoveSurface { surface: sid.0 })
+        let m = ToApp::RemoveSurface { surface: sid.0 };
+        m.check_surface().map_err(refused)?;
+        if !self.send(window, m) {
+            info!("app_surface_gone", window = window.0, surface = sid.0);
+        }
+        Ok(())
     }
 
     fn send_surface(&self, window: WindowId, m: ToApp) -> io::Result<()> {

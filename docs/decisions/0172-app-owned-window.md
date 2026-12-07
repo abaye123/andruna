@@ -1,6 +1,8 @@
 # 0172 - The app's window owned by the app process
 
-**Status:** proposed, 2026-12-04 (the maintainer chose it after spike S9)
+**Status:** accepted, 2026-12-07 (proposed 2026-12-04; the maintainer chose
+it after spike S9); `"app"` is the default since the amendment of
+2026-12-07
 
 ## Context
 The task window is created by sysd's compositor (ADR 0055), at medium
@@ -114,3 +116,35 @@ alternative of the app process owning its window:
   surface. A window has at most `MAX_SURFACES` (64) further surfaces and
   waiting requests; layout, dim and removal go only to surfaces the app
   added on that window. A late answer's surface is removed again.
+
+## Amendment (2026-12-07): the app owns its window by default
+- `window_owner` defaults to `"app"` (task T11). `"sysd"` stays
+  selectable in `system\window-settings.txt` or with
+  `ANDRUNA_WINDOW_OWNER=sysd` as the fallback, and CI runs the WebView
+  activity test on both paths. The sysd path is removed by a later
+  amendment.
+- What passed on the app path: the sysd and andruna-app unit tests, the
+  window, input, IME, hardening, background and headless tests, and
+  `webview_activity` (a click on a WebView page in an activity reaches
+  the page as `pointerdown`, `mousedown`, `click`; a dialog above a
+  WebView dims it). The app sweep's window stage started, drew and kept
+  all 49 apps of the sweep list for 5 seconds. Tests that drive sysd's
+  own compositor (`window_service`, `window_size`, `input_services`)
+  choose the sysd path.
+- Measured on the main PC (sweep with 45 s survival, private working
+  set of the app process at 12 and 42 s, Notally, 2048 and Editor): the
+  app process holds about 20 MiB more on the app path (94 to 100 MiB
+  against 72 to 77 MiB; private commit about +20 to +25 MiB), not the
+  +0.1 to +1.9 MiB part B measured, because the app's compositor creates
+  its own Direct3D 11 device, Direct2D and DirectWrite next to the
+  device the app's renderer uses, as sysd's compositor does (part B: 13.5
+  MiB for the compositor thread and 7 to 10 MiB for the first window).
+  sysd stayed at 55 to 58 MiB on both paths, since it keeps its
+  compositor for its own windows. Time to `onResume` was within the
+  run-to-run spread of this PC for Notally and 2048 (0.5 to 0.9 s sysd,
+  0.8 to 3.6 s app; the first app of each run varied from 2 to 25 s on
+  both paths). Recorded as quality debt: one Direct3D device per app
+  process.
+- Not verified here: a real mouse click (the desktop's input is not
+  used by agents; the ignored test does it), IME commits and paste on
+  the app path (they need the window in the real foreground).

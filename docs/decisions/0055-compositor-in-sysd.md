@@ -9,7 +9,8 @@ runs the compositor for it in process; sysd keeps the window's spec,
 settings, placements and the system server's `window` lines and
 brokers them over the window channel. sysd's splash before the
 process exists is replaced by the launcher's starting window. The
-default stays `"sysd"` until the new path passes its tests.
+default is `"app"` since 2026-12-07 (ADR 0172's amendment of that date);
+`"sysd"` stays selectable as the fallback.
 
 ## Context
 The architecture puts andruna-compositor inside sysd. Until now the
