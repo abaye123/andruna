@@ -100,6 +100,18 @@ public final class BrokerCodecTest {
                 check(m.kind == BrokerCodec.HELLO_RESULT
                         && m.outcome == BrokerCodec.HELLO_RETRIES_EXHAUSTED, name + ": fields");
             }
+            if (name.equals("call.passkey")) {
+                check(m.kind == BrokerCodec.PASSKEY && m.request == 9 && m.flag
+                        && m.name.equals("{\"challenge\":\"AAEC\"}"), name + ": fields");
+            }
+            if (name.equals("reply.passkey")) {
+                check(m.kind == BrokerCodec.PASSKEY_REPLY && m.errorMessage.isEmpty()
+                        && m.name.equals("{\"id\":\"AQ\"}"), name + ": fields");
+            }
+            if (name.equals("reply.passkey_error")) {
+                check(m.errorMessage.equals("SecurityError") && m.name.isEmpty(),
+                        name + ": fields");
+            }
             if (name.equals("reply.error")) {
                 check(m.errorCode == BrokerCodec.E_DENIED, name + ": fields");
             }

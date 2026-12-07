@@ -30,6 +30,7 @@ use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::hello::{Verifier, WindowsVerifier};
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
+use andruna_sysd::passkey::AssetLinks;
 use andruna_sysd::supervisor::FrameworkRuntime;
 use andruna_sysd::{Activity, Layout, Supervisor};
 
@@ -111,6 +112,35 @@ fn run(supervisor: &Arc<Supervisor>, log: &Path, activity: &str, limit: Duration
         assert!(Instant::now() < end, "{activity} did not finish: {r:?}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The test relying party's asset links, as its site would serve them;
+/// any other relying party cannot be read. No site is ever asked.
+struct TestLinks {
+    body: String,
+}
+
+impl AssetLinks for TestLinks {
+    fn fetch(&self, rp_id: &str) -> Result<String, String> {
+        if rp_id == "passkeys.andruna.test" {
+            Ok(self.body.clone())
+        } else {
+            Err("not the test relying party".into())
+        }
+    }
+}
+
+/// Asset links naming `package` signed by `signer` (lowercase hex).
+fn links_for(package: &str, signer: &str) -> String {
+    let fp: Vec<String> = signer
+        .as_bytes()
+        .chunks(2)
+        .map(|c| String::from_utf8_lossy(c).to_ascii_uppercase())
+        .collect();
+    format!(
+        r#"[{{"relation":["delegate_permission/common.get_login_creds"],"target":{{"namespace":"android_app","package_name":"{package}","sha256_cert_fingerprints":["{}"]}}}}]"#,
+        fp.join(":")
+    )
 }
 
 fn has(r: &[String], want: &str) {
@@ -264,6 +294,57 @@ fn apps_use_windows_hello_for_prompts_keys_and_the_keyguard() {
         has(&p, "confirm result -1");
     } else {
         eprintln!("prompts for a person skipped: set ANDRUNA_HELLO_HUMAN=1 at the PC");
+    }
+
+    // Passkeys (ADR 0177): the test relying party's asset links name this
+    // app; no site is asked (any other relying party is unreadable).
+    let signers = supervisor.signers(PACKAGE);
+    assert!(!signers.is_empty(), "the test app is signed");
+    supervisor.passkeys().set_links(Arc::new(TestLinks {
+        body: links_for(PACKAGE, &signers[0]),
+    }));
+    let webauthn = andruna_sysd::passkey::api_version();
+    eprintln!(
+        "WebAuthn API version {webauthn}, platform authenticator {}",
+        andruna_sysd::passkey::platform_available()
+    );
+    let k = run(
+        &supervisor,
+        &log,
+        "org.andruna.hello.PasskeyActivity",
+        Duration::from_secs(180),
+    );
+    println!("hello app, passkeys: {k:?}");
+    has(&k, "passkey service true");
+    has(
+        &k,
+        "create unlinked error androidx.credentials.TYPE_CREATE_PUBLIC_KEY_CREDENTIAL_DOM_EXCEPTION/androidx.credentials.TYPE_SECURITY_ERROR",
+    );
+    has(&k, "create linked asked");
+    // Windows' dialog showed over the app's window and the app's cancel
+    // closed it.
+    has(
+        &k,
+        "create linked error androidx.credentials.TYPE_CREATE_PUBLIC_KEY_CREDENTIAL_DOM_EXCEPTION/androidx.credentials.TYPE_ABORT_ERROR",
+    );
+
+    if std::env::var("ANDRUNA_HELLO_HUMAN").as_deref() == Ok("1") && webauthn > 0 {
+        eprintln!("make the passkey, then sign in with it, in Windows' dialogs");
+        let p = run(
+            &supervisor,
+            &log,
+            "org.andruna.hello.PersonPasskeyActivity",
+            Duration::from_secs(600),
+        );
+        println!("hello app, passkeys with a person: {p:?}");
+        has(
+            &p,
+            &format!(
+                "created {} alg -7 attachment platform origin true package {PACKAGE}",
+                "passkeys.andruna.test"
+            ),
+        );
+        has(&p, "signed in same id true signature true");
     }
 
     supervisor.shutdown();

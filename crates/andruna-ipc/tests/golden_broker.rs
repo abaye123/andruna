@@ -8,7 +8,7 @@
 use andruna_ipc::broker::{
     Call, Caller, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Fix, Grant, HelloState,
     LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, decode_single, doc_flags,
-    fix_source, hello,
+    fix_source, hello, passkey,
 };
 
 const PATH: &str = "tests/golden/v1-broker.txt";
@@ -300,6 +300,40 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             49,
             Message::Reply(Reply::HelloResult {
                 outcome: hello::RETRIES_EXHAUSTED,
+            }),
+        ),
+        (
+            "call.passkey",
+            51,
+            Message::Call(Call::Passkey {
+                caller: c.clone(),
+                request: 9,
+                create: true,
+                json: "{\"challenge\":\"AAEC\"}".into(),
+            }),
+        ),
+        (
+            "call.passkey_cancel",
+            52,
+            Message::Call(Call::PasskeyCancel {
+                caller: c.clone(),
+                request: 9,
+            }),
+        ),
+        (
+            "reply.passkey",
+            51,
+            Message::Reply(Reply::Passkey {
+                error: String::new(),
+                json: "{\"id\":\"AQ\"}".into(),
+            }),
+        ),
+        (
+            "reply.passkey_error",
+            52,
+            Message::Reply(Reply::Passkey {
+                error: passkey::SECURITY.into(),
+                json: String::new(),
             }),
         ),
         (

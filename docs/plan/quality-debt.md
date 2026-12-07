@@ -164,6 +164,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   translucent confirmation activity in the app's task. (java/services
   ConfirmCredential, hello/gaps, ADR 0169 amendment)
 
+- **Passkeys: asset links in memory, no `include`** - sysd keeps a
+  relying party's Digital Asset Links answer for an hour in memory only
+  (fetched again after a restart) and does not follow statements that
+  `include` another file, so a relying party that publishes its app
+  statement only through an include gets `SecurityError`. Proper: follow
+  includes (bounded depth and count, HTTPS only) and keep answers in
+  sysd's data with their HTTP caching headers. (crates/andruna-sysd/src/passkey.rs,
+  hello/passkeys, ADR 0177)
+
+- **Passkeys: no conditional UI or provider services** - Credential
+  Manager answers only passkey create and get through Windows' dialog;
+  `prepareGetCredential`, `getCandidateCredentials` (autofill of passkeys
+  in text fields), passwords and third-party credential provider services
+  are not offered. Proper: a provider list backed by Windows' credential
+  store and the conditional UI on Windows' WebAuthn API version 7+.
+  (java/services CredentialManagerService, hello/passkeys, ADR 0177)
+
 - **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
   ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
   mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and

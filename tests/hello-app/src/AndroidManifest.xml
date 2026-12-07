@@ -12,5 +12,10 @@
         </activity>
         <!-- Prompts a person at the PC answers. -->
         <activity android:name=".PersonActivity" android:exported="true" />
+        <!-- Passkeys (ADR 0177): without a person up to Windows' dialog,
+             and answered by a person. -->
+        <activity android:name=".PasskeyActivity" android:exported="true" />
+        <activity android:name=".PersonPasskeyActivity"
+            android:exported="true" />
     </application>
 </manifest>

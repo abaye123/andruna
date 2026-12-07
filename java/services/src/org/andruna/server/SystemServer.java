@@ -79,6 +79,8 @@ public final class SystemServer {
         s.put(TrustService.NAME, new TrustService(hello));
         s.put(AuthService.NAME, new AuthService(control, hello));
         s.put(GateKeeperService.NAME, new GateKeeperService(hello));
+        // Passkeys on Windows' WebAuthn API (ADR 0177).
+        s.put(CredentialManagerService.NAME, new CredentialManagerService(control));
         s.put(MediaSessionService.NAME, new MediaSessionService(control));
         // The services apps ask for by name (ADR 0139).
         s.put(UiModeManagerService.NAME, new UiModeManagerService());

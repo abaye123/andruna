@@ -53,6 +53,7 @@ pub mod location;
 pub mod log;
 pub mod media;
 pub mod packages;
+pub mod passkey;
 pub mod permissions;
 pub mod pkg;
 pub mod power;
