@@ -381,6 +381,14 @@ impl Context {
             Request::SetInstallerSource { package, choice } => {
                 crate::installer_source::handle(self, &package, Some(choice))
             }
+            Request::GetGoogleAccount => self.google(peer_pid, |g| Ok(g.state())),
+            Request::BeginGoogleSignIn => self.google(peer_pid, |g| Ok(g.begin_sign_in())),
+            Request::CancelGoogleSignIn => self.google(peer_pid, |g| Ok(g.cancel_sign_in())),
+            Request::GoogleSignOut => self.google(peer_pid, |g| g.sign_out()),
+            Request::WaitGoogleAccount { after, timeout_ms } => self.google(peer_pid, |g| {
+                let ms = u64::from(timeout_ms.min(proto::MAX_WAIT_MS));
+                Ok(g.wait(after, Duration::from_millis(ms)))
+            }),
             Request::StartActivity { package, activity } => {
                 match self.supervisor.start_from(
                     &package,
@@ -403,6 +411,25 @@ impl Context {
                     }
                 }
             }
+        }
+    }
+
+    /// The Google account requests (ADR 0181): the management app's, never
+    /// an app process's.
+    fn google(
+        &self,
+        peer_pid: Option<u32>,
+        f: impl FnOnce(&crate::gms::GoogleServices) -> Result<proto::GoogleAccountState, String>,
+    ) -> Response {
+        if peer_pid.is_some_and(|p| self.supervisor.package_for_pid(p).is_some()) {
+            return Response::error(
+                ErrorCode::NotPermitted,
+                "app processes do not manage the Google account",
+            );
+        }
+        match f(self.supervisor.google()) {
+            Ok(s) => Response::GoogleAccount(s),
+            Err(e) => Response::error(ErrorCode::Internal, format!("sign-out did not finish: {e}")),
         }
     }
 
@@ -545,6 +572,7 @@ impl Context {
                                 | Request::DialogShown { .. }
                                 | Request::FinishDialog { .. }
                                 | Request::FinishPicker { .. }
+                                | Request::WaitGoogleAccount { .. }
                         )
                     {
                         passive = true;
