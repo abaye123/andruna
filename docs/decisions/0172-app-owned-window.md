@@ -178,5 +178,11 @@ alternative of the app process owning its window:
   Direct2D title bar on a composition surface, private working set):
   37.6 MiB with a device each, 27.2 MiB shared, so about 10 MiB less per
   app process. Of the rest, Direct2D's first drawing costs about 5 to
-  6 MiB on either device. The per-app sweep numbers (Notally, 2048,
-  Editor) are not measured yet.
+  6 MiB on either device.
+- Measured on the main PC with the same sweep as the amendment above
+  (Notally, 2048, Editor, 45 s survival, private working set of the app
+  process at 12 and 42 s): 79 to 85 MiB on the app path (private commit
+  248 to 264 MiB), against 70 to 76 MiB on the sysd path (242 to 256
+  MiB). The app path's extra cost went from about 20 MiB to about 6 to
+  9 MiB. sysd stayed at 55 to 60 MiB on both paths. All three apps drew
+  and survived on both paths.

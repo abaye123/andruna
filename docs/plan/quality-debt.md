@@ -780,15 +780,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **App-owned window: Direct2D per app process** - with
   `window_owner = "app"` the app's compositor and ANGLE share one
   Direct3D 11 device (`andruna_gles::device`, ADR 0172 amendment "one
-  Direct3D device per app process"), which saves about 10 MiB private
-  per app process in a probe. The app path was about 20 MiB above the
-  sysd path before (94 to 100 MiB against 72 to 77 MiB, Notally, 2048
-  and Editor, 2026-12-07); the app sweep has not been measured again
-  with the shared device. What is left is the compositor's own Direct2D
-  device, DirectComposition device and DirectWrite factory (about 5 to
-  6 MiB at the first drawing). Proper: measure the sweep again, then
-  draw the caption without a Direct2D device of its own if the rest is
-  worth it; give the compositor a recovery path for a lost device.
+  Direct3D device per app process"). The app path was about 20 MiB
+  above the sysd path with a device each (94 to 100 MiB against 72 to
+  77 MiB) and is about 6 to 9 MiB above it with the shared device (79
+  to 85 MiB against 70 to 76 MiB, private working set, Notally, 2048
+  and Editor, 2026-12-07). What is left is mostly the compositor's own
+  Direct2D device, DirectComposition device and DirectWrite factory
+  (about 5 to 6 MiB at the first drawing in a probe). Proper: draw the
+  caption without a Direct2D device of its own if the rest is worth it;
+  give the compositor a recovery path for a lost device.
   (crates/andruna-compositor/src/sys/gfx.rs,
   crates/andruna-gles/src/device.rs, ADR 0172)
 - **App-owned window: the WebView click test posts its press** -
