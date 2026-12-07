@@ -126,6 +126,13 @@ jobs:
           python java/webkit/build.py
           if ($LASTEXITCODE -ne 0) { throw "java/webkit/build.py failed" }
 
+      # microG at the pinned version (ADR 0178), in out/microg where
+      # build.ps1 looks for it; the fetch checks each file's SHA-256.
+      - name: microG (pinned)
+        run: |
+          cargo xtask fetch-microg
+          if ($LASTEXITCODE -ne 0) { throw "cargo xtask fetch-microg failed" }
+
       - name: Installer
         run: ./installer/build.ps1 -Unsigned *>&1 | Tee-Object out/installer-build.txt
 
