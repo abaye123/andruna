@@ -36,12 +36,14 @@ pub mod drive;
 
 pub mod cacerts;
 pub mod camera_source;
+pub mod checkin;
 pub mod events;
 pub mod features;
 pub mod framework;
 pub mod hardening;
 pub mod hello;
 pub mod host;
+pub mod identity;
 pub mod ime;
 pub mod input;
 pub mod installer_source;
@@ -62,6 +64,7 @@ pub mod protection;
 pub mod proxy;
 pub mod regwatch;
 pub mod runtime;
+pub mod serial;
 pub mod server;
 pub mod supervisor;
 mod sys;
@@ -94,6 +97,10 @@ pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_ALREADY_RUNNING: i32 = 3;
 pub const EXIT_STARTUP_FAILED: i32 = 4;
 
+/// Set by [`Layout::forbid_current_user`].
+static CURRENT_USER_FORBIDDEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The data directory tree ([file layout](../../docs/spec/02-architecture.md#data-on-disk)).
 #[derive(Clone, Debug)]
 pub struct Layout {
@@ -106,9 +113,24 @@ impl Layout {
         Self { root }
     }
 
-    /// `%LOCALAPPDATA%\Andruna` of the current user.
+    /// `%LOCALAPPDATA%\Andruna` of the current user. Refused in this
+    /// crate's unit tests and after [`Layout::forbid_current_user`], so a
+    /// test never writes into the user's real data.
     pub fn for_current_user() -> std::io::Result<Self> {
+        if cfg!(test) || CURRENT_USER_FORBIDDEN.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "a test may not use the current user's Andruna data; use a private root",
+            ));
+        }
         Ok(Self::new(sys::local_app_data()?.join("Andruna")))
+    }
+
+    /// Makes every later [`Layout::for_current_user`] in this process fail.
+    /// Tests call it (through their private-root helper) before anything
+    /// else, so nothing they run can reach the user's real data.
+    pub fn forbid_current_user() {
+        CURRENT_USER_FORBIDDEN.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn logs_dir(&self) -> PathBuf {

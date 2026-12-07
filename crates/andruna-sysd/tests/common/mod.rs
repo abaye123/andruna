@@ -204,3 +204,14 @@ pub fn stage_graphics(system: &Path, app_exe: &Path) {
         }
     }
 }
+
+/// A private, empty data root for a test under the temporary directory.
+/// It first forbids [`andruna_sysd::Layout::for_current_user`] in this
+/// process, so nothing the test runs can reach the user's real data.
+pub fn private_root(tag: &str) -> PathBuf {
+    andruna_sysd::Layout::forbid_current_user();
+    let root = std::env::temp_dir().join(format!("andruna-test-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}

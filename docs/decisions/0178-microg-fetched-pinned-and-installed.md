@@ -52,6 +52,16 @@ installer must carry exactly the files microG published.
 - **Updating the pin.** A pull request changes `microg.json` only, from
   the release's published digests, after the maintainer's review of the
   release notes; THIRD_PARTY_NOTICES names the version.
+- **Device serial.** Andruna's device has a serial of its own
+  (`ro.serialno`, what `Build.getSerial()` returns to a privileged caller
+  and what microG's check-in sends): 16 random characters `0-9A-Z`
+  (BCryptGenRandom), generated once per Andruna installation and kept by
+  sysd in `system\device-serial.txt`. It is never the PC's firmware
+  serial or any other hardware serial, so it identifies nothing outside
+  Andruna; clearing Andruna's data makes a new one. The check-in fields
+  have no placeholders: `ro.bootloader` is `andruna-<version>`, the build
+  time is the time sysd's executable was written, and the radio field is
+  left out (a PC has no baseband).
 
 ## Consequences
 - The installer grows by about 108 MB (GmsCore) and 4 MB (the Companion)

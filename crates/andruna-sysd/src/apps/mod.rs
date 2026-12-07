@@ -481,6 +481,16 @@ fn attach_for(
         properties: fw.map_or(vec![], |f| {
             let mut p = f.properties.clone();
             p.extend(crate::locales::properties(&crate::locales::current()));
+            // The device identity (the PC's manufacturer and model,
+            // Andruna's brand and fingerprint), which `Build` reports and
+            // microG's check-in sends.
+            p.extend(crate::identity::DeviceIdentity::current().properties());
+            // Andruna's own device serial (`Build.getSerial()`), random
+            // per installation, never a hardware serial.
+            match crate::serial::get_or_create(&layout.root) {
+                Ok(s) => p.extend(crate::serial::properties(&s)),
+                Err(e) => crate::warn!("device_serial_failed", error = e),
+            }
             p
         }),
         local_proxies: crate::proxy::local_endpoints(),

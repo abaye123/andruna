@@ -25,6 +25,8 @@ struct Env {
 
 impl Env {
     fn new(name: &str) -> Self {
+        // Nothing in these tests may reach the user's real data.
+        andruna_sysd::Layout::forbid_current_user();
         let root = andruna_sysd::appcontainer::ledger::test_data_dir(&format!("microg-{name}"));
         let _ = fs::remove_dir_all(&root);
         let files = root.join("microg");

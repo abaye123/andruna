@@ -983,6 +983,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   manager's Google page opening microG's settings activity, and a
   release-like installer job. (crates/andruna-sysd/src/microg.rs,
   crates/andruna-sysd/src/pkg.rs, installer/build.ps1, issue 20)
+- **microG's check-in: the request is Andruna's, microG's profile is not
+  set** - the identity reaches every framework process as `ro.product.*`
+  and `ro.build.*` properties, and `checkin.rs` builds the first
+  check-in request microG makes from it (the gate test sends that one
+  request). Which device profile microG itself picks on Andruna (its own
+  "native" profile reads these properties) is not set or checked yet,
+  and the request's field numbers are written from the protocol as
+  microG uses it, not generated from its definition. Proper: a system
+  profile for microG that names the native identity, a check on a real
+  install that microG's check-in sends these values, and the request
+  checked against microG's protocol definition.
+  (crates/andruna-sysd/src/identity.rs, crates/andruna-sysd/src/checkin.rs,
+  issue 20)
 
 - **Installer of record: no detection or suggestion dialog yet** (ADR
   0174) - the setting, its storage, the curated list, the exact
