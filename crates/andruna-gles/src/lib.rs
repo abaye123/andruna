@@ -53,6 +53,7 @@ pub mod angle;
 pub mod buffer;
 pub mod callbacks;
 pub mod cpu;
+pub mod device;
 pub mod egl;
 pub mod harness;
 pub mod native_window;

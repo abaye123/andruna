@@ -34,7 +34,8 @@ use std::time::Duration;
 use andruna_compositor::channel::{DEFAULT_CAPACITY, InputChannel, InputPublisher};
 use andruna_compositor::chrome::{ChromeText, LocationUse};
 use andruna_compositor::compositor::{
-    Compositor, Event, Splash, SplashColors, StartingWindow, SurfaceId, WindowId, WindowSpec,
+    Compositor, Event, SharedDevice, Splash, SplashColors, StartingWindow, SurfaceId, WindowId,
+    WindowSpec,
 };
 use andruna_compositor::config::{
     ActivitySpec, Configuration, Placement, RequestedOrientation, SizePreset, WindowConfiguration,
@@ -325,7 +326,10 @@ impl WindowHost {
         // Input posted or sent to the window by another process is
         // dropped (task T10 of the app-owned window plan).
         andruna_compositor::sys::input_guard::set_enabled(true);
-        let (compositor, rx) = Compositor::start()?;
+        // The compositor draws with the process's device, the one ANGLE
+        // draws the app with: one device per app process (ADR 0172).
+        let device = andruna_gles::device::get().map(|(d, warp)| SharedDevice::new(d, warp));
+        let (compositor, rx) = Compositor::start_on(device)?;
         let compositor = Arc::new(compositor);
         let window = compositor.create_window(window_spec(spec))?;
         let opened = (|| {

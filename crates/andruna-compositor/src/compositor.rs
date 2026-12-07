@@ -368,18 +368,46 @@ pub struct Compositor {
     join: Option<std::thread::JoinHandle<()>>,
     /// Whether the thread uses the WARP software renderer.
     pub software: bool,
+    /// Whether the thread draws with the [`SharedDevice`] it was given.
+    pub shared_device: bool,
+}
+
+/// A Direct3D 11 device the compositor draws with instead of a device of
+/// its own: the device another user in the process (ANGLE in an app
+/// process) draws with, created with BGRA support (ADR 0172).
+pub struct SharedDevice {
+    device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    warp: bool,
+}
+
+// SAFETY: an ID3D11Device is free-threaded; the compositor thread uses its
+// immediate context under the device's lock (`Gfx::on`).
+unsafe impl Send for SharedDevice {}
+
+impl SharedDevice {
+    /// `device` must have been created with
+    /// `D3D11_CREATE_DEVICE_BGRA_SUPPORT`; `warp` says whether it is WARP.
+    pub fn new(device: windows::Win32::Graphics::Direct3D11::ID3D11Device, warp: bool) -> Self {
+        SharedDevice { device, warp }
+    }
 }
 
 impl Compositor {
-    /// Starts the compositor thread.
+    /// Starts the compositor thread, with a Direct3D device of its own.
     pub fn start() -> io::Result<(Compositor, Receiver<Event>)> {
+        Compositor::start_on(None)
+    }
+
+    /// Starts the compositor thread, drawing with `device` when given (and
+    /// not removed), else with a device of its own.
+    pub fn start_on(device: Option<SharedDevice>) -> io::Result<(Compositor, Receiver<Event>)> {
         let (tx, rx) = mpsc::channel::<Cmd>();
         let (etx, erx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let join = std::thread::Builder::new()
             .name("compositor".into())
-            .spawn(move || run(rx, etx, ready_tx))?;
-        let (thread, software) = ready_rx
+            .spawn(move || run(rx, etx, ready_tx, device))?;
+        let (thread, software, shared_device) = ready_rx
             .recv()
             .map_err(|_| io::Error::other("compositor thread failed"))??;
         Ok((
@@ -388,6 +416,7 @@ impl Compositor {
                 thread,
                 join: Some(join),
                 software,
+                shared_device,
             },
             erx,
         ))
@@ -955,18 +984,23 @@ fn device_traits() -> DeviceTraits {
     }
 }
 
-fn run(rx: Receiver<Cmd>, events: Sender<Event>, ready: Sender<io::Result<(u32, bool)>>) {
+fn run(
+    rx: Receiver<Cmd>,
+    events: Sender<Event>,
+    ready: Sender<io::Result<(u32, bool, bool)>>,
+    device: Option<SharedDevice>,
+) {
     win::init_thread();
     win::ensure_queue();
     shell::init_com();
-    let gfx = match Gfx::new() {
+    let gfx = match Gfx::on(device.map(|d| (d.device, d.warp))) {
         Ok(g) => g,
         Err(e) => {
             let _ = ready.send(Err(e));
             return;
         }
     };
-    let software = gfx.warp;
+    let (software, shared) = (gfx.warp, gfx.shared());
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             gfx,
@@ -984,7 +1018,7 @@ fn run(rx: Receiver<Cmd>, events: Sender<Event>, ready: Sender<io::Result<(u32, 
         })
     });
     win::set_handler(handle_message);
-    let _ = ready.send(Ok((win::current_thread_id(), software)));
+    let _ = ready.send(Ok((win::current_thread_id(), software, shared)));
     let mut quit = false;
     while !quit
         && win::pump_one(&mut |m| {

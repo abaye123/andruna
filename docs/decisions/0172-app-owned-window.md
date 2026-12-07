@@ -148,3 +148,41 @@ alternative of the app process owning its window:
 - Not verified here: a real mouse click (the desktop's input is not
   used by agents; the ignored test does it), IME commits and paste on
   the app path (they need the window in the real foreground).
+
+## Amendment (2026-12-07): one Direct3D device per app process
+- andruna-gles creates the process's Direct3D 11 device
+  (`andruna_gles::device`), with BGRA support and multithread
+  protection, and makes ANGLE's default display on it
+  (`EGL_ANGLE_device_creation_d3d11`, then `EGL_PLATFORM_DEVICE_EXT`).
+  The app's own window compositor draws with the same device
+  (`Compositor::start_on`); Direct2D, DirectComposition and DirectWrite
+  stay per compositor thread. The other way round (the compositor on
+  ANGLE's own device) does not work: ANGLE creates its device without
+  BGRA support, and Direct2D refuses it (`E_INVALIDARG`).
+- The compositor holds the device's lock (`ID3D11Multithread::Enter`)
+  across each Direct2D drawing, each composition surface it creates and
+  each commit. Per-call protection alone is not enough: without the
+  lock, ANGLE's draws read back wrong pixels within a few frames
+  (`andruna-app/tests/one_device.rs`, 3 of 3 runs); with it, 3000
+  frames read back right while the title bar was redrawn 3131 times.
+- `ANDRUNA_GLES_SHARED_DEVICE=0` gives ANGLE and the compositor a
+  device each, as before. Whether the device is hardware or WARP
+  follows `ANDRUNA_GLES_DEVICE`; without a hardware device both fall
+  back to WARP.
+- Device loss: neither user recovers today, shared or not. HWUI aborts
+  on `EGL_CONTEXT_LOST`, which ends the app process and its window, and
+  the compositor has no recovery path. A GPU reset removes every device
+  of the adapter, so sharing changes nothing there. A compositor given
+  a removed device makes its own.
+- Measured (probe in one process, ANGLE drawing into a pbuffer and a
+  Direct2D title bar on a composition surface, private working set):
+  37.6 MiB with a device each, 27.2 MiB shared, so about 10 MiB less per
+  app process. Of the rest, Direct2D's first drawing costs about 5 to
+  6 MiB on either device.
+- Measured on the main PC with the same sweep as the amendment above
+  (Notally, 2048, Editor, 45 s survival, private working set of the app
+  process at 12 and 42 s): 79 to 85 MiB on the app path (private commit
+  248 to 264 MiB), against 70 to 76 MiB on the sysd path (242 to 256
+  MiB). The app path's extra cost went from about 20 MiB to about 6 to
+  9 MiB. sysd stayed at 55 to 60 MiB on both paths. All three apps drew
+  and survived on both paths.
