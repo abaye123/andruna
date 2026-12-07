@@ -624,7 +624,11 @@ impl Child {
                         return l[i + prefix.len()..].to_string();
                     }
                 }
-                Err(e) => panic!("no `{prefix}` line from the container: {e}"),
+                Err(e) => {
+                    // How the probe process ended, if it did.
+                    let code = self.p.wait(Duration::from_secs(5));
+                    panic!("no `{prefix}` line from the container: {e}; exit code {code:x?}")
+                }
             }
         }
     }

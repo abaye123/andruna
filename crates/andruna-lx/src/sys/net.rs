@@ -62,7 +62,17 @@ pub mod fd {
 /// An owned Winsock socket, closed on drop. The socket behind it can be
 /// replaced once by one another process connected ([`Sock::adopt`]).
 #[derive(Debug)]
-pub struct Sock(AtomicUsize);
+pub struct Sock {
+    current: AtomicUsize,
+    /// The socket [`Sock::adopt`] replaced, `INVALID_SOCKET` before. It
+    /// stays open until this value is dropped: another thread may have
+    /// read its handle just before the swap (the inet watcher does, for
+    /// `WSAEnumNetworkEvents`), and a handle closed under it is used
+    /// after close: a contained process ended with `STATUS_INVALID_HANDLE`
+    /// in that window, and the value could also have named another object
+    /// by then.
+    retired: AtomicUsize,
+}
 
 // SAFETY: a SOCKET is a kernel handle value; Winsock calls on it are safe
 // from any thread.
@@ -73,9 +83,13 @@ unsafe impl Sync for Sock {}
 
 impl Drop for Sock {
     fn drop(&mut self) {
-        // SAFETY: the socket is owned by this value and closed once. A
-        // failure cannot be reported from drop.
-        let _ = unsafe { ws::closesocket(self.raw()) };
+        for s in [*self.current.get_mut(), *self.retired.get_mut()] {
+            if s != ws::INVALID_SOCKET.0 {
+                // SAFETY: the sockets are owned by this value and each is
+                // closed once. A failure cannot be reported from drop.
+                let _ = unsafe { ws::closesocket(ws::SOCKET(s)) };
+            }
+        }
     }
 }
 
@@ -97,11 +111,14 @@ fn count(r: i32) -> Result<usize, WsaError> {
 
 impl Sock {
     fn wrap(s: ws::SOCKET) -> Self {
-        Self(AtomicUsize::new(s.0))
+        Self {
+            current: AtomicUsize::new(s.0),
+            retired: AtomicUsize::new(ws::INVALID_SOCKET.0),
+        }
     }
 
     fn raw(&self) -> ws::SOCKET {
-        ws::SOCKET(self.0.load(Ordering::Acquire))
+        ws::SOCKET(self.current.load(Ordering::Acquire))
     }
 
     /// A socket another process duplicated into this one
@@ -137,14 +154,15 @@ impl Sock {
         s.map(Self::wrap).map_err(|_| last_error())
     }
 
-    /// Puts `other`'s socket behind this value and closes the one that was
-    /// there. Calls made on the old socket at the same time fail with
-    /// `WSAENOTSOCK`.
+    /// Puts `other`'s socket behind this value. The one that was there
+    /// stays open, unused, until this value is dropped, so that calls
+    /// another thread makes on it at the same time see a live socket.
     pub fn adopt(&self, other: Sock) {
-        let new = other.0.load(Ordering::Acquire);
-        let old = self.0.swap(new, Ordering::AcqRel);
-        other.0.store(old, Ordering::Release);
-        // `other` now owns the old socket and closes it on drop.
+        let new = other.current.swap(ws::INVALID_SOCKET.0, Ordering::AcqRel);
+        let old = self.current.swap(new, Ordering::AcqRel);
+        let earlier = self.retired.swap(old, Ordering::AcqRel);
+        // A socket replaced before (not done today) closes with `other`.
+        other.current.store(earlier, Ordering::Release);
     }
 
     /// `WSASocketW` with Windows family, type and protocol numbers. The
@@ -592,4 +610,43 @@ pub fn host_name_of(addr: &[u8]) -> Result<String, i32> {
     }
     let end = host.iter().position(|&c| c == 0).unwrap_or(host.len());
     Ok(String::from_utf16_lossy(&host[..end]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::GetHandleInformation;
+
+    fn tcp() -> Sock {
+        Sock::new(
+            i32::from(ws::AF_INET.0),
+            ws::SOCK_STREAM.0,
+            ws::IPPROTO_TCP.0,
+        )
+        .unwrap()
+    }
+
+    /// A thread that read the socket's handle just before [`Sock::adopt`]
+    /// (the inet watcher) still uses a live socket: the replaced one
+    /// stays open until the value is dropped.
+    #[test]
+    fn the_replaced_socket_stays_open_while_the_value_lives() {
+        let a = tcp();
+        let b = tcp();
+        let old = a.raw();
+        let new = b.raw();
+        a.adopt(b);
+        assert_eq!(a.raw(), new);
+        let mut flags = 0u32;
+        // SAFETY: only asks whether the value names an open handle.
+        let open = unsafe { GetHandleInformation(HANDLE(old.0 as *mut c_void), &mut flags) };
+        assert!(
+            open.is_ok(),
+            "the replaced socket was closed under its readers"
+        );
+        let mut ne = ws::WSANETWORKEVENTS::default();
+        // SAFETY: as the watcher calls it; `ne` is a valid out structure.
+        let r = unsafe { ws::WSAEnumNetworkEvents(old, ws::WSAEVENT(0), &mut ne) };
+        assert_eq!(r, 0, "the replaced socket is not a socket any more");
+    }
 }

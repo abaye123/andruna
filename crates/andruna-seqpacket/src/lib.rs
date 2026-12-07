@@ -44,7 +44,8 @@ use windows::Win32::System::Pipes::{
     SetNamedPipeHandleState,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentProcessId, INFINITE, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, INFINITE, SetEvent,
+    WaitForMultipleObjects,
 };
 use windows::core::PCWSTR;
 
@@ -135,6 +136,24 @@ pub struct SeqPacket {
     read_event: Mutex<OwnedHandle>,
     writer: Mutex<Writer>,
     shut: AtomicBool,
+    /// Set by [`SeqPacket::shutdown`] and never reset: every wait for a
+    /// read or write also waits for it, so a shutdown that lands between
+    /// the check of `shut` and the start of the operation still ends the
+    /// wait (`CancelIoEx` alone finds nothing to cancel then).
+    shut_event: OwnedHandle,
+    /// Tests: runs once just before a receive or a send starts its read
+    /// or write, after the check of `shut`.
+    #[cfg(test)]
+    before_io: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>>,
+}
+
+/// What ended a wait for an overlapped operation.
+#[derive(PartialEq, Eq)]
+enum Woke {
+    Io,
+    Shut,
+    Timeout,
+    Failed,
 }
 
 impl std::fmt::Debug for SeqPacket {
@@ -304,7 +323,48 @@ impl SeqPacket {
                 pending: None,
             }),
             shut: AtomicBool::new(false),
+            shut_event: event()?,
+            #[cfg(test)]
+            before_io: Mutex::new(None),
         })
+    }
+
+    #[cfg(test)]
+    fn hook(&self) {
+        let f = self.before_io.lock().unwrap().take();
+        if let Some(f) = f {
+            f();
+        }
+    }
+
+    #[cfg(not(test))]
+    fn hook(&self) {}
+
+    /// Waits up to `ms` for the operation whose event is `ev`, or for
+    /// [`SeqPacket::shutdown`].
+    fn wait(&self, ev: &OwnedHandle, ms: u32) -> Woke {
+        // SAFETY: two live event handles; nothing else is passed.
+        let w = unsafe { WaitForMultipleObjects(&[raw(ev), raw(&self.shut_event)], false, ms) };
+        if w == WAIT_OBJECT_0 {
+            Woke::Io
+        } else if w.0 == WAIT_OBJECT_0.0 + 1 {
+            Woke::Shut
+        } else if w == WAIT_TIMEOUT {
+            Woke::Timeout
+        } else {
+            Woke::Failed
+        }
+    }
+
+    /// Cancels the operation of `ov` and waits until it has ended.
+    fn cancel(&self, ov: &OVERLAPPED) {
+        let mut n = 0u32;
+        // SAFETY: `ov` belongs to an operation on this handle that is
+        // alive until it ends, which this waits for.
+        unsafe {
+            let _ = CancelIoEx(self.h(), Some(ov));
+            let _ = GetOverlappedResult(self.h(), ov, &mut n, true);
+        }
     }
 
     fn h(&self) -> HANDLE {
@@ -360,10 +420,15 @@ impl SeqPacket {
         }
         let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = &w.pending {
+            if how == Send::Block && self.wait(&w.event, INFINITE) != Woke::Io {
+                self.cancel(&p.ov);
+                w.pending = None;
+                return Err(Error::Closed);
+            }
             let mut n = 0u32;
             // SAFETY: the pending OVERLAPPED belongs to a write on this
             // handle and is alive until it completes.
-            match unsafe { GetOverlappedResult(self.h(), &*p.ov, &mut n, how == Send::Block) } {
+            match unsafe { GetOverlappedResult(self.h(), &*p.ov, &mut n, false) } {
                 Ok(()) => w.pending = None,
                 Err(e) if e.code() == ERROR_IO_INCOMPLETE.to_hresult() => {
                     return Err(Error::WouldBlock);
@@ -375,6 +440,7 @@ impl SeqPacket {
             }
         }
         let buf = data.to_vec();
+        self.hook();
         let mut ov = Box::new(OVERLAPPED {
             hEvent: raw(&w.event),
             ..Default::default()
@@ -389,9 +455,13 @@ impl SeqPacket {
                     w.pending = Some(Pending { ov, _buf: buf });
                     return Ok(());
                 }
+                if self.wait(&w.event, INFINITE) != Woke::Io {
+                    self.cancel(&ov);
+                    return Err(Error::Closed);
+                }
                 let mut n = 0u32;
-                // SAFETY: as above; waits for the write.
-                unsafe { GetOverlappedResult(self.h(), &*ov, &mut n, true) }.map_err(win_err)
+                // SAFETY: as above; the write has ended.
+                unsafe { GetOverlappedResult(self.h(), &*ov, &mut n, false) }.map_err(win_err)
             }
             Err(e) => Err(win_err(e)),
         }
@@ -422,6 +492,7 @@ impl SeqPacket {
                 ..Default::default()
             };
             let mut n = 0u32;
+            self.hook();
             // SAFETY: an overlapped read into `chunk`; `ov` and `chunk`
             // outlive it (it is waited for, or cancelled and waited for).
             let r = unsafe { ReadFile(self.h(), Some(&mut chunk), None, Some(&mut ov)) };
@@ -432,21 +503,25 @@ impl SeqPacket {
                 let ms = timeout.map_or(INFINITE, |t| {
                     t.as_millis().min(u128::from(INFINITE - 1)) as u32
                 });
-                // SAFETY: the event belongs to `ov`.
-                let w = unsafe { WaitForSingleObject(raw(&ev), ms) };
-                if w == WAIT_TIMEOUT {
-                    timed_out = true;
-                    // SAFETY: cancels this read only; it is waited for below.
-                    unsafe {
-                        let _ = CancelIoEx(self.h(), Some(&ov));
+                match self.wait(&ev, ms) {
+                    Woke::Io => {}
+                    Woke::Timeout => {
+                        timed_out = true;
+                        // SAFETY: cancels this read only; it is waited for
+                        // below.
+                        unsafe {
+                            let _ = CancelIoEx(self.h(), Some(&ov));
+                        }
                     }
-                } else if w != WAIT_OBJECT_0 {
-                    // SAFETY: the read must end before `ov` goes away.
-                    unsafe {
-                        let _ = CancelIoEx(self.h(), Some(&ov));
-                        let _ = GetOverlappedResult(self.h(), &ov, &mut n, true);
+                    Woke::Shut => {
+                        self.cancel(&ov);
+                        return Err(Error::Closed);
                     }
-                    return Err(Error::Io(io::Error::last_os_error()));
+                    Woke::Failed => {
+                        let e = io::Error::last_os_error();
+                        self.cancel(&ov);
+                        return Err(Error::Io(e));
+                    }
                 }
             } else if let Err(e) = &r
                 && e.code() != ERROR_MORE_DATA.to_hresult()
@@ -522,6 +597,10 @@ impl SeqPacket {
     /// channel close when this end is dropped.
     pub fn shutdown(&self) {
         self.shut.store(true, Ordering::Release);
+        // SAFETY: a live event handle owned by this value.
+        unsafe {
+            let _ = SetEvent(raw(&self.shut_event));
+        }
         // SAFETY: cancels every pending operation on the handle; each is
         // waited for by the thread that started it.
         unsafe {
@@ -625,6 +704,64 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         a.shutdown();
         assert!(matches!(t.join().unwrap(), Err(Error::Closed)));
+    }
+
+    /// A shutdown between a receive's check of `shut` and the start of
+    /// its read: the read must still end (it waited forever, and a reader
+    /// thread kept its end alive).
+    #[test]
+    fn shutdown_just_before_the_read_starts_wakes_receiver() {
+        let (a, _b) = SeqPacket::pair().unwrap();
+        let a = Arc::new(a);
+        let (at_tx, at_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        *a.before_io.lock().unwrap() = Some(Box::new(move || {
+            let _ = at_tx.send(());
+            let _ = go_rx.recv_timeout(Duration::from_secs(5));
+        }));
+        let a2 = a.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(a2.recv(None));
+        });
+        at_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        a.shutdown();
+        go_tx.send(()).unwrap();
+        let r = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the receive ended");
+        assert!(matches!(r, Err(Error::Closed)));
+    }
+
+    /// The same for a blocking send that will wait for room.
+    #[test]
+    fn shutdown_just_before_the_write_starts_wakes_sender() {
+        let (a, b) = SeqPacket::pair().unwrap();
+        let a = Arc::new(a);
+        let msg = vec![7u8; 1024];
+        while a.send(&msg, Send::NonBlock).is_ok() {}
+        // Room for the waiting write only: the pipe stays full, and no
+        // write of this end is in flight.
+        b.recv(None).unwrap();
+        a.flush();
+        let (at_tx, at_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        *a.before_io.lock().unwrap() = Some(Box::new(move || {
+            let _ = at_tx.send(());
+            let _ = go_rx.recv_timeout(Duration::from_secs(5));
+        }));
+        let a2 = a.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(a2.send(&[1; 16 * 1024], Send::Block));
+        });
+        at_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        a.shutdown();
+        go_tx.send(()).unwrap();
+        let r = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the send ended");
+        assert!(matches!(r, Err(Error::Closed)));
     }
 
     #[test]
