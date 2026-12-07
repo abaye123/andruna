@@ -463,6 +463,10 @@ fn local_proxy_connector(list: &str) {
         let mut line = String::new();
         input.read_line(&mut line).unwrap();
         let w: Vec<&str> = line.split_whitespace().collect();
+        // For the parent's log: how far a probe that never reports got.
+        if let Some(head) = w.get(..2) {
+            println!("\nanswered {}", head.join(" "));
+        }
         Some(match w.as_slice() {
             ["connected", "ok", hex] => Ok((0..hex.len())
                 .step_by(2)
@@ -624,7 +628,11 @@ impl Child {
                         return l[i + prefix.len()..].to_string();
                     }
                 }
-                Err(e) => panic!("no `{prefix}` line from the container: {e}"),
+                Err(e) => {
+                    // How the probe process ended, if it did.
+                    let code = self.p.wait(Duration::from_secs(5));
+                    panic!("no `{prefix}` line from the container: {e}; exit code {code:x?}")
+                }
             }
         }
     }
