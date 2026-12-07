@@ -1006,6 +1006,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   only the sign-in's). Proper: the window manager tells sysd when a task
   closes, and the sign-in gets a WebView2 profile of its own that microG's
   other WebViews do not share. (gms/sign-in, ADR 0180)
+- **Account manager without authenticator sessions** - the system
+  server's `account` service answers `getAuthToken` only with a token
+  microG already issued for the calling app, and grants no account
+  visibility to apps other than microG (they see no account). Proper: bind
+  microG's authenticator service for new tokens, `addAccount` and
+  `confirmCredentials`, and keep per-package visibility in sysd's account
+  store. (gms/account-manager, ADR 0181)
 - **Scoped tokens kept without expiry** - sysd keeps the scoped tokens
   microG issued per package until they are invalidated or the user signs
   out; it does not track their expiry time. Proper: keep the expiry with
