@@ -714,6 +714,28 @@ impl Store {
         running: &dyn Fn(&str) -> bool,
         observer: &dyn InstallObserver,
     ) -> Result<InstallReport> {
+        self.install_with(paths, running, observer, false)
+    }
+
+    /// Installs or updates a system package Andruna ships (microG, ADR
+    /// 0178): as [`Store::install_unless_running`], with no Start menu
+    /// shortcut and no uninstall entry (those of an earlier install by the
+    /// user are removed), and recorded as a system package.
+    pub fn install_system(
+        &self,
+        paths: &[PathBuf],
+        running: &dyn Fn(&str) -> bool,
+    ) -> Result<InstallReport> {
+        self.install_with(paths, running, &NoObserver, true)
+    }
+
+    fn install_with(
+        &self,
+        paths: &[PathBuf],
+        running: &dyn Fn(&str) -> bool,
+        observer: &dyn InstallObserver,
+        system: bool,
+    ) -> Result<InstallReport> {
         let mut db = self.lock_observed(observer)?;
         let app_root = self.app_root();
         std::fs::create_dir_all(&app_root).map_err(io_err(&app_root))?;
@@ -722,13 +744,22 @@ impl Store {
         // Expansion files are staged on the data directories' side (they
         // are moved, not copied, into the app's data).
         let obb_staging = self.cfg.root.join("data").join(format!(".staging-{hex}"));
-        let result = self.install_locked(&mut db, paths, &staging, &obb_staging, running, observer);
+        let result = self.install_locked(
+            &mut db,
+            paths,
+            &staging,
+            &obb_staging,
+            running,
+            observer,
+            system,
+        );
         // After a successful install only empty directories are left.
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_dir_all(&obb_staging);
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn install_locked(
         &self,
         db: &mut Database,
@@ -737,6 +768,7 @@ impl Store {
         obb_staging: &Path,
         running: &dyn Fn(&str) -> bool,
         observer: &dyn InstallObserver,
+        system: bool,
     ) -> Result<InstallReport> {
         let mut t = Timings::start();
         let staged = bundle::stage_observed(
@@ -931,6 +963,8 @@ impl Store {
             compile: compile.as_str().into(),
             uninstall_key: None,
             runtime: old.as_ref().map(|o| o.runtime.clone()).unwrap_or_default(),
+            // Once Andruna's, an update by the user keeps it so.
+            system: system || old.as_ref().is_some_and(|o| o.system),
         };
         rec.runtime.retain_requested(&rec.permissions);
         t.mark("record");
@@ -992,7 +1026,23 @@ impl Store {
 
         // Desktop integration (non-fatal).
         let mut shortcuts = 0;
-        if let Some(d) = &self.cfg.desktop {
+        if let Some(d) = &self.cfg.desktop
+            && rec.system
+        {
+            // A system package is not on the desktop (ADR 0178): what an
+            // earlier install by the user put there goes.
+            if let Some(o) = &old {
+                d.remove_shortcuts(
+                    &o.launchers
+                        .iter()
+                        .filter_map(|l| l.shortcut.clone())
+                        .collect::<Vec<_>>(),
+                );
+                if let Some(k) = &o.uninstall_key {
+                    d.remove_uninstall_entry(k);
+                }
+            }
+        } else if let Some(d) = &self.cfg.desktop {
             let label =
                 apk::label_for(&rec.labels, &self.cfg.ui_locale).unwrap_or_else(|| package.clone());
             let icon = has_icon.then(|| app_dir.join("icon.ico"));

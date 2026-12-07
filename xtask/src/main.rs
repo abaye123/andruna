@@ -16,6 +16,7 @@ mod farm_runs;
 mod guest_check;
 mod guest_dev;
 mod mem_regions;
+mod microg;
 mod sign;
 mod symbols;
 mod toolchain;
@@ -30,6 +31,11 @@ const USAGE: &str = "\
 Usage: cargo xtask <command> [options]
 
 Commands:
+  fetch-microg [--out <dir>]
+        Download microG's release files pinned in microg.json (version,
+        file names, sizes, SHA-256; ADR 0178) once into .cache/microg and
+        copy them into <dir> (default out/microg), which the installer
+        stages as microg. A file whose digest differs is refused.
   angle-build [--arch x64|arm64] [--debug]
         Build ANGLE (third_party/aosp/external/angle, D3D11 back end only)
         as libEGL.dll and libGLESv2.dll with CMake, Ninja and llvm-mingw
@@ -648,6 +654,11 @@ fn run(args: &[String]) -> Result<()> {
             let force = opts.flag("--force");
             opts.finish()?;
             toolchain::install(dir, force)
+        }
+        "fetch-microg" => {
+            let out = opts.value("--out")?.map(PathBuf::from);
+            opts.finish()?;
+            microg::fetch(out)
         }
         "help" | "--help" | "-h" => {
             print!("{USAGE}");

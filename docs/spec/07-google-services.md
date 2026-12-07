@@ -41,7 +41,11 @@ is the one exception to "no automatic reports"
   certificate, and documents it as a decided desktop adaptation in the
   [compatibility policy](06-compatibility-policy.md). No other package can
   obtain it.
-- microG updates ship with Andruna updates.
+- microG updates ship with Andruna updates: the build fetches the release
+  pinned in `microg.json` by version and SHA-256, and sysd installs it as
+  system packages at its first start after an install or update, hidden
+  from apps until the user signs in
+  ([ADR 0178](../decisions/0178-microg-fetched-pinned-and-installed.md)).
 
 ## Tier 2: Google's own services
 
