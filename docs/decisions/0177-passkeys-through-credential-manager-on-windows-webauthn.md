@@ -56,7 +56,8 @@ phone or a security key.
   the relying party publishes the statement and changes it when it signs
   its app anew, and Android's provider reads it from the network as well.
 - **The one network request, exactly** (an exception to ADR 0161's "no
-  connections of its own", for the maintainer to confirm):
+  connections of its own", confirmed by the maintainer on 2026-12-06 and
+  listed in docs/user/en/privacy.md and docs/user/he/privacy.md):
   - *When:* only while an app asks for a passkey (create or get) for the
     user, and only when no answer for that relying party is kept. Never
     in the background, at start, on a schedule or as a retry.

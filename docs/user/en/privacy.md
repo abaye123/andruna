@@ -44,6 +44,16 @@
     on a phone. Without a sign-in nothing is sent to Google, and Andruna
     sends nothing to Google of its own. **Sign out** removes the account
     and its sign-in from this PC and turns microG off.
+  - When an app asks you to create or use a **passkey** for a website or
+    service, the Andruna service asks that service's server, once, whether
+    it names the app as its own (it reads the file
+    `https://<the service's domain>/.well-known/assetlinks.json`, as
+    Android does on a phone). The request carries no information about
+    you, your PC or the app; the server sees your internet address and
+    learns that a device is about to use a passkey with it. The answer is
+    kept in memory for an hour, never written to disk. Nothing else of the
+    passkey (its keys, the challenge, your choices) leaves your PC through
+    Andruna.
 - **Apps you install** may use the network if they declare Android's
   Internet permission. What they send is up to them and their developer's
   privacy policy. Andruna's isolation keeps them away from your files and
