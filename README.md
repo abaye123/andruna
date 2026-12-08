@@ -16,7 +16,7 @@ AppContainer. Inside that process run Android's own runtime (ART) and
 framework, built from the Android Open Source Project. Everything between them
 and Windows is Andruna's own code, written in Rust.
 
-> **Status: public alpha, 0.1.0-alpha.2 (2026-12-06).** Expect
+> **Status: public alpha, 0.1.0-alpha.3 (2026-12-09).** Expect
 > problems, and please report them. See
 > [what works and what does not yet](docs/user/en/status.md).
 
@@ -24,16 +24,16 @@ and Windows is Andruna's own code, written in Rust.
 
 | File | For |
 | --- | --- |
-| [`Andruna-0.1.0-alpha.2-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.2/Andruna-0.1.0-alpha.2-setup-arm64-x64.exe) (288 MiB) | Windows 11, x64 and ARM64, one installer |
+| [`Andruna-0.1.0-alpha.3-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.3/Andruna-0.1.0-alpha.3-setup-arm64-x64.exe) (392 MiB) | Windows 11, x64 and ARM64, one installer |
 
-SHA-256: `BAEEE54479AEC71B1A8E83F1773B97A9EA55A1FD70A7DA107CBC41830DBAAA3D`
+SHA-256: `70E38CD39FF42060215091CFBC5FCDB5F8D83317ADF8386620D55AF8D4C3CC05`
 
 The installer is per user and needs no administrator rights. It is signed
 with the project's own certificate, which Windows does not recognize, so
 SmartScreen may warn: compare the SHA-256 first.
 
 ```powershell
-(Get-FileHash .\Andruna-0.1.0-alpha.2-setup-arm64-x64.exe).Hash
+(Get-FileHash .\Andruna-0.1.0-alpha.3-setup-arm64-x64.exe).Hash
 ```
 
 Requirements: Windows 11 (build 22000 or later), x64 or ARM64, at least 8 GB
@@ -65,9 +65,14 @@ Details: [system requirements](docs/user/en/requirements.md).
 In our tests on x64, all 49 open-source F-Droid apps without native code and
 all 11 with native code that we tried open and keep running.
 
-**Not yet:** Google services, sensors, Camera2, Vulkan, automatic updates.
+**Google services** through microG after you sign in on the Google page:
+Google sign-in in apps, push messages, licence checks and fused location
+(Play Integrity, SafetyNet and Play Billing do not work).
+
+**Not yet:** Google's own Play services and Play Store, Vulkan, automatic
+updates.
 The full list is in [status](docs/user/en/status.md) and the
-[release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.2.md).
+[release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.3.md).
 
 ## Goals
 

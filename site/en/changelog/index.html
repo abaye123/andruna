@@ -44,10 +44,62 @@
     <h1>Changelog</h1>
     <p class="lead prose">What changed in each version of Andruna, newest first. The current version is on the <a href="../download/">download page</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-3" aria-labelledby="v0-1-0-alpha-3-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.3">v0.1.0-alpha.3</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2026-12-09">2026-12-09</time></p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-3-title"><a href="#v0-1-0-alpha-3">Andruna <span class="ltr">0.1.0-alpha.3</span></a></h2>
+    <span class="label label-attention">Pre-release</span>
+  </div>
+  <div class="box-body release-body">
+<p>Released on 2026-12-09. Contents are from main at <code>aa028da</code>; the installer was built and signed from that commit.</p>
+<h3>What's new</h3>
+<ul>
+  <li><strong>Google sign-in, push messages and more, through microG.</strong> The new <strong>Google</strong> page in the Andruna app lets you sign in with a Google account. Google's own sign-in page opens in a window; your password goes only to Google, and Andruna never sees it. After you sign in, microG (free software that stands in for Google's services) runs for the apps that use them: Google sign-in in apps, push messages, licence checks and fused location. Without a sign-in nothing changes: apps see no Google services, and nothing is sent to Google. <strong>Sign out</strong> removes the account from this PC and turns microG off. Play Integrity, SafetyNet, Play Billing and Widevine do not work, with or without an account, so most banking and payment apps that rely on them still refuse (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0178-microg-fetched-pinned-and-installed.md">ADR 0178</a>, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0180-google-sign-in-on-microgs-screen.md">ADR 0180</a>, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0181-google-account-store-in-sysd.md">ADR 0181</a>).</li>
+  <li><strong>The microphone.</strong> Apps you allow can record from your PC's microphone, including voice messages and recordings through Android's <code>MediaRecorder</code>. While an app uses the microphone, the Andruna app says which app it is. If the microphone is turned off for desktop apps in Windows' privacy settings, the app is told so honestly instead of getting silence (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0176-the-microphone-honest-refusals-and-use-shown.md">ADR 0176</a>).</li>
+  <li><strong>Passkeys.</strong> Apps that sign in with a passkey can create and use one through Windows Hello, as on a phone. The passkey is kept by Windows. A website's passkey is offered only to that website's own app (see Privacy below, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0177-passkeys-through-credential-manager-on-windows-webauthn.md">ADR 0177</a>).</li>
+  <li><strong>Windows Hello, more complete.</strong> Keys an app protects with Windows Hello stop working when you change your fingerprints or PIN, as on a phone, and apps can ask you to confirm an action (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0169-windows-hello-for-biometrics-and-user-bound-keys.md">ADR 0169</a>).</li>
+  <li><strong>Mouse clicks in web pages inside apps work.</strong> Each app now draws its own window inside its sandbox. Before, a mouse click on a button in a web page inside an app (for example an update dialog) could do nothing, and only touch worked (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0172-app-owned-window.md">ADR 0172</a>).</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+  <li><strong>Dialogs dim what is behind them</strong>, as on a phone, so white text and close buttons in dark dialogs are readable again.</li>
+  <li><strong>A web page inside a dialog stays inside the dialog</strong> (for example a bank's banner after sign-in), follows it when the window is resized or maximized, is transparent where the page is, and no longer covers the dialog's own close button.</li>
+  <li><strong>A dialog no longer disappears when its size changes</strong>, for example when a banner in it finishes loading.</li>
+  <li><strong>The title bar of apps built from a web page is back.</strong> In such apps the page covered the title bar, so the window could not be moved or closed with the mouse.</li>
+  <li><strong>A file or image picker no longer comes back</strong> after the app that opened it was closed.</li>
+  <li><strong>An app started in the background no longer closes at once</strong> when it sets up its screen timing at start (seen with a bank app).</li>
+  <li><strong>Installing only the main file of an app that comes in several files</strong> is refused with a clear message, instead of an app that closes at start. Install the whole <code>.apks</code> or <code>.xapk</code> file instead.</li>
+  <li>An app could close without a message when it connected to the network through Andruna's local proxy.</li>
+  <li>Closing an app could hang in rare cases.</li>
+  <li>The Andruna app no longer removes lines it does not know from <code>window-settings.txt</code>.</li>
+  <li>Every request to open an app is now written to Andruna's log, and the launcher's own log is included in problem reports, so a start that does nothing can be traced.</li>
+  <li>On Arm PCs, an app could close when an error was handled inside one of its threads.</li>
+</ul>
+<h3>Good to know</h3>
+<ul>
+  <li><strong>Memory.</strong> Because each app now draws its own window, an app uses about 6 to 9 MiB more memory than in 0.1.0-alpha.2 (about 79 to 85 MiB of private memory per app, measured on three apps).</li>
+  <li><strong>The old window mode is still there.</strong> If an app's window misbehaves, you can return to the way 0.1.0-alpha.2 drew windows by adding the line <code>window_owner=sysd</code> to <code>%LOCALAPPDATA%\Andruna\system\window-settings.txt</code> and restarting Andruna. Please report the problem too.</li>
+  <li><strong>Google's own services are not offered.</strong> Google Play services and the Play Store are shown on the Google page as "Later, experimental".</li>
+  <li><strong>Signing in through the browser does not return to the app yet.</strong></li>
+  <li><strong>Windows Hello always offers the PIN.</strong> An app that asks for a fingerprint or a face only may get a PIN instead.</li>
+  <li><strong>Camera limits.</strong> No video recording, autofocus control, flash or zoom.</li>
+</ul>
+<h3>Privacy</h3>
+<ul>
+  <li><strong>No telemetry.</strong> Andruna's own network connections all follow something you do: the map you may open to choose a location, a problem report you review and send, the short report when you change the "installed from Google Play" setting, and two new ones: - <strong>Google sign-in.</strong> When you choose <strong>Sign in</strong>, Google's page receives what you type, and after that microG talks to Google for your apps. Without a sign-in nothing is sent to Google. - <strong>Passkeys.</strong> When an app asks to create or use a passkey for a website, Andruna asks that website's server once whether it names the app as its own, by reading its public <code>assetlinks.json</code> file, as Android does. The request carries nothing about you, your PC or the app; the answer is kept in memory for an hour.</li>
+  <li>Details: <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/privacy.md">Privacy</a>.</li>
+</ul>
+  </div>
+  </div>
+</article>
 <article class="release" id="v0-1-0-alpha-2" aria-labelledby="v0-1-0-alpha-2-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.2">v0.1.0-alpha.2</a></p>
-    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>Not released yet</p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2026-12-06">2026-12-06</time></p>
   </div>
   <div class="box">
   <div class="box-header release-title">
@@ -55,10 +107,10 @@
     <span class="label label-attention">Pre-release</span>
   </div>
   <div class="box-body release-body">
-<p>Not released yet. This draft collects the changes of the next version as they are merged.</p>
+<p>Released on 2026-12-06. Contents are from main at <code>9cb77b6</code>; the installer numbers are from the signed release candidate built from that commit (see the <a href="https://github.com/abaye123/andruna/blob/main/docs/release/preview-checklist.md">checklist</a>).</p>
 <h3>What's new</h3>
 <ul>
-  <li><strong>Send a report without a GitHub account.</strong> <strong>Send report</strong> (Diagnostics, and the crash dialog) shows exactly what will be sent, with personal data and network addresses replaced and the log optional, and after you choose <strong>Send</strong> files it as a public issue on GitHub. The manual way (save the report and open GitHub) stays. The button appears only when the report service is configured (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0161-reports-sent-from-the-app.md">ADR 0161</a>).</li>
+  <li><strong>Send a report without a GitHub account.</strong> <strong>Report a problem</strong> (Diagnostics, and <strong>Send report</strong> in the crash dialog) shows exactly what will be sent, with personal data and network addresses replaced and the log optional, and after you choose <strong>Send</strong> files it as a public issue on GitHub. The same dialog can always save the report to a file instead. The old way, which opened GitHub in the browser, is gone (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0161-reports-sent-from-the-app.md">ADR 0161</a>).</li>
 </ul>
 <ul>
   <li><strong>A window appears as soon as you click.</strong> Opening an app from the Start menu now shows a window at once, in the app's own colors and with its icon, while Andruna and the app start behind it; the app's first screen then takes its place without a jump. Before, nothing showed for about three seconds when Andruna was not running yet, and people clicked twice. Closing that window cancels the start (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0165-starting-window.md">ADR 0165</a>).</li>
@@ -75,10 +127,13 @@
   <li><strong>Set an app as installed from Google Play.</strong> Some apps refuse to start unless Google Play installed them. On an app's page, <strong>Set as installed from Google Play</strong> tells that app that Google Play installed it. It cannot change checks made on Google's servers (Play Integrity, licence checks), so apps that rely on them, such as most banking and payment apps, will still refuse. A few apps may be set for everyone by a list Andruna keeps, which you can turn off per app. Changing the setting sends an anonymous report (see Privacy below, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0174-installer-of-record-set-by-the-user.md">ADR 0174</a>).</li>
 </ul>
 <ul>
-  <li><strong>Less memory per app.</strong> Each app process, and Andruna's system server, now uses about 60 to 70 MiB less private memory than in 0.1.0-alpha.1: the code and read-only data of Android's libraries and of an app's compiled code are shared between processes instead of copied into each, and the symbol tables of those libraries are kept once in a compact form (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0171-shared-views-for-elf-segments.md">ADR 0171</a>).</li>
+  <li><strong>Less memory per app.</strong> Each app process, and Andruna's system server, now uses about 60 to 70 MiB less private memory than in 0.1.0-alpha.1: the code and read-only data of Android's libraries and of an app's compiled code are shared between processes instead of copied into each, and the symbol tables of those libraries are kept once in a compact form (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0171-shared-views-for-elf-segments.md">ADR 0171</a>). On top of that, Android's start-up work on its preloaded classes is now done once by Andruna instead of in every app, which saves about 10 MiB more per app and in the system server, measured on three apps (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0173-boot-image-shared-pages.md">ADR 0173</a>).</li>
 </ul>
 <h3>Fixed</h3>
 <ul>
+  <li><strong>Text in Hebrew reads right to left.</strong> Dialogs and pages of the Andruna app that mix Hebrew with English words (report a problem, suggest a feature and others) now read right to left in Hebrew, and the installer's terms page in Hebrew is right-aligned. Page titles no longer break inside a word in a narrow window.</li>
+  <li>An app could close when Windows' graphics shader compiler failed on one of its drawings, because Andruna gave Windows wrong limits for the app's thread stacks, so the compiler's own error handling could not run.</li>
+  <li>The Andruna app could close when <strong>Send report</strong> was chosen in a crash dialog while its main window was not open, and the report was lost.</li>
   <li>A web page inside an app could stay blank because a helper process of Microsoft Edge WebView2 stalled when it started.</li>
   <li>Removing Andruna now also removes the Windows sandbox profiles of its apps; profiles left behind by an earlier failed install or removal are cleaned up the next time Andruna starts (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0162-appcontainer-profile-ledger.md">ADR 0162</a>).</li>
   <li>When an app opens its own window (the <code>window_owner=app</code> setting), apps that draw their screen stopped right at start because they got no display refresh timing. They now get it from the app's own window (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0172-app-owned-window.md">ADR 0172</a>).</li>

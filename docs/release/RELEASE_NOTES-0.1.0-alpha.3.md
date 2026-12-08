@@ -1,6 +1,6 @@
 # Andruna 0.1.0-alpha.3: release notes
 
-Released on 2026-12-08. Contents are from main at `aa028da`; the installer
+Released on 2026-12-09. Contents are from main at `aa028da`; the installer
 was built and signed from that commit.
 
 ## What's new

@@ -44,10 +44,62 @@
     <h1>מה חדש</h1>
     <p class="lead prose">מה השתנה בכל גרסה של Andruna, מהחדשה לישנה. את הגרסה הנוכחית אפשר להוריד בעמוד <a href="../download/">ההורדה</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-3" aria-labelledby="v0-1-0-alpha-3-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.3">v0.1.0-alpha.3</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2026-12-09">9 בדצמבר 2026</time></p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-3-title"><a href="#v0-1-0-alpha-3">Andruna <span class="ltr">0.1.0-alpha.3</span></a></h2>
+    <span class="label label-attention">טרום הפצה</span>
+  </div>
+  <div class="box-body release-body">
+<p>פורסמה ב-9 בדצמבר 2026. התוכן לקוח מ-main ב-<code>aa028da</code>, ותוכנית ההתקנה נבנתה ונחתמה מאותו commit.</p>
+<h3>מה חדש</h3>
+<ul>
+  <li><strong>התחברות עם Google, הודעות push ועוד, דרך microG.</strong> בעמוד החדש <strong>שירותי Google</strong> באפליקציה Andruna אפשר להתחבר עם חשבון Google. דף ההתחברות של Google עצמה נפתח בחלון; הסיסמה מגיעה רק ל-Google, ו-Andruna לא רואה אותה לעולם. אחרי ההתחברות פועלת microG (תוכנה חופשית שמחליפה את השירותים של Google) בשביל האפליקציות שמשתמשות בהם: התחברות עם Google בתוך אפליקציות, הודעות push, בדיקת רישיון ומיקום משולב. בלי התחברות שום דבר לא משתנה: האפליקציות לא רואות שירותי Google, ושום דבר לא נשלח ל-Google. <strong>התנתקות</strong> מסירה את החשבון מהמחשב ומכבה את microG. Play Integrity,‏ SafetyNet,‏ Play Billing ו-Widevine לא עובדים, עם חשבון או בלעדיו, ולכן רוב אפליקציות הבנקים והתשלומים שנשענות עליהם עדיין מסרבות לפעול (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0178-microg-fetched-pinned-and-installed.md">ADR 0178</a>, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0180-google-sign-in-on-microgs-screen.md">ADR 0180</a>, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0181-google-account-store-in-sysd.md">ADR 0181</a>).</li>
+  <li><strong>מיקרופון.</strong> אפליקציות שאישרתם יכולות להקליט מהמיקרופון של המחשב, כולל הודעות קוליות והקלטות דרך <code>MediaRecorder</code> של Android. כשאפליקציה משתמשת במיקרופון, האפליקציה Andruna מציינת איזו אפליקציה זו. אם המיקרופון כבוי לאפליקציות שולחן עבודה בהגדרות הפרטיות של Windows, האפליקציה מקבלת על כך הודעה כנה במקום שקט (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0176-the-microphone-honest-refusals-and-use-shown.md">ADR 0176</a>).</li>
+  <li><strong>מפתחות גישה (passkeys).</strong> אפליקציות שמתחברות עם מפתח גישה יכולות ליצור אותו ולהשתמש בו דרך Windows Hello, כמו בטלפון. Windows שומרת את המפתח. מפתח גישה של אתר מוצע רק לאפליקציה של אותו אתר (ראו פרטיות בהמשך, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0177-passkeys-through-credential-manager-on-windows-webauthn.md">ADR 0177</a>).</li>
+  <li><strong>Windows Hello, שלם יותר.</strong> מפתחות שאפליקציה מגינה עליהם ב-Windows Hello מפסיקים לעבוד כשמשנים את טביעות האצבע או את ה-PIN, כמו בטלפון, ואפליקציות יכולות לבקש אישור לפעולה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0169-windows-hello-for-biometrics-and-user-bound-keys.md">ADR 0169</a>).</li>
+  <li><strong>לחיצות עכבר בדפי אינטרנט בתוך אפליקציות עובדות.</strong> כל אפליקציה מציירת עכשיו את החלון שלה בעצמה, בתוך הבידוד שלה. קודם, לחיצה בעכבר על כפתור בדף אינטרנט בתוך אפליקציה (למשל בחלון עדכון) יכלה לא לעשות כלום, ורק מסך מגע עבד (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0172-app-owned-window.md">ADR 0172</a>).</li>
+</ul>
+<h3>תוקן</h3>
+<ul>
+  <li><strong>חלונות קופצים מכהים את מה שמאחוריהם</strong>, כמו בטלפון, ולכן טקסט לבן וכפתורי סגירה בחלונות כהים נקראים שוב.</li>
+  <li><strong>דף אינטרנט בתוך חלון קופץ נשאר בתוכו</strong> (למשל באנר של בנק אחרי התחברות), זז איתו כשמשנים את גודל החלון או מגדילים אותו, שקוף איפה שהדף שקוף, ולא מסתיר יותר את כפתור הסגירה של החלון.</li>
+  <li><strong>חלון קופץ לא נעלם יותר כשהגודל שלו משתנה</strong>, למשל כשבאנר בתוכו מסיים להיטען.</li>
+  <li><strong>שורת הכותרת של אפליקציות שבנויות מדף אינטרנט חזרה.</strong> באפליקציות כאלה הדף כיסה את שורת הכותרת, ולכן אי אפשר היה להזיז או לסגור את החלון בעכבר.</li>
+  <li><strong>בורר קבצים או תמונות לא קופץ יותר</strong> אחרי שהאפליקציה שפתחה אותו נסגרה.</li>
+  <li><strong>אפליקציה שמופעלת ברקע לא נסגרת יותר מיד</strong> כשהיא מכינה את תזמון המסך שלה בעלייה (נראה באפליקציית בנק).</li>
+  <li><strong>התקנה של הקובץ הראשי בלבד של אפליקציה שמגיעה בכמה קבצים</strong> נדחית עם הודעה ברורה, במקום אפליקציה שנסגרת בעלייה. יש להתקין את קובץ ה-<code>.apks</code> או ה-<code>.xapk</code> המלא.</li>
+  <li>אפליקציה יכלה להיסגר בלי הודעה כשהתחברה לרשת דרך ה-proxy המקומי של Andruna.</li>
+  <li>סגירה של אפליקציה יכלה להיתקע במקרים נדירים.</li>
+  <li>האפליקציה Andruna לא מוחקת יותר שורות שהיא לא מכירה מהקובץ <code>window-settings.txt</code>.</li>
+  <li>כל בקשה לפתוח אפליקציה נרשמת עכשיו ביומן של Andruna, והיומן של המפעיל נכלל בדוחות בעיה, כך שאפשר לעקוב אחרי פתיחה שלא עשתה כלום.</li>
+  <li>במחשבי Arm, אפליקציה יכלה להיסגר כשטופלה שגיאה באחד התהליכונים שלה.</li>
+</ul>
+<h3>כדאי לדעת</h3>
+<ul>
+  <li><strong>זיכרון.</strong> מאחר שכל אפליקציה מציירת עכשיו את החלון שלה, אפליקציה צורכת בערך 6 עד 9 MiB יותר זיכרון מאשר ב-0.1.0-alpha.2 (כ-79 עד 85 MiB של זיכרון פרטי לאפליקציה, לפי מדידה על שלוש אפליקציות).</li>
+  <li><strong>מצב החלונות הישן עדיין קיים.</strong> אם חלון של אפליקציה מתנהג לא כראוי, אפשר לחזור לדרך שבה 0.1.0-alpha.2 ציירה חלונות: מוסיפים את השורה <code>window_owner=sysd</code> לקובץ <code>%LOCALAPPDATA%\Andruna\system\window-settings.txt</code> ומפעילים את Andruna מחדש. בבקשה דווחו גם על הבעיה.</li>
+  <li><strong>השירותים של Google עצמה לא מוצעים.</strong> שירותי Google Play וחנות Play מוצגים בעמוד שירותי Google כ"בהמשך, ניסיוני".</li>
+  <li><strong>התחברות דרך הדפדפן עדיין לא חוזרת לאפליקציה.</strong></li>
+  <li><strong>Windows Hello תמיד מציע PIN.</strong> אפליקציה שמבקשת רק טביעת אצבע או פנים עשויה לקבל PIN במקום.</li>
+  <li><strong>מגבלות מצלמה.</strong> אין הקלטת וידאו, שליטה בפוקוס, פלאש או זום.</li>
+</ul>
+<h3>פרטיות</h3>
+<ul>
+  <li><strong>אין טלמטריה.</strong> כל החיבורים לרשת של Andruna עצמה באים בעקבות משהו שאתם עושים: המפה שאפשר לפתוח כדי לבחור מיקום, דוח בעיה שאתם בודקים ושולחים, הדיווח הקצר כשמשנים את ההגדרה "הותקן מ-Google Play", ושניים חדשים: - <strong>התחברות ל-Google.</strong> כשבוחרים <strong>התחברות</strong>, הדף של Google מקבל את מה שמקלידים בו, ומאז microG מתקשרת עם Google בשביל האפליקציות שלכם. בלי התחברות שום דבר לא נשלח ל-Google. - <strong>מפתחות גישה.</strong> כשאפליקציה מבקשת ליצור מפתח גישה לאתר או להשתמש בו, Andruna שואלת פעם אחת את השרת של האתר אם הוא מכיר באפליקציה כשלו, על ידי קריאת הקובץ הציבורי <code>assetlinks.json</code> שלו, כמו ש-Android עושה. הבקשה לא כוללת שום מידע עליכם, על המחשב או על האפליקציה; התשובה נשמרת בזיכרון לשעה.</li>
+  <li>פרטים: <a href="https://github.com/abaye123/andruna/blob/main/docs/user/he/privacy.md">פרטיות</a>.</li>
+</ul>
+  </div>
+  </div>
+</article>
 <article class="release" id="v0-1-0-alpha-2" aria-labelledby="v0-1-0-alpha-2-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.2">v0.1.0-alpha.2</a></p>
-    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg>עוד לא פורסמה</p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2026-12-06">6 בדצמבר 2026</time></p>
   </div>
   <div class="box">
   <div class="box-header release-title">
@@ -55,10 +107,10 @@
     <span class="label label-attention">טרום הפצה</span>
   </div>
   <div class="box-body release-body">
-<p>עוד לא פורסמה. הטיוטה הזו אוספת את השינויים של הגרסה הבאה כשהם נכנסים.</p>
+<p>פורסמה ב-6 בדצמבר 2026. התוכן לקוח מ-main ב-<code>9cb77b6</code>; המספרים של תוכנית ההתקנה לקוחים ממועמד ההפצה החתום שנבנה מאותו commit (ראו את <a href="https://github.com/abaye123/andruna/blob/main/docs/release/preview-checklist.md">רשימת הבדיקה</a>).</p>
 <h3>מה חדש</h3>
 <ul>
-  <li><strong>שליחת דיווח בלי חשבון GitHub.</strong> <strong>שליחת דיווח</strong> (בעמוד האבחון ובחלון קריסה) מראה בדיוק מה יישלח, כשהמידע האישי וכתובות הרשת כבר הוחלפו והיומן לא חובה, ואחרי שבוחרים <strong>שליחה</strong> הדיווח מתפרסם ב-GitHub וגלוי לכולם. הדרך הידנית (שמירת הדוח ופתיחת GitHub) נשארת. הכפתור מופיע רק כששירות הדיווחים מוגדר (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0161-reports-sent-from-the-app.md">ADR 0161</a>).</li>
+  <li><strong>שליחת דיווח בלי חשבון GitHub.</strong> <strong>דיווח על בעיה</strong> (בעמוד האבחון, וגם <strong>שליחת דיווח</strong> בחלון קריסה) מראה בדיוק מה יישלח, כשהמידע האישי וכתובות הרשת כבר הוחלפו והיומן לא חובה, ואחרי שבוחרים <strong>שליחה</strong> הדיווח מתפרסם ב-GitHub וגלוי לכולם. באותו חלון אפשר תמיד גם לשמור את הדוח לקובץ. הדרך הישנה, שפתחה את GitHub בדפדפן, הוסרה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0161-reports-sent-from-the-app.md">ADR 0161</a>).</li>
 </ul>
 <ul>
   <li><strong>חלון נפתח מיד אחרי הלחיצה.</strong> כשפותחים אפליקציה מתפריט התחל מופיע מיד חלון בצבעים של האפליקציה ועם הסמל שלה, ובינתיים Andruna והאפליקציה עולות מאחוריו; כשהמסך הראשון של האפליקציה מוכן הוא תופס את מקומו בלי קפיצה. עד עכשיו, כש-Andruna עוד לא רצה, לא הופיע כלום במשך שלוש שניות בערך, ואנשים לחצו שוב. סגירת החלון הזה מבטלת את הפתיחה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0165-starting-window.md">ADR 0165</a>).</li>
@@ -75,10 +127,13 @@
   <li><strong>הגדרת אפליקציה כמותקנת מ-Google Play.</strong> יש אפליקציות שלא עולות אם Google Play לא התקינה אותן. בעמוד של אפליקציה, <strong>הגדר כמותקן מ-Google Play</strong> אומר לאפליקציה ש-Google Play התקין אותה. ההגדרה לא יכולה לשנות בדיקות שנעשות בשרתים של Google (Play Integrity, בדיקת רישיון), ולכן אפליקציות שמסתמכות עליהן, כמו רוב אפליקציות הבנקים והתשלומים, ימשיכו לסרב. כמה אפליקציות עשויות להיות מסומנות לכולם לפי רשימה ש-Andruna מנהלת, ואפשר לכבות את זה לכל אפליקציה. שינוי ההגדרה שולח דיווח אנונימי (ראו פרטיות למטה, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0174-installer-of-record-set-by-the-user.md">ADR 0174</a>).</li>
 </ul>
 <ul>
-  <li><strong>פחות זיכרון לכל אפליקציה.</strong> כל תהליך של אפליקציה, וגם שרת המערכת של Andruna, משתמשים עכשיו בכ-60 עד 70 MiB פחות זיכרון פרטי מאשר ב-0.1.0-alpha.1: הקוד והנתונים לקריאה בלבד של הספריות של Android ושל הקוד המהודר של האפליקציה משותפים בין התהליכים במקום להיות מועתקים לכל אחד מהם, וטבלאות הסמלים של הספריות נשמרות פעם אחת בצורה קומפקטית (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0171-shared-views-for-elf-segments.md">ADR 0171</a>).</li>
+  <li><strong>פחות זיכרון לכל אפליקציה.</strong> כל תהליך של אפליקציה, וגם שרת המערכת של Andruna, משתמשים עכשיו בכ-60 עד 70 MiB פחות זיכרון פרטי מאשר ב-0.1.0-alpha.1: הקוד והנתונים לקריאה בלבד של הספריות של Android ושל הקוד המהודר של האפליקציה משותפים בין התהליכים במקום להיות מועתקים לכל אחד מהם, וטבלאות הסמלים של הספריות נשמרות פעם אחת בצורה קומפקטית (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0171-shared-views-for-elf-segments.md">ADR 0171</a>). בנוסף, עבודת האתחול של Android על המחלקות הטעונות מראש נעשית עכשיו פעם אחת על ידי Andruna במקום בכל אפליקציה, וזה חוסך עוד כ-10 MiB לכל אפליקציה ובשרת המערכת, לפי מדידה על שלוש אפליקציות (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0173-boot-image-shared-pages.md">ADR 0173</a>).</li>
 </ul>
 <h3>תוקן</h3>
 <ul>
+  <li><strong>טקסט עברי נקרא מימין לשמאל.</strong> חלונות ודפים של אפליקציית Andruna שמערבבים עברית ומילים באנגלית (דיווח על בעיה, הצעת תכונה ועוד) נקראים עכשיו מימין לשמאל, ודף התנאים במתקין בעברית מיושר לימין. כותרות דף כבר לא נשברות באמצע מילה בחלון צר.</li>
+  <li>אפליקציה יכלה להיסגר כש-Windows נכשל בהכנת אחד הציורים שלה לכרטיס המסך, כי Andruna נתנה ל-Windows גבולות שגויים למחסניות של האפליקציה, וכך הטיפול בשגיאה של Windows עצמה לא יכול היה לרוץ.</li>
+  <li>אפליקציית Andruna יכלה להיסגר כשבחרו <strong>שליחת דיווח</strong> בחלון קריסה בזמן שהחלון הראשי שלה לא היה פתוח, והדיווח אבד.</li>
   <li>דף אינטרנט בתוך אפליקציה נשאר לפעמים ריק, כי תהליך עזר של Microsoft Edge WebView2 נתקע כשעלה.</li>
   <li>הסרת Andruna מוחקת עכשיו גם את פרופילי הבידוד ש-Windows יצרה לאפליקציות שלה; פרופילים שנשארו מהתקנה או מהסרה שנכשלה בעבר מנוקים בפעם הבאה ש-Andruna עולה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0162-appcontainer-profile-ledger.md">ADR 0162</a>).</li>
   <li>כשהאפליקציה עצמה פותחת את החלון שלה (ההגדרה <code>window_owner=app</code>), אפליקציות שמציירות את המסך שלהן נעצרו מיד בעלייה, כי לא קיבלו את קצב הרענון של המסך. עכשיו הן מקבלות אותו מהחלון של האפליקציה עצמה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0172-app-owned-window.md">ADR 0172</a>).</li>
