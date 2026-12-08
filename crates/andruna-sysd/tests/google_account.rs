@@ -221,7 +221,8 @@ fn apps_get_only_their_own_tokens_over_the_broker_channel() {
         c.account(NOTES, account::Request::List),
         Ok(account::Response::Accounts(vec![]))
     );
-    assert_eq!(google.tier(), tier::NONE);
+    // Signing out keeps microG on (ADR 0182).
+    assert_eq!(google.tier(), tier::MICROG);
 
     drop(c);
     served.join().unwrap();
@@ -259,15 +260,15 @@ fn the_management_app_reads_the_account_and_signs_out() {
         Response::GoogleAccount(s) => s,
         r => panic!("{r:?}"),
     };
+    // No choice kept: microG is the tier, without an account (ADR 0182).
     let s = state(ctx.handle(Request::GetGoogleAccount));
-    assert_eq!(s.tier, tier::NONE);
+    assert_eq!(s.tier, tier::MICROG);
     assert!(s.email.is_empty());
     assert!(s.avatar_png.is_empty());
-    // microG is not installed here: the sign-in says so and tier 0 stays.
+    // microG is not installed here: the sign-in says so.
     let s = state(ctx.handle(Request::BeginGoogleSignIn));
     assert_eq!(s.outcome, SignInOutcome::Unavailable);
     assert_eq!(s.message, "microG is not installed");
-    assert_eq!(s.tier, tier::NONE);
     // The wait returns at its timeout when nothing changes.
     let t = Instant::now();
     let w = state(ctx.handle(Request::WaitGoogleAccount {
@@ -279,7 +280,21 @@ fn the_management_app_reads_the_account_and_signs_out() {
     let s = state(ctx.handle(Request::CancelGoogleSignIn));
     assert_eq!(s.outcome, SignInOutcome::Unavailable);
     let s = state(ctx.handle(Request::GoogleSignOut));
-    assert_eq!(s.tier, tier::NONE);
+    assert_eq!(s.tier, tier::MICROG);
     assert!(s.seq > w.seq);
+    // The user turns microG off, then on again.
+    let s = state(ctx.handle(Request::SetGoogleTier { tier: tier::NONE }));
+    assert_eq!(s.tier, tier::NONE);
+    let s = state(ctx.handle(Request::SetGoogleTier { tier: tier::MICROG }));
+    assert_eq!(s.tier, tier::MICROG);
+    // Not a tier: refused, nothing changes.
+    assert!(matches!(
+        ctx.handle(Request::SetGoogleTier { tier: 9 }),
+        Response::Error { .. }
+    ));
+    assert_eq!(
+        state(ctx.handle(Request::GetGoogleAccount)).tier,
+        tier::MICROG
+    );
     let _ = fs::remove_dir_all(&root);
 }

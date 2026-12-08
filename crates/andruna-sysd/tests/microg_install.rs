@@ -1,9 +1,9 @@
 //! microG's system packages (ADR 0178) through sysd's store: the pinned
-//! files installed as system packages, hidden from the supervisor while
-//! Google services are off (tier 0), and refused when the package name or
-//! the signer is not the pin's. The APKs are built and signed at test time
-//! with the package names microG uses; the pin names the test key as
-//! microG's signer.
+//! files installed as system packages, visible by default and hidden from
+//! the supervisor while the user turned Google services off (tier 0, ADR
+//! 0182), and refused when the package name or the signer is not the
+//! pin's. The APKs are built and signed at test time with the package
+//! names microG uses; the pin names the test key as microG's signer.
 
 use std::fs;
 use std::path::PathBuf;
@@ -96,7 +96,7 @@ fn installed(version_code: u64, updated: bool) -> Outcome {
 }
 
 #[test]
-fn pinned_packages_install_as_hidden_system_packages() {
+fn pinned_packages_install_as_system_packages_shown_by_default() {
     let env = Env::new("install");
     let key = TestKey::generate(KeyKind::P256, "microG test");
     env.apk("com.google.android.gms-2.apk", GMS, 2, &key);
@@ -112,25 +112,30 @@ fn pinned_packages_install_as_hidden_system_packages() {
     assert_eq!(gms.uninstall_key, None);
     assert!(gms.launchers.iter().all(|l| l.shortcut.is_none()));
 
-    // Tier 0: installed, but neither started nor announced to the
-    // framework (GoogleApiAvailability finds no services).
+    // No choice kept (a fresh install): microG is on by default (ADR
+    // 0182), so the supervisor sees both packages and the system server
+    // learns them at its start.
     let view = env.view();
-    assert!(view.names().is_empty(), "{:?}", view.names());
-    assert_eq!(view.get(GMS).unwrap(), None);
-    // Nor among the user's apps in the manager.
+    let mut names = view.names();
+    names.sort();
+    assert_eq!(names, [VENDING, GMS]);
+    assert!(view.get(GMS).unwrap().is_some());
+    // Not among the user's apps in the manager.
     match andruna_sysd::pkg::list_info(&env.store, "en") {
         andruna_ipc::Response::PackageInfos { packages } => assert!(packages.is_empty()),
         r => panic!("{r:?}"),
     }
 
-    // Tier 1 (the user signed in): visible.
-    microg::set_enabled(&env.layout.root, true).unwrap();
-    let mut names = view.names();
-    names.sort();
-    assert_eq!(names, [VENDING, GMS]);
-    assert!(view.get(GMS).unwrap().is_some());
+    // The user turns Google services off: installed, but neither started
+    // nor announced to the framework (GoogleApiAvailability finds no
+    // services). Identity checks still find them.
     microg::set_enabled(&env.layout.root, false).unwrap();
-    assert!(view.names().is_empty());
+    assert!(view.names().is_empty(), "{:?}", view.names());
+    assert_eq!(view.get(GMS).unwrap(), None);
+    assert!(view.get_installed(GMS).unwrap().is_some());
+    // On again: visible.
+    microg::set_enabled(&env.layout.root, true).unwrap();
+    assert_eq!(view.names().len(), 2);
 
     // A second start: nothing to do.
     for (name, o) in env.install(&p) {

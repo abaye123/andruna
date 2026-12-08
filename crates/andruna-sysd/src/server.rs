@@ -384,11 +384,15 @@ impl Context {
             Request::GetGoogleAccount => self.google(peer_pid, |g| Ok(g.state())),
             Request::BeginGoogleSignIn => self.google(peer_pid, |g| Ok(g.begin_sign_in())),
             Request::CancelGoogleSignIn => self.google(peer_pid, |g| Ok(g.cancel_sign_in())),
-            Request::GoogleSignOut => self.google(peer_pid, |g| g.sign_out()),
+            Request::GoogleSignOut => self.google(peer_pid, |g| {
+                g.sign_out()
+                    .map_err(|e| format!("sign-out did not finish: {e}"))
+            }),
             Request::WaitGoogleAccount { after, timeout_ms } => self.google(peer_pid, |g| {
                 let ms = u64::from(timeout_ms.min(proto::MAX_WAIT_MS));
                 Ok(g.wait(after, Duration::from_millis(ms)))
             }),
+            Request::SetGoogleTier { tier } => self.google(peer_pid, |g| g.set_tier(tier)),
             Request::StartActivity { package, activity } => {
                 match self.supervisor.start_from(
                     &package,
@@ -429,7 +433,7 @@ impl Context {
         }
         match f(self.supervisor.google()) {
             Ok(s) => Response::GoogleAccount(s),
-            Err(e) => Response::error(ErrorCode::Internal, format!("sign-out did not finish: {e}")),
+            Err(e) => Response::error(ErrorCode::Internal, e),
         }
     }
 

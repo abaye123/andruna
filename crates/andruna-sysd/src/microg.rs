@@ -13,16 +13,18 @@
 //! the store's own checks (signature, an update by the same key, no
 //! downgrade) apply as to any install.
 //!
-//! Google services are off until the user turns them on by signing in
-//! (tier 0, docs/spec/07-google-services.md): while off, the packages are
-//! installed but not presented to the framework, so an app's
-//! `GoogleApiAvailability` finds no Google Play services, as on a device
-//! without them. The state is `system\google-tier.txt`
-//! (`andruna-google-tier 1`, then `0` or `1`), written by the account
-//! sign-in; a missing or unreadable file is tier 0.
+//! microG is on by default (ADR 0182): the packages are presented to the
+//! framework unless the user turned Google services off on the management
+//! app's Google page (tier 0, docs/spec/07-google-services.md, kept in
+//! `system\google-tier.txt` by [`crate::gms::tier`]). While off they are
+//! installed but hidden from the supervisor, so they do not start and an
+//! app's `GoogleApiAvailability` finds no Google Play services, as on a
+//! device without them; a sign-in shows them while it runs
+//! ([`Visibility`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use andruna_pkg::store::Store;
 use serde_json::Value;
@@ -43,13 +45,6 @@ pub const GMS: &str = "com.google.android.gms";
 
 /// microG's Companion.
 pub const VENDING: &str = "com.android.vending";
-
-/// The tier file, shared with the account sign-in (issue 21's
-/// `gms::tier`, which writes it): `system\google-tier.txt`.
-const STATE_FILE: &str = "google-tier.txt";
-
-/// The tier file's first line, its format version.
-const TIER_HEADER: &str = "andruna-google-tier 1";
 
 /// `microg.json`.
 #[derive(Clone, Debug)]
@@ -111,48 +106,71 @@ pub fn bundled_dir(exe_dir: &Path) -> PathBuf {
         .unwrap_or_else(|| exe_dir.join(BUNDLED_DIR))
 }
 
-fn state_path(root: &Path) -> PathBuf {
-    root.join("system").join(STATE_FILE)
+fn system_dir(root: &Path) -> PathBuf {
+    root.join("system")
 }
 
 /// Whether Google services (tier 1, microG) are on for the user whose
-/// data is under `root`. Off unless the tier file says 1.
+/// data is under `root`: on unless the user turned them off
+/// ([`crate::gms::tier`]).
 pub fn enabled(root: &Path) -> bool {
-    std::fs::read_to_string(state_path(root)).is_ok_and(|s| parse_tier(&s) == Some(1))
+    crate::gms::tier::get(&system_dir(root)) == andruna_ipc::proto::google::tier::MICROG
 }
 
-/// The tier file: the header line [`TIER_HEADER`], then `0` or `1`.
-/// Anything else is unreadable (tier 0).
-fn parse_tier(text: &str) -> Option<u32> {
-    let mut lines = text.lines().map(str::trim);
-    if lines.next()? != TIER_HEADER {
-        return None;
-    }
-    match lines.next()? {
-        "0" => Some(0),
-        "1" => Some(1),
-        _ => None,
-    }
-}
-
-/// Turns Google services on or off (tier 1 or tier 0). The framework
-/// learns the packages at the system server's next start, which announces
-/// every package [`crate::apps::store::DatabaseStore`] lists.
+/// Keeps the user's choice: Google services on (tier 1) or off (tier 0).
+/// The supervisor applies it at once when it comes through
+/// [`crate::gms::GoogleServices::set_tier`]; written here alone, the
+/// framework learns it at the system server's next start.
 pub fn set_enabled(root: &Path, on: bool) -> io::Result<()> {
-    let p = state_path(root);
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = p.with_extension("tmp");
-    let tier = if on { 1 } else { 0 };
-    std::fs::write(&tmp, format!("{TIER_HEADER}\n{tier}\n"))?;
-    std::fs::rename(&tmp, &p)
+    use andruna_ipc::proto::google::tier;
+    crate::gms::tier::set(
+        &system_dir(root),
+        if on { tier::MICROG } else { tier::NONE },
+    )
 }
 
-/// Whether `package` is one of the system packages that stay hidden from
-/// the framework while Google services are off.
-pub fn hidden(root: &Path, record: &andruna_pkg::db::PackageRecord) -> bool {
-    record.system && !enabled(root)
+/// Whether the microG packages are shown to the supervisor and the
+/// framework: Google services are on, or a sign-in runs
+/// ([`crate::gms::GoogleServices::microg_enabled`], which the supervisor
+/// passes to [`Visibility::apply`]).
+#[derive(Debug)]
+pub struct Visibility {
+    root: PathBuf,
+    /// A sign-in runs (or the last state applied said on).
+    forced: AtomicBool,
+    /// What the supervisor last applied (announced or hidden).
+    applied: AtomicBool,
+}
+
+impl Visibility {
+    /// The visibility for the user whose data is under `root`, as the
+    /// tier keeps it.
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            forced: AtomicBool::new(false),
+            applied: AtomicBool::new(enabled(root)),
+        }
+    }
+
+    /// Whether the packages are shown now.
+    pub fn shown(&self) -> bool {
+        self.forced.load(Ordering::SeqCst) || enabled(&self.root)
+    }
+
+    /// Whether `record` is hidden now: a system package while not
+    /// [`Self::shown`].
+    pub fn hides(&self, record: &andruna_pkg::db::PackageRecord) -> bool {
+        record.system && !self.shown()
+    }
+
+    /// Takes the state the Google services report (`on`: tier 1 or a
+    /// sign-in runs). Returns whether it differs from the state applied
+    /// last, that is whether the framework must learn of it.
+    pub fn apply(&self, on: bool) -> bool {
+        self.forced.store(on, Ordering::SeqCst);
+        self.applied.swap(on, Ordering::SeqCst) != on
+    }
 }
 
 /// What [`install_bundled`] did with one pinned package.
@@ -247,15 +265,18 @@ fn install_one(
 }
 
 /// [`install_bundled`] from the install folder, with its outcome in the
-/// log. Nothing happens without the folder (a development build).
-pub fn install_at_start(store: &Store, exe_dir: &Path, running: &dyn Fn(&str) -> bool) {
+/// log. Nothing happens without the folder (a development build). Returns
+/// whether a package was installed or updated.
+pub fn install_at_start(store: &Store, exe_dir: &Path, running: &dyn Fn(&str) -> bool) -> bool {
     let dir = bundled_dir(exe_dir);
     if !dir.is_dir() {
         info!("microg_not_bundled", dir = dir.display());
-        return;
+        return false;
     }
     let pin = pin();
+    let mut changed = false;
     for (package, outcome) in install_bundled(store, &dir, &pin, running) {
+        changed |= matches!(outcome, Outcome::Installed { .. });
         match outcome {
             Outcome::Installed {
                 version_code,
@@ -278,6 +299,7 @@ pub fn install_at_start(store: &Store, exe_dir: &Path, running: &dyn Fn(&str) ->
             Outcome::Refused(why) => warn!("microg_refused", package = package, reason = why),
         }
     }
+    changed
 }
 
 #[cfg(test)]
@@ -307,21 +329,38 @@ mod tests {
     }
 
     #[test]
-    fn google_services_are_off_until_turned_on() {
+    fn google_services_are_on_unless_turned_off() {
         let root = std::env::temp_dir().join(format!("andruna-microg-tier-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        assert!(!enabled(&root), "no state: tier 0");
-        set_enabled(&root, true).unwrap();
-        assert!(enabled(&root));
+        assert!(enabled(&root), "no choice kept: microG");
         set_enabled(&root, false).unwrap();
         assert!(!enabled(&root));
-        std::fs::write(state_path(&root), "garbage\n").unwrap();
-        assert!(!enabled(&root));
+        set_enabled(&root, true).unwrap();
+        assert!(enabled(&root));
+        std::fs::write(root.join("system").join("google-tier.txt"), "garbage\n").unwrap();
+        assert!(enabled(&root), "not a choice: the default");
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(parse_tier("andruna-google-tier 1\n1\n"), Some(1));
-        assert_eq!(parse_tier("andruna-google-tier 1\r\n0\r\n"), Some(0));
-        assert_eq!(parse_tier("1\n"), None);
-        assert_eq!(parse_tier("andruna-google-tier 2\n1\n"), None);
-        assert_eq!(parse_tier("andruna-google-tier 1\n2\n"), None);
+    }
+
+    #[test]
+    fn a_sign_in_shows_microg_while_it_is_off() {
+        let root = std::env::temp_dir().join(format!("andruna-microg-vis-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        set_enabled(&root, false).unwrap();
+        let v = Visibility::new(&root);
+        assert!(!v.shown());
+        // A sign-in starts: shown, and the change is to be applied once.
+        assert!(v.apply(true));
+        assert!(v.shown());
+        assert!(!v.apply(true));
+        // It ends without an account: hidden again.
+        assert!(v.apply(false));
+        assert!(!v.shown());
+        // The user turns microG on: the tier shows it, whatever the
+        // sign-in state says.
+        set_enabled(&root, true).unwrap();
+        assert!(v.apply(true));
+        assert!(v.shown());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

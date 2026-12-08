@@ -1,5 +1,5 @@
-//! Google services in sysd (ADR 0004, ADR 0180, ADR 0181): the Google
-//! account, its master token and the tier.
+//! Google services in sysd (ADR 0004, ADR 0180, ADR 0181, ADR 0182): the
+//! Google account, its master token and the tier.
 //!
 //! - The account manager of the system server keeps no accounts: every
 //!   operation comes here on the broker channel
@@ -10,13 +10,16 @@
 //!   caller's uid, which sysd assigned from the process's AppContainer; sysd
 //!   checks that the uid is the package's and reads the package's signing
 //!   certificates from its own package store. Only microG, by its package
-//!   name and its signing certificate ([`MICROG_SIGNERS`]), is the Google
+//!   name and its signing certificate (the pin's `signer`), is the Google
 //!   account's authenticator: it alone adds the account (the master token
 //!   is its password), reads and changes it. An app reads only the scoped
 //!   tokens kept for its own package, never the master token.
-//! - One Google account. Signing in turns tier 1 on; signing out removes
-//!   the account and its tokens, stops microG, deletes microG's check-in
-//!   state and turns tier 1 off ([`GoogleServices::sign_out`]).
+//! - The tier is microG unless the user chose "No Google services"
+//!   ([`GoogleServices::set_tier`], [`tier`]). A sign-in shows microG while
+//!   it runs and turns tier 1 on when the account is added.
+//! - One Google account. Signing out removes the account and its tokens,
+//!   stops microG and deletes microG's check-in state; microG stays on
+//!   ([`GoogleServices::sign_out`]).
 //! - The management app sees the e-mail address, the picture, the tier and
 //!   the sign-in state ([`andruna_ipc::proto::GoogleAccountState`]); never
 //!   a token.
@@ -45,12 +48,6 @@ pub const MICROG_PACKAGE: &str = "com.google.android.gms";
 /// The account type of Google accounts.
 pub const GOOGLE_ACCOUNT_TYPE: &str = "com.google";
 
-/// SHA-256 digests (lowercase hex) of the signing certificate of the
-/// microG build Andruna ships. Set with the microG package (ADR 0004);
-/// while empty, no package is the Google account's authenticator and a
-/// sign-in cannot add the account (it fails honestly).
-pub const MICROG_SIGNERS: &[&str] = &[];
-
 /// The system server's own uid (`Process.SYSTEM_UID`) and package.
 const SYSTEM_UID: u32 = 1000;
 const SYSTEM_PACKAGE: &str = "android";
@@ -68,11 +65,12 @@ pub struct Authenticator {
 }
 
 impl Authenticator {
-    /// microG, as shipped.
+    /// microG, as shipped: signed by the certificate `microg.json` pins
+    /// (ADR 0178).
     pub fn microg() -> Self {
         Self {
             package: MICROG_PACKAGE.into(),
-            signers: MICROG_SIGNERS.iter().map(|s| s.to_string()).collect(),
+            signers: vec![crate::microg::pin().signer],
         }
     }
 }
@@ -91,7 +89,9 @@ pub type IdentityLookup = Box<dyn Fn(&str) -> Option<Identity> + Send + Sync>;
 
 /// What the service needs from the rest of sysd.
 pub struct Hooks {
-    /// The installed package of this name, if any.
+    /// The installed package of this name, if any: also one hidden from
+    /// the framework (microG while Google services are off), so that a
+    /// sign-in can find microG to show it.
     pub identity: IdentityLookup,
     /// A package's data directory (the guest tree mounted as `/`).
     pub data_dir: Box<dyn Fn(&str) -> PathBuf + Send + Sync>,
@@ -193,7 +193,8 @@ impl GoogleServices {
     }
 
     /// Told whether microG is to be enabled, at every change: while tier 1
-    /// is on or a sign-in runs.
+    /// is on or a sign-in runs. The supervisor shows or hides the microG
+    /// packages from it, before a sign-in's screen starts.
     pub fn set_microg_listener(&self, f: Listener) {
         *self
             .microg_listener
@@ -210,9 +211,38 @@ impl GoogleServices {
             .unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
-    /// The tier kept on disk.
+    /// The tier kept on disk: the user's choice, else microG.
     pub fn tier(&self) -> u8 {
         tier::get(&self.system_dir)
+    }
+
+    /// The user's choice on the management app's Google page: microG
+    /// ([`tiers::MICROG`]) or no Google services ([`tiers::NONE`]). Kept,
+    /// then applied at once through the microG listener. Turning microG
+    /// off cancels a running sign-in; a signed-in account is kept (it is
+    /// unused while microG is off).
+    pub fn set_tier(&self, t: u8) -> Result<GoogleAccountState, String> {
+        if t != tiers::NONE && t != tiers::MICROG {
+            return Err(format!("not a tier: {t}"));
+        }
+        let running =
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running;
+        if t == tiers::NONE && running {
+            if let Some(d) = &*self.driver.lock().unwrap_or_else(|e| e.into_inner()) {
+                d.cancel();
+            }
+            info!("google_sign_in_cancelled");
+        }
+        tier::set(&self.system_dir, t).map_err(|e| format!("the tier: {e}"))?;
+        info!("google_tier_set", tier = t);
+        self.update(|s| {
+            if t == tiers::NONE && running {
+                s.sign_in = SignInState::Idle;
+                s.outcome = SignInOutcome::Cancelled;
+                s.message.clear();
+            }
+        });
+        Ok(self.state())
     }
 
     /// Whether microG is to be enabled: tier 1, or a sign-in runs.
@@ -373,9 +403,10 @@ impl GoogleServices {
     }
 
     /// Signs out: the Google account, its master token and every token
-    /// issued for it go, microG stops and its check-in state is deleted,
-    /// and tier 1 turns off. Every step is tried; the first failure is
-    /// returned after the others ran.
+    /// issued for it go, microG stops and its check-in state is deleted.
+    /// The tier stays as it is (ADR 0182): microG starts again, without an
+    /// account, when an app uses it. Every step is tried; the first
+    /// failure is returned after the others ran.
     pub fn sign_out(&self) -> Result<GoogleAccountState, String> {
         let mut first: Option<String> = None;
         let mut fail = |what: &str, e: &dyn std::fmt::Display| {
@@ -412,9 +443,6 @@ impl GoogleServices {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => fail("microG's check-in state", &e),
             }
-        }
-        if let Err(e) = tier::set(&self.system_dir, tiers::NONE) {
-            fail("the tier", &e);
         }
         self.update(|s| {
             s.sign_in = SignInState::Idle;
@@ -708,9 +736,12 @@ impl GoogleServices {
     }
 
     /// The authenticator added the Google account: the sign-in (if one
-    /// ran) ended well and tier 1 is on.
+    /// ran) ended well and tier 1 is on (signing in turns microG on when
+    /// the user had turned it off).
     fn signed_in(&self) {
-        if let Err(e) = tier::set(&self.system_dir, tiers::MICROG) {
+        if tier::chosen(&self.system_dir) == Some(tiers::NONE)
+            && let Err(e) = tier::set(&self.system_dir, tiers::MICROG)
+        {
             warn!("google_tier_not_kept", error = e);
         }
         info!("google_signed_in");

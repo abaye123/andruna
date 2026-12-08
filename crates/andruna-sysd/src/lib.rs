@@ -776,16 +776,21 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     runtime::prepare_in_background(&layout, &store);
     // microG as system packages (ADR 0178), from the install folder, off
     // the start path: installed at the first start and after an update
-    // that brings a newer version; hidden from the framework while Google
-    // services are off.
+    // that brings a newer version; on by default, hidden from the
+    // framework only while the user turned Google services off (ADR 0182).
+    // A system server that started meanwhile learns them now.
     {
         let store = store.clone();
         let sup = supervisor.clone();
         let exe_dir = exe_dir.clone();
-        let running = move |p: &str| sup.host_pid(p).is_some();
         let _ = std::thread::Builder::new()
             .name("microg-install".into())
-            .spawn(move || microg::install_at_start(&store, &exe_dir, &running));
+            .spawn(move || {
+                let running = |p: &str| sup.host_pid(p).is_some();
+                if microg::install_at_start(&store, &exe_dir, &running) {
+                    sup.announce_microg();
+                }
+            });
     }
     {
         // The starting windows of packages installed before ADR 0165.
