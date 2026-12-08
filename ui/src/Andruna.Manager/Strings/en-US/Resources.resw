@@ -31,7 +31,7 @@
     <value>Google services</value>
   </data>
   <data name="GoogleIntro" xml:space="preserve">
-    <value>Many apps use Google's services to sign in, receive messages and check their licence. You choose how much of them Andruna offers.</value>
+    <value>Many apps use Google's services to sign in, receive messages and check their licence. microG stands in for them by default; you can turn it off.</value>
   </data>
   <data name="GoogleCurrentHeader" xml:space="preserve">
     <value>What runs now</value>
@@ -40,13 +40,16 @@
     <value>No Google services</value>
   </data>
   <data name="GoogleTierNoneDescription" xml:space="preserve">
-    <value>Apps see no Google services, as on a phone without them. Apps that don't need them work as usual. Sign in with a Google account to turn on microG.</value>
+    <value>Apps see no Google services, as on a phone without them. Apps that don't need them work as usual, and nothing on this PC contacts Google for them. Signing in with a Google account turns microG on again.</value>
   </data>
   <data name="GoogleTierMicroGTitle" xml:space="preserve">
     <value>microG</value>
   </data>
   <data name="GoogleTierMicroGDescription" xml:space="preserve">
-    <value>microG, free software that stands in for Google's services, runs for your apps. They can sign in with Google, receive push messages, check their licence and use fused location.</value>
+    <value>The default. microG, free software that stands in for Google's services, runs for your apps, with or without a Google account. They can receive push messages and use fused location; with an account they can also sign in with Google and check their licence.</value>
+  </data>
+  <data name="GoogleTierNoAccountNote" xml:space="preserve">
+    <value>Even without an account, microG contacts Google: it registers this PC with Google's device check-in (model, Andruna version, language, time zone and Andruna's own random device number) and repeats this from time to time while it runs, and when an app asks for push messages it registers that app and keeps a connection to Google open to receive them. Choose No Google services to stop all of this.</value>
   </data>
   <data name="GoogleAccountHeader" xml:space="preserve">
     <value>Account</value>
@@ -82,7 +85,7 @@
     <value>Sign out of Google?</value>
   </data>
   <data name="GoogleSignOutConfirmMessage" xml:space="preserve">
-    <value>Andruna removes the account and its sign-in from this PC and turns microG off. Apps that use the account lose it until you sign in again.</value>
+    <value>Andruna removes the account and its sign-in from this PC. microG keeps running without an account. Apps that use the account lose it until you sign in again.</value>
   </data>
   <data name="GoogleSignInCancelled" xml:space="preserve">
     <value>The sign-in was cancelled.</value>
@@ -157,7 +160,7 @@
     <value>Streaming apps use it to play protected videos. Its keys come only with devices Google approved, so protected videos don't play.</value>
   </data>
   <data name="GooglePrivacyNote" xml:space="preserve">
-    <value>Andruna sends nothing to Google on its own. Only when you sign in does Google's page receive what you type into it; microG then talks to Google for the apps that use it.</value>
+    <value>Your password goes only to Google's page; Andruna never sees it. While microG runs, microG talks to Google for the apps that use it, with or without an account.</value>
   </data>
   <data name="NavStarOnGitHub" xml:space="preserve">
     <value>Star us on GitHub</value>

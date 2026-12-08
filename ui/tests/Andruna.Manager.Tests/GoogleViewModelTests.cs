@@ -60,7 +60,7 @@ public class GoogleViewModelTests
     }
 
     [Fact]
-    public async Task ByDefault_NoGoogleServices_AndSignInOffered()
+    public async Task ByDefault_MicroGRuns_WithoutAnAccount_AndSignInOffered()
     {
         using var google = new FakeGoogleAccount();
         await using var sysd = Sysd(google);
@@ -68,9 +68,13 @@ public class GoogleViewModelTests
 
         await Until(() => page.Vm.IsLoaded, "the first state");
 
-        Assert.Equal(GoogleTier.None, page.Vm.Tier);
-        Assert.Equal("GoogleTierNoneTitle", page.Vm.TierTitle);
-        Assert.Equal("GoogleTierNoneDescription", page.Vm.TierDescription);
+        Assert.Equal(GoogleTier.MicroG, page.Vm.Tier);
+        Assert.True(page.Vm.IsMicroG);
+        Assert.False(page.Vm.IsNone);
+        Assert.True(page.Vm.CanChooseTier);
+        Assert.Equal("GoogleTierMicroGTitle", page.Vm.TierTitle);
+        Assert.Equal("GoogleTierMicroGDescription", page.Vm.TierDescription);
+        Assert.False(page.Vm.IsSignedIn);
         Assert.True(page.Vm.ShowSignIn);
         Assert.True(page.Vm.CanSignIn);
         Assert.False(page.Vm.ShowAccount);
@@ -78,9 +82,49 @@ public class GoogleViewModelTests
     }
 
     [Fact]
-    public async Task SignIn_ThenTheUserFinishes_ShowsMicroGAndTheAccount()
+    public async Task TheUserTurnsMicroGOff_AndOnAgain()
     {
         using var google = new FakeGoogleAccount();
+        await using var sysd = Sysd(google);
+        await using var page = new Page(sysd, google);
+        await Until(() => page.Vm.IsLoaded, "the first state");
+
+        await page.Vm.SetTierAsync(GoogleTier.None);
+
+        Assert.Equal(GoogleTier.None, google.State.Tier);
+        Assert.True(page.Vm.IsNone);
+        Assert.Equal("GoogleTierNoneTitle", page.Vm.TierTitle);
+        Assert.Equal("GoogleTierNoneDescription", page.Vm.TierDescription);
+        // Signing in stays offered: it turns microG on.
+        Assert.True(page.Vm.CanSignIn);
+
+        await page.Vm.SetTierAsync(GoogleTier.MicroG);
+
+        Assert.Equal(GoogleTier.MicroG, google.State.Tier);
+        Assert.True(page.Vm.IsMicroG);
+        Assert.False(page.Vm.HasProblem);
+    }
+
+    [Fact]
+    public async Task SignIn_WhileMicroGIsOff_TurnsItOn()
+    {
+        using var google = new FakeGoogleAccount(FakeGoogleAccount.Off());
+        await using var sysd = Sysd(google);
+        await using var page = new Page(sysd, google);
+        await Until(() => page.Vm.IsLoaded, "the first state");
+        Assert.True(page.Vm.IsNone);
+
+        await page.Vm.SignInAsync();
+        google.FinishSignIn("user@example.org");
+
+        await Until(() => page.Vm.IsSignedIn, "the account");
+        Assert.True(page.Vm.IsMicroG);
+    }
+
+    [Fact]
+    public async Task SignIn_ThenTheUserFinishes_ShowsMicroGAndTheAccount()
+    {
+        using var google = new FakeGoogleAccount(FakeGoogleAccount.Off());
         await using var sysd = Sysd(google);
         await using var page = new Page(sysd, google);
         await Until(() => page.Vm.IsLoaded, "the first state");
@@ -122,7 +166,7 @@ public class GoogleViewModelTests
         Assert.False(page.Vm.IsSigningIn);
         Assert.True(page.Vm.ShowSignIn);
         Assert.Equal("GoogleSignInCancelled", page.Vm.Notice);
-        Assert.Equal(GoogleTier.None, page.Vm.Tier);
+        Assert.Equal(GoogleTier.MicroG, page.Vm.Tier);
     }
 
     [Fact]
@@ -138,7 +182,7 @@ public class GoogleViewModelTests
         Assert.Equal("GoogleSignInUnavailableTitle", page.Vm.ProblemTitle);
         Assert.Equal("GoogleReasonFormat:GoogleSignInUnavailableMessage|microG is not installed", page.Vm.ProblemMessage);
         Assert.True(page.Vm.ShowSignIn);
-        Assert.Equal(GoogleTier.None, page.Vm.Tier);
+        Assert.Equal(GoogleTier.MicroG, page.Vm.Tier);
     }
 
     [Fact]
@@ -159,7 +203,7 @@ public class GoogleViewModelTests
     }
 
     [Fact]
-    public async Task SignOut_TurnsMicroGOff()
+    public async Task SignOut_RemovesTheAccount_AndKeepsMicroG()
     {
         using var google = new FakeGoogleAccount(FakeGoogleAccount.SignedIn("user@example.org"));
         await using var sysd = Sysd(google);
@@ -170,8 +214,8 @@ public class GoogleViewModelTests
 
         await page.Vm.SignOutAsync();
 
-        Assert.Equal(GoogleTier.None, google.State.Tier);
-        Assert.Equal(GoogleTier.None, page.Vm.Tier);
+        Assert.Equal(GoogleTier.MicroG, google.State.Tier);
+        Assert.Equal(GoogleTier.MicroG, page.Vm.Tier);
         Assert.False(page.Vm.IsSignedIn);
         Assert.True(page.Vm.ShowSignIn);
         Assert.Equal(string.Empty, page.Vm.AccountText);
@@ -204,6 +248,7 @@ public class GoogleViewModelTests
         Assert.Equal("GoogleNotSupportedMessage", page.Vm.ProblemMessage);
         Assert.False(page.Vm.CanSignIn);
         Assert.False(page.Vm.ShowSignIn);
+        Assert.False(page.Vm.CanChooseTier);
         Assert.Equal("GoogleTierNoneTitle", page.Vm.TierTitle);
     }
 

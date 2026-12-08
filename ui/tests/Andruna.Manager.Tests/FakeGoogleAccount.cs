@@ -16,8 +16,13 @@ internal sealed class FakeGoogleAccount : IDisposable
 
     public FakeGoogleAccount(GoogleAccountState? start = null)
     {
-        _state = start ?? new GoogleAccountState(1, GoogleTier.None, GoogleSignInState.Idle, GoogleSignInOutcome.None, string.Empty, null, string.Empty);
+        // As a fresh install: microG on, no account (ADR 0182).
+        _state = start ?? new GoogleAccountState(1, GoogleTier.MicroG, GoogleSignInState.Idle, GoogleSignInOutcome.None, string.Empty, null, string.Empty);
     }
+
+    /// <summary>A state where the user turned microG off, without an account.</summary>
+    public static GoogleAccountState Off() =>
+        new(1, GoogleTier.None, GoogleSignInState.Idle, GoogleSignInOutcome.None, string.Empty, null, string.Empty);
 
     /// <summary>A state with an account signed in.</summary>
     public static GoogleAccountState SignedIn(string email) =>
@@ -84,7 +89,12 @@ internal sealed class FakeGoogleAccount : IDisposable
                 s = Change(st => st with { SignIn = GoogleSignInState.Idle, Outcome = GoogleSignInOutcome.Cancelled, Message = string.Empty });
                 break;
             case SysdWire.Kind.GoogleSignOut:
-                s = Change(st => st with { Tier = GoogleTier.None, Email = string.Empty, Avatar = null, Message = string.Empty });
+                s = Change(st => st with { Email = string.Empty, Avatar = null, Message = string.Empty });
+                break;
+            case SysdWire.Kind.SetGoogleTier:
+                s = Change(st => st.SigningIn && req.Tier == GoogleTier.None
+                    ? st with { Tier = req.Tier, SignIn = GoogleSignInState.Idle, Outcome = GoogleSignInOutcome.Cancelled, Message = string.Empty }
+                    : st with { Tier = req.Tier });
                 break;
             case SysdWire.Kind.WaitGoogleAccount:
                 var deadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(req.TimeoutMs);

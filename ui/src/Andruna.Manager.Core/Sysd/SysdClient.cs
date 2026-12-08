@@ -270,6 +270,9 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
     public Task<SysdResult<GoogleAccountState>> GoogleSignOutAsync(CancellationToken ct = default) =>
         GoogleAsync(SysdRequest.GoogleSignOut, null, ct);
 
+    public Task<SysdResult<GoogleAccountState>> SetGoogleTierAsync(GoogleTier tier, CancellationToken ct = default) =>
+        GoogleAsync(SysdRequest.SetGoogleTier(tier), null, ct);
+
     public Task<SysdResult<GoogleAccountState>> WaitGoogleAccountAsync(uint after, uint timeoutMs, CancellationToken ct = default)
     {
         // The answer may take the whole wait; the call timeout comes on top.

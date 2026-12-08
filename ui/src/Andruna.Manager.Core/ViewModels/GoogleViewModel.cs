@@ -6,7 +6,8 @@ using Andruna.Manager.Core.Sysd;
 namespace Andruna.Manager.Core.ViewModels;
 
 /// <summary>
-/// The Google page (M-4, docs/spec/07-google-services.md): the tier, sign-in
+/// The Google page (M-4, docs/spec/07-google-services.md): the user's choice
+/// of what runs (microG by default, or no Google services: ADR 0182), sign-in
 /// and sign-out through sysd (ADR 0180, ADR 0181), and what no tier offers.
 /// Everything shown comes from sysd's GoogleAccount answers; the page never
 /// sees a token or a password. Commands go over <c>commands</c>; the long
@@ -56,6 +57,12 @@ public sealed class GoogleViewModel : ObservableObject
     public GoogleTier Tier => _state?.Tier ?? GoogleTier.None;
 
     public bool IsMicroG => Tier == GoogleTier.MicroG;
+
+    /// <summary>The "No Google services" choice is the one sysd reports.</summary>
+    public bool IsNone => IsLoaded && Tier == GoogleTier.None;
+
+    /// <summary>The user may change what runs: sysd answers and no command is pending.</summary>
+    public bool CanChooseTier => IsLoaded && _available && !_busy;
 
     /// <summary>"No Google services" or "microG".</summary>
     public string TierTitle => _strings.Get(IsMicroG ? "GoogleTierMicroGTitle" : "GoogleTierNoneTitle");
@@ -185,7 +192,7 @@ public sealed class GoogleViewModel : ObservableObject
     /// <summary>Closes Google's sign-in page; the sign-in ends as cancelled.</summary>
     public Task CancelSignInAsync() => CanCancelSignIn ? RunAsync(() => _commands.CancelGoogleSignInAsync()) : Task.CompletedTask;
 
-    /// <summary>Removes the account from Andruna and turns microG off.</summary>
+    /// <summary>Removes the account from Andruna; microG stays as the user chose it.</summary>
     public async Task SignOutAsync()
     {
         if (!CanSignOut)
@@ -196,6 +203,23 @@ public sealed class GoogleViewModel : ObservableObject
         Notice = null;
         ClearProblem();
         await RunAsync(() => _commands.GoogleSignOutAsync());
+    }
+
+    /// <summary>
+    /// The user's choice of what runs: microG or no Google services. sysd
+    /// applies it at once (the packages are shown or hidden, microG stops
+    /// when turned off) and keeps it.
+    /// </summary>
+    public async Task SetTierAsync(GoogleTier tier)
+    {
+        if (!CanChooseTier || tier == Tier)
+        {
+            return;
+        }
+
+        Notice = null;
+        ClearProblem();
+        await RunAsync(() => _commands.SetGoogleTierAsync(tier));
     }
 
     /// <summary>Opens microG's own settings, as a Start menu shortcut opens an app.</summary>
@@ -336,5 +360,6 @@ public sealed class GoogleViewModel : ObservableObject
         OnPropertyChanged(nameof(CanSignIn));
         OnPropertyChanged(nameof(CanCancelSignIn));
         OnPropertyChanged(nameof(CanSignOut));
+        OnPropertyChanged(nameof(CanChooseTier));
     }
 }

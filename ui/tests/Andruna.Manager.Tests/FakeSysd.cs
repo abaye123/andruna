@@ -585,6 +585,7 @@ internal static class TestWire
             SysdWire.Kind.WaitInstall => new SysdRequest(kind) { InstallId = U64(), Sequence = U32(), TimeoutMs = U32() },
             SysdWire.Kind.CancelInstall => new SysdRequest(kind) { InstallId = U64() },
             SysdWire.Kind.WaitGoogleAccount => new SysdRequest(kind) { Sequence = U32(), TimeoutMs = U32() },
+            SysdWire.Kind.SetGoogleTier => new SysdRequest(kind) { Tier = (GoogleTier)payload[at++] },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },

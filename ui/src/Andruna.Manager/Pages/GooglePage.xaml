@@ -19,21 +19,31 @@
             <InfoBar Margin="0,16,0,0" IsOpen="{x:Bind Vm.HasNotice, Mode=OneWay}" Severity="Informational" IsClosable="False"
                      Message="{x:Bind Vm.Notice, Mode=OneWay}" />
 
-            <!-- The tier: what sysd reports, in plain words. -->
+            <!-- The tier: the user's choice, as sysd reports it; microG unless the user turned it off (ADR 0182). -->
             <TextBlock Text="{l:Str Key=GoogleCurrentHeader}" Style="{StaticResource SectionHeaderStyle}" />
             <Border Style="{StaticResource CardStyle}">
-                <Grid ColumnSpacing="16">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="&#xE753;" FontSize="20" VerticalAlignment="Top" Margin="0,2,0,0" />
-                    <StackPanel Grid.Column="1" Spacing="2">
-                        <TextBlock Text="{x:Bind Vm.TierTitle, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                        <TextBlock Text="{x:Bind Vm.TierDescription, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   TextWrapping="Wrap" />
-                    </StackPanel>
-                </Grid>
+                <StackPanel Spacing="12">
+                    <RadioButton GroupName="GoogleTier" IsChecked="{x:Bind Vm.IsMicroG, Mode=OneWay}"
+                                 IsEnabled="{x:Bind Vm.CanChooseTier, Mode=OneWay}" Checked="OnMicroGChecked"
+                                 AutomationProperties.Name="{l:Str Key=GoogleTierMicroGTitle}">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{l:Str Key=GoogleTierMicroGTitle}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Text="{l:Str Key=GoogleTierMicroGDescription}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton GroupName="GoogleTier" IsChecked="{x:Bind Vm.IsNone, Mode=OneWay}"
+                                 IsEnabled="{x:Bind Vm.CanChooseTier, Mode=OneWay}" Checked="OnNoneChecked"
+                                 AutomationProperties.Name="{l:Str Key=GoogleTierNoneTitle}">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{l:Str Key=GoogleTierNoneTitle}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <TextBlock Text="{l:Str Key=GoogleTierNoneDescription}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </RadioButton>
+                    <TextBlock Text="{l:Str Key=GoogleTierNoAccountNote}" Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                </StackPanel>
             </Border>
 
             <!-- The account: sign in, the sign-in in progress, or the account signed in. -->
