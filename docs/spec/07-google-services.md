@@ -2,12 +2,13 @@
 
 Many apps use Google Play services for sign-in, push messages, licence checks
 and location. Andruna offers three tiers. The user chooses; the default is
-the lowest tier that the user's actions call for.
+microG, with or without a Google account
+([ADR 0182](../decisions/0182-microg-on-by-default.md)).
 
 | Tier | What runs | Default | What works |
 | --- | --- | --- | --- |
-| 0: none | Nothing. `GoogleApiAvailability` reports the services missing, as on a device without them | Until the user signs in to a Google account | Apps that do not need Google services |
-| 1: microG | microG (Apache-2.0), shipped with Andruna as a system package | On after the user signs in | Sign in with Google, Firebase Cloud Messaging, Play licence checks, fused location |
+| 0: none | Nothing. `GoogleApiAvailability` reports the services missing, as on a device without them | Only when the user chooses "No Google services" | Apps that do not need Google services |
+| 1: microG | microG (Apache-2.0), shipped with Andruna as a system package | On by default, without an account | Firebase Cloud Messaging, fused location; with an account also sign in with Google and Play licence checks |
 | 2: Google's own services (experimental) | Google Play services, Google Services Framework and Play Store, downloaded by the user | Off | The Play Store, and apps that require Google's own services |
 
 Never, in any tier: Play Integrity or SafetyNet attestation, Play Protect
@@ -20,6 +21,22 @@ app's installer, never a licence check or Play Integrity result, and it
 is the one exception to "no automatic reports"
 ([installer of record set by the user](06-compatibility-policy.md#installer-of-record-set-by-the-user),
 [ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)).
+
+## The user's choice
+
+- The management app's Google page offers "What runs now": microG
+  (selected by default) or No Google services. It is kept in
+  `system\google-tier.txt` and applied at once: the microG packages are
+  shown to the system server (as at its start) or hidden (their processes
+  stop and the system server forgets them, as at an uninstall).
+- Signing in turns microG on; signing out removes the account and keeps
+  the tier.
+- Without an account microG contacts Google: the device check-in
+  (`android.clients.google.com/checkin`) and, when an app registers for
+  push messages, the push registration and connection
+  (`android.clients.google.com/c2dm/register3`, `mtalk.google.com:5228`).
+  ADR 0182 lists the fields; the privacy page and the installer's terms
+  say so. Andruna itself adds no connection to Google.
 
 ## Account sign-in
 
@@ -44,9 +61,9 @@ is the one exception to "no automatic reports"
   obtain it.
 - microG updates ship with Andruna updates: the build fetches the release
   pinned in `microg.json` by version and SHA-256, and sysd installs it as
-  system packages at its first start after an install or update, hidden
-  from apps until the user signs in
-  ([ADR 0178](../decisions/0178-microg-fetched-pinned-and-installed.md)).
+  system packages at its first start after an install or update
+  ([ADR 0178](../decisions/0178-microg-fetched-pinned-and-installed.md)),
+  shown to apps unless the user chose No Google services (ADR 0182).
 
 ## Tier 2: Google's own services
 
@@ -68,6 +85,8 @@ is the one exception to "no automatic reports"
 ## Testing
 
 - Tier 1: FCM delivery to a stopped app, sign-in, licence check against a
-  test app with a known licence state.
+  test app with a known licence state; microG visible and announced with no
+  account and no tier file (`crates/andruna-sysd/tests/microg_default.rs`);
+  a capture of what microG sends with no account (quality debt).
 - Tier 2: manual test protocol per release (sign-in, install a free app from
   the Play Store, update), since it depends on Google's servers.

@@ -1,6 +1,6 @@
 # 0178 - microG fetched, pinned and installed as system packages
 
-**Status:** proposed, 2026-12-06
+**Status:** proposed, 2026-12-06; the default tier superseded by ADR 0182
 
 ## Context
 Tier 1 of Google services (ADR 0004, docs/spec/07-google-services.md)
@@ -42,7 +42,8 @@ installer must carry exactly the files microG published.
   what its manifest requests at install, its runtime permissions only
   when the user allows them. The privileged permissions it requests are
   install-time grants in Andruna, as for every package.
-- **Tier 0 stays the default.** While Google services are off
+- **Tier 0 stays the default.** (Superseded by ADR 0182: microG is on by
+  default; only the user's choice hides it.) While Google services are off
   (`system\google-tier.txt`, written by the sign-in, absent, unreadable
   or tier 0) the system packages
   are installed but hidden from the supervisor: they do not start and the

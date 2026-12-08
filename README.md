@@ -58,16 +58,21 @@ Details: [system requirements](docs/user/en/requirements.md).
   Andruna app, by drag and drop or from File Explorer, with signature
   verification and ahead-of-time compilation.
 - **Privacy.** No telemetry. Andruna makes no network connections of its
-  own, except two you start yourself: the map you may open to choose a
+  own (microG, which it runs by default, contacts Google; see below),
+  except two you start yourself: the map you may open to choose a
   location by hand, and a problem report you review and choose to send
   ([ADR 0161](docs/decisions/0161-reports-sent-from-the-app.md)).
 
 In our tests on x64, all 49 open-source F-Droid apps without native code and
 all 11 with native code that we tried open and keep running.
 
-**Google services** through microG after you sign in on the Google page:
-Google sign-in in apps, push messages, licence checks and fused location
-(Play Integrity, SafetyNet and Play Billing do not work).
+**Google services** through microG, on by default: push messages and
+fused location without an account, and Google sign-in in apps and licence
+checks after you sign in on the Google page (Play Integrity, SafetyNet and
+Play Billing do not work). Without an account microG still registers the
+PC with Google; you can turn it off on the Google page
+([privacy](docs/user/en/privacy.md),
+[ADR 0182](docs/decisions/0182-microg-on-by-default.md)).
 
 **Not yet:** Google's own Play services and Play Store, Vulkan, automatic
 updates.

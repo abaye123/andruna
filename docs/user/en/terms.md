@@ -22,8 +22,28 @@ it does not store it with the report. These reports are part of using
 Andruna and cannot be turned off; if you do not want them, do not use
 this setting.
 
+**Google services through microG, on by default.**
+Andruna installs microG, free software that stands in for Google's
+services, and runs it for your apps by default, with or without a Google
+account. Even without an account, microG sends to Google: a device
+check-in that registers this PC with Google, when microG runs and its last
+check-in is old and again from time to time while it runs (it contains the
+PC's manufacturer and model, Andruna's device and build names and version,
+a description of the device such as its screen and Android features, your
+language and time zone, random numbers microG makes up, and Andruna's own
+random device serial, never a hardware serial); and, only when an app asks
+for push messages, a registration of that app (its package name and
+certificate fingerprint) followed by a connection to Google kept open to
+receive the messages. Google sees your internet address. Andruna itself
+sends nothing to Google. You can turn microG off at any time in the
+Andruna app, on the Google page, by choosing No Google services; this
+stops all of the above. If you sign in with a Google account, microG also
+uses it for the apps that ask.
+
 See also [Privacy](privacy.md).
 
 <!-- Sources: the clause is the maintainer's text of 2026-12-05
 (docs/decisions/0174-installer-of-record-set-by-the-user.md); the same
-text is in installer/lang/en-US.nsh. -->
+text is in installer/lang/en-US.nsh. The microG clause follows the
+maintainer's decision of 2026-12-09 (ADR 0182); the same text is in
+installer/lang/terms-en-US.txt. -->

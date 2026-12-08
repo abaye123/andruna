@@ -20,6 +20,37 @@
   this setting. If a report cannot be sent, the Andruna app tries again
   the next time it starts, at most three times. This is part of the
   [terms](terms.md) the installer shows.
+- **microG talks to Google, by default, even without an account.**
+  Andruna runs microG, free software that stands in for Google's
+  services, so that apps find Google Play services. It is on unless you
+  choose **No Google services** on the **Google** page; that choice
+  takes effect at once and stops all of the following. Without a Google
+  account, microG sends:
+  - **A device check-in** to Google
+    (`android.clients.google.com/checkin`), when microG runs and its last
+    check-in is old, and again from time to time while it runs. It
+    registers this PC with Google and gets an Android ID back. It
+    contains: your PC's manufacturer and model (as Windows reads them
+    from the firmware), Andruna's own device and build names and version,
+    a description of the device (screen size and density, Android
+    features and graphics extensions), your language and time zone, a
+    random number and a random Wi-Fi address microG makes up, Andruna's
+    own random device serial (made once per installation, never a
+    hardware serial), and after the first check-in the Android ID Google
+    issued. No account, no app list, no location.
+  - **Push messages, only when an app asks for them**: microG registers
+    that app with Google (`android.clients.google.com/c2dm/register3`:
+    the app's package name, its certificate fingerprint and the Android
+    ID) and then keeps one connection to Google
+    (`mtalk.google.com:5228`) open to receive the messages, while at
+    least one app is registered.
+
+  Google sees your internet address with each of these. microG's other
+  features that would contact a server (SafetyNet, exposure
+  notifications, online location services) are off unless you turn them
+  on in microG's own settings (**Open microG settings** on the Google
+  page). Andruna itself (the Andruna app and the Andruna service) sends
+  nothing to Google.
 - **No other connections of its own**, except the ones you start yourself.
   The Andruna app and the Andruna service do not connect to the internet:
   no update checks, no advertising. (This version has no automatic
@@ -39,11 +70,11 @@
     sign-in page opens and receives what you type into it, as on any
     Google sign-in; Andruna never sees your password. Andruna keeps the
     account's sign-in on this PC only, protected by Windows. After that,
-    microG (which runs only while you are signed in) talks to Google for
-    the apps that use Google's services, as Google Play services would
-    on a phone. Without a sign-in nothing is sent to Google, and Andruna
-    sends nothing to Google of its own. **Sign out** removes the account
-    and its sign-in from this PC and turns microG off.
+    microG also uses the account for the apps that use Google's services,
+    as Google Play services would on a phone. Signing in when you had
+    chosen **No Google services** turns microG on. **Sign out** removes
+    the account, its sign-in and microG's check-in from this PC; microG
+    keeps running without an account.
   - When an app asks you to create or use a **passkey** for a website or
     service, the Andruna service asks that service's server, once, whether
     it names the app as its own (it reads the file
@@ -66,9 +97,11 @@
   ([Where your data lives](data.md)).
 
 Earlier versions promised that nothing is sent automatically and that
-anything that sends data would be off until you turn it on. The report
-above is the one exception, decided so that Andruna can learn which apps
-need the setting and add them to its list for everyone.
+anything that sends data would be off until you turn it on. There are
+two exceptions: the report above, decided so that Andruna can learn
+which apps need the setting and add them to its list for everyone; and
+microG, on by default since 0.1.0-alpha.3 so that apps that need
+Google's services work without any setting (ADR 0182).
 If a later version adds anything else that sends data, this page will say
 exactly what is sent.
 
@@ -126,7 +159,9 @@ automatic installer report: ADR 0174 and docs/spec/06-compatibility-policy.md
 "Installer of record set by the user" (worker POST /installer, the
 manager's queue of at most 3 attempts); docs/spec/01-product.md M-5 (telemetry off by default); self-update:
 roadmap phase 8; Google services: roadmap phase 7, docs/spec/07-google-services.md
-(sign-in page: ADR 0180; the account store in sysd, encrypted with DPAPI: ADR 0181;
+(microG on by default and what it sends without an account: ADR 0182, crates/andruna-sysd/src/checkin.rs,
+not yet captured on the wire, docs/plan/quality-debt.md;
+sign-in page: ADR 0180; the account store in sysd, encrypted with DPAPI: ADR 0181;
 the manager's Google page: ui/src/Andruna.Manager/Pages/GooglePage.xaml); INTERNET capability:
 crates/andruna-sysd/src/appcontainer/mod.rs capabilities_for. The promise
 in the last paragraph follows 01-product.md M-5 (off by default); the
