@@ -13,5 +13,5 @@ LangString TermsTitle ${LANG_HEBREW} "תנאי שימוש"
 ; The window title of the terms page (NSIS says "License Agreement" by default).
 LangString ^LicenseSubCaption ${LANG_HEBREW} ": תנאי שימוש"
 LangString TermsSubtitle ${LANG_HEBREW} "כדאי לקרוא מה Andruna שולחת לפני שמתקינים אותה."
-LangString TermsTop ${LANG_HEBREW} "${U+200F}Andruna שולחת סוג אחד של דיווח באופן אוטומטי:"
+LangString TermsTop ${LANG_HEBREW} "${U+200F}מה ש-Andruna, ו-microG שהיא מפעילה כברירת מחדל, שולחות באופן אוטומטי:"
 LangString TermsBottom ${LANG_HEBREW} "אם אתם מסכימים לתנאים, בחרו 'אני מסכים' כדי להתקין את Andruna. אפשר לקרוא אותם שוב באפליקציה Andruna, בהגדרות, תחת 'אודות'."
