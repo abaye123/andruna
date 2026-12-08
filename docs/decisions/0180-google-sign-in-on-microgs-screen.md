@@ -1,6 +1,6 @@
 # 0180 - Google sign-in on microG's own screen
 
-**Status:** proposed, 2026-12-06
+**Status:** proposed, 2026-12-06; tier notes amended by ADR 0182
 
 ## Context
 Tier 1 of Google services (ADR 0004,

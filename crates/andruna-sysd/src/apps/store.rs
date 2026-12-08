@@ -88,6 +88,19 @@ pub trait PackageStore: Send + Sync {
     /// record cannot be read.
     fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>>;
 
+    /// The package as [`Self::get`] gives it, also while it is hidden from
+    /// the supervisor (microG while Google services are off, ADR 0182):
+    /// what is installed, for identity checks. The default: [`Self::get`].
+    fn get_installed(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
+        self.get(package)
+    }
+
+    /// Whether microG's system packages are shown ([`crate::microg`]);
+    /// `None` for a store without them. The default: none.
+    fn microg(&self) -> Option<std::sync::Arc<crate::microg::Visibility>> {
+        None
+    }
+
     /// The names of every installed package (the system server learns
     /// them all at its start). The default: none.
     fn names(&self) -> Vec<String> {
@@ -397,20 +410,25 @@ pub fn pick_label(labels: &[(String, String)], lang: &str) -> Option<String> {
 pub struct DatabaseStore {
     db: std::sync::Arc<andruna_pkg::store::Store>,
     records: RecordStore,
+    microg: std::sync::Arc<crate::microg::Visibility>,
 }
 
 impl DatabaseStore {
     pub fn new(db: std::sync::Arc<andruna_pkg::store::Store>, records: RecordStore) -> Self {
-        Self { db, records }
+        let microg = std::sync::Arc::new(crate::microg::Visibility::new(&records.layout.root));
+        Self {
+            db,
+            records,
+            microg,
+        }
     }
 
     /// A database record the supervisor sees: none for a system package
-    /// while Google services are off (microG at tier 0, ADR 0178), so it
-    /// neither starts nor reaches the framework's package queries.
+    /// while Google services are off (microG at tier 0, ADR 0182) and no
+    /// sign-in runs, so it neither starts nor reaches the framework's
+    /// package queries.
     fn visible(&self, package: &str) -> Option<andruna_pkg::db::PackageRecord> {
-        self.db
-            .get(package)
-            .filter(|r| !crate::microg::hidden(&self.records.layout.root, r))
+        self.db.get(package).filter(|r| !self.microg.hides(r))
     }
 }
 
@@ -431,13 +449,24 @@ pub fn from_database(r: &andruna_pkg::db::PackageRecord) -> io::Result<Installed
 
 impl PackageStore for DatabaseStore {
     fn names(&self) -> Vec<String> {
-        let root = &self.records.layout.root;
+        let shown = self.microg.shown();
         self.db
             .list()
             .into_iter()
-            .filter(|r| !crate::microg::hidden(root, r))
+            .filter(|r| shown || !r.system)
             .map(|r| r.package)
             .collect()
+    }
+
+    fn get_installed(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
+        match self.db.get(package) {
+            Some(r) => from_database(&r).map(Some),
+            None => self.records.get(package),
+        }
+    }
+
+    fn microg(&self) -> Option<std::sync::Arc<crate::microg::Visibility>> {
+        Some(self.microg.clone())
     }
 
     fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>> {

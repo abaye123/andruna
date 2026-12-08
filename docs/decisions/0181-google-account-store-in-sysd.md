@@ -1,6 +1,6 @@
 # 0181 - Google account and master token kept by sysd
 
-**Status:** proposed, 2026-12-06
+**Status:** proposed, 2026-12-06; sign-out and the default tier amended by ADR 0182
 
 ## Context
 Phase 7 brings microG (ADR 0004) and Google sign-in

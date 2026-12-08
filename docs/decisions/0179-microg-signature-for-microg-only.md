@@ -1,6 +1,6 @@
 # 0179 - Google's public certificate presented for microG only
 
-**Status:** proposed, 2026-12-06
+**Status:** proposed, 2026-12-06; the tier 0 note amended by ADR 0182
 
 ## Context
 microG (ADR 0178) replaces Google Play services. Apps and Google's client
@@ -32,7 +32,8 @@ app's identity, so it is not acceptable.
   (`MicrogSignature.java`); a host test checks its digest and subject,
   the rule, and that its microG digest equals the pin's.
 - While Google services are off (tier 0) the packages are not presented
-  at all (ADR 0178), so the rule has no effect until the user signs in.
+  at all (ADR 0178), so the rule has no effect then. Since ADR 0182 tier 0
+  is only the user's choice; microG is on by default.
 
 ## Consequences
 - microG works unmodified, and apps that verify Google Play services find

@@ -1199,19 +1199,22 @@ impl Supervisor {
         &self.uri_handoff
     }
 
-    /// The Google account, its tokens and the tier (ADR 0181).
+    /// The Google account, its tokens and the tier (ADR 0181, ADR 0182).
     pub fn google(self: &Arc<Self>) -> &Arc<crate::gms::GoogleServices> {
         self.google.get_or_init(|| {
             let me = Arc::downgrade(self);
             let me2 = Arc::downgrade(self);
+            let me3 = Arc::downgrade(self);
             let layout = self.layout.clone();
             let g = crate::gms::GoogleServices::new(
                 &self.layout.root.join("system"),
                 crate::gms::Authenticator::microg(),
                 crate::gms::Hooks {
+                    // What is installed, also while microG is hidden: a
+                    // sign-in shows microG only after it found it.
                     identity: Box::new(move |package: &str| {
                         let s = me.upgrade()?;
-                        let p = s.store.get(package).ok()??;
+                        let p = s.store.get_installed(package).ok()??;
                         Some(crate::gms::Identity {
                             uid: p.uid,
                             signers: s.store.signers(package),
@@ -1228,8 +1231,89 @@ impl Supervisor {
                 },
             );
             g.set_driver(Arc::new(self.microg_sign_in(&g)));
+            g.set_microg_listener(Box::new(move |on| {
+                if let Some(s) = me3.upgrade() {
+                    s.microg_switched(on);
+                }
+            }));
             g
         })
+    }
+
+    /// Shows or hides microG's packages at once (ADR 0182), when the
+    /// Google services say microG is to be enabled (`on`: tier 1, or a
+    /// sign-in runs) or not. Shown: the running system server learns them
+    /// as at its start (uid, permissions, signers), before a sign-in's
+    /// screen starts. Hidden: their processes stop and the system server
+    /// forgets them, as at an uninstall (their data stays). A system
+    /// server started later learns what [`PackageStore::names`] lists.
+    fn microg_switched(&self, on: bool) {
+        let Some(v) = self.store.microg() else {
+            return;
+        };
+        if !v.apply(on) {
+            return;
+        }
+        info!("microg_switched", on = on);
+        if on {
+            self.announce_microg();
+        } else {
+            for p in [crate::microg::VENDING, crate::microg::GMS] {
+                self.stop_and_wait(p);
+                self.reset_package_in_framework(p, true);
+            }
+        }
+    }
+
+    /// Tells the running system server about microG's packages when they
+    /// are shown: after a switch, and after sysd installed or updated them
+    /// while the system server ran.
+    pub fn announce_microg(&self) {
+        let Some(server) = self.system_server() else {
+            return;
+        };
+        for p in [crate::microg::GMS, crate::microg::VENDING] {
+            match self.announce_new_package(&server, p) {
+                Ok(true) => info!("microg_announced", package = p),
+                Ok(false) => {}
+                Err(e) => warn!("announce_failed", package = p, error = e),
+            }
+        }
+    }
+
+    /// Tells `server` about `package` as at its start: its code directory
+    /// readable, its uid, permissions and signers. `Ok(false)` when the
+    /// supervisor does not see the package (not installed, or hidden).
+    pub fn announce_new_package(&self, server: &SystemServer, package: &str) -> io::Result<bool> {
+        let Some(p) = self.store.get(package)? else {
+            return Ok(false);
+        };
+        let Some(uid) = p.uid else {
+            return Ok(false);
+        };
+        let code = self.layout.app_dir().join(&p.name);
+        if let Err(e) = crate::appcontainer::grant_system(&code) {
+            warn!("grant_system_failed", dir = code.display(), error = e);
+        }
+        server.announce(
+            &p.name,
+            uid,
+            &p.permissions,
+            &crate::permissions::rationale(&*self.store, &p.name),
+            &crate::permissions::allowed_ops(&*self.store, &p.name),
+        )?;
+        server.announce_signers(&p.name, &self.store.signers(&p.name))?;
+        Ok(true)
+    }
+
+    /// Whether the supervisor sees `package` (installed, and not hidden).
+    pub fn sees(&self, package: &str) -> bool {
+        self.store.get(package).is_ok_and(|p| p.is_some())
+    }
+
+    /// The names of the packages the system server learns at its start.
+    pub fn package_names(&self) -> Vec<String> {
+        self.store.names()
     }
 
     /// Stops a package's process and waits (10 s at most) for it to end.

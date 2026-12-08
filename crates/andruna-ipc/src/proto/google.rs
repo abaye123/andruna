@@ -7,6 +7,7 @@
 //! CancelGoogleSignIn    (empty)
 //! GoogleSignOut         (empty)
 //! WaitGoogleAccount     u32 after (seq), u32 timeout_ms
+//! SetGoogleTier         u8 tier
 //!   each answered with GoogleAccount, or Error
 //! GoogleAccount         u32 seq, u8 tier, u8 sign_in (SignInState),
 //!                       u8 outcome (SignInOutcome), str email,
@@ -26,9 +27,10 @@ use super::{DecodeError, Reader, Writer};
 
 /// The Google services tier (docs/spec/07-google-services.md).
 pub mod tier {
-    /// No Google services: apps see them missing.
+    /// No Google services: apps see them missing. Only by the user's
+    /// choice (ADR 0182).
     pub const NONE: u8 = 0;
-    /// microG, on after the user signed in.
+    /// microG, the default, with or without a Google account.
     pub const MICROG: u8 = 1;
 }
 
@@ -70,9 +72,9 @@ pub enum SignInOutcome {
     None,
     /// The account was added; tier 1 is on.
     SignedIn,
-    /// The user closed the page or cancelled; tier 0.
+    /// The user closed the page or cancelled; the tier is unchanged.
     Cancelled,
-    /// The sign-in failed (`message` says why); tier 0.
+    /// The sign-in failed (`message` says why); the tier is unchanged.
     Failed,
     /// Sign-in is not available: microG is not installed, or this sysd
     /// cannot show Google's page (`message` says which).

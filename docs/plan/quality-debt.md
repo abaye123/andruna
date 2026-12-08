@@ -1258,3 +1258,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   manager end-to-end run uses a sysd without the Google account requests.
   Proper: a step in `tests/manager-e2e/run.ps1` that opens the page and
   checks the tier once sysd answers them. (gms/manager-page)
+- **What microG sends without an account is not captured on the wire** -
+  ADR 0182 lists the check-in, the push registration and the push
+  connection from microG's published behaviour, the endpoints in its
+  pinned files and `crates/andruna-sysd/src/checkin.rs`; nobody has yet
+  recorded microG's traffic on a running Andruna with no account (when
+  the check-in runs, how often, which fields, whether anything else is
+  contacted). Proper: a release check that records it (a proxy through
+  the user's proxy settings, ADR 0148) and corrects the privacy page and
+  the terms if they differ. (gms/microg-default, ADR 0182)
+- **microG announced to a live system server only at the line level** -
+  `crates/andruna-sysd/tests/microg_default.rs` checks the lines the
+  supervisor sends when microG is shown, against a pipe in place of the
+  system server; hiding it at runtime (`package-reset ... removed`) and
+  the system server's answer to both are not run with the guest. Proper:
+  a framework test that turns microG off and on while the system server
+  runs and checks `PackageManager` from an app. (gms/microg-default)

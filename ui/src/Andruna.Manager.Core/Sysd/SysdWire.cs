@@ -76,6 +76,7 @@ public static class SysdWire
         public const ushort CancelGoogleSignIn = 0x0082;
         public const ushort GoogleSignOut = 0x0083;
         public const ushort WaitGoogleAccount = 0x0084;
+        public const ushort SetGoogleTier = 0x0085;
 
         public const ushort Pong = 0x8001;
         public const ushort StatusReply = 0x8002;
@@ -154,6 +155,9 @@ public static class SysdWire
             case Kind.WaitGoogleAccount:
                 w.U32(request.Sequence);
                 w.U32(request.TimeoutMs);
+                break;
+            case Kind.SetGoogleTier:
+                w.U8((byte)request.Tier);
                 break;
             case Kind.GetInstallerSource:
                 w.Str(request.Package ?? string.Empty);
@@ -752,6 +756,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     /// <summary>SetInstallerSource: the user's choice.</summary>
     public InstallerChoice InstallerChoice { get; init; }
 
+    /// <summary>SetGoogleTier: the user's choice.</summary>
+    public GoogleTier Tier { get; init; }
+
     public IReadOnlyList<MissingFunction>? Entries { get; init; }
 
     public ulong DialogId { get; init; }
@@ -831,12 +838,15 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     /// <summary>Closes the running sign-in (CancelGoogleSignIn, 0x0082).</summary>
     public static SysdRequest CancelGoogleSignIn { get; } = new(SysdWire.Kind.CancelGoogleSignIn);
 
-    /// <summary>Removes the account and turns microG off (GoogleSignOut, 0x0083).</summary>
+    /// <summary>Removes the account; microG stays as the user chose it (GoogleSignOut, 0x0083).</summary>
     public static SysdRequest GoogleSignOut { get; } = new(SysdWire.Kind.GoogleSignOut);
 
     /// <summary>The state once its sequence number is past <paramref name="after"/>, or after the timeout (WaitGoogleAccount, 0x0084).</summary>
     public static SysdRequest WaitGoogleAccount(uint after, uint timeoutMs) =>
         new(SysdWire.Kind.WaitGoogleAccount) { Sequence = after, TimeoutMs = timeoutMs };
+
+    /// <summary>The user's choice of what runs: no Google services or microG (SetGoogleTier, 0x0085, ADR 0182).</summary>
+    public static SysdRequest SetGoogleTier(GoogleTier tier) => new(SysdWire.Kind.SetGoogleTier) { Tier = tier };
 
     /// <summary>What Windows can tell, and the locations chosen for <paramref name="package"/> and all apps.</summary>
     public static SysdRequest GetLocationSettings(string package) => new(SysdWire.Kind.GetLocationSettings, package);

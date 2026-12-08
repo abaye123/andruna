@@ -3,10 +3,10 @@ namespace Andruna.Manager.Core.Sysd;
 /// <summary>The Google services tier (docs/spec/07-google-services.md).</summary>
 public enum GoogleTier : byte
 {
-    /// <summary>No Google services: apps see them missing, as on a device without them.</summary>
+    /// <summary>No Google services: apps see them missing, as on a device without them. Only by the user's choice.</summary>
     None = 0,
 
-    /// <summary>microG, on after the user signed in.</summary>
+    /// <summary>microG, the default, with or without a Google account (ADR 0182).</summary>
     MicroG = 1,
 }
 
@@ -29,7 +29,7 @@ public enum GoogleSignInOutcome : byte
     /// <summary>The account was added; microG is on.</summary>
     SignedIn = 1,
 
-    /// <summary>The user closed the page or cancelled.</summary>
+    /// <summary>The user closed the page or cancelled; the tier is unchanged.</summary>
     Cancelled = 2,
 
     /// <summary>The sign-in failed; the message says why.</summary>
@@ -63,7 +63,7 @@ public sealed record GoogleAccountState(
 }
 
 /// <summary>
-/// The Google account calls of the management app (0x0080..=0x0084). A sysd
+/// The Google account calls of the management app (0x0080..=0x0085). A sysd
 /// without them answers <see cref="SysdErrorCode.UnknownRequest"/>; an app
 /// process gets <see cref="SysdErrorCode.NotPermitted"/>.
 /// </summary>
@@ -82,8 +82,15 @@ public interface IGoogleAccountClient
     /// <summary>Closes the running sign-in; it ends as cancelled (CancelGoogleSignIn, 0x0082).</summary>
     Task<SysdResult<GoogleAccountState>> CancelGoogleSignInAsync(CancellationToken ct = default);
 
-    /// <summary>Removes the account, its tokens and microG's state, and turns microG off (GoogleSignOut, 0x0083).</summary>
+    /// <summary>Removes the account, its tokens and microG's check-in state; microG stays as the user chose it (GoogleSignOut, 0x0083).</summary>
     Task<SysdResult<GoogleAccountState>> GoogleSignOutAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// The user's choice of what runs (SetGoogleTier, 0x0085, ADR 0182):
+    /// microG or no Google services, applied at once. Turning microG off
+    /// cancels a running sign-in and keeps a signed-in account.
+    /// </summary>
+    Task<SysdResult<GoogleAccountState>> SetGoogleTierAsync(GoogleTier tier, CancellationToken ct = default);
 
     /// <summary>
     /// The state once its sequence number is past <paramref name="after"/>,

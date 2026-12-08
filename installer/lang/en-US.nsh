@@ -11,5 +11,5 @@ LangString TermsTitle ${LANG_ENGLISH} "Terms of use"
 ; The window title of the terms page (NSIS says "License Agreement" by default).
 LangString ^LicenseSubCaption ${LANG_ENGLISH} ": Terms of use"
 LangString TermsSubtitle ${LANG_ENGLISH} "Please read what Andruna sends before you install it."
-LangString TermsTop ${LANG_ENGLISH} "Andruna sends one kind of report automatically:"
+LangString TermsTop ${LANG_ENGLISH} "What Andruna, and microG which it runs by default, send automatically:"
 LangString TermsBottom ${LANG_ENGLISH} "If you accept these terms, choose I Agree to install Andruna. You can read them again in the Andruna app, under Settings, About."

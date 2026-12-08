@@ -5,20 +5,26 @@ was built and signed from that commit.
 
 ## What's new
 
-- **Google sign-in, push messages and more, through microG.** The new
-  **Google** page in the Andruna app lets you sign in with a Google
-  account. Google's own sign-in page opens in a window; your password goes
-  only to Google, and Andruna never sees it. After you sign in, microG (free
-  software that stands in for Google's services) runs for the apps that use
-  them: Google sign-in in apps, push messages, licence checks and fused
-  location. Without a sign-in nothing changes: apps see no Google services,
-  and nothing is sent to Google. **Sign out** removes the account from this
-  PC and turns microG off. Play Integrity, SafetyNet, Play Billing and
+- **Google services through microG, on by default.** microG (free
+  software that stands in for Google's services) now comes with Andruna
+  and runs for the apps that use Google's services, without any setting
+  and without a Google account: push messages and fused location work,
+  and apps find Google Play services. Without an account microG still
+  contacts Google: it registers this PC with Google's device check-in and,
+  when an app asks for push messages, registers that app and keeps a
+  connection open for them (see Privacy below). On the new **Google** page
+  of the Andruna app you can choose **No Google services** to turn microG
+  off at once, or sign in with a Google account for Google sign-in in apps
+  and licence checks. Google's own sign-in page opens in a window; your
+  password goes only to Google, and Andruna never sees it. **Sign out**
+  removes the account from this PC; microG keeps running without it.
+  Play Integrity, SafetyNet, Play Billing and
   Widevine do not work, with or without an account, so most banking and
   payment apps that rely on them still refuse
   ([ADR 0178](../decisions/0178-microg-fetched-pinned-and-installed.md),
   [ADR 0180](../decisions/0180-google-sign-in-on-microgs-screen.md),
-  [ADR 0181](../decisions/0181-google-account-store-in-sysd.md)).
+  [ADR 0181](../decisions/0181-google-account-store-in-sysd.md),
+  [ADR 0182](../decisions/0182-microg-on-by-default.md)).
 - **The microphone.** Apps you allow can record from your PC's
   microphone, including voice messages and recordings through Android's
   `MediaRecorder`. While an app uses the microphone, the Andruna app says
@@ -89,13 +95,24 @@ was built and signed from that commit.
 
 ## Privacy
 
+- **microG contacts Google by default, even without an account.** This
+  is new: while microG runs (the default), it sends Google a device
+  check-in (your PC's manufacturer and model, Andruna's version, a
+  description of the device, your language and time zone, random numbers
+  microG makes up and Andruna's own random device serial, never a
+  hardware serial), when it runs and its last check-in is old and again
+  from time to time; and only when an app asks for push messages, a
+  registration of that app (its package name and certificate fingerprint)
+  and a connection to Google kept open for the messages. Google sees your
+  internet address. Choose **No Google services** on the Google page to
+  stop all of it. The installer's terms say the same.
 - **No telemetry.** Andruna's own network connections all follow something
   you do: the map you may open to choose a location, a problem report you
   review and send, the short report when you change the "installed from
   Google Play" setting, and two new ones:
   - **Google sign-in.** When you choose **Sign in**, Google's page receives
-    what you type, and after that microG talks to Google for your apps.
-    Without a sign-in nothing is sent to Google.
+    what you type, and after that microG also uses the account for your
+    apps. Andruna itself sends nothing to Google.
   - **Passkeys.** When an app asks to create or use a passkey for a
     website, Andruna asks that website's server once whether it names the
     app as its own, by reading its public `assetlinks.json` file, as

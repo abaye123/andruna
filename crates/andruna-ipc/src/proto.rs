@@ -113,6 +113,7 @@ mod kind {
     pub const CANCEL_GOOGLE_SIGN_IN: u16 = 0x0082;
     pub const GOOGLE_SIGN_OUT: u16 = 0x0083;
     pub const WAIT_GOOGLE_ACCOUNT: u16 = 0x0084;
+    pub const SET_GOOGLE_TIER: u16 = 0x0085;
 
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
@@ -412,13 +413,17 @@ pub enum Request {
     /// [`Response::GoogleAccount`] (running, or why it cannot start). The
     /// end comes through [`Request::WaitGoogleAccount`].
     BeginGoogleSignIn,
-    /// Closes the running sign-in: it ends as cancelled, tier 0.
+    /// Closes the running sign-in: it ends as cancelled.
     CancelGoogleSignIn,
-    /// Removes the account, its tokens and microG's check-in state, and
-    /// turns tier 1 off.
+    /// Removes the account, its tokens and microG's check-in state; the
+    /// tier stays as it is (ADR 0182).
     GoogleSignOut,
     /// Waits until the state's `seq` is past `after`, or `timeout_ms`.
     WaitGoogleAccount { after: u32, timeout_ms: u32 },
+    /// The user's choice of tier (ADR 0182): [`google::tier::NONE`] or
+    /// [`google::tier::MICROG`], applied at once; answered with
+    /// [`Response::GoogleAccount`].
+    SetGoogleTier { tier: u8 },
 }
 
 /// [`Request::SetInstallerSource`]: no choice of the user, the list decides.
@@ -1156,6 +1161,11 @@ impl Request {
                 w.u32(*timeout_ms);
                 w
             }
+            Self::SetGoogleTier { tier } => {
+                let mut w = Writer::new(kind::SET_GOOGLE_TIER, id);
+                w.u8(*tier);
+                w
+            }
         };
         w.0
     }
@@ -1255,6 +1265,7 @@ impl Request {
                 after: r.u32()?,
                 timeout_ms: r.u32()?,
             },
+            kind::SET_GOOGLE_TIER => Self::SetGoogleTier { tier: r.u8()? },
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;

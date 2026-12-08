@@ -70,6 +70,15 @@ fn fixture(name: &str) -> Fixture {
     }
 }
 
+/// A fixture where the user turned microG off on the Google page.
+fn fixture_off(name: &str) -> Fixture {
+    let f = fixture(name);
+    let s = f.google.set_tier(tiers::NONE).unwrap();
+    assert_eq!(s.tier, tiers::NONE);
+    f.microg.lock().unwrap().clear();
+    f
+}
+
 fn caller(package: &str) -> Caller {
     Caller {
         uid: identity(package).and_then(|i| i.uid).unwrap_or(99_999),
@@ -361,9 +370,10 @@ fn signing_out_removes_the_account_tokens_and_check_in_state() {
     assert_eq!(f.google.tier(), tiers::MICROG);
 
     let s = f.google.sign_out().unwrap();
-    assert_eq!(s.tier, tiers::NONE);
+    // microG stays on, without an account (ADR 0182).
+    assert_eq!(s.tier, tiers::MICROG);
     assert!(s.email.is_empty());
-    assert_eq!(f.google.tier(), tiers::NONE);
+    assert_eq!(f.google.tier(), tiers::MICROG);
     assert!(!f.dir.join("system").join("accounts.dat").exists());
     for c in checkin_files(&data) {
         assert!(!c.exists(), "{} is left", c.display());
@@ -371,7 +381,7 @@ fn signing_out_removes_the_account_tokens_and_check_in_state() {
     assert!(kept.exists(), "only the check-in state goes");
     assert_eq!(f.stops.load(Ordering::SeqCst), 1);
     assert_eq!(f.changed.load(Ordering::SeqCst), 1);
-    assert_eq!(f.microg.lock().unwrap().last(), Some(&false));
+    assert_eq!(f.microg.lock().unwrap().last(), Some(&true));
     // Nothing of the account is left to anyone.
     assert_eq!(
         call(&f.google, &caller(MICROG_PACKAGE), account::Request::List),
@@ -409,8 +419,75 @@ impl SignInDriver for Page {
 }
 
 #[test]
-fn a_cancelled_sign_in_leaves_tier_0() {
-    let f = fixture("cancel");
+fn microg_is_on_by_default_without_an_account() {
+    let f = fixture("default");
+    assert_eq!(f.google.tier(), tiers::MICROG);
+    assert!(f.google.microg_enabled());
+    let s = f.google.state();
+    assert_eq!(s.tier, tiers::MICROG);
+    assert!(s.email.is_empty());
+    assert_eq!(s.sign_in, SignInState::Idle);
+    // Nothing was written: the default is not a choice of the user.
+    assert!(!f.dir.join("system").join("google-tier.txt").exists());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn the_user_turns_microg_off_and_on_and_the_listener_hears_it() {
+    let f = fixture("choice");
+    let s = f.google.set_tier(tiers::NONE).unwrap();
+    assert_eq!(s.tier, tiers::NONE);
+    assert!(!f.google.microg_enabled());
+    assert_eq!(f.microg.lock().unwrap().last(), Some(&false));
+    // Kept: sysd starts again with microG off.
+    assert_eq!(tier::get(&f.dir.join("system")), tiers::NONE);
+    let s = f.google.set_tier(tiers::MICROG).unwrap();
+    assert_eq!(s.tier, tiers::MICROG);
+    assert!(f.google.microg_enabled());
+    assert_eq!(f.microg.lock().unwrap().last(), Some(&true));
+    assert!(f.google.set_tier(2).is_err());
+    assert_eq!(f.google.tier(), tiers::MICROG);
+
+    // Turning microG off while a sign-in runs cancels it.
+    let page = Arc::new(Page::default());
+    f.google.set_driver(page.clone());
+    assert_eq!(f.google.begin_sign_in().sign_in, SignInState::Running);
+    let s = f.google.set_tier(tiers::NONE).unwrap();
+    assert_eq!(s.sign_in, SignInState::Idle);
+    assert_eq!(s.outcome, SignInOutcome::Cancelled);
+    assert_eq!(page.cancels.load(Ordering::SeqCst), 1);
+    assert!(!f.google.microg_enabled());
+    assert_eq!(f.microg.lock().unwrap().last(), Some(&false));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn turning_microg_off_keeps_the_account_and_signing_out_keeps_microg_on() {
+    let f = fixture("off-signed-in");
+    add(&f.google).unwrap();
+    let s = f.google.set_tier(tiers::NONE).unwrap();
+    assert_eq!(s.email, "user@example.org");
+    assert_eq!(s.tier, tiers::NONE);
+    // Signing in again is not needed when the user turns microG back on.
+    let s = f.google.set_tier(tiers::MICROG).unwrap();
+    assert_eq!(s.email, "user@example.org");
+    let s = f.google.sign_out().unwrap();
+    assert!(s.email.is_empty());
+    assert_eq!(s.tier, tiers::MICROG);
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn the_shipped_authenticator_is_microg_signed_by_the_pinned_key() {
+    let a = Authenticator::microg();
+    assert_eq!(a.package, MICROG_PACKAGE);
+    assert_eq!(a.signers, [crate::microg::pin().signer]);
+    assert!(!a.signers[0].is_empty());
+}
+
+#[test]
+fn a_cancelled_sign_in_leaves_microg_off_when_the_user_turned_it_off() {
+    let f = fixture_off("cancel");
     // No page: sign-in is unavailable, honestly.
     let s = f.google.begin_sign_in();
     assert_eq!(s.outcome, SignInOutcome::Unavailable);
@@ -421,7 +498,9 @@ fn a_cancelled_sign_in_leaves_tier_0() {
     let s = f.google.begin_sign_in();
     assert_eq!(s.sign_in, SignInState::Running);
     assert_eq!(page.starts.load(Ordering::SeqCst), 1);
-    // microG is enabled for the sign-in, tier 0 is kept.
+    // microG is enabled for the sign-in (the listener shows it before
+    // the screen starts), tier 0 is kept.
+    assert_eq!(f.microg.lock().unwrap().last(), Some(&true));
     assert!(f.google.microg_enabled());
     assert_eq!(s.tier, tiers::NONE);
     // A second begin while it runs starts nothing.
@@ -456,7 +535,8 @@ fn a_cancelled_sign_in_leaves_tier_0() {
     assert_eq!(s.message, "the page could not load");
     assert_eq!(f.google.tier(), tiers::NONE);
 
-    // A sign-in that ends with the account: tier 1.
+    // A sign-in that ends with the account: tier 1 (signing in turns
+    // microG on).
     f.google.begin_sign_in();
     add(&f.google).unwrap();
     let s = f.google.state();
@@ -471,7 +551,7 @@ fn a_cancelled_sign_in_leaves_tier_0() {
 
 #[test]
 fn a_page_that_does_not_start_fails_the_sign_in() {
-    let f = fixture("nostart");
+    let f = fixture_off("nostart");
     f.google.set_driver(Arc::new(Page {
         fail: true,
         ..Default::default()
@@ -545,7 +625,7 @@ fn cookie(profile: &Path) -> PathBuf {
 
 #[test]
 fn closing_microgs_screen_cancels_and_throws_the_profile_away() {
-    let f = fixture("screen-close");
+    let f = fixture_off("screen-close");
     let (fake, s) = screen(&f, true);
     let old = cookie(&fake.profile);
     f.google.set_driver(Arc::new(signin::MicrogSignIn::new(
@@ -594,7 +674,7 @@ fn a_sign_in_that_adds_the_account_stays_signed_in_when_the_screen_closes() {
 
 #[test]
 fn a_screen_that_never_opens_fails_the_sign_in() {
-    let f = fixture("screen-never");
+    let f = fixture_off("screen-never");
     let (fake, s) = screen(&f, false);
     f.google
         .set_driver(Arc::new(signin::MicrogSignIn::with_open_timeout(

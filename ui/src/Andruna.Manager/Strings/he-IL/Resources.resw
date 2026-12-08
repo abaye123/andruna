@@ -31,7 +31,7 @@
     <value>שירותי &#x2066;Google&#x2069;</value>
   </data>
   <data name="GoogleIntro" xml:space="preserve">
-    <value>אפליקציות רבות נעזרות בשירותים של &#x2066;Google&#x2069; כדי להתחבר, לקבל הודעות ולבדוק את הרישיון שלהן. אתם בוחרים כמה מהם &#x2066;Andruna&#x2069; תציע.</value>
+    <value>אפליקציות רבות נעזרות בשירותים של ⁦Google⁩ כדי להתחבר, לקבל הודעות ולבדוק את הרישיון שלהן. ⁦microG⁩ מחליפה אותם כברירת מחדל; אפשר לכבות אותה.</value>
   </data>
   <data name="GoogleCurrentHeader" xml:space="preserve">
     <value>מה פועל עכשיו</value>
@@ -40,13 +40,16 @@
     <value>ללא שירותי &#x2066;Google&#x2069;</value>
   </data>
   <data name="GoogleTierNoneDescription" xml:space="preserve">
-    <value>האפליקציות רואות שאין שירותי &#x2066;Google&#x2069;, כמו בטלפון שאין בו אותם. אפליקציות שלא צריכות אותם עובדות כרגיל. התחברו לחשבון &#x2066;Google&#x2069; כדי להפעיל את &#x2066;microG&#x2069;.</value>
+    <value>האפליקציות רואות שאין שירותי ⁦Google⁩, כמו בטלפון שאין בו אותם. אפליקציות שלא צריכות אותם עובדות כרגיל, ושום דבר במחשב לא פונה אל ⁦Google⁩ בשבילן. התחברות לחשבון ⁦Google⁩ מפעילה שוב את ⁦microG⁩.</value>
   </data>
   <data name="GoogleTierMicroGTitle" xml:space="preserve">
     <value>microG</value>
   </data>
   <data name="GoogleTierMicroGDescription" xml:space="preserve">
-    <value>&#x200F;&#x2066;microG&#x2069;, תוכנה חופשית שמחליפה את השירותים של &#x2066;Google&#x2069;, פועלת בשביל האפליקציות שלכם. הן יכולות להתחבר עם &#x2066;Google&#x2069;, לקבל הודעות בדחיפה, לבדוק את הרישיון שלהן ולהשתמש במיקום המשולב.</value>
+    <value>ברירת המחדל. ⁦microG⁩, תוכנה חופשית שמחליפה את השירותים של ⁦Google⁩, פועלת בשביל האפליקציות שלכם, עם חשבון ⁦Google⁩ או בלעדיו. הן יכולות לקבל הודעות בדחיפה ולהשתמש במיקום המשולב; עם חשבון הן יכולות גם להתחבר עם ⁦Google⁩ ולבדוק את הרישיון שלהן.</value>
+  </data>
+  <data name="GoogleTierNoAccountNote" xml:space="preserve">
+    <value>גם בלי חשבון, ⁦microG⁩ פונה אל ⁦Google⁩: היא רושמת את המחשב ברישום המכשירים של ⁦Google⁩ (דגם, גרסת ⁦Andruna⁩, שפה, אזור זמן ומספר מכשיר אקראי של ⁦Andruna⁩ עצמה) וחוזרת על כך מדי פעם כל עוד היא פועלת, וכשאפליקציה מבקשת הודעות בדחיפה היא רושמת את האפליקציה ומחזיקה חיבור פתוח אל ⁦Google⁩ כדי לקבל אותן. בחרו "ללא שירותי ⁦Google⁩" כדי להפסיק את כל זה.</value>
   </data>
   <data name="GoogleAccountHeader" xml:space="preserve">
     <value>חשבון</value>
@@ -82,7 +85,7 @@
     <value>להתנתק מ-&#x2066;Google&#x2069;?</value>
   </data>
   <data name="GoogleSignOutConfirmMessage" xml:space="preserve">
-    <value>&#x200F;&#x2066;Andruna&#x2069; תסיר מהמחשב את החשבון ואת ההתחברות שלו ותכבה את &#x2066;microG&#x2069;. אפליקציות שמשתמשות בחשבון יאבדו אותו עד שתתחברו שוב.</value>
+    <value>‏⁦Andruna⁩ תסיר מהמחשב את החשבון ואת ההתחברות שלו. ⁦microG⁩ ממשיכה לפעול בלי חשבון. אפליקציות שמשתמשות בחשבון יאבדו אותו עד שתתחברו שוב.</value>
   </data>
   <data name="GoogleSignInCancelled" xml:space="preserve">
     <value>ההתחברות בוטלה.</value>
@@ -157,7 +160,7 @@
     <value>אפליקציות של סרטונים משתמשות בו כדי לנגן סרטונים מוגנים. המפתחות שלו מגיעים רק עם מכשירים ש-&#x2066;Google&#x2069; אישרה, ולכן סרטונים מוגנים לא מתנגנים.</value>
   </data>
   <data name="GooglePrivacyNote" xml:space="preserve">
-    <value>&#x200F;&#x2066;Andruna&#x2069; לא שולחת דבר ל-&#x2066;Google&#x2069; מעצמה. רק כשאתם מתחברים, הדף של &#x2066;Google&#x2069; מקבל את מה שאתם מקלידים בו; אחר כך &#x2066;microG&#x2069; מתקשרת עם &#x2066;Google&#x2069; בשביל האפליקציות שמשתמשות בה.</value>
+    <value>הסיסמה שלכם עוברת רק אל הדף של ⁦Google⁩; ⁦Andruna⁩ לא רואה אותה לעולם. כל עוד ⁦microG⁩ פועלת, היא מתקשרת עם ⁦Google⁩ בשביל האפליקציות שמשתמשות בה, עם חשבון או בלעדיו.</value>
   </data>
   <data name="NavStarOnGitHub" xml:space="preserve">
     <value>תנו לנו כוכב ב-&#x2066;GitHub&#x2069;</value>

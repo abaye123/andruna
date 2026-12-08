@@ -63,14 +63,14 @@ fn sign_in() {
     assert!(!s.email.is_empty());
 }
 
-/// Signs out and checks that tier 1 is off and no account is left.
+/// Signs out and checks that no account is left; microG stays on unless
+/// the user turned it off (ADR 0182).
 #[test]
 #[ignore = "needs the main PC: Andruna running"]
 fn sign_out() {
     let mut c = client();
     let s = state(&mut c, Request::GoogleSignOut);
     show(&s);
-    assert_eq!(s.tier, tier::NONE);
     assert!(s.email.is_empty());
     let root = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()).join("Andruna");
     assert!(!root.join("system").join("accounts.dat").exists());
@@ -79,5 +79,8 @@ fn sign_out() {
     {
         assert!(!f.exists(), "{} is left", f.display());
     }
-    println!("signed out: no account, no stored token, no check-in state, tier 0");
+    println!(
+        "signed out: no account, no stored token, no check-in state, tier {}",
+        s.tier
+    );
 }

@@ -40,16 +40,20 @@ does not answer, the pages say so instead of showing an empty list.
 
 ## Google
 
-- **What runs now**: **No Google services** (the default: apps see no
-  Google services, as on a phone without them) or **microG** (after you
-  sign in: apps can sign in with Google, receive push messages, check
-  their licence and use fused location). microG is free software that
-  stands in for Google's services.
+- **What runs now**: **microG** (the default, with or without a Google
+  account: apps can receive push messages and use fused location, and
+  with an account sign in with Google and check their licence) or **No
+  Google services** (apps see no Google services, as on a phone without
+  them). microG is free software that stands in for Google's services.
+  Your choice takes effect at once and is kept; choosing **No Google
+  services** stops microG. Even without an account microG contacts
+  Google, and the page says what it sends (see [Privacy](privacy.md)).
 - **Sign in** opens Google's own sign-in page in a window. Your password
   goes only to Google; Andruna never sees it. While the page is open you
   can **Cancel sign-in**. Once you are signed in, the page shows the
   account's address, **Open microG settings** and **Sign out**, which
-  removes the account from this PC and turns microG off.
+  removes the account from this PC; microG keeps running without it.
+  Signing in while **No Google services** is chosen turns microG on.
 - **Google's own services** (Google Play services and the Play Store) are
   shown as "Later, experimental" and cannot be turned on in this version.
 - **Not available with any choice**: Play Integrity and SafetyNet, Play

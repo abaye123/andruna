@@ -4,7 +4,7 @@ using Andruna.Manager.Core.Sysd;
 namespace Andruna.Manager.Tests;
 
 /// <summary>
-/// The manager's codec for the Google account messages (0x0080..=0x0084,
+/// The manager's codec for the Google account messages (0x0080..=0x0085,
 /// 0x8080) against the golden payloads the Rust encoder writes to
 /// crates/andruna-ipc/tests/golden/v1-google.txt (ADR 0181). The lines are
 /// kept here as well, so the codec is checked before that file reaches
@@ -20,6 +20,7 @@ public class GoogleWireTests
         "request.cancel_google_sign_in 32 0100820020000000",
         "request.google_sign_out 33 0100830021000000",
         "request.wait_google_account 34 01008400220000000700000030750000",
+        "request.set_google_tier 35 010085002300000000",
         "response.google_account 34 010080802200000008000000010001100075736572406578616d706c652e6f72670400000089504e470000",
         "response.google_account_running 31 010080801f000000020000000001000000000000000000",
         "response.google_account_failed 32 0100808020000000030000000000030000000000002300746865207369676e2d696e207061676520636f756c64206e6f742062652073686f776e",
@@ -39,6 +40,7 @@ public class GoogleWireTests
         { "request.cancel_google_sign_in", SysdRequest.CancelGoogleSignIn },
         { "request.google_sign_out", SysdRequest.GoogleSignOut },
         { "request.wait_google_account", SysdRequest.WaitGoogleAccount(7, 30_000) },
+        { "request.set_google_tier", SysdRequest.SetGoogleTier(GoogleTier.None) },
     };
 
     public static TheoryData<string, SysdResponse> Responses => new()

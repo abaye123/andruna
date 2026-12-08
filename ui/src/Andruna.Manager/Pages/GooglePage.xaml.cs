@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml.Navigation;
 
 namespace Andruna.Manager.Pages;
 
-/// <summary>The Google page (M-4): the tier, the account, and what no tier offers.</summary>
+/// <summary>The Google page (M-4): what runs (the user's choice), the account, and what no tier offers.</summary>
 public sealed partial class GooglePage : Page
 {
     private CancellationTokenSource? _watch;
@@ -81,6 +81,12 @@ public sealed partial class GooglePage : Page
     private async void OnCancelSignInClick(object sender, RoutedEventArgs e) => await Vm.CancelSignInAsync();
 
     private void OnOpenMicroGClick(object sender, RoutedEventArgs e) => Vm.OpenMicroGSettings();
+
+    // Also raised when sysd's answer checks the button; the view model then
+    // has nothing to change.
+    private async void OnMicroGChecked(object sender, RoutedEventArgs e) => await Vm.SetTierAsync(GoogleTier.MicroG);
+
+    private async void OnNoneChecked(object sender, RoutedEventArgs e) => await Vm.SetTierAsync(GoogleTier.None);
 
     private async void OnSignOutClick(object sender, RoutedEventArgs e)
     {

@@ -373,6 +373,11 @@ fn google_requests() -> Vec<(&'static str, u32, Request)> {
                 timeout_ms: 30_000,
             },
         ),
+        (
+            "request.set_google_tier",
+            35,
+            Request::SetGoogleTier { tier: 0 },
+        ),
     ]
 }
 

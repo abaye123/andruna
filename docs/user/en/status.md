@@ -16,10 +16,11 @@ app runs in its own window on your desktop, isolated from your files and
 from other apps, with sound, web pages inside the app and native code. Many
 open-source apps work, and apps can use your PC's location, Bluetooth
 and camera after you allow it, and the sensors your PC has (such as the
-accelerometer and the light sensor). After you sign in on the Google
-page, apps get Google sign-in, push messages, licence checks and fused
-location through microG; Play Integrity, SafetyNet and Play Billing do not
-work. This is an alpha: expect problems.
+accelerometer and the light sensor). microG runs by default, so apps find
+Google Play services: push messages and fused location without an
+account, and Google sign-in and licence checks once you sign in on the
+Google page (you can turn microG off there); Play Integrity, SafetyNet
+and Play Billing do not work. This is an alpha: expect problems.
 
 <!-- Installed product: docs/plan/phase4/e2e.md "The framework in the
 installer"; release candidate checks: docs/release/preview-checklist.md.
@@ -148,7 +149,7 @@ amendment. Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
 
 | Area | State in this version | Planned |
 | --- | --- | --- |
-| **Google services: gaps** | Through microG after you sign in: Google sign-in, push messages, licence checks and fused location. Google's own Play services and Play Store are not offered; Play Integrity, SafetyNet, Play Billing and Widevine do not work, so most banking and payment apps that rely on them refuse. | Later |
+| **Google services: gaps** | Through microG, on by default: push messages and fused location, and with a Google account Google sign-in and licence checks. Without an account microG still registers the PC with Google ([Privacy](privacy.md)). Google's own Play services and Play Store are not offered; Play Integrity, SafetyNet, Play Billing and Widevine do not work, so most banking and payment apps that rely on them refuse. | Later |
 | Camera: gaps | Video recording, autofocus control, flash and zoom are not there yet; pictures carry no orientation information. | Phase 6 |
 | Links: gaps | A sign-in that opens the browser and should return to the app stays in the browser. Links from Windows do not open Android apps. | Later |
 | Windows Hello: gaps | Windows' dialog always offers the PIN, so an app that asks for a fingerprint or a face only may get a PIN. Apps that insist on a "strong" biometric are told this PC has none. | Later |
