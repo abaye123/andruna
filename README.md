@@ -26,7 +26,7 @@ and Windows is Andruna's own code, written in Rust.
 | --- | --- |
 | [`Andruna-0.1.0-alpha.3-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.3/Andruna-0.1.0-alpha.3-setup-arm64-x64.exe) (392 MiB) | Windows 11, x64 and ARM64, one installer |
 
-SHA-256: `70E38CD39FF42060215091CFBC5FCDB5F8D83317ADF8386620D55AF8D4C3CC05`
+SHA-256: `CB0A569836DEB8984C573962284B2B7E0C21ED0DDE44C6798A484A7DF7A24A15`
 
 The installer is per user and needs no administrator rights. It is signed
 with the project's own certificate, which Windows does not recognize, so
