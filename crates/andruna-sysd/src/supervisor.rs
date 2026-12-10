@@ -926,14 +926,15 @@ impl Supervisor {
             .is_framework_app(package)
             .then(|| self.system_server())
             .flatten();
+        // Before the window hides: a start that follows waits for the end of
+        // this process instead of bringing it forward and being lost with it.
+        self.closing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(package.to_string(), h.pid);
         if let Some(server) = server
             && self.windows.hide_for_close(package, h.pid)
         {
-            // Before the request: the answer may come at once.
-            self.closing
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(package.to_string(), h.pid);
             if server.close_request(package).is_ok() && h.wait_ended(CLOSE_LIMIT) {
                 info!(
                     "task_window_app_ended",
