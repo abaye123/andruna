@@ -1,7 +1,9 @@
 //! Live connectivity, end to end (ADR 0188): a change of the PC's network
 //! goes from sysd's monitor through the system server to an app's network
 //! callbacks, its CONNECTIVITY_ACTION receiver, its queries and its job
-//! (`tests/connectivity-app`). Only the source of the state is this test's:
+//! (`tests/connectivity-app`), and the Wi-Fi adapter to its WifiManager: the
+//! PC played here starts without one, and one is plugged in and removed
+//! (ADR 0124). Only the source of the state is this test's:
 //! it plays the changes Windows would report, so the PC's own network is
 //! never touched. What Windows really reports is read by the unit tests of
 //! `network::win`.
@@ -18,6 +20,7 @@ use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
 use andruna_sysd::network::{Level, Link, Signal, Snapshot, Source, Transport};
 use andruna_sysd::supervisor::FrameworkRuntime;
+use andruna_sysd::wifi;
 use andruna_sysd::{Activity, Layout, Supervisor};
 
 mod common;
@@ -62,10 +65,25 @@ impl Script {
     /// The networks are `links` (the default one first), with `beside`
     /// still connected; one notification.
     fn set(&self, links: &[&Link], beside: &[&Link]) {
-        *self.state.lock().unwrap() = Snapshot {
-            links: links.iter().map(|l| (*l).clone()).collect(),
-            connected: links.iter().chain(beside).map(|l| l.adapter).collect(),
+        {
+            let mut s = self.state.lock().unwrap();
+            s.links = links.iter().map(|l| (*l).clone()).collect();
+            s.connected = links.iter().chain(beside).map(|l| l.adapter).collect();
+        }
+        self.raise();
+    }
+
+    /// The Wi-Fi adapter is `link`, with the address `ipv4`; one
+    /// notification.
+    fn set_wifi(&self, link: wifi::Link, ipv4: Option<&str>) {
+        self.state.lock().unwrap().wifi = wifi::WifiState {
+            link,
+            ipv4: ipv4.map(|a| a.parse().unwrap()),
         };
+        self.raise();
+    }
+
+    fn raise(&self) {
         if let Some(s) = &*self.changed.lock().unwrap() {
             s.raise();
         }
@@ -130,17 +148,36 @@ impl Reports {
         self.read.insert(stream, from + want.len());
     }
 
-    /// The queries come to answer `want`.
-    fn state(&self, want: &str) {
+    /// The stream's last report comes to be `want`.
+    fn last(&self, stream: &str, want: &str) {
         let end = Instant::now() + Duration::from_secs(30);
-        while self.all("state").last().is_none_or(|s| s != want) {
+        while self.all(stream).last().is_none_or(|s| s != want) {
             assert!(
                 Instant::now() < end,
                 "want {want:?}, got {:?}",
-                self.all("state")
+                self.all(stream)
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// The queries come to answer `want`.
+    fn state(&self, want: &str) {
+        self.last("state", want);
+    }
+
+    /// WifiManager comes to answer `state` (WIFI_STATE_*) and `ip`. The
+    /// feature is the one at the system server's start (none here), and
+    /// the network's name is never known.
+    fn wifi(&self, state: i32, ip: &str) {
+        self.last(
+            "wifi",
+            &format!(
+                "feature=false state={state} enabled={} ip={ip} dhcp=true ssid=<unknown ssid> \
+                 bssid=null id=-1 scans=0",
+                state == 3
+            ),
+        );
     }
 }
 
@@ -246,6 +283,25 @@ fn network_changes_reach_apps() {
     app.expect("cb", &["cellular unavailable"]);
     app.expect("sent", &[]);
     app.expect("job", &[]);
+
+    // No Wi-Fi adapter: WifiManager exists and Wi-Fi is disabled; nothing
+    // can be turned on, scanned or added.
+    app.wifi(1, "0.0.0.0");
+    app.expect(
+        "ops",
+        &[
+            "enable=false scan=false add=-1 suggest=1 suggested=0 unsuggest=5 5ghz=false",
+            "p2p=null,false aware=null,false rtt=null,false",
+            "hotspot failed 2",
+        ],
+    );
+    // An adapter is plugged in, not connected: its radio is unknown. No
+    // network changes.
+    pc.set_wifi(wifi::Link::Disconnected, None);
+    app.wifi(4, "0.0.0.0");
+    app.expect("cb", &[]);
+    pc.set_wifi(wifi::Link::Connected, Some("192.168.1.7"));
+    app.wifi(3, "192.168.1.7");
 
     // Wi-Fi connects, before Windows' internet check. The request for it
     // was made before it existed; "once" unregisters itself.
@@ -377,6 +433,9 @@ fn network_changes_reach_apps() {
         ],
     );
     app.state("null [null] null null metered=true all=0 bind=false,false");
+    // The Wi-Fi adapter too.
+    pc.set_wifi(wifi::Link::Absent, None);
+    app.wifi(1, "0.0.0.0");
 
     // Wi-Fi comes back as another network.
     wifi.metered = false;
