@@ -233,6 +233,14 @@ impl Env {
         }
     }
 
+    /// Waits until an activity of `class` resumed and its window has the
+    /// focus: the finished one above it keeps that until it is destroyed.
+    fn back_in(&mut self, class: &str) -> String {
+        let name = self.wait(class, "resume");
+        self.wait(class, "focus true");
+        name
+    }
+
     /// Starts the package (or `activity`) and waits for `class`'s window
     /// focus, so that keys reach it.
     fn open(&mut self, activity: Option<&str>, class: &str) -> (WindowId, u32, String) {
@@ -443,14 +451,14 @@ fn back_and_finish(owner: &str) {
     t.wait("detail", "root false task true");
     t.key(w, keycode::BACK);
     assert_eq!(t.wait("home", "result 5 7 detail"), home);
-    assert_eq!(t.wait("home", "resume"), home);
+    assert_eq!(t.back_in("home"), home);
 
     // A screen in the middle that finishes: Back goes to the one below it.
     t.key(w, keycode::L);
     t.wait("detail", "resume");
     t.key(w, keycode::BACK);
     t.wait("detail", "pause");
-    assert_eq!(t.wait("home", "resume"), home);
+    assert_eq!(t.back_in("home"), home);
 
     // moveTaskToBack(false) works from the root only, (true) from any.
     t.key(w, keycode::D);
@@ -462,7 +470,7 @@ fn back_and_finish(owner: &str) {
     assert!(t.minimized(w, true), "moveTaskToBack minimizes the window");
     t.restore(w);
     t.key(w, keycode::BACK);
-    assert_eq!(t.wait("home", "resume"), home);
+    assert_eq!(t.back_in("home"), home);
 
     // Back at the launcher's root: the window is minimized, the activity
     // stays, and a restore shows the same one.

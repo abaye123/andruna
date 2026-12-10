@@ -38,7 +38,7 @@ use crate::documents::Documents;
 
 use crate::events::Events;
 use crate::exits::StopCause;
-use crate::framework::{self, ActivityApplied, Resumed, SystemServer};
+use crate::framework::{self, Resumed, SystemServer};
 use crate::sys::{self, Job};
 use crate::wm::{TaskSpec, WindowManager};
 use crate::{Layout, diagnostics, error, info, warn};
@@ -569,13 +569,13 @@ impl Supervisor {
         let srv = Arc::downgrade(&server);
         server.set_activity_handler(Box::new(move |package, spec| {
             let Some(sup) = me.upgrade() else {
-                return ActivityApplied::NoWindow;
+                return framework::ActivityApplied::NoWindow;
             };
             let applied = sup
                 .windows
                 .set_activity(package, spec)
                 .inspect_err(|e| warn!("activity_window_failed", package = package, error = e))
-                .unwrap_or(ActivityApplied::NoWindow);
+                .unwrap_or(framework::ActivityApplied::NoWindow);
             if let (Some((_, Some(d))), Some(s)) = (sup.windows.task_state(package), srv.upgrade())
             {
                 let _ = s.task_changed(package, &crate::wm::TaskChange::Display(d));
