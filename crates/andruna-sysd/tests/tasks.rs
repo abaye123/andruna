@@ -271,15 +271,13 @@ impl Env {
             .windows()
             .wait_idle(window, Duration::from_millis(150), STEP)
             .expect("the window is idle");
-        self.supervisor
-            .windows()
-            .drive(
-                window,
-                &Gesture::Key {
-                    code,
-                    modifiers: vec![],
-                },
-            )
+        self.supervisor.windows().drive(
+            window,
+            &Gesture::Key {
+                code,
+                modifiers: vec![],
+            },
+        )
     }
 
     /// Waits for the window to go after the last activity finished;
