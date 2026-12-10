@@ -564,8 +564,6 @@ Findings and corrections:
   records in the task (`below` is gone); finishing one sends nothing to
   the app. An activity started over while its launch is prepared is
   launched paused.
-- `activityRelaunched` is accepted and logged; stage 2 uses it.
-- A minimized window's activities stay resumed until stage 2.
 - Also changed: ActivityLife (a launch overtaken by a finish),
   BackgroundProcesses (documentation), `crates/andruna-sysd/src/sys.rs`
   (the minimize call). The process death case is in `tasks.rs`, not in
@@ -594,6 +592,43 @@ Findings and corrections:
   still passes; a test that resizes while a start is
   under way.
 - Debts closed: the pause part of "Handoff details".
+
+**Built.** Findings and corrections:
+
+- **`Lifecycle.reconcile` is the only place that sends lifecycle
+  transactions.** Each event changes the model and calls it; it returns
+  when to look again, and nothing waits under the lock: a launch that
+  waits for the window's answer is a state (`prepare`). Its test also runs
+  3000 random sequences of events, with an app that reports late or twice.
+- **A change of configuration during a launch is not lost.** Every change
+  of the window's configuration and of the languages counts up a number
+  per package, and each activity remembers the number it has. An activity
+  that is launching, relaunching or stopped gets the change when it is
+  settled and visible, in one step however many changes there were.
+- **Pause needs the item's long form.** `PauseActivityItem(token)` has
+  `dontReport` set, so the next activity would wait for the time limit.
+- **An activity is destroyed without a report when it does not finish**
+  (`ActivityThread.handleDestroyActivity`): the record is free for a new
+  instance at once. `Activity.releaseInstance` is the one caller today, and
+  the way the saved state is tested; stages 6 and 8 add others.
+- **Covered activities** are those below an opaque one. The system server
+  reads the theme from the app's own resources (`Translucency`), and
+  `setTranslucent` changes it.
+- **sysd reads the window's state from the windows** and uses the events
+  only as a sign to look (`wm/window_state.rs`), again for 250 ms after
+  each, as Windows sends some before the change is done. A dialog that the
+  window owns (a file picker, Windows Hello) leaves it focused.
+- **The pause around Windows' handler** lasts until the window lost the
+  focus and has it again, or 3 s when it did not lose it. Such a pause is
+  not a stop, also when the browser covers the window.
+- **Closing**: sysd hides the window, sends `close-request`, and ends the
+  process when `task-empty` came, at the latest after 3 s. A window that
+  never showed the app (its launch is cancelled on the splash) and a stop
+  from the manager end the process at once, as before. A start while the
+  app closes waits for the end and then opens it anew.
+- A permission question and a file dialog still do not pause the activity
+  while they show: on Android they are activities, here Windows dialogs
+  over the window. Their results go through the reconciler.
 
 ### Stage 2b: Requested orientation
 
@@ -776,7 +811,7 @@ Each stage edits the entries it closes in
 | Process exit records (closed) | 5 | |
 | Component state changes without `DONT_KILL_APP` (closed) | 5 | Ending a running component disabled with the flag; enabling an app that disabled itself |
 | Requested orientation not applied | 2b | |
-| Handoff details: pausing the caller | 2 | Domain verification and the denylist are not part of this plan |
+| Handoff details: pausing the caller (closed) | 2 | Domain verification and the denylist are not part of this plan |
 
 ## 6. Questions for the maintainer
 
