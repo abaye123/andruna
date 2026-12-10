@@ -435,11 +435,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Starting activities** - `startActivity` starts activities of the
   caller's own package (component or intent filter, first match),
   in the same task window, on one back stack per process (Tasks, ADR
-  0187 stage 1); the activity below is paused but not stopped, and those
-  of a minimized window stay resumed. Activities of other packages
+  0187 stages 1 and 2). Activities of other packages
   start only for the implicit intents of ADR 0160, in windows of their
   own and without a result. Choosers, launch modes and task flags are not
-  implemented. Proper: stages 2 to 4 of
+  implemented. Proper: stages 3 and 4 of
   [the activity and process model](activity-process-model.md).
   (p3-app-sweep-headless, ADR 0187)
 - **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
@@ -902,13 +901,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: a sysd control line for the task's label and icon (PNG),
   applied with the compositor's `set_title` and `WM_SETICON`.
   (java/services ActivityClientController, p6-services-missing-calls)
-- **Requested orientation not applied** - `setRequestedOrientation` is
-  recorded (and `getRequestedOrientation` answers it) but the window never
-  changes for it; a non-resizable activity keeps the letterbox chosen at
-  launch from its manifest. Proper: re-letterbox a non-resizable task's
-  window when its top activity requests the other orientation, as
-  Android's size compatibility mode does. (ActivityClientController,
-  p6-services-missing-calls)
 - **Running components disabled with `DONT_KILL_APP`** - the state is
   honored by the next query, start, bind and broadcast, but an activity,
   a service or a provider of the disabled component that already runs
@@ -1007,13 +999,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   uninstall. (crates/andruna-sysd, ui/manager, crates/andruna-launch,
   p6-view-intent-browser)
 - **Handoff details** (ADR 0160, part A) - other apps' `https` filters
-  never win, as there is no domain verification (assetlinks.json);
-  the calling activity is not paused while Windows' handler opens, so it
-  sees no onPause/onResume around a browser trip (AppAuth-style flows
-  that wait for onResume do not notice the return); a pending intent of a
-  URI (a notification's content intent) is not handed off; the denylist
-  is a fixed list. Proper: domain verification through sysd, pausing the
-  activity while its window is in the background, the handoff in
+  never win, as there is no domain verification (assetlinks.json); a
+  pending intent of a URI (a notification's content intent) is not handed
+  off; the denylist is a fixed list. Proper: domain verification through
+  sysd, the handoff in
   `startPendingActivity`, and a denylist kept with Windows' own list of
   dangerous protocols. (java/services UriHandoff.java,
   crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)

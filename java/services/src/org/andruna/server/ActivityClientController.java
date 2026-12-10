@@ -26,12 +26,15 @@ import org.andruna.server.gen.UnsupportedIActivityClientController;
  * ({@code @andruna resumed <package> <component> <pid>}).
  *
  * <p>Implemented: activityIdle, activityResumed, activityTopResumedStateLost,
- * activityPaused, activityStopped, activityDestroyed, activityRelaunched,
+ * activityPaused, activityStopped (with the saved state), activityDestroyed,
+ * activityRelaunched, activityLocalRelaunch, releaseActivityInstance,
+ * convertToTranslucent, convertFromTranslucent, willActivityBeVisible
+ * ({@link Lifecycle}),
  * finishActivity, finishActivityAffinity, onBackPressed,
  * moveActivityTaskToBack, getTaskForActivity, isTopOfTask ({@link Tasks}),
  * reportSizeConfigurations, getDisplayId, setTaskDescription (kept; its
  * colors color the Windows title bar, ADR 0166), setRequestedOrientation and
- * getRequestedOrientation (recorded; desktop windows keep their shape).
+ * getRequestedOrientation (the window letterboxes the activity).
  * Other methods: Android's
  * unsupported path.
  */
@@ -68,18 +71,12 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         return r;
     }
 
-    private void state(IBinder token, String state) {
-        ActivityTaskManagerService.ActivityRecord r = own(token);
-        if (r != null) {
-            boolean kept = r.life.report(state);
-            Slog.i(TAG, r.component.flattenToShortString() + " " + state
-                    + (kept ? "" : " (finishing)"));
-        }
-    }
-
     @Override
     public void activityIdle(IBinder token, Configuration config, boolean stopProfiling) {
-        state(token, "idle");
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r != null) {
+            mAtm.idle(r);
+        }
     }
 
     @Override
@@ -88,37 +85,42 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         if (r == null) {
             return;
         }
-        // One that finished in onCreate or onResume reports it too.
-        r.life.report(ActivityLife.RESUMED);
         Control.reply("resumed " + r.component.getPackageName() + " "
                 + r.component.flattenToShortString() + " " + r.pid);
         // The title bar follows the resumed activity's colors (ADR 0166).
         mAtm.reportCaption(r);
+        // One that finished in onCreate or onResume reports it too.
+        mAtm.reported(r, ActivityLife.State.RESUMED);
     }
 
+    /** The app lost the top resumed state; the next one does not wait for it. */
     @Override
     public void activityTopResumedStateLost(IBinder token) {
-        state(token, "top-resumed-lost");
     }
 
     @Override
     public void activityPaused(IBinder token) {
-        state(token, "paused");
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r != null) {
+            mAtm.reported(r, ActivityLife.State.PAUSED);
+        }
     }
 
     @Override
     public void activityStopped(IBinder token, Bundle state, PersistableBundle persistentState,
             HandoffActivityData handoffActivityData, CharSequence description) {
-        state(token, "stopped");
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r != null) {
+            mAtm.stopped(r, state, persistentState);
+        }
     }
 
     @Override
     public void activityDestroyed(IBinder token) {
         ActivityTaskManagerService.ActivityRecord r = own(token);
         if (r != null) {
-            r.life.destroyed();
             Slog.i(TAG, r.component.flattenToShortString() + " destroyed");
-            mAtm.removed(r);
+            mAtm.destroyed(r);
         }
     }
 
@@ -127,7 +129,46 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         ActivityTaskManagerService.ActivityRecord r = own(token);
         if (r != null) {
             Slog.i(TAG, r.component.flattenToShortString() + " relaunched");
+            mAtm.relaunched(r);
         }
+    }
+
+    /**
+     * The activity recreates itself ({@code Activity.recreate}): the app
+     * does it on its own and ends in the state it had, so there is nothing
+     * to wait for.
+     */
+    @Override
+    public void activityLocalRelaunch(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r != null) {
+            Slog.i(TAG, r.component.flattenToShortString() + " recreates itself");
+        }
+    }
+
+    /** {@code Activity.releaseInstance}: for a stopped activity with its state saved. */
+    @Override
+    public boolean releaseActivityInstance(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        return r != null && mAtm.releaseInstance(r);
+    }
+
+    @Override
+    public boolean convertFromTranslucent(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        return r != null && mAtm.setOpaque(r, true);
+    }
+
+    @Override
+    public boolean convertToTranslucent(IBinder token, Bundle options) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        return r != null && mAtm.setOpaque(r, false);
+    }
+
+    @Override
+    public boolean willActivityBeVisible(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        return r != null && mAtm.willBeVisible(r);
     }
 
     /**
@@ -153,9 +194,6 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
             } else {
                 mAtm.finish(r, resultCode, resultData);
             }
-        } catch (RemoteException e) {
-            Slog.w(TAG, "cannot finish " + r.component.flattenToShortString(), e);
-            return false;
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -171,9 +209,6 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         long ident = Binder.clearCallingIdentity();
         try {
             mAtm.finishAffinity(r);
-        } catch (RemoteException e) {
-            Slog.w(TAG, "cannot finish " + r.component.flattenToShortString(), e);
-            return false;
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -266,11 +301,10 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
     }
 
     /**
-     * Records the orientation the activity asks for. The window does not
-     * rotate or change its shape for it: a resizable activity in a desktop
-     * window keeps the window's orientation, as Android's desktop windowing
-     * ignores orientation requests of resizable apps; a non-resizable one
-     * keeps the letterbox chosen at launch from its manifest (ADR 0031).
+     * The orientation the activity asks for. The window does not turn or
+     * change its shape for it: in a window of the other orientation the
+     * activity is letterboxed, with the configuration of that letterbox
+     * (ADR 0110).
      */
     @Override
     public void setRequestedOrientation(IBinder token, int requestedOrientation) {
@@ -278,9 +312,9 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         if (r == null) {
             return;
         }
-        r.requestedOrientation = requestedOrientation;
         Slog.i(TAG, r.component.flattenToShortString() + " requested orientation "
                 + requestedOrientation);
+        mAtm.setRequestedOrientation(r, requestedOrientation);
     }
 
     @Override

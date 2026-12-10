@@ -275,6 +275,15 @@ pub fn foreground_window() -> Option<(isize, u32)> {
     Some((h.0 as isize, pid))
 }
 
+/// The foreground window, or the window that owns it when it is a dialog
+/// (through every owner); `None` when there is none.
+pub fn foreground_root_owner() -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetForegroundWindow};
+    // SAFETY: no pointers; a window destroyed in between yields null.
+    let h = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) };
+    (!h.is_invalid()).then_some(h.0 as isize)
+}
+
 /// The process that owns window `hwnd`; `None` when `hwnd` is not a
 /// window (never was, or is gone). Any value is accepted: the handle may
 /// come from an untrusted process (ADR 0172).
@@ -438,6 +447,13 @@ pub fn focus_process_window(pid: u32) -> bool {
 pub fn minimize_window(hwnd: isize) -> bool {
     // SAFETY: a window handle; a stale one makes the call fail.
     unsafe { ShowWindowAsync(HWND(hwnd as *mut c_void), SW_MINIMIZE).as_bool() }
+}
+
+/// Hides a window of any process, without waiting for its thread.
+pub fn hide_window(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    // SAFETY: a window handle; a stale one makes the call fail.
+    let _ = unsafe { ShowWindowAsync(HWND(hwnd as *mut c_void), SW_HIDE) };
 }
 
 /// A window handle that can cross threads; only used to post messages.

@@ -10,11 +10,15 @@ import android.app.servertransaction.ActivityConfigurationChangeItem;
 import android.app.servertransaction.ActivityResultItem;
 import android.app.servertransaction.ActivityRelaunchItem;
 import android.app.servertransaction.ClientTransaction;
+import android.app.servertransaction.ClientTransactionItem;
 import android.app.servertransaction.ConfigurationChangeItem;
 import android.app.servertransaction.DestroyActivityItem;
 import android.app.servertransaction.LaunchActivityItem;
 import android.app.servertransaction.PauseActivityItem;
 import android.app.servertransaction.ResumeActivityItem;
+import android.app.servertransaction.StartActivityItem;
+import android.app.servertransaction.StopActivityItem;
+import android.app.servertransaction.TopResumedActivityChangeItem;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -26,7 +30,9 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.PersistableBundle;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.MergedConfiguration;
 import android.util.Slog;
 import android.view.Display;
@@ -61,6 +67,11 @@ import java.util.concurrent.TimeUnit;
  * a new process configuration when the monitor changed, then
  * onConfigurationChanged or a relaunch per {@link ConfigChanges}.
  *
+ * <p>What an activity should do follows from the back stack and from its
+ * window: {@link Lifecycle} resumes, pauses, stops and destroys the
+ * activities, and all lifecycle transactions go out from here, under this
+ * object's lock.
+ *
  * <p>Implemented: getActivityClientController, startActivity for the
  * Storage Access Framework's pickers ({@link Pickers}) and for activities of
  * the caller's own package (resolved by component or intent filter; the
@@ -87,6 +98,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * closes anyway. Until then another activity can still take the window.
      */
     private static final long DESTROY_WAIT_MS = 800;
+    /**
+     * How long the activities may take in all when the user closes the
+     * window; sysd ends the process after 3 s without an answer.
+     */
+    private static final long CLOSE_WAIT_MS = 2000;
 
     /** The task in sysd's lines: a package has one window (ADR 0088). */
     private static final int WINDOW_TASK = 1;
@@ -100,12 +116,26 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         public final int uid;
         public final IApplicationThread app;
         /**
-         * Its state, and the order of what is sent to it: configuration
-         * changes and results go only to an activity that was launched and
-         * is not finishing. A configuration that arrives before the launch
-         * is caught up after it.
+         * Its state, and the order of what is sent to it.
          */
         final ActivityLife life = new ActivityLife();
+        /** Nothing below it shows through. */
+        boolean opaque;
+        /** What its instance saved when it stopped, for a new one. */
+        Bundle state;
+        PersistableBundle persistentState;
+        /** System dialogs and settings open in front of it: it stays paused. */
+        int holds;
+        /** Windows' handler it opened, until the user comes back; or null. */
+        Lifecycle.Handoff handoff;
+        /** The number of the configuration it has ({@link #mConfigurations}). */
+        int configuration = -1;
+        /** When its launch goes on without the window's answer; 0: not asked yet. */
+        long prepareUntil;
+        /** The configuration lines received when the window was asked. */
+        int configsSeen;
+        /** When its changed window attributes went to the window last, while it was resumed. */
+        long reshapedAt = -Lifecycle.RESHAPE_INTERVAL_MS;
         /** What the activity has: its process's global configuration and its override. */
         Configuration global;
         Configuration override;
@@ -117,8 +147,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord resultTo;
         String resultWho;
         int requestCode = -1;
-        /** Its launch is being prepared or was sent; with the service's lock held. */
-        boolean launching;
         /** Results for this activity, delivered when it resumes. */
         final List<ResultInfo> results = new ArrayList<>();
         /** The orientation the activity asked for (setRequestedOrientation), else its manifest's. */
@@ -135,6 +163,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             this.uid = uid;
             this.app = app;
             this.requestedOrientation = info.screenOrientation;
+            this.opaque = Translucency.opaque(info);
         }
 
         Configuration merged() {
@@ -144,12 +173,24 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
-    /** The activities that were launched and not destroyed, by token. */
+    /** The activities that are not destroyed, by token. */
     private final Map<IBinder, ActivityRecord> mActivities = new HashMap<>();
     /** The back stacks; with {@code this} held. */
     private final Tasks<ActivityRecord> mTasks = new Tasks<>();
+    /** The window attributes sysd got last for each process's window, by pid. */
+    private final Map<Integer, String> mWindowAttributes = new HashMap<>();
     /** The processes whose last activity is gone and whose window closes, by pid. */
     private final Set<Integer> mEmptied = new HashSet<>();
+    /** The processes whose window the user closed, by pid. */
+    private final Set<Integer> mClosing = new HashSet<>();
+    /**
+     * Counts the configurations of each package: up with each change of its
+     * window's configuration and of its languages. An activity with an
+     * older number is brought to the new one, whenever the change came.
+     */
+    private final Map<String, Integer> mConfigurations = new HashMap<>();
+    private final AppSide mApp = new AppSide();
+    private final Lifecycle<ActivityRecord> mLifecycle = new Lifecycle<>(mApp);
     /** Closes windows whose last activity takes long to be destroyed. */
     private final ScheduledExecutorService mTimer = Executors.newSingleThreadScheduledExecutor(
             r -> {
@@ -254,6 +295,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         int uid = Binder.getCallingUid();
         ActivityRecord source = caller != null ? sourceOf(caller, resultTo, uid) : null;
+        if (source != null && closing(source.pid)) {
+            // The user closed the app: it does not come back on its own.
+            return ActivityManager.START_ABORTED;
+        }
         if (mPermissionRequests != null && PermissionRequests.matchesAllFiles(intent)) {
             ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
                     : null;
@@ -298,9 +343,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.resultWho = resultWho;
             r.requestCode = requestCode;
             start(List.of(r), false);
-        } catch (RemoteException e) {
-            Slog.w(TAG, "cannot start " + intent, e);
-            return ActivityManager.START_CANCELED;
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -351,9 +393,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 Slog.i(TAG, intent.getAction() + " from " + callingPackage + " started "
                         + a.packageName + "/" + a.name);
             } else {
+                // From before the handler opens: it may take the focus
+                // before sysd answers.
+                Lifecycle.Handoff handoff = new Lifecycle.Handoff();
+                synchronized (this) {
+                    source.handoff = handoff;
+                }
                 try {
                     UriHandoff.open(new BrokerCodec.Caller(uid,
                             source.component.getPackageName()), choice.uri);
+                    opened(source, handoff);
                 } catch (java.io.FileNotFoundException | IllegalArgumentException e) {
                     Slog.w(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
                             + ": Windows has no handler: " + e.getMessage());
@@ -374,18 +423,27 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
                     : null;
             if (result != null && result.uid == uid) {
-                ClientTransaction t = new ClientTransaction(result.app);
-                t.addTransactionItem(new ActivityResultItem(result.token, java.util.List.of(
-                        new ResultInfo(resultWho, requestCode,
-                                android.app.Activity.RESULT_CANCELED, null))));
-                result.life.send(() -> result.app.scheduleTransaction(t));
+                deliverResult(result, resultWho, requestCode,
+                        android.app.Activity.RESULT_CANCELED, null);
             }
-            return ActivityManager.START_SUCCESS;
-        } catch (RemoteException e) {
             return ActivityManager.START_SUCCESS;
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
+    }
+
+    /** Windows' handler opened for {@code source}, which pauses meanwhile. */
+    private void opened(ActivityRecord source, Lifecycle.Handoff handoff) {
+        synchronized (this) {
+            handoff.opened();
+        }
+        reconcile(source);
+        mTimer.schedule(() -> {
+            synchronized (this) {
+                handoff.limit();
+            }
+            reconcile(source);
+        }, Lifecycle.Handoff.LIMIT_MS, TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -417,6 +475,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return ActivityManager.START_INTENT_NOT_RESOLVED;
             }
         }
+        if (closing(source.pid)) {
+            return ActivityManager.START_ABORTED;
+        }
         boolean clear = (intents[0].getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TASK) != 0;
         long ident = Binder.clearCallingIdentity();
         try {
@@ -425,23 +486,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return mOtherApps.start(callingPackage,
                         record(targets[last], intents[last], source).intent);
             }
-            List<ActivityRecord> cleared = List.of();
-            if (clear) {
-                synchronized (this) {
-                    ActivityRecord top = mTasks.top(source.component.getPackageName(),
-                            source.pid);
-                    cleared = top != null ? mTasks.finishTask(top) : cleared;
-                }
-            }
             List<ActivityRecord> stack = new ArrayList<>();
             for (int i = 0; i < intents.length; i++) {
                 stack.add(record(targets[i], intents[i], source));
             }
-            start(stack, false);
-            destroy(cleared);
-        } catch (RemoteException e) {
-            Slog.w(TAG, "cannot start " + intents[intents.length - 1], e);
-            return ActivityManager.START_CANCELED;
+            synchronized (this) {
+                ActivityRecord top = clear ? mTasks.top(source.component.getPackageName(),
+                        source.pid) : null;
+                if (top != null) {
+                    finishAll(mTasks.finishTask(top));
+                }
+                start(stack, false);
+            }
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -483,26 +539,317 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * back to them, as Android creates the lower activities of a started
      * stack.
      */
-    private void start(List<ActivityRecord> stack, boolean fromLauncher)
-            throws RemoteException {
-        ActivityRecord paused = null;
+    private void start(List<ActivityRecord> stack, boolean fromLauncher) {
+        ActivityRecord first = stack.get(0);
         synchronized (this) {
             for (ActivityRecord r : stack) {
-                ActivityRecord top = mTasks.push(r.component.getPackageName(), r.pid, r,
+                mActivities.put(r.token, r);
+                mTasks.push(r.component.getPackageName(), r.pid, r,
                         r.component.getClassName(), r.info.taskAffinity, fromLauncher);
-                if (r == stack.get(0)) {
-                    paused = top;
+            }
+        }
+        reconcile(first.component.getPackageName(), first.pid);
+    }
+
+    /**
+     * Brings the activities of the process {@code pid} of
+     * {@code packageName} to the states they should have now
+     * ({@link Lifecycle}): called after every change of what they follow
+     * from. Nothing for a process without activities.
+     */
+    private void reconcile(String packageName, int pid) {
+        boolean gone;
+        long ident = Binder.clearCallingIdentity();
+        try {
+            synchronized (this) {
+                if (mTasks.stack(packageName, pid).isEmpty()) {
+                    return;
+                }
+                long now = SystemClock.uptimeMillis();
+                long next = mLifecycle.reconcile(() -> mTasks.stack(packageName, pid),
+                        mControl.windowState(packageName), mClosing.contains(pid), now);
+                if (next != ActivityLife.NEVER) {
+                    mTimer.schedule(() -> reconcile(packageName, pid), next - now,
+                            TimeUnit.MILLISECONDS);
+                }
+                gone = mTasks.stack(packageName, pid).isEmpty();
+            }
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+        if (gone) {
+            closeIfEmpty(packageName, pid, false);
+        }
+    }
+
+    /** {@link #reconcile} for every process with activities of {@code packageName}. */
+    private void reconcile(String packageName) {
+        Set<Integer> pids = new HashSet<>();
+        synchronized (this) {
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.component.getPackageName().equals(packageName)) {
+                    pids.add(r.pid);
                 }
             }
         }
-        if (paused != null) {
-            ActivityRecord p = paused;
-            ClientTransaction t = new ClientTransaction(p.app);
-            t.addTransactionItem(new PauseActivityItem(p.token, false /* finished */,
-                    true /* userLeaving */, false /* dontReport */, false /* autoEnteringPip */));
-            p.life.send(() -> p.app.scheduleTransaction(t));
+        for (int pid : pids) {
+            reconcile(packageName, pid);
         }
-        launch(stack.get(stack.size() - 1));
+    }
+
+    private void reconcile(ActivityRecord r) {
+        reconcile(r.component.getPackageName(), r.pid);
+    }
+
+    /** What {@link Lifecycle} sends to the app process; with the lock held. */
+    private final class AppSide implements Lifecycle.App<ActivityRecord> {
+        @Override
+        public ActivityLife life(ActivityRecord r) {
+            return r.life;
+        }
+
+        @Override
+        public boolean opaque(ActivityRecord r) {
+            return r.opaque;
+        }
+
+        @Override
+        public boolean held(ActivityRecord r) {
+            return r.holds > 0 || (r.handoff != null && r.handoff.holds());
+        }
+
+        private boolean send(ActivityRecord r, ClientTransactionItem... items) {
+            ClientTransaction t = new ClientTransaction(r.app);
+            for (ClientTransactionItem i : items) {
+                t.addTransactionItem(i);
+            }
+            try {
+                r.app.scheduleTransaction(t);
+                return true;
+            } catch (RemoteException e) {
+                // The process is gone; processDied follows.
+                Slog.w(TAG, "the process of " + r.component.flattenToShortString()
+                        + " is gone");
+                return false;
+            }
+        }
+
+        private ResumeActivityItem resumed(ActivityRecord r, boolean forward) {
+            return new ResumeActivityItem(r.token, forward,
+                    false /* shouldSendCompatFakeFocus */);
+        }
+
+        /** A pause the app reports, unlike that of the item's short form. */
+        private PauseActivityItem paused(ActivityRecord r, boolean finishing,
+                boolean userLeaving) {
+            return new PauseActivityItem(r.token, finishing, userLeaving,
+                    false /* dontReport */, false /* autoEnteringPip */);
+        }
+
+        private List<ResultInfo> takeResults(ActivityRecord r) {
+            if (r.results.isEmpty()) {
+                return null;
+            }
+            List<ResultInfo> l = List.copyOf(r.results);
+            r.results.clear();
+            return l;
+        }
+
+        @Override
+        public boolean shapesWindow(ActivityRecord r) {
+            return r.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_BEHIND
+                    && (r.opaque || !orientation(r.requestedOrientation).equals(UNSPECIFIED));
+        }
+
+        /** What the window of {@code r}'s process should have now. */
+        private String wantedAttributes(ActivityRecord r) {
+            ActivityRecord a = mLifecycle.shaping(
+                    mTasks.stack(r.component.getPackageName(), r.pid));
+            return windowAttributes(a != null ? a : r);
+        }
+
+        private void askWindow(ActivityRecord r, String attributes) {
+            mWindowAttributes.put(r.pid, attributes);
+            Control.reply("activity " + r.component.getPackageName() + " " + attributes);
+        }
+
+        @Override
+        public long prepare(ActivityRecord r, long now) {
+            // The window takes the activity's attributes first, so the
+            // activity starts with its window's configuration. One that
+            // comes back asks only when another one changed them.
+            boolean created = r.life.state() != ActivityLife.State.INITIALIZING;
+            String packageName = r.component.getPackageName();
+            if (r.prepareUntil == 0) {
+                String wanted = wantedAttributes(r);
+                if (created && wanted.equals(mWindowAttributes.get(r.pid))) {
+                    return 0;
+                }
+                r.configsSeen = mControl.taskConfigCount(packageName);
+                r.prepareUntil = now + TASK_CONFIG_WAIT_MS;
+                askWindow(r, wanted);
+                return r.prepareUntil;
+            }
+            if (mControl.taskConfigCount(packageName) == r.configsSeen && now < r.prepareUntil) {
+                return r.prepareUntil;
+            }
+            if (created) {
+                r.prepareUntil = 0;
+            }
+            return 0;
+        }
+
+        @Override
+        public long reshape(ActivityRecord r, long now) {
+            String wanted = wantedAttributes(r);
+            if (wanted.equals(mWindowAttributes.get(r.pid))) {
+                return ActivityLife.NEVER;
+            }
+            long at = r.reshapedAt + Lifecycle.RESHAPE_INTERVAL_MS;
+            if (now < at) {
+                return at;
+            }
+            r.reshapedAt = now;
+            askWindow(r, wanted);
+            return ActivityLife.NEVER;
+        }
+
+        @Override
+        public boolean launch(ActivityRecord r, boolean resume) {
+            String packageName = r.component.getPackageName();
+            r.prepareUntil = 0;
+            // The number first: a change that comes while the rest is read
+            // counts as one after it.
+            r.configuration = mConfigurations.getOrDefault(packageName, 0);
+            TaskConfig task = mControl.taskConfig(packageName);
+            Configuration global = LocaleManagerService.globalConfiguration(
+                    mControl.displayFor(packageName), packageName);
+            Configuration override = LocaleManagerService.overrideConfiguration(task,
+                    packageName);
+            r.global = global;
+            r.override = override;
+            mProcessConfig.put(r.app.asBinder(), global);
+            LaunchActivityItem launch = new LaunchActivityItem(r.token, r.intent,
+                    System.identityHashCode(r), r.info, global, override,
+                    0 /* deviceId */, null /* referrer */, null /* voiceInteractor */,
+                    ActivityManager.PROCESS_STATE_TOP, r.state, r.persistentState,
+                    takeResults(r), null /* pendingNewIntents */,
+                    null /* sceneTransitionInfo */, true /* isForward */,
+                    null /* profilerInfo */, new Binder() /* assistToken */, mClient,
+                    new Binder() /* shareableActivityToken */, false /* launchedFromBubble */,
+                    null /* taskFragmentToken */, new Binder() /* initialCallerInfoAccessToken */,
+                    windowInfo(task), Display.DEFAULT_DISPLAY);
+            Slog.i(TAG, "launching " + r.component.flattenToShortString() + " in pid " + r.pid
+                    + (task != null ? " in a " + task.screenWidthDp + "x" + task.screenHeightDp
+                            + " dp window" : " without a task window"));
+            return send(r, launch, resume ? resumed(r, true) : paused(r, false, false));
+        }
+
+        @Override
+        public boolean resume(ActivityRecord r) {
+            List<ResultInfo> results = takeResults(r);
+            return results == null ? send(r, resumed(r, false))
+                    : send(r, new ActivityResultItem(r.token, results), resumed(r, false));
+        }
+
+        @Override
+        public boolean start(ActivityRecord r) {
+            return send(r, new StartActivityItem(r.token, null /* sceneTransitionInfo */));
+        }
+
+        @Override
+        public boolean pause(ActivityRecord r, boolean finishing, boolean userLeaving) {
+            return send(r, paused(r, finishing, userLeaving));
+        }
+
+        @Override
+        public boolean stop(ActivityRecord r) {
+            return send(r, new StopActivityItem(r.token));
+        }
+
+        @Override
+        public boolean destroy(ActivityRecord r, boolean finishing) {
+            Slog.i(TAG, (finishing ? "finishing " : "releasing ")
+                    + r.component.flattenToShortString());
+            return send(r, new DestroyActivityItem(r.token, finishing));
+        }
+
+        @Override
+        public void topResumed(ActivityRecord r, boolean top) {
+            send(r, new TopResumedActivityChangeItem(r.token, top));
+        }
+
+        @Override
+        public void deliver(ActivityRecord r) {
+            List<ResultInfo> results = takeResults(r);
+            if (results != null) {
+                send(r, new ActivityResultItem(r.token, results));
+            }
+        }
+
+        @Override
+        public void gone(ActivityRecord r) {
+            forget(r);
+        }
+
+        @Override
+        public boolean configure(ActivityRecord r, boolean resume) {
+            String packageName = r.component.getPackageName();
+            int latest = mConfigurations.getOrDefault(packageName, 0);
+            if (r.configuration == latest) {
+                return false;
+            }
+            r.configuration = latest;
+            TaskConfig task = mControl.taskConfig(packageName);
+            Configuration global = LocaleManagerService.globalConfiguration(
+                    mControl.displayFor(packageName), packageName);
+            Configuration override = LocaleManagerService.overrideConfiguration(task,
+                    packageName);
+            Configuration last = r.merged();
+            Configuration now = new Configuration(global);
+            now.updateFrom(override);
+            int decision = ConfigChanges.decide(last, now, r.info, r.buckets);
+            int changes = ConfigChanges.changes(last, now, r.buckets);
+            Configuration processLast = mProcessConfig.get(r.app.asBinder());
+            if (processLast == null || processLast.diff(global) != 0) {
+                // The monitor changed: the process gets its new global
+                // configuration first, as WindowProcessController does.
+                send(r, new ConfigurationChangeItem(global, Context.DEVICE_ID_DEFAULT));
+                mProcessConfig.put(r.app.asBinder(), global);
+            }
+            if (decision == ConfigChanges.NONE) {
+                return false;
+            }
+            boolean relaunch = decision == ConfigChanges.RELAUNCH;
+            boolean sent;
+            if (relaunch) {
+                // An activity that shows keeps its window until the new
+                // instance draws.
+                boolean preserve = r.life.state() != ActivityLife.State.STOPPED;
+                sent = send(r, new ActivityRelaunchItem(r.token,
+                        resume ? takeResults(r) : null, null /* pendingNewIntents */, changes,
+                        new MergedConfiguration(global, override), preserve,
+                        windowInfo(task), Display.DEFAULT_DISPLAY),
+                        resume ? resumed(r, true) : paused(r, false, false));
+            } else {
+                sent = send(r, new ActivityConfigurationChangeItem(r.token, override,
+                        windowInfo(task), Display.DEFAULT_DISPLAY));
+            }
+            if (!sent) {
+                return false;
+            }
+            r.global = global;
+            r.override = override;
+            Slog.i(TAG, r.component.flattenToShortString() + ": "
+                    + ConfigChanges.name(decision) + " for "
+                    + Configuration.configurationDiffToString(changes)
+                    + (task != null ? " (" + task.screenWidthDp + "x" + task.screenHeightDp
+                            + " dp)" : ""));
+            Control.reply("configured " + packageName + " "
+                    + r.component.flattenToShortString() + " " + ConfigChanges.name(decision)
+                    + " " + Integer.toHexString(changes));
+            return relaunch;
+        }
     }
 
     /**
@@ -514,82 +861,193 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return mEmptied.contains(pid);
     }
 
-    private synchronized boolean isTop(ActivityRecord r) {
-        return mTasks.isTop(r);
+    /** Whether the user closed the process's window. */
+    private synchronized boolean closing(int pid) {
+        return mClosing.contains(pid);
     }
 
     /**
-     * {@code r} came to the top of its task: it is created when it was not
-     * yet (startActivities), else resumed with the results it waits for.
+     * {@code r} finishes: its result goes to the activity it belongs to
+     * (startActivityForResult), and when it was on top, the one below it
+     * resumes before {@code r} is destroyed. Without one below, the window
+     * closes.
      */
-    private void show(ActivityRecord r) throws RemoteException {
-        if (!r.life.launched()) {
-            launch(r);
-            return;
-        }
-        // Nothing when it finished meanwhile.
-        r.life.send(() -> {
-            if (!isTop(r)) {
-                // Another activity started over it: it waits for its turn.
-                return;
-            }
-            ClientTransaction t = new ClientTransaction(r.app);
-            List<ResultInfo> results;
-            synchronized (this) {
-                results = List.copyOf(r.results);
-                r.results.clear();
-            }
-            if (!results.isEmpty()) {
-                t.addTransactionItem(new ActivityResultItem(r.token, results));
-            }
-            t.addTransactionItem(new ResumeActivityItem(r.token, false /* isForward */,
-                    false /* shouldSendCompatFakeFocus */));
-            r.app.scheduleTransaction(t);
-        });
-    }
-
-    /**
-     * {@code r} finishes: it is destroyed, its result goes to the activity
-     * it belongs to (startActivityForResult), and when it was on top, the
-     * one below it resumes. Without one below, the window closes.
-     */
-    void finish(ActivityRecord r, int resultCode, Intent resultData) throws RemoteException {
-        ActivityRecord next;
+    void finish(ActivityRecord r, int resultCode, Intent resultData) {
         synchronized (this) {
-            next = mTasks.finish(r);
+            mTasks.finish(r);
             if (r.resultTo != null && r.requestCode >= 0 && r.life.alive()) {
                 r.resultTo.results.add(new ResultInfo(r.resultWho, r.requestCode, resultCode,
                         resultData));
             }
+            finishAll(List.of(r));
         }
-        destroy(List.of(r));
-        if (next != null) {
-            show(next);
-        }
+        reconcile(r);
     }
 
     /** {@code r}'s whole task finishes, without results (finishAndRemoveTask). */
-    void finishTask(ActivityRecord r) throws RemoteException {
-        List<ActivityRecord> all;
+    void finishTask(ActivityRecord r) {
         synchronized (this) {
-            all = mTasks.finishTask(r);
+            finishAll(mTasks.finishTask(r));
         }
-        destroy(all);
+        reconcile(r);
     }
 
     /** {@code r} and those of its affinity below it finish, without results. */
-    void finishAffinity(ActivityRecord r) throws RemoteException {
-        List<ActivityRecord> all;
-        ActivityRecord next;
+    void finishAffinity(ActivityRecord r) {
         synchronized (this) {
-            boolean top = mTasks.isTop(r);
-            all = mTasks.finishAffinity(r);
-            next = top ? mTasks.top(r.component.getPackageName(), r.pid) : null;
+            finishAll(mTasks.finishAffinity(r));
         }
-        destroy(all);
-        if (next != null) {
-            show(next);
+        reconcile(r);
+    }
+
+    /**
+     * Marks the activities {@code all} of one process, which its task says
+     * finish. When none is left, the window closes once they are destroyed,
+     * or after {@link #DESTROY_WAIT_MS}. With the lock held.
+     */
+    private void finishAll(List<ActivityRecord> all) {
+        for (ActivityRecord r : all) {
+            r.life.finish();
         }
+        if (all.isEmpty()) {
+            return;
+        }
+        String packageName = all.get(0).component.getPackageName();
+        int pid = all.get(0).pid;
+        if (!mTasks.running(packageName, pid)) {
+            mTimer.schedule(() -> closeIfEmpty(packageName, pid, true),
+                    mClosing.contains(pid) ? CLOSE_WAIT_MS : DESTROY_WAIT_MS,
+                    TimeUnit.MILLISECONDS);
+        }
+    }
+
+    /** {@code r}, which is resumed or waits for it, gets a result. */
+    void deliverResult(ActivityRecord r, String who, int requestCode, int resultCode,
+            Intent data) {
+        synchronized (this) {
+            if (!r.life.alive()) {
+                return;
+            }
+            r.results.add(new ResultInfo(who, requestCode, resultCode, data));
+        }
+        reconcile(r);
+    }
+
+    /**
+     * Something of the system opens in front of {@code r} (a settings page,
+     * the credential dialog): it stays paused until as many calls of
+     * {@link #release}. False when it finished.
+     */
+    boolean hold(ActivityRecord r) {
+        synchronized (this) {
+            if (!r.life.alive()) {
+                return false;
+            }
+            r.holds++;
+        }
+        reconcile(r);
+        return true;
+    }
+
+    void release(ActivityRecord r) {
+        synchronized (this) {
+            r.holds--;
+        }
+        reconcile(r);
+    }
+
+    /** The app reported that {@code r} reached {@code state}. */
+    void reported(ActivityRecord r, ActivityLife.State state) {
+        boolean expected;
+        synchronized (this) {
+            expected = r.life.report(state, SystemClock.uptimeMillis());
+        }
+        Slog.i(TAG, r.component.flattenToShortString() + " "
+                + state.name().toLowerCase(java.util.Locale.ROOT)
+                + (r.life.finishing() ? " (finishing)" : expected ? "" : " (not expected)"));
+        reconcile(r);
+    }
+
+    /** {@code r} stopped, with what it saved. */
+    void stopped(ActivityRecord r, Bundle state, PersistableBundle persistentState) {
+        synchronized (this) {
+            r.state = state;
+            r.persistentState = persistentState;
+        }
+        reported(r, ActivityLife.State.STOPPED);
+    }
+
+    /** The main thread of {@code r}'s process was idle after it resumed. */
+    void idle(ActivityRecord r) {
+        synchronized (this) {
+            r.life.idle();
+        }
+        reconcile(r);
+    }
+
+    void relaunched(ActivityRecord r) {
+        synchronized (this) {
+            r.life.relaunched();
+        }
+    }
+
+    /**
+     * Destroys the instance of a stopped activity, which stays in its task:
+     * a new one gets its saved state when the user comes back to it
+     * ({@code Activity.releaseInstance}). False when it is not stopped.
+     */
+    boolean releaseInstance(ActivityRecord r) {
+        synchronized (this) {
+            if (!r.life.alive() || r.life.state() != ActivityLife.State.STOPPED
+                    || !r.life.destroy(ActivityLife.NEVER, () -> mApp.destroy(r, false))) {
+                return false;
+            }
+            // The app reports only the destruction of one that finishes; a
+            // launch of the new instance comes after this one's end.
+            r.life.destroyed();
+            return true;
+        }
+    }
+
+    /**
+     * {@code r} asks for an orientation: its window letterboxes it when it
+     * has the other one (ADR 0110), now or when {@code r} is on top.
+     */
+    void setRequestedOrientation(ActivityRecord r, int requested) {
+        synchronized (this) {
+            if (r.requestedOrientation == requested) {
+                return;
+            }
+            r.requestedOrientation = requested;
+        }
+        reconcile(r);
+    }
+
+    /** {@code r} became translucent or opaque ({@code Activity.setTranslucent}). */
+    boolean setOpaque(ActivityRecord r, boolean opaque) {
+        synchronized (this) {
+            if (r.opaque == opaque) {
+                return false;
+            }
+            r.opaque = opaque;
+        }
+        reconcile(r);
+        return true;
+    }
+
+    /** Whether nothing opaque is above {@code r} (a translucent activity asks). */
+    synchronized boolean willBeVisible(ActivityRecord r) {
+        List<ActivityRecord> stack = mTasks.stack(r.component.getPackageName(), r.pid);
+        for (int i = stack.size() - 1; i >= 0; i--) {
+            ActivityRecord a = stack.get(i);
+            if (a == r) {
+                return r.life.alive();
+            }
+            if (a.life.alive() && a.opaque) {
+                return false;
+            }
+        }
+        return false;
     }
 
     /** What an unhandled Back in {@code r} does. */
@@ -611,9 +1069,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
-     * Moves {@code r}'s task to the back: sysd minimizes its window. The
-     * activities stay as they are; that a minimized one is paused and
-     * stopped comes with the window's state (docs/plan/quality-debt.md).
+     * Moves {@code r}'s task to the back: sysd minimizes its window, and
+     * the window's state stops the activities.
      */
     void toBack(ActivityRecord r) {
         Slog.i(TAG, "task of " + r.component.flattenToShortString() + " to the back");
@@ -647,11 +1104,54 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** The process {@code pid} ended: its activities are gone. */
     synchronized void processDied(int pid) {
         for (ActivityRecord r : mTasks.processDied(pid)) {
+            r.life.finish();
             r.life.destroyed();
             mActivities.remove(r.token);
             mProcessConfig.remove(r.app.asBinder());
         }
         mEmptied.remove(pid);
+        mClosing.remove(pid);
+        mWindowAttributes.remove(pid);
+    }
+
+    /**
+     * The user closed {@code packageName}'s window (sysd hid it): its
+     * activities finish, each through onPause, onStop and onDestroy. sysd
+     * hears {@code task-empty} when they are done, after
+     * {@link #CLOSE_WAIT_MS} at the latest, and ends the process.
+     */
+    @Override
+    public void onCloseRequest(String packageName) {
+        Set<Integer> pids = new HashSet<>();
+        synchronized (this) {
+            for (ActivityRecord r : new ArrayList<>(mActivities.values())) {
+                if (r.component.getPackageName().equals(packageName)
+                        && !mEmptied.contains(r.pid) && mClosing.add(r.pid)) {
+                    pids.add(r.pid);
+                    ActivityRecord top = mTasks.top(packageName, r.pid);
+                    if (top != null) {
+                        finishAll(mTasks.finishTask(top));
+                    }
+                }
+            }
+        }
+        Slog.i(TAG, "the window of " + packageName + " closes");
+        for (int pid : pids) {
+            reconcile(packageName, pid);
+        }
+    }
+
+    /** Windows shows {@code packageName}'s window as {@code state} now. */
+    @Override
+    public void onWindowState(String packageName, Lifecycle.Window state) {
+        synchronized (this) {
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.handoff != null && r.component.getPackageName().equals(packageName)) {
+                    r.handoff.window(state);
+                }
+            }
+        }
+        reconcile(packageName);
     }
 
     @Override
@@ -697,13 +1197,26 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return mActivities.get(token);
     }
 
-    /** The app destroyed {@code r}. */
-    void removed(ActivityRecord r) {
+    /** The app destroyed {@code r}, which finished. */
+    void destroyed(ActivityRecord r) {
+        String packageName = r.component.getPackageName();
+        boolean empty;
         synchronized (this) {
-            mActivities.remove(r.token);
-            mTasks.remove(r);
+            forget(r);
+            empty = mTasks.stack(packageName, r.pid).isEmpty();
         }
-        closeIfEmpty(r.component.getPackageName(), r.pid, false);
+        if (empty) {
+            closeIfEmpty(packageName, r.pid, false);
+        } else {
+            reconcile(packageName, r.pid);
+        }
+    }
+
+    /** {@code r} is no more; with the lock held. */
+    private void forget(ActivityRecord r) {
+        r.life.destroyed();
+        mActivities.remove(r.token);
+        mTasks.remove(r);
     }
 
     /**
@@ -716,10 +1229,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         // An activity in the background (paused or stopped below another)
         // does not color the title bar; the new top activity sets its
         // description while it is created, before it resumes.
-        String state = r.life.state();
-        if (!"paused".equals(state) && !"stopped".equals(state)
-                && !ActivityLife.DESTROYED.equals(state)) {
-            reportCaption(r);
+        switch (r.life.state()) {
+            case STARTED_LAUNCH:
+            case RESUMING:
+            case RESUMED:
+            case FINISHING:
+                reportCaption(r);
+                break;
+            default:
+                break;
         }
     }
 
@@ -753,17 +1271,24 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             int st;
             switch (a.life.state()) {
-                case "resumed":
-                case "idle":
-                case "launching":
+                case INITIALIZING:
+                    if (!mTasks.isTop(a)) {
+                        continue;
+                    }
                     st = ActivityManager.PROCESS_STATE_TOP;
                     break;
-                case "paused":
-                case "top-resumed-lost":
-                case ActivityLife.FINISHING:
+                case STARTED_LAUNCH:
+                case RESUMING:
+                case RESUMED:
+                    st = ActivityManager.PROCESS_STATE_TOP;
+                    break;
+                case PAUSING:
+                case PAUSED:
+                case STOPPING:
+                case FINISHING:
                     st = ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND;
                     break;
-                case "stopped":
+                case STOPPED:
                     st = ActivityManager.PROCESS_STATE_CACHED_ACTIVITY;
                     break;
                 default:
@@ -779,7 +1304,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Whether the process {@code pid} has an activity that is not destroyed. */
     synchronized boolean hasActivities(int pid) {
         for (ActivityRecord a : mActivities.values()) {
-            if (a.pid == pid && !ActivityLife.DESTROYED.equals(a.life.state())) {
+            if (a.pid == pid) {
                 return true;
             }
         }
@@ -788,32 +1313,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     synchronized void setSizeBuckets(ActivityRecord r, SizeConfigurationBuckets buckets) {
         r.buckets = buckets;
-    }
-
-    /**
-     * Asks the app to destroy the finishing activities {@code all} of one
-     * process; one that was never created is forgotten.
-     */
-    private void destroy(List<ActivityRecord> all) throws RemoteException {
-        for (ActivityRecord r : all) {
-            ClientTransaction t = new ClientTransaction(r.app);
-            t.addTransactionItem(new DestroyActivityItem(r.token, true /* finishing */));
-            Slog.i(TAG, "finishing " + r.component.flattenToShortString());
-            if (!r.life.finish(() -> r.app.scheduleTransaction(t))) {
-                removed(r);
-            }
-        }
-        if (!all.isEmpty()) {
-            ActivityRecord r = all.get(0);
-            String packageName = r.component.getPackageName();
-            synchronized (this) {
-                if (mTasks.running(packageName, r.pid)) {
-                    return;
-                }
-            }
-            mTimer.schedule(() -> closeIfEmpty(packageName, r.pid, true), DESTROY_WAIT_MS,
-                    TimeUnit.MILLISECONDS);
-        }
     }
 
     private static String dp(int px) {
@@ -830,21 +1329,27 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return r > 0f ? Float.toString(r) : "-";
     }
 
+    private static final String UNSPECIFIED = "unspecified";
+
+    /** {@code requested} (a SCREEN_ORIENTATION value) in sysd's words. */
+    private static String orientation(int requested) {
+        return ActivityInfo.isFixedOrientationPortrait(requested) ? "portrait"
+                : ActivityInfo.isFixedOrientationLandscape(requested) ? "landscape" : UNSPECIFIED;
+    }
+
     /**
-     * The window attributes of {@code info} for sysd's {@code activity}
-     * reply: resizeable, minimum width and height in dp, orientation,
-     * target SDK, minimum and maximum aspect ratio.
+     * The window attributes of {@code r} for sysd's {@code activity}
+     * reply: resizeable, minimum width and height in dp, the orientation it
+     * asks for now, target SDK, minimum and maximum aspect ratio.
      */
-    static String windowAttributes(ActivityInfo info) {
+    private static String windowAttributes(ActivityRecord r) {
+        ActivityInfo info = r.info;
         boolean resizeable = ActivityInfo.isResizeableMode(info.resizeMode);
         ActivityInfo.WindowLayout l = info.windowLayout;
-        String orientation = ActivityInfo.isFixedOrientationPortrait(info.screenOrientation)
-                ? "portrait"
-                : ActivityInfo.isFixedOrientationLandscape(info.screenOrientation)
-                        ? "landscape" : "unspecified";
         int sdk = info.applicationInfo != null ? info.applicationInfo.targetSdkVersion : 0;
         return (resizeable ? "1" : "0") + " " + dp(l != null ? l.minWidth : -1) + " "
-                + dp(l != null ? l.minHeight : -1) + " " + orientation + " " + sdk + " "
+                + dp(l != null ? l.minHeight : -1) + " " + orientation(r.requestedOrientation) + " " + sdk
+                + " "
                 + ratio(info.getMinAspectRatio()) + " " + ratio(info.getMaxAspectRatio());
     }
 
@@ -860,8 +1365,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * Launches {@code info} in the attached process {@code app} and asks
      * it to resume the activity.
      */
-    public void launch(IApplicationThread app, ActivityInfo info, int pid, int uid)
-            throws RemoteException {
+    public void launch(IApplicationThread app, ActivityInfo info, int pid, int uid) {
         Intent intent = new Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER)
                 .setComponent(new ComponentName(info.packageName, info.name))
@@ -873,88 +1377,19 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * Starts {@code info} with a pending intent's {@code intent} (ADR 0104)
      * in its package's attached process, as the own-package startActivity
      * does: the activity on top of the process's task, if any, pauses and
-     * is resumed again when the new one finishes.
+     * is resumed again when the new one finishes. False when the process
+     * cannot show it: the user closed its window.
      */
-    public void startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
-            Intent intent) throws RemoteException {
+    public boolean startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
+            Intent intent) {
+        if (closing(pid)) {
+            return false;
+        }
         Intent launched = new Intent(intent)
                 .setComponent(new ComponentName(info.packageName, info.name))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         start(List.of(new ActivityRecord(info, launched, pid, uid, app)), false);
-    }
-
-    /**
-     * Creates {@code r}, which is in its task: resumed when it is on top at
-     * that time, else paused below the one that started over it.
-     */
-    private void launch(ActivityRecord r) throws RemoteException {
-        ActivityInfo info = r.info;
-        IApplicationThread app = r.app;
-        synchronized (this) {
-            if (r.launching) {
-                // Under way on another thread, which resumes it if it is on top.
-                return;
-            }
-            r.launching = true;
-        }
-        // The window takes the activity's attributes first, so the activity
-        // starts with its window's configuration.
-        int seen = mControl.taskConfigCount(info.packageName);
-        Control.reply("activity " + info.packageName + " " + windowAttributes(info));
-        TaskConfig task = mControl.awaitTaskConfig(info.packageName, seen, TASK_CONFIG_WAIT_MS);
-        Configuration global = LocaleManagerService.globalConfiguration(
-                mControl.displayFor(info.packageName), info.packageName);
-        Configuration override = LocaleManagerService.overrideConfiguration(task,
-                info.packageName);
-        r.global = global;
-        r.override = override;
-        synchronized (this) {
-            mActivities.put(r.token, r);
-            mProcessConfig.put(app.asBinder(), global);
-        }
-        LaunchActivityItem launch = new LaunchActivityItem(r.token, r.intent,
-                System.identityHashCode(r), info, global, override,
-                0 /* deviceId */, null /* referrer */, null /* voiceInteractor */,
-                ActivityManager.PROCESS_STATE_TOP, null /* state */, null /* persistentState */,
-                null /* pendingResults */, null /* pendingNewIntents */,
-                null /* sceneTransitionInfo */, true /* isForward */, null /* profilerInfo */,
-                new Binder() /* assistToken */, mClient, new Binder() /* shareableActivityToken */,
-                false /* launchedFromBubble */, null /* taskFragmentToken */,
-                new Binder() /* initialCallerInfoAccessToken */, windowInfo(task),
-                Display.DEFAULT_DISPLAY);
-        ResumeActivityItem resume = new ResumeActivityItem(r.token, true /* isForward */,
-                false /* shouldSendCompatFakeFocus */);
-        Slog.i(TAG, "launching " + r.component.flattenToShortString() + " in pid " + r.pid
-                + (task != null ? " in a " + task.screenWidthDp + "x" + task.screenHeightDp
-                        + " dp window" : " without a task window"));
-        // The launch goes out before any configuration change of this
-        // activity: a change that came in while the launch was prepared
-        // would otherwise reach the app before it has the activity.
-        boolean launched = r.life.launch(() -> {
-            ClientTransaction t = new ClientTransaction(app);
-            t.addTransactionItem(launch);
-            t.addTransactionItem(isTop(r) ? resume : new PauseActivityItem(r.token));
-            app.scheduleTransaction(t);
-        });
-        if (!launched) {
-            // It finished while its launch was prepared.
-            synchronized (this) {
-                mActivities.remove(r.token);
-            }
-            return;
-        }
-        // A window configuration that arrived after the one the launch
-        // carries (sysd sends a second one right after its answer, or the
-        // window resized while the app started) was skipped by onTaskConfig.
-        if (task != null) {
-            TaskConfig latest = mControl.taskConfig(info.packageName);
-            if (latest != null && latest != task) {
-                deliver(r, LocaleManagerService.globalConfiguration(
-                        mControl.displayFor(info.packageName), info.packageName),
-                        LocaleManagerService.overrideConfiguration(latest, info.packageName),
-                        latest);
-            }
-        }
+        return true;
     }
 
     @Override
@@ -963,31 +1398,26 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         // configuration (sysd sends the display first).
     }
 
+    /**
+     * The window's configuration changed: its activities are brought to it,
+     * each when it is visible and no other transition is under way.
+     */
     @Override
     public void onTaskConfig(String packageName, TaskConfig task) {
-        List<ActivityRecord> records = new ArrayList<>();
+        configurationChanged(packageName);
+    }
+
+    /** sysd answered that the package has no task window: its launch goes on. */
+    @Override
+    public void onNoTaskWindow(String packageName) {
+        reconcile(packageName);
+    }
+
+    private void configurationChanged(String packageName) {
         synchronized (this) {
-            for (ActivityRecord r : mActivities.values()) {
-                if (r.component.getPackageName().equals(packageName) && r.global != null
-                        && r.life.alive()) {
-                    records.add(r);
-                }
-            }
+            mConfigurations.merge(packageName, 1, Integer::sum);
         }
-        if (records.isEmpty()) {
-            return;
-        }
-        Configuration global = LocaleManagerService.globalConfiguration(
-                mControl.displayFor(packageName), packageName);
-        Configuration override = LocaleManagerService.overrideConfiguration(task, packageName);
-        long ident = Binder.clearCallingIdentity();
-        try {
-            for (ActivityRecord r : records) {
-                deliver(r, global, override, task);
-            }
-        } finally {
-            Binder.restoreCallingIdentity(ident);
-        }
+        reconcile(packageName);
     }
 
     /**
@@ -997,10 +1427,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * activity gets them with its next activity or process.
      */
     public void onAppLocalesChanged(String packageName) {
-        TaskConfig task = mControl.taskConfig(packageName);
-        if (task != null) {
-            onTaskConfig(packageName, task);
-        }
+        configurationChanged(packageName);
     }
 
     /** Gives a process, with or without activities, its new global configuration. */
@@ -1015,77 +1442,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             app.scheduleTransaction(t);
         } catch (RemoteException e) {
             // The process is gone.
-        }
-    }
-
-    /**
-     * Brings {@code r} to its window's new configuration; nothing before its
-     * launch transaction went out (the launch catches up), nor after its
-     * destruction did: the app ends with an error for a relaunch of an
-     * activity it does not have.
-     */
-    private void deliver(ActivityRecord r, Configuration global, Configuration override,
-            TaskConfig task) {
-        r.life.send(() -> deliverLaunched(r, global, override, task));
-    }
-
-    private void deliverLaunched(ActivityRecord r, Configuration global, Configuration override,
-            TaskConfig task) {
-        Configuration last;
-        Configuration processLast;
-        synchronized (this) {
-            last = r.merged();
-            processLast = mProcessConfig.get(r.app.asBinder());
-        }
-        Configuration now = new Configuration(global);
-        now.updateFrom(override);
-        int decision = ConfigChanges.decide(last, now, r.info, r.buckets);
-        int changes = ConfigChanges.changes(last, now, r.buckets);
-        try {
-            if (processLast == null || processLast.diff(global) != 0) {
-                // The monitor changed: the process gets its new global
-                // configuration first, as WindowProcessController does.
-                ClientTransaction pt = new ClientTransaction(r.app);
-                pt.addTransactionItem(new ConfigurationChangeItem(global,
-                        Context.DEVICE_ID_DEFAULT));
-                r.app.scheduleTransaction(pt);
-                synchronized (this) {
-                    mProcessConfig.put(r.app.asBinder(), global);
-                }
-            }
-            if (decision == ConfigChanges.NONE) {
-                return;
-            }
-            ClientTransaction t = new ClientTransaction(r.app);
-            if (decision == ConfigChanges.RELAUNCH) {
-                t.addTransactionItem(new ActivityRelaunchItem(r.token, null /* pendingResults */,
-                        null /* pendingNewIntents */, changes,
-                        new MergedConfiguration(global, override), true /* preserveWindow */,
-                        windowInfo(task), Display.DEFAULT_DISPLAY));
-                String state = r.life.state();
-                t.addTransactionItem(ActivityLife.RESUMED.equals(state) || "idle".equals(state)
-                        ? new ResumeActivityItem(r.token, true /* isForward */,
-                                false /* shouldSendCompatFakeFocus */)
-                        : new PauseActivityItem(r.token));
-            } else {
-                t.addTransactionItem(new ActivityConfigurationChangeItem(r.token, override,
-                        windowInfo(task), Display.DEFAULT_DISPLAY));
-            }
-            r.app.scheduleTransaction(t);
-            synchronized (this) {
-                r.global = global;
-                r.override = override;
-            }
-            Slog.i(TAG, r.component.flattenToShortString() + ": "
-                    + ConfigChanges.name(decision) + " for "
-                    + Configuration.configurationDiffToString(changes) + " ("
-                    + task.screenWidthDp + "x" + task.screenHeightDp + " dp)");
-            Control.reply("configured " + r.component.getPackageName() + " "
-                    + r.component.flattenToShortString() + " " + ConfigChanges.name(decision)
-                    + " " + Integer.toHexString(changes));
-        } catch (RemoteException e) {
-            Slog.w(TAG, "cannot deliver a configuration to "
-                    + r.component.flattenToShortString(), e);
         }
     }
 }

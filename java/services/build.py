@@ -216,6 +216,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                 "org/andruna/server/InstallerAllowlist.java"], "installer-sources"),
               ("org.andruna.server.ActivityLifeTest", ["org/andruna/server/ActivityLife.java"],
                None),
+              ("org.andruna.server.LifecycleTest",
+               ["org/andruna/server/Lifecycle.java", "org/andruna/server/ActivityLife.java"], None),
               ("org.andruna.server.TasksTest", ["org/andruna/server/Tasks.java"], None),
               ("org.andruna.server.AndroidIdsTest", ["org/andruna/server/AndroidIds.java"],
                "android-ids"),
