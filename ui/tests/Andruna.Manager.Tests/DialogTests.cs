@@ -61,6 +61,7 @@ public class DialogGoldenTests
         { "response.location_settings_empty", new SysdResponse.Location(new LocationSettings(WindowsLocation.Available, false, null, Haifa)) },
         { "response.manual_location_set", new SysdResponse.ManualLocationSet() },
         { "response.dialogs_crash", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(6, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4242, 1, string.Empty)))) },
+        { "response.dialogs_crash_details", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(8, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4244, 0xE0A00086, "fdsan", Details: "Version: 1.2 (34)\n#0 0x1 libc.so+0x1")))) },
         { "response.dialogs_closed", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(7, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4243, 3, "the app closed itself", Closed: true)))) },
         { "response.dialogs_empty", new SysdResponse.Dialogs(new DialogBatch([], null)) },
         { "response.dialog_shown_noted", new SysdResponse.DialogShownNoted() },

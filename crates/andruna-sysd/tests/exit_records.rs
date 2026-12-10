@@ -30,6 +30,7 @@ use andruna_sysd::{Activity, Context, Layout, Supervisor};
 mod common;
 
 const EXITS: &str = "org.andruna.exits";
+const FAULTS: &str = "org.andruna.faults";
 const WATCHER: &str = "org.andruna.exitwatch";
 
 // ApplicationExitInfo's reasons.
@@ -215,6 +216,13 @@ impl Sysd {
     /// dialog sysd queued for the manager, if any; and whether the app was
     /// called crashed, in the log and in the manager's events.
     fn told(&self, pid: u32) -> (Option<String>, bool) {
+        let (shown, crashed) = self.told_all(EXITS, pid);
+        (shown.map(|s| s.0), crashed)
+    }
+
+    /// [`Self::told`] for any package, with the details for a report beside
+    /// the reason.
+    fn told_all(&self, package: &str, pid: u32) -> (Option<(String, String)>, bool) {
         let me = std::process::id();
         let dialogs = self.supervisor.dialogs();
         let shown = dialogs.wait(me, Duration::from_secs(2)).1.map(|d| {
@@ -222,13 +230,13 @@ impl Sysd {
             match d.body {
                 DialogBody::Crash(c) => {
                     assert_eq!(c.pid, pid);
-                    c.reason
+                    (c.reason, c.details)
                 }
                 b => panic!("{b:?}"),
             }
         });
         let log = std::fs::read_to_string(&self.log).unwrap_or_default();
-        let logged = log.contains(&format!("event=app_crashed package={EXITS} pid={pid} "));
+        let logged = log.contains(&format!("event=app_crashed package={package} pid={pid} "));
         let Response::Events { events, .. } = self.supervisor.events().wait(0, 0, Duration::ZERO)
         else {
             panic!("no events");
@@ -245,6 +253,59 @@ impl Sysd {
             .wait_exit(EXITS, pid, Duration::from_secs(60))
             .expect("the process ends")
     }
+}
+
+/// Native crashes: a report about one names its cause by itself.
+fn faults(s: &Sysd, apk: &Path) {
+    s.ctx.store.install(&[apk.to_path_buf()]).expect("install");
+    let crash = || {
+        let (pid, _) = s.supervisor.start(FAULTS).expect("start");
+        s.supervisor
+            .wait_exit(FAULTS, pid, Duration::from_secs(60))
+            .expect("the process ends");
+        let (shown, crashed) = s.told_all(FAULTS, pid);
+        assert!(crashed);
+        let (reason, details) = shown.expect("a crash dialog");
+        println!("--- {reason}\n{details}\n---");
+        assert!(
+            details.starts_with("Version: 2.5 (41)\nABI: none\nTarget SDK: "),
+            "{details}"
+        );
+        assert!(details.contains("\nSplits: none\n"), "{details}");
+        assert!(details.contains("\nmemory: private "), "{details}");
+        // Native frames with the module, its build id and its file.
+        let frames = details.lines().filter(|l| l.starts_with('#')).count();
+        assert!(frames > 1, "{details}");
+        assert!(details.contains(" build-id="), "{details}");
+        (reason, details)
+    };
+    // fdsan: who adopted the descriptor a second time is in the stack of
+    // the abort, who closed and opened it in its history.
+    let (reason, details) = crash();
+    assert!(
+        reason.contains("failed to exchange ownership of file descriptor: fd 0 is owned by"),
+        "{reason}"
+    );
+    assert!(details.contains("\nguest abort (signal 6) on thread "));
+    assert!(details.contains("(_ZL11fdsan_errorPKcz+"), "{details}");
+    for (op, by) in [("closed", "close"), ("opened", "open")] {
+        let at = details
+            .rfind(&format!("\ndescriptor 0: {op} "))
+            .unwrap_or_else(|| panic!("no {op}: {details}"));
+        let stack: Vec<_> = details[at + 1..]
+            .lines()
+            .skip(1)
+            .take_while(|l| l.starts_with("  at "))
+            .collect();
+        assert!(stack.iter().any(|l| l.contains(by)), "{op}: {stack:?}");
+    }
+    // A fault at an address that is a Windows status says so.
+    let (reason, details) = crash();
+    assert!(reason.starts_with("guest fault 0xc0000005"), "{reason}");
+    assert!(
+        details.contains("write to address 0xffffffffc0000005\nthe address is a Windows status"),
+        "{details}"
+    );
 }
 
 /// Checks the newest record a run reported; `text` ends its description (the
@@ -384,6 +445,8 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
         0,
         "stop org.andruna.exits due to clear data",
     );
+
+    faults(&s, &apks.join("faults.apk"));
 
     // sysd ends with the app running.
     let t = Instant::now();

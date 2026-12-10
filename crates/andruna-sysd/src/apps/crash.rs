@@ -46,6 +46,12 @@ const STACK_LINES: usize = 8;
 /// The longest first line of an exception kept in a summary, in bytes.
 const HEADLINE: usize = 600;
 
+/// Frames of the exception and of each cause, and the longest line, in a
+/// full report; and the longest part of it, in bytes.
+const REPORT_FRAMES: usize = 40;
+const REPORT_LINE: usize = 2000;
+const PART: usize = 16 * 1024;
+
 /// Lines and bytes kept of one report.
 const REPORT_LINES: usize = 1000;
 const REPORT_BYTES: usize = 96 * 1024;
@@ -103,6 +109,42 @@ impl Exception {
         }
     }
 
+    /// The exception with all its causes. What makes it long is cut where
+    /// it says least: the end of a message, the outer frames of a stack.
+    fn report(&self) -> String {
+        let mut out = vec![format!("Uncaught exception in thread \"{}\":", self.thread)];
+        let mut bytes = 0;
+        let mut frames = 0;
+        let mut left = 0;
+        let left_out = |out: &mut Vec<String>, n: &mut usize| {
+            if *n > 0 {
+                out.push(format!("\t... {n} frames left out"));
+                *n = 0;
+            }
+        };
+        for l in &self.lines {
+            if l.trim_start().starts_with("at ") {
+                frames += 1;
+                if frames > REPORT_FRAMES {
+                    left += 1;
+                    continue;
+                }
+            } else if !l.trim_start().starts_with("... ") {
+                left_out(&mut out, &mut left);
+                frames = 0;
+            }
+            let l = cut(l, REPORT_LINE);
+            bytes += l.len() + 1;
+            if bytes > PART {
+                out.push("... cut".to_string());
+                break;
+            }
+            out.push(l);
+        }
+        left_out(&mut out, &mut left);
+        out.join("\n")
+    }
+
     /// The exception, the thread, the first frames and causes, and the
     /// last cause when it is not among them.
     fn summary(&self) -> Option<String> {
@@ -149,11 +191,18 @@ pub struct Output {
     /// own report, which has none).
     exception: Option<Exception>,
     open: Option<Option<String>>,
-    /// The linker's last fault report, without its prefix.
+    /// The linker's last fault or abort report, without its prefix.
     fault: Vec<String>,
+    /// Its reports of allocations that failed.
+    memory: Vec<String>,
+    /// Which of the two its next indented lines belong to.
+    in_memory: bool,
 }
 
 const LINKER: &str = "[andruna-linker] ";
+
+/// The first words of the linker's reports of an end.
+const FAULTS: [&str; 4] = ["guest fault", "host fault", "guest abort", "host abort"];
 
 impl Output {
     /// The last line written.
@@ -171,13 +220,26 @@ impl Output {
         let line = line.trim_end_matches(['\r', '\n']);
         self.tail.push(line);
         if let Some(l) = line.strip_prefix(LINKER) {
-            if l.starts_with("guest fault") || l.starts_with("host fault") {
+            if FAULTS.iter().any(|f| l.starts_with(f)) {
                 self.fault = vec![l.to_string()];
+                self.in_memory = false;
                 return true;
             }
-            if l.starts_with(' ') && !self.fault.is_empty() {
-                if self.fault.len() < REPORT_LINES {
-                    self.fault.push(l.trim().to_string());
+            if l.starts_with("out of memory") {
+                self.memory.push(l.to_string());
+                self.in_memory = true;
+                return true;
+            }
+            let block = if self.in_memory {
+                &mut self.memory
+            } else {
+                &mut self.fault
+            };
+            if l.starts_with(' ') && !block.is_empty() {
+                if block.len() < REPORT_LINES {
+                    // Two spaces are the prefix's; what is more says that a
+                    // line belongs to the one before it.
+                    block.push(l.strip_prefix("  ").unwrap_or(l).to_string());
                 }
                 return true;
             }
@@ -284,16 +346,16 @@ impl Output {
             ExitStatus::Signaled { sig, core: true } => {
                 let abort = sig == andruna_lx::linux::signal::SIGABRT;
                 let fatal = self.fatal_lines();
-                if abort && !fatal.is_empty() {
-                    crashed(CrashKind::Abort, fatal)
-                } else if !self.fault.is_empty() {
-                    crashed(CrashKind::NativeFault, self.fault_summary())
+                let kind = if abort {
+                    CrashKind::Abort
                 } else {
-                    let kind = if abort {
-                        CrashKind::Abort
-                    } else {
-                        CrashKind::NativeFault
-                    };
+                    CrashKind::NativeFault
+                };
+                if abort && !fatal.is_empty() {
+                    crashed(kind, fatal)
+                } else if !self.fault.is_empty() {
+                    crashed(kind, self.fault_summary())
+                } else {
                     crashed(kind, describe_code(code.into()))
                 }
             }
@@ -301,7 +363,11 @@ impl Output {
             // report).
             ExitStatus::Other(c) if (0xC000_0000..0xFFFF_FFFF).contains(&c) => {
                 if self.fault.is_empty() {
-                    crashed(CrashKind::Other, describe_code(code.into()))
+                    let mut s = describe_code(code.into());
+                    if let Some(m) = self.memory.first() {
+                        s = format!("{s}\n{m}");
+                    }
+                    crashed(CrashKind::Other, s)
                 } else {
                     crashed(CrashKind::NativeFault, self.fault_summary())
                 }
@@ -339,6 +405,29 @@ impl Output {
             .filter(|l| l.starts_with("F/") || l.contains("Runtime aborting"))
             .collect();
         fatal[fatal.len().saturating_sub(STACK_LINES)..].join("\n")
+    }
+
+    /// All that is known about a crash, for a report about it: the first
+    /// uncaught exception with every cause, the abort lines, the linker's
+    /// report with the native stack, and failed allocations. Nothing of
+    /// what else the app logged.
+    pub fn report(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(e) = &self.exception
+            && !e.lines.is_empty()
+        {
+            parts.push(e.report());
+        }
+        for p in [
+            self.fatal_lines(),
+            self.fault.join("\n"),
+            self.memory.join("\n"),
+        ] {
+            if !p.is_empty() {
+                parts.push(cut(&p, PART));
+            }
+        }
+        parts.join("\n\n")
     }
 
     /// Why a host that refused its assignment ended, if not cleanly.
@@ -595,6 +684,69 @@ mod tests {
         assert_eq!(l[2], "at a.A.f0(A.java:0)");
         assert_eq!(l[9], "at a.A.f7(A.java:7)");
         assert_eq!(l[10..], ["Caused by: a.Root: r", "at a.R.r(R.java:1)"]);
+    }
+
+    #[test]
+    fn a_report_has_every_cause_however_long_the_app_logs() {
+        let mut s = String::from(
+            "E/AndroidRuntime(7): FATAL EXCEPTION: main\n\
+             E/AndroidRuntime(7): Process: a.b, PID: 1\n\
+             E/AndroidRuntime(7): java.lang.RuntimeException: outer\n",
+        );
+        for i in 0..60 {
+            s.push_str(&format!("W/other(9): noise {i}\n"));
+            s.push_str(&format!(
+                "E/AndroidRuntime(7): \tat a.b.C{i}.m(C.java:{i})\n"
+            ));
+        }
+        s.push_str("E/AndroidRuntime(7): Caused by: java.io.IOException: inner\n");
+        s.push_str("E/AndroidRuntime(7): \tat a.b.D.m(D.java:1)\n");
+        s.push_str("E/AndroidRuntime(7): \t... 60 more\n");
+        for i in 0..500 {
+            s.push_str(&format!("E/other(9): after {i}\n"));
+        }
+        let r = output(&s).report();
+        assert!(
+            r.starts_with("Uncaught exception in thread \"main\":\njava.lang.RuntimeException: outer\n\tat a.b.C0.m"),
+            "{r}"
+        );
+        assert!(
+            r.ends_with(
+                "C39.m(C.java:39)\n\t... 20 frames left out\n\
+                 Caused by: java.io.IOException: inner\n\tat a.b.D.m(D.java:1)\n\t... 60 more"
+            ),
+            "{r}"
+        );
+        assert!(!r.contains("noise") && !r.contains("after"), "{r}");
+    }
+
+    #[test]
+    fn a_report_has_the_native_stack_and_the_memory() {
+        let o = output(
+            "[andruna-linker] out of memory: 4096 bytes asked for on thread 8\n\
+             [andruna-linker]   memory: private 3 MB\n\
+             F/libc(7): fdsan: failed to exchange ownership\n\
+             [andruna-linker] guest abort (signal 6) on thread 7 (main)\n\
+             W/x(1): between\n\
+             [andruna-linker]   #0 0x1 libc.so+0x1 build-id=ab path=x\n\
+             [andruna-linker]   descriptor 0: closed 1.000 s before by thread 9 (file)\n\
+             [andruna-linker]     at 0x2 liba.so+0x2 build-id=cd path=y\n",
+        );
+        assert_eq!(
+            o.report(),
+            "F/libc(7): fdsan: failed to exchange ownership\n\n\
+             guest abort (signal 6) on thread 7 (main)\n\
+             #0 0x1 libc.so+0x1 build-id=ab path=x\n\
+             descriptor 0: closed 1.000 s before by thread 9 (file)\n  \
+             at 0x2 liba.so+0x2 build-id=cd path=y\n\n\
+             out of memory: 4096 bytes asked for on thread 8\nmemory: private 3 MB"
+        );
+        // A fast fail with nothing else says that memory was short.
+        let o = output("[andruna-linker] out of memory: 64 bytes asked for on thread 8\n");
+        assert_eq!(
+            crash(o.ending(0xC000_0409, None, None)).summary,
+            "the process ended with status 0xc0000409\nout of memory: 64 bytes asked for on thread 8"
+        );
     }
 
     #[test]

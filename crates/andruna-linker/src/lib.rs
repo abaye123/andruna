@@ -68,6 +68,7 @@ pub mod object;
 pub mod process;
 pub mod profile;
 pub mod reloc;
+pub mod stack;
 pub mod syscall;
 pub mod thread;
 pub mod tls;

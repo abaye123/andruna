@@ -151,6 +151,9 @@ pub struct ExitReport {
     /// or something outside ended it. What that means for the exit record,
     /// the log and the user is [`crate::exits::End`]'s.
     pub crash: Option<Crash>,
+    /// The whole of what the process reported about its crash, when it is
+    /// one.
+    pub details: String,
     /// Why sysd ended it, if it did ([`StopCause::StartFailed`] also when
     /// the host ended itself because it refused the app).
     pub stop: Option<StopCause>,
@@ -868,6 +871,7 @@ fn exit_report(h: &HostProcess, code: u32) -> ExitReport {
             crash::Ending::Crashed(c) => crash = Some(c),
         }
     }
+    let details = crash.as_ref().map_or(String::new(), |_| output.report());
     drop(output);
     ExitReport {
         package: h.package.clone(),
@@ -877,6 +881,7 @@ fn exit_report(h: &HostProcess, code: u32) -> ExitReport {
         status,
         signal,
         crash,
+        details,
         stop: h
             .stopped
             .get()

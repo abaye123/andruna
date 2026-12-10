@@ -31,6 +31,7 @@
 pub mod errno;
 pub mod eventfd;
 pub mod fd;
+pub mod fd_history;
 mod ffi;
 pub use ffi::syscall_without_delivery;
 pub mod fs;

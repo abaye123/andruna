@@ -95,6 +95,7 @@ internal sealed class CrashWindow : Window
                 CrashExitCode = report.ExitCode,
                 CrashReason = report.Reason,
                 CrashClosed = report.Closed,
+                CrashDetails = report.Details,
             });
             Close();
         };

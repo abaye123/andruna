@@ -311,3 +311,22 @@ fn every_reported_hwcap_feature_runs() {
         assert_eq!(HWCAP & bit, 0, "{bit:#x}");
     }
 }
+
+/// The C++ code's allocations go through the crate's `operator new`, which
+/// tells the size of a failed one before it fails.
+#[test]
+fn a_failed_cxx_allocation_tells_its_size() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SIZE: AtomicU64 = AtomicU64::new(0);
+    unsafe extern "C" {
+        /// `operator new(std::size_t, const std::nothrow_t&)`
+        #[link_name = "_ZnwyRKSt9nothrow_t"]
+        fn new_nothrow(size: u64, tag: *const u8) -> *mut u8;
+    }
+    andruna_xlate::set_no_memory_hook(|n| SIZE.store(n, Ordering::SeqCst));
+    let huge = 1u64 << 62;
+    // SAFETY: the tag is an empty object; the size cannot be allocated.
+    let p = unsafe { new_nothrow(huge, &0) };
+    assert!(p.is_null());
+    assert_eq!(SIZE.load(Ordering::SeqCst), huge);
+}

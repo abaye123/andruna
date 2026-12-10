@@ -494,6 +494,7 @@ mod tests {
     fn crash() -> DialogBody {
         DialogBody::Crash(CrashDialog {
             closed: false,
+            details: String::new(),
             pid: 9,
             exit_code: 1,
             reason: String::new(),

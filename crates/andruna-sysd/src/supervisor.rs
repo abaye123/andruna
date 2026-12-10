@@ -2324,6 +2324,7 @@ impl Supervisor {
                     exit_code: r.exit_code,
                     reason: c.summary.clone(),
                     closed: false,
+                    details: self.details(&r),
                 }),
                 crate::dialogs::CRASH_TTL,
             );
@@ -2351,6 +2352,7 @@ impl Supervisor {
                         exit_code: r.exit_code,
                         reason: exits::closed_text(end, r.run_time, shown),
                         closed: true,
+                        details: self.details(&r),
                     }),
                     crate::dialogs::CRASH_TTL,
                 );
@@ -2371,6 +2373,17 @@ impl Supervisor {
         if counts_as_activity(&h.package) {
             self.activity.host_exited();
         }
+    }
+
+    /// What a report about the end `r` has beside its reason: the app's
+    /// install facts and the process's own report.
+    fn details(&self, r: &ExitReport) -> String {
+        let facts = self.store.install_facts(&r.package);
+        [facts.as_str(), r.details.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// How process `pid` of `package` ended, waiting up to `timeout` for

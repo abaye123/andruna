@@ -67,6 +67,51 @@ public class ReportSendTests
         Assert.StartsWith("ts=", p.Log, StringComparison.Ordinal);
     }
 
+    /// <summary>The crash details are redacted like everything else and stand ahead of the log, however long that is.</summary>
+    [Fact]
+    public void Payload_HasTheDetails_AheadOfTheLog_Redacted()
+    {
+        const string details = "Version: 2.5 (41)\nABI: arm64-v8a\nSplits: config.he\n\n"
+            + "Uncaught exception in thread \"main\":\njava.io.IOException: C:\\Users\\dana\\x.db for dana@example.com at 192.168.1.20 on DESKTOP-7Q2\n"
+            + "\tat a.B.c(B.java:1)\nCaused by: java.lang.Error: root\n\n"
+            + "guest abort (signal 6) on thread 7 (main)\n#0 0x1 libc.so+0x1 build-id=ab path=C:\\Users\\dana\\AppData\\Local\\Andruna\\libc.so";
+        var log = string.Join("\n", Enumerable.Range(0, 5000).Select(i => $"ts={i} level=info event=tick n={i}"));
+
+        ReportPayload Build(bool includeLog) => ReportPayloadBuilder.Build(SendKind.Crash, "com.example.notes", "0.1.0", "10.0.26100.0", "X64", "en-US",
+            string.Empty, "Exit code: 0xE0A00086\nfdsan", 0xE0A00086, "fdsan", log, includeLog, Pc, details: details);
+
+        var p = Build(true);
+        Assert.StartsWith("Version: 2.5 (41)\nABI: arm64-v8a\nSplits: config.he\n", p.Log, StringComparison.Ordinal);
+        Assert.Contains("Caused by: java.lang.Error: root", p.Log, StringComparison.Ordinal);
+        Assert.Contains(@"path=%USERPROFILE%\AppData\Local\Andruna\libc.so", p.Log, StringComparison.Ordinal);
+        Assert.EndsWith("event=tick n=4999", p.Log, StringComparison.Ordinal);
+        Assert.True(p.Log.Length <= ReportPayloadBuilder.MaxLog);
+
+        // Without the log the crash still says what it can.
+        var q = Build(false);
+        Assert.Equal(string.Empty, q.Log);
+        Assert.Contains("Caused by: java.lang.Error: root", q.Crash, StringComparison.Ordinal);
+        Assert.DoesNotContain("event=tick", q.ToJson(), StringComparison.Ordinal);
+
+        foreach (var secret in new[] { "dana", "DESKTOP-7Q2", "example.com", "192.168.1.20" })
+        {
+            Assert.DoesNotContain(secret, p.ToJson() + p.Preview() + q.ToJson(), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public void Payload_DetailsAndCrash_AreCut_AtTheirEnd()
+    {
+        var details = "first\n" + string.Join("\n", Enumerable.Range(0, 9000).Select(i => $"frame {i}"));
+        var p = ReportPayloadBuilder.Build(SendKind.Crash, "a.b", "0.1.0", "10", "X64", "en-US",
+            string.Empty, details, 1, "x", "the last line", includeLog: true, Pc, details: details);
+        Assert.StartsWith("first\n", p.Log, StringComparison.Ordinal);
+        Assert.Contains("... cut", p.Log, StringComparison.Ordinal);
+        Assert.EndsWith("the last line", p.Log, StringComparison.Ordinal);
+        Assert.StartsWith("first\n", p.Crash, StringComparison.Ordinal);
+        Assert.True(p.Crash.Length <= ReportPayloadBuilder.MaxCrash && p.Log.Length <= ReportPayloadBuilder.MaxLog);
+    }
+
     [Fact]
     public void Payload_WithoutTheLogTicked_HasNoLog()
     {

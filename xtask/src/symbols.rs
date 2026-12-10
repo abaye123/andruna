@@ -625,6 +625,8 @@ fn is_report_line(line: &str) -> bool {
     [
         "guest fault ",
         "host fault ",
+        "guest abort ",
+        "host abort ",
         "read from address",
         "write to address",
         "#",
@@ -704,7 +706,10 @@ pub fn parse_report(text: &str) -> Vec<Crash> {
     let mut cur: Option<Crash> = None;
     for line in report_lines(text) {
         let l = strip_prefix(&line);
-        if l.starts_with("guest fault ") || l.starts_with("host fault ") {
+        if ["guest fault ", "host fault ", "guest abort ", "host abort "]
+            .iter()
+            .any(|p| l.starts_with(p))
+        {
             crashes.extend(cur.take());
             cur = Some(Crash {
                 header: Some(l.to_string()),
@@ -1202,6 +1207,23 @@ mod tests {
         assert_eq!(c.frames.len(), 3);
         assert_eq!(c.frames[2].path.as_deref(), Some("C:\\a\\andruna-elf.exe"));
         assert_eq!(parse_report(stderr), crashes);
+    }
+
+    /// An abort's report, as a problem report carries it: the memory and
+    /// descriptor lines are no frames.
+    #[test]
+    fn aborts_are_crashes_too() {
+        let c = parse_report(
+            "guest abort (signal 6) on thread 7 (main)\n\
+             #0 0x1 libc.so+0x1 (abort+0x1) build-id=ab path=C:\\a\\libc.so\n\
+             #1 0x2 liba.so+0x2 build-id=cd path=C:\\a\\liba.so\n\
+             memory: private 3 MB\n\
+             descriptor 0: closed 1.000 s before by thread 9 (file)\n  \
+             at 0x2 libb.so+0x2 build-id=ef path=C:\\a\\libb.so\n",
+        );
+        assert_eq!(c.len(), 1, "{c:#?}");
+        assert_eq!(c[0].frames.len(), 2);
+        assert!(c[0].header.as_deref().unwrap().starts_with("guest abort "));
     }
 
     #[test]

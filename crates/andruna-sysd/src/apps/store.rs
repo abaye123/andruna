@@ -107,6 +107,13 @@ pub trait PackageStore: Send + Sync {
         Vec::new()
     }
 
+    /// What is installed, in a few lines for a report about a crash of
+    /// it: version, ABI, splits. The default: nothing.
+    fn install_facts(&self, package: &str) -> String {
+        let _ = package;
+        String::new()
+    }
+
     /// How `pkg` appears on the desktop. The default: no window.
     fn presentation(&self, pkg: &InstalledPackage) -> Presentation {
         let _ = pkg;
@@ -495,6 +502,28 @@ impl PackageStore for DatabaseStore {
 
     fn lacks_required_splits(&self, package: &str) -> bool {
         self.db.lacks_required_splits(package)
+    }
+
+    fn install_facts(&self, package: &str) -> String {
+        let Some(r) = self.db.get(package) else {
+            return String::new();
+        };
+        let splits = match r.splits.as_slice() {
+            [] => "none".to_string(),
+            s => s.join(", "),
+        };
+        let missing = if self.db.lacks_required_splits(package) {
+            " (the app asks for splits that are not installed)"
+        } else {
+            ""
+        };
+        format!(
+            "Version: {} ({})\nABI: {}\nTarget SDK: {}\nSplits: {splits}{missing}",
+            r.version_name,
+            r.version_code,
+            r.abi.as_deref().unwrap_or("none"),
+            r.target_sdk,
+        )
     }
 
     fn signers(&self, package: &str) -> Vec<String> {

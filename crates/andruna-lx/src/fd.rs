@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::errno::{Errno, SysResult};
+use crate::fd_history::Op;
 use crate::linux::fcntl::*;
 use crate::linux::stat::StatData;
 use crate::util::{self, UserBuf};
@@ -287,10 +288,15 @@ struct Entry {
 #[derive(Debug, Default)]
 pub struct FdTable {
     slots: RwLock<Vec<Option<Entry>>>,
+    /// Whether [`crate::fd_history`] keeps its operations.
+    recorded: bool,
 }
 
 /// The process's descriptor table.
-pub static FDS: FdTable = FdTable::new();
+pub static FDS: FdTable = FdTable {
+    slots: RwLock::new(Vec::new()),
+    recorded: true,
+};
 
 fn index(fd: i32) -> SysResult<usize> {
     usize::try_from(fd)
@@ -313,6 +319,13 @@ impl FdTable {
     pub const fn new() -> Self {
         Self {
             slots: RwLock::new(Vec::new()),
+            recorded: false,
+        }
+    }
+
+    fn record(&self, fd: i32, op: Op, file: &OpenFile) {
+        if self.recorded {
+            crate::fd_history::record(fd, op, file.ops().kind_name());
         }
     }
 
@@ -335,7 +348,10 @@ impl FdTable {
         if i >= slots.len() {
             slots.resize(i + 1, None);
         }
+        let of = file.clone();
         slots[i] = Some(Entry { file, cloexec });
+        drop(slots);
+        self.record(i as i32, Op::Opened, &of);
         Ok(i as i32)
     }
 
@@ -346,6 +362,7 @@ impl FdTable {
             .get_mut(i)
             .and_then(Option::take)
             .ok_or(Errno::EBADF)?;
+        self.record(fd, Op::Closed, &removed.file);
         // Closing any descriptor of a file releases the process's POSIX
         // record locks on it.
         crate::fs::locks::closing(&removed.file);
@@ -372,7 +389,7 @@ impl FdTable {
             return Err(Errno::EINVAL);
         }
         let n = index(new)?;
-        let replaced;
+        let (replaced, of);
         {
             let mut slots = util::write(&self.slots);
             let file = slots
@@ -383,11 +400,17 @@ impl FdTable {
             if n >= slots.len() {
                 slots.resize(n + 1, None);
             }
+            of = file.clone();
             replaced = slots[n].replace(Entry {
                 file,
                 cloexec: flags & O_CLOEXEC != 0,
             });
         }
+        let op = match replaced {
+            Some(_) => Op::Replaced,
+            None => Op::Opened,
+        };
+        self.record(new, op, &of);
         // Closing any descriptor of a file releases the process's POSIX
         // record locks on it, also when dup2/dup3 closes it.
         if let Some(r) = &replaced {

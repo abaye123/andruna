@@ -39,6 +39,22 @@ that before it ends the process lost its exception, and was reported as
   buttons, the report included. It does not say that the app crashed. The
   dialog message carries this as a trailing flag, written only when set, so
   older payloads are unchanged.
+- **A report can be diagnosed.** The dialog message carries, apart from
+  the reason it shows, details for a report: the app's version, ABI, target
+  SDK and splits; the whole exception with every cause (outer frames beyond
+  40 left out); the abort lines; the loader's report with the native stack
+  (module, offset, symbol, build id), the memory state, and after an fdsan
+  error the last operations on that descriptor; allocations of the host
+  that failed, with their size. The manager redacts them like everything
+  else, shows them in the review, and puts them ahead of the log lines with
+  room of their own (24,000 of the 50,000 characters), so the log cannot
+  push them out. Without the log, what fits follows the crash text. The
+  worker and its limits are unchanged.
+- **The loader unwinds.** Guest frames by their `.eh_frame`, host frames by
+  Windows' tables, the rest by frame pointers. Memory is read through the
+  kernel, so that a damaged stack ends the walk and not the report.
+- **`abort()` in host code** ends the process by signal 6 after a report,
+  not with the fast fail status 0xC0000409.
 
 ## Consequences
 - An app that ends itself after a while of use, because something it needs
@@ -48,3 +64,8 @@ that before it ends the process lost its exception, and was reported as
   launcher that only hands over to another app and then exits its process)
   gets the window although all is well. Most such apps finish their
   activity and keep their process, and are not affected.
+- Reports hold no new kind of personal data: no file contents and no
+  memory. Exception messages and paths, which the log had already, can
+  contain some and pass the same redaction.
+- Opening and closing a descriptor takes one more lock; for descriptors 0
+  to 2 also a stack walk.

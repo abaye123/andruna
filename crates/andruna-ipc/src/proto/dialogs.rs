@@ -169,6 +169,11 @@ pub struct CrashDialog {
     /// a crash, and not to be called one. Written only when set; older
     /// encoders do not know it.
     pub closed: bool,
+    /// For a report about it: the app's version, ABI and splits, the whole
+    /// exception with its causes, the native stack, the memory state. Not
+    /// shown in the dialog itself. Written only when there is any, like
+    /// `closed`.
+    pub details: String,
 }
 
 /// The question when an app opens one of the PC's cameras while the user
@@ -244,8 +249,11 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.u32(c.pid);
             body.u32(c.exit_code);
             body.str(&c.reason);
-            if c.closed {
-                body.u8(1);
+            if c.closed || !c.details.is_empty() {
+                body.u8(c.closed.into());
+            }
+            if !c.details.is_empty() {
+                body.str(&c.details);
             }
             dialog_type::CRASH
         }
@@ -286,6 +294,11 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             exit_code: b.u32()?,
             reason: b.str()?,
             closed: !b.0.is_empty() && b.bool()?,
+            details: if b.0.is_empty() {
+                String::new()
+            } else {
+                b.str()?
+            },
         }),
         dialog_type::FILE_PICKER => DialogBody::FilePicker(FilePickerDialog {
             mode: PickerMode::from_u8(b.u8()?),
@@ -517,6 +530,7 @@ mod tests {
             exit_code: 2,
             reason: String::new(),
             closed: false,
+            details: String::new(),
         });
         assert!(crash.accepts(choice::CRASH_REPORT));
         assert!(!crash.accepts(4));

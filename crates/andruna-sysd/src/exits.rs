@@ -180,6 +180,7 @@ mod tests {
             exit_code,
             status,
             signal: None,
+            details: String::new(),
             crash: crash.map(|(kind, s)| Crash {
                 kind,
                 summary: s.into(),

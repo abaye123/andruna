@@ -240,7 +240,7 @@ public sealed class DiagnosticsViewModel : ObservableObject
     /// the user's description, the crash (from the crash dialog) and, when
     /// <paramref name="includeLog"/>, the end of the service and app logs.
     /// </summary>
-    public ReportPayload BuildSendPayload(SendKind kind, string? package, string description, uint crashExitCode = 0, string? crashReason = null, bool includeLog = true, bool closed = false)
+    public ReportPayload BuildSendPayload(SendKind kind, string? package, string description, uint crashExitCode = 0, string? crashReason = null, bool includeLog = true, bool closed = false, string? crashDetails = null)
     {
         var log = includeLog && kind != SendKind.Suggestion ? SendLog() : string.Empty;
         return ReportPayloadBuilder.Build(
@@ -257,7 +257,8 @@ public sealed class DiagnosticsViewModel : ObservableObject
             log,
             includeLog,
             _redaction,
-            closed);
+            closed,
+            crashDetails);
     }
 
     /// <summary>Sends <paramref name="payload"/> to the report worker: the only connection the manager makes for reports.</summary>

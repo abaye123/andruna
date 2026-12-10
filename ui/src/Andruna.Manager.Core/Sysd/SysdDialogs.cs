@@ -82,9 +82,10 @@ public abstract record DialogBody
     /// <summary>
     /// An app process that ended abnormally (type 2), or, with
     /// <paramref name="Closed"/>, one that ended itself at once, which is
-    /// not a crash (ADR 0190).
+    /// not a crash (ADR 0190). <paramref name="Details"/> is for a report
+    /// about it: install facts, the whole exception, the native stack.
     /// </summary>
-    public sealed record Crash(uint Pid, uint ExitCode, string Reason, bool Closed = false) : DialogBody;
+    public sealed record Crash(uint Pid, uint ExitCode, string Reason, bool Closed = false, string Details = "") : DialogBody;
 
     /// <summary>
     /// A file picker for an app (type 3): the MIME types it accepts, the

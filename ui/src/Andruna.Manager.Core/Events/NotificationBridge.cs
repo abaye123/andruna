@@ -27,10 +27,10 @@ public interface IToastPresenter
 /// <summary>
 /// An app process that ended abnormally, explained for the user (P-23); with
 /// <paramref name="Closed"/>, one that ended itself at once, which is not
-/// called a crash (ADR 0190).
+/// called a crash (ADR 0190). <paramref name="Details"/> is for a report.
 /// </summary>
 public sealed record CrashReport(
-    string Package, string Label, uint Pid, uint ExitCode, string Reason, DateTimeOffset Time, string Title, string Explanation, bool Closed = false);
+    string Package, string Label, uint Pid, uint ExitCode, string Reason, DateTimeOffset Time, string Title, string Explanation, bool Closed = false, string Details = "");
 
 /// <summary>Shows the crash dialog.</summary>
 public interface ICrashPresenter
@@ -176,7 +176,7 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
         DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Min(c.TimeMs, (ulong)long.MaxValue)), strings);
 
     /// <summary>The user-facing explanation of a crash.</summary>
-    public static CrashReport Explain(string package, string label, uint pid, uint exitCode, string rawReason, DateTimeOffset time, IStrings strings, bool closed = false)
+    public static CrashReport Explain(string package, string label, uint pid, uint exitCode, string rawReason, DateTimeOffset time, IStrings strings, bool closed = false, string details = "")
     {
         var reason = rawReason.Trim();
         var explanation = closed
@@ -201,7 +201,8 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             time,
             strings.Format(closed ? "ClosedTitle" : "CrashTitle", label),
             explanation,
-            closed);
+            closed,
+            details);
     }
 
     private bool Allow(string package)
