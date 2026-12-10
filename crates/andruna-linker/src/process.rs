@@ -98,7 +98,10 @@ pub fn set_exit_hook(f: fn(i32)) {
     let _ = EXIT_HOOK.set(f);
 }
 
-/// `exit_group`: ends the process.
+/// `exit_group`: ends the process at once, as Linux does. Windows'
+/// `ExitProcess` would end the other threads wherever they are and then run
+/// the detach code of every loaded DLL (graphics drivers, WebView2), which
+/// can wait for a lock one of them held.
 pub fn exit_process(code: i32) -> ! {
     use std::io::Write as _;
     // Shared file mappings that are copies go back to their files.
@@ -115,7 +118,7 @@ pub fn exit_process(code: i32) -> ! {
     crate::profile::report();
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    std::process::exit(code & 0xff)
+    andruna_lx::terminate_process((code & 0xff) as u32)
 }
 
 #[cfg(target_arch = "x86_64")]

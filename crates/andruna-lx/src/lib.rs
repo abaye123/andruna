@@ -59,6 +59,8 @@ pub mod timer;
 mod util;
 pub mod waitq;
 
+pub use sys::thread::terminate_process;
+
 /// The user buffer type of [`fd::FileOps`], for file types defined
 /// outside lx.
 pub use util::UserBuf;
