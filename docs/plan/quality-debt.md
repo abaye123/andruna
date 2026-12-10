@@ -1027,21 +1027,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
-- **microG system packages: shortcuts of the first version** (ADR 0178) -
-  sysd reads the tier file (`system\google-tier.txt`) with its own
-  reader until part B's `gms::tier` lands, and only a test sets it
-  until part B's sign-in writes it; turning it on or off
-  reaches the framework at the system server's next start, not at once.
-  A system package can still be uninstalled through the pipe like any
-  app (Android refuses), and the manager has no way yet to open
-  microG's settings. microG is not in the CI installer job
-  (`-NoRuntime`), so the staged `microg\` is checked only by release
-  builds. Proper: the tier kept by sysd's Google services state with
-  the account (part B) and announced to a running system server, an
-  uninstall refused for system packages with its own error code, the
-  manager's Google page opening microG's settings activity, and a
-  release-like installer job. (crates/andruna-sysd/src/microg.rs,
-  crates/andruna-sysd/src/pkg.rs, installer/build.ps1, issue 20)
+- **microG is not in the CI installer job** (ADR 0178) - the job builds
+  with `-NoRuntime`, so the staged `microg\` is checked only by release
+  builds. Proper: a release-like installer job. (installer/build.ps1,
+  .github/workflows/ci.yml, issue 20)
 - **microG's check-in: the request is Andruna's, microG's profile is not
   set** - the identity reaches every framework process as `ro.product.*`
   and `ro.build.*` properties, and `checkin.rs` builds the first
@@ -1066,10 +1055,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   microG's authenticator service for new tokens, `addAccount` and
   `confirmCredentials`, and keep per-package visibility in sysd's account
   store. (gms/account-manager, ADR 0181)
-- **Scoped tokens kept without expiry** - sysd keeps the scoped tokens
-  microG issued per package until they are invalidated or the user signs
-  out; it does not track their expiry time. Proper: keep the expiry with
-  each token and drop expired ones. (gms/account-store, ADR 0181)
 
 - **Installer of record: no detection or suggestion dialog yet** (ADR
   0174) - the setting, its storage, the curated list, the exact
@@ -1312,3 +1297,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the system server's answer to both are not run with the guest. Proper:
   a framework test that turns microG off and on while the system server
   runs and checks `PackageManager` from an app. (gms/microg-default)
+- **No watchdog for an account added outside the manager's sign-in** (ADR
+  0191) - sysd bounds microG's sign-in screen only when the management app
+  opened it. The same screen opened from microG's own settings can still
+  wait without an end, and uses microG's common WebView profile. Proper: sysd treats every start of microG's sign-in
+  activity as a sign-in (its own profile, the limits, the message in a
+  dialog). (crates/andruna-sysd/src/gms/signin.rs)

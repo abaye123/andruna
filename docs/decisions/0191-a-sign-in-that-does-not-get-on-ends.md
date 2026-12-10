@@ -52,5 +52,5 @@ own, and sysd connects to nothing.
   microG window closes.
 - A connection that needs more than a minute for the check-in cannot sign
   in. The limits are in `gms::signin::Limits`.
-- An "add account" that an app or microG's own settings open outside a
-  sign-in of the management app has no watchdog.
+- The same screen opened from microG's own settings, outside a sign-in of
+  the management app, has no watchdog (quality debt).

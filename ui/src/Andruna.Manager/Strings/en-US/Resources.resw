@@ -909,6 +909,9 @@
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>The app couldn't be saved on this PC. Check that there is free disk space and try again.</value>
   </data>
+  <data name="SysdErrorSystemPackage" xml:space="preserve">
+    <value>This app is part of Andruna and is updated with it. It can't be uninstalled on its own. microG can be turned off on the Google services page.</value>
+  </data>
   <data name="SysdErrorNotPermitted" xml:space="preserve">
     <value>The service refused the request.</value>
   </data>

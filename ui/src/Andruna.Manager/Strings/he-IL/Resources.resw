@@ -909,6 +909,9 @@
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>לא ניתן היה לשמור את האפליקציה במחשב. בדקו שיש מקום פנוי בדיסק ונסו שוב.</value>
   </data>
+  <data name="SysdErrorSystemPackage" xml:space="preserve">
+    <value>האפליקציה הזו היא חלק מ-&#x2066;Andruna&#x2069; ומתעדכנת איתה. אי אפשר להסיר אותה לבד. אפשר לכבות את &#x2066;microG&#x2069; בדף של שירותי &#x2066;Google&#x2069;.</value>
+  </data>
   <data name="SysdErrorNotPermitted" xml:space="preserve">
     <value>השירות דחה את הבקשה.</value>
   </data>
