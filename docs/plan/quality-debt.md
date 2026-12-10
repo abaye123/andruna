@@ -1055,6 +1055,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   signal needs framework code in the app process (Dialog, Activity and
   Toast text). (java/services Control.java, crates/andruna-sysd,
   ui/src/Andruna.Manager, installer-of-record/code)
+- **Apps cannot install or uninstall packages** - `PackageInstaller` has
+  no sessions: `createSession` throws the documented `SecurityException`
+  for "installation services are unavailable", and `uninstall` is counted
+  as missing and sends no status. Store apps start and browse but cannot
+  install. Proper: sessions whose commit hands the APKs to sysd's installer
+  with its own confirmation by the user, and `uninstall` through sysd's
+  confirmation, each reporting Android's status to the app's
+  `IntentSender`. (PackageInstallerService, fix/reported-crashes)
+
 - **Installer of record: the guest test's APK is not committed yet** -
   `tests/installer-app` (sources and build.py) and
   `crates/andruna-sysd/tests/installer_source_app.rs` exist, but the

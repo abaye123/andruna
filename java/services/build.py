@@ -45,6 +45,7 @@ INTERFACES = [
     "android.app.IActivityTaskManager",
     "android.app.IActivityClientController",
     "android.content.pm.IPackageManager",
+    "android.content.pm.IPackageInstaller",
     "android.view.IWindowManager",
     "android.view.IWindowSession",
     "android.hardware.display.IDisplayManager",
