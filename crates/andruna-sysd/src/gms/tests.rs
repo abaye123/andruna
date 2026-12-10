@@ -3,6 +3,7 @@
 //! microG: ADR 0180).
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Condvar, Mutex};
 
 use super::*;
 
@@ -564,45 +565,77 @@ fn a_page_that_does_not_start_fails_the_sign_in() {
     let _ = std::fs::remove_dir_all(&f.dir);
 }
 
-/// microG's screen, made up: a window flag, starts and stops counted.
+/// microG's screen, made up: the windows that are open (a number each),
+/// starts and stops counted.
+#[derive(Default)]
 struct FakeScreen {
-    open: Arc<std::sync::atomic::AtomicBool>,
-    starts: Arc<AtomicU32>,
-    stops: Arc<AtomicU32>,
+    windows: Mutex<Vec<u64>>,
+    closed: Condvar,
+    starts: AtomicU32,
+    stops: AtomicU32,
     profile: PathBuf,
 }
 
-fn screen(f: &Fixture, opens: bool) -> (FakeScreen, signin::Screen) {
-    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let starts = Arc::new(AtomicU32::new(0));
-    let stops = Arc::new(AtomicU32::new(0));
-    let profile = f.dir.join("data").join(MICROG_PACKAGE).join("webview2");
-    let (o1, o2, o3) = (open.clone(), open.clone(), open.clone());
-    let (s1, s2) = (starts.clone(), stops.clone());
+impl FakeScreen {
+    /// The user closes the window, or microG does.
+    fn close(&self) {
+        self.windows.lock().unwrap().clear();
+        self.closed.notify_all();
+    }
+
+    fn open(&self) -> bool {
+        !self.windows.lock().unwrap().is_empty()
+    }
+}
+
+/// A screen whose activity opens a window (`opens`) or ends before it has
+/// one; `started` runs once the window is open, before sysd hears of it.
+fn screen_with(
+    f: &Fixture,
+    opens: bool,
+    started: impl Fn(&FakeScreen) + Send + Sync + 'static,
+) -> (Arc<FakeScreen>, signin::Screen) {
+    let fake = Arc::new(FakeScreen {
+        profile: f
+            .dir
+            .join("data")
+            .join(MICROG_PACKAGE)
+            .join(andruna_ipc::host::SIGN_IN_WEBVIEW_PROFILE),
+        ..Default::default()
+    });
+    let (a, b, c) = (fake.clone(), fake.clone(), fake.clone());
     let s = signin::Screen {
         start: Box::new(move || {
-            s1.fetch_add(1, Ordering::SeqCst);
+            let n = u64::from(a.starts.fetch_add(1, Ordering::SeqCst)) + 1;
             if opens {
-                o1.store(true, Ordering::SeqCst);
+                a.windows.lock().unwrap().push(n);
+                started(&a);
             }
-            Ok(())
+            Ok(opens.then_some(n))
         }),
-        open: Box::new(move || o2.load(Ordering::SeqCst)),
+        wait_closed: Box::new(move |w| {
+            let g = b.windows.lock().unwrap();
+            let _gone = b.closed.wait_while(g, |v| v.contains(&w)).unwrap();
+        }),
         stop: Box::new(move || {
-            s2.fetch_add(1, Ordering::SeqCst);
-            o3.store(false, Ordering::SeqCst);
+            c.stops.fetch_add(1, Ordering::SeqCst);
+            c.close();
         }),
-        profile: profile.clone(),
+        profile: fake.profile.clone(),
     };
-    (
-        FakeScreen {
-            open,
-            starts,
-            stops,
-            profile,
-        },
-        s,
-    )
+    (fake, s)
+}
+
+fn screen(f: &Fixture, opens: bool) -> (Arc<FakeScreen>, signin::Screen) {
+    screen_with(f, opens, |_| {})
+}
+
+fn wait_gone(path: &Path) -> bool {
+    let until = Instant::now() + Duration::from_secs(20);
+    while path.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    !path.exists()
 }
 
 fn wait_for(f: &Fixture, what: impl Fn(&GoogleAccountState) -> bool) -> GoogleAccountState {
@@ -639,7 +672,7 @@ fn closing_microgs_screen_cancels_and_throws_the_profile_away() {
     assert!(!old.exists());
     let during = cookie(&fake.profile);
     // The user closes the window.
-    fake.open.store(false, Ordering::SeqCst);
+    fake.close();
     let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
     assert_eq!(st.outcome, SignInOutcome::Cancelled);
     assert_eq!(st.tier, tiers::NONE);
@@ -660,12 +693,8 @@ fn a_sign_in_that_adds_the_account_stays_signed_in_when_the_screen_closes() {
     let during = cookie(&fake.profile);
     // microG adds the account, then finishes its screen.
     add(&f.google).unwrap();
-    fake.open.store(false, Ordering::SeqCst);
-    let until = Instant::now() + Duration::from_secs(20);
-    while during.exists() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(!during.exists());
+    fake.close();
+    assert!(wait_gone(&during));
     let st = f.google.state();
     assert_eq!(st.outcome, SignInOutcome::SignedIn);
     assert_eq!(st.tier, tiers::MICROG);
@@ -676,14 +705,13 @@ fn a_sign_in_that_adds_the_account_stays_signed_in_when_the_screen_closes() {
 fn a_screen_that_never_opens_fails_the_sign_in() {
     let f = fixture_off("screen-never");
     let (fake, s) = screen(&f, false);
-    f.google
-        .set_driver(Arc::new(signin::MicrogSignIn::with_open_timeout(
-            s,
-            Arc::downgrade(&f.google),
-            Duration::from_millis(300),
-        )));
-    f.google.begin_sign_in();
-    let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
+    f.google.set_driver(Arc::new(signin::MicrogSignIn::new(
+        s,
+        Arc::downgrade(&f.google),
+    )));
+    // Known at once: no time limit passes first.
+    let st = f.google.begin_sign_in();
+    assert_eq!(st.sign_in, SignInState::Idle);
     assert_eq!(st.outcome, SignInOutcome::Failed);
     assert_eq!(st.message, "microG's sign-in screen did not open");
     assert_eq!(st.tier, tiers::NONE);
@@ -704,14 +732,115 @@ fn cancelling_from_the_manager_closes_microgs_screen() {
     let during = cookie(&fake.profile);
     let st = f.google.cancel_sign_in();
     assert_eq!(st.outcome, SignInOutcome::Cancelled);
-    let until = Instant::now() + Duration::from_secs(20);
-    while (fake.open.load(Ordering::SeqCst) || during.exists()) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(!fake.open.load(Ordering::SeqCst), "microG is stopped");
-    assert!(!during.exists());
+    assert!(wait_gone(&during));
+    assert!(!fake.open(), "microG is stopped");
     // The watcher of the cancelled run reports nothing more.
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(f.google.state().outcome, SignInOutcome::Cancelled);
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+/// The window may close before anything looks at it: the end is still seen
+/// and the profile deleted.
+#[test]
+fn a_screen_that_closes_at_once_ends_the_sign_in() {
+    let f = fixture_off("screen-blink");
+    let (fake, s) = screen_with(&f, true, |fake| {
+        cookie(&fake.profile);
+        fake.close();
+    });
+    f.google.set_driver(Arc::new(signin::MicrogSignIn::new(
+        s,
+        Arc::downgrade(&f.google),
+    )));
+    f.google.begin_sign_in();
+    let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
+    assert_eq!(st.outcome, SignInOutcome::Cancelled);
+    assert!(!fake.profile.exists(), "the sign-in's cookies are deleted");
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+/// WebView2's browser process ends after microG's and holds its files
+/// until then.
+#[test]
+fn a_profile_still_in_use_is_deleted_when_it_is_free() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = fixture_off("screen-busy");
+    let (fake, s) = screen(&f, true);
+    f.google.set_driver(Arc::new(signin::MicrogSignIn::new(
+        s,
+        Arc::downgrade(&f.google),
+    )));
+    f.google.begin_sign_in();
+    let during = cookie(&fake.profile);
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&during)
+        .unwrap();
+    let browser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        drop(held);
+    });
+    fake.close();
+    let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
+    assert_eq!(st.outcome, SignInOutcome::Cancelled);
+    assert!(!fake.profile.exists(), "the sign-in's cookies are deleted");
+    browser.join().unwrap();
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+/// The end of a cancelled sign-in does not stop the next one's screen or
+/// empty its profile.
+#[test]
+fn a_sign_in_right_after_a_cancelled_one_keeps_its_screen() {
+    let f = fixture_off("screen-again");
+    let (fake, s) = screen(&f, true);
+    f.google.set_driver(Arc::new(signin::MicrogSignIn::new(
+        s,
+        Arc::downgrade(&f.google),
+    )));
+    for _ in 0..20 {
+        f.google.begin_sign_in();
+        f.google.cancel_sign_in();
+    }
+    f.google.begin_sign_in();
+    let during = cookie(&fake.profile);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(fake.open(), "the last sign-in's screen stays open");
+    assert!(during.exists());
+    assert_eq!(f.google.state().sign_in, SignInState::Running);
+    fake.close();
+    let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
+    assert_eq!(st.outcome, SignInOutcome::Cancelled);
+    assert!(!during.exists());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+/// sysd ended while the screen was open: its next start deletes the
+/// profile.
+#[test]
+fn a_profile_left_by_an_earlier_sysd_is_deleted_at_the_start() {
+    let f = fixture("screen-left");
+    let (fake, s) = screen(&f, true);
+    cookie(&fake.profile);
+    // Up to 0.1.0-alpha.3 the sign-in shared microG's common profile.
+    let shared = f.dir.join("webview2");
+    cookie(&shared);
+    let done = f.dir.join("system").join("done");
+    let d = signin::MicrogSignIn::new(s, Arc::downgrade(&f.google));
+    d.clear_left_over(&shared, &done);
+    assert!(wait_gone(&fake.profile));
+    assert!(wait_gone(&shared));
+    // Only once: from now on it is the profile of microG's other WebViews.
+    let until = Instant::now() + Duration::from_secs(20);
+    while !done.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cookie(&shared);
+    cookie(&fake.profile);
+    d.clear_left_over(&shared, &done);
+    assert!(wait_gone(&fake.profile));
+    assert!(shared.exists());
     let _ = std::fs::remove_dir_all(&f.dir);
 }

@@ -549,7 +549,12 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
     layout.install_with(&[], &mounts)?;
     connect_window(a.window.as_deref())?;
     if matches!(a.entry, Entry::Framework { .. }) {
-        crate::configure_webview(Path::new(&a.data_dir));
+        let profile = if a.google_sign_in {
+            host::SIGN_IN_WEBVIEW_PROFILE
+        } else {
+            host::WEBVIEW_PROFILE
+        };
+        crate::configure_webview(Path::new(&a.data_dir), profile);
     }
     if matches!(a.entry, Entry::System) {
         // sysd passes the system server its broker channel and the files
@@ -615,6 +620,7 @@ mod tests {
             mounts: vec![],
             properties: vec!["servicemanager.ready=true".into()],
             local_proxies: vec![],
+            google_sign_in: false,
         }
     }
 

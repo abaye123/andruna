@@ -251,6 +251,11 @@ impl GoogleServices {
             || self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running
     }
 
+    /// Whether a sign-in runs.
+    pub fn signing_in(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running
+    }
+
     fn google_account(&self) -> Option<Account> {
         self.store
             .accounts()

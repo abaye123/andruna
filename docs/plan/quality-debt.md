@@ -1059,12 +1059,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `avatar_png`; the account store keeps no picture yet. Proper: microG
   hands the picture it fetched to sysd with the account (user data), and
   sysd answers it. (gms/account-store, ADR 0181)
-- **Sign-in end found by polling microG's task window** - sysd checks
-  every 200 ms whether microG's task window is open to learn that the
-  sign-in screen closed, and deletes microG's whole WebView2 profile (not
-  only the sign-in's). Proper: the window manager tells sysd when a task
-  closes, and the sign-in gets a WebView2 profile of its own that microG's
-  other WebViews do not share. (gms/sign-in, ADR 0180)
 - **Account manager without authenticator sessions** - the system
   server's `account` service answers `getAuthToken` only with a token
   microG already issued for the calling app, and grants no account
@@ -1318,11 +1312,3 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the system server's answer to both are not run with the guest. Proper:
   a framework test that turns microG off and on while the system server
   runs and checks `PackageManager` from an app. (gms/microg-default)
-- **Google sign-in test that failed once** -
-  `gms::tests::a_sign_in_that_adds_the_account_stays_signed_in_when_the_screen_closes`
-  failed once in eight runs (2026-12-10, while other builds loaded the PC):
-  the sign-in's browser profile was still there 20 s after microG's screen
-  closed. Not investigated: the test or the product may miss the end of the
-  sign-in, and then its cookies stay on disk until the next sign-in.
-  Proper: find which, and make the deletion certain.
-  (crates/andruna-sysd/src/gms/tests.rs, crates/andruna-sysd/src/gms)

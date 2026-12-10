@@ -485,6 +485,8 @@ pub struct FrameworkStart<'a> {
     /// Pairs the app's `attachApplication` with the system server's
     /// pending launch.
     pub start_seq: u64,
+    /// The process shows the Google sign-in (ADR 0180).
+    pub google_sign_in: bool,
 }
 
 /// The data directory's guest tree and temporary directory.
@@ -559,6 +561,7 @@ fn attach_for(
             p
         }),
         local_proxies: crate::proxy::local_endpoints(),
+        google_sign_in: fw.is_some_and(|f| f.google_sign_in),
     }
 }
 

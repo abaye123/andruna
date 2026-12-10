@@ -876,12 +876,12 @@ fn webview_parent(
     }
 }
 
-/// The app's WebViews (ADR 0116): their WebView2 profile in the
-/// package's data directory, their windows children of the task window:
+/// The app's WebViews (ADR 0116): their WebView2 profile in the folder
+/// `profile` of the package's data directory, their windows children of the task window:
 /// created in it when this process owns the window (`window_owner =
 /// "app"`, ADR 0172), adopted into it through the compositor connection
 /// when sysd does (top-level windows without either).
-pub fn configure_webview(data_dir: &Path) {
+pub fn configure_webview(data_dir: &Path, profile: &str) {
     let own = OWN_WINDOW.get().copied();
     let adopter = COMPOSITOR.get().filter(|_| own.is_none()).map(|_| {
         Box::new(|hwnd: isize| {
@@ -897,7 +897,7 @@ pub fn configure_webview(data_dir: &Path) {
         }));
     }
     andruna_webview::configure(andruna_webview::Config {
-        user_data: data_dir.join("webview2"),
+        user_data: data_dir.join(profile),
         parent: webview_parent(own, adopter),
     });
 }

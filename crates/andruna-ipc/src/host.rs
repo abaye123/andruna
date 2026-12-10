@@ -41,7 +41,15 @@ use std::io::{self, Read, Write};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 4;
+pub const HOST_PROTOCOL_VERSION: u16 = 5;
+
+/// The folder in a package's data directory with its WebViews' profile
+/// (WebView2's user data folder).
+pub const WEBVIEW_PROFILE: &str = "webview2";
+
+/// The same for the Google sign-in's WebView ([`Attach::google_sign_in`]):
+/// sysd deletes it when the sign-in ends.
+pub const SIGN_IN_WEBVIEW_PROFILE: &str = "webview2-sign-in";
 
 /// Longest crash summary, in bytes.
 pub const MAX_SUMMARY: usize = 8192;
@@ -159,6 +167,9 @@ pub struct Attach {
     /// to through sysd (`ip:port`, `[ip6]:port`): the proxy Windows is
     /// configured to use when it runs on this PC (ADR 0148).
     pub local_proxies: Vec<String>,
+    /// The process shows the Google sign-in (ADR 0180): its WebViews use
+    /// [`SIGN_IN_WEBVIEW_PROFILE`].
+    pub google_sign_in: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -451,6 +462,7 @@ impl ToHost {
                 }
                 w.strs(&a.properties);
                 w.strs(&a.local_proxies);
+                w.u8(u8::from(a.google_sign_in));
                 w.0
             }
         }
@@ -541,6 +553,7 @@ impl ToHost {
                 }
                 let properties = r.strs()?;
                 let local_proxies = r.strs()?;
+                let google_sign_in = r.bool()?;
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -556,6 +569,7 @@ impl ToHost {
                     mounts,
                     properties,
                     local_proxies,
+                    google_sign_in,
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -725,6 +739,7 @@ mod tests {
             }],
             properties: vec!["servicemanager.ready=true".into()],
             local_proxies: vec!["127.0.0.1:8888".into(), "[::1]:8888".into()],
+            google_sign_in: boot,
         }))
     }
 
