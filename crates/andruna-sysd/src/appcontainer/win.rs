@@ -935,11 +935,17 @@ pub fn wait_process(process: &OwnedHandle, ms: u32) -> io::Result<Option<u32>> {
     }
 }
 
-/// Ends the process with `code`.
+/// Ends the process with `code`. Its priority is raised first: its threads
+/// end on their own time slices, which those of a low priority can wait
+/// for many seconds on a busy PC.
 pub fn terminate(process: &OwnedHandle, code: u32) {
-    use windows::Win32::System::Threading::TerminateProcess;
-    // SAFETY: a process handle this process owns.
+    use windows::Win32::System::Threading::{
+        HIGH_PRIORITY_CLASS, SetPriorityClass, TerminateProcess,
+    };
+    // SAFETY: a process handle this process owns. A refused priority
+    // changes nothing.
     unsafe {
+        let _ = SetPriorityClass(HANDLE(process.as_raw_handle()), HIGH_PRIORITY_CLASS);
         let _ = TerminateProcess(HANDLE(process.as_raw_handle()), code);
     }
 }
