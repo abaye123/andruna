@@ -10,7 +10,8 @@
 //! Apps share Windows' network stack and its routes, so what they have is
 //! the network Windows routes internet traffic through. When that is a VPN,
 //! the network that carries it is listed too, as Android lists a VPN's
-//! underlying network. [`Tracker`] gives each network an id, as Android's
+//! underlying network. The PC's Wi-Fi adapter is followed beside the
+//! networks, connected or not ([`crate::wifi`]). [`Tracker`] gives each network an id, as Android's
 //! connectivity service does: a network that went away and came back, or one
 //! on another adapter, is a new network.
 //!
@@ -22,6 +23,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::wifi::WifiState;
 use crate::{info, warn};
 
 pub mod win;
@@ -79,6 +81,17 @@ pub struct Snapshot {
     pub links: Vec<Link>,
     /// Every adapter that is connected and has a default gateway.
     pub connected: Vec<u64>,
+    /// The Wi-Fi adapter, used or not (ADR 0124).
+    pub wifi: WifiState,
+}
+
+/// What a [`Monitor`] tells its listener.
+#[derive(Clone, Copy, Debug)]
+pub enum Change<'a> {
+    /// The Wi-Fi adapter's state. Told before the networks of the same
+    /// change: an app that hears of a Wi-Fi network finds its address.
+    Wifi(&'a WifiState),
+    Networks(&'a [Network]),
 }
 
 /// Where the state comes from: Windows, or a script in tests.
@@ -289,22 +302,26 @@ pub const SETTLE: Duration = Duration::from_millis(250);
 /// and at the latest this long after the first.
 pub const LONGEST: Duration = Duration::from_millis(1000);
 
-/// Follows a [`Source`] and tells a listener the networks apps have.
+#[derive(Default)]
+struct State {
+    tracker: Tracker,
+    wifi: WifiState,
+}
+
+/// Follows a [`Source`] and tells a listener the networks apps have and the
+/// Wi-Fi adapter's state.
 pub struct Monitor {
     source: Arc<dyn Source>,
-    tracker: Mutex<Tracker>,
+    state: Mutex<State>,
     signal: Arc<Signal>,
     watch: Mutex<Option<Box<dyn Send>>>,
 }
 
 impl Monitor {
-    /// Reads the state and follows it: `listener` gets each list of
-    /// networks ([`Tracker::update`]) on the monitor's thread. Without
+    /// Reads the state and follows it: `listener` gets each change (the
+    /// lists of networks are [`Tracker::update`]'s) on the monitor's thread. Without
     /// notifications (logged) the state stays the one read here.
-    pub fn start(
-        source: Arc<dyn Source>,
-        listener: impl Fn(&[Network]) + Send + 'static,
-    ) -> Arc<Self> {
+    pub fn start(source: Arc<dyn Source>, listener: impl Fn(Change) + Send + 'static) -> Arc<Self> {
         let signal = Arc::new(Signal::default());
         // Watched before it is read: no change falls in between.
         let watch = source
@@ -313,15 +330,16 @@ impl Monitor {
             .ok();
         let m = Arc::new(Self {
             source,
-            tracker: Mutex::default(),
+            state: Mutex::default(),
             signal,
             watch: Mutex::new(watch),
         });
         {
-            let state = m.source.read();
-            let mut t = m.tracker();
-            t.update(&state);
-            log(t.networks(), "start");
+            let now = m.source.read();
+            let mut s = lock(&m.state);
+            s.wifi = now.wifi;
+            s.tracker.update(&now);
+            log(s.tracker.networks(), "start");
         }
         let (signal, me) = (m.signal.clone(), Arc::downgrade(&m));
         let spawned = std::thread::Builder::new()
@@ -329,14 +347,18 @@ impl Monitor {
             .spawn(move || {
                 while signal.wait_settled(SETTLE, LONGEST) {
                     let Some(m) = me.upgrade() else { return };
-                    let state = m.source.read();
+                    let now = m.source.read();
                     // Told with the lock held, so that a system server
                     // that starts now (`with_current`) gets the lists in
                     // order.
-                    let mut t = m.tracker();
-                    for networks in t.update(&state) {
+                    let mut s = lock(&m.state);
+                    if s.wifi != now.wifi {
+                        s.wifi = now.wifi;
+                        listener(Change::Wifi(&s.wifi));
+                    }
+                    for networks in s.tracker.update(&now) {
                         log(&networks, "change");
-                        listener(&networks);
+                        listener(Change::Networks(&networks));
                     }
                 }
             });
@@ -346,13 +368,11 @@ impl Monitor {
         m
     }
 
-    fn tracker(&self) -> MutexGuard<'_, Tracker> {
-        lock(&self.tracker)
-    }
-
-    /// Calls `f` with the networks now; no change is told meanwhile.
-    pub fn with_current<R>(&self, f: impl FnOnce(&[Network]) -> R) -> R {
-        f(self.tracker().networks())
+    /// Calls `f` with the Wi-Fi adapter and the networks now; no change is
+    /// told meanwhile.
+    pub fn with_current<R>(&self, f: impl FnOnce(&WifiState, &[Network]) -> R) -> R {
+        let s = lock(&self.state);
+        f(&s.wifi, s.tracker.networks())
     }
 }
 
@@ -404,6 +424,7 @@ mod tests {
         Snapshot {
             links,
             connected: connected.to_vec(),
+            ..Default::default()
         }
     }
 
@@ -488,6 +509,53 @@ mod tests {
              100 internet unmetered home wifi eth0 1500 192.168.1.7/24,fe80::1/64 \
              192.168.1.1 192.168.1.1 lan\n"
         );
+    }
+
+    /// A source whose state the test sets.
+    #[derive(Default)]
+    struct Script(Mutex<(Snapshot, Option<Arc<Signal>>)>);
+
+    impl Source for Script {
+        fn read(&self) -> Snapshot {
+            lock(&self.0).0.clone()
+        }
+
+        fn watch(&self, changed: Arc<Signal>) -> std::io::Result<Box<dyn Send>> {
+            lock(&self.0).1 = Some(changed);
+            Ok(Box::new(()))
+        }
+    }
+
+    #[test]
+    fn the_wifi_adapter_is_followed_without_a_network_change() {
+        use crate::wifi::Link as Adapter;
+        let pc = Arc::new(Script::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let m = Monitor::start(pc.clone(), move |c| {
+            let _ = tx.send(match c {
+                Change::Wifi(w) => format!("{:?}", w.link),
+                Change::Networks(n) => format!("{} networks", n.len()),
+            });
+        });
+        assert_eq!(m.with_current(|w, _| w.link), Adapter::Absent);
+        let set = |adapter, links: Vec<Link>| {
+            let mut s = lock(&pc.0);
+            s.0 = state(links, &[]);
+            s.0.wifi.link = adapter;
+            s.1.as_ref().unwrap().raise();
+        };
+        let next = || rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        // Plugged in, connected (the adapter first), removed.
+        set(Adapter::Disconnected, vec![]);
+        assert_eq!(next(), "Disconnected");
+        assert_eq!(m.with_current(|w, _| w.link), Adapter::Disconnected);
+        set(Adapter::Connected, vec![link(1, Transport::Wifi)]);
+        assert_eq!([next(), next()], ["Connected", "1 networks"]);
+        set(Adapter::Absent, vec![]);
+        assert_eq!([next(), next()], ["Absent", "0 networks"]);
+        // The same state again is no change.
+        set(Adapter::Absent, vec![]);
+        assert!(rx.recv_timeout(SETTLE * 4).is_err());
     }
 
     #[test]

@@ -354,6 +354,7 @@ fn snapshot(
     let mut s = Snapshot {
         links: Vec::new(),
         connected: connected.iter().map(|a| a.luid).collect(),
+        ..Default::default()
     };
     let link = |a: &Adapter, h: Hint, level: Level| Link {
         adapter: a.luid,
@@ -407,7 +408,7 @@ impl Source for WindowsNetwork {
         let adapters = adapters()
             .inspect_err(|e| crate::warn!("network_adapters_failed", error = e))
             .unwrap_or_default();
-        snapshot(
+        let s = snapshot(
             &adapters,
             internet_route(),
             hint_of_pc(),
@@ -417,7 +418,11 @@ impl Source for WindowsNetwork {
                 dialed_vpn: &dialed_vpn,
             },
             &mut lock(&self.names),
-        )
+        );
+        Snapshot {
+            wifi: crate::wifi::state(),
+            ..s
+        }
     }
 
     fn watch(&self, changed: Arc<Signal>) -> io::Result<Box<dyn Send>> {

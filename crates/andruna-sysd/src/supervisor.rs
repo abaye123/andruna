@@ -553,7 +553,7 @@ impl Supervisor {
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
-        let _ = self.network().with_current(|n| server.networks_changed(n));
+        let _ = self.network().with_current(|w, n| server.network_now(w, n));
         // The launched activity's window attributes go to its task window;
         // the system server gets the window's monitor and configuration
         // back before it launches the activity (ADR 0088).
@@ -741,7 +741,7 @@ impl Supervisor {
         *fw.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
         // Network changes reach it from here on; one since its first lines
         // is in this one (the same networks again change nothing).
-        let _ = self.network().with_current(|n| server.networks_changed(n));
+        let _ = self.network().with_current(|w, n| server.network_now(w, n));
         self.wire_locales();
         let _ = server.locales_changed(&crate::locales::current());
         if !server.wait_ready(framework::READY_TIMEOUT) {
@@ -2000,9 +2000,9 @@ impl Supervisor {
                 .clone()
                 .unwrap_or_else(|| Arc::new(crate::network::win::WindowsNetwork::default()));
             let me = Arc::downgrade(self);
-            crate::network::Monitor::start(source, move |networks| {
+            crate::network::Monitor::start(source, move |change| {
                 if let Some(s) = me.upgrade().and_then(|s| s.system_server()) {
-                    let _ = s.networks_changed(networks);
+                    let _ = s.network_changed(change);
                 }
             })
         })

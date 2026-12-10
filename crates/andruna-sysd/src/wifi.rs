@@ -1,6 +1,8 @@
 //! The PC's Wi-Fi adapter for the system server's `wifi` service (ADR 0124):
 //! whether there is one, whether it is connected, and its IPv4 address.
-//! sysd sends it as the `wifi` control line when the system server starts.
+//! sysd sends it as the `wifi` control line when the system server starts
+//! and when it changes: [`crate::network`] follows it with the network, so
+//! an adapter that is plugged in or removed is noticed.
 //!
 //! An adapter that is present but not connected may have its radio on or
 //! off; Andruna does not read the radio state, and the service reports it
@@ -8,16 +10,17 @@
 
 use std::net::Ipv4Addr;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Link {
     /// No Wi-Fi adapter.
+    #[default]
     Absent,
     /// An adapter that is not connected (radio on or off).
     Disconnected,
     Connected,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WifiState {
     pub link: Link,
     /// The connected adapter's IPv4 address.
