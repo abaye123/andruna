@@ -48,6 +48,9 @@ public final class LifecycleTest {
         boolean held;
         int results;
         int config;
+        /** What it asks of the window, 0 for nothing; and when it did while resumed. */
+        int shape;
+        long reshapedAt = -Lifecycle.RESHAPE_INTERVAL_MS;
         /** Asked the window for its configuration; answered when 0. */
         long until;
         boolean asked;
@@ -74,6 +77,9 @@ public final class LifecycleTest {
         int config;
         boolean relaunches;
         boolean configured = true;
+        /** What the window was asked for last, and how often. */
+        int windowShape;
+        int asks;
 
         Act start(String name) {
             Act a = new Act(name);
@@ -168,15 +174,48 @@ public final class LifecycleTest {
         }
 
         @Override
+        public boolean shapesWindow(Act a) {
+            return a.opaque || a.shape != 0;
+        }
+
+        /** The window gets another shape, and with it another configuration. */
+        private void shape(int wanted) {
+            asks++;
+            if (windowShape != wanted) {
+                windowShape = wanted;
+                config++;
+            }
+        }
+
+        @Override
         public long prepare(Act a, long at) {
+            int wanted = lifecycle.shaping(stack).shape;
             if (a.life.state() != State.INITIALIZING) {
+                if (windowShape != wanted) {
+                    shape(wanted);
+                }
                 return 0;
             }
             if (!a.asked) {
                 a.asked = true;
                 a.until = configured ? 0 : at + 2000;
+                shape(wanted);
             }
             return at >= a.until ? 0 : a.until;
+        }
+
+        @Override
+        public long reshape(Act a, long at) {
+            int wanted = lifecycle.shaping(stack).shape;
+            if (windowShape == wanted) {
+                return ActivityLife.NEVER;
+            }
+            if (at < a.reshapedAt + Lifecycle.RESHAPE_INTERVAL_MS) {
+                return a.reshapedAt + Lifecycle.RESHAPE_INTERVAL_MS;
+            }
+            a.reshapedAt = at;
+            shape(wanted);
+            return ActivityLife.NEVER;
         }
 
         @Override
@@ -534,6 +573,55 @@ public final class LifecycleTest {
         check(a.life.state() == State.STARTED_LAUNCH, "and goes on without it");
     }
 
+    private static void orientation() {
+        Sim s = running("a");
+        Act a = s.stack.get(0);
+        a.shape = 1;
+        s.reconcile();
+        s.run();
+        same(s.log, "a.config1");
+        // Another one on top that asks for nothing: the whole window, and
+        // the letterbox again when it goes, before the first one resumes.
+        Act b = s.start("b");
+        s.run();
+        check(s.windowShape == 0 && b.config == 2, "b has the whole window");
+        s.log.clear();
+        s.finish(b);
+        s.run();
+        check(s.windowShape == 1 && a.config == 3, "a has its shape again");
+        check(s.log.indexOf("a.config3") < s.log.indexOf("a.resume"), "in order: " + s.log);
+        // A translucent one without a wish leaves the window as it is.
+        Act t = new Act("t");
+        t.opaque = false;
+        s.stack.add(t);
+        s.reconcile();
+        s.run();
+        check(s.windowShape == 1, "still a's");
+        t.shape = 2;
+        s.reconcile();
+        s.run();
+        check(s.windowShape == 2, "the one on top decides when it asks");
+        s.finish(t);
+        s.run();
+        check(s.windowShape == 1, "and a again");
+        // Asking again and again: one change at once, then one per interval.
+        s.pass(Lifecycle.RESHAPE_INTERVAL_MS);
+        int asks = s.asks;
+        for (int i = 0; i < 101; i++) {
+            a.shape = a.shape == 1 ? 2 : 1;
+            s.reconcile();
+            s.run();
+        }
+        check(s.asks == asks + 1 && s.windowShape == 2, "one change: " + (s.asks - asks));
+        a.shape = 1;
+        s.reconcile();
+        check(s.asks == asks + 1, "the next one waits");
+        s.pass(Lifecycle.RESHAPE_INTERVAL_MS);
+        s.run();
+        check(s.asks == asks + 2 && s.windowShape == 1, "the last wish counts");
+        check(s.next == ActivityLife.NEVER, "and nothing is left to do");
+    }
+
     private static void releasedInstance() {
         Sim s = running("a", "b");
         Act a = s.stack.get(0);
@@ -560,7 +648,13 @@ public final class LifecycleTest {
             int failures = sFailures;
             s.start("0");
             for (int i = 1; i < 40; i++) {
-                switch (r.nextInt(8)) {
+                switch (r.nextInt(9)) {
+                    case 8:
+                        if (!s.stack.isEmpty()) {
+                            s.stack.get(r.nextInt(s.stack.size())).shape = r.nextInt(3);
+                            s.reconcile();
+                        }
+                        break;
                     case 0:
                         Act n = new Act("" + i);
                         n.opaque = r.nextInt(3) != 0;
@@ -635,6 +729,7 @@ public final class LifecycleTest {
         windowStates();
         held();
         handoff();
+        orientation();
         silentApp();
         neverIdle();
         close();

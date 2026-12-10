@@ -133,6 +133,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         long prepareUntil;
         /** The configuration lines received when the window was asked. */
         int configsSeen;
+        /** When its changed window attributes went to the window last, while it was resumed. */
+        long reshapedAt = -Lifecycle.RESHAPE_INTERVAL_MS;
         /** What the activity has: its process's global configuration and its override. */
         Configuration global;
         Configuration override;
@@ -174,6 +176,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Map<IBinder, ActivityRecord> mActivities = new HashMap<>();
     /** The back stacks; with {@code this} held. */
     private final Tasks<ActivityRecord> mTasks = new Tasks<>();
+    /** The window attributes sysd got last for each process's window, by pid. */
+    private final Map<Integer, String> mWindowAttributes = new HashMap<>();
     /** The processes whose last activity is gone and whose window closes, by pid. */
     private final Set<Integer> mEmptied = new HashSet<>();
     /** The processes whose window the user closed, by pid. */
@@ -651,21 +655,62 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
 
         @Override
+        public boolean shapesWindow(ActivityRecord r) {
+            return r.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_BEHIND
+                    && (r.opaque || !orientation(r.requestedOrientation).equals(UNSPECIFIED));
+        }
+
+        /** What the window of {@code r}'s process should have now. */
+        private String wantedAttributes(ActivityRecord r) {
+            ActivityRecord a = mLifecycle.shaping(
+                    mTasks.stack(r.component.getPackageName(), r.pid));
+            return windowAttributes(a != null ? a : r);
+        }
+
+        private void askWindow(ActivityRecord r, String attributes) {
+            mWindowAttributes.put(r.pid, attributes);
+            Control.reply("activity " + r.component.getPackageName() + " " + attributes);
+        }
+
+        @Override
         public long prepare(ActivityRecord r, long now) {
-            if (r.life.state() != ActivityLife.State.INITIALIZING) {
-                return 0;
-            }
             // The window takes the activity's attributes first, so the
-            // activity starts with its window's configuration.
+            // activity starts with its window's configuration. One that
+            // comes back asks only when another one changed them.
+            boolean created = r.life.state() != ActivityLife.State.INITIALIZING;
             String packageName = r.component.getPackageName();
             if (r.prepareUntil == 0) {
+                String wanted = wantedAttributes(r);
+                if (created && wanted.equals(mWindowAttributes.get(r.pid))) {
+                    return 0;
+                }
                 r.configsSeen = mControl.taskConfigCount(packageName);
                 r.prepareUntil = now + TASK_CONFIG_WAIT_MS;
-                Control.reply("activity " + packageName + " " + windowAttributes(r.info));
+                askWindow(r, wanted);
                 return r.prepareUntil;
             }
-            return mControl.taskConfigCount(packageName) > r.configsSeen
-                    || now >= r.prepareUntil ? 0 : r.prepareUntil;
+            if (mControl.taskConfigCount(packageName) == r.configsSeen && now < r.prepareUntil) {
+                return r.prepareUntil;
+            }
+            if (created) {
+                r.prepareUntil = 0;
+            }
+            return 0;
+        }
+
+        @Override
+        public long reshape(ActivityRecord r, long now) {
+            String wanted = wantedAttributes(r);
+            if (wanted.equals(mWindowAttributes.get(r.pid))) {
+                return ActivityLife.NEVER;
+            }
+            long at = r.reshapedAt + Lifecycle.RESHAPE_INTERVAL_MS;
+            if (now < at) {
+                return at;
+            }
+            r.reshapedAt = now;
+            askWindow(r, wanted);
+            return ActivityLife.NEVER;
         }
 
         @Override
@@ -963,6 +1008,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /**
+     * {@code r} asks for an orientation: its window letterboxes it when it
+     * has the other one (ADR 0110), now or when {@code r} is on top.
+     */
+    void setRequestedOrientation(ActivityRecord r, int requested) {
+        synchronized (this) {
+            if (r.requestedOrientation == requested) {
+                return;
+            }
+            r.requestedOrientation = requested;
+        }
+        reconcile(r);
+    }
+
     /** {@code r} became translucent or opaque ({@code Activity.setTranslucent}). */
     boolean setOpaque(ActivityRecord r, boolean opaque) {
         synchronized (this) {
@@ -1051,6 +1110,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         mEmptied.remove(pid);
         mClosing.remove(pid);
+        mWindowAttributes.remove(pid);
     }
 
     /**
@@ -1234,21 +1294,27 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return r > 0f ? Float.toString(r) : "-";
     }
 
+    private static final String UNSPECIFIED = "unspecified";
+
+    /** {@code requested} (a SCREEN_ORIENTATION value) in sysd's words. */
+    private static String orientation(int requested) {
+        return ActivityInfo.isFixedOrientationPortrait(requested) ? "portrait"
+                : ActivityInfo.isFixedOrientationLandscape(requested) ? "landscape" : UNSPECIFIED;
+    }
+
     /**
-     * The window attributes of {@code info} for sysd's {@code activity}
-     * reply: resizeable, minimum width and height in dp, orientation,
-     * target SDK, minimum and maximum aspect ratio.
+     * The window attributes of {@code r} for sysd's {@code activity}
+     * reply: resizeable, minimum width and height in dp, the orientation it
+     * asks for now, target SDK, minimum and maximum aspect ratio.
      */
-    static String windowAttributes(ActivityInfo info) {
+    private static String windowAttributes(ActivityRecord r) {
+        ActivityInfo info = r.info;
         boolean resizeable = ActivityInfo.isResizeableMode(info.resizeMode);
         ActivityInfo.WindowLayout l = info.windowLayout;
-        String orientation = ActivityInfo.isFixedOrientationPortrait(info.screenOrientation)
-                ? "portrait"
-                : ActivityInfo.isFixedOrientationLandscape(info.screenOrientation)
-                        ? "landscape" : "unspecified";
         int sdk = info.applicationInfo != null ? info.applicationInfo.targetSdkVersion : 0;
         return (resizeable ? "1" : "0") + " " + dp(l != null ? l.minWidth : -1) + " "
-                + dp(l != null ? l.minHeight : -1) + " " + orientation + " " + sdk + " "
+                + dp(l != null ? l.minHeight : -1) + " " + orientation(r.requestedOrientation) + " " + sdk
+                + " "
                 + ratio(info.getMinAspectRatio()) + " " + ratio(info.getMaxAspectRatio());
     }
 

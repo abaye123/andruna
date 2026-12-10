@@ -34,7 +34,7 @@ import org.andruna.server.gen.UnsupportedIActivityClientController;
  * moveActivityTaskToBack, getTaskForActivity, isTopOfTask ({@link Tasks}),
  * reportSizeConfigurations, getDisplayId, setTaskDescription (kept; its
  * colors color the Windows title bar, ADR 0166), setRequestedOrientation and
- * getRequestedOrientation (recorded; desktop windows keep their shape).
+ * getRequestedOrientation (the window letterboxes the activity).
  * Other methods: Android's
  * unsupported path.
  */
@@ -301,11 +301,10 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
     }
 
     /**
-     * Records the orientation the activity asks for. The window does not
-     * rotate or change its shape for it: a resizable activity in a desktop
-     * window keeps the window's orientation, as Android's desktop windowing
-     * ignores orientation requests of resizable apps; a non-resizable one
-     * keeps the letterbox chosen at launch from its manifest (ADR 0031).
+     * The orientation the activity asks for. The window does not turn or
+     * change its shape for it: in a window of the other orientation the
+     * activity is letterboxed, with the configuration of that letterbox
+     * (ADR 0110).
      */
     @Override
     public void setRequestedOrientation(IBinder token, int requestedOrientation) {
@@ -313,9 +312,9 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         if (r == null) {
             return;
         }
-        r.requestedOrientation = requestedOrientation;
         Slog.i(TAG, r.component.flattenToShortString() + " requested orientation "
                 + requestedOrientation);
+        mAtm.setRequestedOrientation(r, requestedOrientation);
     }
 
     @Override

@@ -111,10 +111,26 @@ final class Lifecycle<A> {
         boolean held(A a);
 
         /**
-         * Asks for the window's configuration with {@code a} on top of it.
-         * Returns 0 when it is there, else the time to go on without it.
+         * Whether the window takes its attributes (orientation, minimum
+         * size, aspect limits) from {@code a} rather than from the one below.
+         */
+        boolean shapesWindow(A a);
+
+        /**
+         * Asks for the window's configuration with {@code a} on top of it,
+         * when it is not created yet or the window has another one's
+         * attributes. Returns 0 when it is there, else the time to go on
+         * without it.
          */
         long prepare(A a, long now);
+
+        /**
+         * Gives the window the attributes of {@code a}, resumed on top, if
+         * they changed. Returns when to look again because the last change
+         * was less than {@link #RESHAPE_INTERVAL_MS} ago, else
+         * {@link ActivityLife#NEVER}.
+         */
+        long reshape(A a, long now);
 
         /** Creates it with its saved state, and resumes or pauses it. */
         boolean launch(A a, boolean resume);
@@ -147,6 +163,9 @@ final class Lifecycle<A> {
         void gone(A a);
     }
 
+    /** An activity that changes its orientation again and again changes the window this often. */
+    static final long RESHAPE_INTERVAL_MS = 500;
+
     private final App<A> mApp;
 
     Lifecycle(App<A> app) {
@@ -168,6 +187,26 @@ final class Lifecycle<A> {
             }
         }
         throw new IllegalStateException("the activities do not settle");
+    }
+
+    /**
+     * The activity whose attributes the window has: the topmost one that is
+     * not finishing and shapes it ({@link App#shapesWindow}), else the
+     * topmost one; null without one.
+     */
+    A shaping(List<A> stack) {
+        A top = null;
+        for (int i = stack.size() - 1; i >= 0; i--) {
+            A a = stack.get(i);
+            if (mApp.life(a).finishing()) {
+                continue;
+            }
+            if (mApp.shapesWindow(a)) {
+                return a;
+            }
+            top = top != null ? top : a;
+        }
+        return top;
     }
 
     /** One look at the activities. */
@@ -320,6 +359,7 @@ final class Lifecycle<A> {
         private void bringToFront(A a) {
             ActivityLife life = mApp.life(a);
             if (life.state() == State.RESUMED) {
+                lookAgain(mApp.reshape(a, mNow));
                 if (mApp.configure(a, true)) {
                     life.relaunching(true);
                     return;
