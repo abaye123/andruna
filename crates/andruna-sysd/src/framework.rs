@@ -1071,9 +1071,20 @@ pub fn task_config_line(package: &str, layout: &WindowLayout, changes: u32) -> S
     )
 }
 
-/// Applies an activity's window attributes; returns its window's
-/// configuration afterwards (`None`: the package has no task window).
-pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> Option<WindowLayout> + Send + Sync>;
+/// What an activity's window attributes did to its task window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ActivityApplied {
+    /// The window's configuration with them.
+    Now(WindowLayout),
+    /// The app process that owns the window applies them; the window's next
+    /// configuration is the answer, which the app always sends.
+    Later,
+    /// The package has no task window.
+    NoWindow,
+}
+
+/// Applies an activity's window attributes to its package's task window.
+pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> ActivityApplied + Send + Sync>;
 
 /// Receives the system server's notification events (ADR 0096): sysd
 /// publishes them to its event stream, which the manager shows.
@@ -1558,18 +1569,19 @@ impl SystemServer {
                     resizeable = spec.resizeable,
                     target_sdk = spec.target_sdk
                 );
-                let layout = self
+                let applied = self
                     .on_activity
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
-                    .and_then(|h| h(&package, spec));
+                    .map_or(ActivityApplied::NoWindow, |h| h(&package, spec));
                 // Always answered, so the system server does not wait for
                 // a configuration that will not come; without a task window
                 // it launches with the display's configuration.
-                let line = match layout {
-                    Some(l) => task_config_line(&package, &l, 0),
-                    None => format!("task-config {package} none\n"),
+                let line = match applied {
+                    ActivityApplied::Now(l) => task_config_line(&package, &l, 0),
+                    ActivityApplied::Later => return,
+                    ActivityApplied::NoWindow => format!("task-config {package} none\n"),
                 };
                 let _ = self.send(&line);
                 return;
@@ -2553,15 +2565,23 @@ mod tests {
         let v = seen.clone();
         s.set_activity_handler(Box::new(move |p, spec| {
             v.lock().unwrap().push((p.to_string(), spec.resizeable));
-            None
+            if p == "com.example.app" {
+                return ActivityApplied::Later;
+            }
+            ActivityApplied::NoWindow
         }));
+        // The app that owns the window answers with its next configuration.
+        s.on_line("@andruna activity com.example.app 1 - - landscape 36 - -");
         s.on_line("@andruna activity com.example.b 0 - - landscape 30 - -");
         line.clear();
         io::BufRead::read_line(&mut reader, &mut line).unwrap();
         assert_eq!(line, "task-config com.example.b none\n");
         assert_eq!(
-            seen.lock().unwrap()[0],
-            ("com.example.b".to_string(), false)
+            *seen.lock().unwrap(),
+            [
+                ("com.example.app".to_string(), true),
+                ("com.example.b".to_string(), false)
+            ]
         );
     }
 

@@ -87,6 +87,7 @@ use andruna_compositor::sys::toast::{
 };
 use andruna_compositor::toast::{Anchor, Toast};
 
+use crate::framework::ActivityApplied;
 use crate::{info, warn};
 
 pub mod app_input;
@@ -658,21 +659,20 @@ impl WindowManager {
     /// The activity of `package`'s task window as its manifest declares it
     /// (the system server parsed it, ADR 0088): applied to the window
     /// (size compatibility for a non-resizable activity, minimum size),
-    /// then the window's configuration afterwards. `Ok(None)` when the
-    /// package has no task window.
+    /// then the window's configuration afterwards. A window its app owns
+    /// answers with its next configuration.
     pub fn set_activity(
         self: &Arc<Self>,
         package: &str,
         activity: andruna_compositor::config::ActivitySpec,
-    ) -> io::Result<Option<WindowLayout>> {
+    ) -> io::Result<ActivityApplied> {
         let Some(window) = self.window_of(package) else {
-            return Ok(None);
+            return Ok(ActivityApplied::NoWindow);
         };
         if self.brokered(window) {
-            // The app applies it; its next configuration reports the
-            // result. A window not connected yet gets it in its spec.
+            // A window not connected yet gets it in its spec.
             self.send(window, ToApp::Activity(to_proto::activity(&activity)));
-            return Ok(self.state().tasks.get(&window).and_then(|t| t.layout));
+            return Ok(ActivityApplied::Later);
         }
         let c = self.compositor()?;
         c.set_activity(window, activity)?;
@@ -681,7 +681,7 @@ impl WindowManager {
         if let (Some(l), Some(t)) = (layout, self.state().tasks.get_mut(&window)) {
             t.layout = Some(l);
         }
-        Ok(layout)
+        Ok(layout.map_or(ActivityApplied::NoWindow, ActivityApplied::Now))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -2536,7 +2536,11 @@ mod tests {
             resizeable: false,
             ..Default::default()
         };
-        wm.set_activity("org.example.pipes", a).unwrap();
+        assert_eq!(
+            wm.set_activity("org.example.pipes", a).unwrap(),
+            ActivityApplied::Later,
+            "the app answers"
+        );
         match proto::recv_to_app(&mut from_sysd).unwrap() {
             Some(ToApp::Activity(x)) => assert!(!x.resizeable),
             m => panic!("{m:?}"),

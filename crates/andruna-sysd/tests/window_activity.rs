@@ -1006,6 +1006,7 @@ fn an_activity_draws_into_its_task_window() {
     );
 
     caption_follows_the_status_bar_color(&supervisor, &store, &root, top);
+    a_requested_orientation_is_letterboxed(&supervisor, &store, &root);
 
     supervisor.shutdown();
     drop(_inputd);
@@ -1094,6 +1095,152 @@ fn surfaces_shown(img: &Image, caption: u32, gl: bool, texture: bool) -> Result<
 const STATUS_DARK: (u8, u8, u8) = (0x4A, 0x14, 0x8C);
 const STATUS_LIGHT: (u8, u8, u8) = (0xFF, 0xE0, 0x82);
 const PACKAGE_CAPTION: &str = "org.andruna.window.caption";
+const PACKAGE_ORIENTATION: &str = "org.andruna.window.orientation";
+
+/// An activity that asks for landscape in a portrait window is letterboxed
+/// there (ADR 0110, ADR 0187): it is relaunched once with the letterbox's
+/// landscape configuration, and the window keeps its size. Without a
+/// request it has the whole window again, also when it comes back from an
+/// activity whose manifest asks for landscape, which is created with its
+/// letterbox's configuration from the start.
+fn a_requested_orientation_is_letterboxed(
+    supervisor: &Arc<Supervisor>,
+    store: &andruna_pkg::store::Store,
+    root: &Path,
+) {
+    use andruna_compositor::android::keycode;
+    use andruna_compositor::drive::Gesture;
+    let teal = |s: &Image| near(rgb(s, s.width / 2, s.height / 2), BACKGROUND, 12);
+    let (window, _) = start_and_wait(
+        supervisor,
+        store,
+        "window_orientation.apk",
+        PACKAGE_ORIENTATION,
+        root,
+        teal,
+    );
+    let hwnd = win::Hwnd(supervisor.windows().native_window(window).unwrap());
+    let client = || {
+        let _physical = win::PhysicalPixels::enter();
+        win::client_size(hwnd)
+    };
+    let size = client();
+    // What the activities said, from report `from` on, once it ends with
+    // `last` and nothing follows for a while.
+    let said = |from: usize, last: &str| -> Vec<String> {
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut before = Vec::new();
+        loop {
+            let log = std::fs::read_to_string(root.join("sysd.log")).unwrap_or_default();
+            let now: Vec<String> = log
+                .lines()
+                .filter_map(|l| Some(l.split_once(": orientation: ")?.1.trim_end_matches('"')))
+                .skip(from)
+                .map(str::to_string)
+                .collect();
+            if now == before && now.last().is_some_and(|l| l == last) {
+                return now;
+            }
+            assert!(Instant::now() < end, "no {last:?}: {now:?}");
+            before = now;
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    };
+    let press = |code: i32| {
+        let wm = supervisor.windows();
+        wm.drive(window, &Gesture::Focus(true)).expect("focus");
+        std::thread::sleep(Duration::from_millis(300));
+        let key = Gesture::Key {
+            code,
+            modifiers: vec![],
+        };
+        wm.drive(window, &key).expect("key");
+    };
+    let dp =
+        |l: &WindowLayout| format!("{}x{}", l.config.screen_width_dp, l.config.screen_height_dp);
+    let whole = layout_of(supervisor, window);
+    assert!(!whole.letterboxed);
+    let portrait = format!("portrait {}", dp(&whole));
+    let mut seen = said(0, &format!("OrientationActivity resume {portrait}")).len();
+
+    // Landscape: the letterbox, its configuration, its picture.
+    let t = Instant::now();
+    press(keycode::L);
+    let end = Instant::now() + Duration::from_secs(20);
+    let boxed = loop {
+        let l = layout_of(supervisor, window);
+        if l.letterboxed {
+            break l;
+        }
+        assert!(Instant::now() < end, "not letterboxed: {l:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    println!(
+        "window activity orientation: the key to the letterbox {:.1} ms (with 300 ms of waiting)",
+        ms(t.elapsed())
+    );
+    assert!(boxed.content.width() > boxed.content.height(), "{boxed:?}");
+    let landscape = format!("landscape {}", dp(&boxed));
+    let got = said(seen, &format!("OrientationActivity resume {landscape}"));
+    assert_eq!(
+        got,
+        [
+            format!("OrientationActivity create {landscape}"),
+            format!("OrientationActivity resume {landscape}"),
+        ],
+        "one relaunch"
+    );
+    seen += got.len();
+    assert_eq!(client(), size, "the window keeps its size");
+    let outside = (boxed.content.top as u32 + whole.content.top as u32) / 2;
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let s = supervisor.windows().screenshot(window).expect("screenshot");
+        let x = s.width / 2;
+        if teal(&s)
+            && near(rgb(&s, x, boxed.content.top as u32 + 4), BACKGROUND, 12)
+            && !near(rgb(&s, x, outside), BACKGROUND, 40)
+        {
+            write_png(&root.join("orientation_landscape.png"), &s);
+            break;
+        }
+        if Instant::now() >= end {
+            let last = root.join("orientation_failed.png");
+            write_png(&last, &s);
+            panic!("the letterbox is not shown ({})", last.display());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // No request: the whole window again.
+    press(keycode::U);
+    let got = said(seen, &format!("OrientationActivity resume {portrait}"));
+    assert_eq!(got.len(), 2, "one relaunch: {got:?}");
+    seen += got.len();
+    assert_eq!(layout_of(supervisor, window), whole);
+
+    // Another activity, of a landscape manifest: created in its letterbox.
+    press(keycode::W);
+    let got = said(seen, &format!("WideActivity resume {landscape}"));
+    assert_eq!(
+        got,
+        [
+            format!("WideActivity create {landscape}"),
+            format!("WideActivity resume {landscape}"),
+        ],
+        "the window answered before the launch"
+    );
+    seen += got.len();
+    assert!(layout_of(supervisor, window).letterboxed);
+    // It finishes: the first one comes back to the whole window as it left.
+    press(keycode::F);
+    let got = said(seen, &format!("OrientationActivity resume {portrait}"));
+    // (The finishing one may hear of the window's change as well.)
+    let back = got.iter().filter(|l| l.starts_with("Orientation")).count();
+    assert_eq!(back, 1, "no relaunch: {got:?}");
+    assert_eq!(layout_of(supervisor, window), whole);
+    assert_eq!(client(), size);
+}
 
 /// The caption's background (the middle of its top rows) and whether its
 /// title text has a pixel close to `fg` (black or white).
