@@ -254,6 +254,13 @@ jobs:
       - name: Installer
         run: ./installer/build.ps1 -Unsigned -NoRuntime
 
+      # What the installer does over an installed Andruna (ADR 0193), with
+      # stand-in programs and registry keys of its own. NSIS is there from
+      # the installer step.
+      - name: Installer update tests
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/installer/run.ps1
+
       # After the installer step, so RealSysdTests runs against the
       # andruna-sysd.exe it built.
       - name: Test

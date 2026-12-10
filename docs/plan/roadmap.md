@@ -14,7 +14,7 @@ maintainer closes it.
 | **5** | Native code | App native libraries through `andruna-linker`; x64 native libraries; arm64 native on WoA; arm64 translation on x64 (AOT + JIT); NativeActivity games run |
 | **6** | Media and devices | Audio out/in with low latency, MediaCodec on Media Foundation, video zero-copy, camera, location, sensors, Bluetooth LE, WebView on WebView2, Windows Hello, passkeys |
 | **7** | Google services | Account sign-in, tier 1 (microG), tier 2 (experimental) with verification and setup wizard |
-| **8** | Beta | Performance targets met on reference machines; CTS module pass rates and app sweep results published; Hebrew and English user docs; self-update |
+| **8** | Beta | Performance targets met on reference machines; CTS module pass rates and app sweep results published; Hebrew and English user docs; self-update (brought forward, ADR 0193) |
 
 ## Order and parallelism
 

@@ -22,7 +22,7 @@ Priority: **M** must for the first public preview, **S** should, **L** later.
 | P-2 | The installer detects x64 or ARM64 and installs the matching build | M |
 | P-3 | After install, `.apk`, `.apks`, `.xapk`, `.apkm` open with Andruna | M |
 | P-4 | Andruna appears in Windows "Installed apps" and uninstalls cleanly, asking whether to keep app data | M |
-| P-5 | Andruna updates itself in the background; installing an update needs one confirmation and keeps all apps and data | S |
+| P-5 | Andruna looks for updates by itself, asks before it downloads one, and downloads it in the background; installing it needs one confirmation and keeps all apps and data (ADR 0193) | S |
 | P-6 | First run: a short welcome flow (language, theme follows Windows, optional Google account) | S |
 
 ## Installing an app

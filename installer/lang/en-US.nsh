@@ -7,6 +7,7 @@ LangString InstallVerb ${LANG_ENGLISH} "Install with Andruna"
 LangString RemoveDataQuestion ${LANG_ENGLISH} "Also remove the Android apps you installed with Andruna, and their data?$\r$\n$\r$\nChoose No to keep them for when you install Andruna again."
 LangString PreparingRuntime ${LANG_ENGLISH} "Preparing the Android runtime..."
 LangString PrepareRuntimeFailed ${LANG_ENGLISH} "The Android runtime could not be prepared now. Andruna prepares it again when it starts."
+LangString FilesInUse ${LANG_ENGLISH} "Some of Andruna's files are in use, so it was not updated. The version you have still works.$\r$\n$\r$\nClose Andruna and its apps, then choose Retry."
 LangString TermsTitle ${LANG_ENGLISH} "Terms of use"
 ; The window title of the terms page (NSIS says "License Agreement" by default).
 LangString ^LicenseSubCaption ${LANG_ENGLISH} ": Terms of use"

@@ -399,6 +399,204 @@
   <data name="SettingsSaveFailed" xml:space="preserve">
     <value>Andruna couldn't save your settings. Check that the drive isn't full, then try again.</value>
   </data>
+  <data name="SettingsUpdatesHeader" xml:space="preserve">
+    <value>Updates</value>
+  </data>
+  <data name="SettingsAutoCheckTitle" xml:space="preserve">
+    <value>Check for updates automatically</value>
+  </data>
+  <data name="SettingsAutoCheckDescription" xml:space="preserve">
+    <value>About once a day and when Andruna starts. An update is downloaded only after you agree.</value>
+  </data>
+  <data name="SettingsAutoInstallTitle" xml:space="preserve">
+    <value>Install waiting updates automatically</value>
+  </data>
+  <data name="SettingsAutoInstallDescription" xml:space="preserve">
+    <value>An update you chose to install when Andruna closes is installed once Andruna and all its apps are closed. When off, an update is installed only with "Update now".</value>
+  </data>
+  <data name="UpdateNeverChecked" xml:space="preserve">
+    <value>Andruna has not checked for updates yet</value>
+  </data>
+  <data name="UpdateUpToDate" xml:space="preserve">
+    <value>Andruna is up to date</value>
+  </data>
+  <data name="UpdateChecking" xml:space="preserve">
+    <value>Checking for updates...</value>
+  </data>
+  <data name="UpdateAvailable" xml:space="preserve">
+    <value>Version &#x2068;{0}&#x2069; is available (&#x2068;{1}&#x2069;)</value>
+  </data>
+  <data name="UpdateDownloading" xml:space="preserve">
+    <value>Downloading version &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="UpdateVerifying" xml:space="preserve">
+    <value>Verifying version &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="UpdatePaused" xml:space="preserve">
+    <value>The download of version &#x2068;{0}&#x2069; is paused</value>
+  </data>
+  <data name="UpdateRetrying" xml:space="preserve">
+    <value>The download of version &#x2068;{0}&#x2069; was interrupted and will continue by itself</value>
+  </data>
+  <data name="UpdateWaitsForUnmetered" xml:space="preserve">
+    <value>The download of version &#x2068;{0}&#x2069; waits until the internet connection is not metered</value>
+  </data>
+  <data name="UpdateReady" xml:space="preserve">
+    <value>Version &#x2068;{0}&#x2069; is ready to install</value>
+  </data>
+  <data name="UpdateWaitsForClose" xml:space="preserve">
+    <value>Version &#x2068;{0}&#x2069; will be installed when Andruna and its apps are closed</value>
+  </data>
+  <data name="UpdateInstalling" xml:space="preserve">
+    <value>Installing version &#x2068;{0}&#x2069;...</value>
+  </data>
+  <data name="UpdateLastCheck" xml:space="preserve">
+    <value>Last check: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="UpdateProgress" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; of &#x2068;{1}&#x2069; (&#x2068;{2}&#x2069;)</value>
+  </data>
+  <data name="UpdateNewer" xml:space="preserve">
+    <value>A still newer version, &#x2068;{0}&#x2069;, is available (&#x2068;{1}&#x2069;)</value>
+  </data>
+  <data name="UpdateNavDownloading" xml:space="preserve">
+    <value>Downloading update &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="UpdateNavPaused" xml:space="preserve">
+    <value>Update download paused</value>
+  </data>
+  <data name="UpdateNavReady" xml:space="preserve">
+    <value>Update ready</value>
+  </data>
+  <data name="UpdateNavAvailable" xml:space="preserve">
+    <value>Update available</value>
+  </data>
+  <data name="UpdateFailNetwork" xml:space="preserve">
+    <value>Andruna could not reach GitHub. Check the internet connection.</value>
+  </data>
+  <data name="UpdateFailBlocked" xml:space="preserve">
+    <value>The answer did not come from GitHub. The internet filter or the network may block it.</value>
+  </data>
+  <data name="UpdateFailRateLimited" xml:space="preserve">
+    <value>GitHub asked to wait. Andruna tries again later.</value>
+  </data>
+  <data name="UpdateFailServer" xml:space="preserve">
+    <value>GitHub answered with an error. Andruna tries again later.</value>
+  </data>
+  <data name="UpdateFailAssetChanged" xml:space="preserve">
+    <value>The file of this version was replaced on GitHub. The download starts over.</value>
+  </data>
+  <data name="UpdateFailNoSpace" xml:space="preserve">
+    <value>There is not enough free space on the drive.</value>
+  </data>
+  <data name="UpdateFailDisk" xml:space="preserve">
+    <value>The update could not be saved to the drive.</value>
+  </data>
+  <data name="UpdateFailCorrupt" xml:space="preserve">
+    <value>The downloaded file was damaged and was deleted.</value>
+  </data>
+  <data name="UpdateFailUntrusted" xml:space="preserve">
+    <value>The downloaded file is not a genuine Andruna installer. It was deleted and not run.</value>
+  </data>
+  <data name="UpdateFailInstallerStart" xml:space="preserve">
+    <value>Windows did not start the installer. Security software may have stopped it.</value>
+  </data>
+  <data name="UpdateFailFilesInUse" xml:space="preserve">
+    <value>Some of Andruna's files were in use, so the version you had was kept and still works. Close the apps and try again.</value>
+  </data>
+  <data name="UpdateFailInstallerFailed" xml:space="preserve">
+    <value>The installation did not finish. Try again. If Andruna does not work as it should, download the installer from GitHub and run it; your apps and data are kept.</value>
+  </data>
+  <data name="UpdateCheckNowButton" xml:space="preserve">
+    <value>Check now</value>
+  </data>
+  <data name="UpdateDetailsButton" xml:space="preserve">
+    <value>Details and download</value>
+  </data>
+  <data name="UpdatePauseButton" xml:space="preserve">
+    <value>Pause</value>
+  </data>
+  <data name="UpdateResumeButton" xml:space="preserve">
+    <value>Continue</value>
+  </data>
+  <data name="UpdateResumeMeteredButton" xml:space="preserve">
+    <value>Continue anyway</value>
+  </data>
+  <data name="UpdateCancelButton" xml:space="preserve">
+    <value>Cancel the download</value>
+  </data>
+  <data name="UpdateNowButton" xml:space="preserve">
+    <value>Update now</value>
+  </data>
+  <data name="UpdateAtCloseButton" xml:space="preserve">
+    <value>Update when Andruna closes</value>
+  </data>
+  <data name="UpdateNotAtCloseButton" xml:space="preserve">
+    <value>Do not install when closing</value>
+  </data>
+  <data name="UpdateDownloadButton" xml:space="preserve">
+    <value>Download</value>
+  </data>
+  <data name="UpdateLaterButton" xml:space="preserve">
+    <value>Later</value>
+  </data>
+  <data name="UpdateSkipButton" xml:space="preserve">
+    <value>Skip this version</value>
+  </data>
+  <data name="UpdateNotNowButton" xml:space="preserve">
+    <value>Not now</value>
+  </data>
+  <data name="UpdateWindowTitle" xml:space="preserve">
+    <value>Andruna update</value>
+  </data>
+  <data name="UpdateOfferTitle" xml:space="preserve">
+    <value>Version &#x2068;{0}&#x2069; of Andruna is available</value>
+  </data>
+  <data name="UpdateOfferDetails" xml:space="preserve">
+    <value>You have version &#x2068;{0}&#x2069;. Download size: &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="UpdateOfferHint" xml:space="preserve">
+    <value>The download runs in the background, and you can go on working. Afterwards you choose when to install.</value>
+  </data>
+  <data name="UpdateOfferMetered" xml:space="preserve">
+    <value>Your internet connection is metered. The download uses its data allowance and may cost money.</value>
+  </data>
+  <data name="UpdateNotesTitle" xml:space="preserve">
+    <value>What is new</value>
+  </data>
+  <data name="UpdateNoNotes" xml:space="preserve">
+    <value>No details were published for this version.</value>
+  </data>
+  <data name="UpdateReadyDetails" xml:space="preserve">
+    <value>You have version &#x2068;{0}&#x2069;. The download (&#x2068;{1}&#x2069;) is complete and was verified.</value>
+  </data>
+  <data name="UpdateReadyHint" xml:space="preserve">
+    <value>"Update now" closes Andruna, installs the update and opens Andruna again. Your apps and data are kept.</value>
+  </data>
+  <data name="UpdateCloseAppsTitle" xml:space="preserve">
+    <value>Close the open apps?</value>
+  </data>
+  <data name="UpdateCloseAppsList" xml:space="preserve">
+    <value>To install the update, these apps will be closed: &#x2068;{0}&#x2069;. Save your work in them first.</value>
+  </data>
+  <data name="UpdateCloseAppsBackground" xml:space="preserve">
+    <value>An app is working in the background, for example playing music. To install the update, it will be closed.</value>
+  </data>
+  <data name="UpdateCloseAppsButton" xml:space="preserve">
+    <value>Close apps and update</value>
+  </data>
+  <data name="UpdateInstallingApp" xml:space="preserve">
+    <value>An app is being installed now. Wait until it is done and try again.</value>
+  </data>
+  <data name="UpdateDoneTitle" xml:space="preserve">
+    <value>Andruna was updated to version &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="UpdateNotDoneTitle" xml:space="preserve">
+    <value>Version &#x2068;{0}&#x2069; was not installed</value>
+  </data>
+  <data name="UpdateReleasesButton" xml:space="preserve">
+    <value>Open the download page</value>
+  </data>
   <data name="SettingsAboutHeader" xml:space="preserve">
     <value>About</value>
   </data>

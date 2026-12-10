@@ -1356,3 +1356,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: the tests wait until the watcher has asked whether the screen is
   open and was told yes, before they close it.
   (crates/andruna-sysd/src/gms/tests.rs, crates/andruna-sysd/src/gms)
+- **What is open is guessed from processes** - the updater decides that no
+  app is open from the windows and processes of the install folder
+  (`InstalledWork`): a process of a package other than `android`, microG
+  and its store counts even without a window, because sysd's `Status`
+  counts microG as a host and does not say why a process lives. It errs on
+  the side of waiting: an app process that sysd keeps for speed (ADR 0187,
+  later stages) holds a waiting update back. The package of a process is
+  read from the display name of its AppContainer profile. Proper: a sysd
+  request that says which processes work for the user, from the process
+  ranking of ADR 0187. (ui/src/Andruna.Manager.Core/Updates/RunningWork.cs,
+  feature/auto-update, ADR 0193)
+- **An update downloads the whole installer** - about 410 MB for both
+  architectures, of which a PC needs one. Proper: an installer per
+  architecture for updates (about half), and later only what changed.
+  (feature/auto-update, ADR 0193)
+- **The updater's real path from release to release is not tested** -
+  tests cover the updater with stand-in installers and the installer with
+  stand-in programs; nothing updates a full Andruna with the guest to
+  another full build, with apps open and microG running. Proper: a step in
+  `tests/e2e/run.ps1` that installs one build, updates to a second with
+  `/UPDATE`, and runs an app after it. (feature/auto-update, ADR 0193)

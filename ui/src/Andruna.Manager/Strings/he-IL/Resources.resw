@@ -399,6 +399,204 @@
   <data name="SettingsSaveFailed" xml:space="preserve">
     <value>&#x200F;&#x2066;Andruna&#x2069; לא הצליחה לשמור את ההגדרות. בדקו שהכונן אינו מלא ונסו שוב.</value>
   </data>
+  <data name="SettingsUpdatesHeader" xml:space="preserve">
+    <value>עדכונים</value>
+  </data>
+  <data name="SettingsAutoCheckTitle" xml:space="preserve">
+    <value>בדיקת עדכונים אוטומטית</value>
+  </data>
+  <data name="SettingsAutoCheckDescription" xml:space="preserve">
+    <value>בערך פעם ביום, וגם כש-&#x2066;Andruna&#x2069; נפתחת. עדכון יורד רק אחרי שתאשרו.</value>
+  </data>
+  <data name="SettingsAutoInstallTitle" xml:space="preserve">
+    <value>התקנה אוטומטית של עדכון שממתין</value>
+  </data>
+  <data name="SettingsAutoInstallDescription" xml:space="preserve">
+    <value>עדכון שבחרתם להתקין כש-&#x2066;Andruna&#x2069; תיסגר מותקן אחרי שהיא וכל האפליקציות שלה נסגרו. כשהאפשרות כבויה, עדכון מותקן רק בלחיצה על "עדכון עכשיו".</value>
+  </data>
+  <data name="UpdateNeverChecked" xml:space="preserve">
+    <value>עדיין לא נבדק אם יש עדכון</value>
+  </data>
+  <data name="UpdateUpToDate" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; מעודכנת</value>
+  </data>
+  <data name="UpdateChecking" xml:space="preserve">
+    <value>מחפש עדכונים...</value>
+  </data>
+  <data name="UpdateAvailable" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069; זמינה (&#x2068;{1}&#x2069;)</value>
+  </data>
+  <data name="UpdateDownloading" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069; בהורדה</value>
+  </data>
+  <data name="UpdateVerifying" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069; בבדיקה</value>
+  </data>
+  <data name="UpdatePaused" xml:space="preserve">
+    <value>ההורדה של גרסה &#x2068;{0}&#x2069; מושהית</value>
+  </data>
+  <data name="UpdateRetrying" xml:space="preserve">
+    <value>ההורדה של גרסה &#x2068;{0}&#x2069; נקטעה ותמשיך מעצמה</value>
+  </data>
+  <data name="UpdateWaitsForUnmetered" xml:space="preserve">
+    <value>ההורדה של גרסה &#x2068;{0}&#x2069; ממתינה לחיבור אינטרנט שאינו מוגבל בנפח</value>
+  </data>
+  <data name="UpdateReady" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069; מוכנה להתקנה</value>
+  </data>
+  <data name="UpdateWaitsForClose" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069; תותקן כש-&#x2066;Andruna&#x2069; והאפליקציות שלה ייסגרו</value>
+  </data>
+  <data name="UpdateInstalling" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069; מותקנת...</value>
+  </data>
+  <data name="UpdateLastCheck" xml:space="preserve">
+    <value>בדיקה אחרונה: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="UpdateProgress" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069; מתוך &#x2068;{1}&#x2069; (&#x2068;{2}&#x2069;)</value>
+  </data>
+  <data name="UpdateNewer" xml:space="preserve">
+    <value>גרסה חדשה עוד יותר, &#x2068;{0}&#x2069;, זמינה (&#x2068;{1}&#x2069;)</value>
+  </data>
+  <data name="UpdateNavDownloading" xml:space="preserve">
+    <value>עדכון בהורדה &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="UpdateNavPaused" xml:space="preserve">
+    <value>הורדת העדכון מושהית</value>
+  </data>
+  <data name="UpdateNavReady" xml:space="preserve">
+    <value>עדכון מוכן להתקנה</value>
+  </data>
+  <data name="UpdateNavAvailable" xml:space="preserve">
+    <value>יש עדכון</value>
+  </data>
+  <data name="UpdateFailNetwork" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; לא הצליחה להתחבר ל-&#x2066;GitHub&#x2069;. בדקו את החיבור לאינטרנט.</value>
+  </data>
+  <data name="UpdateFailBlocked" xml:space="preserve">
+    <value>התשובה לא הגיעה מ-&#x2066;GitHub&#x2069;. ייתכן שסינון האינטרנט או הרשת חוסמים אותה.</value>
+  </data>
+  <data name="UpdateFailRateLimited" xml:space="preserve">
+    <value>האתר &#x2066;GitHub&#x2069; ביקש להמתין. &#x2066;Andruna&#x2069; תנסה שוב מאוחר יותר.</value>
+  </data>
+  <data name="UpdateFailServer" xml:space="preserve">
+    <value>האתר &#x2066;GitHub&#x2069; החזיר שגיאה. &#x2066;Andruna&#x2069; תנסה שוב מאוחר יותר.</value>
+  </data>
+  <data name="UpdateFailAssetChanged" xml:space="preserve">
+    <value>הקובץ של הגרסה הזאת הוחלף ב-&#x2066;GitHub&#x2069;. ההורדה מתחילה מחדש.</value>
+  </data>
+  <data name="UpdateFailNoSpace" xml:space="preserve">
+    <value>אין מספיק מקום פנוי בכונן.</value>
+  </data>
+  <data name="UpdateFailDisk" xml:space="preserve">
+    <value>לא ניתן היה לשמור את העדכון בכונן.</value>
+  </data>
+  <data name="UpdateFailCorrupt" xml:space="preserve">
+    <value>הקובץ שהורד היה פגום ונמחק.</value>
+  </data>
+  <data name="UpdateFailUntrusted" xml:space="preserve">
+    <value>הקובץ שהורד אינו תוכנת התקנה מקורית של &#x2066;Andruna&#x2069;. הוא נמחק ולא הופעל.</value>
+  </data>
+  <data name="UpdateFailInstallerStart" xml:space="preserve">
+    <value>&#x200F;&#x2066;Windows&#x2069; לא הפעילה את תוכנת ההתקנה. ייתכן שתוכנת אבטחה עצרה אותה.</value>
+  </data>
+  <data name="UpdateFailFilesInUse" xml:space="preserve">
+    <value>חלק מהקבצים של &#x2066;Andruna&#x2069; היו בשימוש, ולכן הגרסה הקודמת נשארה והיא ממשיכה לפעול. סגרו את האפליקציות ונסו שוב.</value>
+  </data>
+  <data name="UpdateFailInstallerFailed" xml:space="preserve">
+    <value>ההתקנה לא הסתיימה. נסו שוב. אם &#x2066;Andruna&#x2069; לא פועלת כראוי, הורידו את תוכנת ההתקנה מ-&#x2066;GitHub&#x2069; והפעילו אותה. האפליקציות והנתונים שלכם נשמרים.</value>
+  </data>
+  <data name="UpdateCheckNowButton" xml:space="preserve">
+    <value>בדיקה עכשיו</value>
+  </data>
+  <data name="UpdateDetailsButton" xml:space="preserve">
+    <value>פרטים והורדה</value>
+  </data>
+  <data name="UpdatePauseButton" xml:space="preserve">
+    <value>השהיה</value>
+  </data>
+  <data name="UpdateResumeButton" xml:space="preserve">
+    <value>המשך</value>
+  </data>
+  <data name="UpdateResumeMeteredButton" xml:space="preserve">
+    <value>להמשיך בכל זאת</value>
+  </data>
+  <data name="UpdateCancelButton" xml:space="preserve">
+    <value>ביטול ההורדה</value>
+  </data>
+  <data name="UpdateNowButton" xml:space="preserve">
+    <value>עדכון עכשיו</value>
+  </data>
+  <data name="UpdateAtCloseButton" xml:space="preserve">
+    <value>עדכון כש-&#x2066;Andruna&#x2069; תיסגר</value>
+  </data>
+  <data name="UpdateNotAtCloseButton" xml:space="preserve">
+    <value>לא להתקין בסגירה</value>
+  </data>
+  <data name="UpdateDownloadButton" xml:space="preserve">
+    <value>הורדה</value>
+  </data>
+  <data name="UpdateLaterButton" xml:space="preserve">
+    <value>מאוחר יותר</value>
+  </data>
+  <data name="UpdateSkipButton" xml:space="preserve">
+    <value>דילוג על הגרסה הזאת</value>
+  </data>
+  <data name="UpdateNotNowButton" xml:space="preserve">
+    <value>לא עכשיו</value>
+  </data>
+  <data name="UpdateWindowTitle" xml:space="preserve">
+    <value>עדכון של &#x2066;Andruna&#x2069;</value>
+  </data>
+  <data name="UpdateOfferTitle" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069; של &#x2066;Andruna&#x2069; זמינה</value>
+  </data>
+  <data name="UpdateOfferDetails" xml:space="preserve">
+    <value>מותקנת אצלכם גרסה &#x2068;{0}&#x2069;. גודל ההורדה: &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="UpdateOfferHint" xml:space="preserve">
+    <value>ההורדה מתבצעת ברקע, ואפשר להמשיך לעבוד. בסיומה תבחרו מתי להתקין.</value>
+  </data>
+  <data name="UpdateOfferMetered" xml:space="preserve">
+    <value>חיבור האינטרנט שלכם מוגבל בנפח. ההורדה תנצל מהנפח הזה ועלולה לעלות כסף.</value>
+  </data>
+  <data name="UpdateNotesTitle" xml:space="preserve">
+    <value>מה חדש</value>
+  </data>
+  <data name="UpdateNoNotes" xml:space="preserve">
+    <value>לא פורסמו פרטים על הגרסה הזאת.</value>
+  </data>
+  <data name="UpdateReadyDetails" xml:space="preserve">
+    <value>מותקנת אצלכם גרסה &#x2068;{0}&#x2069;. ההורדה (&#x2068;{1}&#x2069;) הסתיימה ונבדקה.</value>
+  </data>
+  <data name="UpdateReadyHint" xml:space="preserve">
+    <value>"עדכון עכשיו" סוגר את &#x2066;Andruna&#x2069;, מתקין את העדכון ופותח אותה שוב. האפליקציות והנתונים שלכם נשמרים.</value>
+  </data>
+  <data name="UpdateCloseAppsTitle" xml:space="preserve">
+    <value>לסגור את האפליקציות הפתוחות?</value>
+  </data>
+  <data name="UpdateCloseAppsList" xml:space="preserve">
+    <value>כדי להתקין את העדכון, האפליקציות האלה ייסגרו: &#x2068;{0}&#x2069;. שמרו קודם את העבודה שלכם בהן.</value>
+  </data>
+  <data name="UpdateCloseAppsBackground" xml:space="preserve">
+    <value>אפליקציה פועלת ברקע, למשל מנגנת מוזיקה. כדי להתקין את העדכון, היא תיסגר.</value>
+  </data>
+  <data name="UpdateCloseAppsButton" xml:space="preserve">
+    <value>סגירת האפליקציות ועדכון</value>
+  </data>
+  <data name="UpdateInstallingApp" xml:space="preserve">
+    <value>אפליקציה מותקנת עכשיו. המתינו לסיום ההתקנה ונסו שוב.</value>
+  </data>
+  <data name="UpdateDoneTitle" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; עודכנה לגרסה &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="UpdateNotDoneTitle" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069; לא הותקנה</value>
+  </data>
+  <data name="UpdateReleasesButton" xml:space="preserve">
+    <value>פתיחת דף ההורדות</value>
+  </data>
   <data name="SettingsAboutHeader" xml:space="preserve">
     <value>אודות</value>
   </data>

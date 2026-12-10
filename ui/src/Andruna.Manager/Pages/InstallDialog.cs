@@ -19,7 +19,10 @@ namespace Andruna.Manager.Pages;
 /// </summary>
 internal static class InstallDialog
 {
-    private static bool _open;
+    private static volatile bool _open;
+
+    /// <summary>The dialog is open: an app may be being installed. Readable from any thread.</summary>
+    public static bool IsOpen => _open;
 
     public static async Task ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> paths, ElementTheme theme)
     {

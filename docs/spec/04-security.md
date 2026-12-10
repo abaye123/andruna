@@ -223,8 +223,12 @@ not done by AOSP code), the adbd protocol, IPC messages to the manager.
 ## Supply chain and updates
 
 - All shipped binaries are code-signed and timestamped.
-- Self-update downloads only from the project's releases, verifies the
-  signature and a SHA-256 published with the release.
+- Self-update (ADR 0193) downloads only from the project's releases, and
+  only after the user agreed. Before the installer runs it must have the
+  published size and SHA-256, an intact signature by a certificate pinned
+  in the manager, and the offered version in its version resource; it is
+  held open from that check until it runs, in a folder no AppContainer can
+  reach. ADR 0193 says how the certificate can be changed.
 - Dependencies pinned by version and checksum; `cargo deny` for licenses and
   advisories in CI.
 

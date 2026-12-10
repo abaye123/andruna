@@ -160,7 +160,7 @@ amendment. Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
 | Native code: gaps | Apps that need Vulkan, or the NDK's media, camera or neural network libraries, do not load their native code. Translated 64-bit ARM code on x64 is several times slower than native code in compute-heavy work (about 4 to 6 times in our measurements); app start is not noticeably slower. | Phase 5 |
 | Alarms while the PC sleeps or Andruna is closed | An alarm does not wake a sleeping PC; one that came due while the PC slept goes off when it wakes. Alarms set by apps are kept only while Andruna's service runs: they are lost when it stops, which it does by itself 45 seconds after the last app and the Andruna app were closed, and when you sign out or restart the PC. | Later |
 | Graphics processor choice | The app page shows "Not available yet". | Later |
-| Updating Andruna | No automatic updates. Install a newer version over the current one; your apps and data stay. | Phase 8 |
+| Updating Andruna | Version 0.1.0-alpha.3 has no automatic updates: install a newer version over it; your apps and data stay. Later versions [update themselves](install.md#update-to-a-newer-version), after asking you. | Next version |
 | Reinstalling over kept data | If you uninstall Andruna, keep your apps, and install Andruna again, the apps' Start menu entries are not recreated. | Later |
 | Apps that own their window | A preview setting, off by default: the app's own process draws its window. The start window, the first screen taking its place in front, and bringing a running app's window forward work with it; the start window is still drawn by Andruna. | Later |
 | Developer tools (`adb`) | Not available. | Later |
@@ -177,8 +177,8 @@ granted). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps:
 done"; ADR 0121 (Vulkan designed, not built); translation speed: ADR 0118
 amendment (merge 650747d: compute 5.5x to 3.8x native),
 native-libraries.md (first frames within the run-to-run spread). Alarms: ADR 0105, 0132. GPU choice:
-ui/README.md "App page". Updates: roadmap phase
-8. Reinstall: e2e.md "Not done / not verified". adb: 01-product.md P-40.
+ui/README.md "App page". Updates: ADR
+0193. Reinstall: e2e.md "Not done / not verified". adb: 01-product.md P-40.
 Apps that own their window: ADR 0172, docs/plan/app-owned-window.md (T7:
 starting window hand-over and foreground; setting window_owner, default
 app since T11, sysd the fallback). -->
