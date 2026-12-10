@@ -56,24 +56,56 @@ pub fn test_image(dir: &Path) -> (PathBuf, Image) {
     )
 }
 
-/// Answers a dialog of the image in place of a camera as the user would:
-/// "Choose an image" to the camera source question, `image` in the file
-/// picker. False for any other dialog (left unanswered).
-pub fn answer(sup: &Supervisor, me: u32, c: &Claimed, image: &Path) -> bool {
+/// What the user answers when asked for a camera's source.
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    /// "Choose an image", then this file in the picker.
+    Image(&'a Path),
+    /// "Use the camera".
+    Camera,
+    /// "Cancel", also in the picker.
+    Cancel,
+}
+
+/// The dialogs of the image in place of a camera an app's run showed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    pub questions: u32,
+    pub pickers: u32,
+}
+
+/// Answers a dialog of the image in place of a camera as the user would,
+/// and counts it. False for any other dialog (left unanswered).
+pub fn answer(
+    sup: &Supervisor,
+    me: u32,
+    c: &Claimed,
+    source: Source<'_>,
+    asked: &mut Asked,
+) -> bool {
+    let dialogs = sup.dialogs();
     match &c.body {
         DialogBody::CameraSource(_) => {
-            sup.dialogs().shown(me, c.id).unwrap();
-            sup.dialogs()
-                .finish(me, c.id, choice::CAMERA_CHOOSE_IMAGE)
-                .unwrap();
+            asked.questions += 1;
+            dialogs.shown(me, c.id).unwrap();
+            let choice = match source {
+                Source::Image(_) => choice::CAMERA_CHOOSE_IMAGE,
+                Source::Camera => choice::CAMERA_USE,
+                Source::Cancel => choice::DISMISSED,
+            };
+            dialogs.finish(me, c.id, choice).unwrap();
             true
         }
         DialogBody::FilePicker(p) => {
+            asked.pickers += 1;
             assert!(p.mime_types.iter().any(|m| m == "image/*"), "{p:?}");
-            sup.dialogs().shown(me, c.id).unwrap();
-            sup.dialogs()
-                .finish_picked(me, c.id, vec![image.display().to_string()])
-                .unwrap();
+            dialogs.shown(me, c.id).unwrap();
+            match source {
+                Source::Image(image) => dialogs
+                    .finish_picked(me, c.id, vec![image.display().to_string()])
+                    .unwrap(),
+                _ => dialogs.finish(me, c.id, choice::DISMISSED).unwrap(),
+            };
             true
         }
         _ => false,

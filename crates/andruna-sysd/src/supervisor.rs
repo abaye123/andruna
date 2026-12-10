@@ -142,6 +142,8 @@ pub struct Supervisor {
     /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
     /// decides ([`WindowManager::package_jobs`]).
     package_jobs: Mutex<Option<bool>>,
+    /// The cameras of app processes ([`Supervisor::set_cameras`]).
+    cameras: Mutex<Arc<dyn andruna_media::camera_remote::Opener>>,
     /// The Google account and the tier (ADR 0181), made on first use
     /// ([`Supervisor::google`]).
     google: std::sync::OnceLock<Arc<crate::gms::GoogleServices>>,
@@ -322,6 +324,7 @@ impl Supervisor {
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
             package_jobs: Mutex::new(None),
+            cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             google: std::sync::OnceLock::new(),
         })
     }
@@ -340,6 +343,13 @@ impl Supervisor {
     /// on; `None` lets the window owner setting decide again.
     pub fn set_package_jobs(&self, on: Option<bool>) {
         *self.package_jobs.lock().unwrap_or_else(|e| e.into_inner()) = on;
+    }
+
+    /// Where app processes started from now on get their cameras, in place
+    /// of Media Foundation (tests give synthetic devices, so they do not
+    /// turn the PC's camera on).
+    pub fn set_cameras(&self, cameras: Arc<dyn andruna_media::camera_remote::Opener>) {
+        *self.cameras.lock().unwrap_or_else(|e| e.into_inner()) = cameras;
     }
 
     /// Marks sysd's own startup as in progress: from now until
@@ -2134,6 +2144,11 @@ impl Supervisor {
             microphone_use,
             camera,
             camera_images,
+            cameras: self
+                .cameras
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
             package_job: self.package_jobs(),
         };
         // Counted before the process exists, so its exit (which may come

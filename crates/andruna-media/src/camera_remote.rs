@@ -27,10 +27,13 @@
 //! as a back and as a front camera.
 //!
 //! While the user allows it (ADR 0175), sysd lists one more camera, "Andruna
-//! image", and an open may get an image the user chose in place of the
-//! device ([`serve_with`], [`ImageSource`], [`crate::camera_image`]).
+//! image", and a stream may get an image the user chose in place of the
+//! device ([`serve_with`], [`ImageSource`], [`crate::camera_image`]). An
+//! `OPEN` then opens no device and asks nothing: it replies with the mode
+//! the stream will have, and the first `START` asks the user and opens the
+//! device or the image. Apps open cameras only to read their parameters.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -270,6 +273,11 @@ struct StreamState {
     started: bool,
     gone: bool,
     closed: bool,
+    /// The last start failed because the app does not get the camera (the
+    /// user cancelled, another program holds it): reads give `ENODEV`.
+    refused: bool,
+    /// Stops and closes asked for so far.
+    stops: u64,
 }
 
 struct Shared {
@@ -526,6 +534,8 @@ impl RemoteCamera {
                 started: false,
                 gone: false,
                 closed: false,
+                refused: false,
+                stops: 0,
             }),
             cv: Condvar::new(),
         });
@@ -562,20 +572,40 @@ impl RemoteCamera {
         })
     }
 
+    /// Starts the frames. While an image may take the camera's place (ADR
+    /// 0175) the first start may wait for the user's answer and opens the
+    /// device: it can fail with `ECANCELED` (the user cancelled) and with
+    /// the errors of opening a device. A stop or close that another thread
+    /// asks for meanwhile wins: the start then fails with `ECANCELED`.
     pub fn start(&self) -> i32 {
-        if self.sh.lock().gone {
-            return errno::ENODEV;
-        }
-        match self.client.request(&header(START, self.id)) {
+        let stops = {
+            let mut st = self.sh.lock();
+            if st.gone {
+                return errno::ENODEV;
+            }
+            st.refused = false;
+            st.stops
+        };
+        let r = self.client.request(&header(START, self.id));
+        let mut st = self.sh.lock();
+        match r {
+            Ok(_) if st.stops != stops => errno::ECANCELED,
             Ok(_) => {
-                self.sh.lock().started = true;
+                st.started = true;
                 0
             }
-            Err(e) => e,
+            Err(e) => {
+                st.refused = matches!(
+                    e,
+                    errno::ECANCELED | errno::EBUSY | errno::EACCES | errno::ENODEV
+                );
+                e
+            }
         }
     }
 
     pub fn stop(&self) -> i32 {
+        self.sh.lock().stops += 1;
         let r = self.client.request(&header(STOP, self.id));
         self.sh.lock().started = false;
         self.sh.cv.notify_all();
@@ -584,7 +614,8 @@ impl RemoteCamera {
 
     /// Copies the next frame newer than sequence `after` into `dst` (NV12),
     /// waiting up to `timeout`. Errors: `ETIMEDOUT`, `ENODEV` (the device
-    /// went away), `EINVAL` (stopped or closed), `ENOSPC` (`dst` too small).
+    /// went away, or the start did not get it), `EINVAL` (stopped or
+    /// closed), `ENOSPC` (`dst` too small).
     pub fn frame(&self, after: u64, dst: &mut [u8], timeout: Duration) -> Result<FrameInfo, i32> {
         let deadline = Instant::now() + timeout;
         let mut st = self.sh.lock();
@@ -602,7 +633,7 @@ impl RemoteCamera {
                     time_ns: l.time_ns,
                 });
             }
-            if st.gone {
+            if st.gone || st.refused {
                 return Err(errno::ENODEV);
             }
             if st.closed || !st.started {
@@ -628,6 +659,7 @@ impl RemoteCamera {
             return;
         }
         st.closed = true;
+        st.stops += 1;
         drop(st);
         self.sh.cv.notify_all();
         let _ = self.client.request(&header(CLOSE, self.id));
@@ -647,16 +679,22 @@ impl Drop for RemoteCamera {
 
 // --- sysd's side ----------------------------------------------------------
 
-/// A capture sysd runs for the app; frames go out while `started`.
+/// A stream sysd serves to the app; frames go out while `started`.
 struct Served {
-    /// Stops the capture when dropped.
-    _capture: Box<dyn Send>,
+    /// Stops the capture when dropped. `None`: the stream waits for its
+    /// first start, which asks the user and opens the device (ADR 0175).
+    capture: Option<Box<dyn Send>>,
     /// The device index.
     device: usize,
     started: Arc<AtomicBool>,
     /// Frames sent to the app.
     sent: Arc<AtomicU32>,
+    /// The mode the app was told.
     mode: Mode,
+    /// The mode the app asked for.
+    want: Mode,
+    /// Whether the frames are an image's ([`Choice::Image`]).
+    image: bool,
 }
 
 /// Opens device captures for [`serve`]; the production one is
@@ -719,14 +757,14 @@ fn send_frame(w: &Mutex<File>, id: u32, seq: u32, f: &crate::camera::Frame<'_>) 
     true
 }
 
-/// What an open of a camera gets (ADR 0175).
+/// What a stream of a camera gets (ADR 0175).
 #[derive(Clone)]
 pub enum Choice {
     /// The device itself.
     Camera,
     /// An image the user chose, in place of the device.
     Image(Arc<crate::camera_image::Image>),
-    /// The user cancelled: the open fails with `ECANCELED`.
+    /// The user cancelled: the start fails with `ECANCELED`.
     Cancel,
 }
 
@@ -734,14 +772,15 @@ pub enum Choice {
 /// 0175), and asking the user for it. sysd's is the user's setting and
 /// the manager's dialogs; [`NoImages`] never offers one.
 pub trait ImageSource: Send + Sync {
-    /// Whether the camera "Andruna image" is listed (the setting, read at
-    /// each list).
+    /// Whether the user allows it (the setting, read at each list and each
+    /// open): the camera "Andruna image" is listed, and a stream's question
+    /// waits for its first start.
     fn offers_image(&self) -> bool;
-    /// An app opens the PC camera `camera` (after its `CAMERA` check):
-    /// asks whether it gets the camera or an image. [`Choice::Camera`]
-    /// without asking while the setting is off.
+    /// An app starts the PC camera `camera` (its `CAMERA` check was at the
+    /// open): asks whether it gets the camera or an image.
+    /// [`Choice::Camera`] without asking while the setting is off.
     fn ask(&self, camera: &str) -> Choice;
-    /// An app opens the camera "Andruna image": the image the user picks
+    /// An app starts the camera "Andruna image": the image the user picks
     /// ([`Choice::Image`]), else [`Choice::Cancel`].
     fn pick(&self) -> Choice;
 }
@@ -761,37 +800,76 @@ impl ImageSource for NoImages {
     }
 }
 
-/// How long the answer for a camera is kept after the app closed it: an
-/// app that changes the preview or picture size closes the camera and
-/// opens it again at once, and the answer holds for that (ADR 0175).
+/// What an app process does with a camera, for sysd's log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// Opened at this mode; `waits`: no device is open and nothing was
+    /// asked until the first start (ADR 0175).
+    Opened { mode: Mode, waits: bool },
+    /// Frames start; `image`: an image's, in place of the device's.
+    Started { image: bool },
+    /// The start failed with this errno.
+    NotStarted(i32),
+    /// Closed after this many frames.
+    Closed { frames: u32 },
+}
+
+/// What sysd does around an app's cameras.
+pub trait Hooks: Send + Sync {
+    /// The app process used the camera `camera` (its name).
+    fn used(&self, camera: &str, what: Use) {
+        let _ = (camera, what);
+    }
+}
+
+/// The hooks of [`serve`]: none.
+pub struct NoHooks;
+
+impl Hooks for NoHooks {}
+
+/// How long an answer is kept after the app closed the camera: an app
+/// that changes the preview or picture size closes the camera and opens it
+/// again at once, and the answer holds for that (ADR 0175). A Cancel is
+/// kept as long, for every camera ([`Answers::cancelled`]).
 pub const ANSWER_KEPT: Duration = Duration::from_secs(5);
 
 /// The answer given for one device of one app process.
 struct Answer {
     choice: Choice,
-    /// Streams of the device open with it.
+    /// Streams of the device running with it.
     open: u32,
     /// When the last of them was closed.
     closed: Option<Instant>,
 }
 
+/// A Cancel that still holds.
+struct Cancelled {
+    /// When the user cancelled, or a start or open was last refused for it.
+    at: Instant,
+    /// The devices whose start it refused.
+    devices: HashSet<usize>,
+}
+
 /// The answers of one app process, by device index.
 #[derive(Default)]
-pub struct Answers(HashMap<usize, Answer>);
+pub struct Answers {
+    devices: HashMap<usize, Answer>,
+    cancel: Option<Cancelled>,
+}
 
 impl Answers {
     /// The answer that still holds for `device` at `now`: while a stream
     /// of it is open, or within [`ANSWER_KEPT`] after the last one closed.
     pub fn held(&self, device: usize, now: Instant) -> Option<Choice> {
-        let a = self.0.get(&device)?;
+        let a = self.devices.get(&device)?;
         let recent = |t: Instant| now.duration_since(t) < ANSWER_KEPT;
         let holds = a.open > 0 || a.closed.is_some_and(recent);
         holds.then(|| a.choice.clone())
     }
 
-    /// A stream of `device` opened with `choice`.
+    /// A stream of `device` runs with `choice`.
     pub fn opened(&mut self, device: usize, choice: Choice) {
-        let a = self.0.entry(device).or_insert(Answer {
+        let a = self.devices.entry(device).or_insert(Answer {
             choice: choice.clone(),
             open: 0,
             closed: None,
@@ -803,11 +881,61 @@ impl Answers {
 
     /// A stream of `device` closed at `now`.
     pub fn closed(&mut self, device: usize, now: Instant) {
-        if let Some(a) = self.0.get_mut(&device) {
+        if let Some(a) = self.devices.get_mut(&device) {
             a.open = a.open.saturating_sub(1);
             if a.open == 0 {
                 a.closed = Some(now);
             }
+        }
+    }
+
+    /// The user cancelled the question for `device` at `now`. It holds for
+    /// every camera of the process for [`ANSWER_KEPT`], so an app that
+    /// falls back to its next camera does not ask again at once.
+    pub fn cancelled(&mut self, device: usize, now: Instant) {
+        self.cancel = Some(Cancelled {
+            at: now,
+            devices: HashSet::from([device]),
+        });
+    }
+
+    fn cancel_at(&mut self, now: Instant) -> Option<&mut Cancelled> {
+        self.cancel
+            .as_mut()
+            .filter(|c| now.saturating_duration_since(c.at) < ANSWER_KEPT)
+    }
+
+    /// Whether a start of `device` at `now` is refused without asking, for
+    /// a Cancel that still holds. Each refusal renews it: a library that
+    /// opens the camera again every second or so after an error does not
+    /// ask again until it has been quiet for [`ANSWER_KEPT`].
+    pub fn refuses_start(&mut self, device: usize, now: Instant) -> bool {
+        if self.held(device, now).is_some() {
+            return false;
+        }
+        let Some(c) = self.cancel_at(now) else {
+            return false;
+        };
+        c.at = now;
+        c.devices.insert(device);
+        true
+    }
+
+    /// Whether an open of `device` at `now` is refused: its start was
+    /// refused for a Cancel that still holds. To the app the camera is not
+    /// available; an open that succeeds tells a library that opens it
+    /// again after an error that the camera is back, and it would start
+    /// its retries anew each time.
+    pub fn refuses_open(&mut self, device: usize, now: Instant) -> bool {
+        if self.held(device, now).is_some() {
+            return false;
+        }
+        match self.cancel_at(now) {
+            Some(c) if c.devices.contains(&device) => {
+                c.at = now;
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -826,19 +954,20 @@ fn listed(opener: &dyn Opener, images: &dyn ImageSource) -> Vec<Device> {
 /// (sysd runs it on a thread of its own). `allow` decides each open: the
 /// package's `CAMERA` check (it may ask the user).
 pub fn serve(control: File, data: File, allow: impl Fn() -> bool, opener: &dyn Opener) {
-    serve_with(control, data, allow, opener, &NoImages);
+    serve_with(control, data, allow, opener, &NoImages, &NoHooks);
 }
 
 /// [`serve`], with an image in place of a camera when the user allows it
-/// (ADR 0175): `images` lists the camera "Andruna image" and, after the
-/// `CAMERA` check, asks which source an open gets. The answer holds until
-/// the app closes the camera ([`Answers`]).
+/// (ADR 0175): `images` lists the camera "Andruna image" and asks which
+/// source a stream gets, at its first start. The answer holds until the
+/// app closes the camera ([`Answers`]). `hooks` is told what the app does.
 pub fn serve_with(
     mut control: File,
     data: File,
     allow: impl Fn() -> bool,
     opener: &dyn Opener,
     images: &dyn ImageSource,
+    hooks: &dyn Hooks,
 ) {
     let writer = Arc::new(Mutex::new(data));
     let mut streams: HashMap<u32, Served> = HashMap::new();
@@ -877,20 +1006,30 @@ pub fn serve_with(
                 };
                 let r = open_served(id, body, &ctx, &streams, &mut answers);
                 match &r {
-                    Ok((_, m)) => crate::log(
-                        true,
-                        format_args!(
-                            "camera {id} opened at {}x{} {} fps in {} ms",
-                            m.width,
-                            m.height,
-                            m.max_fps,
-                            t0.elapsed().as_millis()
-                        ),
-                    ),
+                    Ok(s) => {
+                        crate::log(
+                            true,
+                            format_args!(
+                                "camera {id} opened at {}x{} {} fps in {} ms",
+                                s.mode.width,
+                                s.mode.height,
+                                s.mode.max_fps,
+                                t0.elapsed().as_millis()
+                            ),
+                        );
+                        hooks.used(
+                            name_of(d, s.device),
+                            Use::Opened {
+                                mode: s.mode,
+                                waits: s.capture.is_none(),
+                            },
+                        );
+                    }
                     Err(e) => crate::log(true, format_args!("camera {id} not opened: {e}")),
                 }
                 match r {
-                    Ok((s, mode)) => {
+                    Ok(s) => {
+                        let mode = s.mode;
                         streams.insert(id, s);
                         put(&mut reply, 0);
                         for x in [mode.width, mode.height, mode.max_fps] {
@@ -904,31 +1043,66 @@ pub fn serve_with(
                     Err(e) => e,
                 }
             }
-            START | STOP => match streams.get(&id) {
+            START => match streams.get_mut(&id) {
                 Some(s) => {
-                    s.started.store(kind == START, Ordering::SeqCst);
+                    let d = devices.get_or_insert_with(|| listed(opener, images));
+                    let ctx = OpenContext {
+                        allow: &allow,
+                        opener,
+                        images,
+                        devices: d,
+                        writer: &writer,
+                    };
+                    let r = match s.capture {
+                        Some(_) => Ok(()),
+                        None => first_start(id, s, &ctx, &mut answers),
+                    };
+                    let name = name_of(d, s.device);
+                    match r {
+                        Ok(()) => {
+                            s.started.store(true, Ordering::SeqCst);
+                            hooks.used(name, Use::Started { image: s.image });
+                            0
+                        }
+                        Err(e) => {
+                            crate::log(true, format_args!("camera {id} not started: {e}"));
+                            hooks.used(name, Use::NotStarted(e));
+                            e
+                        }
+                    }
+                }
+                None => errno::EINVAL,
+            },
+            STOP => match streams.get(&id) {
+                Some(s) => {
+                    s.started.store(false, Ordering::SeqCst);
                     0
                 }
                 None => errno::EINVAL,
             },
             CLOSE => match streams.remove(&id) {
                 Some(s) => {
-                    answers.closed(s.device, Instant::now());
+                    // A stream that never ran has no answer to end.
+                    if s.capture.is_some() {
+                        answers.closed(s.device, Instant::now());
+                    }
+                    let frames = s.sent.load(Ordering::SeqCst);
+                    if let Some(d) = &devices {
+                        hooks.used(name_of(d, s.device), Use::Closed { frames });
+                    }
                     crate::log(
                         true,
                         format_args!(
                             "camera {id} ({}x{}) closed after {} frames",
-                            s.mode.width,
-                            s.mode.height,
-                            s.sent.load(Ordering::SeqCst)
+                            s.mode.width, s.mode.height, frames
                         ),
                     );
                     // Closing a device can take seconds (Media Foundation
                     // shuts the source down); the app and its next open do
                     // not wait for it.
-                    let _ = std::thread::Builder::new()
-                        .name("camera-close".into())
-                        .spawn(move || drop(s));
+                    if let Some(c) = s.capture {
+                        drop_apart(c);
+                    }
                     0
                 }
                 None => errno::EINVAL,
@@ -943,6 +1117,18 @@ pub fn serve_with(
     streams.clear();
 }
 
+/// The name of device `index`.
+fn name_of(devices: &[Device], index: usize) -> &str {
+    devices.get(index).map_or("", |d| &d.name)
+}
+
+/// Drops a capture (closing its device) on a thread of its own.
+fn drop_apart(capture: Box<dyn Send>) {
+    let _ = std::thread::Builder::new()
+        .name("camera-close".into())
+        .spawn(move || drop(capture));
+}
+
 /// What [`open_served`] opens with.
 struct OpenContext<'a, A: Fn() -> bool> {
     allow: &'a A,
@@ -952,13 +1138,51 @@ struct OpenContext<'a, A: Fn() -> bool> {
     writer: &'a Arc<Mutex<File>>,
 }
 
+impl<A: Fn() -> bool> OpenContext<'_, A> {
+    /// The source of a stream of `device`: the answer that holds, else the
+    /// user is asked.
+    fn choose(&self, index: usize, device: &Device, answers: &Answers) -> Choice {
+        match answers.held(index, Instant::now()) {
+            Some(c) => c,
+            None if device.panel == Panel::Image => self.images.pick(),
+            None => self.images.ask(&device.name),
+        }
+    }
+}
+
+/// The mode a stream of `device` gets for `want`, whose size the device
+/// has: the best rate up to the one asked for, else the lowest.
+fn promised(device: &Device, want: Mode) -> Mode {
+    let (mut top, mut low) = (0, u32::MAX);
+    for m in &device.modes {
+        if m.width == want.width && m.height == want.height {
+            top = top.max(m.max_fps);
+            low = low.min(m.min_fps);
+        }
+    }
+    let low = low.min(top);
+    let fps = if want.max_fps == 0 && device.panel == Panel::Image {
+        top
+    } else {
+        want.max_fps.clamp(low, top)
+    };
+    Mode {
+        max_fps: fps,
+        min_fps: fps,
+        ..want
+    }
+}
+
+/// An `OPEN`: checks the camera, the size and the permission. While the
+/// user allows an image in place of a camera nothing else happens until
+/// the first start ([`first_start`]); else the device is opened.
 fn open_served<A: Fn() -> bool>(
     id: u32,
     body: &[u8],
     ctx: &OpenContext<'_, A>,
     streams: &HashMap<u32, Served>,
     answers: &mut Answers,
-) -> Result<(Served, Mode), i32> {
+) -> Result<Served, i32> {
     let (Some(dev), Some(w), Some(h), Some(fps)) =
         (word(body, 0), word(body, 1), word(body, 2), word(body, 3))
     else {
@@ -972,31 +1196,104 @@ fn open_served<A: Fn() -> bool>(
     if !device.modes.iter().any(|m| m.width == w && m.height == h) {
         return Err(errno::EINVAL);
     }
+    let waits = ctx.images.offers_image();
+    if waits && answers.refuses_open(index, Instant::now()) {
+        return Err(errno::ECANCELED);
+    }
     if !(ctx.allow)() {
         return Err(errno::EACCES);
     }
-    // The answer for this camera holds until the app closes it; else the
-    // user is asked (after the permission check, as the policy says).
-    let choice = match answers.held(index, Instant::now()) {
-        Some(c) => c,
-        None if device.panel == Panel::Image => ctx.images.pick(),
-        None => ctx.images.ask(&device.name),
-    };
-    let started = Arc::new(AtomicBool::new(false));
-    let sent = Arc::new(AtomicU32::new(0));
-    let (s2, w2, w3, n2) = (
-        started.clone(),
-        ctx.writer.clone(),
-        ctx.writer.clone(),
-        sent.clone(),
-    );
-    let mut seq = 0u32;
     let want = Mode {
         width: w,
         height: h,
         max_fps: fps,
         min_fps: fps,
     };
+    let mut s = Served {
+        capture: None,
+        device: index,
+        started: Arc::new(AtomicBool::new(false)),
+        sent: Arc::new(AtomicU32::new(0)),
+        mode: promised(device, want),
+        want,
+        image: false,
+    };
+    if waits {
+        return Ok(s);
+    }
+    let choice = ctx.choose(index, device, answers);
+    let (capture, mode) = connect(id, &s, device, &choice, ctx)?;
+    s.capture = Some(capture);
+    s.mode = mode;
+    s.image = matches!(choice, Choice::Image(_));
+    answers.opened(index, choice);
+    Ok(s)
+}
+
+/// The first start of a stream whose open opened nothing: asks the user
+/// for its source (unless an answer holds) and opens it.
+fn first_start<A: Fn() -> bool>(
+    id: u32,
+    s: &mut Served,
+    ctx: &OpenContext<'_, A>,
+    answers: &mut Answers,
+) -> Result<(), i32> {
+    let device = ctx.devices.get(s.device).ok_or(errno::ENODEV)?;
+    if answers.refuses_start(s.device, Instant::now()) {
+        return Err(errno::ECANCELED);
+    }
+    let choice = ctx.choose(s.device, device, answers);
+    if matches!(choice, Choice::Cancel) {
+        answers.cancelled(s.device, Instant::now());
+        return Err(errno::ECANCELED);
+    }
+    // The answer holds whether or not the device opens: an app that tries
+    // again at once does not ask again.
+    answers.opened(s.device, choice.clone());
+    let opened = connect(id, s, device, &choice, ctx).and_then(|(capture, mode)| {
+        if (mode.width, mode.height) == (s.mode.width, s.mode.height) {
+            return Ok(capture);
+        }
+        // The app sized its buffers for the mode it was told.
+        crate::log(
+            true,
+            format_args!(
+                "camera {id} gives {}x{}, not {}x{}",
+                mode.width, mode.height, s.mode.width, s.mode.height
+            ),
+        );
+        drop_apart(capture);
+        Err(errno::EIO)
+    });
+    match opened {
+        Ok(capture) => {
+            s.capture = Some(capture);
+            s.image = matches!(choice, Choice::Image(_));
+            Ok(())
+        }
+        Err(e) => {
+            answers.closed(s.device, Instant::now());
+            Err(e)
+        }
+    }
+}
+
+/// Opens the source `choice` names for the stream `s`; its frames go out
+/// while `s` is started.
+fn connect<A: Fn() -> bool>(
+    id: u32,
+    s: &Served,
+    device: &Device,
+    choice: &Choice,
+    ctx: &OpenContext<'_, A>,
+) -> Result<(Box<dyn Send>, Mode), i32> {
+    let (s2, w2, w3, n2) = (
+        s.started.clone(),
+        ctx.writer.clone(),
+        ctx.writer.clone(),
+        s.sent.clone(),
+    );
+    let mut seq = 0u32;
     let sink: crate::camera::Sink = Box::new(move |f| {
         if s2.load(Ordering::SeqCst) {
             seq = seq.wrapping_add(1);
@@ -1005,46 +1302,38 @@ fn open_served<A: Fn() -> bool>(
             }
         }
     });
-    let (capture, mode): (Box<dyn Send>, Mode) = match &choice {
-        Choice::Cancel => return Err(errno::ECANCELED),
-        Choice::Camera if device.panel == Panel::Image => return Err(errno::ENODEV),
+    match choice {
+        Choice::Cancel => Err(errno::ECANCELED),
+        Choice::Camera if device.panel == Panel::Image => Err(errno::ENODEV),
         Choice::Camera => ctx.opener.open(
             device,
-            want,
+            s.want,
             sink,
             Box::new(move || {
                 let _ = send(&w3, &header(GONE, id));
             }),
-        )?,
+        ),
         Choice::Image(img) => {
             // At most the rate the camera has at this size.
             let top = device
                 .modes
                 .iter()
-                .filter(|m| m.width == w && m.height == h)
+                .filter(|m| m.width == s.want.width && m.height == s.want.height)
                 .map(|m| m.max_fps)
                 .max()
                 .unwrap_or(crate::camera_image::FPS);
             let want = Mode {
-                max_fps: if fps == 0 { top } else { fps.min(top) },
-                ..want
+                max_fps: if s.want.max_fps == 0 {
+                    top
+                } else {
+                    s.want.max_fps.min(top)
+                },
+                ..s.want
             };
-            let (s, mode) = crate::camera_image::stream(img, want, sink)?;
-            let s: Box<dyn Send> = Box::new(s);
-            (s, mode)
+            let (i, mode) = crate::camera_image::stream(img, want, sink)?;
+            Ok((Box::new(i), mode))
         }
-    };
-    answers.opened(index, choice);
-    Ok((
-        Served {
-            _capture: capture,
-            device: index,
-            started,
-            sent,
-            mode,
-        },
-        mode,
-    ))
+    }
 }
 
 #[cfg(test)]
@@ -1108,6 +1397,59 @@ mod tests {
         assert!(a.held(0, t0 + Duration::from_millis(300)).is_some());
         // Closed for good: asked again next time.
         assert!(a.held(0, t0 + ANSWER_KEPT).is_none());
+    }
+
+    #[test]
+    fn a_cancel_holds_for_every_camera_a_short_time() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut a = Answers::default();
+        assert!(!a.refuses_start(0, t0) && !a.refuses_open(0, t0));
+        a.cancelled(0, t0);
+        // The camera whose start was refused does not open again; the next
+        // one opens, and its start is refused without asking.
+        assert!(a.refuses_open(0, t0 + ms(10)));
+        assert!(!a.refuses_open(1, t0 + ms(20)));
+        assert!(a.refuses_start(1, t0 + ms(30)));
+        assert!(a.refuses_open(1, t0 + ms(40)));
+        // Quiet for that time: asked again.
+        let t1 = t0 + ms(40) + ANSWER_KEPT;
+        assert!(!a.refuses_open(0, t1) && !a.refuses_start(0, t1));
+        // An app that keeps trying is refused until it stops.
+        a.cancelled(0, t1);
+        let mut t = t1;
+        for _ in 0..20 {
+            t += ms(1000);
+            assert!(a.refuses_open(0, t));
+        }
+        assert!(!a.refuses_start(0, t + ANSWER_KEPT));
+        // A camera that runs with an answer keeps it.
+        a.opened(2, Choice::Camera);
+        a.cancelled(0, t);
+        assert!(!a.refuses_start(2, t) && !a.refuses_open(2, t));
+    }
+
+    #[test]
+    fn an_open_promises_the_mode_the_device_gives() {
+        let mode = |max_fps, min_fps| Mode {
+            width: 640,
+            height: 480,
+            max_fps,
+            min_fps,
+        };
+        let pc = Device {
+            name: "Integrated Camera".into(),
+            link: "x".into(),
+            panel: Panel::Front,
+            modes: vec![mode(30, 15)],
+        };
+        let fps = |d: &Device, want| promised(d, mode(want, want)).max_fps;
+        assert_eq!((fps(&pc, 60), fps(&pc, 30), fps(&pc, 10)), (30, 30, 15));
+        // The lowest rate, as Media Foundation is asked for it.
+        assert_eq!(fps(&pc, 0), 15);
+        let image = crate::camera_image::device();
+        assert_eq!((fps(&image, 0), fps(&image, 60)), (30, 30));
+        assert_eq!(promised(&image, mode(30, 30)).width, 640);
     }
 
     #[test]

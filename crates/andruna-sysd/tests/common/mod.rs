@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 pub mod camera_image;
+pub mod synthetic_camera;
 
 use std::path::{Path, PathBuf};
 

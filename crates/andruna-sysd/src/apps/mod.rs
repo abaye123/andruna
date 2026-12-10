@@ -345,6 +345,8 @@ pub struct StartContext<'a> {
     /// An image the user chooses in place of a camera (ADR 0175); `None`:
     /// never.
     pub camera_images: Option<Arc<dyn andruna_media::camera_remote::ImageSource>>,
+    /// The PC's cameras.
+    pub cameras: Arc<dyn andruna_media::camera_remote::Opener>,
     /// Start the process in a job of its package with UI limits, nested in
     /// `job` ([`crate::hardening::job::launch`]; app-owned windows, ADR
     /// 0172). Else it is directly in `job`.
@@ -383,6 +385,50 @@ impl andruna_media::remote::Hooks for CaptureHooks {
         info!("microphone_in_use", package = p, active = active);
         if let Some(f) = &self.on_use {
             f(active);
+        }
+    }
+}
+
+/// Logs what an app process does with the cameras, so a log shows whether
+/// an app only opens them (to read their parameters) or uses them.
+struct CameraHooks {
+    package: String,
+}
+
+impl andruna_media::camera_remote::Hooks for CameraHooks {
+    fn used(&self, camera: &str, what: andruna_media::camera_remote::Use) {
+        use andruna_media::camera_remote::Use;
+        let p = &self.package;
+        match what {
+            Use::Opened { mode, waits } => info!(
+                "camera_opened",
+                package = p,
+                camera = camera,
+                width = mode.width,
+                height = mode.height,
+                waits_for_start = waits
+            ),
+            Use::Started { image } => {
+                let source = if image { "image" } else { "camera" };
+                info!(
+                    "camera_started",
+                    package = p,
+                    camera = camera,
+                    source = source
+                )
+            }
+            Use::NotStarted(e) => info!(
+                "camera_not_started",
+                package = p,
+                camera = camera,
+                errno = -e
+            ),
+            Use::Closed { frames } => info!(
+                "camera_closed",
+                package = p,
+                camera = camera,
+                frames = frames
+            ),
         }
     }
 }
@@ -682,6 +728,10 @@ pub fn start_host(
         drop((control_client, data_client));
         let package = pkg.name.clone();
         let images = ctx.camera_images.clone();
+        let cameras = ctx.cameras.clone();
+        let hooks = CameraHooks {
+            package: pkg.name.clone(),
+        };
         let served = thread::Builder::new()
             .name(format!("camera-{}", p.pid))
             .spawn(move || {
@@ -693,10 +743,11 @@ pub fn start_host(
                         info!("camera_requested", package = package, allowed = ok);
                         ok
                     },
-                    &andruna_media::camera_remote::MediaFoundation,
+                    &*cameras,
                     images
                         .as_deref()
                         .unwrap_or(&andruna_media::camera_remote::NoImages),
+                    &hooks,
                 )
             });
         if let Err(e) = served {
