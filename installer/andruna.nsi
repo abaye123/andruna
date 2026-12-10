@@ -11,6 +11,18 @@
 ;   SIGN_CMD       signing command with %1 for the file (optional; unsigned without it)
 ;   RUNTIME        defined when the stages carry andruna-app.exe and the ART
 ;                  root (art\); the installer then prepares the runtime
+; tests/installer/run.ps1 also defines UNINST_KEY, CLASSES, PROGID, SHORTCUT
+; and DATA_DIR, so its installers never touch an installed Andruna.
+;
+; Command line, besides NSIS's /S (silent) and /D=<folder> (last, unquoted),
+; used by the manager's updater (ADR 0193). An installed manager starts the
+; installers of later versions with these, so every later installer must
+; keep understanding them (README.md, "Updates"):
+;   /UPDATE        no welcome, terms and finish pages; how it ended is written
+;                  to result.ini next to the installer
+;   /RESTART       starts the manager at the end, also when the update failed
+;   /IFIDLE        gives up when Andruna or an app is open after unpacking
+;   /LANG=<id>     the language of the window (1033, 1037)
 ;
 ; Per-user install into %LOCALAPPDATA%\Programs\Andruna without administrator
 ; rights (P-1). The installer picks the files that match the PC's processor (P-2),
@@ -46,10 +58,14 @@ SetCompressor /SOLID zlib
 !define PRODUCT "Andruna"
 !define MANAGER_EXE "Andruna.Manager.exe"
 !define UNINSTALLER "Uninstall Andruna.exe"
-!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Andruna"
-; The file type of Android packages (P-3); per user, in HKCU\Software\Classes.
-!define PROGID "Andruna.Package"
-!define CLASSES "Software\Classes"
+!ifndef UNINST_KEY
+  !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Andruna"
+  ; The file type of Android packages (P-3); per user, in HKCU\Software\Classes.
+  !define PROGID "Andruna.Package"
+  !define CLASSES "Software\Classes"
+  !define SHORTCUT "$SMPROGRAMS\${PRODUCT}.lnk"
+  !define DATA_DIR "$LOCALAPPDATA\Andruna"
+!endif
 
 !ifdef SIGN_CMD
   !uninstfinalize '${SIGN_CMD}' = 0
@@ -60,6 +76,9 @@ Name "${PRODUCT}"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\Andruna"
 ShowInstDetails nevershow
+; A file that cannot be written ends the installation. Skipping it, which is
+; also what a silent installation would do, leaves a mix of two versions.
+AllowSkipFiles off
 ShowUninstDetails nevershow
 BrandingText " "
 
@@ -79,17 +98,22 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "Andruna contributors"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${MANAGER_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "$(FinishRun)"
 
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInUpdate
 !insertmacro MUI_PAGE_WELCOME
 ; The terms (ADR 0174, ADR 0182): the automatic reports about the
 ; "installed from Google Play" setting and what microG, on by default,
 ; sends to Google; shown before anything is installed. The same text
 ; is in docs/user/<language>/terms.md.
+; An update skips them: the user accepted them for the installed version, and
+; they stay in the manager under Settings, About.
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInUpdate
 !define MUI_PAGE_HEADER_TEXT "$(TermsTitle)"
 !define MUI_PAGE_HEADER_SUBTEXT "$(TermsSubtitle)"
 !define MUI_LICENSEPAGE_TEXT_TOP "$(TermsTop)"
 !define MUI_LICENSEPAGE_TEXT_BOTTOM "$(TermsBottom)"
 !insertmacro MUI_PAGE_LICENSE "$(TermsFile)"
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInUpdate
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -107,7 +131,74 @@ LicenseLangString TermsFile ${LANG_ENGLISH} "${__FILEDIR__}\lang\terms-en-US.txt
 ; texts the same.
 LicenseLangString TermsFile ${LANG_HEBREW} "${__FILEDIR__}\lang\terms-he-IL.rtf"
 
+; 1 with /UPDATE, /RESTART and /IFIDLE.
+Var Update
+Var Restart
+Var IfIdle
+; Where the files are unpacked: the install folder, or a folder next to it.
+Var Target
+
+; How the update ended, for the manager that started it (ADR 0193).
+!macro Result STATUS
+  ${If} $Update == 1
+    WriteINIStr "$EXEDIR\result.ini" "result" "status" "${STATUS}"
+  ${EndIf}
+!macroend
+
+!macro HasOption NAME VAR
+  ClearErrors
+  ${GetOptions} "$R0" "${NAME}" $R1
+  ${If} ${Errors}
+    StrCpy ${VAR} 0
+  ${Else}
+    StrCpy ${VAR} 1
+  ${EndIf}
+!macroend
+
+Function SkipInUpdate
+  ${If} $Update == 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function RestartManager
+  ${If} $Restart == 1
+  ${AndIf} ${FileExists} "$INSTDIR\${MANAGER_EXE}"
+    Exec '"$INSTDIR\${MANAGER_EXE}"'
+  ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+  Call RestartManager
+FunctionEnd
+
+; A file could not be unpacked (a full disk) or the user gave up. Files next
+; to the install folder are of no use any more; the installed version is as
+; it was. result.ini still says "started", which the manager takes as failed.
+Function .onInstFailed
+  ${If} $Target != ""
+  ${AndIf} $Target != $INSTDIR
+    SetOutPath "$TEMP"
+    RMDir /r "$Target"
+  ${EndIf}
+  Call RestartManager
+FunctionEnd
+
 Function .onInit
+  ${GetParameters} $R0
+  !insertmacro HasOption "/UPDATE" $Update
+  !insertmacro HasOption "/RESTART" $Restart
+  !insertmacro HasOption "/IFIDLE" $IfIdle
+  ClearErrors
+  ${GetOptions} "$R0" "/LANG=" $R1
+  ${IfNot} ${Errors}
+    ${If} $R1 == ${LANG_ENGLISH}
+    ${OrIf} $R1 == ${LANG_HEBREW}
+      StrCpy $LANGUAGE $R1
+    ${EndIf}
+  ${EndIf}
+  !insertmacro Result "started"
+
   ${IfNot} ${AtLeastBuild} 22000
     MessageBox MB_OK|MB_ICONSTOP "$(NeedsWindows11)" /SD IDOK
     Abort
@@ -165,13 +256,23 @@ FunctionEnd
 
 Section "Andruna"
   SetShellVarContext current
-  !insertmacro StopAndruna
-  ; The ART root is replaced as a whole, so that a boot image written for
-  ; the previous runtime never stays next to the new one.
-  RMDir /r "$INSTDIR\art"
-  ; The system root too, so no library of the previous build stays.
-  RMDir /r "$INSTDIR\system"
-  SetOutPath "$INSTDIR"
+  ; Over an installed Andruna everything is unpacked next to it, and then the
+  ; two folders change places. Until then the installed version stays whole
+  ; and works, and nothing of it stays in the new one (a boot image written
+  ; for the previous runtime, a library of the previous build). What an
+  ; interrupted installation left is removed first.
+  SetOutPath "$TEMP"
+  StrCpy $Target "$INSTDIR"
+  ${If} ${FileExists} "$INSTDIR\${UNINSTALLER}"
+    StrCpy $Target "$INSTDIR.new"
+    RMDir /r "$INSTDIR.new"
+    RMDir /r "$INSTDIR.old"
+  ${Else}
+    !insertmacro StopAndruna
+    RMDir /r "$INSTDIR\art"
+    RMDir /r "$INSTDIR\system"
+  ${EndIf}
+  SetOutPath "$Target"
 
   ; Files of the matching architecture. Slots filled by build.ps1:
   ;   Andruna.Manager.exe and its runtime   (always)
@@ -194,8 +295,61 @@ Section "Andruna"
 
   ; Run by the uninstaller before it removes this folder.
   File "uninstall-cleanup.ps1"
-  WriteUninstaller "$INSTDIR\${UNINSTALLER}"
-  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${MANAGER_EXE}"
+  WriteUninstaller "$Target\${UNINSTALLER}"
+
+  ; A folder that is a program's current one cannot be renamed.
+  SetOutPath "$TEMP"
+  ${If} $Target != $INSTDIR
+    ${If} $IfIdle == 1
+      ; Something may have been opened while the files were unpacked: the
+      ; installed manager looks (exit code 10), and the update waits again.
+      ExecWait '"$INSTDIR\${MANAGER_EXE}" --may-update' $0
+      ${If} $0 == 10
+        RMDir /r "$Target"
+        !insertmacro Result "busy"
+        Quit
+      ${EndIf}
+    ${EndIf}
+
+    swap:
+    ; A virus scanner may hold a file for a moment: tried for several seconds.
+    StrCpy $1 0
+    ${Do}
+      ; Looking for processes takes seconds on a busy PC, so not every time.
+      ${If} $1 == 0
+      ${OrIf} $1 == 5
+        !insertmacro StopAndruna
+      ${EndIf}
+      ClearErrors
+      Rename "$INSTDIR" "$INSTDIR.old"
+      ${IfNot} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      IntOp $1 $1 + 1
+      Sleep 500
+    ${LoopUntil} $1 >= 10
+    ${If} $1 < 10
+      ClearErrors
+      Rename "$Target" "$INSTDIR"
+      ${If} ${Errors}
+        ; The installed version goes back to its place.
+        Rename "$INSTDIR.old" "$INSTDIR"
+        StrCpy $1 10
+      ${EndIf}
+    ${EndIf}
+    ${If} $1 >= 10
+      ${If} $Update == 0
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(FilesInUse)" /SD IDCANCEL IDRETRY swap
+      ${EndIf}
+      RMDir /r "$Target"
+      !insertmacro Result "in-use"
+      SetErrorLevel 2
+      Call RestartManager
+      Quit
+    ${EndIf}
+    RMDir /r "$INSTDIR.old"
+  ${EndIf}
+  CreateShortcut "${SHORTCUT}" "$INSTDIR\${MANAGER_EXE}"
 
   ; .apk, .apks, .xapk and .apkm open the install dialog (P-3).
   WriteRegStr HKCU "${CLASSES}\${PROGID}" "" "$(PackageFileType)"
@@ -235,6 +389,7 @@ Section "Andruna"
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
+  !insertmacro Result "ok"
 SectionEnd
 
 Function un.onInit
@@ -256,7 +411,9 @@ Section "Uninstall"
   ; remove them; a silent uninstall keeps them. The question comes first,
   ; because removing the keystore's keys needs sysd from the install folder.
   StrCpy $RemoveData 0
-  ${If} ${FileExists} "$LOCALAPPDATA\Andruna\*.*"
+  ; The updater's folder holds a downloaded installer, not the user's data.
+  RMDir /r "${DATA_DIR}\updates"
+  ${If} ${FileExists} "${DATA_DIR}\*.*"
     MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(RemoveDataQuestion)" /SD IDNO IDNO keep_data
       StrCpy $RemoveData 1
     keep_data:
@@ -266,7 +423,7 @@ Section "Uninstall"
   ${If} ${FileExists} "$INSTDIR\${MANAGER_EXE}"
     ExecWait '"$INSTDIR\${MANAGER_EXE}" --unregister'
   ${EndIf}
-  Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+  Delete "${SHORTCUT}"
   ; The Start menu shortcuts and "Installed apps" entries of Android apps
   ; (ADR 0027) start andruna-launch.exe from this folder; without it they
   ; would be broken, so they go with it (the apps' files and data stay
@@ -293,6 +450,8 @@ Section "Uninstall"
     Pop $0
   ${EndIf}
   RMDir /r "$INSTDIR"
+  RMDir /r "$INSTDIR.new"
+  RMDir /r "$INSTDIR.old"
   DeleteRegKey HKCU "${UNINST_KEY}"
 
   !insertmacro UnregisterType ".apk"
@@ -304,6 +463,6 @@ Section "Uninstall"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   ${If} $RemoveData == 1
-    RMDir /r "$LOCALAPPDATA\Andruna"
+    RMDir /r "${DATA_DIR}"
   ${EndIf}
 SectionEnd

@@ -61,7 +61,42 @@ SHA-256, or taken from `ANDRUNA_NSIS` (a folder with `makensis.exe`).
   folder goes), which deletes the user's keystore keys from the TPM and
   software key storage providers (ADR 0091), and removes
   `%LOCALAPPDATA%\Andruna` at the end. Kept data keeps the keys.
+  The updater's folder in it (`updates`) always goes.
 - `/S` installs or uninstalls silently.
+
+## Updates
+
+Over an installed Andruna (its uninstaller is in the folder) the installer
+unpacks everything into `<install folder>.new`, ends Andruna's processes,
+and renames: the installed folder to `.old`, the new one into its place.
+Until then the installed version is untouched. When a file is in use the
+rename fails; it is tried for several seconds, then the installer says so
+(Retry or Cancel) or, in an update, gives up. A file that cannot be written
+ends the installation too. In both cases the installed version stays whole
+and the exit code is 2. `.new` and `.old` left by a power cut are removed by
+the next installation. This needs room for a second copy of the program.
+
+The manager's updater ([ADR 0193](../docs/decisions/0193-automatic-updates.md))
+starts the installer with parameters. **A manager starts installers of later
+versions, so every later installer must understand these**, and must write
+the same results:
+
+| Parameter | Effect |
+| --- | --- |
+| `/UPDATE` | No welcome, terms and finish pages, no questions; writes `result.ini` next to the installer |
+| `/RESTART` | Starts the manager at the end, also when the installed version was kept |
+| `/IFIDLE` | After unpacking runs the installed `Andruna.Manager.exe --may-update`, and gives up when it exits with 10 (something is open) |
+| `/LANG=<id>` | 1033 or 1037: the language of the window |
+| `/S` | Silent |
+| `/D=<folder>` | The install folder; the last parameter, never quoted |
+
+`result.ini` has `status=` under `[result]`: `started` (written first; still
+there when the installation broke off), `ok`, `busy` (`/IFIDLE` gave up) or
+`in-use` (a file was in use, the installed version was kept).
+
+`tests/installer/run.ps1` checks all this with the real script, stand-in
+programs, and registry keys, shortcut and folders of its own. It never
+touches an installed Andruna. CI runs it.
 
 ## The runtime
 
@@ -111,8 +146,8 @@ the boot image with `andruna-app --compile-boot` into
 `art\javalib\<isa>\` (x64: 9 files, 36.4 MiB, 1.5 to 3.3 s), then, with
 the framework, its boot image extension with `andruna-app --framework
 --compile-boot` into `art\framework\<isa>\`. The
-installer first removes `art\`, so an update never keeps the previous
-runtime's boot image. If the step fails the install still succeeds; sysd
+program folder is new in every update, so an update never keeps the
+previous runtime's boot image. If the step fails the install still succeeds; sysd
 grants again and writes a missing boot image in the background at every
 start.
 
