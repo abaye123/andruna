@@ -674,7 +674,7 @@ impl Supervisor {
             stdin: Some(std::os::windows::io::AsHandle::as_handle(&stdin_r)),
             on_stdout: Some(Arc::new(move |l: &str| lines.on_line(l))),
             start_seq: 0,
-            google_sign_in: false,
+            google_sign_in: None,
         };
         let closer = server.clone();
         self.start_host_locked(
@@ -1385,7 +1385,8 @@ impl Supervisor {
         google: &Arc<crate::gms::GoogleServices>,
     ) -> crate::gms::signin::MicrogSignIn {
         use crate::gms::{MICROG_PACKAGE, signin};
-        let (a, b, c) = (
+        let (a, b, c, d) = (
+            Arc::downgrade(self),
             Arc::downgrade(self),
             Arc::downgrade(self),
             Arc::downgrade(self),
@@ -1407,11 +1408,19 @@ impl Supervisor {
                     while !w.wait_closed(window, Duration::from_secs(3600)) {}
                 }
             }),
+            minimized: Box::new(move |window| {
+                d.upgrade().is_some_and(|s| {
+                    s.windows()
+                        .native_window(andruna_compositor::compositor::WindowId(window))
+                        .is_some_and(crate::sys::is_minimized)
+                })
+            }),
             stop: Box::new(move || {
                 if let Some(s) = c.upgrade() {
                     s.stop_and_wait(MICROG_PACKAGE);
                 }
             }),
+            limits: signin::Limits::default(),
             profile: crate::appcontainer::data_dir(&self.layout, MICROG_PACKAGE)
                 .join(andruna_ipc::host::SIGN_IN_WEBVIEW_PROFILE),
         };
@@ -2035,7 +2044,9 @@ impl Supervisor {
             stdin: None,
             on_stdout: None,
             start_seq: seq,
-            google_sign_in: pkg.name == crate::gms::MICROG_PACKAGE && self.google().signing_in(),
+            google_sign_in: (pkg.name == crate::gms::MICROG_PACKAGE)
+                .then(|| self.google().sign_in_steps())
+                .flatten(),
         };
         self.framework_apps
             .lock()

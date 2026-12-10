@@ -59,6 +59,23 @@ pub const EXIT_REFUSED: i32 = 2;
 /// the exit hook.
 static TO_SYSD: Mutex<Option<File>> = Mutex::new(None);
 
+/// The sign-in's WebView progress as the message to sysd.
+fn sign_in_step(p: andruna_webview::progress::Progress) -> host::SignInStep {
+    use andruna_webview::progress::Progress;
+    use host::SignInStep;
+    match p {
+        Progress::Unavailable(why) => SignInStep::NoWebView(why),
+        Progress::CookiesClearing => SignInStep::CookiesClearing,
+        Progress::CookiesCleared => SignInStep::CookiesCleared,
+        Progress::Requested => SignInStep::PageRequested,
+        Progress::Loaded(status) => SignInStep::PageLoaded(status),
+        Progress::NotLoaded(error) => SignInStep::PageNotLoaded(error),
+        Progress::Shown => SignInStep::Shown,
+        Progress::Hidden => SignInStep::Hidden,
+        Progress::CookiesRead => SignInStep::CookiesRead,
+    }
+}
+
 fn send(m: &FromHost) {
     let mut g = TO_SYSD.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(w) = g.as_mut()
@@ -555,6 +572,13 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
             host::WEBVIEW_PROFILE
         };
         crate::configure_webview(Path::new(&a.data_dir), profile);
+        if a.google_sign_in {
+            // microG waits without a limit and shows no error of its page:
+            // sysd ends a sign-in that does not get on (ADR 0191).
+            andruna_webview::progress::observe(Box::new(|p| {
+                send(&FromHost::SignIn(sign_in_step(p)))
+            }));
+        }
     }
     if matches!(a.entry, Entry::System) {
         // sysd passes the system server its broker channel and the files

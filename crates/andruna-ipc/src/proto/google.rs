@@ -79,6 +79,16 @@ pub enum SignInOutcome {
     /// Sign-in is not available: microG is not installed, or this sysd
     /// cannot show Google's page (`message` says which).
     Unavailable,
+    /// WebView2 could not show a page (`message`: its error).
+    NoWebView,
+    /// Google's servers did not answer microG in time, at its check-in
+    /// before the page or at the end of the sign-in.
+    NoAnswer,
+    /// Google's page did not load (`message`: the error).
+    PageNotLoaded,
+    /// A page loaded, but not Google's sign-in: what a filter or a
+    /// network's own login page puts in its place.
+    PageNotShown,
     /// A value this version does not know.
     Other(u8),
 }
@@ -91,6 +101,10 @@ impl SignInOutcome {
             Self::Cancelled => 2,
             Self::Failed => 3,
             Self::Unavailable => 4,
+            Self::NoWebView => 5,
+            Self::NoAnswer => 6,
+            Self::PageNotLoaded => 7,
+            Self::PageNotShown => 8,
             Self::Other(v) => v,
         }
     }
@@ -102,6 +116,10 @@ impl SignInOutcome {
             2 => Self::Cancelled,
             3 => Self::Failed,
             4 => Self::Unavailable,
+            5 => Self::NoWebView,
+            6 => Self::NoAnswer,
+            7 => Self::PageNotLoaded,
+            8 => Self::PageNotShown,
             v => Self::Other(v),
         }
     }
@@ -147,4 +165,18 @@ pub(super) fn read_state(r: &mut Reader<'_>) -> Result<GoogleAccountState, Decod
         avatar_png: r.bytes()?,
         message: r.str()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_outcome_keeps_its_value() {
+        for v in 0..=u8::MAX {
+            let o = SignInOutcome::from_u8(v);
+            assert_eq!(o.to_u8(), v);
+            assert_eq!(matches!(o, SignInOutcome::Other(_)), v > 8, "{v}");
+        }
+    }
 }

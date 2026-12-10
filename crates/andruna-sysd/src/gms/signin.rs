@@ -19,11 +19,20 @@
 //! short it was open. If microG added the account before, the sign-in
 //! already ended as signed in; else it ends as cancelled. An activity that
 //! starts without a window ends it as failed.
+//!
+//! microG itself waits without a limit for Google's servers and shows
+//! nothing when its page does not load, so the app process reports how far
+//! the sign-in's WebView came ([`SignInStep`]) and [`Watchdog`] ends a
+//! sign-in that does not get on, with the reason (ADR 0191). The user has
+//! all the time they want before they press "Sign in" and on Google's page.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
+
+use andruna_ipc::host::SignInStep;
+use andruna_ipc::proto::SignInOutcome;
 
 use super::{GoogleServices, SignInDriver};
 use crate::{info, warn};
@@ -34,6 +43,152 @@ pub const LOGIN_ACTIVITY: &str = "org.microg.gms.auth.login.LoginActivity";
 /// How long a profile's files may stay in use after microG ended.
 pub const DELETE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long each part of a sign-in that waits for a program or a server,
+/// not for the user, may take.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// WebView2 starts and deletes its cookies.
+    pub webview: Duration,
+    /// microG's check-in, before it asks for Google's page.
+    pub check_in: Duration,
+    /// The page arrives.
+    pub page: Duration,
+    /// The page that arrived shows itself.
+    pub show: Duration,
+    /// microG gets the account's token once Google's page is done.
+    pub token: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            webview: Duration::from_secs(30),
+            check_in: Duration::from_secs(60),
+            page: Duration::from_secs(60),
+            show: Duration::from_secs(30),
+            token: Duration::from_secs(60),
+        }
+    }
+}
+
+/// How and why a sign-in failed.
+pub type Failure = (SignInOutcome, String);
+
+/// What the sign-in waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waits {
+    /// The user, who reads microG's first screen.
+    Start,
+    WebView,
+    CheckIn,
+    Page,
+    Show,
+    /// The user, on Google's page.
+    User,
+    Token,
+}
+
+/// Follows a sign-in by the steps of its WebView.
+#[derive(Debug)]
+pub struct Watchdog {
+    limits: Limits,
+    waits: Waits,
+    visible: bool,
+    /// The HTTP status of the page that arrived.
+    status: i32,
+}
+
+impl Watchdog {
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            waits: Waits::Start,
+            visible: false,
+            status: 0,
+        }
+    }
+
+    /// One step: true when the wait for something new begins.
+    pub fn step(&mut self, step: &SignInStep) -> Result<bool, Failure> {
+        let before = self.waits;
+        match step {
+            SignInStep::NoWebView(why) => {
+                return Err((SignInOutcome::NoWebView, why.clone()));
+            }
+            SignInStep::CookiesClearing => self.waits = Waits::WebView,
+            SignInStep::CookiesCleared => self.waits = Waits::CheckIn,
+            SignInStep::PageRequested if self.waits != Waits::User => self.waits = Waits::Page,
+            SignInStep::PageLoaded(status) if self.waits == Waits::Page => {
+                self.status = *status;
+                self.waits = if self.visible {
+                    Waits::User
+                } else {
+                    Waits::Show
+                };
+            }
+            SignInStep::PageNotLoaded(error) if matches!(self.waits, Waits::Page | Waits::Show) => {
+                return Err((
+                    SignInOutcome::PageNotLoaded,
+                    format!("WebView2 web error {error}"),
+                ));
+            }
+            SignInStep::Shown => {
+                self.visible = true;
+                if matches!(self.waits, Waits::Page | Waits::Show) {
+                    self.waits = Waits::User;
+                }
+            }
+            SignInStep::Hidden => self.visible = false,
+            // microG reads them once, when Google's page is done.
+            SignInStep::CookiesRead if self.waits == Waits::User => self.waits = Waits::Token,
+            _ => {}
+        }
+        Ok(self.waits != before)
+    }
+
+    /// How long what it waits for may take; `None` for the user.
+    pub fn limit(&self) -> Option<Duration> {
+        match self.waits {
+            Waits::Start | Waits::User => None,
+            Waits::WebView => Some(self.limits.webview),
+            Waits::CheckIn => Some(self.limits.check_in),
+            Waits::Page => Some(self.limits.page),
+            Waits::Show => Some(self.limits.show),
+            Waits::Token => Some(self.limits.token),
+        }
+    }
+
+    /// The limit passed. `None`: in a minimized window the page cannot
+    /// show itself, so the wait goes on.
+    pub fn passed(&self, minimized: bool) -> Option<Failure> {
+        let s = self.limit()?.as_secs();
+        Some(match self.waits {
+            Waits::Show if minimized => return None,
+            Waits::Start | Waits::User => return None,
+            Waits::WebView => (
+                SignInOutcome::NoWebView,
+                format!("WebView2 did not start within {s} s"),
+            ),
+            Waits::CheckIn => (
+                SignInOutcome::NoAnswer,
+                format!("microG's check-in did not end within {s} s"),
+            ),
+            Waits::Page => (
+                SignInOutcome::PageNotLoaded,
+                format!("no page within {s} s"),
+            ),
+            Waits::Show => (
+                SignInOutcome::PageNotShown,
+                format!("the page (HTTP {}) showed nothing for {s} s", self.status),
+            ),
+            Waits::Token => (
+                SignInOutcome::NoAnswer,
+                format!("microG got no account within {s} s"),
+            ),
+        })
+    }
+}
+
 /// What the driver needs from sysd.
 pub struct Screen {
     /// Starts microG's sign-in activity, with the sign-in's own WebView
@@ -42,10 +197,13 @@ pub struct Screen {
     pub start: StartScreen,
     /// Returns when the task window is gone.
     pub wait_closed: Box<dyn Fn(u64) + Send + Sync>,
+    /// Whether the task window is minimized.
+    pub minimized: Box<dyn Fn(u64) -> bool + Send + Sync>,
     /// Stops microG and waits for its process to end.
     pub stop: Box<dyn Fn() + Send + Sync>,
     /// The sign-in's WebView2 user data folder.
     pub profile: PathBuf,
+    pub limits: Limits,
 }
 
 /// [`Screen::start`].
@@ -57,6 +215,15 @@ enum Event {
     Closed,
     /// The manager cancelled.
     Cancelled,
+    /// The WebView came this far.
+    Step(SignInStep),
+}
+
+/// How the watcher's wait ended.
+enum End {
+    Closed,
+    Cancelled,
+    Failed(Failure),
 }
 
 #[derive(Default)]
@@ -183,17 +350,54 @@ impl Inner {
         true
     }
 
-    /// Waits for the end of run `run`.
-    fn watch(&self, run: u64, events: &Receiver<Event>) {
-        let closed = matches!(events.recv(), Ok(Event::Closed));
-        if closed {
+    /// Waits for the end of a run whose task window is `window`.
+    fn wait_end(&self, window: u64, events: &Receiver<Event>) -> End {
+        let mut dog = Watchdog::new(self.screen.limits);
+        let mut until: Option<Instant> = None;
+        loop {
+            let event = match until {
+                None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(t) => events.recv_timeout(t.saturating_duration_since(Instant::now())),
+            };
+            let failed = match event {
+                Ok(Event::Closed) => return End::Closed,
+                Ok(Event::Cancelled) | Err(RecvTimeoutError::Disconnected) => {
+                    return End::Cancelled;
+                }
+                Ok(Event::Step(step)) => {
+                    info!("google_sign_in_step", step = format!("{step:?}"));
+                    match dog.step(&step) {
+                        Ok(false) => continue,
+                        Ok(true) => None,
+                        Err(f) => Some(f),
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => dog.passed((self.screen.minimized)(window)),
+            };
+            if let Some(f) = failed {
+                return End::Failed(f);
+            }
+            until = dog.limit().map(|l| Instant::now() + l);
+        }
+    }
+
+    /// Waits for the end of run `run`, cleans up and reports it.
+    fn watch(&self, run: u64, window: u64, events: &Receiver<Event>) {
+        let end = self.wait_end(window, events);
+        if matches!(end, End::Closed) {
             info!("google_sign_in_screen_closed");
         }
-        if self.end(run)
-            && closed
-            && let Some(g) = self.google.upgrade()
-        {
-            g.sign_in_closed(None);
+        if !self.end(run) {
+            return;
+        }
+        let Some(g) = self.google.upgrade() else {
+            return;
+        };
+        match end {
+            End::Closed => g.sign_in_closed(None),
+            End::Failed(f) => g.sign_in_closed(Some(f)),
+            // The manager's cancel ended it already.
+            End::Cancelled => {}
         }
     }
 }
@@ -210,7 +414,7 @@ impl SignInDriver for MicrogSignIn {
         };
         let started = self.0.open().and_then(|window| {
             let inner = self.0.clone();
-            spawn("google-sign-in", move || inner.watch(run, &rx))?;
+            spawn("google-sign-in", move || inner.watch(run, window, &rx))?;
             let inner = self.0.clone();
             spawn("google-sign-in-window", move || {
                 (inner.screen.wait_closed)(window);
@@ -231,5 +435,12 @@ impl SignInDriver for MicrogSignIn {
             // on the caller's thread.
             let _ = tx.send(Event::Cancelled);
         }
+    }
+
+    fn steps(&self) -> Option<crate::apps::SignInSink> {
+        let tx = lock(&self.0.runs).events.clone()?;
+        Some(Arc::new(move |step| {
+            let _ = tx.send(Event::Step(step));
+        }))
     }
 }

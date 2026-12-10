@@ -106,6 +106,11 @@ pub trait SignInDriver: Send + Sync {
     fn start(&self) -> Result<(), String>;
     /// Closes the page; the driver still reports the close.
     fn cancel(&self);
+    /// Hears the steps of the WebView of the sign-in that is on; `None`
+    /// without one.
+    fn steps(&self) -> Option<crate::apps::SignInSink> {
+        None
+    }
 }
 
 /// Who a broker caller is to the account store.
@@ -251,9 +256,15 @@ impl GoogleServices {
             || self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running
     }
 
-    /// Whether a sign-in runs.
-    pub fn signing_in(&self) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running
+    /// For a microG process that starts now: hears how far its sign-in
+    /// page came when the process is a sign-in's, else `None`.
+    pub fn sign_in_steps(&self) -> Option<crate::apps::SignInSink> {
+        let driver = self
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        driver?.steps()
     }
 
     fn google_account(&self) -> Option<Account> {
@@ -386,19 +397,19 @@ impl GoogleServices {
         self.state()
     }
 
-    /// The driver's report that the sign-in page closed: with `error`, it
-    /// failed; without, and without an account, the user cancelled. An
+    /// The driver's report that the sign-in page closed: with `error` (how
+    /// and why) it failed; without, and without an account, the user cancelled. An
     /// account added meanwhile already ended it as signed in.
-    pub fn sign_in_closed(&self, error: Option<String>) {
+    pub fn sign_in_closed(&self, error: Option<(SignInOutcome, String)>) {
         let running =
             self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running;
         if !running {
             return;
         }
         match error {
-            Some(e) => {
+            Some((outcome, e)) => {
                 warn!("google_sign_in_failed", reason = e);
-                self.end_sign_in(SignInOutcome::Failed, e);
+                self.end_sign_in(outcome, e);
             }
             None => {
                 info!("google_sign_in_cancelled");

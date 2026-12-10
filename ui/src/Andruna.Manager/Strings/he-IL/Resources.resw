@@ -96,6 +96,18 @@
   <data name="GoogleSignInFailedMessage" xml:space="preserve">
     <value>נסו שוב. אם זה חוזר על עצמו, דווחו על בעיה מדף האבחון.</value>
   </data>
+  <data name="GoogleSignInNoWebViewMessage" xml:space="preserve">
+    <value>הרכיב &#x2066;Microsoft Edge WebView2&#x2069; של &#x2066;Windows&#x2069;, שמציג את הדף של &#x2066;Google&#x2069;, לא הופעל. הפעילו מחדש את המחשב ולחצו שוב על התחברות.</value>
+  </data>
+  <data name="GoogleSignInNoAnswerMessage" xml:space="preserve">
+    <value>השרתים של &#x2066;Google&#x2069; לא ענו. בדקו את החיבור לאינטרנט ולחצו שוב על התחברות. אם האינטרנט מסונן, ייתכן שספק הסינון צריך לאשר את &#x2066;android.clients.google.com&#x2069; ואת &#x2066;android.googleapis.com&#x2069;.</value>
+  </data>
+  <data name="GoogleSignInPageNotLoadedMessage" xml:space="preserve">
+    <value>דף ההתחברות של &#x2066;Google&#x2069; לא נטען. בדקו את החיבור לאינטרנט ולחצו שוב על התחברות. אם האינטרנט מסונן, ייתכן שספק הסינון צריך לאשר את &#x2066;accounts.google.com&#x2069;.</value>
+  </data>
+  <data name="GoogleSignInPageNotShownMessage" xml:space="preserve">
+    <value>הגיע דף אחר במקום דף ההתחברות של &#x2066;Google&#x2069;. ייתכן שסינון האינטרנט או הרשת מציגים דף משלהם. בקשו מהספק לאשר את &#x2066;accounts.google.com&#x2069; ולחצו שוב על התחברות.</value>
+  </data>
   <data name="GoogleSignInUnavailableTitle" xml:space="preserve">
     <value>אי אפשר להתחבר</value>
   </data>

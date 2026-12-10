@@ -319,6 +319,22 @@ public sealed class GoogleViewModel : ObservableObject
                 ProblemTitle = _strings.Get("GoogleSignInFailedTitle");
                 ProblemMessage = Reason("GoogleSignInFailedMessage", s.Message);
                 break;
+            case GoogleSignInOutcome.NoWebView:
+                ProblemTitle = _strings.Get("GoogleSignInFailedTitle");
+                ProblemMessage = Reason("GoogleSignInNoWebViewMessage", s.Message);
+                break;
+            case GoogleSignInOutcome.NoAnswer:
+                ProblemTitle = _strings.Get("GoogleSignInFailedTitle");
+                ProblemMessage = Reason("GoogleSignInNoAnswerMessage", s.Message);
+                break;
+            case GoogleSignInOutcome.PageNotLoaded:
+                ProblemTitle = _strings.Get("GoogleSignInFailedTitle");
+                ProblemMessage = Reason("GoogleSignInPageNotLoadedMessage", s.Message);
+                break;
+            case GoogleSignInOutcome.PageNotShown:
+                ProblemTitle = _strings.Get("GoogleSignInFailedTitle");
+                ProblemMessage = Reason("GoogleSignInPageNotShownMessage", s.Message);
+                break;
         }
     }
 

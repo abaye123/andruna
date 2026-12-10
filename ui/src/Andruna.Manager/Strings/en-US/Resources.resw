@@ -96,6 +96,18 @@
   <data name="GoogleSignInFailedMessage" xml:space="preserve">
     <value>Try again. If it keeps failing, report a problem from Diagnostics.</value>
   </data>
+  <data name="GoogleSignInNoWebViewMessage" xml:space="preserve">
+    <value>Microsoft Edge WebView2, the part of Windows that shows Google's page, didn't start. Restart the computer and choose Sign in again.</value>
+  </data>
+  <data name="GoogleSignInNoAnswerMessage" xml:space="preserve">
+    <value>Google's servers didn't answer. Check the internet connection and choose Sign in again. With an internet filter, its provider may need to allow android.clients.google.com and android.googleapis.com.</value>
+  </data>
+  <data name="GoogleSignInPageNotLoadedMessage" xml:space="preserve">
+    <value>Google's sign-in page didn't load. Check the internet connection and choose Sign in again. With an internet filter, its provider may need to allow accounts.google.com.</value>
+  </data>
+  <data name="GoogleSignInPageNotShownMessage" xml:space="preserve">
+    <value>A page arrived, but not Google's sign-in page. An internet filter or the network may be showing a page of its own instead. Ask its provider to allow accounts.google.com, then choose Sign in again.</value>
+  </data>
   <data name="GoogleSignInUnavailableTitle" xml:space="preserve">
     <value>Sign-in isn't available</value>
   </data>

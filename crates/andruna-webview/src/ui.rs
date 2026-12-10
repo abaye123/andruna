@@ -49,6 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use crate::host::{ContentArea, Parent, Shared};
+use crate::progress::{self, Progress};
 use crate::proto::{self, Bounds, Command, Settings};
 use crate::url;
 
@@ -595,7 +596,7 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
             return;
         }
         Some(Err(e)) => {
-            emit("created", json!({"id": id, "ok": false, "error": e}));
+            not_created(id, e);
             return;
         }
         None => return,
@@ -624,10 +625,7 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
     let hwnd = match hwnd {
         Ok(h) => h,
         Err(e) => {
-            emit(
-                "created",
-                json!({"id": id, "ok": false, "error": e.to_string()}),
-            );
+            not_created(id, e.to_string());
             return;
         }
     };
@@ -685,6 +683,27 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
         });
     if spawned.is_err() {
         adopted(id, false);
+    }
+}
+
+/// View `id` cannot be shown. The cookie calls that wait for a view get
+/// their answer when the hidden view for them is the one: an app that
+/// waits for it (`removeAllCookies`) would wait forever otherwise.
+fn not_created(id: u32, error: String) {
+    progress::report(Progress::Unavailable(error.clone()));
+    emit("created", json!({"id": id, "ok": false, "error": error}));
+    if id != COOKIE_VIEW {
+        return;
+    }
+    destroy(id);
+    let waiting = with_ui(|ui| std::mem::take(&mut ui.cookie_waiting)).unwrap_or_default();
+    for c in waiting {
+        if let Command::CookieSet { token, .. }
+        | Command::CookieGet { token, .. }
+        | Command::CookieRemove { token, .. } = c
+        {
+            emit("cookieDone", json!({"token": token, "ok": false}));
+        }
     }
 }
 
@@ -760,28 +779,19 @@ fn placed(id: u32) {
     place(hwnd, None, &bounds);
     let env = with_ui(|ui| ui.env.clone()).flatten();
     let Some(env) = env else {
-        emit(
-            "created",
-            json!({"id": id, "ok": false, "error": "no environment"}),
-        );
+        not_created(id, "no environment".into());
         return;
     };
     let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, c| {
         match (hr, c) {
             (Ok(()), Some(c)) => controller_ready(id, c),
-            (r, _) => emit(
-                "created",
-                json!({"id": id, "ok": false, "error": format!("{r:?}")}),
-            ),
+            (r, _) => not_created(id, format!("{r:?}")),
         }
         Ok(())
     }));
     // SAFETY: a COM call on this thread with a live window and handler.
     if let Err(e) = unsafe { env.CreateCoreWebView2Controller(hwnd, &handler) } {
-        emit(
-            "created",
-            json!({"id": id, "ok": false, "error": e.to_string()}),
-        );
+        not_created(id, e.to_string());
     }
 }
 
@@ -943,10 +953,7 @@ fn controller_ready(id: u32, c: ICoreWebView2Controller) {
     let wv = match unsafe { c.CoreWebView2() } {
         Ok(w) => w,
         Err(e) => {
-            emit(
-                "created",
-                json!({"id": id, "ok": false, "error": e.to_string()}),
-            );
+            not_created(id, e.to_string());
             return;
         }
     };
@@ -983,6 +990,9 @@ fn controller_ready(id: u32, c: ICoreWebView2Controller) {
         attach_new_window(token, Some(&wv));
     }
     emit("created", json!({"id": id, "ok": true}));
+    if id != COOKIE_VIEW {
+        progress::visible(bounds.visible);
+    }
     with_ui(|ui| {
         let ready: Vec<Command> = std::mem::take(&mut ui.cookie_waiting);
         ready
@@ -1047,6 +1057,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                     }
                 });
                 place(hwnd, Some(&controller), &bounds);
+                progress::visible(bounds.visible);
             }
             Command::Settings { settings, .. } => {
                 apply_settings(&controller, &wv, &settings);
@@ -1059,6 +1070,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             Command::Load {
                 url: u, headers, ..
             } => {
+                progress::report(Progress::Requested);
                 set_own(id);
                 let target = url::to_browser(&u);
                 if headers.is_empty() {
@@ -1258,6 +1270,7 @@ fn load_with_headers(
 }
 
 fn navigation_failed(id: u32, app_url: &str, why: &str) {
+    progress::report(Progress::NotLoaded(0));
     emit(
         "error",
         json!({"id": id, "url": app_url, "code": -12, "description": why}),
@@ -1495,6 +1508,9 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
         // SAFETY: as above.
         let _ = unsafe { a2.HttpStatusCode(&mut http) };
     }
+    if http >= 400 || ok.as_bool() {
+        progress::report(Progress::Loaded(http));
+    }
     if http >= 400 {
         // An HTTP error is a loaded page (onReceivedHttpError).
         emit(
@@ -1506,6 +1522,7 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
             // Canceled for shouldOverrideUrlLoading or by stopLoading.
             return;
         }
+        progress::report(Progress::NotLoaded(status.0));
         emit(
             "error",
             json!({"id": id, "url": app_url, "code": proto::android_error(status.0),
@@ -2040,6 +2057,15 @@ fn cookie_manager() -> Option<ICoreWebView2CookieManager> {
 }
 
 fn cookie(c: Command) {
+    if matches!(
+        c,
+        Command::CookieRemove {
+            session_only: false,
+            ..
+        }
+    ) {
+        progress::report(Progress::CookiesClearing);
+    }
     let Some(m) = cookie_manager() else {
         // No view yet: a hidden one holds the cookie manager.
         let first = with_ui(|ui| {
@@ -2114,6 +2140,7 @@ fn cookie(c: Command) {
                 if m.GetCookies(&hs(&u), &h).is_err() {
                     emit("cookieDone", json!({"token": token, "ok": false}));
                 }
+                progress::report(Progress::CookiesRead);
             }
             Command::CookieRemove {
                 token,
@@ -2121,6 +2148,7 @@ fn cookie(c: Command) {
             } => {
                 if !session_only {
                     let ok = m.DeleteAllCookies().is_ok();
+                    progress::report(Progress::CookiesCleared);
                     emit("cookieDone", json!({"token": token, "ok": ok}));
                     return;
                 }

@@ -470,6 +470,9 @@ pub const AUDIO_SESSION_ICON_ENV: &str = "ANDRUNA_AUDIO_SESSION_ICON";
 /// logged).
 pub type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Called with every step of a sign-in's WebView.
+pub type SignInSink = Arc<dyn Fn(host::SignInStep) + Send + Sync>;
+
 /// The framework part of a start: Binder, the system root, the mounts.
 pub struct FrameworkStart<'a> {
     /// The broker; the process gets a private channel to it with `uid`.
@@ -485,8 +488,9 @@ pub struct FrameworkStart<'a> {
     /// Pairs the app's `attachApplication` with the system server's
     /// pending launch.
     pub start_seq: u64,
-    /// The process shows the Google sign-in (ADR 0180).
-    pub google_sign_in: bool,
+    /// Set when the process shows the Google sign-in (ADR 0180): hears
+    /// how far its WebView came.
+    pub google_sign_in: Option<SignInSink>,
 }
 
 /// The data directory's guest tree and temporary directory.
@@ -561,7 +565,7 @@ fn attach_for(
             p
         }),
         local_proxies: crate::proxy::local_endpoints(),
-        google_sign_in: fw.is_some_and(|f| f.google_sign_in),
+        google_sign_in: fw.is_some_and(|f| f.google_sign_in.is_some()),
     }
 }
 
@@ -853,6 +857,7 @@ pub fn start_host(
         File::from(std::os::windows::io::OwnedHandle::from(host_out_r)),
         attach,
         ctx.on_missing.clone(),
+        fw.and_then(|f| f.google_sign_in.clone()),
     );
     let on_stdout = fw.and_then(|f| f.on_stdout.clone());
     let out = spawn_output(h.clone(), "stdout", out_r, false, on_stdout);
@@ -947,6 +952,7 @@ fn spawn_channel(
     mut from_host: File,
     attach: Attach,
     on_missing: MissingSink,
+    on_sign_in: Option<SignInSink>,
 ) -> Option<thread::JoinHandle<()>> {
     let mut attach = Some(attach);
     thread::Builder::new()
@@ -1013,6 +1019,13 @@ fn spawn_channel(
                     FromHost::MissingFunctions { entries } => {
                         drop(p);
                         on_missing(&h.package, &entries);
+                        continue;
+                    }
+                    FromHost::SignIn(step) => {
+                        drop(p);
+                        if let Some(f) = &on_sign_in {
+                            f(step);
+                        }
                         continue;
                     }
                     FromHost::Exit { code, crash } => {

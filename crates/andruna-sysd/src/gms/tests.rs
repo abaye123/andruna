@@ -2,8 +2,10 @@
 //! sign-in page made up for the test (the real page is Google's, shown by
 //! microG: ADR 0180).
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex};
+
+use andruna_ipc::host::SignInStep as Step;
 
 use super::*;
 
@@ -529,11 +531,13 @@ fn a_cancelled_sign_in_leaves_microg_off_when_the_user_turned_it_off() {
     assert_eq!(f.google.state().outcome, SignInOutcome::Cancelled);
     // The page reports an error.
     f.google.begin_sign_in();
-    f.google
-        .sign_in_closed(Some("the page could not load".into()));
+    f.google.sign_in_closed(Some((
+        SignInOutcome::PageNotLoaded,
+        "WebView2 web error 9".into(),
+    )));
     let s = f.google.state();
-    assert_eq!(s.outcome, SignInOutcome::Failed);
-    assert_eq!(s.message, "the page could not load");
+    assert_eq!(s.outcome, SignInOutcome::PageNotLoaded);
+    assert_eq!(s.message, "WebView2 web error 9");
     assert_eq!(f.google.tier(), tiers::NONE);
 
     // A sign-in that ends with the account: tier 1 (signing in turns
@@ -573,6 +577,7 @@ struct FakeScreen {
     closed: Condvar,
     starts: AtomicU32,
     stops: AtomicU32,
+    minimized: AtomicBool,
     profile: PathBuf,
 }
 
@@ -603,7 +608,7 @@ fn screen_with(
             .join(andruna_ipc::host::SIGN_IN_WEBVIEW_PROFILE),
         ..Default::default()
     });
-    let (a, b, c) = (fake.clone(), fake.clone(), fake.clone());
+    let (a, b, c, d) = (fake.clone(), fake.clone(), fake.clone(), fake.clone());
     let s = signin::Screen {
         start: Box::new(move || {
             let n = u64::from(a.starts.fetch_add(1, Ordering::SeqCst)) + 1;
@@ -617,10 +622,12 @@ fn screen_with(
             let g = b.windows.lock().unwrap();
             let _gone = b.closed.wait_while(g, |v| v.contains(&w)).unwrap();
         }),
+        minimized: Box::new(move |_| d.minimized.load(Ordering::SeqCst)),
         stop: Box::new(move || {
             c.stops.fetch_add(1, Ordering::SeqCst);
             c.close();
         }),
+        limits: signin::Limits::default(),
         profile: fake.profile.clone(),
     };
     (fake, s)
@@ -842,5 +849,167 @@ fn a_profile_left_by_an_earlier_sysd_is_deleted_at_the_start() {
     d.clear_left_over(&shared, &done);
     assert!(wait_gone(&fake.profile));
     assert!(shared.exists());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+/// A sign-in with every limit at `ms`, its screen open.
+fn bounded(name: &str, ms: u64) -> (Fixture, Arc<FakeScreen>) {
+    let f = fixture(name);
+    let (fake, mut s) = screen(&f, true);
+    let l = Duration::from_millis(ms);
+    s.limits = signin::Limits {
+        webview: l,
+        check_in: l,
+        page: l,
+        show: l,
+        token: l,
+    };
+    f.google.set_driver(Arc::new(signin::MicrogSignIn::new(
+        s,
+        Arc::downgrade(&f.google),
+    )));
+    // No process is a sign-in's before one starts.
+    assert!(f.google.sign_in_steps().is_none());
+    let st = f.google.begin_sign_in();
+    assert_eq!(st.sign_in, SignInState::Running);
+    (f, fake)
+}
+
+const LONG: u64 = 600_000;
+
+#[test]
+fn a_sign_in_that_gets_no_answer_ends_and_says_where() {
+    use SignInOutcome as O;
+    let checked_in = [Step::CookiesClearing, Step::CookiesCleared];
+    let shown = [Step::PageRequested, Step::PageLoaded(200), Step::Shown];
+    let cases: [(&str, Vec<Step>, O); 5] = [
+        ("webview", vec![Step::CookiesClearing], O::NoWebView),
+        ("check-in", checked_in.to_vec(), O::NoAnswer),
+        (
+            "page",
+            [&checked_in[..], &[Step::PageRequested]].concat(),
+            O::PageNotLoaded,
+        ),
+        (
+            "show",
+            [
+                &checked_in[..],
+                &[Step::PageRequested, Step::PageLoaded(403)],
+            ]
+            .concat(),
+            O::PageNotShown,
+        ),
+        (
+            "token",
+            [&checked_in[..], &shown[..], &[Step::CookiesRead]].concat(),
+            O::NoAnswer,
+        ),
+    ];
+    for (name, steps, outcome) in cases {
+        let (f, fake) = bounded(&format!("no-answer-{name}"), 100);
+        let cookies = cookie(&fake.profile);
+        let hear = f.google.sign_in_steps().expect("the sign-in's process");
+        steps.into_iter().for_each(|s| hear(s));
+        let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
+        assert_eq!(st.outcome, outcome, "{name}: {}", st.message);
+        assert!(!st.message.is_empty(), "{name}");
+        assert!(!fake.open(), "{name}: microG is stopped");
+        assert!(!cookies.exists(), "{name}: the cookies are deleted");
+        // The retry is a new sign-in.
+        assert_eq!(f.google.begin_sign_in().sign_in, SignInState::Running);
+        assert_eq!(fake.starts.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+}
+
+#[test]
+fn a_sign_in_whose_page_fails_ends_at_once() {
+    for (name, step, outcome) in [
+        (
+            "no-webview",
+            Step::NoWebView("no runtime".into()),
+            SignInOutcome::NoWebView,
+        ),
+        (
+            "no-page",
+            Step::PageNotLoaded(5),
+            SignInOutcome::PageNotLoaded,
+        ),
+    ] {
+        let (f, _fake) = bounded(name, LONG);
+        let hear = f.google.sign_in_steps().unwrap();
+        hear(Step::PageRequested);
+        hear(step);
+        let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
+        assert_eq!(st.outcome, outcome, "{}", st.message);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+}
+
+#[test]
+fn the_user_has_all_the_time() {
+    let (f, fake) = bounded("no-hurry", 100);
+    let hear = f.google.sign_in_steps().unwrap();
+    let still = |what: &str| {
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(f.google.state().sign_in, SignInState::Running, "{what}");
+    };
+    still("before the user presses the button");
+    // A minimized window: the page cannot show itself.
+    fake.minimized.store(true, Ordering::SeqCst);
+    hear(Step::PageRequested);
+    hear(Step::PageLoaded(200));
+    still("minimized");
+    hear(Step::Shown);
+    still("on Google's page");
+    hear(Step::Hidden);
+    still("minimized on Google's page");
+    // A later page of the sign-in: its errors are on the screen.
+    hear(Step::PageRequested);
+    hear(Step::PageNotLoaded(9));
+    still("a later page");
+    fake.close();
+    let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
+    assert_eq!(st.outcome, SignInOutcome::Cancelled);
+    assert!(f.google.sign_in_steps().is_none());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn an_account_added_before_the_limit_stays_signed_in() {
+    let (f, fake) = bounded("token-late", 200);
+    let hear = f.google.sign_in_steps().unwrap();
+    for s in [
+        Step::PageRequested,
+        Step::PageLoaded(200),
+        Step::Shown,
+        Step::CookiesRead,
+    ] {
+        hear(s);
+    }
+    add(&f.google).unwrap();
+    // microG's last check-in hangs: its window goes, the account stays.
+    let until = Instant::now() + Duration::from_secs(20);
+    while fake.open() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!fake.open());
+    assert!(wait_gone(&fake.profile));
+    let st = f.google.state();
+    assert_eq!(st.outcome, SignInOutcome::SignedIn);
+    assert!(!st.email.is_empty());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn steps_of_an_earlier_process_do_not_reach_the_next_sign_in() {
+    let (f, fake) = bounded("old-steps", LONG);
+    let old = f.google.sign_in_steps().unwrap();
+    fake.close();
+    wait_for(&f, |s| s.sign_in == SignInState::Idle);
+    f.google.begin_sign_in();
+    old(Step::NoWebView("the stopped process".into()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(f.google.state().sign_in, SignInState::Running);
     let _ = std::fs::remove_dir_all(&f.dir);
 }

@@ -8,8 +8,10 @@
 //! The view's window stays a top-level window (no compositor here).
 
 use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use andruna_webview::progress::{self, Progress};
 use andruna_webview::proto::{self, Bounds, Command, Settings};
 use andruna_webview::{Config, Host, Parent, configure};
 use serde_json::Value;
@@ -21,6 +23,13 @@ const PAGE: &str = r#"<!doctype html><html><head><title>Andruna page</title>
 console.log("ready", 42);
 document.getElementById("h").textContent = Android.greet("WebView", 2);
 </script></body></html>"#;
+
+/// What the process's observer heard (one observer per process).
+static STEPS: Mutex<Vec<Progress>> = Mutex::new(Vec::new());
+
+fn steps() -> Vec<Progress> {
+    std::mem::take(&mut *STEPS.lock().unwrap())
+}
 
 struct Driver {
     host: &'static Host,
@@ -101,6 +110,9 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
         user_data: root.join("app_webview"),
         parent: Parent::None,
     }));
+    assert!(progress::observe(Box::new(|p| {
+        STEPS.lock().unwrap().push(p)
+    })));
     let mut d = Driver {
         host: Host::get(),
         seen: VecDeque::new(),
@@ -160,6 +172,11 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
         d.resources
             .contains(&"/android_asset/style.css".to_string())
     );
+    // A program outside the app hears the same without any address.
+    let s = steps();
+    for p in [Progress::Shown, Progress::Requested, Progress::Loaded(200)] {
+        assert!(s.contains(&p), "{p:?} not in {s:?}");
+    }
     assert_eq!(d.calls.len(), 1);
     assert_eq!(d.calls[0].0, "Android");
     assert_eq!(d.calls[0].1, "greet");
@@ -236,6 +253,7 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
     });
 
     // Cookies.
+    steps();
     d.send(
         r#"{"op":"cookieSet","token":20,"url":"https://example.invalid/","value":"k=v1; path=/"}"#,
         b"",
@@ -267,6 +285,15 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
         e["ev"] == "cookieDone" && e["token"] == 23
     });
     assert!(g["value"].is_null(), "{g}");
+    assert_eq!(
+        steps(),
+        [
+            Progress::CookiesRead,
+            Progress::CookiesClearing,
+            Progress::CookiesCleared,
+            Progress::CookiesRead,
+        ]
+    );
 
     // A host that does not resolve: an error, then the finished page.
     d.send(
@@ -275,6 +302,11 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
     );
     let err = d.wait("error", |e| e["ev"] == "error");
     assert_eq!(err["code"], -2, "{err}");
+    let s = steps();
+    assert!(
+        matches!(s[..], [Progress::Requested, Progress::NotLoaded(e)] if e != 0),
+        "{s:?}"
+    );
 
     d.send(r#"{"op":"destroy","id":1}"#, b"");
     let _ = std::fs::remove_dir_all(&root);
