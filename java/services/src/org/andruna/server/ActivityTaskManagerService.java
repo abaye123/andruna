@@ -102,11 +102,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * window; sysd ends the process after 3 s without an answer.
      */
     private static final long CLOSE_WAIT_MS = 2000;
-    /**
-     * How long an activity stays paused for Windows' handler when its
-     * window keeps the focus (the handler opened behind it, or failed).
-     */
-    private static final long HANDOFF_WAIT_MS = 3000;
 
     /** The task in sysd's lines: a package has one window (ADR 0088). */
     private static final int WINDOW_TASK = 1;
@@ -131,7 +126,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         /** System dialogs and settings open in front of it: it stays paused. */
         int holds;
         /** Windows' handler it opened, until the user comes back; or null. */
-        Handoff handoff;
+        Lifecycle.Handoff handoff;
         /** The number of the configuration it has ({@link #mConfigurations}). */
         int configuration = -1;
         /** When its launch goes on without the window's answer; 0: not asked yet. */
@@ -175,20 +170,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
-    /**
-     * Windows' handler opened for an activity: it stays paused until its
-     * window has the focus again, or for {@link #HANDOFF_WAIT_MS} when the
-     * window never lost it.
-     */
-    private static final class Handoff {
-        /** The handler opened. */
-        boolean opened;
-        /** The window lost the focus since the handler was asked for. */
-        boolean left;
-        /** It has it again. */
-        boolean back;
-    }
-
     /** The activities that are not destroyed, by token. */
     private final Map<IBinder, ActivityRecord> mActivities = new HashMap<>();
     /** The back stacks; with {@code this} held. */
@@ -203,7 +184,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * older number is brought to the new one, whenever the change came.
      */
     private final Map<String, Integer> mConfigurations = new HashMap<>();
-    private final Lifecycle<ActivityRecord> mLifecycle = new Lifecycle<>(new AppSide());
+    private final AppSide mApp = new AppSide();
+    private final Lifecycle<ActivityRecord> mLifecycle = new Lifecycle<>(mApp);
     /** Closes windows whose last activity takes long to be destroyed. */
     private final ScheduledExecutorService mTimer = Executors.newSingleThreadScheduledExecutor(
             r -> {
@@ -408,7 +390,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             } else {
                 // From before the handler opens: it may take the focus
                 // before sysd answers.
-                Handoff handoff = new Handoff();
+                Lifecycle.Handoff handoff = new Lifecycle.Handoff();
                 synchronized (this) {
                     source.handoff = handoff;
                 }
@@ -441,33 +423,22 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             return ActivityManager.START_SUCCESS;
         } finally {
-            if (source.handoff != null && !source.handoff.opened) {
-                synchronized (this) {
-                    source.handoff = null;
-                }
-            }
             Binder.restoreCallingIdentity(ident);
         }
     }
 
     /** Windows' handler opened for {@code source}, which pauses meanwhile. */
-    private void opened(ActivityRecord source, Handoff handoff) {
+    private void opened(ActivityRecord source, Lifecycle.Handoff handoff) {
         synchronized (this) {
-            handoff.opened = true;
-            if (handoff.left && handoff.back) {
-                source.handoff = null;
-            }
+            handoff.opened();
         }
+        reconcile(source);
         mTimer.schedule(() -> {
             synchronized (this) {
-                if (source.handoff != handoff || handoff.left) {
-                    return;
-                }
-                source.handoff = null;
+                handoff.limit();
             }
-            reconcile(source.component.getPackageName(), source.pid);
-        }, HANDOFF_WAIT_MS, TimeUnit.MILLISECONDS);
-        reconcile(source.component.getPackageName(), source.pid);
+            reconcile(source);
+        }, Lifecycle.Handoff.LIMIT_MS, TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -639,7 +610,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
         @Override
         public boolean held(ActivityRecord r) {
-            return r.holds > 0 || (r.handoff != null && r.handoff.opened);
+            return r.holds > 0 || (r.handoff != null && r.handoff.holds());
         }
 
         private boolean send(ActivityRecord r, ClientTransactionItem... items) {
@@ -981,8 +952,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     boolean releaseInstance(ActivityRecord r) {
         synchronized (this) {
-            return r.life.alive() && r.life.state() == ActivityLife.State.STOPPED
-                    && r.life.destroy(ActivityLife.NEVER, () -> new AppSide().destroy(r, false));
+            if (!r.life.alive() || r.life.state() != ActivityLife.State.STOPPED
+                    || !r.life.destroy(ActivityLife.NEVER, () -> mApp.destroy(r, false))) {
+                return false;
+            }
+            // The app reports only the destruction of one that finishes; a
+            // launch of the new instance comes after this one's end.
+            r.life.destroyed();
+            return true;
         }
     }
 
@@ -1108,16 +1085,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     public void onWindowState(String packageName, Lifecycle.Window state) {
         synchronized (this) {
             for (ActivityRecord r : mActivities.values()) {
-                if (r.handoff == null || !r.component.getPackageName().equals(packageName)) {
-                    continue;
-                }
-                if (state != Lifecycle.Window.FOCUSED) {
-                    r.handoff.left = true;
-                    r.handoff.back = false;
-                } else if (r.handoff.opened) {
-                    r.handoff = null;
-                } else {
-                    r.handoff.back = true;
+                if (r.handoff != null && r.component.getPackageName().equals(packageName)) {
+                    r.handoff.window(state);
                 }
             }
         }
@@ -1133,16 +1102,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return mActivities.get(token);
     }
 
-    /** The app destroyed {@code r}: to finish it, or only its instance. */
+    /** The app destroyed {@code r}, which finished. */
     void destroyed(ActivityRecord r) {
         String packageName = r.component.getPackageName();
         boolean empty;
         synchronized (this) {
-            if (r.life.finishing()) {
-                forget(r);
-            } else {
-                r.life.destroyed();
-            }
+            forget(r);
             empty = mTasks.stack(packageName, r.pid).isEmpty();
         }
         if (empty) {

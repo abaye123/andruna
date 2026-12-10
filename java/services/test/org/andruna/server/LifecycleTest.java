@@ -240,13 +240,12 @@ public final class LifecycleTest {
                 go(a, 1);
                 call(a, "destroy");
                 a.real = 0;
-                if (reports == Reports.NEVER) {
+                // As ActivityThread: only a finishing one is reported.
+                if (reports == Reports.NEVER || !finishing) {
                     return;
                 }
                 a.life.destroyed();
-                if (a.life.finishing()) {
-                    stack.remove(a);
-                }
+                stack.remove(a);
                 reconcile();
             });
             return true;
@@ -406,6 +405,29 @@ public final class LifecycleTest {
         same(s.log, "a.result", "a.result");
     }
 
+    private static void handoff() {
+        // The browser takes the focus before sysd answered, the user comes back.
+        Lifecycle.Handoff h = new Lifecycle.Handoff();
+        h.window(Window.VISIBLE);
+        check(!h.holds(), "not before it opened");
+        h.opened();
+        check(h.holds(), "paused");
+        h.limit();
+        check(h.holds(), "the limit is for a window that kept the focus");
+        h.window(Window.MINIMIZED);
+        h.window(Window.VISIBLE);
+        check(h.holds(), "still in the browser");
+        h.window(Window.FOCUSED);
+        check(!h.holds(), "back in the app");
+        // The window kept the focus, or never had it.
+        Lifecycle.Handoff k = new Lifecycle.Handoff();
+        k.opened();
+        k.window(Window.FOCUSED);
+        check(k.holds(), "it did not lose the focus yet");
+        k.limit();
+        check(!k.holds(), "resumed after the limit");
+    }
+
     private static void silentApp() {
         // The app hangs: it reports nothing, and the next activity starts
         // after the pause limit.
@@ -516,6 +538,7 @@ public final class LifecycleTest {
         Sim s = running("a", "b");
         Act a = s.stack.get(0);
         a.life.destroy(ActivityLife.NEVER, () -> s.destroy(a, false));
+        a.life.destroyed();
         a.asked = false;
         s.reconcile();
         s.run();
@@ -611,6 +634,7 @@ public final class LifecycleTest {
         translucent();
         windowStates();
         held();
+        handoff();
         silentApp();
         neverIdle();
         close();

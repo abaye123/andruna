@@ -60,6 +60,44 @@ final class Lifecycle<A> {
     }
 
     /**
+     * A handler of Windows opened for an activity (the browser): the
+     * activity stays paused until its window lost the focus and has it
+     * again, or for {@link #LIMIT_MS} when the window kept the focus or did
+     * not have it.
+     */
+    static final class Handoff {
+        static final long LIMIT_MS = 3000;
+
+        private boolean mOpened;
+        private boolean mLeft;
+        private boolean mOver;
+
+        /** The handler opened; it may have taken the focus before. */
+        void opened() {
+            mOpened = true;
+        }
+
+        /** The window's state changed since the handler was asked for. */
+        void window(Window w) {
+            if (w == Window.FOCUSED) {
+                mOver |= mLeft;
+            } else {
+                mLeft = true;
+            }
+        }
+
+        /** {@link #LIMIT_MS} passed since it opened. */
+        void limit() {
+            mOver |= !mLeft;
+        }
+
+        /** Whether the activity is paused for it. */
+        boolean holds() {
+            return mOpened && !mOver;
+        }
+    }
+
+    /**
      * The app's side. The methods that send return false when the process
      * is gone.
      */
