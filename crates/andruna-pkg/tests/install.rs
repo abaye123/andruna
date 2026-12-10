@@ -380,6 +380,29 @@ fn a_base_that_requires_splits_is_refused_without_them() {
 }
 
 #[test]
+fn a_base_an_earlier_release_installed_alone_is_recognized() {
+    let env = Env::new("incomplete");
+    let mut base = ApkSpec::new("org.example.incomplete");
+    let whole = env.apk("whole.apk", &base, key());
+    env.store.install(&[whole]).unwrap();
+    assert!(!env.store.lacks_required_splits(&base.package));
+    // The same app's base APK of a bundle, as releases that did not check
+    // left it installed.
+    base.is_split_required = true;
+    let part = env.apk("part.apk", &base, key());
+    let installed = env.store.app_dir(&base.package).join("base.apk");
+    std::fs::copy(&part, &installed).unwrap();
+    assert!(env.store.lacks_required_splits(&base.package));
+    // The whole set over it.
+    let split = ApkSpec::split_of(&base, "config.x86_64");
+    env.store
+        .install(&[part, env.apk("split.apk", &split, key())])
+        .unwrap();
+    assert!(!env.store.lacks_required_splits(&base.package));
+    assert!(!env.store.lacks_required_splits("org.example.absent"));
+}
+
+#[test]
 fn rejections_have_clear_codes() {
     let env = Env::new("reject");
     let mut arm32 = ApkSpec::new("org.example.arm32");
