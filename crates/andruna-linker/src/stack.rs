@@ -91,7 +91,9 @@ impl Regs {
         }
         #[cfg(target_arch = "aarch64")]
         {
-            c.Anonymous.X.copy_from_slice(&r[..31]);
+            let mut x = [0; 31];
+            x.copy_from_slice(&r[..31]);
+            c.Anonymous.X = x;
             c.Sp = r[SP];
             c.Pc = self.pc;
         }
