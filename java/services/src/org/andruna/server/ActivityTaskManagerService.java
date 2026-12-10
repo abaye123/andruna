@@ -19,6 +19,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.ConfigurationInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.os.Binder;
@@ -489,6 +490,40 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     @Override
     public IActivityClientController getActivityClientController() {
         return mClient;
+    }
+
+    /** OpenGL ES 3.0: what ANGLE gives on Direct3D 11 (ADR 0029). */
+    private static final int GL_ES_VERSION = 0x00030000;
+
+    /**
+     * The device's input hardware and its OpenGL ES version, from the
+     * caller's configuration as Android's ActivityTaskManagerService answers
+     * it: the task window's when the package has one, else the display's.
+     */
+    @Override
+    public ConfigurationInfo getDeviceConfigurationInfo() {
+        List<Control.Pkg> packages = mControl.packagesForUid(Binder.getCallingUid());
+        String name = packages.isEmpty() ? null : packages.get(0).name;
+        Configuration c = LocaleManagerService.globalConfiguration(mControl.displayFor(name),
+                name);
+        TaskConfig task = mControl.taskConfig(name);
+        if (task != null) {
+            c = task.merged(c);
+        }
+        ConfigurationInfo info = new ConfigurationInfo();
+        info.reqTouchScreen = c.touchscreen;
+        info.reqKeyboardType = c.keyboard;
+        info.reqNavigation = c.navigation;
+        if (c.navigation == Configuration.NAVIGATION_DPAD
+                || c.navigation == Configuration.NAVIGATION_TRACKBALL) {
+            info.reqInputFeatures |= ConfigurationInfo.INPUT_FEATURE_FIVE_WAY_NAV;
+        }
+        if (c.keyboard != Configuration.KEYBOARD_UNDEFINED
+                && c.keyboard != Configuration.KEYBOARD_NOKEYS) {
+            info.reqInputFeatures |= ConfigurationInfo.INPUT_FEATURE_HARD_KEYBOARD;
+        }
+        info.reqGlEsVersion = GL_ES_VERSION;
+        return info;
     }
 
     public synchronized ActivityRecord record(IBinder token) {

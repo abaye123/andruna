@@ -993,7 +993,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   intervals (p99 8.6 to 8.7), the view 8.37 to 8.49 ms (p99 10.8 to 16.7,
   three runs each). The ANGLE build without the lock gives no baseline:
   the same app faults in ANGLE in every run, with and without the view
-  redrawing (7 of 7). (fix-egl-terminate, p5-native-graphics)
+  redrawing (7 of 7). ANGLE misses the switch when a thread without a
+  context frees one; `eglDestroyContext`, `eglReleaseThread` and the end of
+  a current context go through a context of their own for it
+  (`SWITCH`, crates/andruna-gles/src/egl.rs). (fix-egl-terminate,
+  p5-native-graphics)
 
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
@@ -1287,9 +1291,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   pinned files and `crates/andruna-sysd/src/checkin.rs`; nobody has yet
   recorded microG's traffic on a running Andruna with no account (when
   the check-in runs, how often, which fields, whether anything else is
-  contacted). Proper: a release check that records it (a proxy through
-  the user's proxy settings, ADR 0148) and corrects the privacy page and
-  the terms if they differ. (gms/microg-default, ADR 0182)
+  contacted). Seen so far: with a fresh profile the pinned microG has
+  device registration off (`checkin_enable_service`): a sign-in asks for
+  Google's page without a check-in (`crates/andruna-sysd/tests/microg_app.rs`),
+  and its other callers check the same setting, which ADR 0182 and the
+  privacy text do not say. Proper: a release check that records it (a
+  proxy through the user's proxy settings, ADR 0148) and corrects the
+  privacy page and the terms if they differ. (gms/microg-default, ADR
+  0182)
 - **microG announced to a live system server only at the line level** -
   `crates/andruna-sysd/tests/microg_default.rs` checks the lines the
   supervisor sends when microG is shown, against a pipe in place of the
@@ -1303,3 +1312,30 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   wait without an end, and uses microG's common WebView profile. Proper: sysd treats every start of microG's sign-in
   activity as a sign-in (its own profile, the limits, the message in a
   dialog). (crates/andruna-sysd/src/gms/signin.rs)
+- **A content provider does not start its app's process** -
+  `ActivityManagerService.getContentProvider` gives only providers that a
+  running process published. A query of an app that does not run (an app's
+  first look at microG's `com.google.android.gms.chimera`, for example)
+  gets null, where Android starts the process and waits for it. Proper:
+  start the provider's process as for a bound service and wait for
+  `publishContentProviders`.
+  (java/services/src/org/andruna/server/ActivityManagerService.java)
+- **Signature permissions are granted to every app that requests them** -
+  an install grants every permission that is not a runtime permission or a
+  special app access; the protection level a package declares is not read.
+  Only microG's settings permissions are kept to its own packages, by name
+  (`MICROG_SIGNATURE`). Proper: keep the permissions each package declares
+  with their level in its record, and grant a `signature` one only to
+  packages of the declaring package's certificate.
+  (crates/andruna-pkg/src/permissions.rs)
+- **Grants of single content addresses are not recorded** -
+  `FLAG_GRANT_READ_URI_PERMISSION`, `FLAG_GRANT_WRITE_URI_PERMISSION` and
+  `Context.grantUriPermission` are not tracked between apps.
+  `ActivityManagerService.checkUriPermission` refuses a caller without the
+  permission of an exported provider, also one its owner granted the
+  address, and allows every caller of a provider that is not exported, also
+  one its owner granted nothing. Proper: record the grants of intents
+  (data, clip data), results and `grantUriPermission` per uid and address,
+  end them with the receiving activity, and answer from them alone.
+  (java/services/src/org/andruna/server/ActivityManagerService.java,
+  UriGrantsManagerService.java)

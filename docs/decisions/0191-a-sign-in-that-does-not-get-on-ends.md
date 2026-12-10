@@ -7,7 +7,9 @@ The sign-in is microG's own screen (ADR 0180). Users behind a filtering
 provider reported that it stays on "connecting to Google" for minutes.
 microG has three waits without a limit and without an error on the screen:
 - its check-in and its token requests set no connect or read timeout, so a
-  server or filter that accepts the connection and never answers holds them;
+  server or filter that accepts the connection and never answers holds them
+  (the check-in runs here only with device registration turned on in
+  microG's settings, which the pinned build has off);
 - its WebView stays invisible until Google's page shows itself, and load
   errors are not handled, so a page that fails or is replaced by a filter's
   own page is never seen;

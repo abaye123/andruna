@@ -51,7 +51,8 @@ import java.util.Map;
  * {@link BrokerProvider}, and providers app processes published; other
  * authorities have no provider: null, as for an authority nothing provides),
  * publishContentProviders, refContentProvider,
- * removeContentProvider, checkPermission, checkPermissionForDevice, handleApplicationCrash (logged; the
+ * removeContentProvider, checkPermission, checkPermissionForDevice,
+ * checkUriPermission (a provider's own permissions), handleApplicationCrash (logged; the
  * app's handler then ends its process), handleApplicationWtf (not fatal),
  * getCurrentUserId, setRenderThread; broadcasts (registerReceiver,
  * unregisterReceiver, broadcastIntent, finishReceiver: {@link Broadcasts})
@@ -1196,6 +1197,38 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public int checkPermission(String permission, int pid, int uid) {
         return Permissions.check(permission, uid);
     }
+
+    /**
+     * What a provider asks about a caller that does not hold its
+     * permission: whether the caller was granted this address. Grants are
+     * not recorded (quality debt), so a provider that is exported under a
+     * permission is the permission's holders' only. For one that is not
+     * exported the answer stays yes: the apps that reach it got an address
+     * from its owner.
+     */
+    @Override
+    public int checkUriPermission(android.net.Uri uri, int pid, int uid, int mode, int userId,
+            IBinder callerToken) {
+        ContentProviderHolder h;
+        synchronized (mPublished) {
+            h = uri != null ? mPublished.get(uri.getAuthority()) : null;
+        }
+        if (h == null || !h.info.exported) {
+            return android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+        if ((mode & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0
+                && h.info.readPermission != null
+                && Permissions.check(h.info.readPermission, uid)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+        if ((mode & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
+                && h.info.writePermission != null) {
+            return Permissions.check(h.info.writePermission, uid);
+        }
+        return android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
     @Override
     public int checkPermissionForDevice(String permission, int pid, int uid, int deviceId) {
         // One device (the default device): the same answer.

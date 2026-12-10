@@ -53,6 +53,7 @@ INTERFACES = [
     "android.hardware.input.IInputManager",
     "android.permission.IPermissionManager",
     "com.android.internal.app.IAppOpsService",
+    "android.permission.IPermissionChecker",
     "android.os.IUserManager",
     "android.content.IContentService",
     "android.os.storage.IStorageManager",
