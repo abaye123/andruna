@@ -1,13 +1,13 @@
 # The app sweep (x64): docs/plan/phase3/app-sweep.md.
 #
 # farm: the guest farm (guest-farm.yml, ADR 0059) builds or reuses the ART
-#   root and its boot image.
+#   root, its boot image, the framework and the graphics libraries.
 # sweep: sysd and andruna-app from this commit, then `cargo xtask
 #   app-sweep` over tests/app-sweep/apps.toml: fetch (pinned SHA-256),
 #   inspect, install with dex2oat, start, observe. It fails when an app
-#   does not install and compile (--require install); the later steps are
-#   reported in results.md, honestly "not reached" while main cannot run an
-#   APK's activity.
+#   does not install and compile (--require install), and when no app at all
+#   reaches a step of the stage: then the runtime is at fault, not the apps.
+#   How far each app came is in results.md.
 
 name: app-sweep
 
@@ -20,7 +20,7 @@ on:
     inputs:
       stage:
         description: Last stage to attempt (install, start, resume, window, interact)
-        default: start
+        default: window
       apps:
         description: Packages to run, separated by spaces (empty for all)
         default: ''
@@ -46,7 +46,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/guest-farm.yml
     with:
-      stages: art,boot-image
+      stages: framework,boot-image,input,hwui,gles,angle
       arches: x64
 
   sweep:
@@ -97,8 +97,16 @@ jobs:
       - name: arm64 translator JIT
         uses: ./.github/actions/xlate-jit
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       # In dependency order: the boot image goes into the ART root's
-      # javalib/x86_64.
+      # javalib/x86_64, the framework stage adds files to the ART root.
+      - uses: actions/download-artifact@v4
+        with: { name: guest-java-any, path: . }
+
       - name: ART root (farm)
         uses: actions/download-artifact@v4
         with:
@@ -111,15 +119,36 @@ jobs:
           name: guest-boot-image-x64
           path: .
 
-      - name: sysd and andruna-app
+      - uses: actions/download-artifact@v4
+        with: { name: guest-framework-java-any, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-framework-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-input-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-hwui-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-gles-x64, path: . }
+      - uses: actions/download-artifact@v4
+        with: { name: guest-angle-x64, path: . }
+
+      - name: sysd, andruna-app and andruna-elf
         run: |
-          cargo build -p andruna-sysd -p andruna-app --release --target x86_64-pc-windows-gnullvm
+          cargo build -p andruna-sysd -p andruna-app -p andruna-linker --release --target x86_64-pc-windows-gnullvm
           if ($LASTEXITCODE -ne 0) { throw "build failed" }
+
+      - name: System server and WebView classes
+        run: |
+          $root = "out/guest/x64/art-root"
+          python java/services/build.py --stage $root
+          if ($LASTEXITCODE -ne 0) { throw "andruna-services.jar failed" }
+          python java/webkit/build.py --stage $root
+          if ($LASTEXITCODE -ne 0) { throw "andruna-webkit.jar failed" }
 
       - name: App sweep
         timeout-minutes: 45
         env:
-          STAGE: ${{ inputs.stage || 'start' }}
+          STAGE: ${{ inputs.stage || 'window' }}
           APPS: ${{ inputs.apps || '' }}
         run: |
           $sel = @()
@@ -130,6 +159,20 @@ jobs:
             Get-Content out/app-sweep/results.md | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           }
           if ($code -ne 0) { throw "app sweep failed" }
+          # The steps this stage adds after the install; each must be
+          # reached by some app.
+          $steps = switch ($env:STAGE) {
+            'install' { @() }
+            'start' { @('process_started') }
+            'resume' { @('application_created', 'activity_resumed') }
+            default { @('application_created', 'activity_resumed', 'first_frame') }
+          }
+          $apps = (Get-Content out/app-sweep/results.json -Raw | ConvertFrom-Json).apps
+          foreach ($s in $steps) {
+            $n = @($apps | Where-Object { $_.steps | Where-Object { $_.step -eq $s -and $_.status -eq 'reached' } }).Count
+            "$s`: $n of $(@($apps).Count) apps"
+            if ($n -eq 0) { throw "no app reached $s" }
+          }
 
       - uses: actions/upload-artifact@v4
         if: always()
