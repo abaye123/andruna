@@ -1,6 +1,6 @@
 # 0186 - Settings intents open Windows Settings
 
-**Status:** proposed, 2026-12-10.
+**Status:** accepted, 2026-12-10.
 
 ## Context
 Apps send the user to a system settings page with the actions of

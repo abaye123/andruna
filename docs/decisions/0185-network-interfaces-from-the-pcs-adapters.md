@@ -1,6 +1,6 @@
 # 0185 - Network interfaces from the PC's adapters
 
-**Status:** proposed, 2026-12-10.
+**Status:** accepted, 2026-12-10.
 
 ## Context
 `getifaddrs`, and with it `java.net.NetworkInterface`, failed with
