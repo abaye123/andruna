@@ -820,23 +820,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   window when its top activity requests the other orientation, as
   Android's size compatibility mode does. (ActivityClientController,
   p6-services-missing-calls)
-- **Component state changes without `DONT_KILL_APP`** -
-  `setComponentEnabledSetting` is persisted and honored by queries and
-  launches, but the package's processes are not stopped when the caller
-  omits `DONT_KILL_APP`, and `ACTION_PACKAGE_CHANGED` is not sent (counted
-  as `package.setComponentEnabledSetting.killApp`). Package-level states
-  (`setApplicationEnabledSetting`) and `setComponentEnabledSettings` are
-  not implemented. Proper: a sysd request to stop a package's processes,
-  the broadcast through the activity manager, and the package-level state
-  in `ComponentStates`. (PackageManagerService, p6-services-missing-calls)
-- **Process exit records** - `getHistoricalProcessExitReasons` answers
-  the exits the system server saw since it started, in memory:
-  `REASON_CRASH` after the app reported a crash, else `REASON_UNKNOWN`.
-  Android keeps them across reboots and knows the reason (exit code,
-  signal, low memory, user stop). Proper: sysd reports each app process's
-  exit code and whether it stopped the app (window closed, clear data),
-  and the records are kept in the system server's data.
-  (ActivityManagerService, p6-services-missing-calls, ADR 0142)
+- **Running components disabled with `DONT_KILL_APP`** - the state is
+  honored by the next query, start, bind and broadcast, but an activity,
+  a service or a provider of the disabled component that already runs
+  goes on in the living process; Android finishes or brings it down.
+  Proper: end them in `EnabledSettings.changed` once the activity and
+  service models of ADR 0187 can end a single component.
+  (EnabledSettings, ADR 0187 stage 5)
+- **No way back for an app that disabled itself** - a package that set
+  its own state to disabled (`setApplicationEnabledSetting`) does not
+  start any more, as on Android, where the user enables it again in
+  Settings. The manager neither shows the state nor changes it; only
+  uninstalling the app resets it. Starting it shows its splash and an
+  idle process until the window is closed, as for every launch the system
+  server refuses (`launch_failed`). Proper: an "Enable" action in the
+  manager's app page, through sysd to the system server, and a refused
+  launch that ends the process and tells the user why.
+  (EnabledSettings, ADR 0187 stage 5)
 - **App services without process priorities** - apps start and bind
   their own and other packages' exported services (the service's
   process started through sysd without a window when it does not run,

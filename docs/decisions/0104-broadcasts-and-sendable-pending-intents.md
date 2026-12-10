@@ -52,7 +52,8 @@ sweep (FOSDEM) rely on both.
   on the framework start path without a task window
   (`launch <seq> <package> <uid> - background`); the process is bound
   with no activity and gets the broadcast. The system server stops it
-  (`@andruna stop-process <package> <pid>`) 30 s after its last receiver
+  (`@andruna kill-process <package> <pid> idle`, until ADR 0187's stage 5
+  `stop-process`) 30 s after its last receiver
   ended, unless it runs a service. Starting the app (or a pending intent
   activity) while such a process runs replaces it with one that has the
   window.

@@ -380,25 +380,38 @@ behavior. A process that cannot open the window is treated the same way.
 
 `process-exit` gives the pid, the start sequence, the exit code and the
 cause. The binder death and the line may arrive in either order: the
-record is written when both are there, or 2 s after the first. Mapping:
+record is written when both are there, when an app asks for its records
+after the line came, or 2 s after the first. A line that comes later than
+that completes the record. Mapping:
 
 | Cause | Record |
 | --- | --- |
 | The app's own `exit` | `REASON_EXIT_SELF`, its status |
 | Java crash, native fault or abort | `REASON_CRASH`, `REASON_CRASH_NATIVE`, with sysd's summary |
+| A signal that is no crash, sent by the app to itself | `REASON_SIGNALED`, the signal |
 | Ended from outside (Task Manager) | `REASON_SIGNALED`, 9 |
-| Stopped by the user in the manager, data cleared | `REASON_USER_REQUESTED` |
+| Stopped (`Supervisor::stop`), data cleared | `REASON_USER_REQUESTED`, force stop |
+| The host refused the app or did not get to run it | `REASON_INITIALIZATION_FAILURE` |
+| Background process idle for 30 s (until stage 8) | `REASON_OTHER`, trim empty |
+| Background process replaced by one with a window (until stage 6) | `REASON_OTHER` with a description |
 | Window closed and the process ended with it | `REASON_USER_REQUESTED`, remove task |
 | Cache limit or age | `REASON_OTHER`, too many cached |
 | Memory | `REASON_LOW_MEMORY` |
 | Component disabled without `DONT_KILL_APP` | `REASON_PACKAGE_STATE_CHANGE` |
-| Updated | `REASON_PACKAGE_UPDATED` |
+| Updated (cannot occur: the store refuses to update a running app) | `REASON_PACKAGE_UPDATED` |
 | A service it depended on, sysd's own shutdown | `REASON_OTHER` with a description |
 
 A reason the system server gave in `kill-process` wins over sysd's
 "stopped". The last 16 records per package are kept in
 `data/system/exits.bin`, written the way ShortcutStore writes its file,
-and dropped on uninstall.
+and dropped on uninstall. Clearing an app's data keeps them. When sysd
+ends it kills the apps first, then closes the control channel and waits
+for the system server to write the file (a second each at most).
+
+Corrections made when stage 5 was built: the manager has no command that
+stops an app (the pipe protocol has none), so "stopped" comes only from
+sysd's own callers. The order for a change without `DONT_KILL_APP` is
+Android's: the process ends first, then the broadcast goes out.
 
 ## 3. Boundary and protocol
 
@@ -602,18 +615,23 @@ every app.
   (`processDied`, `getHistoricalProcessExitReasons`), PackageManagerService,
   ComponentStates, Broadcasts (`ACTION_PACKAGE_CHANGED`); sup `ended` and
   `stop` (a reason); fw.
-- Component changes: with `DONT_KILL_APP` the broadcast goes out after
-  10 s as on Android, without it at once and `kill-process` follows. Also
-  `setComponentEnabledSettings` and the package-level
-  `setApplicationEnabledSetting`. An app that disables its own component
+- Component changes: without `DONT_KILL_APP` the process ends
+  (`kill-process`) and the broadcast goes out at once; with it the
+  broadcast is gathered for 1 s, or 10 s in the system server's first
+  minute, as on Android. A change of components reaches only receivers
+  registered at run time, and one of components that are not exported
+  only the package's own; a change of the whole package also reaches
+  manifest receivers. Also `setComponentEnabledSettings` and the
+  package-level `setApplicationEnabledSetting`. An app that disables its own component
   is ended as on Android.
 - Exit criteria: every row of the exit table that can occur at this stage
   has a test; records survive a restart of sysd; a component disabled
   without the flag ends the process and the receiver of
   `ACTION_PACKAGE_CHANGED` sees it.
 - Tests: `ExitRecordsTest` (both arrival orders, the limit, the file);
-  `lifecycle.rs` (exit, crash, kill from outside) extended to the
-  framework path in `tasks.rs`; `packages.rs`.
+  `PackageChangesTest`; `ComponentStatesTest`; the cause table in
+  `exits.rs`; the framework path in `exit_records.rs` with
+  `tests/exit-app` (its own file: `tasks.rs` comes with stage 1).
 - Debts closed: "Process exit records", "Component state changes without
   `DONT_KILL_APP`".
 
@@ -710,8 +728,8 @@ Each stage edits the entries it closes in
 | Starting activities | 1, 3, 4 | |
 | Background processes | 6, 7, 8 | Broadcast options beyond the two named in 7 |
 | App services without process priorities | 7, 8 | Isolated instances, to 10 |
-| Process exit records | 5 | |
-| Component state changes without `DONT_KILL_APP` | 5 | |
+| Process exit records (closed) | 5 | |
+| Component state changes without `DONT_KILL_APP` (closed) | 5 | Ending a running component disabled with the flag; enabling an app that disabled itself |
 | Requested orientation not applied | 2b | |
 | Handoff details: pausing the caller | 2 | Domain verification and the denylist are not part of this plan |
 
