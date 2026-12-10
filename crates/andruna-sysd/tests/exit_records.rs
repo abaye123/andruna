@@ -221,7 +221,11 @@ impl Sysd {
 /// Checks the newest record a run reported; `text` ends its description (the
 /// subreason comes before it).
 fn check(record: &str, pid: u32, reason: u32, status: i32, text: &str) {
-    let want = format!("record 0 reason={reason} status={status} pid={pid} importance=100 ");
+    // A closed window's activities are destroyed before the process ends,
+    // which is an empty one by then; the other ends come while one shows.
+    let importance = if text == "remove task" { 400 } else { 100 };
+    let want =
+        format!("record 0 reason={reason} status={status} pid={pid} importance={importance} ");
     assert!(record.starts_with(&want), "{record}, not {want}");
     assert!(record.contains(" own_uid=true "), "{record}");
     assert!(record.contains(&format!("process={EXITS} ")), "{record}");
