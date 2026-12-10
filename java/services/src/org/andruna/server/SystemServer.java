@@ -62,6 +62,7 @@ public final class SystemServer {
         s.put(ProxyService.NAME, new ProxyService());
         s.put(PowerManagerService.NAME, new PowerManagerService(control));
         s.put(ThermalService.NAME, new ThermalService());
+        s.put(RestrictionsService.NAME, new RestrictionsService(control));
         s.put(WebViewUpdateService.NAME, new WebViewUpdateService());
         s.put(WifiService.NAME, new WifiService(control));
         // TrafficStats and NetworkStatsManager (ADR 0155).
@@ -127,8 +128,14 @@ public final class SystemServer {
         atm.setConfirmCredential(new ConfirmCredential(control, atm, hello));
         atm.setPackages(packages);
         s.put(ActivityTaskManagerService.NAME, atm);
-        ActivityManagerService am =
-                new ActivityManagerService(control, packages, atm, new SettingsProvider());
+        // Apps' Settings.Secure.ANDROID_ID values, kept across runs,
+        // forgotten when the package is uninstalled (not on clear data).
+        AndroidIds androidIds = new AndroidIds(new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "android-ids.txt"));
+        control.addRemovalListener(pkg -> java.util.Map.of("android-id",
+                androidIds.forgetPackage(pkg) ? 1 : 0));
+        ActivityManagerService am = new ActivityManagerService(control, packages, atm,
+                new SettingsProvider(control, androidIds));
         AppServices appServices = new AppServices(packages);
         am.setAppServices(appServices);
         // The accounts are kept by sysd (ADR 0181).

@@ -345,6 +345,7 @@ public class MainActivity extends Activity {
         apacheHttp();
         netstats();
         uriHandoff();
+        platformValues();
         // Last: the user's answer on all files access (ADR 0146). The
         // test allows it in sysd's dialog.
         runOnUiThread(() -> {
@@ -423,6 +424,19 @@ public class MainActivity extends Activity {
             Intent sendto = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:a@example.org"))
                     .putExtra(Intent.EXTRA_SUBJECT, "Hi there");
             report("uri_mailto resolve=" + resolved(sendto) + " start=" + start(sendto));
+            // Windows Settings' page for the same settings (ADR 0186).
+            Intent settings = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
+            report("uri_settings resolve=" + resolved(settings) + " start=" + start(settings));
+            // Access no page of Windows gives, and an app's own use of the
+            // schemes behind it.
+            Intent overlay = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            report("uri_settings_none resolve=" + resolved(overlay) + " start=" + start(overlay));
+            for (String own : new String[] {"ms-settings:bluetooth",
+                    "android.settings:BLUETOOTH_SETTINGS"}) {
+                Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(own));
+                report("uri_settings_own resolve=" + resolved(view) + " start=" + start(view));
+            }
             Intent call = new Intent(Intent.ACTION_CALL, Uri.parse("tel:+97230000000"));
             report("uri_call resolve=" + resolved(call) + " start=" + start(call));
             Intent file = new Intent(Intent.ACTION_VIEW,
@@ -436,6 +450,60 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             report("uri_view threw " + t.getClass().getName() + ": " + t.getMessage());
         }
+    }
+
+    /** Platform values whose absence ended users' apps. */
+    void platformValues() {
+        try {
+            // A process starts with its standard descriptors open, so no
+            // file of the app gets number 0.
+            report("stdin open=" + !android.system.Os.readlink("/proc/self/fd/0").isEmpty());
+        } catch (Throwable t) {
+            report("stdin threw " + t);
+        }
+        String id = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+        String again = Settings.Secure.getString(getContentResolver(),
+                Settings.Secure.ANDROID_ID);
+        report("android_id valid=" + (id != null && id.matches("[0-9a-f]{16}"))
+                + " stable=" + (id != null && id.equals(again)));
+        try {
+            android.content.pm.PackageInstaller i = getPackageManager().getPackageInstaller();
+            String created;
+            try {
+                created = "session " + i.createSession(
+                        new android.content.pm.PackageInstaller.SessionParams(
+                                android.content.pm.PackageInstaller.SessionParams
+                                        .MODE_FULL_INSTALL));
+            } catch (Throwable t) {
+                created = t.getClass().getName();
+            }
+            report("package_installer all=" + i.getAllSessions().size() + " mine="
+                    + i.getMySessions().size() + " create=" + created);
+        } catch (Throwable t) {
+            report("package_installer threw " + t);
+        }
+        try {
+            java.net.NetworkInterface lo = java.net.NetworkInterface.getByName("lo");
+            int others = 0;
+            boolean named = true;
+            for (java.net.NetworkInterface n : java.util.Collections.list(
+                    java.net.NetworkInterface.getNetworkInterfaces())) {
+                named &= n.getName().matches("lo|(wlan|eth|rmnet|tun|lo)[0-9]+")
+                        && n.isUp() && n.getHardwareAddress() == null;
+                others += n.isLoopback() ? 0 : 1;
+            }
+            report("interfaces lo=" + (lo != null && lo.isLoopback() && lo.isUp()
+                    && java.util.Collections.list(lo.getInetAddresses()).contains(
+                            java.net.InetAddress.getByName("127.0.0.1")))
+                    + " named=" + named + " others=" + others);
+        } catch (Throwable t) {
+            report("interfaces threw " + t);
+        }
+        probe(Context.RESTRICTIONS_SERVICE, o -> {
+            android.content.RestrictionsManager m = (android.content.RestrictionsManager) o;
+            return "empty=" + m.getApplicationRestrictions().isEmpty() + " provider="
+                    + m.hasRestrictionsProvider();
+        });
     }
 
     static final int ALL_FILES_REQUEST = 7;

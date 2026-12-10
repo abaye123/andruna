@@ -239,6 +239,9 @@ pub(crate) unsafe fn dispatch(sysno: Sysno, a: [i64; 6]) -> SysResult<i64> {
             Sysno::Socket if matches!(int(0), sock::AF_INET | sock::AF_INET6) => {
                 crate::inet::socket(int(0), int(1), int(2)).map(i64::from)
             }
+            Sysno::Socket if int(0) == crate::netlink::AF_NETLINK => {
+                crate::netlink::socket(int(1), int(2)).map(i64::from)
+            }
             Sysno::Bind
             | Sysno::Listen
             | Sysno::Connect
@@ -256,6 +259,24 @@ pub(crate) unsafe fn dispatch(sysno: Sysno, a: [i64; 6]) -> SysResult<i64> {
                 if crate::inet::is_inet(int(0)) =>
             {
                 super::inet::dispatch(sysno, a)
+            }
+            Sysno::Bind
+            | Sysno::Listen
+            | Sysno::Connect
+            | Sysno::Accept
+            | Sysno::Accept4
+            | Sysno::Getsockname
+            | Sysno::Getpeername
+            | Sysno::Sendto
+            | Sysno::Recvfrom
+            | Sysno::Sendmsg
+            | Sysno::Recvmsg
+            | Sysno::Shutdown
+            | Sysno::Setsockopt
+            | Sysno::Getsockopt
+                if crate::netlink::is_netlink(int(0)) =>
+            {
+                super::netlink::dispatch(sysno, a)
             }
             Sysno::Socket => sock::socket(int(0), int(1), int(2)).map(i64::from),
             Sysno::Socketpair => {
@@ -633,6 +654,10 @@ unsafe fn sys_iov(fd: i32, v: usize, n: i32, write: bool) -> SysResult<i64> {
     if let Some(s) = file.downcast::<crate::inet::InetSocket>() {
         // SAFETY: contract.
         return unsafe { super::inet::iov(&file, s, &iov, write) };
+    }
+    if let Some(s) = file.downcast::<crate::netlink::Netlink>() {
+        // SAFETY: contract.
+        return unsafe { super::netlink::iov(&file, s, &iov, write) };
     }
     if let Some(s) = file.downcast::<Socket>() {
         if write {

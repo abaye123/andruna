@@ -34,7 +34,8 @@ import java.util.List;
  * queryIntentActivities lists too; ADR 0160),
  * hasSystemFeature (the features of {@link SystemFeatures}),
  * getComponentEnabledSetting and setComponentEnabledSetting
- * ({@link ComponentStates}), queryIntentContentProviders, notifyDexLoad. Every
+ * ({@link ComponentStates}), queryIntentContentProviders, notifyDexLoad,
+ * getPackageInstaller ({@link PackageInstallerService}). Every
  * other method is Android's unsupported path ({@link Coverage}).
  */
 public final class PackageManagerService extends UnsupportedIPackageManager {
@@ -43,6 +44,7 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     private final Packages mPackages;
     private final Control mControl;
     private final Coverage mCoverage;
+    private final PackageInstallerService mInstaller = new PackageInstallerService();
 
     public PackageManagerService(Packages packages, Control control) {
         super(Permissions.Enforcer.INSTANCE);
@@ -136,6 +138,11 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         }
         return new android.content.pm.InstallSourceInfo(null, null, null, null, null,
                 android.content.pm.PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED);
+    }
+
+    @Override
+    public android.content.pm.IPackageInstaller getPackageInstaller() {
+        return mInstaller;
     }
 
     @Override

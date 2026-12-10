@@ -19,6 +19,12 @@
 //! The URI is percent-encoded first ([`normalize`]): characters outside
 //! RFC 3986's set, quotes and spaces among them, never reach the handler's
 //! command line. sysd logs the scheme and host, never the whole URI.
+//!
+//! An Android settings intent (ADR 0186) arrives as
+//! `android.settings:<name>`, a scheme the system server makes only from
+//! the intent's action, and opens the page of Windows Settings that
+//! [`settings_page`] lists for it. An app's own `ms-settings:` URI stays
+//! denied.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -101,6 +107,71 @@ const SCRIPT_HOSTS: &[&str] = &[
     "bash.exe",
     "wsl.exe",
 ];
+
+/// The scheme of a settings intent: the action without its
+/// `android.settings.` prefix follows.
+const SETTINGS_SCHEME: &str = "android.settings";
+
+/// The page of Windows Settings (`ms-settings:<page>`) for the settings
+/// action `android.settings.<name>`, where Windows has the same settings.
+/// Actions about access an Android app can be given (overlays, usage
+/// access, notification listeners, exact alarms, unknown sources...) have
+/// none: no page of Windows gives it.
+fn settings_page(name: &str) -> Option<&'static str> {
+    Some(match name {
+        // The home page.
+        "SETTINGS" => "",
+        "WIRELESS_SETTINGS"
+        | "NETWORK_PROVIDER_SETTINGS"
+        | "panel.action.INTERNET_CONNECTIVITY" => "network-status",
+        "WIFI_SETTINGS" | "WIFI_IP_SETTINGS" | "panel.action.WIFI" => "network-wifi",
+        "AIRPLANE_MODE_SETTINGS" => "network-airplanemode",
+        "DATA_ROAMING_SETTINGS" | "NETWORK_OPERATOR_SETTINGS" | "APN_SETTINGS" => {
+            "network-cellular"
+        }
+        "DATA_USAGE_SETTINGS" | "MOBILE_DATA_USAGE" | "DATA_SAVER_SETTINGS" => "datausage",
+        "TETHER_SETTINGS" => "network-mobilehotspot",
+        "VPN_SETTINGS" => "network-vpn",
+        "BLUETOOTH_SETTINGS" | "BLUETOOTH_PAIRING_SETTINGS" => "bluetooth",
+        "ACTION_PRINT_SETTINGS" => "printers",
+        "SOUND_SETTINGS" | "panel.action.VOLUME" => "sound",
+        "DISPLAY_SETTINGS" | "AUTO_ROTATE_SETTINGS" => "display",
+        "NIGHT_DISPLAY_SETTINGS" => "nightlight",
+        "DARK_THEME_SETTINGS" => "colors",
+        "LOCK_SCREEN_SETTINGS" => "lockscreen",
+        "DATE_SETTINGS" => "dateandtime",
+        "LOCALE_SETTINGS" | "INPUT_METHOD_SETTINGS" | "INPUT_METHOD_SUBTYPE_SETTINGS" => {
+            "regionlanguage"
+        }
+        "REGION_SETTINGS" | "REGIONAL_PREFERENCES_SETTINGS" => "regionformatting",
+        "HARD_KEYBOARD_SETTINGS" => "typing",
+        "ACCESSIBILITY_SETTINGS" | "TEXT_READING_SETTINGS" => "easeofaccess-display",
+        "CAPTIONING_SETTINGS" => "easeofaccess-closedcaptioning",
+        "MAGNIFICATION_SETTINGS" => "easeofaccess-magnifier",
+        "SECURITY_SETTINGS" | "BIOMETRIC_ENROLL" | "FINGERPRINT_ENROLL" => "signinoptions",
+        "PRIVACY_SETTINGS" | "PRIVACY_CONTROLS" => "privacy",
+        "LOCATION_SOURCE_SETTINGS" => "privacy-location",
+        "BATTERY_SAVER_SETTINGS" => "batterysaver",
+        "INTERNAL_STORAGE_SETTINGS" | "MEMORY_CARD_SETTINGS" | "STORAGE_MANAGER_SETTINGS" => {
+            "storagesense"
+        }
+        "DEVICE_INFO_SETTINGS" | "DEVICE_NAME" => "about",
+        "SYSTEM_UPDATE_SETTINGS" => "windowsupdate",
+        "APPLICATION_DEVELOPMENT_SETTINGS" => "developers",
+        // Windows lists Andruna's apps among its own on these pages.
+        "APPLICATION_SETTINGS"
+        | "APPLICATION_DETAILS_SETTINGS"
+        | "MANAGE_APPLICATIONS_SETTINGS"
+        | "MANAGE_ALL_APPLICATIONS_SETTINGS" => "appsfeatures",
+        "MANAGE_DEFAULT_APPS_SETTINGS" => "defaultapps",
+        "NOTIFICATION_SETTINGS"
+        | "ALL_APPS_NOTIFICATION_SETTINGS"
+        | "APP_NOTIFICATION_SETTINGS"
+        | "CHANNEL_NOTIFICATION_SETTINGS" => "notifications",
+        "ZEN_MODE_SETTINGS" | "ZEN_MODE_PRIORITY_SETTINGS" => "quiethours",
+        _ => return None,
+    })
+}
 
 /// Why a URI is not handed to Windows.
 #[derive(Debug, PartialEq, Eq)]
@@ -249,6 +320,13 @@ impl UriHandoff {
             return Err(Refused::Invalid("too long"));
         }
         let scheme = scheme(uri).ok_or(Refused::Invalid("no scheme"))?;
+        if scheme == SETTINGS_SCHEME {
+            let page = settings_page(&uri[scheme.len() + 1..]).ok_or(Refused::NoHandler)?;
+            let handler = (self.lookup)("ms-settings")
+                .filter(usable)
+                .ok_or(Refused::NoHandler)?;
+            return Ok((format!("ms-settings:{page}"), handler));
+        }
         if denied(&scheme) {
             return Err(Refused::Invalid("a denied scheme"));
         }
@@ -367,6 +445,7 @@ mod tests {
                     r"C:\Windows\system32\OpenWith.exe",
                     "",
                 )),
+                "ms-settings" => Some(handler("AppXset", "", "windows.settings!App")),
                 "evil" => Some(handler("Evil", r"C:\Windows\System32\cmd.exe", "")),
                 _ => None,
             }),
@@ -469,6 +548,44 @@ mod tests {
         // Queries open nothing.
         std::thread::sleep(Duration::from_millis(50));
         assert!(opened.lock().unwrap().is_empty());
+    }
+
+    /// Settings intents open Windows' page for the same settings; names
+    /// without one resolve to nothing, and an app's own `ms-settings:` URI
+    /// is refused as before.
+    #[test]
+    fn settings_pages() {
+        let h = handoff(Arc::default());
+        let uri = |u: &str| h.check(u).map(|(u, _)| u);
+        for (name, page) in [
+            ("SETTINGS", "ms-settings:"),
+            ("BLUETOOTH_SETTINGS", "ms-settings:bluetooth"),
+            ("WIFI_SETTINGS", "ms-settings:network-wifi"),
+            ("LOCATION_SOURCE_SETTINGS", "ms-settings:privacy-location"),
+            ("panel.action.VOLUME", "ms-settings:sound"),
+        ] {
+            assert_eq!(uri(&format!("android.settings:{name}")), Ok(page.into()));
+        }
+        for name in [
+            "",
+            "bluetooth",
+            "action.MANAGE_OVERLAY_PERMISSION",
+            "USAGE_ACCESS_SETTINGS",
+            "BLUETOOTH_SETTINGS?x",
+        ] {
+            let r = uri(&format!("android.settings:{name}"));
+            assert_eq!(r, Err(Refused::NoHandler), "{name}");
+        }
+        assert!(matches!(
+            uri("ms-settings:bluetooth"),
+            Err(Refused::Invalid(_))
+        ));
+        // Windows without the Settings app.
+        let none = UriHandoff::new(Box::new(|_| None), Arc::new(|_| Ok(())));
+        assert_eq!(
+            none.check("android.settings:SETTINGS").unwrap_err(),
+            Refused::NoHandler
+        );
     }
 
     #[test]

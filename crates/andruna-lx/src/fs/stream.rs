@@ -19,7 +19,7 @@ use windows::Win32::System::Console::{
 
 use crate::errno::{Errno, SysResult};
 use crate::fd::{FDS, FileOps, OpenFile};
-use crate::linux::fcntl::{O_RDONLY, O_WRONLY};
+use crate::linux::fcntl::{AT_FDCWD, O_RDONLY, O_RDWR, O_WRONLY};
 use crate::linux::stat::{S_IFCHR, S_IFIFO, S_IFREG, StatData};
 use crate::util::UserBuf;
 
@@ -152,7 +152,11 @@ impl FileOps for HostStream {
 }
 
 /// Installs descriptors 0, 1 and 2 on the process's standard handles.
-/// A missing handle (a GUI process) leaves its descriptor closed.
+/// A missing handle gets `/dev/null`, as Android's init and zygote give
+/// every process: left closed, the descriptor would go to the first file
+/// or socket the process opens. (An app process that sysd starts without a
+/// standard input does have a handle: Windows gives it the input of its
+/// hidden console.)
 /// Fails with `EBUSY` if a descriptor below 3 is already in use.
 pub fn install_std_streams() -> SysResult<()> {
     let streams: [(STD_HANDLE, u32); 3] = [
@@ -167,16 +171,19 @@ pub fn install_std_streams() -> SysResult<()> {
     }
     for (want, (which, flags)) in streams.into_iter().enumerate() {
         // SAFETY: reads the process's standard handle.
-        let Ok(h) = (unsafe { GetStdHandle(which) }) else {
-            continue;
+        let handle = unsafe { GetStdHandle(which) }
+            .ok()
+            .filter(|h| !h.is_invalid() && !h.0.is_null());
+        let got = match handle {
+            Some(h) => {
+                // SAFETY: standard handles stay open for the life of the
+                // process.
+                let s = unsafe { HostStream::new(h) };
+                let file = std::sync::Arc::new(OpenFile::new(Box::new(s), flags));
+                FDS.insert(file, false, want)?
+            }
+            None => crate::fs::openat(AT_FDCWD, b"/dev/null", O_RDWR, 0)?,
         };
-        if h.is_invalid() || h.0.is_null() {
-            continue;
-        }
-        // SAFETY: standard handles stay open for the life of the process.
-        let s = unsafe { HostStream::new(h) };
-        let file = std::sync::Arc::new(OpenFile::new(Box::new(s), flags));
-        let got = FDS.insert(file, false, want)?;
         if got != want as i32 {
             let _ = FDS.close(got);
             return Err(Errno::EBUSY);

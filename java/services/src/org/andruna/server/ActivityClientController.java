@@ -67,8 +67,9 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
     private void state(IBinder token, String state) {
         ActivityTaskManagerService.ActivityRecord r = own(token);
         if (r != null) {
-            r.state = state;
-            Slog.i(TAG, r.component.flattenToShortString() + " " + state);
+            boolean kept = r.life.report(state);
+            Slog.i(TAG, r.component.flattenToShortString() + " " + state
+                    + (kept ? "" : " (finishing)"));
         }
     }
 
@@ -83,7 +84,8 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         if (r == null) {
             return;
         }
-        r.state = "resumed";
+        // One that finished in onCreate or onResume reports it too.
+        r.life.report(ActivityLife.RESUMED);
         Control.reply("resumed " + r.component.getPackageName() + " "
                 + r.component.flattenToShortString() + " " + r.pid);
         // The title bar follows the resumed activity's colors (ADR 0166).
@@ -108,7 +110,11 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
 
     @Override
     public void activityDestroyed(IBinder token) {
-        state(token, "destroyed");
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r != null) {
+            r.life.destroyed();
+            Slog.i(TAG, r.component.flattenToShortString() + " destroyed");
+        }
         mAtm.remove(token);
     }
 

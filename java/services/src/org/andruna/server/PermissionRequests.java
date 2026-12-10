@@ -200,7 +200,7 @@ public final class PermissionRequests {
                 }
                 t.addTransactionItem(new ResumeActivityItem(w.source.token,
                         false /* isForward */, false /* shouldSendCompatFakeFocus */));
-                w.source.app.scheduleTransaction(t);
+                w.source.life.send(() -> w.source.app.scheduleTransaction(t));
             } catch (RemoteException e) {
                 Slog.w(TAG, "the activity is gone: " + e.getMessage());
             }
@@ -294,7 +294,7 @@ public final class PermissionRequests {
             t.addTransactionItem(new ActivityResultItem(r.token, Collections.singletonList(
                     new ResultInfo(resultWho, requestCode, Activity.RESULT_OK,
                             resultData(names, granted)))));
-            r.app.scheduleTransaction(t);
+            r.life.send(() -> r.app.scheduleTransaction(t));
         } catch (RemoteException e) {
             Slog.w(TAG, "the activity is gone: " + e.getMessage());
         }

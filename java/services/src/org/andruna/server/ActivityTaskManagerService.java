@@ -83,13 +83,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         public final int pid;
         public final int uid;
         public final IApplicationThread app;
-        public String state = "launching";
         /**
-         * Its launch transaction was scheduled. Configuration changes go
-         * only to launched activities, as on Android: one that arrives
-         * before is caught up after the launch. Guarded by the record.
+         * Its state, and the order of what is sent to it: configuration
+         * changes and results go only to an activity that was launched and
+         * is not finishing. A configuration that arrives before the launch
+         * is caught up after it.
          */
-        boolean launched;
+        final ActivityLife life = new ActivityLife();
         /** What the activity has: its process's global configuration and its override. */
         Configuration global;
         Configuration override;
@@ -351,7 +351,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 t.addTransactionItem(new ActivityResultItem(result.token, java.util.List.of(
                         new ResultInfo(resultWho, requestCode,
                                 android.app.Activity.RESULT_CANCELED, null))));
-                result.app.scheduleTransaction(t);
+                result.life.send(() -> result.app.scheduleTransaction(t));
             }
             return ActivityManager.START_SUCCESS;
         } catch (RemoteException e) {
@@ -396,7 +396,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             synchronized (this) {
                 for (ActivityRecord a : mActivities.values()) {
                     if (a.uid == uid && a.app.asBinder() == source.app.asBinder()
-                            && !"finishing".equals(a.state) && !"destroyed".equals(a.state)) {
+                            && a.life.alive()) {
                         cleared.add(a);
                     }
                 }
@@ -445,10 +445,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord any = null;
         for (ActivityRecord a : mActivities.values()) {
             if (a.uid == uid && a.app.asBinder() == caller.asBinder()) {
-                if ("resumed".equals(a.state)) {
+                if (ActivityLife.RESUMED.equals(a.life.state())) {
                     return a;
                 }
-                if (!"finishing".equals(a.state) && !"destroyed".equals(a.state)) {
+                if (a.life.alive()) {
                     any = a;
                 }
             }
@@ -472,7 +472,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             return;
         }
         ActivityRecord back = r.source;
-        if (back == null || "finishing".equals(back.state) || "destroyed".equals(back.state)) {
+        if (back == null) {
             return;
         }
         ClientTransaction t = new ClientTransaction(back.app);
@@ -482,7 +482,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         t.addTransactionItem(new ResumeActivityItem(back.token, false /* isForward */,
                 false /* shouldSendCompatFakeFocus */));
-        back.app.scheduleTransaction(t);
+        // Nothing when it finished meanwhile.
+        back.life.send(() -> back.app.scheduleTransaction(t));
     }
 
     @Override
@@ -508,8 +509,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         // An activity in the background (paused or stopped below another)
         // does not color the title bar; the new top activity sets its
         // description while it is created, before it resumes.
-        if (!"paused".equals(r.state) && !"stopped".equals(r.state)
-                && !"destroyed".equals(r.state)) {
+        String state = r.life.state();
+        if (!"paused".equals(state) && !"stopped".equals(state)
+                && !ActivityLife.DESTROYED.equals(state)) {
             reportCaption(r);
         }
     }
@@ -533,8 +535,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /**
      * The process state of the app process {@code pid} from its activities,
      * as OomAdjuster ranks them: a resumed activity is the top app, a paused
-     * one is visible, stopped ones leave a cached process; -1 without
-     * activities.
+     * one is visible (a finishing one too: it pauses first), stopped ones
+     * leave a cached process; -1 without activities.
      */
     synchronized int activityProcessState(int pid) {
         int best = -1;
@@ -543,7 +545,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 continue;
             }
             int st;
-            switch (a.state) {
+            switch (a.life.state()) {
                 case "resumed":
                 case "idle":
                 case "launching":
@@ -551,6 +553,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     break;
                 case "paused":
                 case "top-resumed-lost":
+                case ActivityLife.FINISHING:
                     st = ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND;
                     break;
                 case "stopped":
@@ -569,7 +572,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Whether the process {@code pid} has an activity that is not destroyed. */
     synchronized boolean hasActivities(int pid) {
         for (ActivityRecord a : mActivities.values()) {
-            if (a.pid == pid && !"destroyed".equals(a.state)) {
+            if (a.pid == pid && !ActivityLife.DESTROYED.equals(a.life.state())) {
                 return true;
             }
         }
@@ -582,13 +585,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /** Asks the app to destroy {@code r} (finishing). */
     void destroy(ActivityRecord r) throws RemoteException {
-        synchronized (this) {
-            r.state = "finishing";
-        }
         ClientTransaction t = new ClientTransaction(r.app);
         t.addTransactionItem(new DestroyActivityItem(r.token, true /* finishing */));
         Slog.i(TAG, "finishing " + r.component.flattenToShortString());
-        r.app.scheduleTransaction(t);
+        r.life.finish(() -> r.app.scheduleTransaction(t));
     }
 
     private static String dp(int px) {
@@ -655,7 +655,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord source = null;
         synchronized (this) {
             for (ActivityRecord a : mActivities.values()) {
-                if (a.app.asBinder() == app.asBinder() && "resumed".equals(a.state)) {
+                if (a.app.asBinder() == app.asBinder()
+                        && ActivityLife.RESUMED.equals(a.life.state())) {
                     source = a;
                     break;
                 }
@@ -722,13 +723,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 + (task != null ? " in a " + task.screenWidthDp + "x" + task.screenHeightDp
                         + " dp window" : " without a task window"));
         // The launch goes out before any configuration change of this
-        // activity (deliver holds the same monitor): a change that came in
-        // while the launch was prepared would otherwise reach the app before
-        // it has the activity.
-        synchronized (r) {
-            app.scheduleTransaction(t);
-            r.launched = true;
-        }
+        // activity: a change that came in while the launch was prepared
+        // would otherwise reach the app before it has the activity.
+        r.life.launch(() -> app.scheduleTransaction(t));
         // A window configuration that arrived after the one the launch
         // carries (sysd sends a second one right after its answer, or the
         // window resized while the app started) was skipped by onTaskConfig.
@@ -756,7 +753,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         synchronized (this) {
             for (ActivityRecord r : mActivities.values()) {
                 if (r.component.getPackageName().equals(packageName) && r.global != null
-                        && !"finishing".equals(r.state) && !"destroyed".equals(r.state)) {
+                        && r.life.alive()) {
                     records.add(r);
                 }
             }
@@ -792,16 +789,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /**
      * Brings {@code r} to its window's new configuration; nothing before its
-     * launch transaction went out (the launch catches up).
+     * launch transaction went out (the launch catches up), nor after its
+     * destruction did: the app ends with an error for a relaunch of an
+     * activity it does not have.
      */
     private void deliver(ActivityRecord r, Configuration global, Configuration override,
             TaskConfig task) {
-        synchronized (r) {
-            if (!r.launched) {
-                return;
-            }
-            deliverLaunched(r, global, override, task);
-        }
+        r.life.send(() -> deliverLaunched(r, global, override, task));
     }
 
     private void deliverLaunched(ActivityRecord r, Configuration global, Configuration override,
@@ -837,7 +831,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                         null /* pendingNewIntents */, changes,
                         new MergedConfiguration(global, override), true /* preserveWindow */,
                         windowInfo(task), Display.DEFAULT_DISPLAY));
-                t.addTransactionItem("resumed".equals(r.state) || "idle".equals(r.state)
+                String state = r.life.state();
+                t.addTransactionItem(ActivityLife.RESUMED.equals(state) || "idle".equals(state)
                         ? new ResumeActivityItem(r.token, true /* isForward */,
                                 false /* shouldSendCompatFakeFocus */)
                         : new PauseActivityItem(r.token));
