@@ -113,7 +113,8 @@ hand. Losing the key means that installed copies cannot update themselves.
   free besides the download, for a moment.
 - With a push connection (ADR 0182) sysd and the manager keep running
   without any app, so a download goes on and a waiting update is
-  installed then.
+  installed then. Andruna is not started again after it, so push messages
+  wait until the user opens Andruna or an app.
 - "Nothing is open" is read from the processes of the install folder, not
   from sysd. When sysd keeps ended apps in memory (ADR 0187, later stages),
   they would hold a waiting update back (docs/plan/quality-debt.md).
