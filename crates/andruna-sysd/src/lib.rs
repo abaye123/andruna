@@ -38,6 +38,7 @@ pub mod cacerts;
 pub mod camera_source;
 pub mod checkin;
 pub mod events;
+pub mod exits;
 pub mod features;
 pub mod framework;
 pub mod gms;

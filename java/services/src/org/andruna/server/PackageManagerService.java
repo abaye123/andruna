@@ -43,11 +43,13 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     private final Packages mPackages;
     private final Control mControl;
     private final Coverage mCoverage;
+    private final EnabledSettings mEnabled;
 
     public PackageManagerService(Packages packages, Control control) {
         super(Permissions.Enforcer.INSTANCE);
         mPackages = packages;
         mControl = control;
+        mEnabled = new EnabledSettings(packages, control);
         mCoverage = new Coverage(NAME, getClass(), IPackageManager.Stub.class);
     }
 
@@ -144,115 +146,44 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         return mPackages.serviceInfo(className, (int) flags);
     }
 
+    // --- enabled states (EnabledSettings) -----------------------------------------
+
     @Override
     public int getComponentEnabledSetting(ComponentName componentName, int userId) {
-        // The state an app set (setComponentEnabledSetting), else DEFAULT:
-        // the manifest's.
-        if (componentName == null || mPackages.get(componentName.getPackageName()) == null) {
-            throw new IllegalArgumentException("Unknown component: " + componentName);
-        }
-        return mPackages.componentStates().get(Packages.USER, componentName.getPackageName(),
-                componentName.getClassName());
+        return mEnabled.get(componentName);
     }
 
-    /**
-     * Sets a component's enabled state, as Android's setEnabledSettings
-     * does for one component: the caller's own package, or any with
-     * CHANGE_COMPONENT_ENABLED_STATE; kept in the system server's data
-     * ({@link ComponentStates}) and honored by every query and launch
-     * ({@link Packages}). Android kills the package's processes when
-     * {@code DONT_KILL_APP} is not given; Andruna does not stop them yet
-     * (counted, docs/plan/quality-debt.md), nor sends
-     * {@code ACTION_PACKAGE_CHANGED}.
-     */
+    @Override
+    public int getApplicationEnabledSetting(String packageName, int userId) {
+        return mEnabled.get(packageName);
+    }
+
     @Override
     public void setComponentEnabledSetting(ComponentName componentName, int newState, int flags,
             int userId, String callingPackage) {
-        int uid = Binder.getCallingUid();
-        if (newState < PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-                || newState > PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED) {
-            throw new IllegalArgumentException("Invalid new component state: " + newState);
-        }
-        if (componentName == null) {
-            throw new NullPointerException("componentName");
-        }
-        if (userId != Packages.USER && uid >= android.os.Process.FIRST_APPLICATION_UID) {
-            throw new SecurityException("uid " + uid + " cannot set component states of user "
-                    + userId);
-        }
-        String pkg = componentName.getPackageName();
-        String cls = componentName.getClassName();
-        boolean allowed = Permissions.check(
-                android.Manifest.permission.CHANGE_COMPONENT_ENABLED_STATE, uid)
-                == PackageManager.PERMISSION_GRANTED;
-        String[] own = getPackagesForUid(uid);
-        if (!allowed && (own == null || !java.util.Arrays.asList(own).contains(pkg))) {
-            throw new SecurityException("Attempt to change component state; pid="
-                    + Binder.getCallingPid() + ", uid=" + uid + ", component=" + componentName);
-        }
-        PackageParser.Package p = mPackages.get(pkg);
-        if (p == null) {
-            throw new IllegalArgumentException("Unknown component: " + componentName);
-        }
-        if (!allowed && PackageManager.APP_DETAILS_ACTIVITY_CLASS_NAME.equals(cls)) {
-            throw new SecurityException("Cannot disable a system-generated component");
-        }
-        if (!hasComponent(p, cls)) {
-            if (p.applicationInfo.targetSdkVersion >= android.os.Build.VERSION_CODES.JELLY_BEAN) {
-                throw new IllegalArgumentException("Component class " + cls
-                        + " does not exist in " + pkg);
-            }
-            Slog.w(TAG, "Failed setComponentEnabledSetting: component class " + cls
-                    + " does not exist in " + pkg);
-            return;
-        }
-        if (newState != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
-                && newState != PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                && newState != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
-            // DISABLED_USER and DISABLED_UNTIL_USED are package states;
-            // Android logs this and changes nothing.
-            Slog.e(TAG, "Failed setComponentEnabledSetting: component " + pkg + "/" + cls
-                    + " requested an invalid new component state: " + newState);
-            return;
-        }
-        boolean changed;
-        try {
-            changed = mPackages.componentStates().set(Packages.USER, pkg, cls, newState);
-        } catch (java.io.IOException e) {
-            // The state holds until the system server ends.
-            Slog.w(TAG, "cannot keep the state of " + componentName, e);
-            changed = true;
-        }
-        if (changed && (flags & PackageManager.DONT_KILL_APP) == 0) {
-            Missing.count(uid, NAME + ".setComponentEnabledSetting.killApp");
-            Slog.w(TAG, componentName.flattenToShortString() + " changed without DONT_KILL_APP; "
-                    + "the package's processes are not stopped");
-        }
+        mEnabled.set(List.of(new PackageManager.ComponentEnabledSetting(componentName, newState,
+                flags)), userId);
     }
 
-    /** Whether {@code p} has a component (activity, alias, receiver, service, provider) {@code cls}. */
-    private static boolean hasComponent(PackageParser.Package p, String cls) {
-        for (PackageParser.Activity a : p.activities) {
-            if (a.className.equals(cls)) {
-                return true;
-            }
+    @Override
+    public void setComponentEnabledSettings(List<PackageManager.ComponentEnabledSetting> settings,
+            int userId, String callingPackage) {
+        if (settings == null || settings.isEmpty()) {
+            throw new IllegalArgumentException("The list of enabled settings is empty");
         }
-        for (PackageParser.Activity a : p.receivers) {
-            if (a.className.equals(cls)) {
-                return true;
-            }
-        }
-        for (PackageParser.Service s : p.services) {
-            if (s.className.equals(cls)) {
-                return true;
-            }
-        }
-        for (PackageParser.Provider pr : p.providers) {
-            if (pr.className.equals(cls)) {
-                return true;
-            }
-        }
-        return false;
+        mEnabled.set(settings, userId);
+    }
+
+    @Override
+    public void setApplicationEnabledSetting(String packageName, int newState, int flags,
+            int userId, String callingPackage) {
+        mEnabled.set(List.of(new PackageManager.ComponentEnabledSetting(packageName, newState,
+                flags)), userId);
+    }
+
+    /** The enabled states, for the system server's wiring. */
+    EnabledSettings enabledSettings() {
+        return mEnabled;
     }
 
     @Override

@@ -37,6 +37,7 @@ use crate::dialogs::Dialogs;
 use crate::documents::Documents;
 
 use crate::events::Events;
+use crate::exits::StopCause;
 use crate::framework::{self, Resumed, SystemServer};
 use crate::sys::{self, Job};
 use crate::wm::{TaskSpec, WindowManager};
@@ -52,6 +53,10 @@ pub const STARTUP_WAIT: Duration = Duration::from_secs(60);
 
 /// How long a stopped app may take to end before it is killed.
 pub const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// How long [`Supervisor::shutdown`] waits for the apps it killed, and then
+/// for the system server to write their exit records, each.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 
 /// A failed supervision request: the protocol error code and a message.
 #[derive(Debug, PartialEq, Eq)]
@@ -609,8 +614,19 @@ impl Supervisor {
         let me = Arc::downgrade(self);
         server.set_process_handler(Box::new(move |r| {
             let me = me.clone();
+            // Marked at once: a start asked for after this line waits for
+            // the process to end instead of finding it running.
+            let ending = match &r {
+                framework::ProcessRequest::Kill { package, pid } => {
+                    let Some(h) = me.upgrade().and_then(|s| s.host_to_end(package, *pid)) else {
+                        return;
+                    };
+                    Some(h)
+                }
+                framework::ProcessRequest::Start { .. } => None,
+            };
             // Off the system server's output thread: a start waits for
-            // sysd's startup and the process.
+            // sysd's startup and the process, an end for the process.
             let _ = std::thread::Builder::new()
                 .name("background-process".into())
                 .spawn(move || {
@@ -626,8 +642,10 @@ impl Supervisor {
                                 );
                             }
                         }
-                        framework::ProcessRequest::Stop { package, pid } => {
-                            sup.stop_background(&package, pid);
+                        framework::ProcessRequest::Kill { .. } => {
+                            if let Some(h) = ending {
+                                h.stop(STOP_GRACE, StopCause::Requested);
+                            }
                         }
                     }
                 });
@@ -702,7 +720,7 @@ impl Supervisor {
         *fw.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
-                h.kill();
+                h.kill(StopCause::StartFailed);
             }
             return Err(Failure::new(
                 ErrorCode::HostStartFailed,
@@ -855,7 +873,7 @@ impl Supervisor {
                 if pid.is_some() && sup.host_pid(package) != pid {
                     return;
                 }
-                let _ = sup.stop(package);
+                let _ = sup.stop_for(package, StopCause::WindowClosed);
             }));
     }
 
@@ -1679,21 +1697,16 @@ impl Supervisor {
         self.start_with(package, None, true)
     }
 
-    /// The system server says the process `pid` it had started for
-    /// background work is idle: it is stopped, unless it is not that
-    /// process any more (a window start replaced it).
-    pub fn stop_background(&self, package: &str, pid: u32) {
-        let ours = self
-            .background
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(package)
-            == Some(&pid);
-        if !ours || self.host_pid(package) != Some(pid) {
-            info!("background_stop_ignored", package = package, pid = pid);
-            return;
+    /// The process `pid` of `package`, which the system server wants ended,
+    /// marked as ending; `None` when it is not the package's process any
+    /// more (it ended, or a newer one took its place).
+    fn host_to_end(&self, package: &str, pid: u32) -> Option<Arc<HostProcess>> {
+        let h = self.host(package).filter(|h| h.pid == pid);
+        match &h {
+            Some(h) => h.stopping(StopCause::Requested),
+            None => info!("kill_process_ignored", package = package, pid = pid),
         }
-        let _ = self.stop(package);
+        h
     }
 
     /// Whether `package`'s running process is one started for background
@@ -1787,6 +1800,17 @@ impl Supervisor {
         }
         self.wait_startup(package)?;
         let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = self.host(package)
+            && h.was_stopped()
+            && self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none()
+        {
+            // Its window was just closed, or the system server ends it: the
+            // new process comes after it.
+            return Err(Failure::new(
+                ErrorCode::HostStartFailed,
+                format!("{package}'s last process did not end"),
+            ));
+        }
         if background && let Some(pid) = self.host_pid(package) {
             // The process runs (with or without a window): the system
             // server reaches it there.
@@ -1799,7 +1823,7 @@ impl Supervisor {
             // service) is ended as when Android kills a cached process.
             if let Some(pid) = self.host_pid(package) {
                 info!("background_replaced", package = package, pid = pid);
-                let _ = self.stop(package);
+                let _ = self.stop_for(package, StopCause::Replaced);
                 if self.wait_exit(package, pid, STOP_GRACE * 2).is_none() {
                     return Err(Failure::new(
                         ErrorCode::HostStartFailed,
@@ -2189,6 +2213,15 @@ impl Supervisor {
 
     /// Called once per process when it has ended.
     fn ended(&self, h: &Arc<HostProcess>, r: ExitReport) {
+        // First, so that the line is ahead of what follows this end (the
+        // package's next start, its `package-reset`).
+        if r.start_seq != 0
+            && let Some(fw) = self.framework()
+            && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            && let Err(e) = server.process_exit(&r)
+        {
+            warn!("process_exit_not_told", package = r.package, error = e);
+        }
         // Whether a newer process of the package runs (started after this
         // one was stopped).
         let replaced = {
@@ -2233,6 +2266,7 @@ impl Supervisor {
             code = r.exit_code,
             status = r.status.map_or("-".to_string(), |s| s.to_string()),
             stopped = r.stopped || shutting_down,
+            cause = r.stop.map_or("-", StopCause::word),
             killed = r.killed,
             crashed = r.crash.is_some(),
             run_ms = r.run_time.as_millis()
@@ -2343,6 +2377,11 @@ impl Supervisor {
     /// Stops the package's process (asks, then kills after
     /// [`STOP_GRACE`]). Not a crash.
     pub fn stop(&self, package: &str) -> Result<(), Failure> {
+        self.stop_for(package, StopCause::Stopped)
+    }
+
+    /// As [`Self::stop`]; `cause` is what the app's exit record will say.
+    pub fn stop_for(&self, package: &str, cause: StopCause) -> Result<(), Failure> {
         let h = self
             .hosts
             .lock()
@@ -2355,9 +2394,38 @@ impl Supervisor {
                 format!("{package} is not running"),
             ));
         };
-        info!("stop_package", package = package, pid = h.pid);
-        h.stop(STOP_GRACE);
+        info!(
+            "stop_package",
+            package = package,
+            pid = h.pid,
+            cause = cause.word()
+        );
+        h.stop(STOP_GRACE, cause);
         Ok(())
+    }
+
+    /// Lets the system server `h` end by itself after the last of `apps`,
+    /// which were killed: it reads what sysd told it about them until its
+    /// control channel closes, keeps their exit records and exits. Waits
+    /// [`SHUTDOWN_WAIT`] at most for either.
+    fn end_system_server(&self, h: &HostProcess, apps: &[Arc<HostProcess>]) {
+        let until = Instant::now() + SHUTDOWN_WAIT;
+        while apps
+            .iter()
+            .any(|a| self.host(&a.package).is_some_and(|x| x.pid == a.pid))
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let server = self
+            .framework()
+            .and_then(|fw| fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        if let Some(s) = server {
+            s.closed();
+            if !h.wait_ended(SHUTDOWN_WAIT) {
+                warn!("system_server_not_ended", pid = h.pid);
+            }
+        }
     }
 
     /// Memory counters of the package's process, if it runs.
@@ -2380,16 +2448,25 @@ impl Supervisor {
             .map(|h| h.pid)
     }
 
-    /// Ends every host process.
+    /// Ends every host process: the apps first, then the system server once
+    /// it has written their exit records.
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        for h in self
+        let (system, apps): (Vec<_>, Vec<_>) = self
             .hosts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-        {
-            h.kill();
+            .cloned()
+            .partition(|h| h.package == framework::SYSTEM_PACKAGE);
+        for h in &apps {
+            h.kill(StopCause::Shutdown);
+        }
+        if let (Some(h), false) = (system.first(), apps.is_empty()) {
+            self.end_system_server(h, &apps);
+        }
+        for h in &system {
+            h.kill(StopCause::Shutdown);
         }
         self.events.stop();
         self.dialogs.stop();

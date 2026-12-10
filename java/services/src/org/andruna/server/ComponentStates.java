@@ -11,22 +11,26 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * The component enabled states apps set (PackageManager's
- * setComponentEnabledSetting), per user, kept in a file of the system
+ * The enabled states apps set for components and whole packages
+ * (PackageManager's setComponentEnabledSetting and
+ * setApplicationEnabledSetting), per user, kept in a file of the system
  * server's data, as Android keeps them in its package restrictions: one
- * line per component that is not in its manifest's state.
+ * line per component or package that is not in its manifest's state.
  *
  * <pre>
  * andruna-component-states 1
- * &lt;user&gt; &lt;package&gt; &lt;class&gt; &lt;state&gt;
+ * &lt;user&gt; &lt;package&gt; &lt;class|-&gt; &lt;state&gt;
  * </pre>
  *
- * <p>States are PackageManager's: {@link #ENABLED} or {@link #DISABLED};
+ * <p>The class {@code -} is the package itself. States are
+ * PackageManager's: {@link #ENABLED} or {@link #DISABLED}, for a package
+ * also {@link #DISABLED_USER} and {@link #DISABLED_UNTIL_USED};
  * {@link #DEFAULT} (the manifest's) is not stored. Plain Java, so the host
  * tests run it.
  */
@@ -37,6 +41,12 @@ public final class ComponentStates {
     public static final int ENABLED = 1;
     /** PackageManager.COMPONENT_ENABLED_STATE_DISABLED. */
     public static final int DISABLED = 2;
+    /** PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER (packages only). */
+    public static final int DISABLED_USER = 3;
+    /** PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED (packages only). */
+    public static final int DISABLED_UNTIL_USED = 4;
+    /** The class of a package's own state; no Java class has this name. */
+    private static final String WHOLE = "-";
     private static final String HEADER = "andruna-component-states 1";
 
     private final File mFile;
@@ -47,6 +57,35 @@ public final class ComponentStates {
     public ComponentStates(File file) {
         mFile = file;
         load();
+    }
+
+    /** A state to set: of {@code cls}, or of the whole package when it is null. */
+    public static final class Change {
+        final String pkg;
+        final String cls;
+        final int state;
+
+        public Change(String pkg, String cls, int state) {
+            this.pkg = pkg;
+            this.cls = cls != null ? cls : WHOLE;
+            this.state = state;
+        }
+
+        private boolean valid() {
+            return state >= DEFAULT
+                    && state <= (cls.equals(WHOLE) ? DISABLED_UNTIL_USED : DISABLED);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Change && ((Change) o).pkg.equals(pkg)
+                    && ((Change) o).cls.equals(cls) && ((Change) o).state == state;
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(pkg, cls, state);
+        }
     }
 
     private static String key(int user, String pkg) {
@@ -60,32 +99,53 @@ public final class ComponentStates {
         return s != null ? s : DEFAULT;
     }
 
+    /** The state of the whole package {@code pkg}: DEFAULT when none was set. */
+    public int getPackage(int user, String pkg) {
+        return get(user, pkg, WHOLE);
+    }
+
     /**
      * Sets the state of a component; DEFAULT restores the manifest's. True
      * when the state changed (then it is written to the file), false for
      * the same state, as Android's PackageSetting answers.
      */
     public boolean set(int user, String pkg, String cls, int state) throws IOException {
-        if (state != DEFAULT && state != ENABLED && state != DISABLED) {
-            throw new IllegalArgumentException("not a component state: " + state);
+        return !setAll(user, List.of(new Change(pkg, cls, state))).isEmpty();
+    }
+
+    /**
+     * Sets every state of {@code changes} and writes the file once; those
+     * that changed something. Nothing is set when one is not a state.
+     */
+    public Set<Change> setAll(int user, List<Change> changes) throws IOException {
+        for (Change c : changes) {
+            if (!c.valid()) {
+                throw new IllegalArgumentException("not a component state: " + c.state);
+            }
         }
+        Set<Change> changed = new HashSet<>();
         synchronized (this) {
-            if (get(user, pkg, cls) == state) {
-                return false;
-            }
-            String k = key(user, pkg);
-            if (state == DEFAULT) {
-                Map<String, Integer> m = mStates.get(k);
-                m.remove(cls);
-                if (m.isEmpty()) {
-                    mStates.remove(k);
+            for (Change c : changes) {
+                if (get(user, c.pkg, c.cls) == c.state) {
+                    continue;
                 }
-            } else {
-                mStates.computeIfAbsent(k, x -> new HashMap<>()).put(cls, state);
+                String k = key(user, c.pkg);
+                if (c.state == DEFAULT) {
+                    Map<String, Integer> m = mStates.get(k);
+                    m.remove(c.cls);
+                    if (m.isEmpty()) {
+                        mStates.remove(k);
+                    }
+                } else {
+                    mStates.computeIfAbsent(k, x -> new HashMap<>()).put(c.cls, c.state);
+                }
+                changed.add(c);
             }
-            save();
-            return true;
+            if (!changed.isEmpty()) {
+                save();
+            }
         }
+        return changed;
     }
 
     /** The classes of {@code pkg} set to {@code state} for {@code user}. */
@@ -94,7 +154,7 @@ public final class ComponentStates {
         Map<String, Integer> m = mStates.get(key(user, pkg));
         if (m != null) {
             for (Map.Entry<String, Integer> e : m.entrySet()) {
-                if (e.getValue() == state) {
+                if (e.getValue() == state && !e.getKey().equals(WHOLE)) {
                     out.add(e.getKey());
                 }
             }
@@ -143,7 +203,7 @@ public final class ComponentStates {
                 try {
                     int user = Integer.parseInt(w[0]);
                     int state = Integer.parseInt(w[3]);
-                    if (state == ENABLED || state == DISABLED) {
+                    if (state != DEFAULT && new Change(w[1], w[2], state).valid()) {
                         mStates.computeIfAbsent(key(user, w[1]), x -> new HashMap<>())
                                 .put(w[2], state);
                     }

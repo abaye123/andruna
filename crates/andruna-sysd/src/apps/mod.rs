@@ -36,7 +36,6 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::windows::io::{AsHandle, BorrowedHandle};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -45,6 +44,7 @@ use andruna_ipc::host::{self, Attach, Crash, Entry, FromHost, ToHost};
 
 use crate::Layout;
 use crate::appcontainer::{self, ContainedProcess, Launch, SandboxError};
+use crate::exits::StopCause;
 use crate::{error, info, warn};
 
 use bootimage::BootImage;
@@ -138,6 +138,8 @@ pub struct StartTimes {
 pub struct ExitReport {
     pub package: String,
     pub pid: u32,
+    /// The start sequence of a framework app (its `launch` line), else 0.
+    pub start_seq: u64,
     /// The process exit code.
     pub exit_code: u32,
     /// The status the app ended with (`Exit` from the host), if it sent one.
@@ -145,6 +147,9 @@ pub struct ExitReport {
     /// Set when the app crashed (not for a clean exit, nor when sysd
     /// stopped it).
     pub crash: Option<Crash>,
+    /// Why sysd ended it, if it did ([`StopCause::StartFailed`] also when
+    /// the host ended itself because it refused the app).
+    pub stop: Option<StopCause>,
     /// sysd stopped or killed it.
     pub stopped: bool,
     /// Something outside sysd ended it (`TerminateProcess`, the Task
@@ -194,8 +199,11 @@ pub struct HostProcess {
     package_job: Option<Arc<crate::hardening::job::PackageJob>>,
     to_host: Mutex<Option<File>>,
     start: Instant,
+    /// [`ExitReport::start_seq`].
+    start_seq: u64,
     times: Mutex<StartTimes>,
-    stopped: AtomicBool,
+    /// Why sysd is ending it; the first cause stays.
+    stopped: std::sync::OnceLock<StopCause>,
     progress: Mutex<Progress>,
     changed: Condvar,
     stderr_tail: Mutex<crash::Tail>,
@@ -253,23 +261,34 @@ impl HostProcess {
         self.send(&ToHost::LocalProxies(endpoints.to_vec()))
     }
 
+    /// The process is about to be ended for `cause`; a cause given before
+    /// stays. [`Self::stop`] or [`Self::kill`] follows.
+    pub fn stopping(&self, cause: StopCause) {
+        let _ = self.stopped.set(cause);
+    }
+
     /// Asks the host to end; kills it if it has not ended after `grace`.
-    pub fn stop(&self, grace: Duration) {
-        self.stopped.store(true, Ordering::SeqCst);
+    pub fn stop(&self, grace: Duration, cause: StopCause) {
+        self.stopping(cause);
         if self.send(&ToHost::Stop).is_ok() && matches!(self.process.wait(grace), Ok(Some(_))) {
             return;
         }
-        self.kill();
+        self.kill(cause);
     }
 
     /// Ends the process now.
-    pub fn kill(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
+    pub fn kill(&self, cause: StopCause) {
+        self.stopping(cause);
         self.process.kill();
     }
 
     pub fn was_stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        self.stopped.get().is_some()
+    }
+
+    /// Whether the process ended, waiting up to `timeout` for it.
+    pub fn wait_ended(&self, timeout: Duration) -> bool {
+        matches!(self.process.wait(timeout), Ok(Some(_)))
     }
 
     /// Waits for `Running`; the refusal or early end otherwise.
@@ -744,13 +763,14 @@ pub fn start_host(
             host_in_w,
         )))),
         start: t0,
+        start_seq: fw.map_or(0, |f| f.start_seq),
         times: Mutex::new(StartTimes {
             created_ms: ms(created),
             mapped_ms: ms(mapped),
             resumed_ms: ms(resumed),
             ..StartTimes::default()
         }),
-        stopped: AtomicBool::new(false),
+        stopped: std::sync::OnceLock::new(),
         progress: Mutex::new(Progress::default()),
         changed: Condvar::new(),
         stderr_tail: Mutex::new(crash::Tail::default()),
@@ -811,10 +831,11 @@ pub fn start_host(
             on_exit(&waiter, report);
         })
         .map_err(|e| {
-            h.kill();
+            h.kill(StopCause::StartFailed);
             StartError::Launch(format!("cannot start the wait thread: {e}"))
         })?;
-    h.wait_running(ATTACH_TIMEOUT).inspect_err(|_| h.kill())?;
+    h.wait_running(ATTACH_TIMEOUT)
+        .inspect_err(|_| h.kill(StopCause::StartFailed))?;
     Ok(h)
 }
 
@@ -851,9 +872,15 @@ fn exit_report(h: &HostProcess, code: u32) -> ExitReport {
     ExitReport {
         package: h.package.clone(),
         pid: h.pid,
+        start_seq: h.start_seq,
         exit_code: code,
         status,
         crash,
+        stop: h
+            .stopped
+            .get()
+            .copied()
+            .or(refused.then_some(StopCause::StartFailed)),
         stopped,
         killed,
         run_time: h.start.elapsed(),

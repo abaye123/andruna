@@ -7,7 +7,7 @@
 //! then starts and binds the target's exported service in that process,
 //! unbinds and stops it, and is refused its service that is not exported.
 //! Once the target's process has been idle for 30 s the system server has
-//! sysd stop it (`stop-process`). Last, the sender's persisted job, due
+//! sysd end it (`kill-process`). Last, the sender's persisted job, due
 //! after the test has stopped the sender, makes the job scheduler start the
 //! sender's process again without a window (`start-process <package> job`).
 //! The target's content provider asks for Choreographer while its
@@ -277,9 +277,9 @@ fn broadcasts_and_services_start_another_apps_process() {
     let log = std::fs::read_to_string(&log_file).unwrap_or_default();
     assert!(
         log.contains(&format!(
-            "event=background_idle package={TARGET} pid={target_pid}"
+            "event=kill_process package={TARGET} pid={target_pid} reason=idle"
         )),
-        "no background_idle for {TARGET}"
+        "no kill_process for {TARGET}"
     );
     println!("idle background process stopped after {:?}", idle.elapsed());
 

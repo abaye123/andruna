@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit;
  * The app processes sysd started without a window for background work (a
  * broadcast to a manifest receiver, a service, a job): the activity manager
  * counts the work running in each, and when a process has had none for
- * {@link #IDLE_STOP_MS}, asks sysd to stop it ({@code stop-process}), as
+ * {@link #IDLE_STOP_MS}, asks sysd to end it ({@code kill-process}), as
  * Android ends a cached process. A process with other work at that time
  * (a started or bound service) is checked again after the same delay.
  * Processes started for a window are not tracked: they end with it.
@@ -26,7 +26,7 @@ public final class BackgroundProcesses {
         /** Whether the process runs other work (services) at this time. */
         boolean otherWork(String packageName, int pid);
 
-        /** Stops the idle process (sysd's {@code stop-process}). */
+        /** Stops the idle process (sysd's {@code kill-process}). */
         void stop(String packageName, int pid);
     }
 
