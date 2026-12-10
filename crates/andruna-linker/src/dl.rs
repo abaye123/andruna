@@ -11,15 +11,14 @@
 //! `ANDROID_DLEXT_USE_NAMESPACE`, as libnativeloader uses them for
 //! application class loaders. `dlopen` loads in the caller's namespace.
 //! `android_get_exported_namespace` knows only "default". The other
-//! `android_dlopen_ext` options are not supported yet and fail with a
-//! `dlerror` message (callers such as ART then use their own loading
-//! path).
+//! `android_dlopen_ext` options are in crate::ext (ADR 0198).
 
 use core::ffi::{CStr, c_char, c_void};
 use std::cell::RefCell;
 use std::ffi::CString;
 use std::sync::{Mutex, MutexGuard};
 
+use crate::ext::{AndroidDlextinfo, ExtInfo, flag};
 use crate::linker::{Linker, run_fini_fns, run_init_fns};
 use crate::namespace::{self, NsId};
 use crate::object::ObjectId;
@@ -69,7 +68,7 @@ fn set_error(msg: impl Into<String>) {
 
 /// Loads `name` for guest code; runs its initializers.
 pub fn dlopen(name: Option<&str>, flags: i32, caller: u64) -> Result<u64, String> {
-    dlopen_in(None, name, flags, caller)
+    dlopen_in(None, name, flags, caller, &ExtInfo::default())
 }
 
 /// The namespace of a `dlopen` caller: the namespace of the object that
@@ -86,12 +85,14 @@ fn caller_namespace(l: &Linker, caller: u64) -> NsId {
     }
 }
 
-/// [`dlopen`] in namespace `ns` (default: the caller's).
+/// [`dlopen`] in namespace `ns` (default: the caller's), with the options
+/// of `android_dlopen_ext`.
 pub fn dlopen_in(
     ns: Option<NsId>,
     name: Option<&str>,
     flags: i32,
     caller: u64,
+    ext: &ExtInfo,
 ) -> Result<u64, String> {
     let (root, fns) = {
         let mut g = lock();
@@ -106,7 +107,17 @@ pub fn dlopen_in(
         };
         let by = l.object_at(caller).map(|o| o.id);
         let ns = ns.unwrap_or_else(|| caller_namespace(l, caller));
-        let loaded = l.load_in(ns, name, by, flags).map_err(|e| e.to_string())?;
+        // ART tries `dlopen` for oat files first and maps them itself when
+        // that fails. Its own mapping shares the pages of the boot image's
+        // code and of compiled applications between processes; loading into
+        // ART's reservation would copy them (docs/plan/quality-debt.md).
+        let is_art = |o: &crate::object::Object| o.soname.as_deref() == Some("libart.so");
+        if ext.force_load && by.and_then(|b| l.get(b)).is_some_and(is_art) {
+            return Err(format!("\"{name}\": ART maps oat files itself"));
+        }
+        let loaded = l
+            .load_ext(ns, name, by, flags, ext)
+            .map_err(|e| e.to_string())?;
         let fns = l.init_fns(&loaded.init_order).map_err(|e| e.to_string())?;
         if !loaded.init_order.is_empty() {
             ADDS.fetch_add(
@@ -323,30 +334,30 @@ gfn! {
     unsafe fn loader_android_dlopen_ext(
         name: *const c_char,
         flags: i32,
-        ext: *const u64,
+        ext: *const AndroidDlextinfo,
         caller: *const c_void,
     ) -> *mut c_void {
         crate::host::guard(core::ptr::null_mut(), || {
-            // SAFETY: a non-NULL extinfo starts with its 64-bit flags.
-            let mut ext_flags = if ext.is_null() { 0 } else { unsafe { ext.read_unaligned() } };
-            let mut ns = None;
-            if ext_flags & DLEXT_USE_NAMESPACE != 0 {
-                // SAFETY: android_dlextinfo.library_namespace (offset 40).
-                let h = unsafe { ext.add(5).read_unaligned() };
-                match ns_of_handle(h) {
-                    Some(n) => ns = Some(n),
-                    None => {
-                        set_error("android_dlopen_ext failed: unknown linker namespace");
-                        return core::ptr::null_mut();
-                    }
+            let info = if ext.is_null() {
+                AndroidDlextinfo::default()
+            } else {
+                // SAFETY: a non-NULL extinfo points to the structure.
+                unsafe { ext.read_unaligned() }
+            };
+            let options = match ExtInfo::parse(&info) {
+                Ok(x) => x,
+                Err(e) => {
+                    set_error(format!("dlopen failed: {e}"));
+                    return core::ptr::null_mut();
                 }
-                ext_flags &= !DLEXT_USE_NAMESPACE;
-            }
-            if ext_flags != 0 {
-                set_error(format!(
-                    "android_dlopen_ext failed: extinfo flags {ext_flags:#x} are not supported yet"
-                ));
-                return core::ptr::null_mut();
+            };
+            let mut ns = None;
+            if info.flags & flag::USE_NAMESPACE != 0 {
+                ns = ns_of_handle(info.library_namespace);
+                if ns.is_none() {
+                    set_error("dlopen failed: unknown linker namespace");
+                    return core::ptr::null_mut();
+                }
             }
             // SAFETY: guest string argument.
             let n = unsafe { str_arg(name) };
@@ -354,7 +365,7 @@ gfn! {
                 set_error("dlopen failed: file name is not UTF-8");
                 return core::ptr::null_mut();
             }
-            match dlopen_in(ns, n, flags, caller as u64) {
+            match dlopen_in(ns, n, flags, caller as u64, &options) {
                 Ok(h) => h as *mut c_void,
                 Err(e) => {
                     set_error(format!("dlopen failed: {e}"));
@@ -498,9 +509,6 @@ gfn! {
         TARGET_SDK.store(v, std::sync::atomic::Ordering::Relaxed)
     }
 }
-
-/// `ANDROID_DLEXT_USE_NAMESPACE`.
-const DLEXT_USE_NAMESPACE: u64 = 0x200;
 
 /// The default namespace's handle for guest code (opaque).
 static DEFAULT_NAMESPACE: u8 = 0;

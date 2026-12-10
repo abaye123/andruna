@@ -144,6 +144,10 @@ impl SegmentSource for EntrySource<'_> {
     fn file_offset(&self) -> u64 {
         self.inner.file_offset() + self.entry.offset
     }
+
+    fn ident(&self) -> Option<(u64, u64)> {
+        self.inner.ident()
+    }
 }
 
 #[cfg(test)]

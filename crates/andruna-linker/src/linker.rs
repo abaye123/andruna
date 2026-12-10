@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use crate::bridge::Bridge;
 use crate::elf::*;
 use crate::error::{Error, Result};
+use crate::ext::{ExtInfo, Reserved};
 use crate::image::{HostFile, Image, PAGE, SegmentSource};
 use crate::namespace::{self, Link, Namespace, NsId};
 use crate::object::*;
@@ -39,6 +40,39 @@ enum Found {
     Loaded(ObjectId),
     /// A file to map into namespace `.0`.
     New(NsId, Origin),
+}
+
+/// An object's file, opened to be mapped.
+struct Opened {
+    path: String,
+    origin: Origin,
+    src: Box<dyn SegmentSource>,
+    id: Option<FileId>,
+}
+
+impl Opened {
+    fn new(path: String, origin: Origin, src: Box<dyn SegmentSource>) -> Self {
+        let id = src.ident().map(|(d, i)| (d, i, src.file_offset()));
+        Opened {
+            path,
+            origin,
+            src,
+            id,
+        }
+    }
+
+    fn open(origin: Origin) -> Result<Self> {
+        let (path, src) = match &origin {
+            Origin::Host(p) => {
+                let s = p.display().to_string();
+                let f = open_source(&s, true)?;
+                (s, f)
+            }
+            Origin::Guest(p) => (p.clone(), open_source(p, false)?),
+            Origin::Memory => return Err(Error::new("memory objects use map_bytes")),
+        };
+        Ok(Self::new(path, origin, src))
+    }
 }
 
 /// A guest function called with `(argc, argv, envp)`: initializers.
@@ -376,6 +410,70 @@ impl Linker {
             .map(|o| o.id)
     }
 
+    /// An object of `ns` (or of a namespace linked to it that shares it)
+    /// loaded from the file `id`, under whatever name.
+    fn find_loaded_file(&self, ns: NsId, id: Option<FileId>) -> Option<ObjectId> {
+        id?;
+        let mut here = self.objects().filter(|o| o.file_id == id);
+        if let Some(o) = here.find(|o| self.visible_in(ns, o.id)) {
+            return Some(o.id);
+        }
+        let links = &self.namespaces.get(ns)?.links;
+        self.objects()
+            .filter(|o| o.file_id == id)
+            .find(|o| {
+                links
+                    .iter()
+                    .any(|l| l.target == o.ns && l.allows(o.soname.as_deref().unwrap_or(&o.name)))
+            })
+            .map(|o| o.id)
+    }
+
+    /// The file the caller of `android_dlopen_ext` has open as `fd`, with
+    /// the library at `off`.
+    fn open_caller_file(
+        &self,
+        ns: NsId,
+        name: &str,
+        by: Option<ObjectId>,
+        (fd, off): (i32, i64),
+    ) -> Result<Opened> {
+        let f = crate::guestfs::caller_file(fd).map_err(|e| {
+            Error::new(format!(
+                "unable to stat file for the library \"{name}\": errno {}",
+                e.0
+            ))
+        })?;
+        let size = f.file.size()?;
+        let offset = crate::ext::check_offset(name, off, size)?;
+        let path = f.path.unwrap_or_else(|| name.to_string());
+        let n = &self.namespaces[ns];
+        if !f.memory && !n.is_accessible(&path) {
+            return Err(self.not_accessible(n, name, by));
+        }
+        let src = crate::archive::EntrySource {
+            inner: Box::new(f.file),
+            entry: crate::archive::Entry {
+                offset,
+                len: size - offset,
+            },
+        };
+        Ok(Opened::new(
+            path.clone(),
+            Origin::Guest(path),
+            Box::new(src),
+        ))
+    }
+
+    fn not_accessible(&self, n: &Namespace, name: &str, by: Option<ObjectId>) -> Error {
+        Error::new(format!(
+            "library \"{name}\" needed or dlopened by \"{}\" is not accessible for the namespace \"{}\"",
+            by.and_then(|b| self.get(b))
+                .map_or("(unknown)", |o| o.path.as_str()),
+            n.name
+        ))
+    }
+
     /// Resolves `name` in `ns` (see crate::namespace for the order).
     fn resolve_library(
         &self,
@@ -387,16 +485,22 @@ impl Linker {
         if let Some(id) = self.find_loaded(ns, name) {
             return Ok(Found::Loaded(id));
         }
+        self.resolve_file(ns, name, by, links)
+    }
+
+    /// [`Self::resolve_library`] for a name `ns` has not loaded.
+    fn resolve_file(
+        &self,
+        ns: NsId,
+        name: &str,
+        by: Option<ObjectId>,
+        links: bool,
+    ) -> Result<Found> {
         let n = &self.namespaces[ns];
-        let is_path = name.contains('/') || Path::new(name).is_absolute();
+        let is_path = is_path(name);
         let inaccessible = is_path && !n.is_accessible(name);
         let mut err = if inaccessible {
-            Error::new(format!(
-                "library \"{name}\" needed or dlopened by \"{}\" is not accessible for the namespace \"{}\"",
-                by.and_then(|b| self.get(b))
-                    .map_or("(unknown)", |o| o.path.as_str()),
-                n.name
-            ))
+            self.not_accessible(n, name, by)
         } else {
             match self.locate_in(ns, name, by) {
                 Ok(origin) => return Ok(Found::New(ns, origin)),
@@ -490,17 +594,16 @@ impl Linker {
     }
 
     /// Maps one object; nothing is relocated yet.
-    fn map_object(&mut self, name: &str, origin: Origin) -> Result<ObjectId> {
-        let (path, mut file): (String, Box<dyn SegmentSource>) = match &origin {
-            Origin::Host(p) => {
-                let s = p.display().to_string();
-                (s.clone(), open_source(&s, true)?)
-            }
-            Origin::Guest(p) => (p.clone(), open_source(p, false)?),
-            Origin::Memory => return Err(Error::new("map_object: memory objects use map_bytes")),
-        };
-        let head = read_head(&mut *file, name)?;
-        let o = self.map_parsed(name, &path, origin, &head, &mut *file)?;
+    /// `room`: the address space reserved for it by the caller, if any.
+    fn map_object(
+        &mut self,
+        name: &str,
+        mut file: Opened,
+        room: Option<&mut Reserved>,
+    ) -> Result<ObjectId> {
+        let head = read_head(&mut *file.src, name)?;
+        let o = self.map_parsed(name, &file.path, file.origin, &head, &mut *file.src, room)?;
+        self.obj_mut(o).file_id = file.id;
         if self.config.symtab
             && let Origin::Host(p) = &self.obj(o).origin
         {
@@ -513,7 +616,7 @@ impl Linker {
     /// Maps an object held in memory (tests).
     pub fn map_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<ObjectId> {
         let mut src = crate::image::Bytes(bytes);
-        self.map_parsed(name, name, Origin::Memory, bytes, &mut src)
+        self.map_parsed(name, name, Origin::Memory, bytes, &mut src, None)
     }
 
     fn map_parsed(
@@ -523,9 +626,18 @@ impl Linker {
         origin: Origin,
         head: &[u8],
         src: &mut dyn SegmentSource,
+        room: Option<&mut Reserved>,
     ) -> Result<ObjectId> {
         let eh = parse_ehdr(head, self.machine_of(head), name)?;
         let h = parse_phdrs(head, &eh, PAGE, name)?;
+        let at = match room {
+            Some(r) => r.take(h.span(), name)?,
+            None => None,
+        };
+        let mut map = |h: &Headers| match at {
+            Some(a) => Image::map_at(h, src, name, a),
+            None => Image::map(h, src, name),
+        };
         let image = if self.is_translated(eh.e_machine) {
             // Translated code is never executed by the host: its pages are
             // mapped without execute permission, so that x64 code calling
@@ -534,9 +646,9 @@ impl Linker {
             for p in hx.phdrs.iter_mut().filter(|p| p.p_type == PT_LOAD) {
                 p.p_flags &= !PF_X;
             }
-            Image::map(&hx, src, name)?
+            map(&hx)?
         } else {
-            Image::map(&h, src, name)?
+            map(&h)?
         };
         self.stats.bytes_read += h.load_file_end;
         let id = self.objects.len();
@@ -585,6 +697,7 @@ impl Linker {
             is_main: false,
             global: false,
             dlopen_global: false,
+            file_id: None,
             ns: namespace::DEFAULT,
             nodelete: false,
             refcount: 0,
@@ -702,12 +815,60 @@ impl Linker {
         by: Option<ObjectId>,
         flags: i32,
     ) -> Result<Loaded> {
+        self.load_ext(ns, name, by, flags, &ExtInfo::default())
+    }
+
+    /// [`Self::load_in`] with the other options of `android_dlopen_ext`.
+    pub fn load_ext(
+        &mut self,
+        ns: NsId,
+        name: &str,
+        by: Option<ObjectId>,
+        flags: i32,
+        ext: &ExtInfo,
+    ) -> Result<Loaded> {
         let t0 = Instant::now();
         if ns >= self.namespaces.len() {
             return Err(Error::new("unknown linker namespace"));
         }
-        let origin = match self.resolve_library(ns, name, by, true) {
-            Ok(Found::Loaded(id)) => {
+        // Where the file is named by a descriptor, or is to be loaded
+        // again, only a bare name can match a loaded object.
+        let found = if is_path(name) && (ext.library.is_some() || ext.force_load) {
+            None
+        } else if ext.library.is_some() {
+            self.find_loaded(ns, name).or_else(|| {
+                let mut links = self.namespaces[ns].links.iter().filter(|l| l.allows(name));
+                links.find_map(|l| self.find_loaded(l.target, name))
+            })
+        } else {
+            None
+        };
+        let resolved = match (found, ext.library) {
+            (Some(id), _) => Err(id),
+            (None, Some(library)) => Ok((ns, self.open_caller_file(ns, name, by, library)?)),
+            (None, None) => {
+                let found = if is_path(name) && ext.force_load {
+                    self.resolve_file(ns, name, by, true)?
+                } else {
+                    self.resolve_library(ns, name, by, true)?
+                };
+                match found {
+                    Found::Loaded(id) => Err(id),
+                    Found::New(tns, origin) => Ok((tns, Opened::open(origin)?)),
+                }
+            }
+        };
+        let resolved = resolved.and_then(|(tns, file)| {
+            match self
+                .find_loaded_file(tns, file.id)
+                .filter(|_| !ext.force_load)
+            {
+                Some(id) => Err(id),
+                None => Ok((tns, file)),
+            }
+        });
+        let file = match resolved {
+            Err(id) => {
                 self.obj_mut(id).refcount += 1;
                 if flags & rtld::GLOBAL != 0 {
                     self.make_global(id, ns, true);
@@ -720,21 +881,20 @@ impl Linker {
                     init_order: vec![],
                 });
             }
-            Ok(Found::New(..)) if flags & rtld::NOLOAD != 0 => {
+            Ok(_) if flags & rtld::NOLOAD != 0 => {
                 return Err(Error::not_found(name));
             }
-            Ok(Found::New(tns, origin)) => (tns, origin),
-            Err(e) => return Err(e),
+            Ok(f) => f,
         };
         let first_new = self.objects.len();
         let is_main = self.objects().next().is_none();
-        let r = self.load_tree(name, origin, is_main, flags);
+        let r = self.load_tree(name, file, is_main, flags, ext);
         let new: Vec<ObjectId> = (first_new..self.objects.len())
             .filter(|&i| self.get(i).is_some())
             .collect();
         match r.and_then(|root| {
             self.stats.map += t0.elapsed();
-            self.link_new(root, &new)?;
+            self.link_new(root, &new, ext)?;
             Ok(root)
         }) {
             Ok(root) => {
@@ -769,22 +929,23 @@ impl Linker {
         }
     }
 
-    /// Breadth-first mapping of `name` (found at `origin`, in namespace
-    /// `origin.0`) and its dependencies, each resolved in the namespace of
-    /// the object that needs it.
+    /// Breadth-first mapping of `name` (the open `file`, for namespace
+    /// `ns`) and its dependencies, each resolved in the namespace of the
+    /// object that needs it.
     fn load_tree(
         &mut self,
         name: &str,
-        origin: (NsId, Origin),
+        (ns, file): (NsId, Opened),
         is_main: bool,
         flags: i32,
+        ext: &ExtInfo,
     ) -> Result<ObjectId> {
-        let (ns, origin) = origin;
+        let mut room = ext.reserved;
         let short = Path::new(name)
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_else(|| name.to_string());
-        let root = self.map_object(&short, origin)?;
+        let root = self.map_object(&short, file, room.as_mut())?;
         {
             let o = self.obj_mut(root);
             o.is_main = is_main;
@@ -804,12 +965,18 @@ impl Linker {
                 let dep = match found {
                     Found::Loaded(d) => d,
                     Found::New(tns, origin) => {
-                        let d = self.map_object(n, origin)?;
-                        let o = self.obj_mut(d);
-                        o.group_root = root;
-                        o.ns = tns;
-                        queue.push_back(d);
-                        d
+                        let file = Opened::open(origin)?;
+                        if let Some(d) = self.find_loaded_file(tns, file.id) {
+                            d
+                        } else {
+                            let room = room.as_mut().filter(|_| ext.recursive);
+                            let d = self.map_object(n, file, room)?;
+                            let o = self.obj_mut(d);
+                            o.group_root = root;
+                            o.ns = tns;
+                            queue.push_back(d);
+                            d
+                        }
                     }
                 };
                 self.obj_mut(dep).refcount += 1;
@@ -825,8 +992,9 @@ impl Linker {
     }
 
     /// TLS, relocation, protection and registration of newly mapped objects.
-    fn link_new(&mut self, root: ObjectId, new: &[ObjectId]) -> Result<()> {
+    fn link_new(&mut self, root: ObjectId, new: &[ObjectId], ext: &ExtInfo) -> Result<()> {
         let t = Instant::now();
+        let mut relro_offset = 0;
         // The bridge (bionic's loader-side state) links first: it is
         // self-contained and places TLS for everything else.
         if let Some(s) = &self.startup
@@ -864,6 +1032,11 @@ impl Linker {
                 }
                 self.relocate(id)?;
                 self.protect_and_register(id)?;
+                if let Some(r) = ext.relro.filter(|_| id == root || ext.recursive) {
+                    let o = self.obj(id);
+                    o.image
+                        .share_relro(&o.headers, r.fd, &mut relro_offset, r.write)?;
+                }
             }
         }
         self.stats.relocate += t.elapsed();
@@ -1652,7 +1825,11 @@ fn read_fn_array(o: &Object, a: u64, sz: u64) -> Result<Vec<u64>> {
         .collect())
 }
 
-/// Reads the start of a file: at least the header and the program headers.
+/// Whether a library name is a path rather than a name to search.
+fn is_path(name: &str) -> bool {
+    name.contains('/') || Path::new(name).is_absolute()
+}
+
 /// Where the file at `path` is (a Windows path, a guest path, or an entry
 /// of an archive on either, `archive!/entry`); `None` when there is no
 /// such file. An archive entry that exists is returned even when it cannot
@@ -1753,8 +1930,13 @@ impl SegmentSource for Unsized {
     fn file_offset(&self) -> u64 {
         self.0.file_offset()
     }
+
+    fn ident(&self) -> Option<(u64, u64)> {
+        self.0.ident()
+    }
 }
 
+/// Reads the start of a file: at least the header and the program headers.
 fn read_head(src: &mut dyn SegmentSource, name: &str) -> Result<Vec<u8>> {
     let mut head = vec![0u8; 64];
     // SAFETY: `head` is writable for 64 bytes.
