@@ -20,7 +20,9 @@
 //! held only while some connection waits for a vsync: no app drawing means
 //! no wakeups, as with SurfaceFlinger's event thread. A process without
 //! a window serves its own connections from a timer source instead
-//! ([`DisplayEventServer::start_timer`]).
+//! ([`DisplayEventServer::start_timer`]). A connection ends when the app
+//! closes its end, not with its window or the server: the process may go
+//! on without one, and Choreographer throws when it cannot ask for a vsync.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -437,15 +439,7 @@ impl Connection {
         self.lock().clone()
     }
 
-    /// Ends the connection (the window closed): the app sees the channel
-    /// hang up.
-    pub fn close(&self) {
-        self.closed
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.pipe.shutdown();
-    }
-
-    /// Whether the connection ended (closed by the compositor or the app).
+    /// Whether the connection ended (the app closed its end).
     pub fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -454,6 +448,7 @@ impl Connection {
 #[derive(Default)]
 struct ServerState {
     conns: Vec<Arc<Connection>>,
+    /// The server was dropped: the dispatcher ends with the last connection.
     stop: bool,
 }
 
@@ -545,16 +540,14 @@ impl DisplayEventServer {
 
 impl Drop for DisplayEventServer {
     fn drop(&mut self) {
-        let conns = {
+        let ends = {
             let mut g = self.shared.lock();
             g.stop = true;
-            std::mem::take(&mut g.conns)
+            g.conns.is_empty()
         };
-        for c in conns {
-            c.close();
-        }
         self.shared.wake.notify_all();
-        if let Some(j) = self.join.take() {
+        // The dispatcher goes on for the connections still open.
+        if let Some(j) = self.join.take().filter(|_| ends) {
             let _ = j.join();
         }
     }
@@ -608,7 +601,7 @@ fn dispatch(shared: Arc<Shared>, timer: Option<i64>) {
         let conns = {
             let mut g = shared.lock();
             loop {
-                if g.stop {
+                if g.stop && g.conns.is_empty() {
                     return;
                 }
                 let wants = g.conns.iter().any(|c| c.lock().wants());
@@ -855,6 +848,27 @@ mod tests {
             }
         }
         assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn a_connection_outlives_its_server() {
+        let server = DisplayEventServer::start_timer(P60).unwrap();
+        let (conn, app) = server.connect(None, Some(P60)).unwrap();
+        let shared = Arc::downgrade(&server.shared);
+        drop(server);
+        for _ in 0..3 {
+            app.send(&Request::Next.encode(), How::Block).unwrap();
+            let m = app.recv(Some(Duration::from_secs(2))).expect("a vsync");
+            assert!(matches!(Event::decode(&m), Some(Event::Vsync(..))));
+        }
+        // The app closes its end: the dispatcher ends as well.
+        drop(app);
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        while (shared.strong_count() > 0 || !conn.is_closed()) && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(shared.strong_count(), 0);
+        assert!(conn.is_closed());
     }
 
     #[test]

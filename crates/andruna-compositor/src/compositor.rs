@@ -3268,9 +3268,6 @@ fn handle_message(m: Msg) -> Option<isize> {
                     {
                         t.hide();
                     }
-                    for c in &w.display_events {
-                        c.close();
-                    }
                     if let Some(p) = w.publisher.as_ref() {
                         for v in &w.surfaces {
                             let _ = p.send_surface(SurfaceMessage::Detach { surface: v.id.0 });
