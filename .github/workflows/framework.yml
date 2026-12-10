@@ -341,6 +341,22 @@ jobs:
             Where-Object FullName -like "*sysd-keys*" | Copy-Item -Destination out/window-keys
           if ($code -ne 0) { throw "window keys test failed" }
 
+      # Back, finishing and the root activity (ADR 0187), on both window
+      # owners.
+      - name: Tasks
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force out/tasks | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test tasks -- --nocapture *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/tasks/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -like "*sysd-tasks*" | Copy-Item -Destination out/tasks
+          if ($code -ne 0) { throw "tasks test failed" }
+
       # The system server's first start with every test APK installed: its
       # control lines about them are larger than the control pipe's buffer.
       - name: Many packages
@@ -380,3 +396,9 @@ jobs:
         with:
           name: many-packages-x64
           path: out/many-packages
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tasks-x64
+          path: out/tasks

@@ -342,14 +342,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
-- **Started services and activity stacks** - an app may start, stop and
-  `stopSelf` only its own services in its running process, and
-  `startActivities` starts only its own activities: the top one is
-  launched, the lower ones are created on the way back, and of the flags
-  only `FLAG_ACTIVITY_CLEAR_TASK` on the first intent is honored.
-  Proper: one activity and service model for all packages, which starts
-  processes for services and keeps real tasks with their flags (launch
-  modes, `CLEAR_TOP`, `REORDER_TO_FRONT`). (p3-app-scripts, ADR 0122)
+- **Activity stacks started at once** - `startActivities` starts only the
+  app's own activities, and of the flags only
+  `FLAG_ACTIVITY_CLEAR_TASK` on the first intent is honored. Proper: the
+  one start path of ADR 0187 (stage 3), with launch modes, `CLEAR_TOP`
+  and `REORDER_TO_FRONT`. (p3-app-scripts, ADR 0122)
 
 - **Synthetic input for test instances** - the app sweep's `InjectTouch`
   and `DumpViews` requests are answered only by a sysd started with
@@ -418,13 +415,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   state. (JobSchedulerService, p3-app-sweep-headless)
 - **Starting activities** - `startActivity` starts activities of the
   caller's own package (component or intent filter, first match),
-  in the same task window; the source activity is paused but not stopped
-  and resumes when the new one finishes. Activities of other packages
+  in the same task window, on one back stack per process (Tasks, ADR
+  0187 stage 1); the activity below is paused but not stopped, and those
+  of a minimized window stay resumed. Activities of other packages
   start only for the implicit intents of ADR 0160, in windows of their
-  own and without a result. Choosers, launch modes, task flags and the
-  back stack are not implemented, and an activity that calls `finish()`
-  and then `startActivity` is still the new one's source. Proper: a task and back stack model with launch modes and
-  cross-package starts through sysd. (p3-app-sweep-headless)
+  own and without a result. Choosers, launch modes and task flags are not
+  implemented. Proper: stages 2 to 4 of
+  [the activity and process model](activity-process-model.md).
+  (p3-app-sweep-headless, ADR 0187)
 - **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
   metrics are ever collected locally (privacy review first). (startup audit)
 - **android.os.Debug** - `dumpNativeHeap`, `dumpNativeMallocInfo`,
@@ -662,7 +660,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   window for a broadcast to a manifest receiver (`start-process`, ADR
   0104 amendment); the system server stops it 30 s after its last
   receiver ends unless it runs a service, instead of keeping it cached
-  by Android's LRU and memory rules. Opening the app while such a
+  by Android's LRU and memory rules. A process whose last activity
+  finished loses its window and is treated the same way. Opening the app while such a
   process runs stops it and starts a new one with the window (the window
   channel is passed at process start), so what ran in it ends. The
   broadcast thread waits up to 30 s for the process, holding later

@@ -91,6 +91,9 @@
 //! @andruna kill-process <package> <pid> <idle|package-changed>
 //!                                                     end that process (ADR 0187): background work
 //!                                                     ended, or its enabled state changed
+//! @andruna task-to-back <package> <task>              minimize the package's task window (ADR 0187)
+//! @andruna task-empty <package> <task> <pid>          the process has no activity left: close its
+//!                                                     window, keep the process (ADR 0187)
 //! @andruna caption <package> <RRGGBB|->               the title bar color of the package's resumed
 //!                                                     activity, or none (ADR 0166)
 //! ```
@@ -114,6 +117,11 @@
 //! and of its `package-reset`. `seq` is the process's `launch`; the codes and
 //! causes are in [`crate::exits`]. The reason behind a `kill-process` stays
 //! with the system server, which keeps the exit records.
+//!
+//! `task-to-back` and `task-empty`: `<task>` is 1, the package's one task
+//! window. After `task-empty` the process counts as one started for
+//! background work: the system server has it stopped when it is idle, and a
+//! start of the package replaces it.
 //!
 //! `input-channel` (ADR 0086): sysd creates the task window's
 //! `InputChannel` (`WindowManager::input_channel`), duplicates the app's
@@ -141,6 +149,8 @@ use crate::wm::{TaskChange, TaskDisplay};
 pub const SYSTEM_PACKAGE: &str = "android";
 /// Its uid (`AID_SYSTEM`).
 pub const SYSTEM_UID: u32 = crate::binder::AID_SYSTEM;
+/// The `<task>` of the task lines: a package has one task window.
+const ONLY_TASK: &str = "1";
 /// Version of the control protocol.
 pub const CONTROL_VERSION: u32 = 2;
 /// Prefix of the system server's replies.
@@ -402,6 +412,11 @@ pub enum Request {
     /// The title bar color of `package`'s resumed activity, 0xRRGGBB, or
     /// none (ADR 0166); the system server coalesces these.
     Caption { package: String, color: Option<u32> },
+    /// `package`'s task moves to the back: its window is minimized (ADR 0187).
+    TaskToBack { package: String },
+    /// Process `pid` of `package` has no activity left: its window closes
+    /// and the process goes on without one (ADR 0187).
+    TaskEmpty { package: String, pid: u32 },
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -749,6 +764,21 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 package: package.to_string(),
                 reason: reason.to_string(),
             }
+        }
+        "task-to-back" | "task-empty" => {
+            let package = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package) || w.next()? != ONLY_TASK {
+                return None;
+            }
+            let package = package.to_string();
+            Reply::Window(if kind == "task-empty" {
+                Request::TaskEmpty {
+                    package,
+                    pid: w.next()?.parse().ok()?,
+                }
+            } else {
+                Request::TaskToBack { package }
+            })
         }
         "kill-process" => {
             let package = w.next()?;
@@ -2016,6 +2046,36 @@ mod tests {
         assert_eq!(parse_reply("@andruna start org.example.app"), None);
         assert_eq!(parse_reply("@andruna start ..\\x org.example.Main"), None);
         assert_eq!(parse_reply("@andruna start a.b a.b.Main extra"), None);
+    }
+
+    #[test]
+    fn task_replies() {
+        assert_eq!(
+            parse_reply("@andruna task-to-back org.example.app 1"),
+            Some(Reply::Window(Request::TaskToBack {
+                package: "org.example.app".into(),
+            }))
+        );
+        assert_eq!(
+            parse_reply("@andruna task-empty org.example.app 1 4242"),
+            Some(Reply::Window(Request::TaskEmpty {
+                package: "org.example.app".into(),
+                pid: 4242,
+            }))
+        );
+        for bad in [
+            "@andruna task-to-back org.example.app",
+            "@andruna task-to-back org.example.app 2",
+            "@andruna task-to-back ..\\x 1",
+            "@andruna task-to-back a.b 1 extra",
+            "@andruna task-empty org.example.app 1",
+            "@andruna task-empty org.example.app 1 -1",
+            "@andruna task-empty org.example.app 2 7",
+            "@andruna task-empty ..\\x 1 7",
+            "@andruna task-empty a.b 1 7 extra",
+        ] {
+            assert_eq!(parse_reply(bad), None, "{bad}");
+        }
     }
 
     #[test]

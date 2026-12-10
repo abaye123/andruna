@@ -20,6 +20,10 @@ Short names used below:
 
 ## 1. Current state
 
+This section describes the code before the stages. Stage 1 is built: what
+it changed and where the plan was wrong is in
+[its own section](#stage-1-back-finish-and-the-root-activity).
+
 ### Activities and tasks
 
 - There is no task. `ATM.mActivities` is a map from token to record
@@ -206,9 +210,11 @@ configuration, and the resume or pause after a relaunch.
 - **Finishing** removes the record from its task wherever it is. If it was
   on top, the next one is resumed, with the result if it asked for one. If
   it was the last, the task is removed (`task-empty`).
-- **Back at the root** follows `shouldMoveTaskToBack` of Android 17: a
-  task started from the launcher whose root has the main intent moves to
-  the back (the window is minimized); any other root activity finishes.
+- **Back at the root** follows `shouldMoveTaskToBack` of Android 17: the
+  activity a task was started with, alone in it, with the launcher's
+  intent, moves the task to the back (the window is minimized). Any other
+  root activity finishes, also the first screen after a splash activity
+  that finished: it is not the one the task was started with.
 - **Process death** removes the records of that process. Records of other
   processes in the same task stay, and a caller waiting for a result gets
   `RESULT_CANCELED`.
@@ -424,7 +430,7 @@ period; `CONTROL_VERSION` becomes 3 with the first incompatible change
 | Line | Direction | Meaning | Stage |
 | --- | --- | --- | --- |
 | `task-to-back <package> <task>` | to sysd | Minimize the task window | 1 |
-| `task-empty <package> <task> <pid>` | to sysd | No activity left: close the window, keep the process | 1 |
+| `task-empty <package> <task> <pid>` | to sysd | No activity left: close the window, keep the process. Once per process | 1 |
 | `window-state <package> <task> <focused\|visible\|minimized>` | to the system server | From Windows, on change | 2 |
 | `close-request <package> <task>` | to the system server | The user closed the window | 2 |
 | `start-activity <package> <activity\|-> <origin>` | to the system server | A user start of a package that runs | 3 |
@@ -525,6 +531,45 @@ every app.
   open.
 - Before merging: the app sweep's window stage, since every app's stack
   changes.
+
+**Built.** The defects were seen first in a real window, with an app that
+leaves Back to Android: Back in a second activity and in the first one did
+nothing (`onBackPressed` and `getTaskForActivity` counted as missing), and
+10 s after the last activity was destroyed its window was still open.
+Findings and corrections:
+
+- **The window closes without ending the process on both paths**, so the
+  fallback of section 7 is not used: the window is gone within 10 ms of
+  `task-empty`, a running service goes on counting, the idle process ends
+  after 30 s, and opening the app again replaces it. Not tested here: what
+  WebViews and display event connections of a process keep after their
+  window closed (stage 6).
+- **After a splash screen, Back closes the app** (see "Back at the root").
+  Section 2 read as if every root of a launcher task were minimized.
+- **Question 1 of section 6 is still open.** Built as recommended: the
+  window is minimized. The choice is the constant
+  `Tasks.BACK_AT_ROOT_MOVES_TO_BACK`; `false` makes Back finish the
+  activity, which closes the window.
+- **The window waits for `onDestroy`**, at most 800 ms
+  (`DESTROY_WAIT_MS`): an app that calls `finish()` and then
+  `startActivity` keeps its window. An activity that starts another after
+  that gets a new process, as a pending intent does.
+- sysd marks the process as windowless when it reads `task-empty`, before
+  the window closes, so a start that comes in between replaces the process
+  instead of focusing a window that is about to go.
+- A result waits in the record of the activity that asked for it until
+  that one resumes, as on Android. Before, only a result for the activity
+  directly below arrived.
+- Activities of `startActivities` that are not created yet are ordinary
+  records in the task (`below` is gone); finishing one sends nothing to
+  the app. An activity started over while its launch is prepared is
+  launched paused.
+- `activityRelaunched` is accepted and logged; stage 2 uses it.
+- A minimized window's activities stay resumed until stage 2.
+- Also changed: ActivityLife (a launch overtaken by a finish),
+  BackgroundProcesses (documentation), `crates/andruna-sysd/src/sys.rs`
+  (the minimize call). The process death case is in `tasks.rs`, not in
+  `background.rs`.
 
 ### Stage 2: Window state, stop, and closing in order
 
@@ -724,7 +769,7 @@ Each stage edits the entries it closes in
 
 | Entry | Resolved by | Deferred |
 | --- | --- | --- |
-| Started services and activity stacks | 1, 3 | Other tasks of a package share its window until 9 |
+| Started services and activity stacks (now "Activity stacks started at once") | 1, 3 | Other tasks of a package share its window until 9 |
 | Starting activities | 1, 3, 4 | |
 | Background processes | 6, 7, 8 | Broadcast options beyond the two named in 7 |
 | App services without process priorities | 7, 8 | Isolated instances, to 10 |
@@ -737,8 +782,9 @@ Each stage edits the entries it closes in
 
 1. **Back at an app's first screen: minimize or close the window?**
    Android moves the app to the back and keeps it. Recommended: minimize.
-   Nothing is lost, and the close button is one click away. Needed for
-   stage 1.
+   Nothing is lost, and the close button is one click away. Awaiting the
+   maintainer; stage 1 is built as recommended, and
+   `Tasks.BACK_AT_ROOT_MOVES_TO_BACK` changes it in one line.
 2. **May an app run on after its window is closed?** P-24 says the process
    may live on; it does not say what the user sees. Recommended: yes, only
    with a foreground service (music, navigation, a download), shown in the
@@ -763,7 +809,8 @@ for memory; the sysd window path does not get stages 6 and 9.
 - **Closing a window without ending its process** has not been done on the
   app-owned path. Stage 1 does it for apps that finish on their own, stage
   6 tests it in depth. If stage 1 finds it broken, `task-empty` ends the
-  process when no service runs, and the rest of stage 1 stands.
+  process when no service runs, and the rest of stage 1 stands. (Stage 1
+  found it working on both window paths.)
 - **Deadlocks with sysd.** The reconciler never waits for a control line
   under its lock, and sysd never calls the system server from its output
   thread (sup:584-634 already starts threads for this).
