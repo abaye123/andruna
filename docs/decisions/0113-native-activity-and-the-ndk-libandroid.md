@@ -52,4 +52,5 @@ nor InputQueue.
   libandroid.so from the hwui outputs take it from the ART root.
 - Tests: `crates/andruna-sysd/tests/native_app.rs` (the NativeActivity of
   `tests/native-app`: onCreate with an asset, the window drawn with EGL and
-  checked in a screenshot, the input queue attached to the looper).
+  checked in a screenshot, the input queue attached to the looper, a key
+  read from it).

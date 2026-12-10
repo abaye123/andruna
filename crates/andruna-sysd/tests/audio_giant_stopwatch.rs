@@ -1,9 +1,9 @@
 //! Giant Stopwatch's tones through the production path (ADR 0114): the app
 //! sweep's `omegacentauri.mobi.simplestopwatch` 1.31 (MIT) in its task
 //! window. The app builds static AudioTracks (2000 Hz, 22050 Hz mono) in
-//! onResume. With the window's focus posted (WM_SETFOCUS), Volume Down
-//! (posted to the task window, as the keyboard stack would deliver it) sets a 3 s start delay, Volume Up starts the
-//! stopwatch: after the countdown the app plays its 600 ms start tone
+//! onResume. With the window's focus, Volume Down (`common::keyboard`) sets
+//! a 3 s start delay, Volume Up starts the stopwatch: after the countdown
+//! the app plays its 600 ms start tone
 //! (`stop(); reloadStaticData(); play()`). The test captures the default
 //! output by loopback and checks the tone's frequency and length.
 //!
@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use andruna_compositor::sys::{inject, win};
+use andruna_compositor::android::keycode;
+use andruna_compositor::sys::win;
 use andruna_media::analysis::{self, Loopback};
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
@@ -27,14 +28,11 @@ use andruna_sysd::{Activity, Layout, Supervisor};
 
 mod common;
 
+use common::keyboard::Keyboard;
+
 const PACKAGE: &str = "omegacentauri.mobi.simplestopwatch";
 const APK: &str = "omegacentauri.mobi.simplestopwatch_31.apk";
 const SHA256: &str = "a3634375d4455dc6dbb8f5347970f7e0362d52bc3da1a92d4f4ecf7f13a18e1f";
-const WM_KEYDOWN: u32 = 0x100;
-const WM_KEYUP: u32 = 0x101;
-const WM_SETFOCUS: u32 = 0x0007;
-const VK_VOLUME_DOWN: usize = 0xAE;
-const VK_VOLUME_UP: usize = 0xAF;
 
 fn skip(what: &str) {
     if std::env::var_os("ANDRUNA_REQUIRE_AUDIO").is_some() {
@@ -50,12 +48,6 @@ impl Drop for KillOnDrop {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn key(hwnd: win::Hwnd, vk: usize, scan: u16) {
-    inject::post(hwnd, WM_KEYDOWN, vk, inject::key_lparam(scan, true)).unwrap();
-    std::thread::sleep(Duration::from_millis(50));
-    inject::post(hwnd, WM_KEYUP, vk, inject::key_lparam(scan, false)).unwrap();
 }
 
 fn sha256(p: &Path) -> String {
@@ -177,27 +169,21 @@ fn giant_stopwatch_plays_its_start_tone() {
         .windows()
         .first_frame(window, Duration::from_secs(60))
         .expect("the first frame");
-    let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
-    // Android gives keys to the focused window only: WM_SETFOCUS, the
-    // message Windows sends a window that gains the keyboard focus, posted
-    // a few times (one that arrives while the window is still being set up
-    // can be followed by its initial unfocused state). No other window is
-    // touched and the foreground does not change.
-    for _ in 0..6 {
-        inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
-        std::thread::sleep(Duration::from_millis(400));
-    }
+    // Android gives keys to the focused window only.
+    let mut keyboard = Keyboard::new(&supervisor, window);
+    keyboard.focus();
+    std::thread::sleep(Duration::from_millis(500));
 
     let mut lb = Loopback::start().expect("loopback capture of the default output");
     lb.record(Duration::from_millis(300));
     // Idle: Volume Down cycles the start delay to 3 s; Volume Up starts.
-    key(hwnd, VK_VOLUME_DOWN, 0xE02E);
+    keyboard.press(keycode::VOLUME_DOWN);
     std::thread::sleep(Duration::from_millis(500));
     let t = Instant::now();
-    key(hwnd, VK_VOLUME_UP, 0xE030);
+    keyboard.press(keycode::VOLUME_UP);
     lb.record(Duration::from_millis(5500));
     // Stop the stopwatch.
-    key(hwnd, VK_VOLUME_UP, 0xE030);
+    keyboard.press(keycode::VOLUME_UP);
     println!("captured {} ms after the start", t.elapsed().as_millis());
 
     let log = std::fs::read_to_string(root.join("sysd.log")).unwrap_or_default();

@@ -13,7 +13,9 @@
 //! NativeActivity (libnativeactivity.so) reads an asset, gets its window
 //! (ANativeWindow), draws it with EGL and GLES 2 and attaches its input
 //! queue to the main thread's looper. The test checks the events in sysd's
-//! log and the window's color in a screenshot.
+//! log and the window's color in a screenshot, and that a key reaches the
+//! native input queue (`common::keyboard`: the background driver, or real
+//! input with `ANDRUNA_TEST_DESKTOP_INPUT=1`).
 //!
 //! The same apps also run as an app bundle's APK set, made here from the
 //! APKs: a base APK without native libraries and a config split for the ABI
@@ -28,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use andruna_compositor::sys::{inject, win};
+use andruna_compositor::android::keycode;
 use andruna_ipc::proto::Response;
 use andruna_pkg::testkit::apk::ApkSpec;
 use andruna_pkg::testkit::sign::{KeyKind, SignConfig, TestKey, sign};
@@ -41,6 +43,8 @@ use andruna_sysd::supervisor::FrameworkRuntime;
 use andruna_sysd::{Activity, Layout, Supervisor};
 
 mod common;
+
+use common::keyboard::Keyboard;
 
 /// jni/nativeactivity.c's clear color (0.75, 0.25, 0.5).
 const COLOR: (u8, u8, u8) = (191, 64, 128);
@@ -313,10 +317,13 @@ fn run_case(
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let layout = Layout::new(root.clone());
-    let Some(config) = common::host_config(&root, art, true) else {
+    let Some(mut config) = common::host_config(&root, art, true) else {
         return;
     };
     common::stage_graphics(system, &config.exe);
+    if let Ok(d) = std::env::var("ANDRUNA_GLES_DEVICE") {
+        config.environment.push(format!("ANDRUNA_GLES_DEVICE={d}"));
+    }
 
     let binder = Binder::start(&format!(
         r"\\.\pipe\Andruna.binder.native.{tag}.{}",
@@ -542,27 +549,22 @@ fn run_case(
     );
 
     // A key reaches the native code through the AInputQueue on the main
-    // thread's looper: the window gets the focus (WM_SETFOCUS, as Windows
-    // sends a window that gains the keyboard focus), then 'A' (scan code
-    // 0x1E) arrives as AKEYCODE_A (29).
-    const WM_SETFOCUS: u32 = 0x0007;
-    const WM_KEYDOWN: u32 = 0x100;
-    const WM_KEYUP: u32 = 0x101;
-    let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
+    // thread's looper: the window gets the focus, then 'A' arrives as
+    // AKEYCODE_A (29).
+    let mut keyboard = Keyboard::new(&supervisor, window);
     let focused = || {
         events(&log_since(log_file, from), case.package)
             .iter()
             .any(|e| e == "native-activity: focus 1")
     };
+    keyboard.focus();
     let end = Instant::now() + Duration::from_secs(20);
     while !focused() && Instant::now() < end {
-        inject::post(hwnd, WM_SETFOCUS, 0, 0).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(100));
     }
     assert!(focused(), "the NativeActivity's window gets the focus");
     let t_key = Instant::now();
-    inject::post(hwnd, WM_KEYDOWN, 0x41, inject::key_lparam(0x1E, true)).unwrap();
-    inject::post(hwnd, WM_KEYUP, 0x41, inject::key_lparam(0x1E, false)).unwrap();
+    keyboard.press(keycode::A);
     let end = Instant::now() + Duration::from_secs(20);
     let key_seen = loop {
         let seen = events(&log_since(log_file, from), case.package);
