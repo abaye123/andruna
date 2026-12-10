@@ -1153,20 +1153,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).
 
-- **System locales follow a Windows language change only on restart**
-  (ADR 0139, amendment of 2026-12-03) - sysd reads Windows' preferred
-  languages when it starts a framework process, so the system server
-  keeps the list it started with and a running app keeps its
-  configuration; Andruna's own windows (sysd, the launcher) read the list
-  each time and follow at once, the manager at its next start. Proper:
-  sysd watches `WM_SETTINGCHANGE` "intl", sends the new list to the system
-  server on its control pipe, and the system server sets its default
-  locale list and delivers the new global configuration (a locale
-  change, with a newer sequence number) to every process and activity,
-  as Android's `updatePersistentConfiguration` does.
-  (crates/andruna-sysd/src/locales.rs, java/services SystemServer,
-  p6-locale-from-windows)
-
 - **WebView provider package** (ADR 0144) - `org.andruna.webkit` is not
   listed by `getInstalledPackages` (as the platform package is not), and an
   app that loaded WebView is not stopped when WebView2 updates under it

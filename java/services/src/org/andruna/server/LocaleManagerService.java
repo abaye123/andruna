@@ -22,7 +22,7 @@ import java.util.function.Consumer;
  * {@code locale} (ADR 0139): the system locales are Windows' languages (the
  * system server's default locale list, which {@link SystemServer} sets
  * from {@code ro.andruna.locales}, sysd's list of Windows' preferred
- * languages); an app's own locales ({@code
+ * languages, and {@link #setSystemLocales} when they change); an app's own locales ({@code
  * LocaleManager.setApplicationLocales}, the per-app language of Android 13)
  * are kept by package in the system server's data ({@link AppLocales}) and
  * returned by {@code getApplicationLocales}. An app may set and read only
@@ -40,7 +40,10 @@ public final class LocaleManagerService extends UnsupportedILocaleManager {
     private static final String TAG = "AndrunaLocales";
 
     private static volatile LocaleManagerService sInstance;
-    /** Changes of apps' own locales so far (added to the global configuration's sequence). */
+    /**
+     * Changes of the system's and of apps' own locales so far (added to the
+     * global configuration's sequence).
+     */
     private static final AtomicInteger sGeneration = new AtomicInteger();
 
     private final Coverage mCoverage;
@@ -113,6 +116,22 @@ public final class LocaleManagerService extends UnsupportedILocaleManager {
             c.seq += sGeneration.get();
         }
         return c;
+    }
+
+    /**
+     * The user's languages are {@code tags} now: the system's default
+     * locale list, from which every configuration is made. False when they
+     * already were, or name no locale.
+     */
+    static boolean setSystemLocales(String tags) {
+        LocaleList list = LocaleList.forLanguageTags(tags);
+        if (list.isEmpty() || list.equals(LocaleList.getDefault())) {
+            return false;
+        }
+        LocaleList.setDefault(list);
+        sGeneration.incrementAndGet();
+        Slog.i(TAG, "system locales " + list.toLanguageTags());
+        return true;
     }
 
     /** Told the package whose own locales changed, to bring its activities to them. */

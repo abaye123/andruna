@@ -161,6 +161,13 @@ public final class SystemServer {
         connectivity.setBroadcaster(am::sendConnectivityBroadcast);
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
+        // Windows' languages changed: running apps follow (ADR 0139).
+        android.os.Handler main = new android.os.Handler(Looper.getMainLooper());
+        control.setLocalesListener(tags -> main.post(() -> {
+            if (LocaleManagerService.setSystemLocales(tags)) {
+                am.systemLocalesChanged();
+            }
+        }));
         // ACTION_LOCALE_CHANGED to an app whose own locales changed (ADR 0139).
         locales.setBroadcaster(am::sendSystemBroadcast);
         // The PC's Bluetooth radio through sysd (ADR 0135); without a radio

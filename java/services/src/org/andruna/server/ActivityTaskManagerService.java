@@ -790,6 +790,21 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /** Gives a process, with or without activities, its new global configuration. */
+    void updateProcessConfiguration(IApplicationThread app, Configuration global) {
+        ClientTransaction t = new ClientTransaction(app);
+        t.addTransactionItem(new ConfigurationChangeItem(global, Context.DEVICE_ID_DEFAULT));
+        synchronized (this) {
+            // Only of a process that has activities: the entry goes with them.
+            mProcessConfig.replace(app.asBinder(), global);
+        }
+        try {
+            app.scheduleTransaction(t);
+        } catch (RemoteException e) {
+            // The process is gone.
+        }
+    }
+
     /**
      * Brings {@code r} to its window's new configuration; nothing before its
      * launch transaction went out (the launch catches up).

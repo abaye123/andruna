@@ -133,6 +133,8 @@ pub struct Supervisor {
     ca_stores: Mutex<Option<crate::cacerts::StoreSet>>,
     /// Whether proxy changes are passed on (ADR 0148).
     proxy_wired: AtomicBool,
+    /// Whether changes of the user's languages are passed on (ADR 0139).
+    locales_wired: AtomicBool,
     /// The PC's network, followed from the first system server start on
     /// (ADR 0188), and where it is read ([`Supervisor::set_network_source`]).
     network: std::sync::OnceLock<Arc<crate::network::Monitor>>,
@@ -323,6 +325,7 @@ impl Supervisor {
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
             proxy_wired: AtomicBool::new(false),
+            locales_wired: AtomicBool::new(false),
             network: std::sync::OnceLock::new(),
             network_source: Mutex::new(None),
             startup: Startup::default(),
@@ -710,6 +713,8 @@ impl Supervisor {
         // Network changes reach it from here on; one since its first lines
         // is in this one (the same networks again change nothing).
         let _ = self.network().with_current(|n| server.networks_changed(n));
+        self.wire_locales();
+        let _ = server.locales_changed(&crate::locales::current());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
                 h.kill();
@@ -1947,6 +1952,27 @@ impl Supervisor {
             }
         });
         crate::proxy::watch();
+    }
+
+    /// Passes changes of the user's languages on (ADR 0139).
+    fn wire_locales(self: &Arc<Self>) {
+        if self.locales_wired.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        crate::locales::watch(move |tags| {
+            if let Some(sup) = me.upgrade() {
+                sup.locales_changed(tags);
+            }
+        });
+    }
+
+    /// The user's languages are `tags` now: running apps follow.
+    pub fn locales_changed(&self, tags: &[String]) {
+        info!("locales", list = tags.join(","));
+        if let Some(s) = self.system_server() {
+            let _ = s.locales_changed(tags);
+        }
     }
 
     /// Starts an app with the framework entry: the system server first,

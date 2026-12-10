@@ -12,6 +12,11 @@
 //! phone). Andruna's own UI speaks the first language of the list that it
 //! has strings for ([`crate::l10n::Lang::current`]).
 //!
+//! A change of Windows' languages while the framework runs ([`watch`])
+//! reaches the system server as a `locales` control line ([`line`]): it
+//! becomes the new default locale list, and running apps get it as a
+//! configuration change.
+//!
 //! Development and tests can fix the list ([`TEST_ENV`], honored only with
 //! a development or test data root): scripted app runs then see the same
 //! locales on every PC. The fixed list goes into the guest the same way.
@@ -77,6 +82,48 @@ pub fn properties(tags: &[String]) -> Vec<String> {
         format!("{LIST_PROPERTY}={}", tags.join(",")),
         format!("{DEFAULT_PROPERTY}={first}"),
     ]
+}
+
+/// The control line that carries `tags` into a running system server.
+pub fn line(tags: &[String]) -> String {
+    format!("locales {}\n", tags.join(","))
+}
+
+/// Calls `f` with the user's languages after each change of them in
+/// Windows' settings (from the first call on; never with a fixed list).
+/// They are registry values: the language list and the region's format
+/// below `International`, the display language's order in `Desktop`.
+pub fn watch(f: impl Fn(&[String]) + Send + 'static) {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    if FIXED.get().is_some() {
+        return;
+    }
+    let mut last = current();
+    if let Err(e) = crate::regwatch::watch(
+        "locale-watch",
+        &[
+            (HKEY_CURRENT_USER, r"Control Panel\International"),
+            (HKEY_CURRENT_USER, r"Control Panel\Desktop"),
+        ],
+        std::time::Duration::from_millis(500),
+        move || {
+            // Most changes of these keys are of other settings.
+            if let Some(now) = changed(&mut last, current()) {
+                f(now);
+            }
+        },
+    ) {
+        crate::warn!("locale_watch_failed", error = e);
+    }
+}
+
+/// Takes the list read now; the list when it is not the last one.
+fn changed(last: &mut Vec<String>, now: Vec<String>) -> Option<&[String]> {
+    if *last == now {
+        return None;
+    }
+    *last = now;
+    Some(last)
 }
 
 /// A tag's parts: language, script and region (each canonical case, empty
@@ -214,6 +261,17 @@ mod tests {
             ["ro.andruna.locales=he-IL,en-US", "persist.sys.locale=he-IL"]
         );
         assert_eq!(properties(&[])[1], "persist.sys.locale=en-US");
+    }
+
+    #[test]
+    fn a_change_is_told_once() {
+        let list = |s: &str| s.split(',').map(str::to_string).collect::<Vec<_>>();
+        let mut last = list("he-IL,en-US");
+        assert_eq!(changed(&mut last, list("he-IL,en-US")), None);
+        let now = list("en-US,he-IL");
+        assert_eq!(changed(&mut last, now.clone()), Some(&now[..]));
+        assert_eq!(changed(&mut last, now.clone()), None);
+        assert_eq!(line(&now), "locales en-US,he-IL\n");
     }
 
     #[test]

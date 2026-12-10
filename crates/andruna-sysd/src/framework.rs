@@ -15,6 +15,7 @@
 //! andruna-system 2                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <n> <network>...        (the networks apps have, crate::network::line)
+//! locales <tag,...>                                   the user's languages changed (ADR 0139)
 //! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
 //! wifi <absent|disconnected|connected> <ipv4|->     the PC's Wi-Fi adapter (ADR 0124)
 //! bluetooth <absent|off|on> <le|-> <classic|->       the PC's Bluetooth radio (ADR 0135)
@@ -1732,6 +1733,12 @@ impl SystemServer {
         let wifi = crate::wifi::state();
         crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
         self.send(&crate::wifi::line(&wifi))
+    }
+
+    /// Tells the system server the user's languages (ADR 0139): the same
+    /// list again changes nothing.
+    pub fn locales_changed(&self, tags: &[String]) -> io::Result<()> {
+        self.send(&crate::locales::line(tags))
     }
 
     /// Tells the system server Windows' proxy settings changed (ADR 0148).

@@ -55,6 +55,22 @@ public final class Control {
     private final List<java.util.function.Consumer<List<NetworkState>>> mNetworkListeners =
             new ArrayList<>();
 
+    /** The user's languages sysd sent last (its {@code locales} line), or null. */
+    private String mLocales;
+    private java.util.function.Consumer<String> mLocalesListener;
+
+    /**
+     * Gives {@code l} the user's languages (a list of language tags) sysd
+     * sends from now on, and the last ones sent. Called with the lock
+     * held: it only posts.
+     */
+    synchronized void setLocalesListener(java.util.function.Consumer<String> l) {
+        mLocalesListener = l;
+        if (mLocales != null) {
+            l.accept(mLocales);
+        }
+    }
+
     /**
      * Windows' proxy settings in Android's terms (sysd's {@code proxy}
      * line, ADR 0148): a proxy for HTTP and HTTPS with its exclusion list,
@@ -582,6 +598,15 @@ public final class Control {
                     mDisplay = new DisplaySpec(Integer.parseInt(w[1]), Integer.parseInt(w[2]),
                             Integer.parseInt(w[3]), Float.parseFloat(w[4]));
                     notifyAll();
+                    return true;
+                case "locales":
+                    if (w.length != 2) {
+                        return false;
+                    }
+                    mLocales = w[1];
+                    if (mLocalesListener != null) {
+                        mLocalesListener.accept(mLocales);
+                    }
                     return true;
                 case "network": {
                     List<NetworkState> n = NetworkState.parse(w);
