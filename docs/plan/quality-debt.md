@@ -87,6 +87,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process's handle kept with the app-owned window when the supervisor
   attaches it. (crates/andruna-sysd/src/wm/app_input.rs, wm/mod.rs,
   aow/t5-input-channels, ADR 0172)
+- **App-owned windows: the app sweep's smoke input** - the interact stage
+  of `cargo xtask app-sweep` looks for the task window among sysd's
+  windows and types with posted `WM_CHAR` (`task_window`, `input_smoke`,
+  `post_chars`). With `window_owner=app` the window is the app process's,
+  and it drops posted characters by design (the input guard), so the
+  stage says nothing about typing there. Proper: the background driver's
+  focus, tap, keys and text, as `crates/andruna-sysd/tests/common/
+  keyboard.rs` does. (xtask/src/app_sweep.rs, ADR 0164, ADR 0172)
 - **App-owned windows: one window per app** - the broker keeps one
   checked window handle per task window; the dialogs and WebView hosts an
   app creates are not reported, so sysd's list of an app's windows (for
