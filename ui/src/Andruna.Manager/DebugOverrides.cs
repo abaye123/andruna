@@ -68,7 +68,7 @@ internal static class DebugOverrides
     public static Core.Updates.UpdateSource? UpdateSource =>
         Uri.TryCreate(Environment.GetEnvironmentVariable("ANDRUNA_UPDATE_RELEASES"), UriKind.Absolute, out var list) && list.IsLoopback
         && Environment.GetEnvironmentVariable("ANDRUNA_UPDATE_SIGNER")?.Split(':') is [var thumbprint, var sha256]
-            ? new Core.Updates.UpdateSource(list, list.GetLeftPart(UriPartial.Authority) + "/download/", [new Core.Updates.PinnedSigner(thumbprint, sha256)])
+            ? new Core.Updates.UpdateSource(list, list.GetLeftPart(UriPartial.Authority) + "/download/", new[] { new Core.Updates.PinnedSigner(thumbprint, sha256) })
             : null;
 #else
     public static Core.Updates.UpdateSource? UpdateSource => Core.Updates.UpdateSource.Product;
