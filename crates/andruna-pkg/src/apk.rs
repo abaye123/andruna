@@ -26,8 +26,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::arsc::{Preferences, ResTable};
+use crate::axml::Value;
 use crate::error::{Code, Error, Result};
 use crate::manifest::{self, Manifest, ResString};
+use crate::protection::DeclaredPermission;
 use crate::sig::{self, Scheme, SigningDetails, VerifyOptions};
 use crate::sys::MappedFile;
 use crate::zip::{self, Archive};
@@ -90,6 +92,61 @@ pub fn manifest_of(path: &Path) -> Result<manifest::Manifest> {
         .find("AndroidManifest.xml")
         .ok_or_else(|| Error::new(Code::InvalidManifest, "the APK has no AndroidManifest.xml"))?;
     manifest::parse(&apk.read_limited(entry, MAX_META)?)
+}
+
+/// The permissions the base APK at `path` declares, with the certificates
+/// its `knownCerts` list. A name declared twice counts once, as the first.
+pub fn declared_permissions(path: &Path) -> Result<Vec<DeclaredPermission>> {
+    let bytes = MappedFile::open(path)
+        .map_err(|e| Error::new(Code::Io, format!("{}: {e}", path.display())))?;
+    let apk = Archive::parse(&bytes)?;
+    let entry = apk
+        .find("AndroidManifest.xml")
+        .ok_or_else(|| Error::new(Code::InvalidManifest, "the APK has no AndroidManifest.xml"))?;
+    let m = manifest::parse(&apk.read_limited(entry, MAX_META)?)?;
+    let by_resource = |d: &manifest::PermissionDeclaration| {
+        matches!(d.known_certs, Some(manifest::ResString::Resource(_)))
+    };
+    let table = match apk.find("resources.arsc") {
+        Some(e) if m.declared.iter().any(by_resource) => Some(ResTable::parse(&apk.read(e)?)?),
+        _ => None,
+    };
+    let mut out: Vec<DeclaredPermission> = Vec::new();
+    for d in m.declared {
+        if out.iter().any(|o| o.name == d.name) {
+            continue;
+        }
+        let known_certs = match (&d.known_certs, &table) {
+            (Some(manifest::ResString::Literal(s)), _) => vec![s.to_ascii_lowercase()],
+            (Some(manifest::ResString::Resource(id)), Some(t)) => strings(t, *id),
+            _ => Vec::new(),
+        };
+        out.push(DeclaredPermission {
+            name: d.name,
+            level: d.level,
+            known_certs,
+        });
+    }
+    Ok(out)
+}
+
+/// The strings of the string or string array resource `id`, in lowercase.
+fn strings(table: &ResTable, id: u32) -> Vec<String> {
+    let prefs = Preferences::for_locale("en");
+    let text = |v: &Value| match v {
+        Value::Reference(r) => match table.resolve(*r, &prefs)?.value {
+            Value::String(s) => Some(s),
+            _ => None,
+        },
+        v => v.as_str().map(str::to_string),
+    };
+    match table.bag(id, &prefs) {
+        Some(b) => b.items.iter().filter_map(|(_, v)| text(v)).collect(),
+        None => text(&Value::Reference(id)).into_iter().collect::<Vec<_>>(),
+    }
+    .into_iter()
+    .map(|s| s.to_ascii_lowercase())
+    .collect()
 }
 
 /// Parses and verifies one APK held in memory.

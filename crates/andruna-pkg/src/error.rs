@@ -61,6 +61,10 @@ pub enum Code {
     /// The package contains native code only for CPU architectures this PC
     /// cannot run.
     IncompatibleAbi,
+    /// The package declares a permission that an installed package of
+    /// another signer declares (Android's
+    /// `INSTALL_FAILED_DUPLICATE_PERMISSION`).
+    DuplicatePermission,
     /// The update has a lower version code than the installed package.
     Downgrade,
     /// The package is not installed.
@@ -97,6 +101,7 @@ impl Code {
             Self::MissingSplits => "missing_splits",
             Self::SdkTooNew => "sdk_too_new",
             Self::IncompatibleAbi => "incompatible_abi",
+            Self::DuplicatePermission => "duplicate_permission",
             Self::Downgrade => "downgrade",
             Self::NotInstalled => "not_installed",
             Self::Database => "database",
