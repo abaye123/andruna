@@ -7,7 +7,9 @@
 //! that the focus the window got while the app was still starting reaches
 //! the activity, that keys reach the GLSurfaceView, the plain View and the
 //! dialog (each only while it has the focus), and that they arrive again
-//! after the window lost the focus and got it back.
+//! after the window lost the focus and got it back. The NativeActivity of
+//! `tests/native-app` (its input queue read by native code) gets its keys
+//! the same way.
 //!
 //! The app's own window must also drop keys that another process posts to
 //! it (the input guard, ADR 0172).
@@ -17,7 +19,7 @@
 //! what tests/window_activity.rs needs.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use andruna_compositor::android::keycode;
@@ -33,7 +35,6 @@ mod common;
 
 use common::keyboard::Keyboard;
 
-const PACKAGE: &str = "org.andruna.keys";
 const WAIT: Duration = Duration::from_secs(20);
 
 fn framework_missing(what: &str) {
@@ -58,9 +59,16 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// The app's report lines ("keys: ...") from sysd's log.
+/// The tests share the desktop and the process's log: one at a time.
+static ONE: Mutex<()> = Mutex::new(());
+static LOG: OnceLock<PathBuf> = OnceLock::new();
+
+/// An app's report lines from sysd's log.
 struct Reports {
     log: PathBuf,
+    package: &'static str,
+    /// What a report starts with, after the log's tag.
+    prefix: &'static str,
     /// The reports already taken.
     seen: usize,
 }
@@ -70,9 +78,9 @@ impl Reports {
         let log = std::fs::read(&self.log).unwrap_or_default();
         String::from_utf8_lossy(&log)
             .lines()
-            .filter(|l| l.contains("event=app_output"))
+            .filter(|l| l.contains(&format!("event=app_output package={} ", self.package)))
             .filter_map(|l| {
-                let (_, v) = l.split_once("): keys: ")?;
+                let (_, v) = l.split_once(&format!("): {}", self.prefix))?;
                 Some(v.trim_end().trim_end_matches('"').to_string())
             })
             .collect()
@@ -99,8 +107,16 @@ impl Reports {
     }
 }
 
-#[test]
-fn keys_reach_an_activity_without_an_editor() {
+/// Installs `apk` (from tests/), starts it (`activity`, or its launcher
+/// activity) and runs `check`.
+fn with_app(
+    apk: &str,
+    package: &'static str,
+    activity: Option<&str>,
+    prefix: &'static str,
+    check: impl FnOnce(&mut Keyboard, &mut Reports, WindowOwner),
+) {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some((art, _)) = common::guest() else {
         return;
     };
@@ -126,12 +142,19 @@ fn keys_reach_an_activity_without_an_editor() {
         framework_missing("servicemanager or andruna-elf is not built");
         return;
     };
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("andruna-sysd-keys-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "andruna-sysd-keys-{package}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let _ = andruna_sysd::log::init(&root, "sysd");
-    let log = root.join("sysd.log");
+    // The process has one log, in the first test's directory.
+    let log = LOG
+        .get_or_init(|| {
+            let _ = andruna_sysd::log::init(&root, "sysd");
+            root.join("sysd.log")
+        })
+        .clone();
     eprintln!("log: {}", log.display());
     let layout = Layout::new(root.clone());
     let Some(mut config) = common::host_config(&root, &art, true) else {
@@ -143,7 +166,7 @@ fn keys_reach_an_activity_without_an_editor() {
     }
 
     let binder = Binder::start(&format!(
-        r"\\.\pipe\Andruna.binder.keys.{}",
+        r"\\.\pipe\Andruna.binder.keys.{package}.{}",
         std::process::id()
     ))
     .unwrap();
@@ -188,21 +211,76 @@ fn keys_reach_an_activity_without_an_editor() {
     let owner = supervisor.windows().window_owner();
     println!("window owner: {owner:?}");
 
-    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\key-app\keys.apk");
+    let apk = common::repo().join("tests").join(apk);
     store.install(&[apk]).expect("install");
-    supervisor.start(PACKAGE).expect("start");
+    match activity {
+        Some(a) => supervisor.start_activity(package, a),
+        None => supervisor.start(package),
+    }
+    .expect("start");
     let window = supervisor
         .windows()
-        .window_of(PACKAGE)
+        .window_of(package)
         .expect("a task window");
     let mut keyboard = Keyboard::new(&supervisor, window);
-    let mut reports = Reports { log, seen: 0 };
+    let mut reports = Reports {
+        log,
+        package,
+        prefix,
+        seen: 0,
+    };
+    check(&mut keyboard, &mut reports, owner);
+    for l in reports.all() {
+        println!("  {l}");
+    }
 
-    // The window has the focus before the activity has its window, and
-    // nothing gives it again: the activity hears of it all the same.
+    supervisor.shutdown();
+    drop(inputd);
+    drop(sm);
+}
+
+#[test]
+fn keys_reach_an_activity_without_an_editor() {
+    with_app(
+        r"key-app\keys.apk",
+        "org.andruna.keys",
+        None,
+        "keys: ",
+        check_views,
+    );
+}
+
+/// Started by itself: the app's MainActivity needs a Wi-Fi adapter
+/// (tests/native_app.rs).
+#[test]
+fn keys_reach_a_native_activity() {
+    with_app(
+        r"native-app\native.apk",
+        "org.andruna.nativeapp",
+        Some("android.app.NativeActivity"),
+        "native-activity: ",
+        |keyboard, reports, _| {
+            keyboard.focus();
+            reports.wait("focus 1", Duration::from_secs(180));
+            keyboard.press(keycode::A);
+            reports.wait("key 29 down (1)", WAIT);
+            keyboard.unfocus();
+            reports.wait("focus 0", WAIT);
+            keyboard.focus();
+            reports.wait("focus 1", WAIT);
+            keyboard.press(keycode::B);
+            reports.wait("key 30 down (2)", WAIT);
+        },
+    );
+}
+
+fn check_views(keyboard: &mut Keyboard, reports: &mut Reports, owner: WindowOwner) {
+    // The window gets the focus once: by the driver before the activity has
+    // its window, by Windows when the window first shows. The activity
+    // hears of it all the same.
     keyboard.focus();
     assert!(
-        !reports.all().iter().any(|l| l == "resumed"),
+        keyboard.is_real() || !reports.all().iter().any(|l| l == "resumed"),
         "the window got the focus only after the activity resumed"
     );
     reports.wait("window-focus 1", Duration::from_secs(180));
@@ -258,12 +336,4 @@ fn keys_reach_an_activity_without_an_editor() {
         !before.iter().any(|l| l == "view 30"),
         "a posted key reached the app: {before:?}"
     );
-    for l in reports.all() {
-        println!("  {l}");
-    }
-
-    supervisor.shutdown();
-    drop(inputd);
-    drop(sm);
-    let _ = std::fs::remove_dir_all(&root);
 }

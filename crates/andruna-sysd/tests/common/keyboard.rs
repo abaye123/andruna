@@ -66,15 +66,28 @@ impl Keyboard {
         }
     }
 
+    /// Whether this is real input (`ANDRUNA_TEST_DESKTOP_INPUT=1`).
+    pub fn is_real(&self) -> bool {
+        self.real
+    }
+
     /// Gives the window the focus, once: a driver step, or (real input) a
-    /// click near its bottom unless Windows gave it the foreground already.
+    /// click near its bottom unless Windows gives it the foreground by
+    /// itself, as it does when the app's window replaces its splash.
     pub fn focus(&mut self) {
         let h = self.hwnd();
         if !self.real {
             return self.drive(Gesture::Focus(true));
         }
         self.other = None;
-        if !win::is_foreground(h) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !win::is_foreground(h) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if win::is_foreground(h) {
+            println!("keyboard: Windows gave the task window the foreground");
+        } else {
+            println!("keyboard: a click gives the task window the foreground");
             win::set_topmost(h, true);
             click(h);
         }
@@ -142,12 +155,20 @@ impl Keyboard {
     }
 }
 
-/// A real click on a window, near the bottom of its client area.
+/// A real click on a window, near the bottom of its client area; only
+/// once the window is what is on the screen there.
 fn click(h: win::Hwnd) {
-    eventually("the window has a size", || win::client_size(h).height > 0);
-    let (x, y) = win::client_origin(h);
-    let s = win::client_size(h);
-    inject::mouse_click(x + s.width / 2, y + s.height * 4 / 5).expect("SendInput");
+    let point = || {
+        let (x, y) = win::client_origin(h);
+        let s = win::client_size(h);
+        (x + s.width / 2, y + s.height * 4 / 5)
+    };
+    eventually("the window is on the screen", || {
+        let (x, y) = point();
+        win::window_at(x, y) == Some(h.0)
+    });
+    let (x, y) = point();
+    inject::mouse_click(x, y).expect("SendInput");
 }
 
 fn eventually(what: &str, mut f: impl FnMut() -> bool) {
