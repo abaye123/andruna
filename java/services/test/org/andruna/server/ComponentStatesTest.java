@@ -5,8 +5,8 @@ import java.nio.file.Files;
 import java.util.Set;
 
 /**
- * Host test of {@link ComponentStates}: states per user and component,
- * DEFAULT restoring the manifest's state, the file surviving a restart,
+ * Host test of {@link ComponentStates}: states per user, component and
+ * whole package, several set at once, DEFAULT restoring the manifest's state, the file surviving a restart,
  * uninstall forgetting the package. Run by
  * {@code python java/services/build.py --test}; exits 1 on a failure.
  */
@@ -58,6 +58,40 @@ public final class ComponentStatesTest {
                 "a package whose name starts the same stays");
         ComponentStates third = new ComponentStates(file);
         check(third.get(0, "a.b", "a.b.Alias") == ComponentStates.DEFAULT, "forgotten on disk");
+
+        // Several at once, with the package's own state.
+        ComponentStates.Change whole =
+                new ComponentStates.Change("a.b", null, ComponentStates.DISABLED_USER);
+        ComponentStates.Change alias =
+                new ComponentStates.Change("a.b", "a.b.Alias", ComponentStates.ENABLED);
+        ComponentStates.Change same =
+                new ComponentStates.Change("a.bc", "a.bc.Main", ComponentStates.DISABLED);
+        check(third.setAll(0, java.util.List.of(whole, alias, same))
+                .equals(Set.of(whole, alias)), "setAll answers what changed");
+        check(third.getPackage(0, "a.b") == ComponentStates.DISABLED_USER, "package state");
+        check(third.getPackage(0, "a.bc") == ComponentStates.DEFAULT, "other package's state");
+        check(third.classes(0, "a.b", ComponentStates.ENABLED).equals(Set.of("a.b.Alias")),
+                "components beside a package state");
+        threw = false;
+        try {
+            third.setAll(0, java.util.List.of(
+                    new ComponentStates.Change("a.b", null, ComponentStates.DISABLED),
+                    new ComponentStates.Change("a.b", "a.b.Main", 4)));
+        } catch (IllegalArgumentException e) {
+            threw = true;
+        }
+        check(threw && third.getPackage(0, "a.b") == ComponentStates.DISABLED_USER,
+                "nothing is set when one state is wrong");
+        ComponentStates fourth = new ComponentStates(file);
+        check(fourth.getPackage(0, "a.b") == ComponentStates.DISABLED_USER,
+                "package state read back");
+        fourth.setAll(0, java.util.List.of(
+                new ComponentStates.Change("a.b", null, ComponentStates.DISABLED)));
+        check(fourth.classes(0, "a.b", ComponentStates.DISABLED).isEmpty(),
+                "a disabled package is not a disabled class");
+        check(fourth.forgetPackage("a.b") == 2
+                && new ComponentStates(file).getPackage(0, "a.b") == ComponentStates.DEFAULT,
+                "uninstall forgets the package's state");
         check(third.get(0, "a.bc", "a.bc.Main") == ComponentStates.DISABLED, "kept on disk");
         check(!new File(file.getPath() + ".new").exists(), "no temporary file left");
 

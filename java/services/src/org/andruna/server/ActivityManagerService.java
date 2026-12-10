@@ -62,7 +62,7 @@ import java.util.Map;
  * bindService, bindServiceInstance, unbindService, publishService,
  * unbindFinished: {@link AppServices}); getMyMemoryState (the process
  * state from its activities and services); getHistoricalProcessExitReasons
- * (the exits this system server saw); setRequestedOrientation;
+ * ({@link ExitRecords}); setRequestedOrientation;
  * frozenBinderTransactionDetected (no app is ever frozen). Other methods:
  * Android's unsupported path.
  */
@@ -111,7 +111,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 public void stop(String packageName, int pid) {
                     Slog.i(TAG, "background process " + pid + " of " + packageName
                             + " is idle; stopping it");
-                    Control.reply("stop-process " + packageName + " " + pid);
+                    long idle = BackgroundProcesses.IDLE_STOP_MS / 1000;
+                    killProcess(packageName, pid, "idle", ApplicationExitInfo.REASON_OTHER,
+                            ExitRecords.SUBREASON_TRIM_EMPTY, "empty for " + idle + "s");
                 }
             }, BackgroundProcesses.IDLE_STOP_MS);
     private final Broadcasts mBroadcasts;
@@ -121,14 +123,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      */
     private final Map<String, Intent> mPendingStarts = new HashMap<>();
     private AppServices mAppServices;
-    /** ApplicationExitInfo of the app processes that ended, newest last. */
-    private final java.util.ArrayDeque<ApplicationExitInfo> mExits = new java.util.ArrayDeque<>();
-    /** Crash descriptions of processes that reported a crash, by pid. */
-    private final Map<Integer, String> mCrashed = new HashMap<>();
-    /** Android's AppExitInfoTracker keeps this many records per package. */
-    static final int MAX_EXITS_PER_PACKAGE = 16;
-    /** The processes' state before they ended, by pid (for their exit record). */
-    private final Map<Integer, Integer> mLastImportance = new HashMap<>();
+    /** Why app processes ended; in memory only until {@link #setExitRecords}. */
+    private volatile ExitRecords mExits = new ExitRecords(null, this::importanceOf);
     private volatile android.app.INotificationManager mNotifications;
 
     public ActivityManagerService(Control control, Packages packages,
@@ -567,6 +563,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             ActivityInfo target = cn != null ? mPackages.activityInfo(cn, 0) : null;
             if (ai == null || (target == null && !l.background)) {
                 String why = ai == null ? "the package cannot be read"
+                        : !ai.enabled ? "the app is disabled"
                         : l.activity == null ? "it has no launcher activity"
                         : "it has no activity " + l.activity;
                 Control.reply("failed " + l.packageName + " " + why);
@@ -580,7 +577,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             synchronized (mProcs) {
                 mProcs.put(l.packageName, proc);
             }
-            app.asBinder().linkToDeath(() -> processDied(proc), 0);
+            mExits.attached(startSeq, l.packageName, ai.processName, pid, uid);
+            app.asBinder().linkToDeath(() -> {
+                // First: the state before its end is still known.
+                mExits.died(startSeq, pid);
+                processDied(proc);
+            }, 0);
             Intent started;
             synchronized (mPendingStarts) {
                 started = l.background ? null : mPendingStarts.remove(l.packageName);
@@ -650,54 +652,37 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             deaths.accept(proc.pid);
         }
         mBroadcasts.processDied(proc);
-        recordExit(proc);
+    }
+
+    /** Where the exit records are kept (before the first process attaches). */
+    public void setExitRecords(ExitRecords exits) {
+        mExits = exits;
     }
 
     /**
-     * The exit record of {@code proc}, as AppExitInfoTracker keeps one:
-     * {@code REASON_CRASH} after the app reported a crash, else
-     * {@code REASON_UNKNOWN} (the system server learns that the process
-     * ended, not why: sysd's exit code and the user closing the window do
-     * not reach it, docs/plan/quality-debt.md).
+     * Has sysd end the process {@code pid} of {@code packageName}
+     * ({@code kill-process}); {@code why} is sysd's word for it, the rest
+     * its exit record.
      */
-    private void recordExit(Broadcasts.Proc proc) {
-        ApplicationExitInfo info = new ApplicationExitInfo();
-        info.setPid(proc.pid);
-        info.setRealUid(proc.uid);
-        info.setPackageUid(proc.uid);
-        info.setDefiningUid(proc.uid);
-        info.setPackageName(proc.packageName);
-        info.setPackageList(new String[] {proc.packageName});
-        ApplicationInfo ai = mPackages.applicationInfo(proc.packageName, 0);
-        info.setProcessName(ai != null ? ai.processName : proc.packageName);
-        info.setTimestamp(System.currentTimeMillis());
-        String crash;
-        Integer importance;
-        synchronized (mExits) {
-            crash = mCrashed.remove(proc.pid);
-            importance = mLastImportance.remove(proc.pid);
-        }
-        if (importance == null) {
-            importance = importanceOf(proc.pid, ai != null ? ai.targetSdkVersion : 0);
-        }
-        info.setImportance(importance);
-        if (crash != null) {
-            info.setReason(ApplicationExitInfo.REASON_CRASH);
-            info.setDescription(crash);
-        } else {
-            info.setReason(ApplicationExitInfo.REASON_UNKNOWN);
-        }
-        synchronized (mExits) {
-            mExits.addLast(info);
-            int n = 0;
-            for (java.util.Iterator<ApplicationExitInfo> it = mExits.descendingIterator();
-                    it.hasNext();) {
-                ApplicationExitInfo e = it.next();
-                if (e.getPackageName().equals(proc.packageName)
-                        && ++n > MAX_EXITS_PER_PACKAGE) {
-                    it.remove();
-                }
-            }
+    private void killProcess(String packageName, int pid, String why, int reason, int subReason,
+            String description) {
+        mExits.killing(pid, reason, subReason, description);
+        Control.reply("kill-process " + packageName + " " + pid + " " + why);
+    }
+
+    /**
+     * Ends the process of {@code packageName}, if one runs, because its
+     * enabled state changed, as Android's killPackageProcesses: it counts
+     * as ended at once, so what follows reaches none of its receivers and
+     * waits for a new process.
+     */
+    void endPackage(String packageName) {
+        Broadcasts.Proc p = process(packageName);
+        if (p != null) {
+            killProcess(packageName, p.pid, "package-changed",
+                    ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
+                    ApplicationExitInfo.SUBREASON_UNKNOWN, "change " + packageName);
+            processDied(p);
         }
     }
 
@@ -716,6 +701,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             return ActivityManager.PROCESS_STATE_SERVICE;
         }
         return st >= 0 ? st : ActivityManager.PROCESS_STATE_CACHED_EMPTY;
+    }
+
+    /** The importance of the app process {@code pid}, as its own target SDK sees it. */
+    int importanceOf(int pid) {
+        Broadcasts.Proc proc = procOf(pid);
+        ApplicationInfo ai = proc != null ? mPackages.applicationInfo(proc.packageName, 0) : null;
+        return importanceOf(pid, ai != null ? ai.targetSdkVersion : 0);
     }
 
     private int importanceOf(int pid, int targetSdk) {
@@ -821,8 +813,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /**
      * The exits of the caller's package (another package's need DUMP),
      * newest first, as AppExitInfoTracker answers: filtered by pid when not
-     * 0, at most {@code maxNum} when not 0. Only the exits this system
-     * server saw since it started; Android keeps them across reboots.
+     * 0, at most {@code maxNum} when not 0.
      */
     @Override
     public ParceledListSlice<ApplicationExitInfo> getHistoricalProcessExitReasons(
@@ -852,22 +843,28 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             filterPackage = packageName;
         }
         java.util.List<ApplicationExitInfo> out = new java.util.ArrayList<>();
-        synchronized (mExits) {
-            for (java.util.Iterator<ApplicationExitInfo> it = mExits.descendingIterator();
-                    it.hasNext();) {
-                ApplicationExitInfo e = it.next();
-                if (e.getPackageUid() != filterUid
-                        || (filterPackage != null && !filterPackage.equals(e.getPackageName()))
-                        || (pid > 0 && e.getPid() != pid)) {
-                    continue;
-                }
-                out.add(new ApplicationExitInfo(e));
-                if (maxNum > 0 && out.size() >= maxNum) {
-                    break;
-                }
-            }
+        for (ExitRecords.Record r : mExits.query(filterUid, filterPackage, pid, maxNum)) {
+            out.add(exitInfo(r));
         }
         return new ParceledListSlice<>(out);
+    }
+
+    private static ApplicationExitInfo exitInfo(ExitRecords.Record r) {
+        ApplicationExitInfo info = new ApplicationExitInfo();
+        info.setPid(r.pid);
+        info.setRealUid(r.uid);
+        info.setPackageUid(r.uid);
+        info.setDefiningUid(r.uid);
+        info.setPackageName(r.packageName);
+        info.setPackageList(new String[] {r.packageName});
+        info.setProcessName(r.processName);
+        info.setTimestamp(r.timestamp);
+        info.setImportance(r.importance);
+        info.setReason(r.reason);
+        info.setSubReason(r.subReason);
+        info.setStatus(r.status);
+        info.setDescription(r.description);
+        return info;
     }
 
     /**
@@ -1217,15 +1214,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                         + crashInfo.exceptionMessage : ""));
         // Its exit record says crash (the process ends after this call);
         // its importance is the one it had while running.
-        Broadcasts.Proc proc = procOf(pid);
-        if (proc != null) {
-            ApplicationInfo ai = mPackages.applicationInfo(proc.packageName, 0);
-            int importance = importanceOf(pid, ai != null ? ai.targetSdkVersion : 0);
-            synchronized (mExits) {
-                mCrashed.put(pid, "crash");
-                mLastImportance.put(pid, importance);
-            }
-        }
+        mExits.crashed(pid);
     }
 
     @Override

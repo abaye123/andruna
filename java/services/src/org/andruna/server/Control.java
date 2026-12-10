@@ -30,8 +30,14 @@ import java.util.Map;
  * task-display &lt;package&gt; &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
  * package-reset &lt;package&gt; cleared|removed
+ * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * package-changed &lt;package&gt;
  * </pre>
+ *
+ * <p>{@code process-exit}: an app process ended. {@code seq} is its
+ * {@code launch}'s; the code, the causes and the text are those of sysd's
+ * {@code exits} module, which {@link ExitRecords} turns into Android's exit
+ * reasons.
  *
  * <p>{@code package-reset}: sysd cleared the package's data or uninstalled
  * it (it stopped the app first). What the services hold for the package
@@ -354,6 +360,38 @@ public final class Control {
 
     private final Map<Long, Launch> mLaunches = new HashMap<>();
 
+    private volatile ExitRecords mExits;
+
+    /** Where {@code process-exit} lines go; written out when the channel closes. */
+    void setExitRecords(ExitRecords exits) {
+        mExits = exits;
+    }
+
+    private boolean applyProcessExit(String line) {
+        String[] w = line.split(" ", 7);
+        if (w.length != 7) {
+            return false;
+        }
+        int pid;
+        long seq;
+        int code;
+        try {
+            pid = Integer.parseInt(w[2]);
+            seq = Long.parseLong(w[3]);
+            code = Integer.parseInt(w[4]);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+        // It may have ended before it attached.
+        takeLaunch(seq);
+        Pkg p = pkg(w[1]);
+        ExitRecords exits = mExits;
+        if (p != null && exits != null) {
+            exits.exited(w[1], pid, seq, code, w[5], w[6].equals("-") ? null : w[6], p.uid);
+        }
+        return true;
+    }
+
     /**
      * The installer of record the user set (ADR 0174), and the curated
      * list; set by the system server before the control reader starts.
@@ -560,6 +598,9 @@ public final class Control {
             }
             mPackageFiles.accept(w[1]);
             return true;
+        }
+        if (w.length > 0 && w[0].equals("process-exit")) {
+            return applyProcessExit(line.trim());
         }
         if (w.length > 0 && w[0].equals("task-config")) {
             TaskConfig c = null;
@@ -925,6 +966,10 @@ public final class Control {
             }
             // sysd is gone: the job object ends this process; end it now.
             Slog.i(TAG, "control channel closed");
+            ExitRecords exits = mExits;
+            if (exits != null) {
+                exits.flush();
+            }
             System.exit(0);
         }, "andruna-control");
         t.setDaemon(true);

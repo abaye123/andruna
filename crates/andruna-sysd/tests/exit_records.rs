@@ -1,0 +1,428 @@
+//! Exit records and the end of a changed package through the real guest
+//! (ADR 0187, stage 5). `tests/exit-app/exits` reports its exit records
+//! (`ActivityManager.getHistoricalProcessExitReasons`) at each start and
+//! then ends in the way their number says: its own exit, a Java crash, a
+//! native crash, a signal to itself. The test ends its next processes: from
+//! outside sysd, by a stop, by closing the window, by clearing the data and
+//! by ending sysd. A second sysd on the same data then finds all of them
+//! recorded. There, `tests/exit-app/watcher` has the app's process started
+//! for a broadcast, which ends when idle, and hears
+//! `ACTION_PACKAGE_CHANGED` when the app changes its components and
+//! disables itself, which ends it. Uninstalling it drops its records.
+//!
+//! Needs what crates/andruna-sysd/tests/headless.rs needs and a desktop (the
+//! apps have windows); skipped without it unless `ANDRUNA_REQUIRE_GUEST=1` /
+//! `ANDRUNA_REQUIRE_FRAMEWORK=1`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use andruna_compositor::sys::win;
+use andruna_ipc::Response;
+use andruna_sysd::apps::ExitReport;
+use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
+use andruna_sysd::binder::{Binder, ServiceManagerConfig};
+use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
+use andruna_sysd::supervisor::FrameworkRuntime;
+use andruna_sysd::{Activity, Context, Layout, Supervisor};
+
+mod common;
+
+const EXITS: &str = "org.andruna.exits";
+const WATCHER: &str = "org.andruna.exitwatch";
+
+// ApplicationExitInfo's reasons.
+const EXIT_SELF: u32 = 1;
+const SIGNALED: u32 = 2;
+const CRASH: u32 = 4;
+const CRASH_NATIVE: u32 = 5;
+const USER_REQUESTED: u32 = 10;
+const OTHER: u32 = 13;
+const PACKAGE_STATE_CHANGE: u32 = 15;
+
+fn framework_missing(what: &str) {
+    if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
+        panic!("{what}");
+    }
+    eprintln!("skipped: {what}");
+}
+
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// sysd's parts for the framework path, as its `main` puts them together.
+/// Dropped in the order of the fields.
+struct Sysd {
+    ctx: Context,
+    supervisor: Arc<Supervisor>,
+    log: PathBuf,
+    _inputd: Option<InputServices>,
+    _sm: KillOnDrop,
+    _binder: Binder,
+}
+
+impl Sysd {
+    fn start(root: &Path, run: u32) -> Option<Self> {
+        let (art, _) = common::guest()?;
+        let system = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| common::repo().join(r"out\guest\x64\system-root"));
+        if let Err(e) = andruna_sysd::framework_files(&art) {
+            framework_missing(&format!("the framework is not staged: {e}"));
+            return None;
+        }
+        let Some(app) = common::app_exe_quiet() else {
+            common::missing("andruna-app.exe");
+            return None;
+        };
+        let sm_cfg = match std::env::var_os("ANDRUNA_SERVICEMANAGER") {
+            Some(_) => ServiceManagerConfig::locate(app.parent().unwrap()),
+            None => ServiceManagerConfig::in_system_root(
+                std::env::var_os("ANDRUNA_ELF")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| app.with_file_name("andruna-elf.exe")),
+                &system,
+            ),
+        };
+        let Some(sm_cfg) = sm_cfg.filter(|c| c.elf_runner.is_file()) else {
+            framework_missing("servicemanager or andruna-elf is not built");
+            return None;
+        };
+        let layout = Layout::new(root.to_path_buf());
+        let config = common::host_config(root, &art, true)?;
+        common::stage_graphics(&system, &config.exe);
+        let binder = Binder::start(&format!(
+            r"\\.\pipe\Andruna.binder.exit-records.{}.{run}",
+            std::process::id()
+        ))
+        .unwrap();
+        let sm = KillOnDrop(
+            binder
+                .start_servicemanager(&sm_cfg, &root.join("servicemanager-root"))
+                .expect("servicemanager starts"),
+        );
+        let inputd = InputConfig::beside(&sm_cfg).map(|cfg| {
+            InputServices::start(
+                &binder,
+                &cfg,
+                &root.join("inputd-root"),
+                &InputSetup::current(),
+            )
+            .expect("andruna_inputd starts")
+        });
+        let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
+        let activity = Arc::new(Activity::new(Duration::from_secs(3600)));
+        let supervisor = Arc::new(
+            Supervisor::with(
+                config,
+                layout.clone(),
+                Box::new(DatabaseStore::new(
+                    store.clone(),
+                    RecordStore::new(layout.clone()),
+                )),
+                activity.clone(),
+            )
+            .unwrap(),
+        );
+        supervisor.enable_framework(FrameworkRuntime::new(
+            binder.server().clone(),
+            system
+                .join("lib64")
+                .is_dir()
+                .then(|| std::path::absolute(&system).unwrap()),
+            vec!["servicemanager.ready=true".into()],
+        ));
+        Some(Self {
+            ctx: Context {
+                layout,
+                activity,
+                supervisor: supervisor.clone(),
+                store,
+                started: Instant::now(),
+                test_dialogs: false,
+                test_automation: false,
+                installs: Default::default(),
+            },
+            supervisor,
+            log: root.join("sysd.log"),
+            _inputd: inputd,
+            _sm: sm,
+            _binder: binder,
+        })
+    }
+
+    /// The reports with `prefix` ("exits: ", "watch: ") in sysd's log.
+    fn reports(&self, prefix: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let mark = format!("): {prefix}");
+        text.lines()
+            .filter(|l| l.contains("event=app_output"))
+            .filter_map(|l| {
+                let v = &l[l.find(&mark)? + mark.len()..];
+                Some(v.strip_suffix('"').unwrap_or(v).to_string())
+            })
+            .collect()
+    }
+
+    /// Waits for a report after the first `skip` that `want` accepts.
+    fn wait(&self, prefix: &str, skip: usize, what: &str, want: impl Fn(&str) -> bool) {
+        let end = Instant::now() + Duration::from_secs(120);
+        loop {
+            let r = self.reports(prefix);
+            if r.iter().skip(skip).any(|l| want(l)) {
+                return;
+            }
+            assert!(
+                Instant::now() < end,
+                "no {what}; reports: {:?}",
+                &r[skip.min(r.len())..]
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Starts the app, which must find `n` exit records, and gives its pid
+    /// and the newest record.
+    fn run(&self, n: usize) -> (u32, String) {
+        let skip = self.reports("exits: ").len();
+        let (pid, already) = self.supervisor.start(EXITS).expect("start");
+        assert!(!already, "run {n}: the last process still runs");
+        self.wait("exits: ", skip, &format!("run {n}"), |l| {
+            l.starts_with("run ")
+        });
+        let r: Vec<_> = self.reports("exits: ").into_iter().skip(skip).collect();
+        println!("run {n}: {:?}", r.first());
+        assert!(r.contains(&format!("run {n}")), "run {n}: {r:?}");
+        (pid, r[0].clone())
+    }
+
+    /// [`Self::run`] until the app waits to be ended.
+    fn run_waiting(&self, n: usize) -> (u32, String) {
+        let skip = self.reports("exits: ").len();
+        let r = self.run(n);
+        self.wait("exits: ", skip, "waiting", |l| l == "waiting");
+        r
+    }
+
+    fn ended(&self, pid: u32) -> ExitReport {
+        self.supervisor
+            .wait_exit(EXITS, pid, Duration::from_secs(60))
+            .expect("the process ends")
+    }
+}
+
+/// Checks the newest record a run reported; `text` ends its description (the
+/// subreason comes before it).
+fn check(record: &str, pid: u32, reason: u32, status: i32, text: &str) {
+    let want = format!("record 0 reason={reason} status={status} pid={pid} importance=100 ");
+    assert!(record.starts_with(&want), "{record}, not {want}");
+    assert!(record.contains(" own_uid=true "), "{record}");
+    assert!(record.contains(&format!("process={EXITS} ")), "{record}");
+    let got = record.split_once(" text=").unwrap().1;
+    assert!(got.ends_with(text), "{got:?}, not {text:?}");
+}
+
+/// The file the system server keeps the records in.
+fn exits_bin(dir: &Path) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = exits_bin(&p) {
+                return Some(f);
+            }
+        } else if p.file_name().is_some_and(|n| n == "exits.bin") {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// How often `what` is in the records' file.
+fn kept(root: &Path, what: &str) -> usize {
+    let b = exits_bin(root)
+        .and_then(|f| std::fs::read(f).ok())
+        .unwrap_or_default();
+    b.windows(what.len())
+        .filter(|w| *w == what.as_bytes())
+        .count()
+}
+
+#[test]
+fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
+    // Inside the build tree, never outside the repository.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("andruna-sysd-exit-records-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let _ = andruna_sysd::log::init(&root, "sysd");
+    eprintln!("log: {}", root.join("sysd.log").display());
+    let Some(s) = Sysd::start(&root, 1) else {
+        return;
+    };
+    let apks = common::repo().join(r"tests\exit-app");
+    for apk in ["exits.apk", "watcher.apk"] {
+        s.ctx.store.install(&[apks.join(apk)]).expect("install");
+    }
+
+    // It ends itself.
+    let (pid, _) = s.run(0);
+    s.ended(pid);
+    let (next, r) = s.run(1);
+    check(&r, pid, EXIT_SELF, 3, "");
+    let pid = next;
+    s.ended(pid);
+    let (next, r) = s.run(2);
+    check(&r, pid, CRASH, 0, "");
+    assert!(r.contains("thrown by the test"), "{r}");
+    let pid = next;
+    s.ended(pid);
+    let (next, r) = s.run(3);
+    check(&r, pid, CRASH_NATIVE, 11, "");
+    let pid = next;
+    s.ended(pid);
+    let (next, r) = s.run_waiting(4);
+    check(&r, pid, SIGNALED, 9, "");
+
+    // Others end it: the Task Manager,
+    let pid = next;
+    let killed = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(killed.status.success());
+    s.ended(pid);
+    let (next, r) = s.run_waiting(5);
+    check(&r, pid, SIGNALED, 9, "");
+    // a stop,
+    let pid = next;
+    s.supervisor.stop(EXITS).unwrap();
+    s.ended(pid);
+    let (next, r) = s.run_waiting(6);
+    check(&r, pid, USER_REQUESTED, 0, "stop org.andruna.exits");
+    // its window's close button,
+    let pid = next;
+    let wm = s.supervisor.windows();
+    let hwnd = wm
+        .window_of(EXITS)
+        .and_then(|w| wm.native_window(w))
+        .expect("the app has a window");
+    win::post(win::Hwnd(hwnd), 0x0010 /* WM_CLOSE */);
+    s.ended(pid);
+    let (next, r) = s.run_waiting(7);
+    check(&r, pid, USER_REQUESTED, 0, "remove task");
+    // and clearing its data, which keeps the records.
+    let pid = next;
+    assert!(matches!(
+        andruna_sysd::pkg::clear_data(&s.ctx, EXITS, false),
+        Response::DataCleared { .. }
+    ));
+    let (last, r) = s.run_waiting(8);
+    check(
+        &r,
+        pid,
+        USER_REQUESTED,
+        0,
+        "stop org.andruna.exits due to clear data",
+    );
+
+    // sysd ends with the app running.
+    let t = Instant::now();
+    s.supervisor.shutdown();
+    println!("shutdown: {:?}", t.elapsed());
+    assert_eq!(kept(&root, "the system stopped"), 1, "written at shutdown");
+    drop(s);
+    let s = Sysd::start(&root, 2).unwrap();
+
+    // A process without a window, for the watcher's broadcast: it ends when
+    // idle.
+    let skip = s.reports("exits: ").len();
+    s.supervisor.start(WATCHER).expect("start");
+    s.wait("exits: ", skip, "wake", |l| l == "wake received");
+    let idle = s.supervisor.host_pid(EXITS).expect("the app runs");
+    assert!(s.supervisor.runs_in_background(EXITS));
+    s.ended(idle);
+    let skip = s.reports("exits: ").len();
+    let (pid, r) = s.run(10);
+    let want = format!("record 0 reason={OTHER} status=0 pid={idle} ");
+    assert!(r.starts_with(&want) && r.ends_with(" empty for 30s"), "{r}");
+    let run: Vec<_> = s.reports("exits: ").into_iter().skip(skip).collect();
+    check(
+        &run[1].replacen("record 1 ", "record 0 ", 1),
+        last,
+        OTHER,
+        0,
+        "the system stopped",
+    );
+    assert!(
+        run[9].starts_with(&format!("record 9 reason={EXIT_SELF} status=3 ")),
+        "the first run's record: {run:?}"
+    );
+
+    // It changes components: with DONT_KILL_APP it lives on and hears of
+    // both, the watcher only of the exported one. Without it, it ends.
+    let open = format!("{EXITS}.OpenReceiver");
+    let hidden = format!("{EXITS}.HiddenReceiver");
+    s.ended(pid);
+    let own: Vec<_> = s.reports("exits: ").into_iter().skip(skip).collect();
+    for want in [
+        "states 2 2".to_string(),
+        format!("changed [{open}] dont_kill=true"),
+        format!("changed [{hidden}] dont_kill=true"),
+    ] {
+        assert!(own.contains(&want), "no {want:?}: {own:?}");
+    }
+    let (next, r) = s.run(11);
+    check(&r, pid, PACKAGE_STATE_CHANGE, 0, "change org.andruna.exits");
+    // Two in one call.
+    let pid = next;
+    s.ended(pid);
+    let (next, r) = s.run(12);
+    check(&r, pid, PACKAGE_STATE_CHANGE, 0, "change org.andruna.exits");
+    // The whole package.
+    s.ended(next);
+    let changed =
+        |names: &str, dont_kill: bool| format!("changed {EXITS} [{names}] dont_kill={dont_kill}");
+    s.wait("watch: ", 0, "change of the package", |l| {
+        l == changed(EXITS, false)
+    });
+    assert_eq!(
+        s.reports("watch: "),
+        [
+            "ready".to_string(),
+            changed(&open, true),
+            changed(&open, false),
+            changed(&open, false),
+            changed(EXITS, false),
+        ]
+    );
+    let skip = s.reports("exits: ").len();
+    let r = s.supervisor.start(EXITS);
+    println!("start of the disabled app: {r:?}");
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(
+        s.reports("exits: ").len(),
+        skip,
+        "the disabled app's activity ran"
+    );
+
+    // Uninstalled: its records go, also those of its last processes.
+    assert_eq!(
+        andruna_sysd::pkg::uninstall(&s.ctx, EXITS, false),
+        Response::Uninstalled
+    );
+    s.supervisor
+        .system_server()
+        .unwrap()
+        .wait_package_reset(EXITS, Duration::from_secs(10))
+        .expect("the system server answered package-reset");
+    s.supervisor.shutdown();
+    assert!(exits_bin(&root).is_some());
+    assert_eq!(kept(&root, EXITS), 0, "records of the uninstalled app");
+}

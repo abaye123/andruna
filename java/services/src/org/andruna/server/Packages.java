@@ -58,12 +58,13 @@ public final class Packages {
 
     /**
      * The user state of {@code pkg} the framework's parser reads: the
-     * components set enabled or disabled; everything else is the default
-     * state of an installed package.
+     * package's own state and the components set enabled or disabled;
+     * everything else is the default state of an installed package.
      */
     FrameworkPackageUserState userState(String pkg) {
         ComponentStates s = mStates;
-        return new UserState(s.classes(USER, pkg, ComponentStates.ENABLED),
+        return new UserState(s.getPackage(USER, pkg),
+                s.classes(USER, pkg, ComponentStates.ENABLED),
                 s.classes(USER, pkg, ComponentStates.DISABLED));
     }
 
@@ -78,12 +79,14 @@ public final class Packages {
                 flags);
     }
 
-    /** A package's user state with its component states set. */
+    /** A package's user state with its own and its component states set. */
     private static final class UserState implements FrameworkPackageUserState {
+        private final int mState;
         private final Set<String> mEnabled;
         private final Set<String> mDisabled;
 
-        UserState(Set<String> enabled, Set<String> disabled) {
+        UserState(int state, Set<String> enabled, Set<String> disabled) {
+            mState = state;
             mEnabled = enabled;
             mDisabled = disabled;
         }
@@ -125,7 +128,7 @@ public final class Packages {
 
         @Override
         public int getEnabledState() {
-            return DEFAULT.getEnabledState();
+            return mState;
         }
 
         @Override
@@ -368,7 +371,7 @@ public final class Packages {
             return null;
         }
         ApplicationInfo ai = new ApplicationInfo(PackageParser.generateApplicationInfo(
-                p, flags, FrameworkPackageUserState.DEFAULT, USER));
+                p, flags, userState(name), USER));
         fix(ai);
         return ai;
     }

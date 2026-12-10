@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.exits">
+    <application android:label="Exits" android:hasCode="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <receiver android:name=".WakeReceiver" android:exported="true" />
+        <!-- Enabled and disabled by the app. -->
+        <receiver android:name=".OpenReceiver" android:exported="true" />
+        <receiver android:name=".HiddenReceiver" android:exported="false" />
+    </application>
+</manifest>

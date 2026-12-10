@@ -324,8 +324,23 @@ public final class Broadcasts {
     public int send(Intent intent, String resolvedType, IIntentReceiver resultTo, int resultCode,
             String resultData, Bundle extras, String[] requiredPermissions, boolean ordered,
             int senderUid, String senderPackage) {
+        return send(intent, resolvedType, resultTo, resultCode, resultData, extras,
+                requiredPermissions, ordered, senderUid, senderPackage, null);
+    }
+
+    /**
+     * As above, to the receivers of {@code onlyPackages} alone when it is
+     * not null (BroadcastOptions.setIncludedPackages).
+     */
+    int send(Intent intent, String resolvedType, IIntentReceiver resultTo, int resultCode,
+            String resultData, Bundle extras, String[] requiredPermissions, boolean ordered,
+            int senderUid, String senderPackage, java.util.Collection<String> onlyPackages) {
         Intent copy = new Intent(intent);
         List<Target> targets = targets(copy, resolvedType, requiredPermissions, senderUid);
+        if (onlyPackages != null) {
+            targets.removeIf(t -> !onlyPackages.contains(t.manifest != null
+                    ? t.manifest.packageName : t.proc.packageName));
+        }
         Slog.i(TAG, "broadcast " + copy.getAction() + " from " + senderPackage + " to "
                 + targets.size() + " receiver(s)" + (ordered ? ", ordered" : ""));
         mQueue.execute(() -> deliver(copy, targets, resultTo, resultCode, resultData, extras,
@@ -375,6 +390,10 @@ public final class Broadcasts {
                     out.add(new Target(r.proc, r, null));
                 }
             }
+        }
+        if ((intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0) {
+            // Only receivers registered at run time: no process is started.
+            return out;
         }
         if (pkg != null) {
             manifestTargets(pkg, intent, resolvedType, required, senderUid, false, out);

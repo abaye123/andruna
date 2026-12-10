@@ -45,3 +45,28 @@ took the unsupported path: the app got an empty `RunningAppProcessInfo`
   the system server restarts. Listed in docs/plan/quality-debt.md with
   the proper fix: sysd reports exit codes and stops it caused, and the
   records are kept on disk.
+
+## Amendment, 2026-12-10 (ADR 0187, stage 5)
+- sysd reports the end of every framework app process to the system
+  server (`process-exit <package> <pid> <seq> <code> <cause> <text>`)
+  before it counts the process as ended. `seq` names the process, because
+  Windows reuses pids.
+- The record is written when the binder death and the line are both
+  there, when someone asks for it after the line, or 2 s after the death.
+  A line that comes later completes the record. The reason is Android's
+  for the cause: own exit, signal, Java or native crash, user request
+  (window closed, stopped, data cleared), initialization failure, package
+  state change, other. A reason the system server gave with
+  `kill-process` wins over sysd's "stopped on request". An app that
+  reported a crash is a crash, whatever ended it then.
+- The last 16 records of each package are kept in
+  `data/system/exits.bin`, written after each end and when sysd ends, and
+  dropped when the package is uninstalled. Clearing an app's data keeps
+  them, as on Android.
+- When sysd ends, it kills the apps first and gives the system server up
+  to a second to write their records. If sysd itself is killed or the
+  power fails, the processes running then have no record, as after a
+  device's power loss.
+- No record says `REASON_ANR`, `REASON_LOW_MEMORY` or
+  `REASON_DEPENDENCY_DIED`: nothing in Andruna ends a process for these
+  yet. `getProcessStateSummary` and `getTraceInputStream` stay empty.

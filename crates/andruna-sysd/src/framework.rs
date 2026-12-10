@@ -32,6 +32,8 @@
 //! child-input <token> <id> <handle> | <token> -       the answer to a child-input request (ADR 0108)
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
 //! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
+//! process-exit <package> <pid> <seq> <code> <cause> <text|->
+//!                                                     an app process ended, and why (ADR 0187)
 //! ```
 //!
 //! The `window` lines (ADR 0085) are sent when the app's process got its
@@ -86,6 +88,9 @@
 //! @andruna child-input-remove <package> <id>          that window is gone
 //! @andruna start <package> <activity>                 a pending intent starts an activity of a
 //!                                                     package whose process is not running (ADR 0104)
+//! @andruna kill-process <package> <pid> <idle|package-changed>
+//!                                                     end that process (ADR 0187): background work
+//!                                                     ended, or its enabled state changed
 //! @andruna caption <package> <RRGGBB|->               the title bar color of the package's resumed
 //!                                                     activity, or none (ADR 0166)
 //! ```
@@ -103,6 +108,12 @@
 //! outside touches, and keys and focus when it is the topmost focusable
 //! window. The flags are `1` touch-modal, `2` focusable, `4` watches
 //! outside touches; the frame is relative to the task window's frame.
+//!
+//! `process-exit` is sent once for each framework app process, before sysd
+//! counts it as ended: it is ahead of the lines of the package's next start
+//! and of its `package-reset`. `seq` is the process's `launch`; the codes and
+//! causes are in [`crate::exits`]. The reason behind a `kill-process` stays
+//! with the system server, which keeps the exit records.
 //!
 //! `input-channel` (ADR 0086): sysd creates the task window's
 //! `InputChannel` (`WindowManager::input_channel`), duplicates the app's
@@ -226,11 +237,12 @@ pub enum Reply {
         package: String,
         reason: String,
     },
-    /// A process started for background work is idle (no receiver, service
-    /// or job runs in it): `stop-process <package> <pid>`.
-    StopProcess {
+    /// End a process ([`KILL_REASONS`]): `kill-process <package> <pid>
+    /// <reason>`.
+    KillProcess {
         package: String,
         pid: u32,
+        reason: String,
     },
     /// What a package's media session shows in Windows' media controls
     /// (ADR 0133).
@@ -738,14 +750,17 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 reason: reason.to_string(),
             }
         }
-        "stop-process" => {
+        "kill-process" => {
             let package = w.next()?;
-            if !andruna_ipc::is_valid_package_name(package) {
+            let pid = w.next()?.parse().ok()?;
+            let reason = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package) || !KILL_REASONS.contains(&reason) {
                 return None;
             }
-            Reply::StopProcess {
+            Reply::KillProcess {
                 package: package.to_string(),
-                pid: w.next()?.parse().ok()?,
+                pid,
+                reason: reason.to_string(),
             }
         }
         "configured" => Reply::Configured {
@@ -880,6 +895,11 @@ pub fn package_signers_line(package: &str, signers: &[String]) -> String {
 /// Why the system server may start a process without a window
 /// (`start-process`).
 pub const BACKGROUND_REASONS: [&str; 3] = ["broadcast", "service", "job"];
+
+/// Why the system server may end a process (`kill-process`): its background
+/// work is done, or its package was enabled or disabled, in whole or in
+/// part, without `DONT_KILL_APP`.
+pub const KILL_REASONS: [&str; 2] = ["idle", "package-changed"];
 
 /// The control line announcing a launch. A background launch (a process
 /// for a broadcast, a service or a job) has no activity and no window.
@@ -1027,15 +1047,15 @@ pub type ToastHandler = Box<dyn Fn(&str, String, u32) + Send + Sync>;
 /// pending intent of a package whose process is not running (ADR 0104).
 pub type StartHandler = Box<dyn Fn(&str, &str) + Send + Sync>;
 
-/// A process the system server wants started or stopped for background
-/// work (broadcasts, services, jobs).
+/// A process the system server wants started for background work
+/// (broadcasts, services, jobs), or ended ([`KILL_REASONS`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProcessRequest {
     Start { package: String, reason: String },
-    Stop { package: String, pid: u32 },
+    Kill { package: String, pid: u32 },
 }
 
-/// Starts or stops processes for background work (the supervisor).
+/// Starts processes for background work and ends processes (the supervisor).
 pub type ProcessHandler = Box<dyn Fn(ProcessRequest) + Send + Sync>;
 
 /// A resumed activity, as the system server reported it.
@@ -1452,10 +1472,19 @@ impl SystemServer {
                 self.process_request(ProcessRequest::Start { package, reason });
                 return;
             }
-            Reply::StopProcess { package, pid } => {
+            Reply::KillProcess {
+                package,
+                pid,
+                reason,
+            } => {
                 drop(s);
-                crate::info!("background_idle", package = package, pid = pid);
-                self.process_request(ProcessRequest::Stop { package, pid });
+                crate::info!(
+                    "kill_process",
+                    package = package,
+                    pid = pid,
+                    reason = reason
+                );
+                self.process_request(ProcessRequest::Kill { package, pid });
                 return;
             }
             Reply::PackageReset { package, dropped } => {
@@ -1517,6 +1546,12 @@ impl SystemServer {
             }
         }
         self.changed.notify_all();
+    }
+
+    /// Tells the system server how an app's process ended, for its exit
+    /// record.
+    pub fn process_exit(&self, r: &crate::apps::ExitReport) -> io::Result<()> {
+        self.send(&crate::exits::process_exit_line(r))
     }
 
     /// An app's process ended. A launch still waiting for its activity
@@ -1995,21 +2030,26 @@ mod tests {
             );
         }
         assert_eq!(
-            parse_reply("@andruna stop-process org.example.app 4242"),
-            Some(Reply::StopProcess {
+            parse_reply("@andruna kill-process org.example.app 4242 idle"),
+            Some(Reply::KillProcess {
                 package: "org.example.app".into(),
                 pid: 4242,
+                reason: "idle".into(),
             })
         );
+        assert!(parse_reply("@andruna kill-process a.b 7 package-changed").is_some());
         for bad in [
             "@andruna start-process org.example.app",
             "@andruna start-process org.example.app activity",
             "@andruna start-process ..\\x broadcast",
             "@andruna start-process a.b broadcast extra",
-            "@andruna stop-process org.example.app",
-            "@andruna stop-process org.example.app -1",
-            "@andruna stop-process ..\\x 7",
-            "@andruna stop-process a.b 7 extra",
+            "@andruna kill-process org.example.app",
+            "@andruna kill-process org.example.app 7",
+            "@andruna kill-process org.example.app -1 idle",
+            "@andruna kill-process org.example.app 7 because",
+            "@andruna kill-process ..\\x 7 idle",
+            "@andruna kill-process a.b 7 idle extra",
+            "@andruna stop-process org.example.app 7",
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
         }

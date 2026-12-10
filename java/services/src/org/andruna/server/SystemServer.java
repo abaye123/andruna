@@ -50,7 +50,8 @@ public final class SystemServer {
         control.addRemovalListener(control::forgetInstaller);
         ActivityTaskManagerService atm = new ActivityTaskManagerService(control);
         Map<String, Binder> s = new LinkedHashMap<>();
-        s.put(PackageManagerService.NAME, new PackageManagerService(packages, control));
+        PackageManagerService pm = new PackageManagerService(packages, control);
+        s.put(PackageManagerService.NAME, pm);
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
         s.put(AppOpsService.NAME, new AppOpsService(packages));
         s.put(UserManagerService.NAME, new UserManagerService());
@@ -138,6 +139,33 @@ public final class SystemServer {
                 new SettingsProvider(control, androidIds));
         AppServices appServices = new AppServices(packages);
         am.setAppServices(appServices);
+        // Why app processes ended, kept across runs in the system server's
+        // data, forgotten when the package is uninstalled (ADR 0187).
+        ExitRecords exits = new ExitRecords(new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "exits.bin"),
+                am::importanceOf);
+        am.setExitRecords(exits);
+        control.setExitRecords(exits);
+        control.addRemovalListener(pkg -> java.util.Map.of("exits", exits.forgetPackage(pkg)));
+        // ACTION_PACKAGE_CHANGED, and the end of a changed package's process.
+        EnabledSettings enabled = pm.enabledSettings();
+        enabled.setActivities(new EnabledSettings.Activities() {
+            @Override
+            public void endPackage(String packageName) {
+                am.endPackage(packageName);
+            }
+
+            @Override
+            public void broadcast(android.content.Intent intent,
+                    java.util.Collection<String> onlyPackages) {
+                am.broadcasts().send(intent, null, null, 0, null, null, null, false,
+                        Process.SYSTEM_UID, Packages.FRAMEWORK, onlyPackages);
+            }
+        });
+        control.addRemovalListener(pkg -> {
+            enabled.forgetPackage(pkg);
+            return java.util.Map.of();
+        });
         // The accounts are kept by sysd (ADR 0181).
         s.put(AccountManagerService.NAME,
                 new AccountManagerService(control, am::sendSystemBroadcast));
