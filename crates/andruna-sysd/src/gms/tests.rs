@@ -353,6 +353,69 @@ fn an_app_reads_only_the_tokens_issued_for_it() {
 }
 
 #[test]
+fn a_token_that_ended_is_dropped_also_from_the_file() {
+    let f = fixture("expiry");
+    add(&f.google).unwrap();
+    let (a, microg) = (caller(APP_A), caller(MICROG_PACKAGE));
+    let kept = |package: &str| {
+        f.google
+            .store
+            .with(|m| {
+                let n = m
+                    .values()
+                    .flat_map(|e| e.tokens.keys())
+                    .filter(|(p, _)| p == package)
+                    .count();
+                (n, false)
+            })
+            .unwrap()
+    };
+    // microG keeps a token, then its end as user data of the account.
+    let ends = |at: String| {
+        call(
+            &f.google,
+            &microg,
+            account::Request::Set {
+                account: account(),
+                key: "EXP.oauth2:email".into(),
+                value: Some(Secret::from(at.as_str())),
+            },
+        )
+        .unwrap();
+    };
+    set_token(&f.google, &microg, APP_A, "ya29.MADE-UP-1").unwrap();
+    ends((now_s() + 3600).to_string());
+    assert!(value(token(&f.google, &a, APP_A)).is_some());
+    ends((now_s() - 1).to_string());
+    assert_eq!(value(token(&f.google, &a, APP_A)), None);
+    assert_eq!(kept(APP_A), 0);
+    // The next token is not judged by the end of the last one.
+    set_token(&f.google, &microg, APP_A, "ya29.MADE-UP-2").unwrap();
+    assert_eq!(
+        value(token(&f.google, &a, APP_A)),
+        Some(b"ya29.MADE-UP-2".to_vec())
+    );
+    // An end that is not a number is none.
+    ends("soon".into());
+    assert!(value(token(&f.google, &a, APP_A)).is_some());
+    // Keeping another token drops the ones that ended.
+    ends("1".into());
+    call(
+        &f.google,
+        &microg,
+        account::Request::SetToken {
+            account: account(),
+            token_type: "another type".into(),
+            package: APP_B.into(),
+            token: Some(Secret::from("ya29.MADE-UP-3")),
+        },
+    )
+    .unwrap();
+    assert_eq!((kept(APP_A), kept(APP_B)), (0, 1));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
 fn signing_out_removes_the_account_tokens_and_check_in_state() {
     let f = fixture("signout");
     add(&f.google).unwrap();

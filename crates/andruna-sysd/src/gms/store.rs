@@ -46,6 +46,42 @@ pub struct Entry {
     pub tokens: BTreeMap<(String, String), Secret>,
 }
 
+/// microG keeps the end of a scoped token's life as user data of the
+/// account, under this prefix and the token type: seconds since 1970.
+const EXPIRY: &str = "EXP.";
+
+impl Entry {
+    /// Whether the token of `token_type` ended at `now` (seconds since
+    /// 1970). One without a kept (or readable) end has none.
+    fn expired(&self, token_type: &str, now: u64) -> bool {
+        self.user_data
+            .get(&format!("{EXPIRY}{token_type}"))
+            .and_then(|v| std::str::from_utf8(v.expose()).ok()?.trim().parse().ok())
+            .is_some_and(|end: u64| end <= now)
+    }
+
+    /// Keeps a new token. The end kept for the one it replaces goes with
+    /// it: microG writes the new one's end right after.
+    pub fn set_token(&mut self, package: String, token_type: String, token: Secret) {
+        self.user_data.remove(&format!("{EXPIRY}{token_type}"));
+        self.tokens.insert((package, token_type), token);
+    }
+
+    /// Forgets the tokens that ended. Returns whether there were any.
+    pub fn drop_expired(&mut self, now: u64) -> bool {
+        let gone: Vec<(String, String)> = self
+            .tokens
+            .keys()
+            .filter(|(_, t)| self.expired(t, now))
+            .cloned()
+            .collect();
+        for k in &gone {
+            self.tokens.remove(k);
+        }
+        !gone.is_empty()
+    }
+}
+
 impl std::fmt::Debug for Entry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Entry")

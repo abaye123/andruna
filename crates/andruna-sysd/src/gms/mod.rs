@@ -148,6 +148,13 @@ pub struct GoogleServices {
     accounts_changed: Mutex<Option<Sink>>,
 }
 
+/// The time as microG keeps a token's end: seconds since 1970.
+fn now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn error(code: ErrorCode, message: impl Into<String>) -> Reply {
     Reply::error(code, message)
 }
@@ -671,11 +678,12 @@ impl GoogleServices {
                         "an app reads only the tokens issued for it",
                     );
                 }
-                match self.store.with(|a| {
-                    let v = a
-                        .get(&account)
-                        .map(|e| e.tokens.get(&(package, token_type)).cloned());
-                    (v, false)
+                match self.store.with(|a| match a.get_mut(&account) {
+                    None => (None, false),
+                    Some(e) => {
+                        let dropped = e.drop_expired(now_s());
+                        (Some(e.tokens.get(&(package, token_type)).cloned()), dropped)
+                    }
                 }) {
                     Ok(Some(v)) => answer(account::Response::Value(v)),
                     Ok(None) => error(ErrorCode::NotFound, "no such account"),
@@ -703,13 +711,11 @@ impl GoogleServices {
                 match self.store.with(|a| match a.get_mut(&account) {
                     None => (false, false),
                     Some(e) => {
-                        let key = (package, token_type);
+                        e.drop_expired(now_s());
                         match token {
-                            Some(t) => {
-                                e.tokens.insert(key, t);
-                            }
+                            Some(t) => e.set_token(package, token_type, t),
                             None => {
-                                e.tokens.remove(&key);
+                                e.tokens.remove(&(package, token_type));
                             }
                         }
                         (true, true)
