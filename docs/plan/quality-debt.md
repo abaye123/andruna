@@ -846,13 +846,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: a sysd control line for the task's label and icon (PNG),
   applied with the compositor's `set_title` and `WM_SETICON`.
   (java/services ActivityClientController, p6-services-missing-calls)
-- **Requested orientation not applied** - `setRequestedOrientation` is
-  recorded (and `getRequestedOrientation` answers it) but the window never
-  changes for it; a non-resizable activity keeps the letterbox chosen at
-  launch from its manifest. Proper: re-letterbox a non-resizable task's
-  window when its top activity requests the other orientation, as
-  Android's size compatibility mode does. (ActivityClientController,
-  p6-services-missing-calls)
 - **Running components disabled with `DONT_KILL_APP`** - the state is
   honored by the next query, start, bind and broadcast, but an activity,
   a service or a provider of the disabled component that already runs

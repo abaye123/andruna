@@ -647,6 +647,27 @@ Findings and corrections:
 - Tests: `tests/window-activity` and `window_activity.rs`, both owners.
 - Debts closed: "Requested orientation not applied".
 
+**Built.** Findings and corrections:
+
+- **The window's attributes come from one activity**: the topmost one that
+  does not finish and is opaque or asks for a fixed orientation
+  (`Lifecycle.shaping`). A translucent activity without a wish, or one
+  that asks for `behind`, leaves the window as the one below has it, with
+  its size limits as well.
+- An activity that comes back asks for its window before it resumes when
+  another one changed it, so it resumes once, with the right
+  configuration.
+- **A window the app owns now answers.** sysd used to answer with the
+  layout from before the request, so an activity whose manifest asks for
+  an orientation was created with the wrong configuration and relaunched
+  at once. The compositor now always follows `SetActivity` with a
+  configuration, and that is the answer.
+- **A window still at its preset's size did turn** with an activity that
+  asked for the other orientation. It does so only until the app's first
+  frame now: a landscape game still opens landscape.
+- `locked`, `sensor` and the like count as no request: the user decides
+  the window's shape.
+
 ### Stage 3: One start path
 
 - Files: new `ActivityStarts.java` (plain Java decision table over a
@@ -810,7 +831,7 @@ Each stage edits the entries it closes in
 | App services without process priorities | 7, 8 | Isolated instances, to 10 |
 | Process exit records (closed) | 5 | |
 | Component state changes without `DONT_KILL_APP` (closed) | 5 | Ending a running component disabled with the flag; enabling an app that disabled itself |
-| Requested orientation not applied | 2b | |
+| Requested orientation not applied (closed) | 2b | |
 | Handoff details: pausing the caller (closed) | 2 | Domain verification and the denylist are not part of this plan |
 
 ## 6. Questions for the maintainer
