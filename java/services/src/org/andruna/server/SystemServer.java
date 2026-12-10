@@ -61,6 +61,7 @@ public final class SystemServer {
         s.put(ProxyService.NAME, new ProxyService());
         s.put(PowerManagerService.NAME, new PowerManagerService(control));
         s.put(ThermalService.NAME, new ThermalService());
+        s.put(RestrictionsService.NAME, new RestrictionsService(control));
         s.put(WebViewUpdateService.NAME, new WebViewUpdateService());
         s.put(WifiService.NAME, new WifiService(control));
         // TrafficStats and NetworkStatsManager (ADR 0155).

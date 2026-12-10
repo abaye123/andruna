@@ -68,6 +68,7 @@ INTERFACES = [
     "android.content.pm.ILauncherApps",
     "android.os.IPowerManager",
     "android.os.IThermalService",
+    "android.content.IRestrictionsManager",
     "android.os.IDeviceIdleController",
     "android.app.job.IJobScheduler",
     "android.content.IClipboard",
