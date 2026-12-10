@@ -1102,6 +1102,8 @@ struct State {
     views: HashMap<u64, Vec<Option<Vec<u8>>>>,
     /// The last `package-reset` answer per package.
     reset: HashMap<String, String>,
+    /// The granted permissions last sent per package.
+    granted: HashMap<String, Vec<String>>,
 }
 
 /// At most this many bytes of control lines wait for the system server
@@ -1690,7 +1692,23 @@ impl SystemServer {
         rationale: &[String],
         ops: &[String],
     ) -> io::Result<()> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .granted
+            .insert(package.to_string(), granted.to_vec());
         self.send(&package_line(package, uid, granted, rationale, ops))
+    }
+
+    /// Whether the system server was told other granted permissions of
+    /// `package` than `granted`; false for a package it does not know.
+    pub fn grants_changed(&self, package: &str, granted: &[String]) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .granted
+            .get(package)
+            .is_some_and(|told| told != granted)
     }
 
     /// Sends the curated installer list (ADR 0174).
@@ -1718,6 +1736,13 @@ impl SystemServer {
             .unwrap_or_else(|e| e.into_inner())
             .reset
             .remove(package);
+        if removed {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .granted
+                .remove(package);
+        }
         self.send(&package_reset_line(package, removed))
     }
 

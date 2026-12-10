@@ -495,6 +495,27 @@ impl Supervisor {
         {
             warn!("package_reset_failed", package = package, error = e);
         }
+        if removed {
+            self.announce_changed_grants();
+        }
+    }
+
+    /// Tells the running system server about the packages whose granted
+    /// permissions changed with another package: one that declares a
+    /// permission they request was installed, updated or removed (ADR
+    /// 0196).
+    fn announce_changed_grants(&self) {
+        let Some(server) = self.system_server() else {
+            return;
+        };
+        for name in self.store.names() {
+            if let Ok(Some(p)) = self.store.get(&name)
+                && server.grants_changed(&name, &p.permissions)
+            {
+                info!("grants_changed", package = name);
+                self.announce_package(&name);
+            }
+        }
     }
 
     /// Waits until an activity of `package` resumed after its last start.
@@ -1354,13 +1375,15 @@ impl Supervisor {
         let Some(server) = self.system_server() else {
             return false;
         };
-        server
+        let announced = server
             .package_changed(package)
             .and_then(|_| self.announce_new_package(&server, package))
             .unwrap_or_else(|e| {
                 warn!("announce_failed", package = package, error = e);
                 false
-            })
+            });
+        self.announce_changed_grants();
+        announced
     }
 
     /// Tells `server` about `package` as at its start: its code directory
