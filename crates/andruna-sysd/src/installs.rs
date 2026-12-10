@@ -163,6 +163,10 @@ impl Installs {
                 let running = |p: &str| work.supervisor.host_pid(p).is_some();
                 let resp =
                     crate::pkg::install_observed(&work.store, &work.paths, &running, &observer);
+                // Before the client hears of it: it may start the app.
+                if let Response::Installed(o) = &resp {
+                    work.supervisor.package_installed(&o.package);
+                }
                 installs.update(id, |job| job.result = Some((resp, Instant::now())));
                 work.activity.connection_closed();
             });

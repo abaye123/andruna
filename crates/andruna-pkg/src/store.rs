@@ -625,6 +625,18 @@ impl Store {
         self.lock().get(package).cloned()
     }
 
+    /// Whether `package` is only part of an app: installed without splits
+    /// while its base APK requires some. An install refuses that now
+    /// ([`Code::MissingSplits`]); releases before 0.1.0-alpha.3 did not,
+    /// and what they installed stays.
+    pub fn lacks_required_splits(&self, package: &str) -> bool {
+        self.get(package).is_some_and(|r| {
+            r.splits.is_empty()
+                && apk::manifest_of(&self.app_dir(package).join("base.apk"))
+                    .is_ok_and(|m| m.split_required || !m.required_split_types.is_empty())
+        })
+    }
+
     /// Changes a package's runtime permission state (ADR 0134) and writes
     /// the database; returns the new record. `f` returns whether it
     /// changed anything (nothing is written otherwise).

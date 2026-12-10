@@ -155,7 +155,11 @@ pub fn install(ctx: &Context, raw: &[String]) -> Response {
         Err(r) => return *r,
     };
     let running = |p: &str| ctx.supervisor.host_pid(p).is_some();
-    install_observed(&ctx.store, &paths, &running, &NoObserver)
+    let resp = install_observed(&ctx.store, &paths, &running, &NoObserver);
+    if let Response::Installed(o) = &resp {
+        ctx.supervisor.package_installed(&o.package);
+    }
+    resp
 }
 
 /// Installs `paths`, reporting to `observer` (which may cancel), and
@@ -177,6 +181,8 @@ pub fn install_observed(
                 package = r.record.package,
                 version_code = r.record.version_code,
                 updated = r.updated,
+                abi = r.record.abi.as_deref().unwrap_or("none"),
+                splits = r.record.splits.join(","),
                 compile = r.compile.as_str(),
                 compile_detail = r.compile.message(),
                 shortcuts = r.shortcuts,

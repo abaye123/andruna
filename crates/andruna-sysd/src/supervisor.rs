@@ -1269,16 +1269,29 @@ impl Supervisor {
     /// are shown: after a switch, and after sysd installed or updated them
     /// while the system server ran.
     pub fn announce_microg(&self) {
-        let Some(server) = self.system_server() else {
-            return;
-        };
         for p in [crate::microg::GMS, crate::microg::VENDING] {
-            match self.announce_new_package(&server, p) {
-                Ok(true) => info!("microg_announced", package = p),
-                Ok(false) => {}
-                Err(e) => warn!("announce_failed", package = p, error = e),
+            if self.package_installed(p) {
+                info!("microg_announced", package = p);
             }
         }
+    }
+
+    /// Tells the running system server that `package` was installed or
+    /// updated: it drops what it read from the APKs that were there before
+    /// (their splits, components and native ABI) and learns the package as
+    /// at its start. A system server started later reads the new files
+    /// anyway. Returns whether the package was announced.
+    pub fn package_installed(&self, package: &str) -> bool {
+        let Some(server) = self.system_server() else {
+            return false;
+        };
+        server
+            .package_changed(package)
+            .and_then(|_| self.announce_new_package(&server, package))
+            .unwrap_or_else(|e| {
+                warn!("announce_failed", package = package, error = e);
+                false
+            })
     }
 
     /// Tells `server` about `package` as at its start: its code directory
@@ -1843,6 +1856,11 @@ impl Supervisor {
                 ErrorCode::HostStartFailed,
                 format!("{} is missing", self.config.exe.display()),
             ));
+        }
+        // Such an app may run or may miss its native libraries: it is
+        // started, and the log says why a crash report is expected.
+        if self.store.lacks_required_splits(package) {
+            warn!("package_incomplete", package = package, missing = "splits");
         }
         match (&pkg.launch, self.framework()) {
             (Launchable::Framework, Some(fw)) => {

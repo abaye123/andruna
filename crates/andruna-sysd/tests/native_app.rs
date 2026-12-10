@@ -15,6 +15,12 @@
 //! queue to the main thread's looper. The test checks the events in sysd's
 //! log and the window's color in a screenshot.
 //!
+//! The same apps also run as an app bundle's APK set, made here from the
+//! APKs: a base APK without native libraries and a config split for the ABI
+//! that holds them, extracted at install or mapped from the split. One set
+//! replaces its base APK alone, installed and started before, while the
+//! system server runs: what it read from the old files must not stay.
+//!
 //! Needs what crates/andruna-sysd/tests/window_activity.rs needs; skipped
 //! without it unless `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
@@ -23,6 +29,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use andruna_compositor::sys::{inject, win};
+use andruna_ipc::proto::Response;
+use andruna_pkg::testkit::apk::ApkSpec;
+use andruna_pkg::testkit::sign::{KeyKind, SignConfig, TestKey, sign};
+use andruna_pkg::testkit::zipw::ZipEntry;
+use andruna_pkg::zip::{Archive, STORED};
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
@@ -86,6 +97,109 @@ struct Case {
     /// The installed ABI and its directory under lib/.
     abi: &'static str,
     isa: &'static str,
+    set: Set,
+}
+
+/// How a case's APK is installed.
+#[derive(Clone, Copy, PartialEq)]
+enum Set {
+    /// As it is.
+    Whole,
+    /// As a base APK and a config split with its native libraries.
+    Split,
+    /// The base APK alone first, then the whole set over it.
+    SplitAfterBase,
+}
+
+impl Case {
+    /// The case's name, for `ANDRUNA_NATIVE_APP_ONLY` and the output.
+    fn name(&self) -> String {
+        match self.set {
+            Set::Whole => self.apk.to_string(),
+            Set::Split => format!("{} split", self.apk),
+            Set::SplitAfterBase => format!("{} split after base", self.apk),
+        }
+    }
+}
+
+/// Makes the APK set an app bundle gives for `apk`: `base.apk`, everything
+/// but the native libraries, and `config.<abi>` with them, stored as they
+/// were (page aligned when they are mapped). Both signed with one new key.
+fn split_set(apk: &Path, package: &str, abi: &str, dir: &Path) -> Vec<PathBuf> {
+    let bytes = std::fs::read(apk).unwrap();
+    let archive = Archive::parse(&bytes).unwrap();
+    let mut base = Vec::new();
+    let mut libs = Vec::new();
+    for e in archive.entries() {
+        let data = archive.read(e).unwrap().into_owned();
+        let lib = e.name.starts_with("lib/");
+        let entry = if e.method == STORED {
+            ZipEntry::stored(&e.name, data).align(if lib { 4096 } else { 4 })
+        } else {
+            ZipEntry::deflated(&e.name, data)
+        };
+        if lib { &mut libs } else { &mut base }.push(entry);
+    }
+    assert!(!libs.is_empty(), "{} has native libraries", apk.display());
+    let mut of = ApkSpec::new(package);
+    of.version_code = 1;
+    of.target_sdk = 36;
+    let mut split = ApkSpec::split_of(&of, &format!("config.{}", abi.replace('-', "_")));
+    split.extra = libs;
+    let key = SignConfig::new(TestKey::generate(KeyKind::P256, "native app split"));
+    let files = [
+        ("base.apk", sign(&base, &key)),
+        ("split.apk", split.build(&key)),
+    ];
+    std::fs::create_dir_all(dir).unwrap();
+    files
+        .into_iter()
+        .map(|(name, bytes)| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        })
+        .collect()
+}
+
+/// sysd's log from byte `from`: the lines of this run of a package.
+fn log_since(file: &Path, from: usize) -> String {
+    let log = std::fs::read(file).unwrap_or_default();
+    String::from_utf8_lossy(log.get(from..).unwrap_or_default()).into_owned()
+}
+
+fn log_len(file: &Path) -> usize {
+    std::fs::metadata(file).map_or(0, |m| m.len() as usize)
+}
+
+/// Installs `paths` as a client's `BeginInstall` does.
+fn install_as_client(
+    store: &Arc<andruna_pkg::store::Store>,
+    supervisor: &Arc<Supervisor>,
+    paths: &[PathBuf],
+) {
+    let installs = Arc::new(andruna_sysd::installs::Installs::default());
+    let owner = std::process::id();
+    let begun = installs.begin(
+        owner,
+        andruna_sysd::installs::Work {
+            store: store.clone(),
+            supervisor: supervisor.clone(),
+            activity: Arc::new(Activity::new(Duration::from_secs(3600))),
+            paths: paths.to_vec(),
+        },
+    );
+    let Response::InstallBegun { install } = begun else {
+        panic!("the install begins: {begun:?}");
+    };
+    let mut seen = 0;
+    loop {
+        match installs.wait(owner, install, seen, 1000) {
+            Response::InstallProgress(p) => seen = p.seq,
+            Response::Installed(_) => return,
+            other => panic!("the install succeeds: {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -123,6 +237,7 @@ fn native_libraries_jni_and_native_activity() {
             extracted: true,
             abi: "x86_64",
             isa: "x86_64",
+            set: Set::Whole,
         },
         Case {
             apk: "native-mapped.apk",
@@ -131,22 +246,42 @@ fn native_libraries_jni_and_native_activity() {
             extracted: false,
             abi: "x86_64",
             isa: "x86_64",
+            set: Set::Whole,
+        },
+        Case {
+            apk: "native.apk",
+            package: "org.andruna.nativeapp",
+            path: "/data/app/org.andruna.nativeapp/lib/x86_64/libnativetest.so",
+            extracted: true,
+            abi: "x86_64",
+            isa: "x86_64",
+            set: Set::Split,
+        },
+        Case {
+            apk: "native-mapped.apk",
+            package: "org.andruna.nativeapp.mapped",
+            path: "/data/app/org.andruna.nativeapp.mapped/split_config.x86_64.apk!/lib/x86_64/libnativetest.so",
+            extracted: false,
+            abi: "x86_64",
+            isa: "x86_64",
+            set: Set::Split,
         },
     ];
     // On x64 also the app with arm64 libraries only (lib/arm64-v8a): they
     // run through the arm64 translator (andruna-xlate, ADR 0118).
-    let arm64 = Case {
+    let arm64 = [Set::Whole, Set::Split, Set::SplitAfterBase].map(|set| Case {
         apk: "native-arm64.apk",
         package: "org.andruna.nativeapp.arm64",
         path: "/data/app/org.andruna.nativeapp.arm64/lib/arm64/libnativetest.so",
         extracted: true,
         abi: "arm64-v8a",
         isa: "arm64",
-    };
+        set,
+    });
     let cases: Vec<&Case> = cases
         .iter()
-        .chain(cfg!(target_arch = "x86_64").then_some(&arm64))
-        .filter(|c| std::env::var("ANDRUNA_NATIVE_APP_ONLY").map_or(true, |only| only == c.apk))
+        .chain(arm64.iter().filter(|_| cfg!(target_arch = "x86_64")))
+        .filter(|c| std::env::var("ANDRUNA_NATIVE_APP_ONLY").map_or(true, |only| only == c.name()))
         .collect();
     // One log for the process (the logger is set up once); each case has
     // a root of its own and reads its package's lines.
@@ -229,15 +364,44 @@ fn run_case(
     let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(r"..\..\tests\native-app")
         .join(case.apk);
+    let apks = match case.set {
+        Set::Whole => vec![apk],
+        Set::Split | Set::SplitAfterBase => {
+            split_set(&apk, case.package, case.abi, &root.join("apks"))
+        }
+    };
+    let name = case.name();
+    if case.set == Set::SplitAfterBase {
+        // Part of the app only, as earlier releases installed it: its
+        // library is not there. Then the whole set, over it.
+        let from = log_len(log_file);
+        install_as_client(&store, &supervisor, &apks[..1]);
+        assert_eq!(store.get(case.package).expect("installed").abi, None);
+        supervisor.start(case.package).expect("start");
+        let end = Instant::now() + Duration::from_secs(180);
+        let failed = || {
+            events(&log_since(log_file, from), case.package)
+                .iter()
+                .any(|e| e.starts_with("native-app: load failed"))
+        };
+        while !failed() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(failed(), "the base APK alone has no native library");
+        let _ = supervisor.stop(case.package);
+        while supervisor.host_pid(case.package).is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     let t_install = Instant::now();
-    let report = store.install(&[apk]).expect("install");
+    install_as_client(&store, &supervisor, &apks);
     println!(
-        "{}: installed in {:.0} ms",
-        case.apk,
+        "{name}: installed in {:.0} ms",
         t_install.elapsed().as_secs_f64() * 1000.0
     );
-    assert_eq!(report.record.package, case.package);
-    assert_eq!(report.record.abi.as_deref(), Some(case.abi));
+    let record = store.get(case.package).expect("installed");
+    assert_eq!(record.abi.as_deref(), Some(case.abi));
+    assert_eq!(record.splits.len(), apks.len() - 1);
     let lib = store
         .app_dir(case.package)
         .join("lib")
@@ -252,6 +416,7 @@ fn run_case(
     );
 
     let t = Instant::now();
+    let from = log_len(log_file);
     supervisor.start(case.package).expect("start");
     let want_exact = [
         "native-app: JNI_OnLoad",
@@ -290,7 +455,7 @@ fn run_case(
     let mut seen = Vec::new();
     let mut done = false;
     while t.elapsed() < Duration::from_secs(180) {
-        let log = std::fs::read_to_string(log_file).unwrap_or_default();
+        let log = log_since(log_file, from);
         seen = events(&log, case.package);
         done = want_exact.iter().all(|w| seen.iter().any(|e| e == w))
             && want_prefix
@@ -338,8 +503,7 @@ fn run_case(
         }
     }
     println!(
-        "{}: start to all events {:.0} ms",
-        case.apk,
+        "{name}: start to all events {:.0} ms",
         t.elapsed().as_secs_f64() * 1000.0
     );
     // The NativeActivity's part first (it does not depend on the JNI
@@ -354,8 +518,7 @@ fn run_case(
             .all(|w| seen.iter().any(|e| e.starts_with(w.as_str())));
     assert!(
         activity_done,
-        "{}: missing NativeActivity events; seen {seen:#?}",
-        case.apk
+        "{name}: missing NativeActivity events; seen {seen:#?}"
     );
 
     // The NativeActivity's window shows its clear color.
@@ -389,12 +552,9 @@ fn run_case(
     const WM_KEYUP: u32 = 0x101;
     let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
     let focused = || {
-        events(
-            &std::fs::read_to_string(log_file).unwrap_or_default(),
-            case.package,
-        )
-        .iter()
-        .any(|e| e == "native-activity: focus 1")
+        events(&log_since(log_file, from), case.package)
+            .iter()
+            .any(|e| e == "native-activity: focus 1")
     };
     let end = Instant::now() + Duration::from_secs(20);
     while !focused() && Instant::now() < end {
@@ -407,10 +567,7 @@ fn run_case(
     inject::post(hwnd, WM_KEYUP, 0x41, inject::key_lparam(0x1E, false)).unwrap();
     let end = Instant::now() + Duration::from_secs(20);
     let key_seen = loop {
-        let seen = events(
-            &std::fs::read_to_string(log_file).unwrap_or_default(),
-            case.package,
-        );
+        let seen = events(&log_since(log_file, from), case.package);
         if seen.iter().any(|e| e == "native-activity: key 29 down (1)") {
             break true;
         }
@@ -421,13 +578,12 @@ fn run_case(
     };
     assert!(key_seen, "the key reached the native input queue");
     println!(
-        "{}: key to native code in {:.0} ms",
-        case.apk,
+        "{name}: key to native code in {:.0} ms",
         t_key.elapsed().as_secs_f64() * 1000.0
     );
 
     // The JNI library's part.
-    assert!(done, "{}: missing events; seen {seen:#?}", case.apk);
+    assert!(done, "{name}: missing events; seen {seen:#?}");
     // The wifi service answers with the PC's adapter (ADR 0124): enabled
     // (3) with its address when connected, unknown (4) when present but not
     // connected, disabled (1) without one.
@@ -443,12 +599,11 @@ fn run_case(
     );
     assert!(
         seen.contains(&want_wifi),
-        "{}: no `{want_wifi}`; seen {seen:#?}",
-        case.apk
+        "{name}: no `{want_wifi}`; seen {seen:#?}"
     );
     // The app's partial wake lock kept the PC awake while it was held
     // (ADR 0123): sysd set the execution state, then cleared it.
-    let log = std::fs::read_to_string(log_file).unwrap_or_default();
+    let log = log_since(log_file, from);
     let awake: Vec<&str> = log
         .lines()
         .filter(|l| l.contains("event=power_awake"))
