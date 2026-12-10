@@ -9,6 +9,7 @@ LangString InstallVerb ${LANG_HEBREW} "התקנה עם Andruna"
 LangString RemoveDataQuestion ${LANG_HEBREW} "להסיר גם את אפליקציות Android שהתקנתם עם Andruna ואת הנתונים שלהן?$\r$\n$\r$\nבחרו 'לא' כדי לשמור אותן להתקנה הבאה של Andruna."
 LangString PreparingRuntime ${LANG_HEBREW} "מכינים את סביבת ההרצה של Android..."
 LangString PrepareRuntimeFailed ${LANG_HEBREW} "לא הצלחנו להכין עכשיו את סביבת ההרצה של Android. Andruna תכין אותה שוב כשהיא תופעל."
+LangString FilesInUse ${LANG_HEBREW} "חלק מהקבצים של Andruna נמצאים בשימוש, ולכן היא לא עודכנה. הגרסה הקיימת ממשיכה לפעול.$\r$\n$\r$\nסגרו את Andruna ואת האפליקציות שלה ונסו שוב."
 LangString TermsTitle ${LANG_HEBREW} "תנאי שימוש"
 ; The window title of the terms page (NSIS says "License Agreement" by default).
 LangString ^LicenseSubCaption ${LANG_HEBREW} ": תנאי שימוש"

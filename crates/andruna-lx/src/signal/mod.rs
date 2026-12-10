@@ -468,7 +468,7 @@ pub fn decode_exit_code(code: u32) -> ExitStatus {
 }
 
 /// Signals whose default action is "core".
-fn default_dumps_core(sig: i32) -> bool {
+pub fn default_dumps_core(sig: i32) -> bool {
     matches!(
         sig,
         SIGQUIT
@@ -505,10 +505,16 @@ pub fn terminate(sig: i32) -> ! {
 
 /// [`terminate`] for a fault: `ep` is the exception that raised it.
 pub(crate) fn terminate_after(sig: i32, ep: *mut EXCEPTION_POINTERS) -> ! {
-    use std::io::Write;
     if let Some(f) = ON_FATAL.get() {
         f(sig, ep);
     }
+    end_process(sig)
+}
+
+/// Ends the process as `sig` does, without the fatal hook: for the host
+/// when it has reported the end itself.
+pub fn end_process(sig: i32) -> ! {
+    use std::io::Write;
     let _ = writeln!(
         std::io::stderr(),
         "[andruna-lx] process terminated by signal {sig}"

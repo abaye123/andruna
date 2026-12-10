@@ -4,8 +4,13 @@
 //!   [`crate::tls::lazy_restore`]), the cache maintenance instructions
 //!   Windows does not allow at EL0 (arm64, [`emulate_cache_op`]), then
 //!   andruna-lx's signal delivery, then a crash report for faults in guest
-//!   code (object, offset, nearest `.symtab` symbol, frame-pointer walk),
-//!   since Windows debuggers know nothing about ELF.
+//!   code (object, offset, nearest `.symtab` symbol, the stack by
+//!   [`crate::stack`]), since Windows debuggers know nothing about ELF.
+//! - Aborts: a signal that ends the process without a fault is reported
+//!   with the stack that raised it, and after an fdsan error with the
+//!   history of the descriptor; so is `abort()` in host code, and an
+//!   allocation of the host that failed, with its size. Every report has
+//!   the memory state.
 //! - The last-chance filter: a fault no handler took (in practice a fault
 //!   in host code) is reported with its image and offset and ends the
 //!   process by the fault's signal, not by Windows Error Reporting.
@@ -34,6 +39,7 @@ use windows::Win32::System::Diagnostics::Debug::{
 };
 
 use crate::object::Object;
+use crate::stack;
 
 const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
 const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
@@ -46,6 +52,9 @@ struct Range {
     path: String,
     /// The GNU build id in hex, `none` when the object has none.
     build_id: String,
+    /// Address of `.eh_frame_hdr`; 0 when there is none, or when the code
+    /// is not this processor's.
+    eh_frame_hdr: u64,
     syms: Symbols,
 }
 
@@ -158,6 +167,11 @@ pub fn register(o: &Object, syms: Symbols) {
         name: o.name.clone(),
         path: o.path.clone(),
         build_id,
+        eh_frame_hdr: o
+            .headers
+            .find(crate::elf::PT_GNU_EH_FRAME)
+            .filter(|_| o.machine == crate::elf::EM_NATIVE)
+            .map_or(0, |p| o.addr(p.p_vaddr)),
         syms,
     });
     write_lldb_file(&r);
@@ -252,6 +266,15 @@ fn describe_with(addr: u64, full: bool) -> Option<String> {
     Some(s)
 }
 
+/// The `.eh_frame_hdr` address (0: none) of the guest object `addr` lies
+/// in; `None` outside guest objects.
+pub(crate) fn eh_frame_hdr(addr: u64) -> Option<u64> {
+    let r = RANGES.try_lock().ok()?;
+    r.iter()
+        .find(|o| addr >= o.base && addr < o.end)
+        .map(|o| o.eh_frame_hdr)
+}
+
 /// One frame of a crash report: a guest object, a host PE image, or
 /// `(host)` for an address in neither.
 fn describe_frame(addr: u64) -> String {
@@ -270,10 +293,20 @@ pub fn install_handler() {
         assert!(!h.is_null(), "AddVectoredExceptionHandler failed");
         // SAFETY: a valid filter that stays for the life of the process.
         unsafe { SetUnhandledExceptionFilter(Some(last_chance)) };
-        andruna_lx::signal::set_fatal_hook(|_sig, info| {
-            // SAFETY: lx passes null or the live records of the fault.
-            unsafe { crash_report(info) }
+        andruna_lx::signal::set_fatal_hook(|sig, info| {
+            if info.is_null() {
+                abort_report(sig);
+            } else {
+                // SAFETY: lx passes the live records of the fault.
+                unsafe { crash_report(info) }
+            }
         });
+        andruna_lx::fd_history::set_stack_hook(|| {
+            let s = stack::walk(stack::Regs::here());
+            s[guest_start(&s)..].iter().take(12).copied().collect()
+        });
+        andruna_xlate::set_no_memory_hook(|size| no_memory(size as usize));
+        host_abort::install();
     });
 }
 
@@ -340,10 +373,9 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) {
     let (rec, ctx) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
     let code = rec.ExceptionCode.0 as u32;
     #[cfg(target_arch = "x86_64")]
-    let (pc, fp) = (ctx.Rip, ctx.Rbp);
+    let pc = ctx.Rip;
     #[cfg(target_arch = "aarch64")]
-    // SAFETY: the ARM64 CONTEXT's named registers.
-    let (pc, fp) = (ctx.Pc, unsafe { ctx.Anonymous.Anonymous.Fp });
+    let pc = ctx.Pc;
     let fatal = matches!(
         code,
         0xC000_0005 | 0xC000_001D | 0xC000_0094 | 0xC000_00FD | 0xC000_0096
@@ -365,13 +397,20 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) {
                 },
                 rec.ExceptionInformation[1]
             );
+            if is_windows_status(rec.ExceptionInformation[1] as u64) {
+                let _ = writeln!(
+                    e,
+                    "[andruna-linker]   the address is a Windows status: a system call \
+                     instruction in the app's own code may have reached Windows"
+                );
+            }
         }
-        let _ = writeln!(e, "[andruna-linker]   #0 {pc:#x} {}", describe_frame(pc));
-        walk(&mut e, fp);
+        write_frames(&mut e, &stack::walk(stack::Regs::of(ctx)));
+        write_memory(&mut e);
     } else if fatal && tracing() {
         // A fault in host code (ANDRUNA_TRACE): the guest frames above it
         // are still worth seeing.
-        host_fault_report(rec, pc, fp);
+        host_fault_report(rec, ctx);
     }
 }
 
@@ -379,9 +418,10 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) {
 /// address accessed, the thread, and the frames above it.
 fn host_fault_report(
     rec: &windows::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
-    pc: u64,
-    fp: u64,
+    ctx: &windows::Win32::System::Diagnostics::Debug::CONTEXT,
 ) {
+    let regs = stack::Regs::of(ctx);
+    let pc = regs.pc;
     let code = rec.ExceptionCode.0 as u32;
     let mut e = std::io::stderr().lock();
     let _ = writeln!(
@@ -401,8 +441,181 @@ fn host_fault_report(
             rec.ExceptionInformation[1]
         );
     }
-    let _ = writeln!(e, "[andruna-linker]   #0 {pc:#x} {}", describe_frame(pc));
-    walk(&mut e, fp);
+    write_frames(&mut e, &stack::walk(regs));
+    write_memory(&mut e);
+}
+
+/// Whether `addr` is near a sign-extended NTSTATUS error of the system's
+/// own facility, such as 0xffffffffc0000005. A `syscall` instruction in an
+/// app's own library enters the Windows kernel, which answers that for most
+/// Linux calls; it is no Linux error (-4095 to -1), so the caller takes it
+/// for a result, for `mmap` an address (docs/plan/quality-debt.md, "System
+/// call instructions in app libraries").
+fn is_windows_status(addr: u64) -> bool {
+    addr >> 16 == 0xffff_ffff_c000
+}
+
+fn write_frames(e: &mut impl std::io::Write, frames: &[u64]) {
+    for (i, pc) in frames.iter().enumerate() {
+        let _ = writeln!(e, "[andruna-linker]   #{i} {pc:#x} {}", describe_frame(*pc));
+    }
+}
+
+fn write_memory(e: &mut impl std::io::Write) {
+    let _ = writeln!(
+        e,
+        "[andruna-linker]   memory: {}",
+        andruna_lx::mem::memory_state()
+    );
+}
+
+/// The index of the first guest frame: what is before it is the host's
+/// handling of the system call the stack was taken in. 0 without one.
+fn guest_start(frames: &[u64]) -> usize {
+    frames
+        .iter()
+        .position(|pc| crate::syscall::is_entry(pc.wrapping_sub(1)))
+        .map_or(0, |i| i + 1)
+        .min(frames.len())
+}
+
+/// The calling thread's id and name.
+fn thread() -> String {
+    let tid = andruna_lx::process::gettid();
+    let w = andruna_lx::process::windows_tid(tid as u32);
+    let name = andruna_lx::fs::proc::thread_name(w);
+    format!("{tid} ({})", String::from_utf8_lossy(&name))
+}
+
+/// The report of a signal that ends the process without a fault: an abort
+/// (a failed check, fdsan, an uncaught C++ exception), with the stack that
+/// raised it. Signals that are an ordinary end (`SIGKILL` to itself) get
+/// none.
+fn abort_report(sig: i32) {
+    if !andruna_lx::signal::default_dumps_core(sig)
+        || std::env::var_os("ANDRUNA_NO_CRASH_REPORT").is_some()
+    {
+        return;
+    }
+    let frames = stack::walk(stack::Regs::here());
+    let mut e = std::io::stderr().lock();
+    let _ = writeln!(
+        e,
+        "[andruna-linker] guest abort (signal {sig}) on thread {}",
+        thread()
+    );
+    write_frames(&mut e, &frames[guest_start(&frames)..]);
+    write_memory(&mut e);
+    let fd = FDSAN_FD.load(std::sync::atomic::Ordering::Relaxed);
+    if fd >= 0 {
+        write_fd_history(&mut e, fd);
+    }
+}
+
+/// What the process did with descriptor `fd` lately. Its lines are no
+/// `#n` frames: they are not the stack of the crash.
+fn write_fd_history(e: &mut impl std::io::Write, fd: i32) {
+    let all = andruna_lx::fd_history::of(fd);
+    if all.is_empty() {
+        let _ = writeln!(e, "[andruna-linker]   descriptor {fd}: no history");
+    }
+    for r in all.iter().rev().take(8).rev() {
+        let _ = writeln!(
+            e,
+            "[andruna-linker]   descriptor {fd}: {} {:.3} s before by thread {} ({})",
+            r.op.word(),
+            r.age().as_secs_f64(),
+            r.tid,
+            r.kind
+        );
+        for pc in &r.stack {
+            let _ = writeln!(e, "[andruna-linker]     at {pc:#x} {}", describe_frame(*pc));
+        }
+    }
+}
+
+/// The descriptor of the last fdsan error (-1: none).
+static FDSAN_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Takes a message of the guest's log: an fdsan error names the descriptor
+/// whose history the abort report that follows should have.
+pub(crate) fn note_log(message: &str) {
+    if let Some(fd) = fdsan_descriptor(message) {
+        FDSAN_FD.store(fd, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The descriptor an fdsan message is about: `fdsan: attempted to close
+/// file descriptor 5, expected ...`, `fdsan: failed to exchange ownership
+/// of file descriptor: fd 0 is owned by ...`.
+fn fdsan_descriptor(message: &str) -> Option<i32> {
+    let m = message.strip_prefix("fdsan: ")?;
+    let (_, m) = m.split_once("file descriptor")?;
+    let m = m.trim_start_matches(": fd").trim_start();
+    let end = m.find(|c: char| !c.is_ascii_digit()).unwrap_or(m.len());
+    m[..end].parse().ok()
+}
+
+/// Reports a failed allocation of the host's: the size asked for, the
+/// memory state and the stack. The caller still fails as it would. At most
+/// three times, since a caller may try again; not while it is already
+/// reporting one, since a report allocates too.
+pub fn no_memory(size: usize) {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    if COUNT.load(Ordering::Relaxed) >= 3 || BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    COUNT.fetch_add(1, Ordering::Relaxed);
+    let mut e = std::io::stderr().lock();
+    let _ = writeln!(
+        e,
+        "[andruna-linker] out of memory: {size} bytes asked for on thread {}",
+        andruna_lx::process::gettid()
+    );
+    write_memory(&mut e);
+    write_frames(&mut e, &stack::walk(stack::Regs::here()));
+    drop(e);
+    BUSY.store(false, Ordering::SeqCst);
+}
+
+/// The C runtime's `abort()` in host code (an uncaught C++ exception of
+/// the translator, a failed assertion of a library). It ends the process
+/// with a fast fail, which no handler in the process sees and which says
+/// nothing about where; its SIGABRT handler runs before that.
+mod host_abort {
+    const SIGABRT: i32 = 22;
+
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: unsafe extern "C" fn(i32)) -> usize;
+    }
+
+    pub fn install() {
+        // SAFETY: the C runtime's `signal` with a handler that stays.
+        unsafe { signal(SIGABRT, on_abort) };
+    }
+
+    unsafe extern "C" fn on_abort(_: i32) {
+        let _ = std::panic::catch_unwind(super::host_abort_report);
+        // As Linux would end it, not with the fast fail's status.
+        andruna_lx::signal::end_process(andruna_lx::linux::signal::SIGABRT)
+    }
+}
+
+fn host_abort_report() {
+    if std::env::var_os("ANDRUNA_NO_CRASH_REPORT").is_some() {
+        return;
+    }
+    let frames = stack::walk(stack::Regs::here());
+    let mut e = std::io::stderr().lock();
+    let _ = writeln!(
+        e,
+        "[andruna-linker] host abort (signal 6) on thread {}",
+        thread()
+    );
+    write_frames(&mut e, &frames);
+    write_memory(&mut e);
 }
 
 /// The last-chance filter: a fault no handler took (neither a guest signal
@@ -428,13 +641,8 @@ unsafe extern "system" fn last_chance(info: *const EXCEPTION_POINTERS) -> i32 {
         0xC000_0094 => SIGFPE,
         _ => return EXCEPTION_CONTINUE_SEARCH,
     };
-    #[cfg(target_arch = "x86_64")]
-    let (pc, fp) = (ctx.Rip, ctx.Rbp);
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: the ARM64 CONTEXT's named registers.
-    let (pc, fp) = (ctx.Pc, unsafe { ctx.Anonymous.Anonymous.Fp });
     if std::env::var_os("ANDRUNA_NO_CRASH_REPORT").is_none() {
-        host_fault_report(rec, pc, fp);
+        host_fault_report(rec, ctx);
     }
     andruna_lx::signal::terminate(sig)
 }
@@ -476,44 +684,6 @@ fn emulate_cache_op(ctx: &mut windows::Win32::System::Diagnostics::Debug::CONTEX
     }
     ctx.Pc += 4;
     true
-}
-
-/// Guest code keeps frame pointers (Android's default on both
-/// architectures); follows them while they look like stack frames.
-fn walk(e: &mut impl std::io::Write, mut fp: u64) {
-    for i in 1..32 {
-        if fp == 0 || fp & 7 != 0 {
-            break;
-        }
-        let Some((next, ret)) = read_frame(fp) else {
-            break;
-        };
-        let _ = writeln!(
-            e,
-            "[andruna-linker]   #{i} {ret:#x} {}",
-            describe_frame(ret)
-        );
-        if next <= fp {
-            break;
-        }
-        fp = next;
-    }
-}
-
-fn read_frame(fp: u64) -> Option<(u64, u64)> {
-    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
-    let mut mbi = MEMORY_BASIC_INFORMATION::default();
-    // SAFETY: queries the address space only.
-    let n = unsafe { VirtualQuery(Some(fp as *const _), &mut mbi, core::mem::size_of_val(&mbi)) };
-    if n == 0
-        || mbi.State != MEM_COMMIT
-        || mbi.Protect.0 & 0x66 == 0
-        || fp + 16 > mbi.BaseAddress as u64 + mbi.RegionSize as u64
-    {
-        return None;
-    }
-    // SAFETY: committed, readable memory (checked above).
-    unsafe { Some((*(fp as *const u64), *((fp + 8) as *const u64))) }
 }
 
 /// Function symbols of `.symtab` (not loaded at run time; read from the
@@ -752,6 +922,35 @@ mod tests {
                 .containing(off)
                 .map(|(start, name)| format!(" ({}+{:#x})", name, off - start));
             assert_eq!(new, old_lookup(&old, off), "at {off:#x}");
+        }
+    }
+
+    #[test]
+    fn windows_statuses_are_told_from_addresses() {
+        assert!(is_windows_status(0xffff_ffff_c000_0005));
+        assert!(is_windows_status(0xffff_ffff_c000_1005));
+        assert!(!is_windows_status(0xc000_0005));
+        assert!(!is_windows_status(0xffff_ffff_ffff_fff4));
+        assert!(!is_windows_status(0));
+    }
+
+    #[test]
+    fn fdsan_messages_name_their_descriptor() {
+        for (m, fd) in [
+            (
+                "fdsan: failed to exchange ownership of file descriptor: fd 0 is owned by \
+                 SocketImpl 0x3f99569, was expected to be unowned",
+                Some(0),
+            ),
+            (
+                "fdsan: attempted to close file descriptor 57, expected to be unowned, \
+                 actually owned by unique_fd 0x7ffe",
+                Some(57),
+            ),
+            ("fdsan: something else", None),
+            ("file descriptor 3", None),
+        ] {
+            assert_eq!(fdsan_descriptor(m), fd, "{m}");
         }
     }
 

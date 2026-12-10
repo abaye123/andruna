@@ -1216,6 +1216,20 @@ impl WindowManager {
         Some(c.focus(w).unwrap_or(false))
     }
 
+    /// Whether process `pid` of `package` has a task window, and since when
+    /// it shows something of the app (its first frame).
+    pub fn shown_since(&self, package: &str, pid: u32) -> Option<Option<Instant>> {
+        let g = self.state();
+        let mut mine = g
+            .tasks
+            .values()
+            .filter(|t| t.package == package && t.pid == Some(pid))
+            .map(|t| t.first_frame)
+            .peekable();
+        mine.peek()?;
+        Some(mine.flatten().min())
+    }
+
     /// Minimizes the package's window (its task moved to the back), without
     /// waiting for it: the handle is checked as for every other use, and
     /// the window's own thread does it. False when it has none.

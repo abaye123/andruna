@@ -143,6 +143,9 @@ pub fn record(b: &[u8]) {
         let Some((prio, tid, tag, msg)) = parse(b) else {
             return;
         };
+        if tag == b"libc" {
+            crate::debug::note_log(&String::from_utf8_lossy(msg));
+        }
         if prio < min_priority() {
             return;
         }

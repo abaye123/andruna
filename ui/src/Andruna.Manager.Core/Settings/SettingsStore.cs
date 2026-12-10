@@ -30,6 +30,12 @@ public sealed record ManagerSettings
     public AppTheme Theme { get; init; } = AppTheme.System;
 
     public LibraryView LibraryView { get; init; } = LibraryView.Grid;
+
+    /// <summary>Look for a newer version of Andruna by itself (ADR 0193). Downloading one is always asked about.</summary>
+    public bool AutoCheckUpdates { get; init; } = true;
+
+    /// <summary>A downloaded update the user chose to install "when Andruna closes" is installed then.</summary>
+    public bool AutoInstallUpdates { get; init; } = true;
 }
 
 /// <summary>

@@ -24,6 +24,7 @@ public sealed partial class SettingsPage : Page
             new WindowSizeStore(App.Paths.System),
             new CameraSettingsStore(App.Paths.System));
         Vm.ThemeChanged += (_, theme) => App.MainWindow?.ApplyTheme(theme);
+        Vm.UpdatesChanged += (_, settings) => App.Updates?.Follow(settings);
         InitializeComponent();
 
         // The service state stays current while the page is shown, and only then.
@@ -31,7 +32,33 @@ public sealed partial class SettingsPage : Page
         Unloaded += (_, _) => StopWatch();
     }
 
+    /// <summary>The navigation parameter that scrolls to the updates.</summary>
+    public const string UpdatesSection = "updates";
+
     public SettingsViewModel Vm { get; }
+
+    /// <summary>The updater's state (ADR 0193), or null in a copy that does not update itself.</summary>
+    public UpdateViewModel? Updates { get; } = App.Updates?.Vm;
+
+    public bool HasUpdates => Updates is not null;
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (e.Parameter is UpdatesSection)
+        {
+            if (IsLoaded)
+            {
+                ShowUpdates();
+            }
+            else
+            {
+                Loaded += (_, _) => ShowUpdates();
+            }
+        }
+    }
+
+    private void ShowUpdates() => UpdatesPanel.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = false });
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
@@ -76,6 +103,40 @@ public sealed partial class SettingsPage : Page
     }
 
     private void OnWindowClosed(object sender, WindowEventArgs args) => StopWatch();
+
+    /// <summary>The updater's calls wait for files and the network: never on the window's thread.</summary>
+    private static void RunUpdater(Func<Core.Updates.UpdateService, Task> act)
+    {
+        if (App.Updates?.Service is { } service)
+        {
+            _ = Task.Run(() => act(service));
+        }
+    }
+
+    private void OnUpdateCheckClick(object sender, RoutedEventArgs e) => RunUpdater(u => u.CheckNowAsync());
+
+    /// <summary>The question again: agreeing to a download is always given there.</summary>
+    private void OnUpdateDetailsClick(object sender, RoutedEventArgs e)
+    {
+        if (Updates?.Offer is { } release)
+        {
+            App.Updates?.AskDownload(release);
+        }
+    }
+
+    private void OnUpdatePauseClick(object sender, RoutedEventArgs e) => RunUpdater(u => u.PauseAsync());
+
+    private void OnUpdateResumeClick(object sender, RoutedEventArgs e) => RunUpdater(u => u.ResumeAsync());
+
+    private void OnUpdateResumeMeteredClick(object sender, RoutedEventArgs e) => RunUpdater(u => u.ResumeAsync(allowMetered: true));
+
+    private void OnUpdateCancelClick(object sender, RoutedEventArgs e) => RunUpdater(u => u.CancelAsync());
+
+    private void OnUpdateNowClick(object sender, RoutedEventArgs e) => App.Updates?.InstallNow();
+
+    private void OnUpdateAtCloseClick(object sender, RoutedEventArgs e) => RunUpdater(u => u.InstallAtCloseAsync(true));
+
+    private void OnUpdateNotAtCloseClick(object sender, RoutedEventArgs e) => RunUpdater(u => u.InstallAtCloseAsync(false));
 
     private void OnRestartClick(object sender, RoutedEventArgs e) => App.Restart();
 

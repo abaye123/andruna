@@ -430,8 +430,47 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **android.os.Debug** - `dumpNativeHeap`, `dumpNativeMallocInfo`,
   `getUnreachableMemory` unregistered; dmabuf, GPU and Binder transaction
   counters answer -1. Proper: debuggerd client and libmemunreachable.
-- **libunwindstack not built** - native crashes in apps have no native
-  frames. Proper: build it so crash reports are complete.
+- **libunwindstack not built** - the process's own crash reports (faults,
+  aborts, fdsan errors, host aborts) have native frames with build ids from
+  the loader's unwinder (crates/andruna-linker/src/stack.rs, ADR 0190).
+  What still has none is what asks libunwindstack inside the guest: the
+  native part of ART's thread dumps (ANR traces). The loader's unwinder
+  also ends at compiled Java code, which has neither `.eh_frame` in a
+  loaded object nor a frame pointer, so a native crash below a Java call
+  does not name the Java callers; and it does not follow translated arm64
+  frames (the translator prints its own pc and lr). Proper: build
+  libunwindstack, and read the frames of compiled code from the oat
+  file's method headers and those of translated code from the translator's
+  guest state.
+- **System call instructions in app libraries** - bionic's system calls go
+  through the loader (ADR 0016), but an x86_64 library of an app that
+  executes `syscall` itself enters the Windows kernel, which takes the
+  Linux number for one of its own. Measured on Windows 26300: number 9
+  (Linux `mmap`) answers 0xC0000005, sign-extended, which is not in
+  Linux's error range, so the caller takes 0xffffffffc0000005 for the
+  address and faults there. Reports #51, #59 and #69 have that address;
+  that their libraries do this is inferred, no APK was examined. Crash
+  reports now name the cause. Windows has no way to see such an
+  instruction before the kernel does. Proper, for the maintainer to
+  decide: make the instruction reach andruna-lx by replacing it when a
+  library is loaded or a mapping becomes executable. That changes app code
+  in memory, which libraries that check themselves will notice, can hit
+  bytes that are no instruction, and costs a scan of every library.
+  (crates/andruna-linker/src/debug.rs `is_windows_status`)
+- **Descriptor history without stacks** - crash reports after an fdsan
+  error list the last operations on the descriptor; only descriptors 0 to
+  2 have the stack of each, because taking one on every open and close
+  costs too much. Who made the first owner's claim is never known: bionic
+  records owners without a system call. Proper: a cheap frame capture at
+  the system call entry, and an ANDRUNA hook in bionic's
+  `android_fdsan_exchange_owner_tag`. (crates/andruna-lx/src/fd_history.rs)
+- **Fast fails without a stack** - `abort()` of the C runtime is reported
+  with its stack, but a raw `__fastfail` (Rust's abort after a panic that
+  cannot unwind, a security cookie check) ends the process without running
+  any of its code: the report has only the lines before it (the panic
+  message, a failed allocation with the memory state). Proper: sysd, or a
+  Windows Error Reporting runtime module, reads the stack from outside.
+  (crates/andruna-linker/src/debug.rs)
 - **Framework build stubs** - compile-only stubs (InlineMe, LoggingOnly,
   NoLogging, ChecksSdkIntAtLeast) and reproduced annotation processors in
   `aosp/framework/build.py`. Proper: build the real annotation libraries
@@ -1295,11 +1334,35 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the system server's answer to both are not run with the guest. Proper:
   a framework test that turns microG off and on while the system server
   runs and checks `PackageManager` from an app. (gms/microg-default)
-- **Google sign-in test that failed once** -
+- **Google sign-in tests with a race** -
   `gms::tests::a_sign_in_that_adds_the_account_stays_signed_in_when_the_screen_closes`
-  failed once in eight runs (2026-12-10, while other builds loaded the PC):
-  the sign-in's browser profile was still there 20 s after microG's screen
-  closed. Not investigated: the test or the product may miss the end of the
-  sign-in, and then its cookies stay on disk until the next sign-in.
-  Proper: find which, and make the deletion certain.
+  and `gms::tests::closing_microgs_screen_cancels_and_throws_the_profile_away`
+  fail often while other builds load the PC (2026-12-10). The tests close
+  the made-up screen right after the sign-in starts. The thread that
+  watches the screen may not have seen it open yet (it looks every 200 ms);
+  it then waits 60 s for it to open, and the tests wait 20 s. A person
+  cannot close the real screen that fast, so the product is not affected.
+  Proper: the tests wait until the watcher has asked whether the screen is
+  open and was told yes, before they close it.
   (crates/andruna-sysd/src/gms/tests.rs, crates/andruna-sysd/src/gms)
+- **What is open is guessed from processes** - the updater decides that no
+  app is open from the windows and processes of the install folder
+  (`InstalledWork`): a process of a package other than `android`, microG
+  and its store counts even without a window, because sysd's `Status`
+  counts microG as a host and does not say why a process lives. It errs on
+  the side of waiting: an app process that sysd keeps for speed (ADR 0187,
+  later stages) holds a waiting update back. The package of a process is
+  read from the display name of its AppContainer profile. Proper: a sysd
+  request that says which processes work for the user, from the process
+  ranking of ADR 0187. (ui/src/Andruna.Manager.Core/Updates/RunningWork.cs,
+  feature/auto-update, ADR 0193)
+- **An update downloads the whole installer** - about 410 MB for both
+  architectures, of which a PC needs one. Proper: an installer per
+  architecture for updates (about half), and later only what changed.
+  (feature/auto-update, ADR 0193)
+- **The updater's real path from release to release is not tested** -
+  tests cover the updater with stand-in installers and the installer with
+  stand-in programs; nothing updates a full Andruna with the guest to
+  another full build, with apps open and microG running. Proper: a step in
+  `tests/e2e/run.ps1` that installs one build, updates to a second with
+  `/UPDATE`, and runs an app after it. (feature/auto-update, ADR 0193)

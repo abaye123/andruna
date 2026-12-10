@@ -14,6 +14,7 @@ import android.os.Handler;
 import android.os.Process;
 import android.util.Log;
 
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 
@@ -54,7 +55,18 @@ public class MainActivity extends Activity {
                 System.exit(3);
                 break;
             case 1:
-                throw new IllegalStateException("thrown by the test");
+                // A handler of its own that logs a lot after the framework's
+                // report, as crash reporters in apps do.
+                Thread.UncaughtExceptionHandler last =
+                        Thread.getDefaultUncaughtExceptionHandler();
+                Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+                    for (int i = 0; i < 300; i++) {
+                        Log.e("ExitTest", "after the crash " + i);
+                    }
+                    last.uncaughtException(t, e);
+                });
+                throw new IllegalStateException("thrown by the test",
+                        new IOException("the cause in the test"));
             case 2:
                 // ART's handler puts the default action back and returns: a
                 // fault comes again by itself, a sent signal does not.
@@ -62,7 +74,9 @@ public class MainActivity extends Activity {
                 Process.sendSignal(Process.myPid(), 11);
                 break;
             case 3:
-                Process.killProcess(Process.myPid());
+                // Once the user has seen the app for a while.
+                new Handler().postDelayed(
+                        () -> Process.killProcess(Process.myPid()), 5_000);
                 break;
             case 10:
                 // First without ending the app, which hears of it itself.

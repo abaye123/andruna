@@ -82,6 +82,7 @@ use crate::errno::{Errno, SysResult};
 use crate::fd::OpenFile;
 use crate::linux::mman::*;
 use crate::sys::mem as os;
+pub use crate::sys::mem::{MemoryState, memory_state};
 use crate::util::lock;
 
 pub use file::{msync, release_views_of, sync_all};
@@ -2242,8 +2243,10 @@ mod tests {
         assert_eq!(read(f), 0);
         assert!(!lazy::is_lazy(f), "a small fixed mapping is committed");
         assert!(lazy::is_lazy(f + PAGE_SIZE));
-        munmap(a, len).unwrap();
-        assert!(!lazy::is_lazy(a) && !lazy::is_lazy(a + len - 1));
+        // Not the part unmapped above: a test on another thread may have
+        // it by now.
+        munmap(a, MIB).unwrap();
+        munmap(a + 2 * MIB + PAGE_SIZE, 2 * MIB - PAGE_SIZE).unwrap();
     }
 
     #[test]
@@ -2380,6 +2383,30 @@ mod tests {
         .join()
         .unwrap();
         munmap(alt, MIB).unwrap();
+    }
+
+    /// A thread whose page is discarded and committed again by others each
+    /// time before it looks goes on trying; one whose page faults while
+    /// nothing changes does not.
+    #[test]
+    fn a_page_discarded_again_and_again_is_not_a_real_fault() {
+        use super::lazy::{Access, Touch, fault};
+        let a = global(2 * MIB, RW, ANON);
+        for i in 0..50 {
+            madvise(a, 2 * MIB, MADV_DONTNEED).unwrap();
+            // Another thread's first touch, then this thread's fault, which
+            // happened before it.
+            assert_eq!(fault(a, Access::Write), Touch::Ready);
+            assert_eq!(fault(a, Access::Write), Touch::Ready, "round {i}");
+        }
+        // Tests on other threads change lazy memory too: look for a run
+        // without such a change.
+        let gives_up = (0..1000).any(|_| (0..5).any(|_| fault(a, Access::Write) == Touch::NotLazy));
+        assert!(
+            gives_up,
+            "an access that cannot succeed is retried for ever"
+        );
+        munmap(a, 2 * MIB).unwrap();
     }
 
     /// The cost of first touches against memory committed when mapped:

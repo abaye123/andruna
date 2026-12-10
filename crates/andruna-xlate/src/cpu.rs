@@ -196,10 +196,10 @@ impl Cpu {
                 PAGE_READWRITE,
             )
         };
-        assert!(
-            !base.is_null(),
-            "andruna-xlate: no memory for a guest stack"
-        );
+        if base.is_null() {
+            tell_no_memory(total);
+            panic!("andruna-xlate: no memory for a guest stack");
+        }
         let mut old = PAGE_PROTECTION_FLAGS(0);
         // SAFETY: the guard at the bottom of the mapping above.
         let _ = unsafe { VirtualProtect(base, GUARD as usize, PAGE_NOACCESS, &mut old) };
@@ -602,6 +602,26 @@ fn code_cache_mb() -> u32 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(64)
+}
+
+static NO_MEMORY: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
+
+pub fn set_no_memory_hook(f: fn(u64)) {
+    if NO_MEMORY.set(f).is_ok() {
+        // SAFETY: stores a function that lives as long as the process.
+        unsafe { ffi::xl_set_no_memory_hook(cb_no_memory) };
+    }
+}
+
+fn tell_no_memory(size: u64) {
+    if let Some(f) = NO_MEMORY.get() {
+        f(size);
+    }
+}
+
+unsafe extern "C" fn cb_no_memory(size: u64) {
+    // A panic must not cross the C++ frames.
+    let _ = std::panic::catch_unwind(|| tell_no_memory(size));
 }
 
 // ---- callbacks from the JIT ----------------------------------------------

@@ -57,6 +57,23 @@ internal static class DebugOverrides
     public static string? Instance => null;
 #endif
 
+#if DEBUG
+    /// <summary>
+    /// Debug builds only, not measurement builds either: updates come from
+    /// <c>ANDRUNA_UPDATE_RELEASES</c> (a release list on the loopback
+    /// address), signed by <c>ANDRUNA_UPDATE_SIGNER</c>
+    /// (<c>thumbprint:SHA-256</c>); null without them, since a build that is
+    /// not installed does not update itself.
+    /// </summary>
+    public static Core.Updates.UpdateSource? UpdateSource =>
+        Uri.TryCreate(Environment.GetEnvironmentVariable("ANDRUNA_UPDATE_RELEASES"), UriKind.Absolute, out var list) && list.IsLoopback
+        && Environment.GetEnvironmentVariable("ANDRUNA_UPDATE_SIGNER")?.Split(':') is [var thumbprint, var sha256]
+            ? new Core.Updates.UpdateSource(list, list.GetLeftPart(UriPartial.Authority) + "/download/", new[] { new Core.Updates.PinnedSigner(thumbprint, sha256) })
+            : null;
+#else
+    public static Core.Updates.UpdateSource? UpdateSource => Core.Updates.UpdateSource.Product;
+#endif
+
     /// <summary><c>--instance</c> and <c>--root</c> for what the manager starts, or empty.</summary>
     public static IReadOnlyList<string> InstanceArguments
     {

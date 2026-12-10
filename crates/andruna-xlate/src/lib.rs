@@ -145,6 +145,15 @@ pub fn set_host_describe_fn(f: fn(u64) -> Option<String>) {
     let _ = f;
 }
 
+/// The function told of an allocation of the translator's that failed, with
+/// its size, before the translator fails.
+pub fn set_no_memory_hook(f: fn(u64)) {
+    #[cfg(xlate_jit)]
+    cpu::set_no_memory_hook(f);
+    #[cfg(not(xlate_jit))]
+    let _ = f;
+}
+
 /// Registers a loaded guest library: its executable ranges (which become
 /// guest code) and its build id (the cache key). Returns the entry points
 /// known from earlier runs.

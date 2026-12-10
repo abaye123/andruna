@@ -56,6 +56,10 @@ static LAZY: RwLock<BTreeMap<usize, Range>> = RwLock::new(BTreeMap::new());
 /// Number of lazy ranges: lets [`populate`] and the fault path skip the
 /// lock when there are none.
 static COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Counts the changes to lazy memory that can make a page fault which was
+/// committed before: discards, protection changes and new or dropped
+/// ranges. It changes only with the table locked for writing.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
 /// Blocks committed by a first touch, and first touches Windows refused.
 pub(crate) static TOUCH_COMMITS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static TOUCH_FAILURES: AtomicU64 = AtomicU64::new(0);
@@ -107,8 +111,9 @@ fn allows(prot: u32, access: Access) -> bool {
 }
 
 thread_local! {
-    /// (page, count) of the last fault this thread found committed already.
-    static SEEN: Cell<(usize, u32)> = const { Cell::new((0, 0)) };
+    /// (page, [`CHANGES`], count) of the last fault this thread found
+    /// committed already.
+    static SEEN: Cell<(usize, u64, u32)> = const { Cell::new((0, 0, 0)) };
 }
 
 /// Handles a fault at `addr`: commits the block around it if it is a
@@ -129,12 +134,16 @@ pub fn fault(addr: usize, access: Access) -> Touch {
     };
     if q.state == MEM_COMMIT {
         // Another thread committed the block between the fault and this
-        // lookup: retry, a few times at most for one page in a row.
+        // lookup: retry. That explains one such fault for each time the
+        // page was discarded, however often that happens in a row (a
+        // collector discards pages other threads are writing to); a page
+        // that keeps faulting while nothing changed is a real fault.
         let page = addr & !(crate::linux::mman::PAGE_SIZE - 1);
+        let changes = CHANGES.load(Ordering::Relaxed);
         let n = SEEN.with(|c| {
-            let (p, n) = c.get();
-            let n = if p == page { n + 1 } else { 1 };
-            c.set((page, n));
+            let (p, d, n) = c.get();
+            let n = if p == page && d == changes { n + 1 } else { 1 };
+            c.set((page, changes, n));
             n
         });
         return if n <= 4 { Touch::Ready } else { Touch::NotLazy };
@@ -217,6 +226,7 @@ fn commit_reserved(rs: usize, r: Range, s: usize, e: usize) -> SysResult<()> {
 /// one), as a lazy range.
 pub fn insert(start: usize, end: usize, prot: u32) {
     let mut t = write(&LAZY);
+    CHANGES.fetch_add(1, Ordering::Relaxed);
     t.insert(start, Range { end, prot });
     COUNT.store(t.len(), Ordering::Release);
 }
@@ -235,6 +245,7 @@ fn split(t: &mut BTreeMap<usize, Range>, at: usize) {
 /// released or committed for good).
 pub fn remove(start: usize, end: usize) {
     let mut t = write(&LAZY);
+    CHANGES.fetch_add(1, Ordering::Relaxed);
     split(&mut t, start);
     split(&mut t, end);
     let keys: Vec<usize> = t.range(start..end).map(|(k, _)| *k).collect();
@@ -248,6 +259,7 @@ pub fn remove(start: usize, end: usize) {
 /// committed pages change protection, reserved ones get it when touched.
 pub fn protect(start: usize, end: usize, prot: u32) -> SysResult<()> {
     let mut t = write(&LAZY);
+    CHANGES.fetch_add(1, Ordering::Relaxed);
     for (a, e) in committed_runs(start, end) {
         os::protect(a, e - a, page_protection(prot))?;
     }
@@ -264,6 +276,7 @@ pub fn protect(start: usize, end: usize, prot: u32) -> SysResult<()> {
 /// thread touching them meanwhile simply commits fresh zero pages.
 pub fn discard(start: usize, end: usize) -> SysResult<()> {
     let _t = write(&LAZY);
+    CHANGES.fetch_add(1, Ordering::Relaxed);
     os::decommit(start, end - start)
 }
 

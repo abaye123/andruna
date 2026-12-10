@@ -103,7 +103,16 @@ fn only_the_user_and_no_app_container() {
 
     // The DACL as Windows has it: owner the user, deny ACEs for all
     // AppContainers first, then the user's own allow ACE and nothing else.
-    let sddl = drive::pipe_sddl(&e).unwrap();
+    // The pipe is busy for a moment after the connection above ended.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let sddl = loop {
+        match drive::pipe_sddl(&e) {
+            Err(x) if x.raw_os_error() == Some(231) && std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => break r.unwrap(),
+        }
+    };
     println!("driver pipe: {sddl}");
     assert!(sddl.starts_with(&format!("O:{user}D:P")), "{sddl}");
     let aces: Vec<&str> = sddl

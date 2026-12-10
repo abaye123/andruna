@@ -31,6 +31,7 @@
 pub mod errno;
 pub mod eventfd;
 pub mod fd;
+pub mod fd_history;
 mod ffi;
 pub use ffi::syscall_without_delivery;
 pub mod fs;
@@ -58,6 +59,8 @@ pub mod time;
 pub mod timer;
 mod util;
 pub mod waitq;
+
+pub use sys::thread::terminate_process;
 
 /// The user buffer type of [`fd::FileOps`], for file types defined
 /// outside lx.

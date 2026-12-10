@@ -126,6 +126,43 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
+    /// <summary>Look for a newer version of Andruna by itself (ADR 0193).</summary>
+    public bool AutoCheckUpdates
+    {
+        get => _settings.AutoCheckUpdates;
+        set
+        {
+            if (value == _settings.AutoCheckUpdates)
+            {
+                return;
+            }
+
+            Update(_settings with { AutoCheckUpdates = value });
+            OnPropertyChanged();
+            UpdatesChanged?.Invoke(this, _settings);
+        }
+    }
+
+    /// <summary>Install a waiting update once Andruna and its apps are closed (ADR 0193).</summary>
+    public bool AutoInstallUpdates
+    {
+        get => _settings.AutoInstallUpdates;
+        set
+        {
+            if (value == _settings.AutoInstallUpdates)
+            {
+                return;
+            }
+
+            Update(_settings with { AutoInstallUpdates = value });
+            OnPropertyChanged();
+            UpdatesChanged?.Invoke(this, _settings);
+        }
+    }
+
+    /// <summary>Raised after one of the update switches changed, so the updater follows at once.</summary>
+    public event EventHandler<ManagerSettings>? UpdatesChanged;
+
     public bool RestartRequired => _settings.Language != _startupLanguage;
 
     /// <summary>

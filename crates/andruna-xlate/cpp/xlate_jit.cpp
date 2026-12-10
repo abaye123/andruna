@@ -8,7 +8,9 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <memory>
+#include <new>
 #include <optional>
 
 #include <dynarmic/interface/A64/a64.h>
@@ -29,7 +31,39 @@ constexpr HaltReason kHaltRequest = HaltReason::UserDefined4;
 
 }  // namespace
 
+namespace {
+
+void (*g_no_memory)(uint64_t size) = nullptr;
+
+}  // namespace
+
+// The C++ code of the host allocates through these. A failure is reported
+// with its size before it becomes std::bad_alloc, which nothing catches on
+// the way out of translated code.
+void* operator new(std::size_t size) {
+    void* p = std::malloc(size ? size : 1);
+    if (!p) {
+        if (g_no_memory) {
+            g_no_memory(size);
+        }
+        throw std::bad_alloc();
+    }
+    return p;
+}
+
+void operator delete(void* p) noexcept {
+    std::free(p);
+}
+
+void operator delete(void* p, std::size_t) noexcept {
+    std::free(p);
+}
+
 extern "C" {
+
+void xl_set_no_memory_hook(void (*hook)(uint64_t size)) {
+    g_no_memory = hook;
+}
 
 /// Callbacks into Rust. `ctx` is the Rust thread state of the Jit.
 struct XlCallbacks {

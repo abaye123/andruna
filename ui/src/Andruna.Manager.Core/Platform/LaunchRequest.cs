@@ -4,7 +4,7 @@ namespace Andruna.Manager.Core.Platform;
 /// What the manager was started (or activated again) for, from its command
 /// line:
 /// <list type="bullet">
-/// <item><c>--page library|google|settings|notices|diagnostics</c>: open that page (default: library).</item>
+/// <item><c>--page library|google|settings|updates|notices|diagnostics</c>: open that page (default: library).</item>
 /// <item><c>--app &lt;package&gt;</c>: the page of one installed app.</item>
 /// <item><c>--install &lt;file&gt;</c>, or a package file as the only argument (the file association): the install dialog.</item>
 /// <item><c>--diagnostics &lt;package&gt;</c>: the diagnostics page for one app (from the crash dialog).</item>
@@ -25,6 +25,12 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
 
     /// <summary>What the runtime said about the crash (untranslated), for a report sent from the app.</summary>
     public string? CrashReason { get; init; }
+
+    /// <summary>The app ended itself at once: a report about it, but not of a crash (ADR 0190).</summary>
+    public bool CrashClosed { get; init; }
+
+    /// <summary>What sysd knows about the crash beside its reason, for the report.</summary>
+    public string? CrashDetails { get; init; }
 
     /// <summary>The app whose location to choose by hand, from a window's location indicator.</summary>
     public string? ChooseLocation { get; init; }

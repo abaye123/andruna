@@ -4,9 +4,9 @@ use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Threading::{
     GetActiveProcessorCount, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread,
     GetCurrentThreadId, GetExitCodeThread, GetProcessAffinityMask, GetProcessIdOfThread,
-    GetProcessTimes, GetThreadTimes, OpenThread, SetThreadAffinityMask, SwitchToThread,
-    THREAD_QUERY_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_INFORMATION,
-    TerminateProcess,
+    GetProcessTimes, GetThreadTimes, HIGH_PRIORITY_CLASS, OpenThread, SetPriorityClass,
+    SetThreadAffinityMask, SwitchToThread, THREAD_QUERY_INFORMATION,
+    THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_INFORMATION, TerminateProcess,
 };
 
 use super::OwnedHandle;
@@ -164,9 +164,18 @@ pub fn suspend_process() {
 
 /// Ends the process at once with `code` (no exit handlers run, as for a
 /// Linux process killed by a signal).
+///
+/// Each thread ends on its own time slice, and the last one releases the
+/// process's handles and memory. Threads the guest gave a low priority
+/// waited up to 17 s for one on a busy PC, so the process's priority is
+/// raised first; what is left to run is short.
 pub fn terminate_process(code: u32) -> ! {
-    // SAFETY: the pseudo handle of the current process is always valid.
-    let _ = unsafe { TerminateProcess(GetCurrentProcess(), code) };
+    // SAFETY: the pseudo handle of the current process is always valid. A
+    // refused priority changes nothing.
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+        let _ = TerminateProcess(GetCurrentProcess(), code);
+    }
     std::process::abort()
 }
 

@@ -249,7 +249,7 @@ public class Screenshots
     private static (string Package, string En, string He, uint Color, ulong Size) Demo(string package, string en, string he, uint color, ulong size) =>
         (package, en, he, color, size);
 
-    private static void Run(string[] args, string settings, string root, string variable, string png, IReadOnlyDictionary<string, string>? environment = null)
+    internal static void Run(string[] args, string settings, string root, string variable, string png, IReadOnlyDictionary<string, string>? environment = null)
     {
         // ANDRUNA_SCREENSHOTS_ONLY=library,settings renders only images whose names start so.
         var only = Environment.GetEnvironmentVariable("ANDRUNA_SCREENSHOTS_ONLY");
