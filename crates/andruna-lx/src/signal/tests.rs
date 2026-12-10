@@ -790,7 +790,9 @@ fn forbidden_accesses_to_lazy_memory_are_sigsegv() {
         crate::mem::fault_kind(hole),
         Some(crate::mem::FaultKind::Unmapped)
     );
-    crate::mem::munmap(a, len).unwrap();
+    // Not the hole: a test on another thread may have it by now.
+    crate::mem::munmap(a, 1 << 20).unwrap();
+    crate::mem::munmap(a + (2 << 20), len - (2 << 20)).unwrap();
     restore(SIGSEGV, old);
 }
 

@@ -2242,8 +2242,10 @@ mod tests {
         assert_eq!(read(f), 0);
         assert!(!lazy::is_lazy(f), "a small fixed mapping is committed");
         assert!(lazy::is_lazy(f + PAGE_SIZE));
-        munmap(a, len).unwrap();
-        assert!(!lazy::is_lazy(a) && !lazy::is_lazy(a + len - 1));
+        // Not the part unmapped above: a test on another thread may have
+        // it by now.
+        munmap(a, MIB).unwrap();
+        munmap(a + 2 * MIB + PAGE_SIZE, 2 * MIB - PAGE_SIZE).unwrap();
     }
 
     #[test]
