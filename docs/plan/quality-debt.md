@@ -1338,11 +1338,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the system server's answer to both are not run with the guest. Proper:
   a framework test that turns microG off and on while the system server
   runs and checks `PackageManager` from an app. (gms/microg-default)
-- **Google sign-in test that failed once** -
+- **Google sign-in tests with a race** -
   `gms::tests::a_sign_in_that_adds_the_account_stays_signed_in_when_the_screen_closes`
-  failed once in eight runs (2026-12-10, while other builds loaded the PC):
-  the sign-in's browser profile was still there 20 s after microG's screen
-  closed. Not investigated: the test or the product may miss the end of the
-  sign-in, and then its cookies stay on disk until the next sign-in.
-  Proper: find which, and make the deletion certain.
+  and `gms::tests::closing_microgs_screen_cancels_and_throws_the_profile_away`
+  fail often while other builds load the PC (2026-12-10). The tests close
+  the made-up screen right after the sign-in starts. The thread that
+  watches the screen may not have seen it open yet (it looks every 200 ms);
+  it then waits 60 s for it to open, and the tests wait 20 s. A person
+  cannot close the real screen that fast, so the product is not affected.
+  Proper: the tests wait until the watcher has asked whether the screen is
+  open and was told yes, before they close it.
   (crates/andruna-sysd/src/gms/tests.rs, crates/andruna-sysd/src/gms)
