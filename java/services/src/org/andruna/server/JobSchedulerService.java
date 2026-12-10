@@ -34,9 +34,13 @@ import java.util.Objects;
  * {@code jobscheduler}: apps' jobs, run when their constraints are met, as
  * far as Andruna knows them:
  * <ul>
- * <li>a network constraint is met when Windows reports internet access at
- * the system server's start (sysd's network line, ADR 0095), an unmetered
- * one also when Windows says the connection is not metered;</li>
+ * <li>a network constraint is met while Windows reports internet access
+ * and the app's network has what the job asks for (unmetered, not roaming,
+ * a transport), as Android's ConnectivityController decides it; a network
+ * change is acted on at once (sysd's network line, ADR 0188): waiting jobs
+ * start, a running job whose network is gone is stopped with
+ * STOP_REASON_CONSTRAINT_CONNECTIVITY and, when it asks for it, waits for
+ * the next one, and one that goes on is told its new network;</li>
  * <li>charging and battery not low from sysd's power line (ADR 0139), by
  * {@link JobConstraints}; storage not low from the free space of the
  * data volume;</li>
@@ -105,6 +109,10 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         final AppServices.Binding binding;
         IJobService service;
         JobParameters params;
+        /** The id of the network the job was told, 0 for none. */
+        int network;
+        /** Stopped because a constraint is no longer met, not by a failure. */
+        boolean constraintStop;
         final List<JobWorkItem> delivered = new ArrayList<>();
 
         Running(Job job, AppServices.Binding binding) {
@@ -227,6 +235,56 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         }));
         restore();
         mHandler.post(this::evaluate);
+        control.addNetworkListener(n -> mHandler.post(this::networkChanged));
+    }
+
+    /** The network {@code j} would use now; null when its constraint is not met. */
+    private NetworkState networkFor(Job j) {
+        List<NetworkState> n = mControl.networks();
+        if (n.isEmpty() || !n.get(0).validated()) {
+            return null;
+        }
+        android.net.NetworkRequest required = j.info.getRequiredNetwork();
+        return required == null || required.networkCapabilities.satisfiedByNetworkCapabilities(
+                ConnectivityService.capabilities(n.get(0))) ? n.get(0) : null;
+    }
+
+    /** Windows' network changed: jobs that need it stop, go on or start. */
+    private void networkChanged() {
+        List<Running> stop = new ArrayList<>();
+        List<Running> moved = new ArrayList<>();
+        long now = SystemClock.elapsedRealtime();
+        synchronized (this) {
+            for (Job j : mJobs) {
+                Running r = j.running;
+                if (r == null || r.params == null || r.constraintStop
+                        || j.info.getRequiredNetwork() == null) {
+                    continue;
+                }
+                NetworkState n = networkFor(j);
+                if (n != null && n.id != r.network) {
+                    r.network = n.id;
+                    moved.add(r);
+                } else if (n == null && now < j.deadline) {
+                    r.constraintStop = true;
+                    stop.add(r);
+                }
+            }
+        }
+        for (Running r : stop) {
+            Slog.i(TAG, "stopping job " + r.job.info.getId() + " of " + r.job.packageName
+                    + ": its network is gone");
+            stop(r, JobParameters.STOP_REASON_CONSTRAINT_CONNECTIVITY);
+        }
+        for (Running r : moved) {
+            r.params.setNetwork(new Network(r.network));
+            try {
+                r.service.onNetworkChanged(r.params);
+            } catch (RemoteException e) {
+                // The process is gone: the binding's end finishes the job.
+            }
+        }
+        evaluate();
     }
 
     /**
@@ -529,18 +587,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
      */
     private String unmetConstraint(Job j) {
         JobInfo i = j.info;
-        if (i.getRequiredNetwork() != null || i.getNetworkType() != JobInfo.NETWORK_TYPE_NONE) {
-            List<NetworkState> networks = mControl.networks();
-            NetworkState n = networks.isEmpty() ? null : networks.get(0);
-            if (n == null || !n.validated()) {
-                return "network";
-            }
-            if (i.getNetworkType() == JobInfo.NETWORK_TYPE_UNMETERED && n.metered) {
-                return "network";
-            }
-            if (i.getNetworkType() == JobInfo.NETWORK_TYPE_NOT_ROAMING && n.roaming) {
-                return "network";
-            }
+        if (i.getRequiredNetwork() != null && networkFor(j) == null) {
+            return "network";
         }
         Control.PowerSpec power = mControl.power();
         if (i.isRequireCharging() && !JobConstraints.charging(power != null,
@@ -665,8 +713,16 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             finish(r, false);
             return;
         }
-        List<NetworkState> networks = mControl.networks();
-        Network network = networks.isEmpty() ? null : new Network(networks.get(0).id);
+        // As on Android, only a job that asks for a network is given one.
+        NetworkState n = r.job.info.getRequiredNetwork() != null ? networkFor(r.job) : null;
+        if (n == null && r.job.info.getRequiredNetwork() != null && !deadlineExpired) {
+            // The network went while the app's process started.
+            r.constraintStop = true;
+            finish(r, true);
+            return;
+        }
+        Network network = n != null ? new Network(n.id) : null;
+        r.network = n != null ? n.id : 0;
         r.service = IJobService.Stub.asInterface(binder);
         r.params = new JobParameters(r, r.job.namespace, r.job.info.getId(),
                 r.job.info.getExtras(), r.job.info.getTransientExtras(),
@@ -709,7 +765,11 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 j.work.addFirst(r.delivered.get(i));
             }
             long now = SystemClock.elapsedRealtime();
-            if (reschedule) {
+            if (reschedule && r.constraintStop) {
+                // Not the job's failure: it runs again once the constraint
+                // is met, without a back-off.
+                j.earliest = now;
+            } else if (reschedule) {
                 j.failures++;
                 long backoff = j.info.getInitialBackoffMillis();
                 long delay = j.info.getBackoffPolicy() == JobInfo.BACKOFF_POLICY_LINEAR

@@ -394,12 +394,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (jobs.bin in the system server's data), and decides charging and
   battery not low from sysd's power line and storage not low from the
   data volume's free space; but power and storage are looked at again
-  only every 60 s while a job waits on them (no change callback), the
-  network constraint uses the state at the system server's start, device
-  idle is always unmet (jobs with it wait for their deadline), and
+  only every 60 s while a job waits on them (no change callback),
+  device idle is always unmet (jobs with it wait for their deadline), and
   content-trigger and user-initiated jobs are not supported. Proper:
-  change notifications for power, storage and network, Windows' idle
-  state. (JobSchedulerService, p3-app-sweep-headless)
+  change notifications for power and storage, Windows' idle state. The
+  network constraint follows Windows' changes (ADR 0188).
+  (JobSchedulerService, p3-app-sweep-headless)
 - **Starting activities** - `startActivity` starts activities of the
   caller's own package only (component or intent filter, first match),
   in the same task window; the source activity is paused but not stopped

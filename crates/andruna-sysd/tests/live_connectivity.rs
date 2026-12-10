@@ -1,6 +1,6 @@
 //! Live connectivity, end to end (ADR 0188): a change of the PC's network
 //! goes from sysd's monitor through the system server to an app's network
-//! callbacks, its CONNECTIVITY_ACTION receiver and its queries
+//! callbacks, its CONNECTIVITY_ACTION receiver, its queries and its job
 //! (`tests/connectivity-app`). Only the source of the state is this test's:
 //! it plays the changes Windows would report, so the PC's own network is
 //! never touched. What Windows really reports is read by the unit tests of
@@ -245,6 +245,7 @@ fn network_changes_reach_apps() {
     app.state("null [null] null null metered=true all=0 bind=false,false");
     app.expect("cb", &["cellular unavailable"]);
     app.expect("sent", &[]);
+    app.expect("job", &[]);
 
     // Wi-Fi connects, before Windows' internet check. The request for it
     // was made before it existed; "once" unregisters itself.
@@ -272,8 +273,9 @@ fn network_changes_reach_apps() {
     println!("connected: all callbacks within {:?}", t.elapsed());
     app.expect("sent", &["WIFI CONNECTED none=false"]);
     app.state("100 [wifi] wlan0 2 WIFI CONNECTED metered=false all=1 bind=true,false");
+    app.expect("job", &[]);
 
-    // The internet check passes: capabilities only.
+    // The internet check passes: capabilities only, and the job starts.
     wifi.level = Level::Internet;
     pc.set(&[&wifi], &[]);
     app.expect(
@@ -284,8 +286,10 @@ fn network_changes_reach_apps() {
             "any caps 100 wifi validated",
         ],
     );
+    app.expect("job", &["start 100"]);
 
-    // A burst of changes that ends metered is one change.
+    // A burst of changes that ends metered is one change; the job for an
+    // unmetered network stops (STOP_REASON_CONSTRAINT_CONNECTIVITY, 7).
     for i in 0..21 {
         wifi.metered = i % 2 == 0;
         pc.set(&[&wifi], &[]);
@@ -299,6 +303,7 @@ fn network_changes_reach_apps() {
             "any caps 100 wifi validated metered",
         ],
     );
+    app.expect("job", &["stop 7"]);
     app.state(
         "100 [wifi validated metered] wlan0 2 WIFI CONNECTED metered=true all=1 bind=true,false",
     );
@@ -341,9 +346,10 @@ fn network_changes_reach_apps() {
             "ETHERNET CONNECTED none=false",
         ],
     );
+    app.expect("job", &["start 101"]);
 
     // A VPN over the cable: the default network is the VPN; a listen for
-    // ordinary networks does not see it.
+    // ordinary networks does not see it, and the running job moves to it.
     let mut vpn = link(3, Transport::Vpn, "tun0", "10.9.0.2");
     vpn.gateways.clear();
     pc.set(&[&vpn, &cable], &[]);
@@ -390,6 +396,18 @@ fn network_changes_reach_apps() {
         ],
     );
     app.expect("sent", &["WIFI CONNECTED none=false"]);
+    // A job that went on under a VPN may be told the VPN, or have been
+    // between two runs; it ends on the new network.
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let jobs = app.all("job");
+        if jobs.last().is_some_and(|l| l == "start 103") {
+            break;
+        }
+        assert!(Instant::now() < end, "{jobs:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     // The app's process ends: its callbacks go with it.
     let callbacks = || {
         let text = std::fs::read_to_string(&log).unwrap_or_default();
