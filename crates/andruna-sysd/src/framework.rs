@@ -33,6 +33,9 @@
 //! child-input <token> <id> <handle> | <token> -       the answer to a child-input request (ADR 0108)
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
 //! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
+//! window-state <package> <task> <focused|visible|minimized>
+//!                                                     how Windows shows the task window (ADR 0187)
+//! close-request <package> <task>                      the user closed the task window (ADR 0187)
 //! process-exit <package> <pid> <seq> <code> <cause> <text|->
 //!                                                     an app process ended, and why (ADR 0187)
 //! ```
@@ -119,8 +122,14 @@
 //! causes are in [`crate::exits`]. The reason behind a `kill-process` stays
 //! with the system server, which keeps the exit records.
 //!
-//! `task-to-back` and `task-empty`: `<task>` is 1, the package's one task
-//! window. After `task-empty` the process counts as one started for
+//! `window-state` is sent when the window opens and on every change; the
+//! activities follow it (resumed, paused, stopped). After `close-request`
+//! the system server has the activities destroyed and answers with
+//! `task-empty` (after 2 s at the latest); sysd, which hid the window,
+//! then ends the process.
+//!
+//! `<task>` is 1, the package's one task window. After a `task-empty` that
+//! no `close-request` asked for, the process counts as one started for
 //! background work: the system server has it stopped when it is idle, and a
 //! start of the package replaces it.
 //!
@@ -957,6 +966,19 @@ pub fn window_closed_line(package: &str, pid: u32) -> String {
     format!("window-closed {package} {pid}\n")
 }
 
+/// The one task window of a package, in the lines that name it.
+const WINDOW_TASK: u32 = 1;
+
+/// The control line saying how Windows shows a package's task window.
+pub fn window_state_line(package: &str, state: crate::wm::TaskWindowState) -> String {
+    format!("window-state {package} {WINDOW_TASK} {}\n", state.word())
+}
+
+/// The control line saying the user closed a package's task window.
+pub fn close_request_line(package: &str) -> String {
+    format!("close-request {package} {WINDOW_TASK}\n")
+}
+
 /// `left top width height`, a non-empty frame.
 fn parse_frame<'a>(
     w: &mut impl Iterator<Item = &'a str>,
@@ -1677,7 +1699,14 @@ impl SystemServer {
                 self.send(&task_config_line(package, layout, *changes))
             }
             TaskChange::Display(d) => self.send(&task_display_line(package, d)),
+            TaskChange::State(s) => self.send(&window_state_line(package, *s)),
         }
+    }
+
+    /// The user closed the package's task window: its activities are to be
+    /// destroyed; answered with `task-empty`.
+    pub fn close_request(&self, package: &str) -> io::Result<()> {
+        self.send(&close_request_line(package))
     }
 
     /// Describes a package (its uid, granted permissions, the permissions
@@ -2306,6 +2335,14 @@ mod tests {
         assert_eq!(
             window_line("com.example.app", 42, &w),
             "window com.example.app 42 5 0 0 1600 1000 240\n"
+        );
+        assert_eq!(
+            window_state_line("com.example.app", crate::wm::TaskWindowState::Minimized),
+            "window-state com.example.app 1 minimized\n"
+        );
+        assert_eq!(
+            close_request_line("com.example.app"),
+            "close-request com.example.app 1\n"
         );
         assert_eq!(
             window_closed_line("com.example.app", 42),

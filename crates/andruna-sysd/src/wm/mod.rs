@@ -16,9 +16,10 @@
 //!    first present ends the splash ([`WindowManager::first_frame`]).
 //! 3. Configuration changes resize the main surface (the compositor sends
 //!    the configuration to the app itself).
-//! 4. A close request from the user calls the close handler (the
-//!    supervisor stops the app) and closes the window; when the app ends,
-//!    the supervisor closes its window ([`WindowManager::close_package`]).
+//! 4. A close request from the user calls the close handler: the supervisor
+//!    hides the window ([`WindowManager::hide_for_close`]), has the app's
+//!    activities destroyed and stops the app; when the app ends, it closes
+//!    the window ([`WindowManager::close_package`]).
 //!
 //! 5. IME text the Windows input method composes in a task window, and
 //!    keyboard layout changes, go to the input services
@@ -94,12 +95,14 @@ pub mod broker;
 mod hardened;
 pub mod settings;
 mod starting;
+pub mod window_state;
 
 pub mod app_drive;
 
 use andruna_ipc::window::{self as proto, FromApp, ToApp};
 use broker::{APP_MAIN_SURFACE, AppLink, Broker, Effect, Win32, to_proto};
 pub use settings::{WindowOpening, WindowOwner, WindowSettings, WindowSizeChoices};
+pub use window_state::TaskWindowState;
 
 /// What a task window shows.
 #[derive(Clone, Debug, Default)]
@@ -222,7 +225,8 @@ impl OpenedTask {
     }
 }
 
-/// Called when the user closes a task window: (package, app process id).
+/// Called when the user closes a task window: (package, app process id). The
+/// handler also closes the window, once the app had its time to end.
 pub type CloseHandler = Box<dyn Fn(&str, Option<u32>) + Send + Sync>;
 
 /// Called when the user clicks a task window's location indicator:
@@ -256,6 +260,8 @@ pub enum TaskChange {
     Configuration { layout: WindowLayout, changes: u32 },
     /// The window is on another monitor (or its first one).
     Display(TaskDisplay),
+    /// Windows shows the window in another way (or for the first time).
+    State(TaskWindowState),
 }
 
 /// The monitor a task window is on.
@@ -377,6 +383,9 @@ pub struct WindowManager {
     hardening: std::sync::OnceLock<Option<Arc<crate::hardening::Hardening>>>,
     /// IME text and keyboard layouts of app-owned windows (ADR 0172).
     ime: Mutex<ImeApps>,
+    /// Watches how Windows shows the task windows ([`window_state`]),
+    /// started with the first one.
+    watcher: std::sync::OnceLock<Option<window_state::Watcher>>,
 }
 
 /// What the window manager keeps for the IME of app-owned windows
@@ -439,6 +448,7 @@ impl WindowManager {
                 foreground: None,
                 me: Weak::new(),
             }),
+            watcher: std::sync::OnceLock::new(),
         });
         wm.ime_apps().me = Arc::downgrade(&wm);
         wm
@@ -775,6 +785,7 @@ impl WindowManager {
     /// `window_owner=app`, keeps the task and its spec for the app's own
     /// window instead ([`broker`]).
     pub fn open_task(self: &Arc<Self>, spec: &TaskSpec) -> io::Result<OpenedTask> {
+        self.watch_windows();
         if self.window_owner() == WindowOwner::App {
             return self.open_app_task(spec);
         }
@@ -1215,6 +1226,23 @@ impl WindowManager {
         crate::sys::minimize_window(h)
     }
 
+    /// The user closed the window of `package`'s process `pid` and its app
+    /// gets time to end: the window is hidden meanwhile. False, and nothing
+    /// happens, for a window that never showed the app.
+    pub fn hide_for_close(&self, package: &str, pid: u32) -> bool {
+        let window = self
+            .state()
+            .tasks
+            .iter()
+            .find(|(_, t)| t.package == package && t.pid == Some(pid) && t.first_frame.is_some())
+            .map(|(w, _)| *w);
+        let Some(h) = window.and_then(|w| self.native_window(w)) else {
+            return false;
+        };
+        crate::sys::hide_window(h);
+        true
+    }
+
     /// Closes the package's window (its app ended, or its last activity
     /// finished and the process goes on); `pid` limits it to the
     /// window of that process.
@@ -1408,6 +1436,9 @@ impl WindowManager {
                 // The task's configuration first: the window service's
                 // IWindow.resized for the new frame carries it (ADR 0088).
                 self.task_changed(&package, TaskChange::Configuration { layout, changes });
+                if changes == 0 {
+                    self.look_at_windows();
+                }
                 if let (Some(sid), Some(pid)) = (surface, owner) {
                     self.notify(WindowNotice::Layout {
                         package: package.clone(),
@@ -1535,6 +1566,7 @@ impl WindowManager {
                         let _ = std::thread::Builder::new()
                             .name("task-close".into())
                             .spawn(move || h(&package, pid));
+                        return;
                     }
                 }
                 self.close(window);
@@ -1959,7 +1991,11 @@ impl WindowManager {
                         match change {
                             TaskChange::Configuration { layout, .. } => t.layout = Some(layout),
                             TaskChange::Display(d) => t.display = Some(d),
+                            TaskChange::State(_) => {}
                         }
+                    }
+                    if matches!(change, TaskChange::Configuration { changes: 0, .. }) {
+                        self.look_at_windows();
                     }
                     self.task_changed(&package, change);
                 }
@@ -1991,6 +2027,7 @@ impl WindowManager {
                         t.shown = true;
                     }
                     info!("task_window_shown", package = package, window = window.0);
+                    self.look_at_windows();
                     self.end_splash(window, true);
                     self.changed.notify_all();
                 }

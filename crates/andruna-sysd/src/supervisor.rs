@@ -53,6 +53,10 @@ pub const STARTUP_WAIT: Duration = Duration::from_secs(60);
 
 /// How long a stopped app may take to end before it is killed.
 pub const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long an app may take to end after the user closed its window: its
+/// activities are destroyed in 2 s at most (the system server's limit),
+/// the rest is for the process. After this it is killed.
+const CLOSE_LIMIT: Duration = Duration::from_secs(3);
 
 /// How long [`Supervisor::shutdown`] waits for the apps it killed, and then
 /// for the system server to write their exit records, each.
@@ -131,6 +135,9 @@ pub struct Supervisor {
     /// a broadcast, a service or a job, and those whose window closed with
     /// their last activity: their process ids, by package.
     background: Mutex<HashMap<String, u32>>,
+    /// The processes whose window the user closed and which did not end
+    /// yet, by package.
+    closing: Mutex<HashMap<String, u32>>,
     /// The CA stores apps trust (`system\cacerts` and
     /// `system\cacerts-added`, ADR 0127, ADR 0148), written before the
     /// first app starts and kept current; None when that failed.
@@ -330,6 +337,7 @@ impl Supervisor {
             framework: Mutex::new(None),
             framework_apps: Mutex::new(std::collections::HashSet::new()),
             background: Mutex::new(HashMap::new()),
+            closing: Mutex::new(HashMap::new()),
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
             proxy_wired: AtomicBool::new(false),
@@ -896,11 +904,59 @@ impl Supervisor {
         self.windows
             .set_close_handler(Box::new(move |package: &str, pid: Option<u32>| {
                 let Some(sup) = me.upgrade() else { return };
-                if pid.is_some() && sup.host_pid(package) != pid {
-                    return;
-                }
-                let _ = sup.stop_for(package, StopCause::WindowClosed);
+                sup.window_close_requested(package, pid);
             }));
+    }
+
+    /// The user closed the task window of `package`'s process `pid`. Its
+    /// activities are paused, stopped and destroyed before the process
+    /// ends, behind a hidden window; an app that never showed anything, or
+    /// that the system server cannot reach, is stopped at once.
+    fn window_close_requested(self: &Arc<Self>, package: &str, pid: Option<u32>) {
+        let Some(h) = self
+            .host(package)
+            .filter(|h| pid.is_none_or(|p| p == h.pid))
+        else {
+            self.windows.close_package(package, pid);
+            return;
+        };
+        let at = Instant::now();
+        let server = self
+            .is_framework_app(package)
+            .then(|| self.system_server())
+            .flatten();
+        if let Some(server) = server
+            && self.windows.hide_for_close(package, h.pid)
+        {
+            // Before the request: the answer may come at once.
+            self.closing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(package.to_string(), h.pid);
+            if server.close_request(package).is_ok() && h.wait_ended(CLOSE_LIMIT) {
+                info!(
+                    "task_window_app_ended",
+                    package = package,
+                    pid = h.pid,
+                    ms = at.elapsed().as_millis()
+                );
+                return;
+            }
+            warn!("close_not_answered", package = package, pid = h.pid);
+            h.kill(StopCause::WindowClosed);
+            return;
+        }
+        self.windows.close_package(package, pid);
+        let _ = self.stop_for(package, StopCause::WindowClosed);
+    }
+
+    /// Whether the user closed the window of `package`'s process `pid`.
+    fn is_closing(&self, package: &str, pid: u32) -> bool {
+        self.closing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(package)
+            == Some(&pid)
     }
 
     fn is_framework_app(&self, package: &str) -> bool {
@@ -974,7 +1030,9 @@ impl Supervisor {
     /// Answers the window service's requests (ADR 0086), off the system
     /// server's output thread.
     fn server_request(self: &Arc<Self>, r: framework::Request) {
-        if let framework::Request::TaskEmpty { package, pid } = &r {
+        if let framework::Request::TaskEmpty { package, pid } = &r
+            && !self.is_closing(package, *pid)
+        {
             // At once, in the order of the system server's lines: a start
             // that follows replaces the process instead of bringing a
             // window forward that is about to close.
@@ -1096,7 +1154,12 @@ impl Supervisor {
                     }
                     framework::Request::TaskEmpty { package, pid } => {
                         info!("task_empty", package = package, pid = pid);
-                        sup.windows.close_package(&package, Some(pid));
+                        if sup.is_closing(&package, pid) {
+                            // The window closes with the process.
+                            let _ = sup.stop_for(&package, StopCause::WindowClosed);
+                        } else {
+                            sup.windows.close_package(&package, Some(pid));
+                        }
                     }
                     framework::Request::Caption { package, color } => {
                         sup.windows.set_app_color(&package, color);
@@ -1867,7 +1930,7 @@ impl Supervisor {
         self.wait_startup(package)?;
         let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = self.host(package)
-            && h.was_stopped()
+            && (h.was_stopped() || self.is_closing(package, h.pid))
             && self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none()
         {
             // Its window was just closed, or the system server ends it: the
@@ -2370,6 +2433,12 @@ impl Supervisor {
             let mut b = self.background.lock().unwrap_or_else(|e| e.into_inner());
             if b.get(&r.package) == Some(&r.pid) {
                 b.remove(&r.package);
+            }
+        }
+        {
+            let mut c = self.closing.lock().unwrap_or_else(|e| e.into_inner());
+            if c.get(&r.package) == Some(&r.pid) {
+                c.remove(&r.package);
             }
         }
         let shutting_down = self.stopping.load(Ordering::SeqCst);

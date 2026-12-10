@@ -2,8 +2,12 @@ package org.andruna.tasks;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.widget.TextView;
@@ -16,6 +20,8 @@ import android.widget.TextView;
 abstract class Base extends Activity {
     static final String TAG = "AndrunaTasks";
     private static int sCreated;
+    /** The home screen that stopped last. */
+    private static Base sStopped;
 
     private String mName;
 
@@ -41,18 +47,50 @@ abstract class Base extends Activity {
         setContentView(v);
         v.requestFocus();
         report("create");
+        report("pauses " + prefs().getInt("pauses", 0));
+        if (state != null) {
+            report("restored " + state.getString("name"));
+        }
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences("tasks", MODE_PRIVATE);
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        report("restart");
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        Configuration c = getResources().getConfiguration();
+        report("config " + c.getLocales().get(0).getLanguage() + " " + c.screenWidthDp + "x"
+                + c.screenHeightDp);
         report("resume");
     }
 
     @Override
     protected void onPause() {
         report("pause");
+        // Written by the time onStop returned, as Android promises.
+        prefs().edit().putInt("pauses", prefs().getInt("pauses", 0) + 1).apply();
         super.onPause();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("name", mName);
+    }
+
+    @Override
+    protected void onStop() {
+        report("stop");
+        sStopped = this;
+        super.onStop();
     }
 
     @Override
@@ -106,6 +144,22 @@ abstract class Base extends Activity {
                 return true;
             case KeyEvent.KEYCODE_S:
                 startService(new Intent(this, TickService.class));
+                return true;
+            case KeyEvent.KEYCODE_O:
+                startActivity(new Intent(this, OverlayActivity.class));
+                return true;
+            case KeyEvent.KEYCODE_C:
+                startActivity(new Intent(this, SlowActivity.class));
+                return true;
+            case KeyEvent.KEYCODE_G:
+                report("released " + sStopped.releaseInstance());
+                return true;
+            case KeyEvent.KEYCODE_W:
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/")));
+                return true;
+            case KeyEvent.KEYCODE_H:
+                report("hangs");
+                SystemClock.sleep(60_000);
                 return true;
             case KeyEvent.KEYCODE_R:
                 report("root " + isTaskRoot() + " task " + (getTaskId() > 0));
