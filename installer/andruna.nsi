@@ -329,9 +329,18 @@ Section "Andruna"
       Sleep 500
     ${LoopUntil} $1 >= 10
     ${If} $1 < 10
-      ClearErrors
-      Rename "$Target" "$INSTDIR"
-      ${If} ${Errors}
+      ; The new files are the ones a scanner looks at now.
+      StrCpy $2 0
+      ${Do}
+        ClearErrors
+        Rename "$Target" "$INSTDIR"
+        ${IfNot} ${Errors}
+          ${ExitDo}
+        ${EndIf}
+        IntOp $2 $2 + 1
+        Sleep 500
+      ${LoopUntil} $2 >= 20
+      ${If} $2 >= 20
         ; The installed version goes back to its place.
         Rename "$INSTDIR.old" "$INSTDIR"
         StrCpy $1 10
