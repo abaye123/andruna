@@ -30,6 +30,9 @@ the Windows disk.
    is the Google account's authenticator: it adds, reads and changes the
    account and its password. An app reads and keeps only the tokens issued
    for its own package; it can invalidate only those.
+   A token whose end passed (microG keeps it as the account's user data
+   `EXP.<token type>`, in seconds) is dropped when a token is read or kept,
+   and no app gets it.
 4. **One Google account.** Only accounts of type `com.google` are kept.
 5. **Tier.** `system\google-tier.txt` keeps the tier: adding the Google
    account turns tier 1 on; sign-out removes the account and every token,

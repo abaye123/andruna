@@ -64,6 +64,7 @@ public static class ServiceMessages
         SysdErrorCode.MissingBase => strings.Get("SysdErrorMissingBase"),
         SysdErrorCode.MissingSplits => strings.Get("SysdErrorMissingSplits"),
         SysdErrorCode.NotPermitted => strings.Get("SysdErrorNotPermitted"),
+        SysdErrorCode.SystemPackage => strings.Get("SysdErrorSystemPackage"),
         SysdErrorCode.NoDialogHost => strings.Get("SysdErrorNoDialogHost"),
         SysdErrorCode.UnknownDialog => strings.Get("SysdErrorUnknownDialog"),
         SysdErrorCode.InvalidChoice => strings.Get("SysdErrorInvalidChoice"),

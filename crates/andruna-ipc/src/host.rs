@@ -41,7 +41,15 @@ use std::io::{self, Read, Write};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 4;
+pub const HOST_PROTOCOL_VERSION: u16 = 5;
+
+/// The folder in a package's data directory with its WebViews' profile
+/// (WebView2's user data folder).
+pub const WEBVIEW_PROFILE: &str = "webview2";
+
+/// The same for the Google sign-in's WebView ([`Attach::google_sign_in`]):
+/// sysd deletes it when the sign-in ends.
+pub const SIGN_IN_WEBVIEW_PROFILE: &str = "webview2-sign-in";
 
 /// Longest crash summary, in bytes.
 pub const MAX_SUMMARY: usize = 8192;
@@ -58,6 +66,7 @@ mod kind {
     pub const MISSING: u16 = 0x0184;
     pub const EXIT: u16 = 0x0185;
     pub const CONNECT: u16 = 0x0186;
+    pub const SIGN_IN: u16 = 0x0187;
 }
 
 /// What the host runs for the package.
@@ -159,6 +168,9 @@ pub struct Attach {
     /// to through sysd (`ip:port`, `[ip6]:port`): the proxy Windows is
     /// configured to use when it runs on this PC (ADR 0148).
     pub local_proxies: Vec<String>,
+    /// The process shows the Google sign-in (ADR 0180): its WebViews use
+    /// [`SIGN_IN_WEBVIEW_PROFILE`].
+    pub google_sign_in: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,6 +232,61 @@ pub struct Crash {
     pub summary: String,
 }
 
+/// How far the sign-in's WebView came ([`FromHost::SignIn`]). No address,
+/// page content or cookie is in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignInStep {
+    /// No WebView can be shown, and why.
+    NoWebView(String),
+    /// microG asked to delete every cookie: the user pressed "Sign in".
+    CookiesClearing,
+    /// The cookies are deleted; microG checks in next.
+    CookiesCleared,
+    /// microG asked for Google's page.
+    PageRequested,
+    /// The page's document arrived, with this HTTP status (0: none).
+    PageLoaded(i32),
+    /// The page did not load: WebView2's web error status.
+    PageNotLoaded(i32),
+    /// The page is on the screen.
+    Shown,
+    /// The page is not on the screen any more.
+    Hidden,
+    /// microG read the cookies of the page.
+    CookiesRead,
+}
+
+impl SignInStep {
+    fn parts(&self) -> (u8, i32, &str) {
+        match self {
+            Self::NoWebView(why) => (0, 0, why),
+            Self::CookiesClearing => (1, 0, ""),
+            Self::CookiesCleared => (2, 0, ""),
+            Self::PageRequested => (3, 0, ""),
+            Self::PageLoaded(status) => (4, *status, ""),
+            Self::PageNotLoaded(error) => (5, *error, ""),
+            Self::Shown => (6, 0, ""),
+            Self::Hidden => (7, 0, ""),
+            Self::CookiesRead => (8, 0, ""),
+        }
+    }
+
+    fn from_parts(step: u8, code: i32, text: String) -> Result<Self, DecodeError> {
+        Ok(match step {
+            0 => Self::NoWebView(text),
+            1 => Self::CookiesClearing,
+            2 => Self::CookiesCleared,
+            3 => Self::PageRequested,
+            4 => Self::PageLoaded(code),
+            5 => Self::PageNotLoaded(code),
+            6 => Self::Shown,
+            7 => Self::Hidden,
+            8 => Self::CookiesRead,
+            _ => return Err(DecodeError::UnknownKind(kind::SIGN_IN)),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FromHost {
     Hello {
@@ -250,6 +317,9 @@ pub enum FromHost {
         family: i32,
         target: String,
     },
+    /// The Google sign-in's WebView ([`Attach::google_sign_in`]) came this
+    /// far.
+    SignIn(SignInStep),
 }
 
 struct W(Vec<u8>);
@@ -451,6 +521,7 @@ impl ToHost {
                 }
                 w.strs(&a.properties);
                 w.strs(&a.local_proxies);
+                w.u8(u8::from(a.google_sign_in));
                 w.0
             }
         }
@@ -541,6 +612,7 @@ impl ToHost {
                 }
                 let properties = r.strs()?;
                 let local_proxies = r.strs()?;
+                let google_sign_in = r.bool()?;
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -556,6 +628,7 @@ impl ToHost {
                     mounts,
                     properties,
                     local_proxies,
+                    google_sign_in,
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -605,6 +678,14 @@ impl FromHost {
                 w.str(target);
                 w.0
             }
+            Self::SignIn(step) => {
+                let (step, code, text) = step.parts();
+                let mut w = W::new(kind::SIGN_IN);
+                w.u8(step);
+                w.u32(code as u32);
+                w.str(cut(text, MAX_SUMMARY));
+                w.0
+            }
             Self::Exit { code, crash } => {
                 let mut w = W::new(kind::EXIT);
                 w.u32(*code as u32);
@@ -633,6 +714,9 @@ impl FromHost {
                 family: r.u32()? as i32,
                 target: r.str()?,
             },
+            kind::SIGN_IN => {
+                Self::SignIn(SignInStep::from_parts(r.u8()?, r.u32()? as i32, r.str()?)?)
+            }
             kind::REFUSED => Self::Refused { message: r.str()? },
             kind::MISSING => {
                 let n = r.u16()? as usize;
@@ -725,6 +809,7 @@ mod tests {
             }],
             properties: vec!["servicemanager.ready=true".into()],
             local_proxies: vec!["127.0.0.1:8888".into(), "[::1]:8888".into()],
+            google_sign_in: boot,
         }))
     }
 
@@ -797,6 +882,15 @@ mod tests {
             FromHost::Refused {
                 message: "no".into(),
             },
+            FromHost::SignIn(SignInStep::NoWebView("no runtime".into())),
+            FromHost::SignIn(SignInStep::CookiesClearing),
+            FromHost::SignIn(SignInStep::CookiesCleared),
+            FromHost::SignIn(SignInStep::PageRequested),
+            FromHost::SignIn(SignInStep::PageLoaded(403)),
+            FromHost::SignIn(SignInStep::PageNotLoaded(-1)),
+            FromHost::SignIn(SignInStep::Shown),
+            FromHost::SignIn(SignInStep::Hidden),
+            FromHost::SignIn(SignInStep::CookiesRead),
             FromHost::MissingFunctions {
                 entries: vec![("lx:epoll_pwait2".into(), 3)],
             },

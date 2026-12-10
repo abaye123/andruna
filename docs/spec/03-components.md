@@ -117,6 +117,7 @@ Binder, and Rust (`binder` crate) without a kernel driver.
 
 Initial service list: `package`, `activity`, `activity_task`, `window`,
 `display`, `input`, `input_method`, `user`, `appops`, `permission`,
+`permission_checker`,
 `notification`, `alarm`, `jobscheduler`, `connectivity`, `wifi` (read-only),
 `location`, `sensorservice`, `audio`, `media.*`, `camera`, `clipboard`,
 `account`, `content`, `settings` provider, `uimode`, `power`, `vibrator`

@@ -53,7 +53,9 @@ public final class SystemServer {
         PackageManagerService pm = new PackageManagerService(packages, control);
         s.put(PackageManagerService.NAME, pm);
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
-        s.put(AppOpsService.NAME, new AppOpsService(packages));
+        AppOpsService ops = new AppOpsService(packages);
+        s.put(AppOpsService.NAME, ops);
+        s.put(PermissionCheckerService.NAME, new PermissionCheckerService(ops));
         s.put(UserManagerService.NAME, new UserManagerService());
         ContentService content = new ContentService();
         s.put(ContentService.NAME, content);

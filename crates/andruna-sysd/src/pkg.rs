@@ -227,6 +227,18 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             format!("`{package}` is not a valid package name"),
         );
     }
+    // Android refuses for a package of its system image; nothing stops.
+    if ctx.store.get(package).is_some_and(|r| r.system) {
+        info!(
+            "uninstall_refused",
+            package = package,
+            code = "system_package"
+        );
+        return Response::error(
+            ErrorCode::SystemPackage,
+            format!("{package} is part of Andruna"),
+        );
+    }
     // Android stops an app it uninstalls.
     if let Some(r) = stop_and_wait(ctx, package, "uninstalled", StopCause::Stopped) {
         return r;

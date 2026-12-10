@@ -202,6 +202,31 @@ public class GoogleViewModelTests
         Assert.True(page.Vm.ShowSignIn);
     }
 
+    [Theory]
+    [InlineData(GoogleSignInOutcome.NoWebView, "GoogleSignInNoWebViewMessage")]
+    [InlineData(GoogleSignInOutcome.NoAnswer, "GoogleSignInNoAnswerMessage")]
+    [InlineData(GoogleSignInOutcome.PageNotLoaded, "GoogleSignInPageNotLoadedMessage")]
+    [InlineData(GoogleSignInOutcome.PageNotShown, "GoogleSignInPageNotShownMessage")]
+    public async Task Failed_SaysWhatDidNotAnswer_AndSignInCanBeTriedAgain(GoogleSignInOutcome outcome, string message)
+    {
+        using var google = new FakeGoogleAccount();
+        await using var sysd = Sysd(google);
+        await using var page = new Page(sysd, google);
+        await Until(() => page.Vm.IsLoaded, "the first state");
+
+        await page.Vm.SignInAsync();
+        google.FailSignIn("within 60 s", outcome);
+        await Until(() => page.Vm.HasProblem, "the failure");
+
+        Assert.Equal("GoogleSignInFailedTitle", page.Vm.ProblemTitle);
+        Assert.Contains(message, page.Vm.ProblemMessage);
+        Assert.True(page.Vm.CanSignIn);
+
+        // Trying again clears the message.
+        await page.Vm.SignInAsync();
+        Assert.False(page.Vm.HasProblem);
+    }
+
     [Fact]
     public async Task SignOut_RemovesTheAccount_AndKeepsMicroG()
     {

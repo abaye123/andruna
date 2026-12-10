@@ -64,10 +64,10 @@ internal sealed class FakeGoogleAccount : IDisposable
     });
 
     /// <summary>The sign-in failed.</summary>
-    public void FailSignIn(string reason) => Change(s => s with
+    public void FailSignIn(string reason, GoogleSignInOutcome outcome = GoogleSignInOutcome.Failed) => Change(s => s with
     {
         SignIn = GoogleSignInState.Idle,
-        Outcome = GoogleSignInOutcome.Failed,
+        Outcome = outcome,
         Message = reason,
     });
 

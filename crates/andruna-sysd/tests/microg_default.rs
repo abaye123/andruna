@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use andruna_ipc::proto::google::tier;
 use andruna_ipc::proto::{GoogleAccountState, SignInOutcome, SignInState};
-use andruna_ipc::{Request, Response};
+use andruna_ipc::{ErrorCode, Request, Response};
 use andruna_sysd::apps::HostConfig;
 use andruna_sysd::apps::store::{DatabaseStore, PackageStore, RecordStore};
 use andruna_sysd::framework::SystemServer;
@@ -220,6 +220,17 @@ fn microg_is_on_without_an_account_and_a_sign_in_finds_it() {
     let s = state(ctx.handle(Request::SetGoogleTier { tier: tier::NONE }));
     assert_eq!(s.tier, tier::NONE);
     assert!(tier_file.exists());
+    // Part of Andruna, hidden or not: not uninstalled.
+    for p in [GMS, VENDING] {
+        match ctx.handle(Request::UninstallPackage {
+            package: p.into(),
+            keep_data: false,
+        }) {
+            Response::Error { code, .. } => assert_eq!(code, ErrorCode::SystemPackage),
+            other => panic!("{other:?}"),
+        }
+        assert!(store.get(p).is_some());
+    }
     assert!(!supervisor.sees(GMS));
     assert!(!supervisor.sees(VENDING));
     assert!(supervisor.package_names().is_empty());

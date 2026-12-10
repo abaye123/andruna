@@ -633,6 +633,9 @@ pub enum ErrorCode {
     /// The caller may not make this request (for example a report from a
     /// process that is not a host sysd started).
     NotPermitted,
+    /// The package is part of Andruna (microG's packages): it is updated
+    /// with Andruna and not uninstalled, as on Android.
+    SystemPackage,
     /// The file is not a valid APK: damaged archive, manifest or resources,
     /// misaligned entries, or a file that cannot be read.
     InvalidPackage,
@@ -696,6 +699,7 @@ impl ErrorCode {
             Self::Busy => 9,
             Self::Internal => 10,
             Self::NotPermitted => 32,
+            Self::SystemPackage => 33,
             Self::InvalidPackage => 11,
             Self::InvalidSignature => 12,
             Self::SignerMismatch => 13,
@@ -732,6 +736,7 @@ impl ErrorCode {
             9 => Self::Busy,
             10 => Self::Internal,
             32 => Self::NotPermitted,
+            33 => Self::SystemPackage,
             11 => Self::InvalidPackage,
             12 => Self::InvalidSignature,
             13 => Self::SignerMismatch,

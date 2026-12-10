@@ -685,6 +685,7 @@ impl Supervisor {
             stdin: Some(std::os::windows::io::AsHandle::as_handle(&stdin_r)),
             on_stdout: Some(Arc::new(move |l: &str| lines.on_line(l))),
             start_seq: 0,
+            google_sign_in: None,
         };
         let closer = server.clone();
         self.start_host_locked(
@@ -1288,7 +1289,17 @@ impl Supervisor {
                     }),
                 },
             );
-            g.set_driver(Arc::new(self.microg_sign_in(&g)));
+            let sign_in = self.microg_sign_in(&g);
+            sign_in.clear_left_over(
+                &crate::appcontainer::data_dir(&self.layout, crate::gms::MICROG_PACKAGE)
+                    .join(andruna_ipc::host::WEBVIEW_PROFILE),
+                &self
+                    .layout
+                    .root
+                    .join("system")
+                    .join("google-sign-in-profile"),
+            );
+            g.set_driver(Arc::new(sign_in));
             g.set_microg_listener(Box::new(move |on| {
                 if let Some(s) = me3.upgrade() {
                     s.microg_switched(on);
@@ -1404,7 +1415,8 @@ impl Supervisor {
         google: &Arc<crate::gms::GoogleServices>,
     ) -> crate::gms::signin::MicrogSignIn {
         use crate::gms::{MICROG_PACKAGE, signin};
-        let (a, b, c) = (
+        let (a, b, c, d) = (
+            Arc::downgrade(self),
             Arc::downgrade(self),
             Arc::downgrade(self),
             Arc::downgrade(self),
@@ -1412,21 +1424,35 @@ impl Supervisor {
         let screen = signin::Screen {
             start: Box::new(move || {
                 let s = a.upgrade().ok_or("sysd is stopping")?;
+                // A window of the stopped process may still be closing.
+                let old = s.windows().windows_of(MICROG_PACKAGE);
                 s.start_activity(MICROG_PACKAGE, signin::LOGIN_ACTIVITY)
-                    .map(|_| ())
-                    .map_err(|e| format!("microG's sign-in screen did not start: {}", e.message))
+                    .map_err(|e| format!("microG's sign-in screen did not start: {}", e.message))?;
+                let new = s.windows().windows_of(MICROG_PACKAGE);
+                Ok(new.into_iter().find(|w| !old.contains(w)).map(|w| w.0))
             }),
-            open: Box::new(move || {
-                b.upgrade()
-                    .is_some_and(|s| s.windows().window_of(MICROG_PACKAGE).is_some())
+            wait_closed: Box::new(move |window| {
+                let windows = b.upgrade().map(|s| s.windows().clone());
+                if let Some(w) = windows {
+                    let window = andruna_compositor::compositor::WindowId(window);
+                    while !w.wait_closed(window, Duration::from_secs(3600)) {}
+                }
+            }),
+            minimized: Box::new(move |window| {
+                d.upgrade().is_some_and(|s| {
+                    s.windows()
+                        .native_window(andruna_compositor::compositor::WindowId(window))
+                        .is_some_and(crate::sys::is_minimized)
+                })
             }),
             stop: Box::new(move || {
                 if let Some(s) = c.upgrade() {
                     s.stop_and_wait(MICROG_PACKAGE);
                 }
             }),
-            // andruna-app's WebView2 profile of the package.
-            profile: crate::appcontainer::data_dir(&self.layout, MICROG_PACKAGE).join("webview2"),
+            limits: signin::Limits::default(),
+            profile: crate::appcontainer::data_dir(&self.layout, MICROG_PACKAGE)
+                .join(andruna_ipc::host::SIGN_IN_WEBVIEW_PROFILE),
         };
         signin::MicrogSignIn::new(screen, Arc::downgrade(google))
     }
@@ -2055,6 +2081,28 @@ impl Supervisor {
         }
     }
 
+    /// microG's code as the app `package` sees it, read-only at its
+    /// `/data/app` path (ADR 0192): client libraries of Google services
+    /// load the Google Maps renderer from it into the app
+    /// (`Context.createPackageContext`), as they do on a device, where
+    /// every app can read installed code. `None` while microG is off.
+    fn microg_code(&self, package: &str) -> Option<andruna_ipc::host::Mount> {
+        use crate::microg::GMS;
+        if package == GMS || !self.sees(GMS) {
+            return None;
+        }
+        let code = self.layout.app_dir().join(GMS);
+        // Every app's container has this capability; none can write here.
+        if let Err(e) = crate::appcontainer::grant_runtime(&code) {
+            warn!("grant_runtime_failed", dir = code.display(), error = e);
+            return None;
+        }
+        Some(andruna_ipc::host::Mount {
+            guest: format!("/data/app/{GMS}"),
+            host: code.display().to_string(),
+        })
+    }
+
     /// Starts an app with the framework entry: the system server first,
     /// then the launch announcement, then the app's process (ADR 0051).
     fn start_framework_app(
@@ -2093,6 +2141,7 @@ impl Supervisor {
                 guest: format!("/data/app/{}", pkg.name),
                 host: code.display().to_string(),
             })
+            .chain(self.microg_code(&pkg.name))
             .chain(self.cacerts().into_iter().flat_map(|(system, user)| {
                 [
                     andruna_ipc::host::Mount {
@@ -2110,6 +2159,9 @@ impl Supervisor {
             stdin: None,
             on_stdout: None,
             start_seq: seq,
+            google_sign_in: (pkg.name == crate::gms::MICROG_PACKAGE)
+                .then(|| self.google().sign_in_steps())
+                .flatten(),
         };
         self.framework_apps
             .lock()

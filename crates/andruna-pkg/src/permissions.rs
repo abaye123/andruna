@@ -121,6 +121,17 @@ pub const SPECIAL: &[SpecialAccess] = &[SpecialAccess {
     op: "android:manage_external_storage",
 }];
 
+/// Permissions microG's packages declare with the protection level
+/// `signature`: its settings, with the Android ID and the security token of
+/// its check-in. Only packages of the same certificate hold them, which are
+/// the system packages Andruna installs (ADR 0178).
+const MICROG_SIGNATURE: &[&str] = &[
+    "com.google.android.gms.permission.READ_SETTINGS",
+    "com.google.android.gms.permission.WRITE_SETTINGS",
+    "com.android.vending.permission.READ_SETTINGS",
+    "com.android.vending.permission.WRITE_SETTINGS",
+];
+
 /// The special app access of permission `name`, if it is one.
 pub fn special(name: &str) -> Option<&'static SpecialAccess> {
     SPECIAL.iter().find(|p| p.permission == name)
@@ -243,10 +254,14 @@ pub fn asks_at_runtime(rec: &PackageRecord) -> bool {
 }
 
 /// Whether the package holds `name`: it requests it, it is not a special
-/// app access (never held, see [`SpecialAccess`]), and for a runtime
-/// permission of an app targeting API 23 or later, the user allowed it.
+/// app access (never held, see [`SpecialAccess`]) and not microG's own
+/// ([`MICROG_SIGNATURE`]), and for a runtime permission of an app targeting
+/// API 23 or later, the user allowed it.
 pub fn holds(rec: &PackageRecord, name: &str) -> bool {
     if !rec.permissions.iter().any(|p| p == name) || special(name).is_some() {
+        return false;
+    }
+    if MICROG_SIGNATURE.contains(&name) && !rec.system {
         return false;
     }
     if runtime(name).is_none() || !asks_at_runtime(rec) {
@@ -300,6 +315,14 @@ mod tests {
         let mut other = rec(34, &[NET]);
         other.runtime.grant(MIC, false);
         assert!(!holds(&other, MIC));
+    }
+
+    #[test]
+    fn microgs_settings_are_its_own_packages_only() {
+        let mut r = rec(34, &[NET, MICROG_SIGNATURE[0], MICROG_SIGNATURE[1]]);
+        assert_eq!(granted(&r), vec![NET]);
+        r.system = true;
+        assert_eq!(granted(&r), r.permissions);
     }
 
     #[test]

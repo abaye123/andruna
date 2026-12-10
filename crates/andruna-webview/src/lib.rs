@@ -55,6 +55,7 @@ pub mod body;
 pub mod host;
 pub mod jni;
 mod loader;
+pub mod progress;
 pub mod proto;
 mod ui;
 pub mod url;

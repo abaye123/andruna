@@ -106,6 +106,11 @@ pub trait SignInDriver: Send + Sync {
     fn start(&self) -> Result<(), String>;
     /// Closes the page; the driver still reports the close.
     fn cancel(&self);
+    /// Hears the steps of the WebView of the sign-in that is on; `None`
+    /// without one.
+    fn steps(&self) -> Option<crate::apps::SignInSink> {
+        None
+    }
 }
 
 /// Who a broker caller is to the account store.
@@ -141,6 +146,13 @@ pub struct GoogleServices {
     driver: Mutex<Option<Arc<dyn SignInDriver>>>,
     microg_listener: Mutex<Option<Listener>>,
     accounts_changed: Mutex<Option<Sink>>,
+}
+
+/// The time as microG keeps a token's end: seconds since 1970.
+fn now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn error(code: ErrorCode, message: impl Into<String>) -> Reply {
@@ -249,6 +261,17 @@ impl GoogleServices {
     pub fn microg_enabled(&self) -> bool {
         self.tier() == tiers::MICROG
             || self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running
+    }
+
+    /// For a microG process that starts now: hears how far its sign-in
+    /// page came when the process is a sign-in's, else `None`.
+    pub fn sign_in_steps(&self) -> Option<crate::apps::SignInSink> {
+        let driver = self
+            .driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        driver?.steps()
     }
 
     fn google_account(&self) -> Option<Account> {
@@ -381,19 +404,19 @@ impl GoogleServices {
         self.state()
     }
 
-    /// The driver's report that the sign-in page closed: with `error`, it
-    /// failed; without, and without an account, the user cancelled. An
+    /// The driver's report that the sign-in page closed: with `error` (how
+    /// and why) it failed; without, and without an account, the user cancelled. An
     /// account added meanwhile already ended it as signed in.
-    pub fn sign_in_closed(&self, error: Option<String>) {
+    pub fn sign_in_closed(&self, error: Option<(SignInOutcome, String)>) {
         let running =
             self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in == SignInState::Running;
         if !running {
             return;
         }
         match error {
-            Some(e) => {
+            Some((outcome, e)) => {
                 warn!("google_sign_in_failed", reason = e);
-                self.end_sign_in(SignInOutcome::Failed, e);
+                self.end_sign_in(outcome, e);
             }
             None => {
                 info!("google_sign_in_cancelled");
@@ -655,11 +678,12 @@ impl GoogleServices {
                         "an app reads only the tokens issued for it",
                     );
                 }
-                match self.store.with(|a| {
-                    let v = a
-                        .get(&account)
-                        .map(|e| e.tokens.get(&(package, token_type)).cloned());
-                    (v, false)
+                match self.store.with(|a| match a.get_mut(&account) {
+                    None => (None, false),
+                    Some(e) => {
+                        let dropped = e.drop_expired(now_s());
+                        (Some(e.tokens.get(&(package, token_type)).cloned()), dropped)
+                    }
                 }) {
                     Ok(Some(v)) => answer(account::Response::Value(v)),
                     Ok(None) => error(ErrorCode::NotFound, "no such account"),
@@ -687,13 +711,11 @@ impl GoogleServices {
                 match self.store.with(|a| match a.get_mut(&account) {
                     None => (false, false),
                     Some(e) => {
-                        let key = (package, token_type);
+                        e.drop_expired(now_s());
                         match token {
-                            Some(t) => {
-                                e.tokens.insert(key, t);
-                            }
+                            Some(t) => e.set_token(package, token_type, t),
                             None => {
-                                e.tokens.remove(&key);
+                                e.tokens.remove(&(package, token_type));
                             }
                         }
                         (true, true)

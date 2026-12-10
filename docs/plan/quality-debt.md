@@ -1034,7 +1034,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   intervals (p99 8.6 to 8.7), the view 8.37 to 8.49 ms (p99 10.8 to 16.7,
   three runs each). The ANGLE build without the lock gives no baseline:
   the same app faults in ANGLE in every run, with and without the view
-  redrawing (7 of 7). (fix-egl-terminate, p5-native-graphics)
+  redrawing (7 of 7). ANGLE misses the switch when a thread without a
+  context frees one; `eglDestroyContext`, `eglReleaseThread` and the end of
+  a current context go through a context of their own for it
+  (`SWITCH`, crates/andruna-gles/src/egl.rs). (fix-egl-terminate,
+  p5-native-graphics)
 
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
@@ -1068,21 +1072,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Product
 
-- **microG system packages: shortcuts of the first version** (ADR 0178) -
-  sysd reads the tier file (`system\google-tier.txt`) with its own
-  reader until part B's `gms::tier` lands, and only a test sets it
-  until part B's sign-in writes it; turning it on or off
-  reaches the framework at the system server's next start, not at once.
-  A system package can still be uninstalled through the pipe like any
-  app (Android refuses), and the manager has no way yet to open
-  microG's settings. microG is not in the CI installer job
-  (`-NoRuntime`), so the staged `microg\` is checked only by release
-  builds. Proper: the tier kept by sysd's Google services state with
-  the account (part B) and announced to a running system server, an
-  uninstall refused for system packages with its own error code, the
-  manager's Google page opening microG's settings activity, and a
-  release-like installer job. (crates/andruna-sysd/src/microg.rs,
-  crates/andruna-sysd/src/pkg.rs, installer/build.ps1, issue 20)
+- **microG is not in the CI installer job** (ADR 0178) - the job builds
+  with `-NoRuntime`, so the staged `microg\` is checked only by release
+  builds. Proper: a release-like installer job. (installer/build.ps1,
+  .github/workflows/ci.yml, issue 20)
 - **microG's check-in: the request is Andruna's, microG's profile is not
   set** - the identity reaches every framework process as `ro.product.*`
   and `ro.build.*` properties, and `checkin.rs` builds the first
@@ -1100,12 +1093,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `avatar_png`; the account store keeps no picture yet. Proper: microG
   hands the picture it fetched to sysd with the account (user data), and
   sysd answers it. (gms/account-store, ADR 0181)
-- **Sign-in end found by polling microG's task window** - sysd checks
-  every 200 ms whether microG's task window is open to learn that the
-  sign-in screen closed, and deletes microG's whole WebView2 profile (not
-  only the sign-in's). Proper: the window manager tells sysd when a task
-  closes, and the sign-in gets a WebView2 profile of its own that microG's
-  other WebViews do not share. (gms/sign-in, ADR 0180)
 - **Account manager without authenticator sessions** - the system
   server's `account` service answers `getAuthToken` only with a token
   microG already issued for the calling app, and grants no account
@@ -1113,10 +1100,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   microG's authenticator service for new tokens, `addAccount` and
   `confirmCredentials`, and keep per-package visibility in sysd's account
   store. (gms/account-manager, ADR 0181)
-- **Scoped tokens kept without expiry** - sysd keeps the scoped tokens
-  microG issued per package until they are invalidated or the user signs
-  out; it does not track their expiry time. Proper: keep the expiry with
-  each token and drop expired ones. (gms/account-store, ADR 0181)
 
 - **Installer of record: no detection or suggestion dialog yet** (ADR
   0174) - the setting, its storage, the curated list, the exact
@@ -1335,9 +1318,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   pinned files and `crates/andruna-sysd/src/checkin.rs`; nobody has yet
   recorded microG's traffic on a running Andruna with no account (when
   the check-in runs, how often, which fields, whether anything else is
-  contacted). Proper: a release check that records it (a proxy through
-  the user's proxy settings, ADR 0148) and corrects the privacy page and
-  the terms if they differ. (gms/microg-default, ADR 0182)
+  contacted). Seen so far: with a fresh profile the pinned microG has
+  device registration off (`checkin_enable_service`): a sign-in asks for
+  Google's page without a check-in (`crates/andruna-sysd/tests/microg_app.rs`),
+  and its other callers check the same setting, which ADR 0182 and the
+  privacy text do not say. Proper: a release check that records it (a
+  proxy through the user's proxy settings, ADR 0148) and corrects the
+  privacy page and the terms if they differ. (gms/microg-default, ADR
+  0182)
 - **microG announced to a live system server only at the line level** -
   `crates/andruna-sysd/tests/microg_default.rs` checks the lines the
   supervisor sends when microG is shown, against a pipe in place of the
@@ -1345,17 +1333,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the system server's answer to both are not run with the guest. Proper:
   a framework test that turns microG off and on while the system server
   runs and checks `PackageManager` from an app. (gms/microg-default)
-- **Google sign-in tests with a race** -
-  `gms::tests::a_sign_in_that_adds_the_account_stays_signed_in_when_the_screen_closes`
-  and `gms::tests::closing_microgs_screen_cancels_and_throws_the_profile_away`
-  fail often while other builds load the PC (2026-12-10). The tests close
-  the made-up screen right after the sign-in starts. The thread that
-  watches the screen may not have seen it open yet (it looks every 200 ms);
-  it then waits 60 s for it to open, and the tests wait 20 s. A person
-  cannot close the real screen that fast, so the product is not affected.
-  Proper: the tests wait until the watcher has asked whether the screen is
-  open and was told yes, before they close it.
-  (crates/andruna-sysd/src/gms/tests.rs, crates/andruna-sysd/src/gms)
 - **What is open is guessed from processes** - the updater decides that no
   app is open from the windows and processes of the install folder
   (`InstalledWork`): a process of a package other than `android`, microG
@@ -1377,3 +1354,36 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   another full build, with apps open and microG running. Proper: a step in
   `tests/e2e/run.ps1` that installs one build, updates to a second with
   `/UPDATE`, and runs an app after it. (feature/auto-update, ADR 0193)
+- **No watchdog for an account added outside the manager's sign-in** (ADR
+  0191) - sysd bounds microG's sign-in screen only when the management app
+  opened it. The same screen opened from microG's own settings can still
+  wait without an end, and uses microG's common WebView profile. Proper: sysd treats every start of microG's sign-in
+  activity as a sign-in (its own profile, the limits, the message in a
+  dialog). (crates/andruna-sysd/src/gms/signin.rs)
+- **A content provider does not start its app's process** -
+  `ActivityManagerService.getContentProvider` gives only providers that a
+  running process published. A query of an app that does not run (an app's
+  first look at microG's `com.google.android.gms.chimera`, for example)
+  gets null, where Android starts the process and waits for it. Proper:
+  start the provider's process as for a bound service and wait for
+  `publishContentProviders`.
+  (java/services/src/org/andruna/server/ActivityManagerService.java)
+- **Signature permissions are granted to every app that requests them** -
+  an install grants every permission that is not a runtime permission or a
+  special app access; the protection level a package declares is not read.
+  Only microG's settings permissions are kept to its own packages, by name
+  (`MICROG_SIGNATURE`). Proper: keep the permissions each package declares
+  with their level in its record, and grant a `signature` one only to
+  packages of the declaring package's certificate.
+  (crates/andruna-pkg/src/permissions.rs)
+- **Grants of single content addresses are not recorded** -
+  `FLAG_GRANT_READ_URI_PERMISSION`, `FLAG_GRANT_WRITE_URI_PERMISSION` and
+  `Context.grantUriPermission` are not tracked between apps.
+  `ActivityManagerService.checkUriPermission` refuses a caller without the
+  permission of an exported provider, also one its owner granted the
+  address, and allows every caller of a provider that is not exported, also
+  one its owner granted nothing. Proper: record the grants of intents
+  (data, clip data), results and `grantUriPermission` per uid and address,
+  end them with the receiving activity, and answer from them alone.
+  (java/services/src/org/andruna/server/ActivityManagerService.java,
+  UriGrantsManagerService.java)

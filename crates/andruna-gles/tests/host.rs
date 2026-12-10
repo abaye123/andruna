@@ -318,3 +318,148 @@ fn call_cost() {
     // SAFETY: as above.
     unsafe { make_current(e.dpy, 0, 0, 0) };
 }
+
+/// Draws one triangle over the whole target with OpenGL ES 3, without a
+/// buffer, so that only the program and the context's state are used.
+struct Triangle;
+
+impl Triangle {
+    fn new() -> Triangle {
+        let create = f!("glCreateShader", fn(u32) -> u32);
+        let source = f!("glShaderSource", fn(u32, i32, *const *const u8, *const i32));
+        let compile = f!("glCompileShader", fn(u32));
+        let program = f!("glCreateProgram", fn() -> u32);
+        let attach = f!("glAttachShader", fn(u32, u32));
+        let link = f!("glLinkProgram", fn(u32));
+        let use_program = f!("glUseProgram", fn(u32));
+        let error = f!("glGetError", fn() -> u32);
+        let sources = [
+            (
+                0x8B31, // GL_VERTEX_SHADER
+                "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, \
+                 gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }",
+            ),
+            (
+                0x8B30, // GL_FRAGMENT_SHADER
+                "#version 300 es\nprecision mediump float;\nout vec4 c;\n\
+                 void main() { c = vec4(0.0, 1.0, 0.0, 1.0); }",
+            ),
+        ];
+        // SAFETY: GL calls on the current context; each source is given
+        // with its length.
+        unsafe {
+            let p = program();
+            for (kind, text) in sources {
+                let s = create(kind);
+                source(s, 1, &text.as_ptr(), &(text.len() as i32));
+                compile(s);
+                attach(p, s);
+            }
+            link(p);
+            use_program(p);
+            assert_eq!(error(), 0);
+        }
+        Triangle
+    }
+
+    fn draw(&self) {
+        let draw = f!("glDrawArrays", fn(u32, i32, i32));
+        let error = f!("glGetError", fn() -> u32);
+        clear(1.0, 0.0, 0.0);
+        // SAFETY: a draw call without buffers.
+        unsafe {
+            draw(4 /* GL_TRIANGLES */, 0, 3);
+            assert_eq!(error(), 0);
+        }
+        assert_eq!(read_pixel(1, 1), [0, 255, 0, 255]);
+    }
+}
+
+/// A thread that destroys its contexts does not disturb the one that draws:
+/// ANGLE makes a context current for a moment to free it, on the one
+/// Direct3D 11 state of the display, and the drawing thread's next call has
+/// to set its own state again. HWUI's render thread draws while apps end
+/// their own contexts (a closed GLSurfaceView; microG's check-in, which
+/// reads the extensions of every configuration).
+#[test]
+fn destroying_a_context_leaves_a_drawing_thread_its_state() {
+    if !setup() {
+        return;
+    }
+    let e = Arc::new(display());
+    let barrier = Arc::new(Barrier::new(2));
+    let pbuffer = f!(
+        "eglCreatePbufferSurface",
+        fn(usize, usize, *const i32) -> usize
+    );
+    let make_current = f!("eglMakeCurrent", fn(usize, usize, usize, usize) -> u32);
+    let attrs = [0x3057, 16, 0x3056, 16, EGL_NONE];
+    let other = {
+        let (e, barrier) = (e.clone(), barrier.clone());
+        std::thread::spawn(move || {
+            let destroy = f!("eglDestroyContext", fn(usize, usize) -> u32);
+            let release = f!("eglReleaseThread", fn() -> u32);
+            // The main thread draws between the two waits.
+            let drawn = || {
+                barrier.wait();
+                barrier.wait();
+            };
+            for way in 0..3 {
+                // SAFETY: EGL calls with valid arguments.
+                unsafe {
+                    let s = pbuffer(e.dpy, e.cfg, attrs.as_ptr());
+                    let c = context(&e);
+                    assert_eq!(make_current(e.dpy, s, s, c), 1);
+                    Triangle::new().draw();
+                    match way {
+                        // Destroyed after it was current.
+                        0 => {
+                            assert_eq!(make_current(e.dpy, 0, 0, 0), 1);
+                            drawn();
+                            assert_eq!(destroy(e.dpy, c), 1);
+                        }
+                        // Destroyed while current, and freed when it ends
+                        // to be current.
+                        1 => {
+                            assert_eq!(destroy(e.dpy, c), 1);
+                            drawn();
+                            assert_eq!(make_current(e.dpy, 0, 0, 0), 1);
+                        }
+                        // The same, ended by the thread's release.
+                        _ => {
+                            assert_eq!(destroy(e.dpy, c), 1);
+                            drawn();
+                            assert_eq!(release(), 1);
+                        }
+                    }
+                }
+                drawn();
+            }
+        })
+    };
+    // SAFETY: EGL calls with valid arguments.
+    let s = unsafe { pbuffer(e.dpy, e.cfg, attrs.as_ptr()) };
+    let c = context(&e);
+    // SAFETY: as above.
+    assert_eq!(unsafe { make_current(e.dpy, s, s, c) }, 1);
+    let t = Triangle::new();
+    t.draw();
+    for _ in 0..6 {
+        barrier.wait();
+        t.draw();
+        t.draw();
+        barrier.wait();
+    }
+    other.join().unwrap();
+    let destroy = f!("eglDestroyContext", fn(usize, usize) -> u32);
+    let error = f!("eglGetError", fn() -> i32);
+    // SAFETY: as above; a context that does not exist is refused.
+    unsafe {
+        assert_eq!(make_current(e.dpy, 0, 0, 0), 1);
+        assert_eq!(error(), 0x3000);
+        assert_eq!(destroy(e.dpy, 0x7fff_0000), 0);
+        assert_eq!(error(), 0x3006 /* EGL_BAD_CONTEXT */);
+        assert_eq!(destroy(e.dpy, c), 1);
+        assert_eq!(error(), 0x3000);
+    }
+}

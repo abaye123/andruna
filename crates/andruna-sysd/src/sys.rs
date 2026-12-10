@@ -400,6 +400,12 @@ unsafe extern "system" fn find_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     true.into()
 }
 
+/// Whether `hwnd` is minimized (false for a window that is gone).
+pub fn is_minimized(hwnd: isize) -> bool {
+    // SAFETY: a query; a stale window handle makes it answer false.
+    unsafe { IsIconic(HWND(hwnd as *mut c_void)) }.as_bool()
+}
+
 /// Restores and brings forward the first visible top-level window of
 /// process `pid`. False when it has none.
 pub fn focus_process_window(pid: u32) -> bool {

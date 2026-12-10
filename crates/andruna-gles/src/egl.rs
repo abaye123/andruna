@@ -32,6 +32,7 @@ use crate::window::WindowSurface;
 pub const EGL_FALSE: u32 = 0;
 pub const EGL_TRUE: u32 = 1;
 pub const EGL_NONE: i32 = 0x3038;
+const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
 pub const EGL_SUCCESS: i32 = 0x3000;
 pub const EGL_ALPHA_SIZE: i32 = 0x3021;
 pub const EGL_BLUE_SIZE: i32 = 0x3022;
@@ -613,11 +614,111 @@ gfn! {
     }
 }
 
+/// The context a thread switches through when it ends to have one, and the
+/// display it belongs to.
+///
+/// ANGLE keeps one Direct3D 11 state per display. When a thread makes a
+/// context current, the next call of every other context sets its own state
+/// again. A context that is freed is made current for that as well, but a
+/// thread that has no current context afterwards leaves no trace of it:
+/// the context that drew last takes the state for its own and faults.
+/// With this context current at the end of the call that frees (all under
+/// ANGLE's lock), the switch is seen.
+static SWITCH: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+fn create_switch_context(dpy: usize) -> Option<usize> {
+    let create = angle_fn!(
+        "eglCreateContext",
+        fn(usize, usize, usize, *const i32) -> usize
+    )?;
+    let attribs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
+    // SAFETY: ANGLE's eglCreateContext without a configuration
+    // (EGL_KHR_no_config_context) and a terminated list.
+    let ctx = unsafe { create(dpy, 0, 0, attribs.as_ptr()) };
+    (ctx != 0).then_some(ctx)
+}
+
+/// Runs `free`, which frees a context of `dpy` unless it is current on
+/// another thread, with the switch context current, and leaves the calling
+/// thread without a context. The thread's context before is freed too when
+/// it was destroyed.
+fn through_switch_context<R>(dpy: usize, free: impl FnOnce() -> R) -> R {
+    let mut g = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none_or(|(d, _)| d != dpy) {
+        *g = create_switch_context(dpy).map(|ctx| (dpy, ctx));
+    }
+    let current = match *g {
+        Some((_, ctx)) => make_current_raw(dpy, 0, 0, ctx),
+        None => false,
+    };
+    if !current {
+        // A lost device, or a display that was terminated meanwhile: the
+        // next call makes a new one. Its errors are not the caller's.
+        *g = None;
+        angle_error();
+    }
+    let r = free();
+    if current {
+        make_current_raw(dpy, 0, 0, 0);
+    }
+    r
+}
+
 gfn! {
     unsafe fn make_current(dpy: usize, draw: usize, read: usize, ctx: usize) -> u32 {
         crate::guard(EGL_FALSE, || {
             entered();
-            u32::from(make_current_raw(dpy, map(draw), map(read), ctx))
+            let (draw, read) = (map(draw), map(read));
+            if ctx == 0 && draw == 0 && read == 0 && Current::get().ctx != 0 {
+                return u32::from(through_switch_context(dpy, || {
+                    make_current_raw(dpy, 0, 0, 0)
+                }));
+            }
+            u32::from(make_current_raw(dpy, draw, read, ctx))
+        })
+    }
+}
+
+gfn! {
+    unsafe fn destroy_context(dpy: usize, ctx: usize) -> u32 {
+        crate::guard(EGL_FALSE, || {
+            entered();
+            let Some(destroy) = angle_fn!("eglDestroyContext", fn(usize, usize) -> u32) else {
+                return EGL_FALSE;
+            };
+            // SAFETY: ANGLE's eglDestroyContext with the guest's handles,
+            // which ANGLE checks.
+            let destroy = || unsafe { destroy(dpy, ctx) };
+            if Current::get().ctx != 0 || init_count(dpy) == 0 {
+                // The thread's own context is current at the end.
+                return destroy();
+            }
+            let (ok, error) = through_switch_context(dpy, || {
+                let ok = destroy();
+                (ok, if ok == EGL_TRUE { EGL_SUCCESS } else { angle_error() })
+            });
+            if ok != EGL_TRUE {
+                // Switching back reset ANGLE's error.
+                PENDING.with(|p| p.set(error));
+            }
+            ok
+        })
+    }
+}
+
+gfn! {
+    unsafe fn release_thread() -> u32 {
+        crate::guard(EGL_FALSE, || {
+            entered();
+            let current = Current::get();
+            if current.ctx != 0 {
+                through_switch_context(current.dpy, || ());
+            }
+            match angle_fn!("eglReleaseThread", fn() -> u32) {
+                // SAFETY: ANGLE's eglReleaseThread.
+                Some(f) => unsafe { f() },
+                None => EGL_FALSE,
+            }
         })
     }
 }
@@ -770,6 +871,11 @@ gfn! {
             let Some(term) = angle_fn!("eglTerminate", fn(usize) -> u32) else {
                 return EGL_FALSE;
             };
+            // The switch context ends with its display.
+            let mut switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+            if switch.is_some_and(|(d, _)| d == dpy) {
+                *switch = None;
+            }
             // SAFETY: ANGLE's eglTerminate on the guest's display.
             unsafe { term(dpy) }
         })
@@ -1113,6 +1219,8 @@ pub fn intercepts() -> Vec<(&'static str, usize)> {
         ),
         ("eglDestroySurface", destroy_surface as usize),
         ("eglMakeCurrent", make_current as usize),
+        ("eglDestroyContext", destroy_context as usize),
+        ("eglReleaseThread", release_thread as usize),
         ("eglSwapBuffers", swap_buffers as usize),
         (
             "eglSwapBuffersWithDamageKHR",

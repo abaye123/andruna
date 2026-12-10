@@ -37,6 +37,18 @@ public enum GoogleSignInOutcome : byte
 
     /// <summary>Sign-in is not available (microG is not installed, or the page cannot be shown); the message says which.</summary>
     Unavailable = 4,
+
+    /// <summary>WebView2 could not show a page; the message is its error.</summary>
+    NoWebView = 5,
+
+    /// <summary>Google's servers did not answer microG in time.</summary>
+    NoAnswer = 6,
+
+    /// <summary>Google's page did not load; the message is the error.</summary>
+    PageNotLoaded = 7,
+
+    /// <summary>A page loaded, but not Google's sign-in: what a filter or a network's login page puts in its place.</summary>
+    PageNotShown = 8,
 }
 
 /// <summary>

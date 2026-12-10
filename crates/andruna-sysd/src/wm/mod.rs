@@ -1186,6 +1186,16 @@ impl WindowManager {
             .map(|(w, _)| *w)
     }
 
+    /// The package's task windows.
+    pub fn windows_of(&self, package: &str) -> Vec<WindowId> {
+        self.state()
+            .tasks
+            .iter()
+            .filter(|(_, t)| t.package == package)
+            .map(|(w, _)| *w)
+            .collect()
+    }
+
     /// Brings the package's window forward: `None` when it has none.
     pub fn focus_package(&self, package: &str) -> Option<bool> {
         let w = self.window_of(package)?;
