@@ -620,13 +620,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
-     * Closes the window of a process that has no activity left, once they
-     * are all destroyed or ({@code anyway}) after {@link #DESTROY_WAIT_MS}.
+     * Closes the window of a process that has no activity left: when the
+     * last one was destroyed, or ({@code late}) when one is still not after
+     * {@link #DESTROY_WAIT_MS}.
      */
-    private void closeIfEmpty(String packageName, int pid, boolean anyway) {
+    private void closeIfEmpty(String packageName, int pid, boolean late) {
         synchronized (this) {
+            // A late check finds nothing when all were destroyed in time
+            // (the window is closed) or the process ended.
             if (mTasks.running(packageName, pid) || mEmptied.contains(pid)
-                    || !anyway && mTasks.finishing(packageName, pid)) {
+                    || late != mTasks.finishing(packageName, pid)) {
                 return;
             }
             mEmptied.add(pid);

@@ -328,7 +328,12 @@ impl Env {
     }
 
     fn assert_healthy(&self) {
+        let mut emptied = std::collections::HashSet::new();
         for l in self.log_lines() {
+            if l.contains("event=task_empty ") {
+                let pid = l.rsplit("pid=").next().unwrap_or_default().to_string();
+                assert!(emptied.insert(pid), "a window given up twice: {l}");
+            }
             assert!(!l.contains("event=app_crashed"), "a crash: {l}");
             for m in [
                 "onBackPressed",
