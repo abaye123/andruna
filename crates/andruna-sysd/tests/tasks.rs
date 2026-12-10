@@ -83,7 +83,7 @@ impl Drop for Env {
     }
 }
 
-fn setup(owner: &str) -> Option<Env> {
+fn setup(test: &str, owner: &str) -> Option<Env> {
     let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (art, _) = common::guest()?;
     let system = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
@@ -105,8 +105,10 @@ fn setup(owner: &str) -> Option<Env> {
         return None;
     };
     // Inside the build tree, never outside the repository.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("andruna-sysd-tasks-{owner}-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "andruna-sysd-tasks-{test}-{owner}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("system")).unwrap();
     std::fs::write(
@@ -123,7 +125,7 @@ fn setup(owner: &str) -> Option<Env> {
     win::init_thread();
 
     let binder = Binder::start(&format!(
-        r"\\.\pipe\Andruna.binder.tasks-{owner}.{}",
+        r"\\.\pipe\Andruna.binder.tasks-{test}-{owner}.{}",
         std::process::id()
     ))
     .unwrap();
@@ -424,7 +426,7 @@ impl Env {
 /// Every step of stage 1 in one run: starting the framework takes most of
 /// the time.
 fn back_and_finish(owner: &str) {
-    let Some(mut t) = setup(owner) else {
+    let Some(mut t) = setup("back", owner) else {
         return;
     };
 
@@ -589,7 +591,7 @@ fn visible(h: win::Hwnd) -> bool {
 
 /// Stage 2 in one run.
 fn states_follow_the_window(owner: &str) {
-    let Some(mut t) = setup(owner) else {
+    let Some(mut t) = setup("states", owner) else {
         return;
     };
     let opened: Arc<Mutex<Vec<String>>> = Arc::default();
