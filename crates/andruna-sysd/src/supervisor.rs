@@ -1989,6 +1989,28 @@ impl Supervisor {
         crate::proxy::watch();
     }
 
+    /// microG's code as the app `package` sees it, read-only at its
+    /// `/data/app` path (ADR 0192): client libraries of Google services
+    /// load the Google Maps renderer from it into the app
+    /// (`Context.createPackageContext`), as they do on a device, where
+    /// every app can read installed code. `None` while microG is off.
+    fn microg_code(&self, package: &str) -> Option<andruna_ipc::host::Mount> {
+        use crate::microg::GMS;
+        if package == GMS || !self.sees(GMS) {
+            return None;
+        }
+        let code = self.layout.app_dir().join(GMS);
+        // Every app's container has this capability; none can write here.
+        if let Err(e) = crate::appcontainer::grant_runtime(&code) {
+            warn!("grant_runtime_failed", dir = code.display(), error = e);
+            return None;
+        }
+        Some(andruna_ipc::host::Mount {
+            guest: format!("/data/app/{GMS}"),
+            host: code.display().to_string(),
+        })
+    }
+
     /// Starts an app with the framework entry: the system server first,
     /// then the launch announcement, then the app's process (ADR 0051).
     fn start_framework_app(
@@ -2027,6 +2049,7 @@ impl Supervisor {
                 guest: format!("/data/app/{}", pkg.name),
                 host: code.display().to_string(),
             })
+            .chain(self.microg_code(&pkg.name))
             .chain(self.cacerts().into_iter().flat_map(|(system, user)| {
                 [
                     andruna_ipc::host::Mount {
