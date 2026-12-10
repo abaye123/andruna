@@ -87,6 +87,7 @@
 //!   Android's kernel requires, although Windows would allow it.
 
 pub mod dns;
+pub mod ifaces;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1655,7 +1656,7 @@ impl FileOps for InetSocket {
                 };
                 crate::fd::put_int(arg, n.min(i32::MAX as u32) as i32)
             }
-            _ => Err(Errno::ENOTTY),
+            _ => ifaces::ioctl(cmd, arg).unwrap_or(Err(Errno::ENOTTY)),
         }
     }
 }

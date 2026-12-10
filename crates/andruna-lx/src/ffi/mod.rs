@@ -26,6 +26,7 @@ mod fs;
 mod host;
 mod inet;
 mod mem;
+mod netlink;
 mod syscall;
 pub use syscall::syscall_without_delivery;
 mod syscall_ext;

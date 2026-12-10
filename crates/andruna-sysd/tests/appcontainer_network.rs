@@ -83,6 +83,47 @@ mod probe {
         sys(Sysno::Socket, [domain.into(), ty.into(), 0, 0, 0, 0]).map(|f| Fd(f as i32))
     }
 
+    /// The addresses `getifaddrs` gets, sorted: bionic's `RTM_GETADDR`
+    /// dump on a netlink socket (ADR 0185), read until `NLMSG_DONE`.
+    pub fn interface_addresses() -> Result<Vec<IpAddr>, i32> {
+        const AF_NETLINK: i32 = 16;
+        const SOCK_RAW: i32 = 3;
+        const MSG_DONTWAIT: i64 = 0x40;
+        let fd = socket(AF_NETLINK, SOCK_RAW)?;
+        // struct nlmsghdr (RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP) and
+        // struct rtgenmsg.
+        let mut req = vec![20, 0, 0, 0, 22, 0, 1, 3];
+        req.resize(20, 0);
+        sys(Sysno::Sendto, [fd.0.into(), ptr(&req), 20, 0, 0, 0])?;
+        let mut out = Vec::new();
+        loop {
+            let mut b = vec![0u8; 8192];
+            let at = b.as_mut_ptr() as i64;
+            let n = sys(Sysno::Recvfrom, [fd.0.into(), at, 8192, MSG_DONTWAIT, 0, 0])?;
+            let mut rest = &b[..n as usize];
+            while rest.len() >= 16 {
+                let len = u32::from_ne_bytes(rest[..4].try_into().unwrap()) as usize;
+                match u16::from_ne_bytes(rest[4..6].try_into().unwrap()) {
+                    // NLMSG_DONE, RTM_NEWADDR.
+                    3 => {
+                        out.sort();
+                        return Ok(out);
+                    }
+                    20 => {}
+                    _ => return Err(-2),
+                }
+                // struct ifaddrmsg, then IFA_ADDRESS first.
+                let a = &rest[28..];
+                out.push(if i32::from(rest[16]) == AF_INET {
+                    IpAddr::from(<[u8; 4]>::try_from(&a[..4]).unwrap())
+                } else {
+                    IpAddr::from(<[u8; 16]>::try_from(&a[..16]).unwrap())
+                });
+                rest = &rest[len.next_multiple_of(4).min(rest.len())..];
+            }
+        }
+    }
+
     fn sockaddr(a: &SocketAddr) -> Vec<u8> {
         andruna_lx::inet::linux_sockaddr(a)
     }
@@ -407,6 +448,13 @@ fn child_probes() {
             "socket6" => outcome(probe::socket(probe::AF_INET6, 1)),
             "udp4" => outcome(probe::socket(probe::AF_INET, 2)),
             "unix" => outcome(probe::socket(probe::AF_UNIX, 1)),
+            "interfaces" => match probe::interface_addresses() {
+                Ok(list) => {
+                    let list: Vec<String> = list.iter().map(ToString::to_string).collect();
+                    format!("ok {}", list.join(","))
+                }
+                Err(e) => outcome::<()>(Err(e)),
+            },
             "tcp" => outcome(probe::tcp(&addr())),
             "tls" => outcome(probe::tls(&addr(), PUBLIC_NAME)),
             "udpdns" => outcome(probe::udp_dns(&addr())),
@@ -712,6 +760,18 @@ fn without_internet_the_app_gets_androids_errors() {
         let want = if p == "unix" { "ok" } else { "errno 13" };
         expect(&r, &probes, p, want, 2000);
     }
+}
+
+/// `getifaddrs` in a package's container lists the same addresses as
+/// outside it (ADR 0185).
+#[test]
+fn the_interface_addresses_are_the_pcs() {
+    let pkg = Pkg::install("ifaddrs");
+    let r = run(&pkg, &[INTERNET], &[s("interfaces")]);
+    let want = probe::interface_addresses().unwrap();
+    assert!(want.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{want:?}");
+    let want: Vec<String> = want.iter().map(ToString::to_string).collect();
+    assert_eq!(r[0].0, format!("ok {}", want.join(",")));
 }
 
 /// `INTERNET`: names resolve through the resolver path bionic takes, and

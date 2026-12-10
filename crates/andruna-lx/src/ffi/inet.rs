@@ -28,7 +28,7 @@ fn with_inet<T>(fd: i32, f: impl FnOnce(&OpenFile, &InetSocket) -> SysResult<T>)
 /// # Safety
 ///
 /// `p` is NULL or readable for `len` bytes.
-unsafe fn addr_bytes(p: usize, len: u32) -> SysResult<Vec<u8>> {
+pub(super) unsafe fn addr_bytes(p: usize, len: u32) -> SysResult<Vec<u8>> {
     if len > ADDR_MAX {
         return Err(Errno::EINVAL);
     }
@@ -158,7 +158,7 @@ pub(crate) unsafe fn iov(
 /// # Safety
 ///
 /// Each iovec is a writable buffer.
-unsafe fn scatter(iov: &[[u64; 2]], data: &[u8]) -> SysResult<()> {
+pub(super) unsafe fn scatter(iov: &[[u64; 2]], data: &[u8]) -> SysResult<()> {
     let mut off = 0;
     for &[base, len] in iov {
         if off >= data.len() {
