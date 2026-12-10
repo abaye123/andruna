@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 pub mod camera_image;
+pub mod keyboard;
 
 use std::path::{Path, PathBuf};
 
