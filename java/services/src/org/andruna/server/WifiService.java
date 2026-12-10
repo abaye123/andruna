@@ -1,7 +1,10 @@
 package org.andruna.server;
 
 import android.net.DhcpInfo;
+import android.net.wifi.ILocalOnlyHotspotCallback;
 import android.net.wifi.IWifiManager;
+import android.net.wifi.SoftApConfiguration;
+import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Binder;
@@ -20,12 +23,15 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * {@code wifi} (ADR 0124): the PC's Wi-Fi adapter as Windows reports it to
- * sysd ({@code wifi} control line, at the system server's start). Wi-Fi is
- * Windows' to manage: apps see its state and cannot change it.
+ * sysd ({@code wifi} control line, at the system server's start and when it
+ * changes). Wi-Fi is Windows' to manage: apps see its state and cannot
+ * change it. On a PC without an adapter the service answers as Android does
+ * while Wi-Fi is switched off.
  *
  * <ul>
  *   <li>State: enabled when the adapter is connected; unknown when an
@@ -35,7 +41,10 @@ import java.util.Map;
  *       are redacted (WifiManager.UNKNOWN_SSID, the default MAC) and the
  *       signal is invalid, as Android answers an app without location
  *       access; no network id. Andruna does not read them from Windows.
- *   <li>Scans: none (startScan false, no results); no configured networks.
+ *   <li>Scans: none (startScan false, no results).
+ *   <li>Networks: none configured or suggested; adding one fails
+ *       (addNetwork -1, addNetworkSuggestions ERROR_INTERNAL).
+ *   <li>Hotspot: off; a local-only hotspot fails (ERROR_GENERIC).
  *   <li>Wi-Fi locks: accepted and tracked per token until released or the
  *       holder dies; Windows keeps the adapter's power state.
  *   <li>setWifiEnabled: false (apps targeting Q and later get false on
@@ -164,6 +173,48 @@ public final class WifiService extends UnsupportedIWifiManager {
             boolean callerNetworksOnly) {
         enforceAccess();
         return new ParceledListSlice<>(Collections.emptyList());
+    }
+
+    /** -1: the network was not added. */
+    @Override
+    public int addOrUpdateNetwork(WifiConfiguration config, String packageName, Bundle extras) {
+        return -1;
+    }
+
+    @Override
+    public int addNetworkSuggestions(List suggestions, String packageName, String featureId) {
+        return WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_INTERNAL;
+    }
+
+    /** An empty list removes all suggestions, of which there are none. */
+    @Override
+    public int removeNetworkSuggestions(List suggestions, String packageName, int action) {
+        return suggestions == null || suggestions.isEmpty()
+                ? WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS
+                : WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_REMOVE_INVALID;
+    }
+
+    @Override
+    public ParceledListSlice getNetworkSuggestions(String packageName) {
+        return new ParceledListSlice<>(Collections.emptyList());
+    }
+
+    @Override
+    public ParceledListSlice getPasspointConfigurations(String packageName) {
+        return new ParceledListSlice<>(Collections.emptyList());
+    }
+
+    @Override
+    public int getWifiApEnabledState() {
+        enforceAccess();
+        return WifiManager.WIFI_AP_STATE_DISABLED;
+    }
+
+    @Override
+    public int startLocalOnlyHotspot(ILocalOnlyHotspotCallback callback, String packageName,
+            String featureId, SoftApConfiguration config, Bundle extras,
+            boolean isCalledFromSystemApi) {
+        return WifiManager.LocalOnlyHotspotCallback.ERROR_GENERIC;
     }
 
     @Override

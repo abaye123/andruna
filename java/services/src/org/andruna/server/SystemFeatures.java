@@ -14,9 +14,11 @@ import android.util.ArrayMap;
  *   <li>{@code android.software.webview}: WebView on WebView2
  *       (docs/decisions/0116).
  *   <li>{@code android.hardware.wifi}: when the PC has a Wi-Fi adapter
- *       (sysd's {@code wifi} line; the wifi service, ADR 0124). Without
- *       one it is not declared, as on a device without Wi-Fi (WifiManager
- *       is then null, as the framework's initializer answers).
+ *       (sysd's {@code wifi} line; the wifi service, ADR 0124) at the
+ *       system server's start: features do not change while Android runs,
+ *       and app processes cache them. Without one it is not declared, as
+ *       on a device without Wi-Fi; WifiManager still exists and says that
+ *       Wi-Fi is disabled.
  *   <li>{@code android.hardware.location} and
  *       {@code android.hardware.location.network}: the location service
  *       serves Windows' position, or a location chosen by hand
@@ -41,16 +43,26 @@ final class SystemFeatures {
 
     private static volatile Control sControl;
 
+    /** Whether there was a Wi-Fi adapter when first asked; null before. */
+    private static Boolean sWifi;
+
     /** Reads the hardware the PC has from sysd's lines. */
     static void init(Control control) {
         sControl = control;
     }
 
+    private static synchronized boolean wifi(Control c) {
+        if (sWifi == null) {
+            Control.WifiSpec w = c.wifi();
+            sWifi = w != null && !w.link.equals("absent");
+        }
+        return sWifi;
+    }
+
     private static java.util.List<String> names() {
         java.util.List<String> names = new java.util.ArrayList<>(java.util.Arrays.asList(ALWAYS));
         Control c = sControl;
-        Control.WifiSpec w = c != null ? c.wifi() : null;
-        if (w != null && !w.link.equals("absent")) {
+        if (c != null && wifi(c)) {
             names.add(PackageManager.FEATURE_WIFI);
         }
         // Touch (or faketouch), the microphone, GNSS, type.pc: what sysd

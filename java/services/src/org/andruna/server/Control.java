@@ -180,7 +180,8 @@ public final class Control {
 
     /**
      * The Wi-Fi adapter sysd reported. The first call waits for its line
-     * (sysd sends it at the start, right after the display's); null
+     * (sysd sends it at the start, before the networks, and again when the
+     * adapter changes, comes or goes); null
      * without one.
      */
     public synchronized WifiSpec wifi() {
