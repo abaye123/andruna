@@ -82,6 +82,7 @@ use crate::errno::{Errno, SysResult};
 use crate::fd::OpenFile;
 use crate::linux::mman::*;
 use crate::sys::mem as os;
+pub use crate::sys::mem::{MemoryState, memory_state};
 use crate::util::lock;
 
 pub use file::{msync, release_views_of, sync_all};

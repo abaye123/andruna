@@ -849,6 +849,12 @@
   <data name="CrashReasonExitCode" xml:space="preserve">
     <value>The app's process ended unexpectedly (code &#x2068;{0}&#x2069;).</value>
   </data>
+  <data name="ClosedTitle" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; closed right after it opened</value>
+  </data>
+  <data name="ClosedExplanation" xml:space="preserve">
+    <value>The app ended itself and didn't report an error. It may need something this PC doesn't have, or something Andruna doesn't support yet.</value>
+  </data>
   <data name="CrashReopen" xml:space="preserve">
     <value>Open again</value>
   </data>

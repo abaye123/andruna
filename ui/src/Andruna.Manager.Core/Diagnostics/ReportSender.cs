@@ -130,6 +130,18 @@ public static class ReportPayloadBuilder
     /// <summary>The longest log sent: the worker keeps the same, newest end first.</summary>
     public const int MaxLog = 50_000;
 
+    /// <summary>The longest crash text sent: the worker keeps the same, its beginning.</summary>
+    public const int MaxCrash = 4_000;
+
+    /// <summary>
+    /// The most of <see cref="MaxLog"/> the crash details take: they come
+    /// ahead of the log lines, which must not push them out, and leave room
+    /// for what led to the crash.
+    /// </summary>
+    public const int MaxDetails = 24_000;
+
+    private const string LogHeading = "\n\n--- Log ---\n";
+
     /// <summary>Whether <paramref name="description"/> is enough: optional for a crash, else at least <see cref="MinDescription"/> characters.</summary>
     public static bool DescriptionOk(SendKind kind, string? description)
     {
@@ -153,15 +165,34 @@ public static class ReportPayloadBuilder
         return string.IsNullOrWhiteSpace(reason) ? text : text + "\n" + reason.Trim();
     }
 
-    /// <summary>The worker's reason for a crash: a Java exception, a native fault (an NTSTATUS error), or a plain exit code.</summary>
-    public static string CrashReason(uint exitCode, string reason) =>
-        !string.IsNullOrWhiteSpace(reason) ? "exception" : exitCode >= 0xC0000000 ? "native_crash" : "exit_code";
+    /// <summary>
+    /// The worker's reason for a crash: a native fault (an NTSTATUS error, or
+    /// a signal with the "core" action as andruna-lx writes it into the exit
+    /// code), a Java exception, or a plain exit code (an app that ended
+    /// itself, <paramref name="closed"/>, too).
+    /// </summary>
+    public static string CrashReason(uint exitCode, string reason, bool closed = false)
+    {
+        const uint signalBase = 0xE0A00000, core = 0x80;
+        var signal = (exitCode & 0xFFFFFF00) == signalBase;
+        if (closed)
+        {
+            return "exit_code";
+        }
+
+        return signal ? (exitCode & core) != 0 ? "native_crash" : "exception"
+            : exitCode >= 0xC0000000 ? "native_crash"
+            : !string.IsNullOrWhiteSpace(reason) ? "exception" : "exit_code";
+    }
 
     /// <summary>
     /// The payload: <paramref name="description"/>, <paramref name="crash"/>
     /// and <paramref name="log"/> redacted; the log only when
     /// <paramref name="includeLog"/> (never for a suggestion), cut to its
-    /// newest <see cref="MaxLog"/> characters after redaction.
+    /// newest characters after redaction. <paramref name="details"/> (the
+    /// whole exception, the native stack, the app's version) are redacted
+    /// too and stand ahead of the log; without the log, as much of them as
+    /// fits follows the crash.
     /// </summary>
     public static ReportPayload Build(
         SendKind kind,
@@ -176,14 +207,28 @@ public static class ReportPayloadBuilder
         string? crashReason,
         string log,
         bool includeLog,
-        RedactionContext redaction)
+        RedactionContext redaction,
+        bool closed = false,
+        string? details = null)
     {
         var reason = kind switch
         {
-            SendKind.Crash => CrashReason(crashExitCode, crashReason ?? string.Empty),
+            SendKind.Crash => CrashReason(crashExitCode, crashReason ?? string.Empty, closed),
             _ => string.IsNullOrEmpty(package) ? "andruna" : "app",
         };
-        var sentLog = includeLog && kind != SendKind.Suggestion ? KeepNewest(Redactor.Redact(log, redaction).TrimEnd(), MaxLog) : string.Empty;
+        var sentDetails = kind == SendKind.Crash ? Redactor.Redact(details ?? string.Empty, redaction).Trim() : string.Empty;
+        var sentCrash = kind == SendKind.Suggestion ? string.Empty : KeepStart(Redactor.Redact(crash ?? string.Empty, redaction).Trim(), MaxCrash);
+        var sentLog = string.Empty;
+        if (includeLog && kind != SendKind.Suggestion)
+        {
+            var head = sentDetails.Length > 0 ? KeepStart(sentDetails, MaxDetails) + LogHeading : string.Empty;
+            sentLog = head + KeepNewest(Redactor.Redact(log, redaction).TrimEnd(), MaxLog - head.Length);
+        }
+        else if (sentDetails.Length > 0)
+        {
+            sentCrash = KeepStart(sentCrash + "\n\n" + sentDetails, MaxCrash);
+        }
+
         var text = description.Trim();
         return new ReportPayload(
             kind.ToString().ToLowerInvariant(),
@@ -194,8 +239,22 @@ public static class ReportPayloadBuilder
             architecture,
             language.StartsWith("he", StringComparison.OrdinalIgnoreCase) ? "he" : "en",
             Redactor.Redact(text.Length > MaxDescription ? text[..MaxDescription] : text, redaction),
-            kind == SendKind.Suggestion ? string.Empty : Redactor.Redact(crash ?? string.Empty, redaction).Trim(),
+            sentCrash,
             sentLog);
+    }
+
+    /// <summary>The first <paramref name="max"/> characters of <paramref name="text"/>, up to a line end, with a note when there was more.</summary>
+    public static string KeepStart(string text, int max)
+    {
+        const string more = "\n... cut";
+        if (text.Length <= max)
+        {
+            return text;
+        }
+
+        var cut = text[..(max - more.Length)];
+        var nl = cut.LastIndexOf('\n');
+        return (nl > cut.Length - 1000 && nl > 0 ? cut[..nl] : cut) + more;
     }
 
     /// <summary>The last <paramref name="max"/> characters of <paramref name="text"/>, from a line start.</summary>

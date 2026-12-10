@@ -148,3 +148,92 @@ fn free(addr: usize, size: usize, ty: u32) -> SysResult<()> {
     // Windows rejects ranges that do not match the requested operation.
     unsafe { VirtualFree(addr as *mut c_void, size, VIRTUAL_FREE_TYPE(ty)) }.map_err(Errno::from)
 }
+
+/// The memory state of the process and the system, for crash reports.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MemoryState {
+    /// Bytes committed by the process for itself.
+    pub private: u64,
+    /// What the process may still commit, and the system's commit limit.
+    pub commit_available: u64,
+    pub commit_limit: u64,
+    /// Physical memory that is free, and all of it.
+    pub physical_available: u64,
+    pub physical: u64,
+    /// The largest free range of addresses, below 4 GiB and anywhere.
+    pub largest_free_low: u64,
+    pub largest_free: u64,
+}
+
+pub fn memory_state() -> MemoryState {
+    use windows::Win32::System::Memory::MEM_FREE;
+    use windows::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    let mut s = MemoryState::default();
+    let mut g = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a writable structure with its size set.
+    if unsafe { GlobalMemoryStatusEx(&mut g) }.is_ok() {
+        s.commit_available = g.ullAvailPageFile;
+        s.commit_limit = g.ullTotalPageFile;
+        s.physical_available = g.ullAvailPhys;
+        s.physical = g.ullTotalPhys;
+    }
+    let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = size_of_val(&c) as u32;
+    // SAFETY: the extended structure with its own size, which the function
+    // accepts in place of the plain one.
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(),
+            size,
+        )
+    };
+    if ok.as_bool() {
+        s.private = c.PrivateUsage as u64;
+    }
+    const LOW: u64 = 1 << 32;
+    let mut at = 0u64;
+    let mut m = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries the address space only.
+    while unsafe { VirtualQuery(Some(at as *const c_void), &mut m, size_of_val(&m)) } != 0 {
+        let (start, end) = (
+            m.BaseAddress as u64,
+            m.BaseAddress as u64 + m.RegionSize as u64,
+        );
+        if m.State == MEM_FREE {
+            s.largest_free = s.largest_free.max(end - start);
+            s.largest_free_low = s.largest_free_low.max(end.min(LOW).saturating_sub(start));
+        }
+        if end <= at {
+            break;
+        }
+        at = end;
+    }
+    s
+}
+
+impl core::fmt::Display for MemoryState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let m = |b: u64| b >> 20;
+        write!(
+            f,
+            "private {} MB, can commit {} of {} MB, physical {} of {} MB free, \
+             largest free address range {} MB ({} MB below 4 GB)",
+            m(self.private),
+            m(self.commit_available),
+            m(self.commit_limit),
+            m(self.physical_available),
+            m(self.physical),
+            m(self.largest_free),
+            m(self.largest_free_low)
+        )
+    }
+}

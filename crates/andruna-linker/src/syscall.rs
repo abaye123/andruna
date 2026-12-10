@@ -366,6 +366,8 @@ pub unsafe extern "sysv64" fn andruna_syscall() {
         "pop rbx",
         "pop rbp",
         "ret",
+        ".globl andruna_syscall_end",
+        "andruna_syscall_end:",
         enter = sym stack_enter,
         leave = sym stack_leave,
         deliver = sym deliver_signals,
@@ -415,11 +417,24 @@ pub unsafe extern "C" fn andruna_syscall() {
         "ldp x19, x20, [sp], #16",
         "ldp x29, x30, [sp], #16",
         "ret",
+        ".globl andruna_syscall_end",
+        "andruna_syscall_end:",
         enter = sym stack_enter,
         leave = sym stack_leave,
         deliver = sym deliver_signals,
         entry = sym raw_entry,
     )
+}
+
+unsafe extern "C" {
+    /// The end of [`andruna_syscall`]'s code.
+    static andruna_syscall_end: u8;
+}
+
+/// Whether `pc` is in `__andruna_syscall`, which has no unwind data but
+/// keeps a frame record ([`crate::stack`]).
+pub(crate) fn is_entry(pc: u64) -> bool {
+    (andruna_syscall as usize as u64..&raw const andruna_syscall_end as u64).contains(&pc)
 }
 
 pub fn symbols() -> Vec<(&'static str, u64)> {

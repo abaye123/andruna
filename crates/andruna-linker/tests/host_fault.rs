@@ -52,3 +52,69 @@ fn a_host_fault_is_reported_and_ends_the_process_by_its_signal() {
     assert!(err.contains("#0 0x"), "{err}");
     assert!(err.contains("process terminated by signal 11"), "{err}");
 }
+
+const ABORT_CHILD: &str = "ANDRUNA_TEST_HOST_ABORT_CHILD";
+
+unsafe extern "C" {
+    /// The C runtime's, as C++ code of the host calls it.
+    fn abort() -> !;
+}
+
+#[test]
+fn host_abort_child() {
+    let Some(how) = std::env::var_os(ABORT_CHILD) else {
+        return;
+    };
+    andruna_linker::debug::install_handler();
+    if how == "memory" {
+        andruna_linker::debug::no_memory(1 << 40);
+    }
+    // SAFETY: ends the process, which is what this child is for.
+    unsafe { abort() }
+}
+
+fn abort_child(how: &str) -> (Option<u32>, String) {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["host_abort_child", "--exact", "--nocapture"])
+        .env(ABORT_CHILD, how)
+        .env_remove("ANDRUNA_NO_CRASH_REPORT")
+        .output()
+        .unwrap();
+    (
+        out.status.code().map(|c| c as u32),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// Without the handler this is a fast fail (0xC0000409) that says nothing.
+#[test]
+fn an_abort_in_host_code_is_reported_with_its_stack() {
+    let (code, err) = abort_child("abort");
+    assert_eq!(
+        code,
+        Some(andruna_lx::signal::signal_exit_code(
+            andruna_lx::linux::signal::SIGABRT
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains("[andruna-linker] host abort (signal 6)"),
+        "{err}"
+    );
+    // Frames of this executable below the runtime's.
+    assert!(err.contains(" host host_fault-"), "{err}");
+    assert!(err.contains(" pdb-id="), "{err}");
+    assert!(err.contains("memory: private "), "{err}");
+}
+
+#[test]
+fn a_failed_allocation_is_reported_with_its_size_and_the_memory_state() {
+    let (_, err) = abort_child("memory");
+    let at = err
+        .find("[andruna-linker] out of memory: 1099511627776 bytes asked for on thread ")
+        .unwrap_or_else(|| panic!("{err}"));
+    let rest = &err[at..];
+    assert!(rest.contains("memory: private "), "{err}");
+    assert!(rest.contains("can commit "), "{err}");
+    assert!(rest.contains("#0 0x"), "{err}");
+}

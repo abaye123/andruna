@@ -37,7 +37,7 @@ use crate::dialogs::Dialogs;
 use crate::documents::Documents;
 
 use crate::events::Events;
-use crate::exits::StopCause;
+use crate::exits::{self, End, StopCause};
 use crate::framework::{self, Resumed, SystemServer};
 use crate::sys::{self, Job};
 use crate::wm::{TaskSpec, WindowManager};
@@ -2379,6 +2379,7 @@ impl Supervisor {
             self.announce_package(&r.package);
         }
         // The app's window goes with it.
+        let shown_since = self.windows.shown_since(&r.package, r.pid);
         self.windows.close_package(&r.package, Some(r.pid));
         if !replaced {
             // Its windows are no longer watched (app-owned windows).
@@ -2396,6 +2397,7 @@ impl Supervisor {
             crashed = r.crash.is_some(),
             run_ms = r.run_time.as_millis()
         );
+        let end = End::of(&r);
         if r.killed {
             // Ended from outside sysd (TerminateProcess, the Task Manager):
             // not a crash, so no event and no dialog.
@@ -2406,7 +2408,7 @@ impl Supervisor {
                 code = r.exit_code
             );
         }
-        if let Some(c) = &r.crash
+        if let End::Crashed(c) = end
             && !shutting_down
         {
             warn!(
@@ -2428,21 +2430,47 @@ impl Supervisor {
                     pid: r.pid,
                     exit_code: r.exit_code,
                     reason: c.summary.clone(),
+                    closed: false,
+                    details: self.details(&r),
                 }),
                 crate::dialogs::CRASH_TTL,
             );
+        }
+        if end.is_its_own() && !shutting_down {
+            // An ordinary exit on Android, where the app is just gone. The
+            // user is told only when it went before there was anything to
+            // use, and not that it crashed (ADR 0190).
+            let shown = shown_since.flatten().map(|t| t.elapsed());
+            let at_once =
+                !replaced && shown_since.is_some() && shown.is_none_or(|d| d < exits::AT_ONCE);
+            info!(
+                "app_exited",
+                package = r.package,
+                pid = r.pid,
+                how = end.describe(),
+                shown_ms = shown.map_or("-".to_string(), |d| d.as_millis().to_string()),
+                at_once = at_once
+            );
+            if at_once {
+                self.dialogs.post(
+                    &r.package,
+                    andruna_ipc::DialogBody::Crash(andruna_ipc::CrashDialog {
+                        pid: r.pid,
+                        exit_code: r.exit_code,
+                        reason: exits::closed_text(end, r.run_time, shown),
+                        closed: true,
+                        details: self.details(&r),
+                    }),
+                    crate::dialogs::CRASH_TTL,
+                );
+            }
         }
         if r.package != framework::SYSTEM_PACKAGE
             && !replaced
             && let Some(fw) = self.framework()
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
-            let reason = match &r.crash {
-                Some(c) => c.summary.replace('\n', " | "),
-                None if r.killed => "killed".to_string(),
-                None => format!("exit code {:?}", r.exit_code),
-            };
-            server.app_ended(&r.package, &reason);
+            server.app_ended(&r.package, &end.describe());
         }
         self.exits
             .lock()
@@ -2452,6 +2480,17 @@ impl Supervisor {
         if counts_as_activity(&h.package) {
             self.activity.host_exited();
         }
+    }
+
+    /// What a report about the end `r` has beside its reason: the app's
+    /// install facts and the process's own report.
+    fn details(&self, r: &ExitReport) -> String {
+        let facts = self.store.install_facts(&r.package);
+        [facts.as_str(), r.details.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// How process `pid` of `package` ended, waiting up to `timeout` for

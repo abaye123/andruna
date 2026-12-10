@@ -98,6 +98,7 @@ const _: () = {
 };
 
 unsafe extern "C" {
+    pub fn xl_set_no_memory_hook(hook: unsafe extern "C" fn(u64));
     pub fn xl_monitor_init(processors: u64);
     pub fn xl_jit_new(cfg: *const XlConfig, cb: *const XlCallbacks) -> *mut c_void;
     pub fn xl_jit_free(j: *mut c_void);

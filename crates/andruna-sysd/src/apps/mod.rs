@@ -144,9 +144,16 @@ pub struct ExitReport {
     pub exit_code: u32,
     /// The status the app ended with (`Exit` from the host), if it sent one.
     pub status: Option<i32>,
-    /// Set when the app crashed (not for a clean exit, nor when sysd
-    /// stopped it).
+    /// The signal the app ended itself with, when that is no crash
+    /// (`Process.killProcess(Process.myPid())`).
+    pub signal: Option<i32>,
+    /// Set when the app crashed: not when it ended itself, nor when sysd
+    /// or something outside ended it. What that means for the exit record,
+    /// the log and the user is [`crate::exits::End`]'s.
     pub crash: Option<Crash>,
+    /// The whole of what the process reported about its crash, when it is
+    /// one.
+    pub details: String,
     /// Why sysd ended it, if it did ([`StopCause::StartFailed`] also when
     /// the host ended itself because it refused the app).
     pub stop: Option<StopCause>,
@@ -206,7 +213,7 @@ pub struct HostProcess {
     stopped: std::sync::OnceLock<StopCause>,
     progress: Mutex<Progress>,
     changed: Condvar,
-    stderr_tail: Mutex<crash::Tail>,
+    stderr: Mutex<crash::Output>,
 }
 
 fn ms(d: Duration) -> f64 {
@@ -303,12 +310,11 @@ impl HostProcess {
                 return Err(StartError::Refused(m.clone()));
             }
             if p.closed {
-                let tail = self
-                    .stderr_tail
+                let last = self
+                    .stderr
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .lines();
-                let last = tail.last().cloned().unwrap_or_default();
+                    .last_line();
                 return Err(StartError::Refused(format!(
                     "the host ended before it ran the app{}",
                     if last.is_empty() {
@@ -824,7 +830,7 @@ pub fn start_host(
         stopped: std::sync::OnceLock::new(),
         progress: Mutex::new(Progress::default()),
         changed: Condvar::new(),
-        stderr_tail: Mutex::new(crash::Tail::default()),
+        stderr: Mutex::new(crash::Output::default()),
     });
     info!(
         "host_created",
@@ -852,8 +858,8 @@ pub fn start_host(
         ctx.on_missing.clone(),
     );
     let on_stdout = fw.and_then(|f| f.on_stdout.clone());
-    let out = spawn_output(h.clone(), "stdout", out_r, false, on_stdout);
-    let err = spawn_output(h.clone(), "stderr", err_r, true, None);
+    let out = spawn_output(h.clone(), "stdout", out_r, on_stdout);
+    let err = spawn_output(h.clone(), "stderr", err_r, None);
     let waiter = h.clone();
     thread::Builder::new()
         .name(format!("host-wait-{}", h.pid))
@@ -900,33 +906,33 @@ fn exit_report(h: &HostProcess, code: u32) -> ExitReport {
         (s, c, p.refused.is_some())
     };
     let stopped = h.was_stopped();
-    let tail = h
-        .stderr_tail
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .lines();
+    let output = h.stderr.lock().unwrap_or_else(|e| e.into_inner());
     // The status the app chose wins over the process code (they agree
     // unless something ended the host after the app).
-    let (crash, killed) = if stopped {
-        (None, false)
+    let (mut crash, mut signal, mut killed) = (None, None, false);
+    if stopped {
     } else if refused {
         // The host refused its assignment and exited with its own code.
-        let effective = status.map_or(i64::from(code), i64::from);
-        (crash::from_output(effective, &tail), false)
+        crash = output.refusal(code, status);
     } else {
-        match crash::classify(code, status, host_crash, &tail) {
-            crash::Ending::Clean => (None, false),
-            crash::Ending::Killed => (None, true),
-            crash::Ending::Crashed(c) => (Some(c), false),
+        match output.ending(code, status, host_crash) {
+            crash::Ending::Exited(_) => {}
+            crash::Ending::Signaled(s) => signal = Some(s),
+            crash::Ending::Killed => killed = true,
+            crash::Ending::Crashed(c) => crash = Some(c),
         }
-    };
+    }
+    let details = crash.as_ref().map_or(String::new(), |_| output.report());
+    drop(output);
     ExitReport {
         package: h.package.clone(),
         pid: h.pid,
         start_seq: h.start_seq,
         exit_code: code,
         status,
+        signal,
         crash,
+        details,
         stop: h
             .stopped
             .get()
@@ -1046,12 +1052,12 @@ fn spawn_output(
     h: Arc<HostProcess>,
     stream: &'static str,
     r: io::PipeReader,
-    keep_tail: bool,
     on_line: Option<LineSink>,
 ) -> Option<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name(format!("host-{stream}-{}", h.pid))
         .spawn(move || {
+            let is_stderr = stream == "stderr";
             let mut reader = BufReader::new(r);
             let mut line = Vec::new();
             let mut logged = 0usize;
@@ -1065,17 +1071,18 @@ fn spawn_output(
                 }
                 let text = String::from_utf8_lossy(&line);
                 let text = text.trim_end_matches(['\r', '\n']);
-                if keep_tail {
-                    h.stderr_tail
+                // A crash report is logged however much the app logged
+                // before it.
+                let report = is_stderr
+                    && h.stderr
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .push(text);
-                }
                 // View dumps of the test automation are data, not log lines.
                 let bulk = text.starts_with("@andruna views ");
                 if bulk {
                     // Not logged.
-                } else if logged < max_logged_lines() {
+                } else if report || logged < max_logged_lines() {
                     logged += 1;
                     info!(
                         "app_output",

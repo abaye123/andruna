@@ -385,6 +385,16 @@ public static class SysdWire
                     b.U32(c.Pid);
                     b.U32(c.ExitCode);
                     b.Str(c.Reason);
+                    if (c.Closed || c.Details.Length > 0)
+                    {
+                        b.U8(c.Closed ? (byte)1 : (byte)0);
+                    }
+
+                    if (c.Details.Length > 0)
+                    {
+                        b.Str(c.Details);
+                    }
+
                     break;
                 case DialogBody.FilePicker f:
                     type = DialogType.FilePicker;
@@ -687,7 +697,7 @@ public static class SysdWire
             DialogBody d = type switch
             {
                 DialogType.Permission => new DialogBody.Permission(body.Str(), body.StrList(), body.Bool(), (WindowsLocation)body.U8()),
-                DialogType.Crash => new DialogBody.Crash(body.U32(), body.U32(), body.Str()),
+                DialogType.Crash => new DialogBody.Crash(body.U32(), body.U32(), body.Str(), !body.AtEnd && body.Bool(), body.AtEnd ? string.Empty : body.Str()),
                 DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)body.U8(), body.StrList(), body.StrList(), body.Bool(), body.Str(), body.Str()),
                 DialogType.CameraSource => new DialogBody.CameraSource(body.Str()),
                 _ => new DialogBody.Unknown(type),

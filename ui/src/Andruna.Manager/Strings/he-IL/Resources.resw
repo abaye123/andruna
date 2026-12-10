@@ -849,6 +849,12 @@
   <data name="CrashReasonExitCode" xml:space="preserve">
     <value>התהליך של האפליקציה הסתיים באופן לא צפוי (קוד &#x2068;{0}&#x2069;).</value>
   </data>
+  <data name="ClosedTitle" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069; נסגרה מיד אחרי שנפתחה</value>
+  </data>
+  <data name="ClosedExplanation" xml:space="preserve">
+    <value>האפליקציה סגרה את עצמה ולא דיווחה על שגיאה. ייתכן שהיא צריכה משהו שאין במחשב הזה, או משהו ש-&#x2066;Andruna&#x2069; עוד לא תומכת בו.</value>
+  </data>
   <data name="CrashReopen" xml:space="preserve">
     <value>פתיחה מחדש</value>
   </data>

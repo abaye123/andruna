@@ -11,7 +11,9 @@
 //! | `crash-native` | the signal, or 0 | had a native fault or aborted; the text says which |
 //! | the words of [`StopCause`] | 0 | was ended by sysd |
 
-use andruna_ipc::host::CrashKind;
+use std::time::Duration;
+
+use andruna_ipc::host::{Crash, CrashKind};
 use andruna_lx::signal::{ExitStatus, decode_exit_code};
 
 use crate::apps::ExitReport;
@@ -54,29 +56,89 @@ impl StopCause {
 /// The longest text in a `process-exit` line, in bytes.
 const MAX_TEXT: usize = 1024;
 
+/// What the end of a process was: the one reading of an [`ExitReport`]
+/// that its exit record, the log, the manager's events and the dialogs
+/// share (ADR 0190).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End<'a> {
+    /// sysd ended it.
+    Stopped(StopCause),
+    /// Something outside sysd ended it.
+    Killed,
+    /// It ended itself with a status, whatever the status.
+    Exited(i32),
+    /// It ended itself with a signal (`Process.killProcess`).
+    Signaled(i32),
+    /// It crashed.
+    Crashed(&'a Crash),
+}
+
+/// An app that ended itself less than this after its first frame closed
+/// "at once" for the user: what there was to see was a splash screen.
+pub const AT_ONCE: Duration = Duration::from_secs(3);
+
+impl<'a> End<'a> {
+    pub fn of(r: &'a ExitReport) -> Self {
+        if let Some(s) = r.stop {
+            Self::Stopped(s)
+        } else if r.killed {
+            Self::Killed
+        } else if let Some(c) = &r.crash {
+            Self::Crashed(c)
+        } else if let Some(sig) = r.signal {
+            Self::Signaled(sig)
+        } else {
+            Self::Exited(r.status.unwrap_or(r.exit_code as i32))
+        }
+    }
+
+    /// The app's own doing, and no crash.
+    pub fn is_its_own(&self) -> bool {
+        matches!(self, Self::Exited(_) | Self::Signaled(_))
+    }
+
+    /// In a few words, for the log and for a start that waits for the app.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Stopped(s) => s.word().to_string(),
+            Self::Killed => "killed".to_string(),
+            Self::Exited(s) => format!("the app closed itself (exit status {s})"),
+            Self::Signaled(s) => format!("the app closed itself (signal {s})"),
+            Self::Crashed(c) => c.summary.replace('\n', " | "),
+        }
+    }
+}
+
+/// What a report says about an app that closed itself `run_time` after its
+/// start, `shown` after its first frame (`None`: it had none).
+pub fn closed_text(end: End<'_>, run_time: Duration, shown: Option<Duration>) -> String {
+    format!(
+        "{} {:.1} s after it started, {}. It reported no error.",
+        end.describe(),
+        run_time.as_secs_f64(),
+        match shown {
+            Some(d) => format!("{:.1} s after its first frame", d.as_secs_f64()),
+            None => "before it showed anything".to_string(),
+        }
+    )
+}
+
 /// The code, cause and text of `r` (see the module's table).
 fn cause(r: &ExitReport) -> (i32, &'static str, &str) {
-    let summary = r.crash.as_ref().map_or("", |c| c.summary.as_str());
-    if let Some(s) = r.stop {
-        return (0, s.word(), summary);
-    }
-    if r.killed {
-        return (0, "killed", "");
-    }
-    let Some(c) = &r.crash else {
-        return (r.status.unwrap_or(r.exit_code as i32), "exit", "");
-    };
-    if c.kind == CrashKind::UncaughtException {
-        return (0, "crash", summary);
-    }
-    match (decode_exit_code(r.exit_code), r.status) {
-        (ExitStatus::Signaled { sig, core: false }, _) if c.kind == CrashKind::NativeFault => {
-            (sig, "signal", "")
-        }
-        (ExitStatus::Signaled { sig, .. }, _) => (sig, "crash-native", summary),
-        // The app's own status, with no report of a crash.
-        (_, Some(status)) if c.kind == CrashKind::Other => (status, "exit", ""),
-        _ => (0, "crash-native", summary),
+    match End::of(r) {
+        End::Stopped(s) => (
+            0,
+            s.word(),
+            r.crash.as_ref().map_or("", |c| c.summary.as_str()),
+        ),
+        End::Killed => (0, "killed", ""),
+        End::Exited(status) => (status, "exit", ""),
+        End::Signaled(sig) => (sig, "signal", ""),
+        End::Crashed(c) if c.kind == CrashKind::UncaughtException => (0, "crash", &c.summary),
+        End::Crashed(c) => match decode_exit_code(r.exit_code) {
+            ExitStatus::Signaled { sig, .. } => (sig, "crash-native", &c.summary),
+            _ => (0, "crash-native", &c.summary),
+        },
     }
 }
 
@@ -109,8 +171,6 @@ pub fn process_exit_line(r: &ExitReport) -> String {
 mod tests {
     use super::*;
     use crate::apps::StartTimes;
-    use andruna_ipc::host::Crash;
-    use std::time::Duration;
 
     fn report(exit_code: u32, status: Option<i32>, crash: Option<(CrashKind, &str)>) -> ExitReport {
         ExitReport {
@@ -119,6 +179,8 @@ mod tests {
             start_seq: 7,
             exit_code,
             status,
+            signal: None,
+            details: String::new(),
             crash: crash.map(|(kind, s)| Crash {
                 kind,
                 summary: s.into(),
@@ -143,19 +205,36 @@ mod tests {
     fn ends_of_its_own() {
         assert_eq!(line(&report(0, Some(0), None)), "0 exit -");
         assert_eq!(line(&report(0, None, None)), "0 exit -");
-        // A status other than 0 is reported as an unexplained crash to the
-        // user, and as the app's own exit to Android's record.
-        let other = Some((CrashKind::Other, "the process ended with code 3"));
-        assert_eq!(line(&report(3, Some(3), other)), "3 exit -");
+        let r = report(3, Some(3), None);
+        assert_eq!(line(&r), "3 exit -");
+        assert!(End::of(&r).is_its_own());
         // Process.killProcess(Process.myPid())
-        let sig = Some((CrashKind::NativeFault, "the process was ended by signal 9"));
-        assert_eq!(line(&report(0xE0A0_0009, None, sig)), "9 signal -");
+        let mut r = report(0xE0A0_0009, None, None);
+        r.signal = Some(9);
+        assert_eq!(line(&r), "9 signal -");
+        assert_eq!(End::of(&r), End::Signaled(9));
+        assert!(End::of(&r).is_its_own());
+        assert_eq!(
+            closed_text(End::of(&r), Duration::from_millis(1234), None),
+            "the app closed itself (signal 9) 1.2 s after it started, \
+             before it showed anything. It reported no error."
+        );
+        assert_eq!(
+            closed_text(
+                End::Exited(1),
+                Duration::from_secs(4),
+                Some(Duration::from_millis(900))
+            ),
+            "the app closed itself (exit status 1) 4.0 s after it started, \
+             0.9 s after its first frame. It reported no error."
+        );
     }
 
     #[test]
     fn crashes() {
         // The framework's handler kills the process after its report.
         let java = Some((CrashKind::UncaughtException, "java.lang.X: y\n\tat Z"));
+        assert!(!End::of(&report(0xE0A0_0009, None, java)).is_its_own());
         assert_eq!(
             line(&report(0xE0A0_0009, None, java)),
             "0 crash java.lang.X: y |  at Z"

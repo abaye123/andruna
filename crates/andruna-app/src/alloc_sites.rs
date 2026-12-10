@@ -209,7 +209,7 @@ unsafe impl GlobalAlloc for Tracking {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if !tracking() {
             // SAFETY: the caller's contract.
-            return unsafe { System.alloc(layout) };
+            return told(unsafe { System.alloc(layout) }, layout.size());
         }
         // SAFETY: the caller's contract.
         unsafe { tracked(layout, false) }
@@ -219,7 +219,7 @@ unsafe impl GlobalAlloc for Tracking {
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if !tracking() {
             // SAFETY: the caller's contract.
-            return unsafe { System.alloc_zeroed(layout) };
+            return told(unsafe { System.alloc_zeroed(layout) }, layout.size());
         }
         // SAFETY: the caller's contract.
         unsafe { tracked(layout, true) }
@@ -249,7 +249,7 @@ unsafe impl GlobalAlloc for Tracking {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if !enabled() {
             // SAFETY: the caller's contract.
-            return unsafe { System.realloc(ptr, layout, new_size) };
+            return told(unsafe { System.realloc(ptr, layout, new_size) }, new_size);
         }
         // SAFETY: the caller's contract; the same steps as the trait's
         // default realloc.
@@ -263,6 +263,19 @@ unsafe impl GlobalAlloc for Tracking {
             p
         }
     }
+}
+
+/// Reports a failed allocation of `size` bytes ([`andruna_linker::debug`]).
+#[inline]
+fn told(p: *mut u8, size: usize) -> *mut u8 {
+    #[cold]
+    fn failed(size: usize) {
+        andruna_linker::debug::no_memory(size);
+    }
+    if p.is_null() {
+        failed(size);
+    }
+    p
 }
 
 /// # Safety

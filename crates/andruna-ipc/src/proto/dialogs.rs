@@ -156,7 +156,8 @@ pub struct PermissionDialog {
     pub windows_location: WindowsLocation,
 }
 
-/// An app process that ended abnormally (P-23).
+/// An app process that ended abnormally (P-23), or ended itself at once
+/// (`closed`, ADR 0190).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrashDialog {
     pub pid: u32,
@@ -164,6 +165,15 @@ pub struct CrashDialog {
     /// The runtime's report (for example the uncaught exception); empty
     /// when the process ended without one.
     pub reason: String,
+    /// The app ended itself, and the user saw little or nothing of it: not
+    /// a crash, and not to be called one. Written only when set; older
+    /// encoders do not know it.
+    pub closed: bool,
+    /// For a report about it: the app's version, ABI and splits, the whole
+    /// exception with its causes, the native stack, the memory state. Not
+    /// shown in the dialog itself. Written only when there is any, like
+    /// `closed`.
+    pub details: String,
 }
 
 /// The question when an app opens one of the PC's cameras while the user
@@ -239,6 +249,12 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.u32(c.pid);
             body.u32(c.exit_code);
             body.str(&c.reason);
+            if c.closed || !c.details.is_empty() {
+                body.u8(c.closed.into());
+            }
+            if !c.details.is_empty() {
+                body.str(&c.details);
+            }
             dialog_type::CRASH
         }
         DialogBody::FilePicker(f) => {
@@ -277,6 +293,12 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             pid: b.u32()?,
             exit_code: b.u32()?,
             reason: b.str()?,
+            closed: !b.0.is_empty() && b.bool()?,
+            details: if b.0.is_empty() {
+                String::new()
+            } else {
+                b.str()?
+            },
         }),
         dialog_type::FILE_PICKER => DialogBody::FilePicker(FilePickerDialog {
             mode: PickerMode::from_u8(b.u8()?),
@@ -507,6 +529,8 @@ mod tests {
             pid: 1,
             exit_code: 2,
             reason: String::new(),
+            closed: false,
+            details: String::new(),
         });
         assert!(crash.accepts(choice::CRASH_REPORT));
         assert!(!crash.accepts(4));
