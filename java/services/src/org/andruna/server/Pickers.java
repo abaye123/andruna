@@ -2,16 +2,12 @@ package org.andruna.server;
 
 import android.app.Activity;
 import android.app.ActivityManager;
-import android.app.ResultInfo;
-import android.app.servertransaction.ActivityResultItem;
-import android.app.servertransaction.ClientTransaction;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.IBinder;
-import android.os.RemoteException;
 import android.provider.DocumentsContract;
 import android.util.Slog;
 
@@ -27,7 +23,7 @@ import java.util.List;
  * {@code ACTION_OPEN_DOCUMENT_TREE} is answered by the system server
  * itself: it asks sysd for a picker ({@code DocPick}), which the manager
  * shows as the Windows file dialog, and sends the result to the calling
- * activity ({@code ActivityResultItem}), which takes it through
+ * activity ({@link ActivityTaskManagerService#deliverResult}), which takes it through
  * onPause, onActivityResult and onResume as when a picker activity
  * finishes on Android. There is no picker activity and no DocumentsUI
  * process.
@@ -155,19 +151,8 @@ public final class Pickers {
         } catch (IOException | RuntimeException e) {
             Slog.w(TAG, "picker for " + call.caller.packageName + " failed: " + e.getMessage());
         }
-        if (requestCode < 0) {
-            return;
-        }
-        if (mAtm.record(r.token) == null) {
-            return;
-        }
-        try {
-            ClientTransaction t = new ClientTransaction(r.app);
-            t.addTransactionItem(new ActivityResultItem(r.token, Collections.singletonList(
-                    new ResultInfo(resultWho, requestCode, code, data))));
-            r.life.send(() -> r.app.scheduleTransaction(t));
-        } catch (RemoteException e) {
-            Slog.w(TAG, "the activity is gone: " + e.getMessage());
+        if (requestCode >= 0) {
+            mAtm.deliverResult(r, resultWho, requestCode, code, data);
         }
     }
 }

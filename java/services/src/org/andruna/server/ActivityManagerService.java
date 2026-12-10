@@ -325,13 +325,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // activity: sysd starts the package again with its window.
             p = null;
         }
-        if (p != null) {
-            try {
-                mAtm.startPending(p.app, info, p.pid, p.uid, intent);
-                return ActivityManager.START_SUCCESS;
-            } catch (RemoteException e) {
-                Slog.w(TAG, "process of " + pkg + " is gone");
-            }
+        if (p != null && mAtm.startPending(p.app, info, p.pid, p.uid, intent)) {
+            return ActivityManager.START_SUCCESS;
         }
         synchronized (mPendingStarts) {
             mPendingStarts.put(pkg, new Intent(intent).setComponent(cn));
