@@ -259,8 +259,13 @@ public class MainActivity extends Activity {
             return "enabled=" + m.isSpellCheckerEnabled() + " current="
                     + m.getCurrentSpellCheckerInfo() + " checkers="
                     + m.getEnabledSpellCheckerInfos().size() + " session="
-                    + m.newSpellCheckerSession(null, null, l, true) + "/"
-                    + m.newSpellCheckerSession(null, java.util.Locale.US, l, false);
+                    + m.newSpellCheckerSession(
+                            new SpellCheckerSession.SpellCheckerSessionParams.Builder()
+                                    .setShouldReferToSpellCheckerLanguageSettings(true).build(),
+                            Runnable::run, l) + "/"
+                    + m.newSpellCheckerSession(
+                            new SpellCheckerSession.SpellCheckerSessionParams.Builder()
+                                    .setLocale(java.util.Locale.US).build(), Runnable::run, l);
         });
         // Not a public name: PermissionManager asks for it in every app.
         probe("legacy_permission", o -> o.getClass().getSimpleName());
