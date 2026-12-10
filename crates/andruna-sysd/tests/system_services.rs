@@ -11,7 +11,9 @@
 //! the app sees the answer kept (ADR 0146). In between it starts implicit
 //! intents no installed app handles: they reach sysd's handoff to
 //! Windows' handlers (ADR 0160), which this test observes instead of
-//! starting a browser.
+//! starting a browser. It also reads platform values whose absence ended
+//! apps: ANDROID_ID, the package installer, the network interfaces (ADR
+//! 0185) and the restrictions manager.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -284,6 +286,10 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
         format!("uri_custom_tabs services=0 bound=false start={web_start}"),
         format!("uri_market resolve={web_resolve} start={web_start}"),
         format!("uri_mailto resolve={mail_resolve} start={mail_start}"),
+        // Windows Settings' page (ADR 0186), and what has none.
+        format!("uri_settings resolve={HANDLER} start=ok"),
+        format!("uri_settings_none resolve=null start={ANF}"),
+        format!("uri_settings_own resolve=null start={ANF}"),
         // Never a call without the user; never Android's own or denied
         // schemes; an unknown scheme as on a phone without an app for it.
         format!("uri_call resolve=null start={ANF}"),
@@ -306,6 +312,7 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
     if mailto {
         expected.push("mailto:a@example.org?subject=Hi%20there");
     }
+    expected.push("ms-settings:bluetooth");
     expected.sort();
     // sysd opens on a thread of its own: wait for it.
     let end = Instant::now() + Duration::from_secs(10);
@@ -403,7 +410,16 @@ fn with_inputd(r: &[String]) {
     let accel = present.contains(&andruna_sensors::event::TYPE_ACCELEROMETER);
     let want = format!("sensor sensors={} accelerometer={accel}", present.len());
     assert!(r.contains(&want), "{want:?} missing in {r:?}");
+    let interfaces = line("interfaces");
+    assert!(
+        interfaces.starts_with("interfaces lo=true named=true others="),
+        "{interfaces:?}"
+    );
     for want in [
+        "stdin open=true",
+        "android_id valid=true stable=true",
+        "package_installer all=0 mine=0 create=java.lang.SecurityException",
+        "restrictions empty=true provider=false",
         "accessibility enabled=false touch=false services=0 listener=true",
         "layout_inflater ok=true",
         "print jobs=0",
