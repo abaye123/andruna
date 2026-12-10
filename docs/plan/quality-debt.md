@@ -878,12 +878,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the manager has no per-app permissions page with toggles, so the
   access stays until the app is removed or stops requesting the
   permission. Another package's settings page is not opened, and the
-  settings intents do not resolve through `PackageManager` (an app that
-  checks `resolveActivity` first does not open them). Proper: a toggle
-  for special app accesses on the manager's app page, through sysd's
-  package record and a new `package` line; the settings activities
-  answered in `resolveIntent`. (PermissionRequests, andruna-pkg
-  `RuntimeState::allowed_ops`)
+  two all files access intents do not resolve through `PackageManager`
+  (an app that checks `resolveActivity` first does not open them).
+  Proper: a toggle for special app accesses on the manager's app page,
+  through sysd's package record and a new `package` line; these
+  activities answered in `resolveIntent`. (PermissionRequests,
+  andruna-pkg `RuntimeState::allowed_ops`)
+- **An app's details page is Windows' list of apps** (ADR 0186) -
+  `APPLICATION_DETAILS_SETTINGS` opens Windows' installed apps and
+  `APP_NOTIFICATION_SETTINGS` its notification page, neither at the app,
+  and an app sent there to change a permission finds no switch for it.
+  Proper: the manager's page of that app, with its permissions, opened by
+  sysd for the package in the intent's data. (andruna-sysd
+  `uri::settings_page`)
 
 - **CA store and proxy from Windows** (ADR 0148) - running apps see a
   changed CA store at their next lookup but get no

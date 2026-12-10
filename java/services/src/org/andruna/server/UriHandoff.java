@@ -37,6 +37,10 @@ import java.util.Set;
  * {@code ACTION_CALL} is never handed off: it would place a call without
  * the user. {@code market:} links open the store's web page.
  *
+ * <p>Settings intents ({@code android.settings.*}, ADR 0186) go the same
+ * way as {@code android.settings:<name>}: sysd knows which have a page in
+ * Windows Settings and opens it. Apps cannot use that scheme in a URI.
+ *
  * <p>The handler is a system activity, {@link #ACTIVITY} of the system
  * package {@link #PACKAGE}: resolveActivity and queryIntentActivities
  * report it exactly when sysd says Windows has a usable handler for the
@@ -62,7 +66,11 @@ final class UriHandoff {
 
     /** Schemes Android resolves itself: never asked of Windows. */
     private static final Set<String> ANDROID_SCHEMES = Set.of("content", "file",
-            "android.resource", "android-app", "intent", "package");
+            "android.resource", "android-app", "intent", "package", "android.settings");
+
+    /** The actions of android.provider.Settings, and their scheme towards sysd. */
+    private static final String SETTINGS_ACTION = "android.settings.";
+    private static final String SETTINGS_SCHEME = "android.settings:";
 
     private static final Map<String, Object[]> sHandlers = new HashMap<>();
     private static Control sControl;
@@ -101,6 +109,10 @@ final class UriHandoff {
                     return null;
                 }
             }
+        }
+        if (intent.getAction().startsWith(SETTINGS_ACTION)) {
+            // Data (the package of some pages) has no place in Windows' pages.
+            return settings(intent.getAction());
         }
         Uri data = intent.getData();
         String scheme = data != null && data.getScheme() != null
@@ -141,6 +153,21 @@ final class UriHandoff {
             return null;
         }
         return uri;
+    }
+
+    /** The URI sysd knows a settings action by; null for a malformed one. */
+    private static String settings(String action) {
+        String name = action.substring(SETTINGS_ACTION.length());
+        if (name.isEmpty() || name.length() > 100) {
+            return null;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || c == '.')) {
+                return null;
+            }
+        }
+        return SETTINGS_SCHEME + name;
     }
 
     /** Whether {@code uri} is a web link ({@code http} or {@code https}). */
@@ -286,7 +313,7 @@ final class UriHandoff {
                 return new Choice(own, null, null);
             }
         }
-        if (!toUs && !web(uri)) {
+        if (!toUs && !web(uri) && !uri.startsWith(SETTINGS_SCHEME)) {
             for (ResolveInfo ri : packages.query(intent, null, 0, false, true)) {
                 ActivityInfo a = ri.activityInfo;
                 if (a != null && a.exported && !a.packageName.equals(callerPkg)) {
@@ -299,15 +326,17 @@ final class UriHandoff {
     }
 
     /**
-     * The name of Windows' handler for {@code uri}'s scheme (sysd's
-     * answer, reused for a few seconds), or null when Windows has none
-     * Andruna may start.
+     * The name of Windows' handler for {@code uri}'s scheme, or for the
+     * settings page it names (sysd's answer, reused for a few seconds), or
+     * null when Windows has none Andruna may start.
      */
     static String handler(String uri, String callerPkg, int callingUid) {
-        String scheme = Uri.parse(uri).getScheme().toLowerCase(Locale.ROOT);
+        // Only the scheme matters to the question, except for settings.
+        String asked = uri.startsWith(SETTINGS_SCHEME) ? uri
+                : Uri.parse(uri).getScheme().toLowerCase(Locale.ROOT) + ":";
         long now = SystemClock.elapsedRealtime();
         synchronized (sHandlers) {
-            Object[] c = sHandlers.get(scheme);
+            Object[] c = sHandlers.get(asked);
             if (c != null && now - (Long) c[1] < CACHE_MS) {
                 return (String) c[0];
             }
@@ -319,8 +348,7 @@ final class UriHandoff {
             try {
                 BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.URI_HANDOFF,
                         Broker.caller(sControl, callerPkg));
-                // Only the scheme matters to the question.
-                m.uri = scheme + ":";
+                m.uri = asked;
                 m.flag = false;
                 BrokerCodec.Message r = b.call(m, Broker.CALL_TIMEOUT_MS);
                 name = r.name != null && !r.name.isEmpty() ? r.name : LABEL;
@@ -329,12 +357,12 @@ final class UriHandoff {
                 // No usable handler, or a scheme sysd denies.
                 answered = true;
             } catch (IOException | RuntimeException e) {
-                Slog.w(TAG, "cannot ask sysd about " + scheme + ": " + e.getMessage());
+                Slog.w(TAG, "cannot ask sysd about " + asked + " " + e.getMessage());
             }
         }
         if (answered) {
             synchronized (sHandlers) {
-                sHandlers.put(scheme, new Object[] {name, now});
+                sHandlers.put(asked, new Object[] {name, now});
             }
         }
         return name;
@@ -412,7 +440,7 @@ final class UriHandoff {
             f.addCategory(Intent.CATEGORY_DEFAULT);
             f.addCategory(Intent.CATEGORY_BROWSABLE);
             String uri = uriFor(intent);
-            if (uri != null) {
+            if (uri != null && !uri.startsWith(SETTINGS_SCHEME)) {
                 f.addDataScheme(Uri.parse(uri).getScheme());
             }
             ri.filter = f;
