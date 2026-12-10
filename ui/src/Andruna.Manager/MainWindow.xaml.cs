@@ -60,6 +60,19 @@ public sealed partial class MainWindow : Window
 #endif
     }
 
+    /// <summary>The updater's state, or null in a copy that does not update itself.</summary>
+    public Core.ViewModels.UpdateViewModel? Updates => App.Updates?.Vm;
+
+    public InfoBarSeverity NoticeSeverity(bool failed) => failed ? InfoBarSeverity.Error : InfoBarSeverity.Success;
+
+    private void OnUpdateNoticeClosed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        if (args.Reason == InfoBarCloseReason.CloseButton && App.Updates is { } updates)
+        {
+            _ = Task.Run(updates.Service.DismissNoticeAsync);
+        }
+    }
+
     /// <summary>Shows the page a launch request names.</summary>
     public void Open(LaunchRequest request)
     {
@@ -67,6 +80,9 @@ public sealed partial class MainWindow : Window
         {
             case "settings":
                 Nav.SelectedItem = SettingsItem;
+                break;
+            case "updates":
+                Navigate(typeof(SettingsPage), SettingsPage.UpdatesSection);
                 break;
             case "google":
                 Nav.SelectedItem = GoogleItem;
@@ -186,7 +202,11 @@ public sealed partial class MainWindow : Window
 
     private async void OnNavItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
-        if (args.InvokedItemContainer == StarItem)
+        if (args.InvokedItemContainer == UpdateItem)
+        {
+            Navigate(typeof(SettingsPage), SettingsPage.UpdatesSection);
+        }
+        else if (args.InvokedItemContainer == StarItem)
         {
             // Only the browser is opened; Andruna itself connects to nothing.
             await Windows.System.Launcher.LaunchUriAsync(new Uri(ProjectLinks.RepositoryUrl));

@@ -35,6 +35,7 @@ public partial class App : Application
     private volatile bool _bridgeRunning;
     private volatile bool _dialogsRunning;
     private ToastPresenter? _toasts;
+    private static volatile bool _windowOpen;
 
     public App(AppActivationArguments activation)
     {
@@ -117,11 +118,17 @@ public partial class App : Application
 
     public static MainWindow? MainWindow => Instance?._window;
 
+    /// <summary>Whether the user has the main window open; readable from any thread.</summary>
+    internal static bool IsWindowOpen => _windowOpen;
+
+    /// <summary>Automatic updates (ADR 0193), or null in a copy that was not installed.</summary>
+    internal static UpdatePresenter? Updates { get; private set; }
+
     /// <summary>A client of its own for the event stream (its connection does not keep sysd running).</summary>
     public static SysdClient NewEventsClient() => new(PipeName, callTimeout: TimeSpan.FromSeconds(5));
 
     /// <summary>Whether any system dialog (permission request, crash dialog) is open.</summary>
-    private static bool DialogsShowing => CrashPresenter.AnyShowing || DialogPresenter.AnyShowing || _locationChoices > 0;
+    internal static bool DialogsShowing => CrashPresenter.AnyShowing || DialogPresenter.AnyShowing || _locationChoices > 0;
 
     /// <summary>Location choices open from windows' location indicators.</summary>
     private static int _locationChoices;
@@ -142,6 +149,9 @@ public partial class App : Application
         _toasts = new ToastPresenter(Language);
         _toasts.Invoked += (_, arguments) => _dispatcher.TryEnqueue(() => OpenFromNotification(arguments));
         AppInstance.GetCurrent().Activated += (_, a) => _dispatcher.TryEnqueue(() => HandleActivation(a, redirected: true));
+
+        // Before the window: its pages show the updater's state.
+        Updates = UpdatePresenter.Start(_dispatcher);
 
         HandleActivation(_activation, redirected: false);
 
@@ -164,6 +174,7 @@ public partial class App : Application
     {
         if (_window is null)
         {
+            _windowOpen = true;
             _window = new MainWindow(request);
             _window.Closed += (_, _) => OnWindowClosed();
             _window.Activate();
@@ -188,6 +199,7 @@ public partial class App : Application
     {
         var exe = Environment.ProcessPath;
         AppInstance.GetCurrent().UnregisterKey();
+        Updates?.Dispose();
         if (exe is not null)
         {
             Process.Start(new ProcessStartInfo(exe, "--page settings") { UseShellExecute = false });
@@ -343,6 +355,7 @@ public partial class App : Application
     private void OnWindowClosed()
     {
         _window = null;
+        _windowOpen = false;
         Service.StopKeepAlive();
 
         // The window's connection kept sysd running; without the window,
@@ -351,15 +364,29 @@ public partial class App : Application
         ExitIfIdle();
     }
 
-    /// <summary>Ends the process when there is no window, no crash dialog and the bridge has ended.</summary>
+    /// <summary>
+    /// Ends the process when there is no window, no dialog and the bridge has
+    /// ended, unless an update waits for just that: it is installed then. A
+    /// download stops here, and the next start continues it.
+    /// </summary>
     public void ExitIfIdle()
     {
-        if (_window is null && !DialogsShowing && !_bridgeRunning && !_dialogsRunning)
+        if (_window is null && !DialogsShowing && !_bridgeRunning && !_dialogsRunning
+            && Updates is not ({ IsAsking: true } or { Service.HoldsProcess: true }))
         {
-            _bridgeStop?.Cancel();
-            _runningMutex?.Dispose();
-            Exit();
+            End();
         }
+    }
+
+    /// <summary>The installer of an update runs: it replaces this program's files.</summary>
+    internal void ExitForInstaller() => End();
+
+    private void End()
+    {
+        _bridgeStop?.Cancel();
+        Updates?.Dispose();
+        _runningMutex?.Dispose();
+        Exit();
     }
 }
 

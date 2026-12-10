@@ -60,7 +60,7 @@ internal sealed class UpdateServer : IDisposable
 
     private string ListETag => "\"" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(List())))[..16] + "\"";
 
-    public UpdateAsset Publish(string version, byte[] installer, string notes = "## What's new\n\n- Better.", bool prerelease = true, bool draft = false, string? digest = null)
+    public UpdateAsset Publish(string version, byte[] installer, string notes = "## What's new\n\n- Better.", bool prerelease = true, bool draft = false, string? digest = null, long? size = null)
     {
         var name = $"Andruna-{version}-setup-arm64-x64.exe";
         var sha = digest ?? Convert.ToHexStringLower(SHA256.HashData(installer));
@@ -78,12 +78,12 @@ internal sealed class UpdateServer : IDisposable
                 assets = new object[]
                 {
                     new { id = id + 1000, name = $"Andruna-{version}-symbols-x64.zip", size = 5, digest = "sha256:" + new string('0', 64), browser_download_url = url + ".zip" },
-                    new { id, name, size = installer.LongLength, digest = "sha256:" + sha, browser_download_url = url },
+                    new { id, name, size = size ?? installer.LongLength, digest = "sha256:" + sha, browser_download_url = url },
                 },
             };
         }
 
-        return new UpdateAsset(id, name, url, installer.LongLength, sha);
+        return new UpdateAsset(id, name, url, size ?? installer.LongLength, sha);
     }
 
     public void Withdraw(string version)

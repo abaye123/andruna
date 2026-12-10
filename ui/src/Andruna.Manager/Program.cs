@@ -16,6 +16,9 @@ public static class Program
     /// <summary>The single-instance key; also named in the mutex andruna-launch checks.</summary>
     public const string InstanceKey = "Andruna.Manager";
 
+    /// <summary>The exit code of --may-update while Andruna or one of its apps is open.</summary>
+    private const int MayNotUpdate = 10;
+
     [STAThread]
     private static int Main()
     {
@@ -27,6 +30,13 @@ public static class Program
         {
             Notifications.ToastPresenter.Unregister();
             return 0;
+        }
+
+        // The installer of a waiting update asks, after it unpacked, whether
+        // something was opened in the meantime (installer/README.md, "Updates").
+        if (Environment.GetCommandLineArgs().Contains("--may-update"))
+        {
+            return new Core.Updates.InstalledWork(AppContext.BaseDirectory).Look().Any ? MayNotUpdate : 0;
         }
 
         var current = AppInstance.GetCurrent();
