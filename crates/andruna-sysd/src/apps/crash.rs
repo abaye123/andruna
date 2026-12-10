@@ -1,28 +1,38 @@
-//! Crash reports from what an app wrote to standard error before it ended.
+//! How an app process ended, from its exit code and what it wrote to
+//! standard error before.
 //!
 //! The runtime reports a crash on standard error, as it does into logcat on
-//! a device: an uncaught exception as `Exception in thread "<name>" ...`
-//! with its stack, a native fault through the linker's report
-//! (`[andruna-linker] guest fault ...`), a fatal signal as
-//! `[andruna-lx] process terminated by signal <n>`, an abort as `F/...`
-//! lines. sysd keeps the last lines of each app's standard error and
-//! turns them into the summary of an `AppCrashed` event.
+//! a device: an uncaught exception as the framework's `FATAL EXCEPTION`
+//! block (a program without the framework: `Exception in thread "<name>"
+//! ...`), a native fault through the linker's report (`[andruna-linker]
+//! guest fault ...`), an abort as `F/...` lines. sysd keeps them apart from
+//! the last lines of standard error ([`Output`]): an app may log a lot
+//! between its crash and its end.
 //!
 //! The exit code says by itself whether a signal ended the process: lx
 //! ends it with `0xE0A00000 | wait status` (ADR 0040), decoded with
 //! `andruna_lx::signal::decode_exit_code`.
 //!
-//! A summary holds only the fatal report: the uncaught exception (the
-//! runtime's `Exception in thread` block or the framework's `FATAL
-//! EXCEPTION` block), the linker's fault report, the abort lines or the
-//! signal. Warnings an app wrote before it ended are never part of it.
+//! [`Output::ending`] tells four ends apart (ADR 0190):
 //!
-//! A process that something outside ended (`TerminateProcess`, the Task
-//! Manager, a test's cleanup) is not a crash: it sent no exit status, wrote
-//! no fatal report, and its exit code is neither a guest signal nor a
-//! Windows exception status. [`classify`] calls it [`Ending::Killed`].
+//! - **Crashed**: an uncaught exception just before the end, however the
+//!   process then ended (its handler usually kills it); a signal whose
+//!   default action is "core" (a fault, an abort); a Windows exception or a
+//!   failure of the host itself.
+//! - **Exited**, with a status: the app's own decision, whatever the status.
+//! - **Signaled**, by a signal that is no crash: the app sent it to itself
+//!   (`Process.killProcess(Process.myPid())`).
+//! - **Killed**: something outside ended it (`TerminateProcess`, the Task
+//!   Manager, a test's cleanup): no exit status, no fatal report, and an
+//!   exit code that is neither a guest signal nor a Windows exception
+//!   status.
+//!
+//! A summary holds only the fatal report: the uncaught exception, the
+//! linker's fault report, the abort lines or the signal. Warnings an app
+//! wrote before it ended are never part of it.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use andruna_ipc::host::{Crash, CrashKind};
 use andruna_lx::signal::{ExitStatus, decode_exit_code};
@@ -32,6 +42,19 @@ pub const TAIL_LINES: usize = 64;
 
 /// Stack lines kept in a summary.
 const STACK_LINES: usize = 8;
+
+/// The longest first line of an exception kept in a summary, in bytes.
+const HEADLINE: usize = 600;
+
+/// Lines and bytes kept of one report.
+const REPORT_LINES: usize = 1000;
+const REPORT_BYTES: usize = 96 * 1024;
+
+/// An uncaught exception is why the process ended when it ended within
+/// this time of the first report: handlers in apps write their own report,
+/// or send it, before they end the process. An app whose handler keeps it
+/// running and that exits later did not crash then.
+const CRASH_TO_END: Duration = Duration::from_secs(15);
 
 /// The last lines of a stream.
 #[derive(Debug, Default)]
@@ -51,173 +74,285 @@ impl Tail {
     }
 }
 
-/// How a host process ended.
+/// How a host process ended (the module's documentation says when which).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ending {
-    /// Exit status 0.
-    Clean,
-    /// Ended from outside the app: no exit status from the host, no fatal
-    /// report, an exit code that is neither a guest signal nor a Windows
-    /// exception status. Not a crash; no dialog.
+    Exited(i32),
+    Signaled(i32),
     Killed,
     Crashed(Crash),
 }
 
-/// How the process ended: its exit `code`, the `status` the app ended with
-/// (the host's `Exit`, absent when the host never sent one), the host's own
-/// crash report and the last lines of standard error.
-pub fn classify(
-    code: u32,
-    status: Option<i32>,
-    host_crash: Option<Crash>,
-    stderr: &[String],
-) -> Ending {
-    let effective = status.map_or(i64::from(code), i64::from);
-    let Some(c) = from_output(effective, stderr) else {
-        return Ending::Clean;
-    };
-    let windows_exception = (0xC000_0000..0xFFFF_FFFF).contains(&code);
-    if status.is_none()
-        && host_crash.is_none()
-        && c.kind == CrashKind::Other
-        && fatal_report(stderr).is_none()
-        && !windows_exception
-        // A panic of the host itself (Rust's report).
-        && !stderr.iter().any(|l| l.contains("panicked at"))
-    {
-        return Ending::Killed;
-    }
-    Ending::Crashed(match host_crash {
-        Some(h) if c.kind == CrashKind::Other => h,
-        _ => c,
-    })
+/// An uncaught exception as the process wrote it, without log prefixes.
+#[derive(Clone, Debug, PartialEq)]
+struct Exception {
+    /// The framework's (`FATAL EXCEPTION`), else the runtime's own.
+    framework: bool,
+    thread: String,
+    /// The exception, its stack and its causes.
+    lines: Vec<String>,
+    bytes: usize,
+    at: Instant,
 }
 
-/// The crash report for a process that ended with `code` after writing
-/// `stderr` (its last lines). `None` for a clean exit (`code` 0).
-pub fn from_output(code: i64, stderr: &[String]) -> Option<Crash> {
-    if code == 0 {
-        return None;
-    }
-    if let Some(c) = fatal_report(stderr) {
-        return Some(c);
-    }
-    let signal = signal_of(code).or_else(|| {
-        stderr.iter().rev().find_map(|l| {
-            l.strip_prefix("[andruna-lx] process terminated by signal ")
-                .and_then(|n| n.trim().parse::<i32>().ok())
-        })
-    });
-    let kind = match signal {
-        Some(6) => CrashKind::Abort,
-        Some(_) => CrashKind::NativeFault,
-        None => CrashKind::Other,
-    };
-    let summary = match signal {
-        Some(sig) if signal_of(code).is_none() => format!("the process was ended by signal {sig}"),
-        _ => describe_code(code),
-    };
-    Some(Crash { kind, summary })
-}
-
-/// The fatal report in `stderr`, if there is one: an uncaught exception,
-/// the linker's fault report or the runtime's abort lines.
-pub fn fatal_report(stderr: &[String]) -> Option<Crash> {
-    if let Some(c) = fatal_exception(stderr) {
-        return Some(c);
-    }
-    if let Some(i) = stderr
-        .iter()
-        .rposition(|l| l.starts_with("Exception in thread \""))
-    {
-        let head = &stderr[i];
-        // `Exception in thread "main" java.lang.X: message`
-        let what = head
-            .split_once("\" ")
-            .map_or(head.as_str(), |x| x.1)
-            .to_string();
-        let thread = head
-            .strip_prefix("Exception in thread \"")
-            .and_then(|r| r.split('"').next())
-            .unwrap_or("?");
-        let mut summary = format!("{what}\n(thread \"{thread}\")");
-        for l in stderr[i + 1..]
-            .iter()
-            .take_while(|l| l.starts_with('\t') || l.starts_with("Caused by:"))
-            .take(STACK_LINES)
-        {
-            summary.push('\n');
-            summary.push_str(l.trim());
+impl Exception {
+    fn push(&mut self, line: &str) {
+        if self.lines.len() < REPORT_LINES && self.bytes + line.len() < REPORT_BYTES {
+            self.bytes += line.len() + 1;
+            self.lines.push(line.to_string());
         }
-        return Some(Crash {
-            kind: CrashKind::UncaughtException,
-            summary,
-        });
     }
-    if let Some(i) = stderr
-        .iter()
-        .rposition(|l| l.starts_with("[andruna-linker] guest fault"))
-    {
-        let summary = stderr[i..]
+
+    /// The exception, the thread, the first frames and causes, and the
+    /// last cause when it is not among them.
+    fn summary(&self) -> Option<String> {
+        let mut s = cut(self.lines.first()?.trim(), HEADLINE);
+        s.push_str(&format!("\n(thread \"{}\")", self.thread));
+        let stack: Vec<&String> = self.lines[1..]
             .iter()
-            .take_while(|l| l.starts_with("[andruna-linker]"))
-            .take(STACK_LINES + 1)
-            .map(|l| l.trim_start_matches("[andruna-linker] ").trim())
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Some(Crash {
-            kind: CrashKind::NativeFault,
-            summary,
-        });
+            .filter(|l| l.starts_with("\tat ") || l.starts_with("Caused by:"))
+            .collect();
+        for l in stack.iter().take(STACK_LINES) {
+            s.push('\n');
+            s.push_str(&cut(l.trim(), HEADLINE));
+        }
+        if let Some(i) = stack.iter().rposition(|l| l.starts_with("Caused by:"))
+            && i >= STACK_LINES
+        {
+            for l in stack[i..].iter().take(1 + STACK_LINES / 2) {
+                s.push('\n');
+                s.push_str(&cut(l.trim(), HEADLINE));
+            }
+        }
+        Some(s)
     }
-    // The runtime's abort: its `F/` lines (a failed check, `Runtime
-    // aborting`), nothing else.
-    let fatal: Vec<&str> = stderr
-        .iter()
-        .map(|l| l.trim())
-        .filter(|l| l.starts_with("F/") || l.contains("Runtime aborting"))
-        .collect();
-    if !fatal.is_empty() {
-        return Some(Crash {
-            kind: CrashKind::Abort,
-            summary: fatal[fatal.len().saturating_sub(STACK_LINES)..].join("\n"),
-        });
-    }
-    None
 }
 
-/// The framework's report of an uncaught exception
-/// (`RuntimeInit`'s handler writes it to the log as `AndroidRuntime`):
-/// `E/AndroidRuntime(<pid>): FATAL EXCEPTION: <thread>`, then the process
-/// line, the exception and its stack, each with the same log prefix.
-fn fatal_exception(stderr: &[String]) -> Option<Crash> {
-    let i = stderr
-        .iter()
-        .rposition(|l| l.contains("FATAL EXCEPTION: "))?;
-    let thread = stderr[i]
-        .split_once("FATAL EXCEPTION: ")
-        .map_or("?", |x| x.1.trim());
-    // The text after the log prefix (`E/AndroidRuntime(123): `).
-    let body = |l: &String| -> Option<String> { l.split_once("): ").map(|x| x.1.to_string()) };
-    let prefix = stderr[i].split_once("): ").map(|x| x.0);
-    let mut lines = stderr[i + 1..]
-        .iter()
-        .take_while(|l| prefix.is_some_and(|p| l.starts_with(p)))
-        .filter_map(body)
-        .filter(|b| !b.starts_with("Process: "));
-    let what = lines.next()?;
-    let mut summary = format!("{}\n(thread \"{thread}\")", what.trim());
-    for l in lines
-        .take_while(|l| l.starts_with('\t') || l.starts_with("Caused by:"))
-        .take(STACK_LINES)
-    {
-        summary.push('\n');
-        summary.push_str(l.trim());
+/// The start of `s`, at most `max` bytes.
+pub(crate) fn cut(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
     }
-    Some(Crash {
-        kind: CrashKind::UncaughtException,
-        summary,
-    })
+    let end = (0..=max)
+        .rev()
+        .find(|i| s.is_char_boundary(*i))
+        .unwrap_or(0);
+    format!("{}...", &s[..end])
+}
+
+/// What sysd keeps of a process's standard error.
+#[derive(Debug, Default)]
+pub struct Output {
+    tail: Tail,
+    /// The first uncaught exception of the last [`CRASH_TO_END`], and the
+    /// log prefix of its lines while they arrive (`None`: the runtime's
+    /// own report, which has none).
+    exception: Option<Exception>,
+    open: Option<Option<String>>,
+    /// The linker's last fault report, without its prefix.
+    fault: Vec<String>,
+}
+
+const LINKER: &str = "[andruna-linker] ";
+
+impl Output {
+    /// The last line written.
+    pub fn last_line(&self) -> String {
+        self.tail.0.back().cloned().unwrap_or_default()
+    }
+
+    /// Takes a line; whether it is part of a report (and so is kept, and
+    /// logged whatever the number of lines before it).
+    pub fn push(&mut self, line: &str) -> bool {
+        self.push_at(line, Instant::now())
+    }
+
+    fn push_at(&mut self, line: &str, now: Instant) -> bool {
+        let line = line.trim_end_matches(['\r', '\n']);
+        self.tail.push(line);
+        if let Some(l) = line.strip_prefix(LINKER) {
+            if l.starts_with("guest fault") || l.starts_with("host fault") {
+                self.fault = vec![l.to_string()];
+                return true;
+            }
+            if l.starts_with(' ') && !self.fault.is_empty() {
+                if self.fault.len() < REPORT_LINES {
+                    self.fault.push(l.trim().to_string());
+                }
+                return true;
+            }
+            return false;
+        }
+        if line.starts_with("[andruna-lx] process terminated") {
+            return true;
+        }
+        self.java(line, now)
+    }
+
+    fn java(&mut self, line: &str, now: Instant) -> bool {
+        // `E/AndroidRuntime(123): FATAL EXCEPTION: main`
+        let framework = line
+            .split_once("): ")
+            .filter(|(p, _)| p.contains("/AndroidRuntime("))
+            .and_then(|(p, b)| Some((p, b.split_once("FATAL EXCEPTION: ")?.1)));
+        // `Exception in thread "main" java.lang.X: message`
+        let runtime = line
+            .strip_prefix("Exception in thread \"")
+            .and_then(|r| r.split_once("\" "));
+        let start = match (framework, runtime) {
+            (Some((p, thread)), _) => Some((Some(p), thread, None)),
+            (None, Some((thread, what))) => Some((None, thread, Some(what))),
+            (None, None) => None,
+        };
+        if let Some((prefix, thread, what)) = start {
+            // The first one counts: what follows it is usually its effect.
+            // One the app survived for longer is not why it ends.
+            let old = self
+                .exception
+                .as_ref()
+                .is_some_and(|e| now.duration_since(e.at) <= CRASH_TO_END && !e.lines.is_empty());
+            if old {
+                self.open = None;
+                return true;
+            }
+            let mut e = Exception {
+                framework: prefix.is_some(),
+                thread: thread.trim().to_string(),
+                lines: Vec::new(),
+                bytes: 0,
+                at: now,
+            };
+            if let Some(w) = what {
+                e.push(w);
+            }
+            self.exception = Some(e);
+            self.open = Some(prefix.map(str::to_string));
+            return true;
+        }
+        let (Some(open), Some(e)) = (&self.open, &mut self.exception) else {
+            return false;
+        };
+        match open {
+            // Other threads' lines come between; those of this block have
+            // its tag and thread.
+            Some(prefix) => match line.strip_prefix(prefix.as_str()) {
+                Some(b) if b.starts_with("): ") => {
+                    let b = &b[3..];
+                    if !(e.lines.is_empty() && b.starts_with("Process: ")) {
+                        e.push(b);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            None if line.starts_with('\t') || line.starts_with("Caused by:") => {
+                e.push(line);
+                true
+            }
+            None => {
+                self.open = None;
+                false
+            }
+        }
+    }
+
+    /// How the process ended: its exit `code`, the `status` the app ended
+    /// with (the host's `Exit`, absent when the host never sent one) and the
+    /// host's own crash report.
+    pub fn ending(&self, code: u32, status: Option<i32>, host_crash: Option<Crash>) -> Ending {
+        self.ending_at(code, status, host_crash, Instant::now())
+    }
+
+    fn ending_at(
+        &self,
+        code: u32,
+        status: Option<i32>,
+        host_crash: Option<Crash>,
+        now: Instant,
+    ) -> Ending {
+        if let Some(s) = self.uncaught(code, status, now) {
+            return crashed(CrashKind::UncaughtException, s);
+        }
+        if let Some(c) = host_crash {
+            return Ending::Crashed(c);
+        }
+        if let Some(s) = status {
+            return Ending::Exited(s);
+        }
+        match decode_exit_code(code) {
+            ExitStatus::Signaled { sig, core: false } => Ending::Signaled(sig),
+            ExitStatus::Signaled { sig, core: true } => {
+                let abort = sig == andruna_lx::linux::signal::SIGABRT;
+                let fatal = self.fatal_lines();
+                if abort && !fatal.is_empty() {
+                    crashed(CrashKind::Abort, fatal)
+                } else if !self.fault.is_empty() {
+                    crashed(CrashKind::NativeFault, self.fault_summary())
+                } else {
+                    let kind = if abort {
+                        CrashKind::Abort
+                    } else {
+                        CrashKind::NativeFault
+                    };
+                    crashed(kind, describe_code(code.into()))
+                }
+            }
+            // A Windows exception in the host, or a panic of it (Rust's
+            // report).
+            ExitStatus::Other(c) if (0xC000_0000..0xFFFF_FFFF).contains(&c) => {
+                if self.fault.is_empty() {
+                    crashed(CrashKind::Other, describe_code(code.into()))
+                } else {
+                    crashed(CrashKind::NativeFault, self.fault_summary())
+                }
+            }
+            _ if self.tail.0.iter().any(|l| l.contains("panicked at")) => {
+                crashed(CrashKind::Other, describe_code(code.into()))
+            }
+            ExitStatus::Exited(0) => Ending::Exited(0),
+            _ => Ending::Killed,
+        }
+    }
+
+    /// The summary of the uncaught exception that ended the process.
+    fn uncaught(&self, code: u32, status: Option<i32>, now: Instant) -> Option<String> {
+        let e = self.exception.as_ref()?;
+        // A program's exception outside its main thread does not end it.
+        let ended_by_it = e.framework || status.map_or(code != 0, |s| s != 0);
+        (ended_by_it && now.saturating_duration_since(e.at) <= CRASH_TO_END)
+            .then(|| e.summary())
+            .flatten()
+    }
+
+    fn fault_summary(&self) -> String {
+        self.fault[..self.fault.len().min(STACK_LINES + 1)].join("\n")
+    }
+
+    /// The runtime's abort: its `F/` lines (a failed check, `Runtime
+    /// aborting`), nothing else.
+    fn fatal_lines(&self) -> String {
+        let fatal: Vec<&str> = self
+            .tail
+            .0
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| l.starts_with("F/") || l.contains("Runtime aborting"))
+            .collect();
+        fatal[fatal.len().saturating_sub(STACK_LINES)..].join("\n")
+    }
+
+    /// Why a host that refused its assignment ended, if not cleanly.
+    pub fn refusal(&self, code: u32, status: Option<i32>) -> Option<Crash> {
+        let effective = status.map_or(i64::from(code), i64::from);
+        (effective != 0).then(|| Crash {
+            kind: CrashKind::Other,
+            summary: describe_code(effective),
+        })
+    }
+}
+
+fn crashed(kind: CrashKind, summary: String) -> Ending {
+    Ending::Crashed(Crash { kind, summary })
 }
 
 /// The signal that ended a process with exit code `code` (ADR 0040).
@@ -249,77 +384,103 @@ pub fn describe_code(code: i64) -> String {
 mod tests {
     use super::*;
 
-    fn lines(s: &str) -> Vec<String> {
-        s.lines().map(str::to_string).collect()
+    fn output(s: &str) -> Output {
+        let mut o = Output::default();
+        for l in s.lines() {
+            o.push(l);
+        }
+        o
     }
+
+    fn crash(e: Ending) -> Crash {
+        match e {
+            Ending::Crashed(c) => c,
+            e => panic!("{e:?}"),
+        }
+    }
+
+    const SIG9: u32 = 0xE0A0_0009;
 
     #[test]
     fn uncaught_exception() {
-        let out = lines(
+        let o = output(
             "E/dalvikvm(1): IcuRegistration: no time zone files\n\
              Exception in thread \"main\" java.lang.NullPointerException: Attempt to read from field 'int Faults.value'\n\
              \tat Faults.read(Faults.java:10)\n\
              \tat Faults.main(Faults.java:23)\n",
         );
-        let c = from_output(1, &out).unwrap();
+        let c = crash(o.ending(1, Some(1), None));
         assert_eq!(c.kind, CrashKind::UncaughtException);
         assert_eq!(
             c.summary,
             "java.lang.NullPointerException: Attempt to read from field 'int Faults.value'\n\
              (thread \"main\")\nat Faults.read(Faults.java:10)\nat Faults.main(Faults.java:23)"
         );
-        assert_eq!(from_output(0, &out), None);
+        // Another thread's exception, and the program ended well.
+        assert_eq!(o.ending(0, Some(0), None), Ending::Exited(0));
     }
 
     #[test]
-    fn faults_signals_and_others() {
-        let c = from_output(
-            0xC000_0005,
-            &lines(
-                "[andruna-linker] guest fault 0xc0000005 at 0x1234 libfoo.so+0x34\n\
-                 [andruna-linker]   read from address 0x0\n\
-                 [andruna-linker]   #1 0x99 libart.so+0x10\nother\n",
-            ),
-        )
-        .unwrap();
-        assert_eq!(c.kind, CrashKind::NativeFault);
-        assert!(
-            c.summary.starts_with("guest fault 0xc0000005"),
-            "{}",
-            c.summary
+    fn faults_aborts_and_windows_exceptions_are_crashes() {
+        let o = output(
+            "[andruna-linker] guest fault 0xc0000005 at 0x1234 libfoo.so+0x34\n\
+             [andruna-linker]   read from address 0x0\n\
+             [andruna-linker]   #1 0x99 libart.so+0x10\nother\n\
+             [andruna-linker] an unrelated line\n",
         );
-        assert_eq!(c.summary.lines().count(), 3);
-        let c = from_output(
-            134,
-            &lines("F/art: check failed\n[andruna-lx] process terminated by signal 6\n"),
-        )
-        .unwrap();
-        assert_eq!(c.kind, CrashKind::Abort);
-        let c = from_output(
-            139,
-            &lines("[andruna-lx] process terminated by signal 11\n"),
-        )
-        .unwrap();
+        let c = crash(o.ending(0xE0A0_008B, None, None));
         assert_eq!(c.kind, CrashKind::NativeFault);
+        assert_eq!(
+            c.summary,
+            "guest fault 0xc0000005 at 0x1234 libfoo.so+0x34\n\
+             read from address 0x0\n#1 0x99 libart.so+0x10"
+        );
+        let o = output("F/art: check failed\n[andruna-lx] process terminated by signal 6\n");
+        let c = crash(o.ending(0xE0A0_0086, None, None));
+        assert_eq!(
+            (c.kind, c.summary.as_str()),
+            (CrashKind::Abort, "F/art: check failed")
+        );
         // A signal death is known from the exit code alone.
-        let c = from_output(0xE0A0_008B, &[]).unwrap();
+        let none = output("last words\n");
+        let c = crash(none.ending(0xE0A0_008B, None, None));
         assert_eq!(c.kind, CrashKind::NativeFault);
         assert_eq!(c.summary, "the process was ended by signal 11 (core)");
-        let c = from_output(
-            0xE0A0_0086,
-            &lines(
-                "last words
-",
-            ),
-        )
-        .unwrap();
+        let c = crash(none.ending(0xE0A0_0086, None, None));
         assert_eq!(c.kind, CrashKind::Abort);
+        for code in [0xC000_0005, 0xC000_0409] {
+            let c = crash(none.ending(code, None, None));
+            assert_eq!(c.kind, CrashKind::Other);
+            assert_eq!(
+                c.summary,
+                format!("the process ended with status {code:#x}")
+            );
+        }
+        let panic = output("thread 'main' panicked at src/x.rs:1:1:\nno\n");
+        crash(panic.ending(101, None, None));
         assert_eq!(signal_of(0xE0A0_0009), Some(9));
         assert_eq!(signal_of(139), None);
-        let c = from_output(3, &[]).unwrap();
-        assert_eq!(c.kind, CrashKind::Other);
-        assert_eq!(c.summary, "the process ended with code 3");
-        assert!(describe_code(0xC000_0409).contains("0xc0000409"));
+    }
+
+    /// `System.exit`, `Process.killProcess(Process.myPid())`: the app's own
+    /// decision, whatever it wrote before.
+    #[test]
+    fn an_end_of_its_own_is_not_a_crash() {
+        let o = output(
+            "W/Activity(1): something\n\
+             F/App(1): Log.wtf does not end the app\n\
+             [andruna-linker] guest fault 0xc0000005 at 0x1 (a child's)\n\
+             [andruna-lx] process terminated by signal 9\n",
+        );
+        assert_eq!(o.ending(SIG9, None, None), Ending::Signaled(9));
+        assert_eq!(o.ending(0xE0A0_000F, None, None), Ending::Signaled(15));
+        for status in [0, 1, 3, 255] {
+            assert_eq!(
+                o.ending(status as u32, Some(status), None),
+                Ending::Exited(status)
+            );
+        }
+        assert_eq!(output("").ending(0, None, None), Ending::Exited(0));
     }
 
     /// The process that a test's cleanup ended on 2026-12-01: warnings,
@@ -327,73 +488,113 @@ mod tests {
     /// warnings is a summary.
     #[test]
     fn ended_from_outside_is_killed_not_a_crash() {
-        let out = lines(
+        let o = output(
             "W/SystemServiceRegistry(30744): No service published for: netstats\n\
              E/TrafficStats(30744): TrafficStats not initialized, uid=10001\n\
              W/Activity(30744): notifyVoiceInteractionManagerServiceActivityEvent: Can not get VoiceInteractionManagerService\n",
         );
-        assert_eq!(classify(0xFFFF_FFFF, None, None, &out), Ending::Killed);
+        assert_eq!(o.ending(0xFFFF_FFFF, None, None), Ending::Killed);
         // taskkill /F
-        assert_eq!(classify(1, None, None, &out), Ending::Killed);
-        assert_eq!(classify(0, None, None, &out), Ending::Clean);
-        // The app ended itself with a status: its choice, reported as before.
-        match classify(1, Some(1), None, &out) {
-            Ending::Crashed(c) => {
-                assert_eq!(c.kind, CrashKind::Other);
-                assert_eq!(c.summary, "the process ended with code 1");
-            }
-            e => panic!("{e:?}"),
-        }
+        assert_eq!(o.ending(1, None, None), Ending::Killed);
         // A Windows exception in the host is a crash, with no warnings.
-        match classify(0xC000_0005, None, None, &out) {
-            Ending::Crashed(c) => {
-                assert!(c.summary.contains("0xc0000005"), "{}", c.summary);
-                assert!(!c.summary.contains("netstats"));
-            }
-            e => panic!("{e:?}"),
-        }
-        // A guest signal is a crash.
-        assert!(matches!(
-            classify(0xE0A0_008B, None, None, &out),
-            Ending::Crashed(Crash {
-                kind: CrashKind::NativeFault,
-                ..
-            })
-        ));
+        let c = crash(o.ending(0xC000_0005, None, None));
+        assert!(c.summary.contains("0xc0000005"), "{}", c.summary);
+        assert!(!c.summary.contains("netstats"));
         // The host's own report wins over an unrecognized ending.
         let host = Crash {
             kind: CrashKind::NativeFault,
             summary: "guest fault".into(),
         };
         assert_eq!(
-            classify(0xFFFF_FFFF, None, Some(host.clone()), &out),
+            o.ending(0xFFFF_FFFF, None, Some(host.clone())),
             Ending::Crashed(host)
         );
     }
 
+    const FATAL: &str = "W/ContextImpl(77): something unrelated\n\
+         E/AndroidRuntime(77): FATAL EXCEPTION: main\n\
+         E/AndroidRuntime(77): Process: org.example, PID: 77\n\
+         E/AndroidRuntime(77): java.lang.IllegalStateException: boom\n\
+         W/Other(78): another thread\n\
+         E/AndroidRuntime(77): \tat org.example.Main.onCreate(Main.java:5)\n\
+         E/AndroidRuntime(77): Caused by: java.lang.NullPointerException\n\
+         W/Later(77): a warning after the report\n";
+
+    const BOOM: &str = "java.lang.IllegalStateException: boom\n(thread \"main\")\n\
+         at org.example.Main.onCreate(Main.java:5)\nCaused by: java.lang.NullPointerException";
+
+    /// The handler ends the process after its report, by a signal or with
+    /// a status: a crash either way.
     #[test]
     fn framework_fatal_exception_is_the_summary() {
-        let out = lines(
-            "W/ContextImpl(77): something unrelated\n\
-             E/AndroidRuntime(77): FATAL EXCEPTION: main\n\
-             E/AndroidRuntime(77): Process: org.example, PID: 77\n\
-             E/AndroidRuntime(77): java.lang.IllegalStateException: boom\n\
-             E/AndroidRuntime(77): \tat org.example.Main.onCreate(Main.java:5)\n\
-             E/AndroidRuntime(77): Caused by: java.lang.NullPointerException\n\
-             W/Later(77): a warning after the report\n",
-        );
-        // Killed by its handler after the report: still a crash.
-        match classify(0xFFFF_FFFF, None, None, &out) {
-            Ending::Crashed(c) => {
-                assert_eq!(c.kind, CrashKind::UncaughtException);
-                assert_eq!(
-                    c.summary,
-                    "java.lang.IllegalStateException: boom\n(thread \"main\")\n\
-                     at org.example.Main.onCreate(Main.java:5)\nCaused by: java.lang.NullPointerException"
-                );
-            }
-            e => panic!("{e:?}"),
+        let o = output(FATAL);
+        for (code, status) in [(SIG9, None), (u32::MAX, None), (10, Some(10)), (0, Some(0))] {
+            let c = crash(o.ending(code, status, None));
+            assert_eq!(c.kind, CrashKind::UncaughtException);
+            assert_eq!(c.summary, BOOM);
         }
+    }
+
+    /// The app's own handler logs hundreds of lines, and further
+    /// exceptions follow: the first one is still the crash.
+    #[test]
+    fn the_first_exception_survives_what_follows_it() {
+        let mut o = output(FATAL);
+        for i in 0..5000 {
+            assert!(!o.push(&format!("E/Reporter(77): line {i}")));
+        }
+        for l in [
+            "E/AndroidRuntime(77): FATAL EXCEPTION: worker",
+            "E/AndroidRuntime(77): Process: org.example, PID: 77",
+            "E/AndroidRuntime(77): java.lang.RuntimeException: the effect",
+        ] {
+            o.push(l);
+        }
+        assert_eq!(crash(o.ending(SIG9, None, None)).summary, BOOM);
+    }
+
+    /// An app that lives on after an exception (its handler keeps it) and
+    /// later ends itself did not crash; a later exception is the crash.
+    #[test]
+    fn an_exception_the_app_survived_is_not_its_end() {
+        let t = Instant::now();
+        let mut o = Output::default();
+        for l in FATAL.lines() {
+            o.push_at(l, t);
+        }
+        let later = t + CRASH_TO_END + Duration::from_secs(1);
+        assert_eq!(o.ending_at(SIG9, None, None, later), Ending::Signaled(9));
+        for l in FATAL.replace("boom", "again").lines() {
+            o.push_at(l, later);
+        }
+        let c = crash(o.ending_at(SIG9, None, None, later));
+        assert!(c.summary.contains("IllegalStateException: again"), "{c:?}");
+    }
+
+    /// A message of several lines, long first lines and deep causes: the
+    /// exception, its first frames and the last cause are in the summary.
+    #[test]
+    fn the_summary_of_a_long_exception() {
+        let p = "E/AndroidRuntime(5): ";
+        let mut text = format!(
+            "{p}FATAL EXCEPTION: main\n{p}Process: a.b, PID: 5\n\
+             {p}a.SoError: not found: {}\n{p}\texisting sources:\n{p}\n",
+            "x".repeat(4000)
+        );
+        for i in 0..40 {
+            text.push_str(&format!("{p}\tat a.A.f{i}(A.java:{i})\n"));
+        }
+        text.push_str(&format!(
+            "{p}Caused by: a.Middle: m\n{p}\tat a.M.m(M.java:1)\n{p}\t... 40 more\n\
+             {p}Caused by: a.Root: r\n{p}\tat a.R.r(R.java:1)\n"
+        ));
+        let c = crash(output(&text).ending(SIG9, None, None));
+        let l: Vec<_> = c.summary.lines().collect();
+        assert!(l[0].starts_with("a.SoError: not found: xxx") && l[0].ends_with("..."));
+        assert!(l[0].len() < 700);
+        assert_eq!(l[2], "at a.A.f0(A.java:0)");
+        assert_eq!(l[9], "at a.A.f7(A.java:7)");
+        assert_eq!(l[10..], ["Caused by: a.Root: r", "at a.R.r(R.java:1)"]);
     }
 
     #[test]

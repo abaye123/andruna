@@ -153,9 +153,25 @@ public static class ReportPayloadBuilder
         return string.IsNullOrWhiteSpace(reason) ? text : text + "\n" + reason.Trim();
     }
 
-    /// <summary>The worker's reason for a crash: a Java exception, a native fault (an NTSTATUS error), or a plain exit code.</summary>
-    public static string CrashReason(uint exitCode, string reason) =>
-        !string.IsNullOrWhiteSpace(reason) ? "exception" : exitCode >= 0xC0000000 ? "native_crash" : "exit_code";
+    /// <summary>
+    /// The worker's reason for a crash: a native fault (an NTSTATUS error, or
+    /// a signal with the "core" action as andruna-lx writes it into the exit
+    /// code), a Java exception, or a plain exit code (an app that ended
+    /// itself, <paramref name="closed"/>, too).
+    /// </summary>
+    public static string CrashReason(uint exitCode, string reason, bool closed = false)
+    {
+        const uint signalBase = 0xE0A00000, core = 0x80;
+        var signal = (exitCode & 0xFFFFFF00) == signalBase;
+        if (closed)
+        {
+            return "exit_code";
+        }
+
+        return signal ? (exitCode & core) != 0 ? "native_crash" : "exception"
+            : exitCode >= 0xC0000000 ? "native_crash"
+            : !string.IsNullOrWhiteSpace(reason) ? "exception" : "exit_code";
+    }
 
     /// <summary>
     /// The payload: <paramref name="description"/>, <paramref name="crash"/>
@@ -176,11 +192,12 @@ public static class ReportPayloadBuilder
         string? crashReason,
         string log,
         bool includeLog,
-        RedactionContext redaction)
+        RedactionContext redaction,
+        bool closed = false)
     {
         var reason = kind switch
         {
-            SendKind.Crash => CrashReason(crashExitCode, crashReason ?? string.Empty),
+            SendKind.Crash => CrashReason(crashExitCode, crashReason ?? string.Empty, closed),
             _ => string.IsNullOrEmpty(package) ? "andruna" : "app",
         };
         var sentLog = includeLog && kind != SendKind.Suggestion ? KeepNewest(Redactor.Redact(log, redaction).TrimEnd(), MaxLog) : string.Empty;

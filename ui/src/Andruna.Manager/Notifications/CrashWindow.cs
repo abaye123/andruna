@@ -48,7 +48,8 @@ internal sealed class CrashPresenter(DispatcherQueue dispatcher) : ICrashPresent
 /// <summary>
 /// The crash dialog (P-23): which app stopped, why in plain language, and
 /// what the user can do: open it again, send a report (the diagnostics
-/// page's sending flow for that crash), or close. From sysd's dialog
+/// page's sending flow for that crash), or close. An app that ended itself
+/// at once gets the same window, which then says so (ADR 0190). From sysd's dialog
 /// queue it reports its first frame and the choice through its session.
 /// </summary>
 internal sealed class CrashWindow : Window
@@ -93,6 +94,7 @@ internal sealed class CrashWindow : Window
                 CrashSummary = $"{report.Title}\n{report.Reason}",
                 CrashExitCode = report.ExitCode,
                 CrashReason = report.Reason,
+                CrashClosed = report.Closed,
             });
             Close();
         };
@@ -132,7 +134,7 @@ internal sealed class CrashWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-        header.Children.Add(new FontIcon { Glyph = "", FontSize = 28, Foreground = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"] });
+        header.Children.Add(new FontIcon { Glyph = "", FontSize = 28, Foreground = (Brush)Application.Current.Resources[report.Closed ? "SystemFillColorCautionBrush" : "SystemFillColorCriticalBrush"] });
         header.Children.Add(new TextBlock
         {
             Text = report.Title,

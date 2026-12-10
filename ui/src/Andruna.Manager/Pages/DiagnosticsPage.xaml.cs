@@ -12,7 +12,7 @@ namespace Andruna.Manager.Pages;
 /// <summary>
 /// From the crash dialog's "Send report" (ADR 0161): the app and the crash to report.
 /// </summary>
-internal sealed record CrashToReport(string Package, string Summary, uint ExitCode = 0, string? Reason = null);
+internal sealed record CrashToReport(string Package, string Summary, uint ExitCode = 0, string? Reason = null, bool Closed = false);
 
 /// <summary>
 /// Diagnostics (M-3); the navigation parameter may name the app to show

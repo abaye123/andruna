@@ -26,6 +26,9 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
     /// <summary>What the runtime said about the crash (untranslated), for a report sent from the app.</summary>
     public string? CrashReason { get; init; }
 
+    /// <summary>The app ended itself at once: a report about it, but not of a crash (ADR 0190).</summary>
+    public bool CrashClosed { get; init; }
+
     /// <summary>The app whose location to choose by hand, from a window's location indicator.</summary>
     public string? ChooseLocation { get; init; }
 

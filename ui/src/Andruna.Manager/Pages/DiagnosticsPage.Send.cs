@@ -151,7 +151,7 @@ public sealed partial class DiagnosticsPage
     /// <summary>Step 2: everything that will be sent, after redaction, and the public-issue warning.</summary>
     private async Task<Review> ReviewAsync(SendKind kind, string? package, string description, CrashToReport? crash, bool includeLog)
     {
-        ReportPayload Build(bool log) => Vm.BuildSendPayload(kind, package, description, crash?.ExitCode ?? 0, crash?.Reason, log);
+        ReportPayload Build(bool log) => Vm.BuildSendPayload(kind, package, description, crash?.ExitCode ?? 0, crash?.Reason, log, crash?.Closed ?? false);
 
         var payload = Build(includeLog);
         var body = new StackPanel { Spacing = 12, MaxWidth = 640 };

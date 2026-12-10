@@ -101,6 +101,12 @@ public class ReportSendTests
         Assert.Equal("Exit code: 0xC0000005 (access violation)", ReportPayloadBuilder.CrashText(0xC0000005, " "));
         Assert.Equal("exit_code", ReportPayloadBuilder.CrashReason(1, string.Empty));
         Assert.Equal("exception", ReportPayloadBuilder.CrashReason(1, "java.lang.Error"));
+
+        // The handler of an uncaught exception ends the process with signal
+        // 9; a fault and an abort end it with a "core" signal.
+        Assert.Equal("exception", ReportPayloadBuilder.CrashReason(0xE0A00009, "java.lang.Error"));
+        Assert.Equal("native_crash", ReportPayloadBuilder.CrashReason(0xE0A0008B, "the process was ended by signal 11 (core)"));
+        Assert.Equal("native_crash", ReportPayloadBuilder.CrashReason(0xC0000005, string.Empty));
     }
 
     [Fact]

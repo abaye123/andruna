@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Andruna.Manager.Core.Diagnostics;
 using Andruna.Manager.Core.Dialogs;
 using Andruna.Manager.Core.Events;
 using Andruna.Manager.Core.Sysd;
@@ -60,6 +61,7 @@ public class DialogGoldenTests
         { "response.location_settings_empty", new SysdResponse.Location(new LocationSettings(WindowsLocation.Available, false, null, Haifa)) },
         { "response.manual_location_set", new SysdResponse.ManualLocationSet() },
         { "response.dialogs_crash", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(6, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4242, 1, string.Empty)))) },
+        { "response.dialogs_closed", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(7, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4243, 3, "the app closed itself", Closed: true)))) },
         { "response.dialogs_empty", new SysdResponse.Dialogs(new DialogBatch([], null)) },
         { "response.dialog_shown_noted", new SysdResponse.DialogShownNoted() },
         { "response.dialog_finished", new SysdResponse.DialogFinished() },
@@ -278,6 +280,20 @@ public class DialogPumpTests
                 [(SysdWire.Kind.FinishDialog, 12ul, DialogChoice.Dismissed), (SysdWire.Kind.DialogShown, 10ul, (ushort)0), (SysdWire.Kind.FinishDialog, 10ul, DialogChoice.AllowOnce)],
                 reports.Select(r => (r.Kind, r.DialogId, r.Choice)));
         }
+    }
+
+    /// <summary>
+    /// An app that ended itself at once is explained, with sysd's account
+    /// kept for the report, and nothing calls it a crash (ADR 0190).
+    /// </summary>
+    [Fact]
+    public void AnAppThatClosedItself_IsNotCalledACrash()
+    {
+        const string account = "the app closed itself (exit status 3) 1.2 s after it started, before it showed anything. It reported no error.";
+        var r = NotificationBridge.Explain("com.example.app", "Example", 77, 3, account, DateTimeOffset.UnixEpoch, Strings, closed: true);
+        Assert.Equal(("ClosedTitle:Example", "ClosedExplanation", account, true), (r.Title, r.Explanation, r.Reason, r.Closed));
+        Assert.Equal("exit_code", ReportPayloadBuilder.CrashReason(3, account, closed: true));
+        Assert.Equal("exit_code", ReportPayloadBuilder.CrashReason(0xE0A00009, account, closed: true));
     }
 
     /// <summary>

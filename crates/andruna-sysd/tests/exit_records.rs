@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use andruna_compositor::sys::win;
-use andruna_ipc::Response;
+use andruna_ipc::{DialogBody, EventKind, Response};
 use andruna_sysd::apps::ExitReport;
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
@@ -211,6 +211,35 @@ impl Sysd {
         r
     }
 
+    /// What the user was shown about the end of `pid`: the reason in the
+    /// dialog sysd queued for the manager, if any; and whether the app was
+    /// called crashed, in the log and in the manager's events.
+    fn told(&self, pid: u32) -> (Option<String>, bool) {
+        let me = std::process::id();
+        let dialogs = self.supervisor.dialogs();
+        let shown = dialogs.wait(me, Duration::from_secs(2)).1.map(|d| {
+            dialogs.finish(me, d.id, 1).expect("the dialog closes");
+            match d.body {
+                DialogBody::Crash(c) => {
+                    assert_eq!(c.pid, pid);
+                    c.reason
+                }
+                b => panic!("{b:?}"),
+            }
+        });
+        let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let logged = log.contains(&format!("event=app_crashed package={EXITS} pid={pid} "));
+        let Response::Events { events, .. } = self.supervisor.events().wait(0, 0, Duration::ZERO)
+        else {
+            panic!("no events");
+        };
+        let published = events
+            .iter()
+            .any(|e| matches!(&e.kind, EventKind::AppCrashed { pid: p, .. } if *p == pid));
+        assert_eq!(logged, published, "the log and the events agree");
+        (shown, logged)
+    }
+
     fn ended(&self, pid: u32) -> ExitReport {
         self.supervisor
             .wait_exit(EXITS, pid, Duration::from_secs(60))
@@ -274,19 +303,43 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
     // It ends itself.
     let (pid, _) = s.run(0);
     s.ended(pid);
+    // Right after it opened: not a crash, but the user is told.
+    let (shown, crashed) = s.told(pid);
+    println!("exit status 3 at the start: {shown:?}, crashed={crashed}");
+    assert!(!crashed, "an exit of its own is called a crash");
+    let shown = shown.expect("the user is told that it closed");
+    assert!(shown.contains("closed itself"), "{shown}");
     let (next, r) = s.run(1);
     check(&r, pid, EXIT_SELF, 3, "");
     let pid = next;
     s.ended(pid);
+    // An uncaught exception, however much the app logged after it.
+    let (shown, crashed) = s.told(pid);
+    println!("uncaught exception: {shown:?}, crashed={crashed}");
+    assert!(crashed);
+    let shown = shown.expect("a crash dialog");
+    assert!(
+        shown.starts_with("java.lang.IllegalStateException: thrown by the test"),
+        "{shown}"
+    );
     let (next, r) = s.run(2);
     check(&r, pid, CRASH, 0, "");
     assert!(r.contains("thrown by the test"), "{r}");
     let pid = next;
     s.ended(pid);
+    let (shown, crashed) = s.told(pid);
+    println!("signal 11: {shown:?}, crashed={crashed}");
+    assert!(crashed && shown.is_some());
     let (next, r) = s.run(3);
     check(&r, pid, CRASH_NATIVE, 11, "");
     let pid = next;
     s.ended(pid);
+    // Process.killProcess(Process.myPid()) after the user had seen it: an
+    // ordinary exit, as on a device.
+    let (shown, crashed) = s.told(pid);
+    println!("signal 9 to itself: {shown:?}, crashed={crashed}");
+    assert!(!crashed, "an exit of its own is called a crash");
+    assert_eq!(shown, None);
     let (next, r) = s.run_waiting(4);
     check(&r, pid, SIGNALED, 9, "");
 

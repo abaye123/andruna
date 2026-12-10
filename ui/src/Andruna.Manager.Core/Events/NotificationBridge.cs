@@ -24,8 +24,13 @@ public interface IToastPresenter
     void Remove(string tag, string group);
 }
 
-/// <summary>An app process that ended abnormally, explained for the user (P-23).</summary>
-public sealed record CrashReport(string Package, string Label, uint Pid, uint ExitCode, string Reason, DateTimeOffset Time, string Title, string Explanation);
+/// <summary>
+/// An app process that ended abnormally, explained for the user (P-23); with
+/// <paramref name="Closed"/>, one that ended itself at once, which is not
+/// called a crash (ADR 0190).
+/// </summary>
+public sealed record CrashReport(
+    string Package, string Label, uint Pid, uint ExitCode, string Reason, DateTimeOffset Time, string Title, string Explanation, bool Closed = false);
 
 /// <summary>Shows the crash dialog.</summary>
 public interface ICrashPresenter
@@ -171,10 +176,12 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
         DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Min(c.TimeMs, (ulong)long.MaxValue)), strings);
 
     /// <summary>The user-facing explanation of a crash.</summary>
-    public static CrashReport Explain(string package, string label, uint pid, uint exitCode, string rawReason, DateTimeOffset time, IStrings strings)
+    public static CrashReport Explain(string package, string label, uint pid, uint exitCode, string rawReason, DateTimeOffset time, IStrings strings, bool closed = false)
     {
         var reason = rawReason.Trim();
-        var explanation = !string.IsNullOrEmpty(reason)
+        var explanation = closed
+            ? strings.Get("ClosedExplanation")
+            : !string.IsNullOrEmpty(reason)
             ? strings.Format("CrashReasonApp", reason)
             : exitCode switch
             {
@@ -192,8 +199,9 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             exitCode,
             reason,
             time,
-            strings.Format("CrashTitle", label),
-            explanation);
+            strings.Format(closed ? "ClosedTitle" : "CrashTitle", label),
+            explanation,
+            closed);
     }
 
     private bool Allow(string package)

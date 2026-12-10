@@ -463,6 +463,11 @@ internal static class TestWire
                 b.AddRange(BitConverter.GetBytes(c.Pid));
                 b.AddRange(BitConverter.GetBytes(c.ExitCode));
                 Str(c.Reason);
+                if (c.Closed)
+                {
+                    b.Add(1);
+                }
+
                 break;
             case DialogBody.FilePicker f:
                 type = SysdWire.DialogType.FilePicker;
@@ -551,7 +556,7 @@ internal static class TestWire
             DialogBody d = type switch
             {
                 SysdWire.DialogType.Permission => new DialogBody.Permission(Str(), Strs(), payload[at++] == 1, (WindowsLocation)payload[at++]),
-                SysdWire.DialogType.Crash => new DialogBody.Crash(U32(), U32(), Str()),
+                SysdWire.DialogType.Crash => new DialogBody.Crash(U32(), U32(), Str(), at < end && payload[at++] == 1),
                 SysdWire.DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)payload[at++], Strs(), Strs(), payload[at++] == 1, Str(), Str()),
                 SysdWire.DialogType.CameraSource => new DialogBody.CameraSource(Str()),
                 _ => new DialogBody.Unknown(type),
