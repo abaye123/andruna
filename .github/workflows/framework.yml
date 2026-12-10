@@ -15,7 +15,9 @@
 # window: x64 on WARP: the window test APK installed and started through
 #   sysd draws its Activity into its task window; the screenshot is checked
 #   against tests/window-activity/reference (docs/plan/phase3/window-surfaces.md);
-#   then an app starts with every test APK installed (tests/many_packages.rs).
+#   real keys reach activities without an editor (tests/window_keys.rs,
+#   tests/native_app.rs); then an app starts with every test APK installed
+#   (tests/many_packages.rs).
 
 name: framework
 
@@ -323,6 +325,29 @@ jobs:
             Where-Object FullName -like "*webview*" | Copy-Item -Destination out/webview-activity/sysd
           if ($code -ne 0) { throw "webview activity test on the sysd window failed" }
 
+      # Real keys (SendInput), through Windows' focus and the input guard of
+      # the app's own window: the runner's desktop has no user. arm64 code
+      # needs the translator, which this build does not have.
+      - name: Keys (real input)
+        timeout-minutes: 30
+        run: |
+          New-Item -ItemType Directory -Force out/window-keys | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          $env:ANDRUNA_TEST_DESKTOP_INPUT = "1"
+          $env:ANDRUNA_NATIVE_APP_ONLY = "native.apk"
+          $failed = @()
+          foreach ($t in "window_keys", "native_app") {
+            cargo test -p andruna-sysd --release --test $t -- --nocapture *>&1 |
+              ForEach-Object { "$_" } | Tee-Object out/window-keys/$t.txt
+            if ($LASTEXITCODE -ne 0) { $failed += $t }
+          }
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like "*sysd-keys*" -or $_.FullName -like "*sysd-native*" } |
+            ForEach-Object { Copy-Item $_ "out/window-keys/$($_.Directory.Name).log" }
+          if ($failed) { throw "failed: $failed" }
+
       # The system server's first start with every test APK installed: its
       # control lines about them are larger than the control pipe's buffer.
       - name: Many packages
@@ -350,6 +375,12 @@ jobs:
         with:
           name: webview-activity-x64
           path: out/webview-activity
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-keys-x64
+          path: out/window-keys
 
       - uses: actions/upload-artifact@v4
         if: always()
