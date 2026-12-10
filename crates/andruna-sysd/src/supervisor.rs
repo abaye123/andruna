@@ -139,6 +139,12 @@ pub struct Supervisor {
     ca_stores: Mutex<Option<crate::cacerts::StoreSet>>,
     /// Whether proxy changes are passed on (ADR 0148).
     proxy_wired: AtomicBool,
+    /// Whether changes of the user's languages are passed on (ADR 0139).
+    locales_wired: AtomicBool,
+    /// The PC's network, followed from the first system server start on
+    /// (ADR 0188), and where it is read ([`Supervisor::set_network_source`]).
+    network: std::sync::OnceLock<Arc<crate::network::Monitor>>,
+    network_source: Mutex<Option<Arc<dyn crate::network::Source>>>,
     /// sysd's own startup; starts wait for it
     /// ([`Supervisor::begin_startup`]).
     startup: Startup,
@@ -327,6 +333,9 @@ impl Supervisor {
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
             proxy_wired: AtomicBool::new(false),
+            locales_wired: AtomicBool::new(false),
+            network: std::sync::OnceLock::new(),
+            network_source: Mutex::new(None),
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
             package_jobs: Mutex::new(None),
@@ -544,6 +553,7 @@ impl Supervisor {
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
+        let _ = self.network().with_current(|n| server.networks_changed(n));
         // The launched activity's window attributes go to its task window;
         // the system server gets the window's monitor and configuration
         // back before it launches the activity (ADR 0088).
@@ -729,6 +739,11 @@ impl Supervisor {
             }
         })));
         *fw.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
+        // Network changes reach it from here on; one since its first lines
+        // is in this one (the same networks again change nothing).
+        let _ = self.network().with_current(|n| server.networks_changed(n));
+        self.wire_locales();
+        let _ = server.locales_changed(&crate::locales::current());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
                 h.kill(StopCause::StartFailed);
@@ -1965,6 +1980,34 @@ impl Supervisor {
             .map(|c| (c.system_dir().to_path_buf(), c.user_dir().to_path_buf()))
     }
 
+    /// Replaces Windows as the source of the PC's network (tests, which do
+    /// not change the PC's connection). Takes effect only before the first
+    /// app starts.
+    pub fn set_network_source(&self, source: Arc<dyn crate::network::Source>) {
+        *self
+            .network_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(source);
+    }
+
+    /// The PC's network; its changes go to the system server.
+    fn network(self: &Arc<Self>) -> &Arc<crate::network::Monitor> {
+        self.network.get_or_init(|| {
+            let source = self
+                .network_source
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| Arc::new(crate::network::win::WindowsNetwork::default()));
+            let me = Arc::downgrade(self);
+            crate::network::Monitor::start(source, move |networks| {
+                if let Some(s) = me.upgrade().and_then(|s| s.system_server()) {
+                    let _ = s.networks_changed(networks);
+                }
+            })
+        })
+    }
+
     /// Passes Windows' proxy changes on (ADR 0148): the loopback endpoints
     /// to every app host, the settings to the system server.
     fn wire_proxy(self: &Arc<Self>) {
@@ -1989,6 +2032,27 @@ impl Supervisor {
             }
         });
         crate::proxy::watch();
+    }
+
+    /// Passes changes of the user's languages on (ADR 0139).
+    fn wire_locales(self: &Arc<Self>) {
+        if self.locales_wired.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        crate::locales::watch(move |tags| {
+            if let Some(sup) = me.upgrade() {
+                sup.locales_changed(tags);
+            }
+        });
+    }
+
+    /// The user's languages are `tags` now: running apps follow.
+    pub fn locales_changed(&self, tags: &[String]) {
+        info!("locales", list = tags.join(","));
+        if let Some(s) = self.system_server() {
+            let _ = s.locales_changed(tags);
+        }
     }
 
     /// Starts an app with the framework entry: the system server first,

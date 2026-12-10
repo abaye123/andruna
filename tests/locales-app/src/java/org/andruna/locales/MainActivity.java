@@ -1,0 +1,13 @@
+package org.andruna.locales;
+
+import android.app.Activity;
+import android.os.Bundle;
+
+/** Does not handle locale changes: Android creates it again for each. */
+public class MainActivity extends Activity {
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        App.report("activity", getResources().getConfiguration());
+    }
+}

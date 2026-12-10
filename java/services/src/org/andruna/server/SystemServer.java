@@ -58,7 +58,8 @@ public final class SystemServer {
         ContentService content = new ContentService();
         s.put(ContentService.NAME, content);
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
-        s.put(ConnectivityService.NAME, new ConnectivityService(control));
+        ConnectivityService connectivity = new ConnectivityService(control);
+        s.put(ConnectivityService.NAME, connectivity);
         // Windows' PAC resolution for PacProxySelector (ADR 0148).
         s.put(ProxyService.NAME, new ProxyService());
         s.put(PowerManagerService.NAME, new PowerManagerService(control));
@@ -159,7 +160,8 @@ public final class SystemServer {
             public void broadcast(android.content.Intent intent,
                     java.util.Collection<String> onlyPackages) {
                 am.broadcasts().send(intent, null, null, 0, null, null, null, false,
-                        Process.SYSTEM_UID, Packages.FRAMEWORK, onlyPackages);
+                        Process.SYSTEM_UID, Packages.FRAMEWORK, onlyPackages,
+                        Integer.MAX_VALUE);
             }
         });
         control.addRemovalListener(pkg -> {
@@ -188,10 +190,21 @@ public final class SystemServer {
         UriHandoff.setControl(control);
         atm.setOtherApps(am::startPendingActivity);
         // Windows' proxy changes reach running apps (ADR 0148).
-        Control.setProxyListener(
-                () -> am.proxyChanged(ConnectivityService.proxyInfo(control.proxy())));
+        Control.setProxyListener(() -> {
+            connectivity.proxyChanged();
+            am.proxyChanged(ConnectivityService.proxyInfo(control.proxy()));
+        });
+        // CONNECTIVITY_ACTION on network changes (ADR 0188).
+        connectivity.setBroadcaster(am::sendConnectivityBroadcast);
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
+        // Windows' languages changed: running apps follow (ADR 0139).
+        android.os.Handler main = new android.os.Handler(Looper.getMainLooper());
+        control.setLocalesListener(tags -> main.post(() -> {
+            if (LocaleManagerService.setSystemLocales(tags)) {
+                am.systemLocalesChanged();
+            }
+        }));
         // ACTION_LOCALE_CHANGED to an app whose own locales changed (ADR 0139).
         locales.setBroadcaster(am::sendSystemBroadcast);
         // The PC's Bluetooth radio through sysd (ADR 0135); without a radio

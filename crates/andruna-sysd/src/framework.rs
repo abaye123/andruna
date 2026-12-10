@@ -14,7 +14,8 @@
 //! ```text
 //! andruna-system 2                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
-//! network <none|local|internet> <metered|unmetered> <roaming|home> <wifi|ethernet|other|->
+//! network <n> <network>...        (the networks apps have, crate::network::line)
+//! locales <tag,...>                                   the user's languages changed (ADR 0139)
 //! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
 //! wifi <absent|disconnected|connected> <ipv4|->     the PC's Wi-Fi adapter (ADR 0124)
 //! bluetooth <absent|off|on> <le|-> <classic|->       the PC's Bluetooth radio (ADR 0135)
@@ -831,17 +832,6 @@ pub fn bluetooth_line(a: Option<&andruna_bluetooth::Adapter>) -> String {
     }
 }
 
-/// The control line describing the PC's network (ADR 0095).
-pub fn network_line(n: &crate::sys::NetworkState) -> String {
-    format!(
-        "network {} {} {} {}\n",
-        n.level,
-        if n.metered { "metered" } else { "unmetered" },
-        if n.roaming { "roaming" } else { "home" },
-        n.transport
-    )
-}
-
 /// The control line describing a package: its granted permissions, the
 /// runtime permissions the user denied once (an app should show a
 /// rationale before asking again, ADR 0134) and the app ops of special
@@ -1240,15 +1230,6 @@ impl SystemServer {
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
         crate::info!("display", width = w, height = h, dpi = dpi, hz = hz);
         s.send(&display_line(w, h, dpi, hz))?;
-        let n = crate::sys::network_state();
-        crate::info!(
-            "network",
-            level = n.level,
-            metered = n.metered,
-            roaming = n.roaming,
-            transport = n.transport
-        );
-        s.send(&network_line(&n))?;
         let p = crate::power::state();
         crate::info!(
             "power",
@@ -1257,9 +1238,6 @@ impl SystemServer {
             saver = p.saver
         );
         s.send(&crate::power::line(&p))?;
-        let wifi = crate::wifi::state();
-        crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
-        s.send(&crate::wifi::line(&wifi))?;
         s.send(&crate::proxy::line(&crate::proxy::current()))?;
         let bt = andruna_bluetooth::adapter().ok().flatten();
         crate::info!("bluetooth", state = bluetooth_line(bt.as_ref()).trim_end());
@@ -1824,6 +1802,21 @@ impl SystemServer {
         ))
     }
 
+    /// Tells the system server the networks apps have now (ADR 0188), and
+    /// the Wi-Fi adapter's state with them.
+    pub fn networks_changed(&self, networks: &[crate::network::Network]) -> io::Result<()> {
+        self.send(&crate::network::line(networks))?;
+        let wifi = crate::wifi::state();
+        crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
+        self.send(&crate::wifi::line(&wifi))
+    }
+
+    /// Tells the system server the user's languages (ADR 0139): the same
+    /// list again changes nothing.
+    pub fn locales_changed(&self, tags: &[String]) -> io::Result<()> {
+        self.send(&crate::locales::line(tags))
+    }
+
     /// Tells the system server Windows' proxy settings changed (ADR 0148).
     pub fn proxy_changed(&self, s: &crate::proxy::Settings) -> io::Result<()> {
         self.send(&crate::proxy::line(s))
@@ -1925,8 +1918,8 @@ mod tests {
     use super::*;
 
     /// The lines the system server gets at its start: andruna-system,
-    /// display, network, power, wifi, proxy, bluetooth, features.
-    const START_LINES: usize = 8;
+    /// display, power, proxy, bluetooth, features.
+    const START_LINES: usize = 6;
     use std::sync::Arc;
 
     #[test]
@@ -2115,24 +2108,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn network_lines() {
-        let n = crate::sys::NetworkState {
-            level: "internet",
-            metered: false,
-            roaming: false,
-            transport: "wifi",
-        };
-        assert_eq!(network_line(&n), "network internet unmetered home wifi\n");
-        // What Windows reports on this machine, in the line's vocabulary.
-        let n = crate::sys::network_state();
-        assert!(["none", "local", "internet"].contains(&n.level), "{n:?}");
-        assert!(
-            ["wifi", "ethernet", "other", "-"].contains(&n.transport),
-            "{n:?}"
-        );
-        assert!(n.level == "none" || n.transport != "-", "{n:?}");
-    }
     #[test]
     fn replies() {
         assert_eq!(broker_line(420), "broker 420\n");
@@ -2637,15 +2612,16 @@ mod tests {
             )
             .unwrap(),
         );
+        s.networks_changed(&[]).unwrap();
         s.launch(1, "com.example.app", 10_001, Some(".Main"), false)
             .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
-        for _ in 0..START_LINES + 1 {
+        for _ in 0..START_LINES + 3 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
         assert!(text.starts_with("andruna-system 2\ndisplay "), "{text}");
-        assert!(text.contains("\nnetwork "), "{text}");
+        assert!(text.contains("\nnetwork 0\nwifi "), "{text}");
         assert!(
             text.ends_with("\nlaunch 1 com.example.app 10001 .Main\n"),
             "{text}"

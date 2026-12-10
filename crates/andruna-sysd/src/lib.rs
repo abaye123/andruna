@@ -57,6 +57,7 @@ pub mod location;
 pub mod log;
 pub mod media;
 pub mod microg;
+pub mod network;
 pub mod packages;
 pub mod passkey;
 pub mod permissions;
@@ -912,18 +913,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
                 .is_dir()
                 .then(|| std::path::absolute(&system_root))
                 .transpose()?,
-            vec![
-                "servicemanager.ready=true".into(),
-                // The default network for NetworkUtils' natives (ADR 0095).
-                format!(
-                    "andruna.net.default={}",
-                    if sys::network_state().level == "none" {
-                        "none"
-                    } else {
-                        "100"
-                    }
-                ),
-            ],
+            vec!["servicemanager.ready=true".into()],
         )),
         (None, _) => info!(
             "framework_unavailable",

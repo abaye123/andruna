@@ -728,22 +728,6 @@ pub fn primary_display() -> io::Result<(u32, u32, u32, u32)> {
     Ok((mode.dmPelsWidth, mode.dmPelsHeight, dx, hz))
 }
 
-/// The PC's network as Windows reports it, for the system server's
-/// `connectivity` service: the connectivity level and cost of
-/// `GetNetworkConnectivityHint`, and the interface type of the route to
-/// the internet (`GetBestInterfaceEx` for a public address, no traffic is
-/// sent; `GetIfEntry2`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NetworkState {
-    /// `none`, `local` (a network without internet access) or `internet`.
-    pub level: &'static str,
-    /// Windows says the connection costs per use or has a limit.
-    pub metered: bool,
-    pub roaming: bool,
-    /// `wifi`, `ethernet` or `other` (`-` without a route).
-    pub transport: &'static str,
-}
-
 /// The PC's traffic since its network adapters started, for the system
 /// server's `netstats` service (ADR 0155): received bytes, received
 /// packets, sent bytes and sent packets, summed over the hardware
@@ -777,73 +761,6 @@ pub fn network_totals() -> Option<[u64; 4]> {
     // SAFETY: the table GetIfTable2 allocated, freed once.
     unsafe { FreeMibTable(table as *const c_void) };
     Some(t)
-}
-
-pub fn network_state() -> NetworkState {
-    use windows::Win32::NetworkManagement::IpHelper::{
-        GetBestInterfaceEx, GetIfEntry2, GetNetworkConnectivityHint, MIB_IF_ROW2,
-    };
-    use windows::Win32::Networking::WinSock::{
-        AF_INET, IN_ADDR, NL_NETWORK_CONNECTIVITY_HINT, NetworkConnectivityCostHintUnrestricted,
-        NetworkConnectivityLevelHintConstrainedInternetAccess,
-        NetworkConnectivityLevelHintInternetAccess, NetworkConnectivityLevelHintLocalAccess,
-        SOCKADDR, SOCKADDR_IN,
-    };
-    let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
-    // SAFETY: `hint` is a valid out pointer for the call.
-    let ok = unsafe { GetNetworkConnectivityHint(&mut hint) }.is_ok();
-    let level = if !ok {
-        "none"
-    } else if hint.ConnectivityLevel == NetworkConnectivityLevelHintInternetAccess
-        || hint.ConnectivityLevel == NetworkConnectivityLevelHintConstrainedInternetAccess
-    {
-        "internet"
-    } else if hint.ConnectivityLevel == NetworkConnectivityLevelHintLocalAccess {
-        "local"
-    } else {
-        "none"
-    };
-    // The interface of the route to a public address (1.1.1.1).
-    let mut dst = SOCKADDR_IN {
-        sin_family: AF_INET,
-        ..Default::default()
-    };
-    dst.sin_addr = IN_ADDR {
-        S_un: windows::Win32::Networking::WinSock::IN_ADDR_0 {
-            S_addr: u32::from_ne_bytes([1, 1, 1, 1]),
-        },
-    };
-    let mut index = 0u32;
-    // SAFETY: `dst` is a valid IPv4 socket address that outlives the call;
-    // `index` is a valid out pointer.
-    let routed =
-        unsafe { GetBestInterfaceEx(&dst as *const SOCKADDR_IN as *const SOCKADDR, &mut index) }
-            == 0;
-    let transport = if !routed {
-        "-"
-    } else {
-        let mut row = MIB_IF_ROW2 {
-            InterfaceIndex: index,
-            ..Default::default()
-        };
-        // SAFETY: `row` is a valid, initialized MIB_IF_ROW2 with its index set.
-        match unsafe { GetIfEntry2(&mut row) }.is_ok() {
-            // IF_TYPE_IEEE80211, IF_TYPE_ETHERNET_CSMACD.
-            true if row.Type == 71 => "wifi",
-            true if row.Type == 6 => "ethernet",
-            _ => "other",
-        }
-    };
-    NetworkState {
-        level: if level != "none" && !routed {
-            "none"
-        } else {
-            level
-        },
-        metered: ok && hint.ConnectivityCost != NetworkConnectivityCostHintUnrestricted,
-        roaming: ok && hint.Roaming,
-        transport,
-    }
 }
 
 /// One string Windows associates with the URI scheme `scheme`

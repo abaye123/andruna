@@ -108,3 +108,17 @@ Hebrew then English.
 - Not done, recorded in docs/plan/quality-debt.md: a change of the
   Windows languages reaches apps when the system server and the app start
   again, not at once.
+
+## Amendment, 2026-12-10: running apps follow a language change
+
+sysd watches the registry keys behind Windows' language settings
+(`Control Panel\International` and `Control Panel\Desktop` of the user),
+reads the list again and, when it differs, sends it to the system server as
+a `locales <tag,...>` control line. The system server makes it its default
+locale list, gives every app process the new global configuration with a
+newer sequence number, brings the activities to it (created again unless
+they handle the change) and sends ACTION_LOCALE_CHANGED, as Android does.
+An app with its own locales keeps them first. The registry watch serves in
+place of `WM_SETTINGCHANGE`, so that it does not depend on sysd's hidden
+window. Test: `crates/andruna-sysd/tests/live_locales.rs`, from the changed
+list on; the PC's languages were not changed to test the watch itself.

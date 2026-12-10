@@ -416,6 +416,38 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         sendSystemBroadcast(i);
     }
 
+    /**
+     * The system locales changed (ADR 0139): every process gets the new
+     * global configuration, its activities are brought to it, and
+     * ACTION_LOCALE_CHANGED goes out, as Android's
+     * ActivityTaskManagerService.updateGlobalConfigurationLocked does.
+     */
+    public void systemLocalesChanged() {
+        java.util.List<Broadcasts.Proc> procs;
+        synchronized (mProcs) {
+            procs = new java.util.ArrayList<>(mProcs.values());
+        }
+        for (Broadcasts.Proc p : procs) {
+            mAtm.updateProcessConfiguration(p.app, LocaleManagerService.globalConfiguration(
+                    mControl.displayFor(p.packageName), p.packageName));
+            mAtm.onAppLocalesChanged(p.packageName);
+        }
+        Intent i = new Intent(Intent.ACTION_LOCALE_CHANGED);
+        i.addFlags(Intent.FLAG_RECEIVER_REPLACE_PENDING | Intent.FLAG_RECEIVER_FOREGROUND);
+        sendSystemBroadcast(i);
+    }
+
+    /**
+     * CONNECTIVITY_ACTION (ADR 0188): sticky, and to manifest receivers
+     * only of apps that target API 23 or lower, as Android's
+     * ConnectivityService sends it.
+     */
+    public void sendConnectivityBroadcast(Intent intent) {
+        mBroadcasts.addSticky(intent);
+        mBroadcasts.send(intent, null, null, 0, null, null, null, false,
+                android.os.Process.SYSTEM_UID, "android", null, android.os.Build.VERSION_CODES.M);
+    }
+
     public void sendSystemBroadcast(Intent intent) {
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
                 android.os.Process.SYSTEM_UID, "android");

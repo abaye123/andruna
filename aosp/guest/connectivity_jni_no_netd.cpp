@@ -5,13 +5,16 @@
 // network, eBPF socket filters. Andruna has no netd; an app's sockets use
 // Windows' network stack and its default route (ADR 0095). So:
 //
-// - There is at most one network, the default one (netId 100, the system
-//   server's connectivity service, java/services ConnectivityService.NET_ID),
-//   present when sysd's property andruna.net.default is "100" (Windows had a
-//   network when sysd started the framework). Binding the process, its DNS
-//   or a socket to it or to "unspecified" succeeds and changes nothing;
-//   binding to any other network fails with ENONET, as netd answers for a
-//   network that does not exist.
+// - Which networks exist is asked of the system server's connectivity
+//   service at each call: they come and go (ADR 0188). Binding the process,
+//   its DNS or a socket to the default network, which Windows routes the
+//   sockets through, or to "unspecified" succeeds and changes nothing.
+//   Binding to another network of the service (the one that carries a VPN,
+//   or the one a handover leaves) fails with EPERM, as netd answers an app
+//   that may not leave its VPN: Windows would not use it. Binding to a
+//   network that does not exist fails with ENONET, as from netd. A binding
+//   does not outlive its network on Android either, but there the socket
+//   calls fail; here they use Windows' route.
 // - DNS queries on a chosen network (DnsResolver's raw queries), eBPF
 //   socket filters, TCP repair windows and socket cookies are not available:
 //   the calls fail with the errno Linux gives for an unsupported operation,
@@ -25,38 +28,136 @@
 #include <nativehelper/JNIHelp.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/system_properties.h>
 #include <sys/utsname.h>
 
 #include <atomic>
 
 namespace {
 
-constexpr jint kDefaultNetId = 100;
 // android.net.Network.getNetworkHandle(): (netId << 32) | HANDLE_MAGIC.
 constexpr jlong kHandleMagic = 0xcafed00dL;
-constexpr jlong kDefaultHandle = (static_cast<jlong>(kDefaultNetId) << 32) | kHandleMagic;
 constexpr jlong kUnspecified = 0;
 
 std::atomic<jlong> gProcessNetwork{kUnspecified};
 
-bool networkExists() {
-    char v[PROP_VALUE_MAX] = {};
-    __system_property_get("andruna.net.default", v);
-    return strcmp(v, "100") == 0;
+// The connectivity service's answers; every failure (no service in this
+// process, a dead system server) is "no network", never an exception.
+class Networks {
+public:
+    explicit Networks(JNIEnv* env) : env_(env) {
+        if (env->PushLocalFrame(32) != 0) {
+            env->ExceptionClear();
+            return;
+        }
+        framed_ = true;
+        jclass sm = find("android/os/ServiceManager");
+        jclass stub = sm ? find("android/net/IConnectivityManager$Stub") : nullptr;
+        jclass manager = stub ? find("android/net/IConnectivityManager") : nullptr;
+        jclass network = manager ? find("android/net/Network") : nullptr;
+        if (network == nullptr) {
+            return;
+        }
+        jmethodID get = env->GetStaticMethodID(
+                sm, "getService", "(Ljava/lang/String;)Landroid/os/IBinder;");
+        jmethodID as = get ? env->GetStaticMethodID(stub, "asInterface",
+                                     "(Landroid/os/IBinder;)Landroid/net/IConnectivityManager;")
+                           : nullptr;
+        active_ = as ? env->GetMethodID(manager, "getActiveNetwork", "()Landroid/net/Network;")
+                     : nullptr;
+        all_ = active_ ? env->GetMethodID(manager, "getAllNetworks", "()[Landroid/net/Network;")
+                       : nullptr;
+        netId_ = all_ ? env->GetFieldID(network, "netId", "I") : nullptr;
+        jstring name = netId_ ? env->NewStringUTF("connectivity") : nullptr;
+        jobject binder = name ? env->CallStaticObjectMethod(sm, get, name) : nullptr;
+        if (!cleared() && binder != nullptr) {
+            jobject service = env->CallStaticObjectMethod(stub, as, binder);
+            service_ = cleared() ? nullptr : service;
+        }
+    }
+
+    ~Networks() {
+        if (framed_) {
+            env_->PopLocalFrame(nullptr);
+        }
+    }
+
+    Networks(const Networks&) = delete;
+    Networks& operator=(const Networks&) = delete;
+
+    // The default network's id, 0 without one.
+    jint active() {
+        if (service_ == nullptr) {
+            return 0;
+        }
+        jobject n = env_->CallObjectMethod(service_, active_);
+        return cleared() || n == nullptr ? 0 : env_->GetIntField(n, netId_);
+    }
+
+    // 0 when sockets use network `id`, else the errno.
+    int use(jint id) {
+        if (id == active() && id != 0) {
+            return 0;
+        }
+        jobjectArray all = service_ ? static_cast<jobjectArray>(
+                                              env_->CallObjectMethod(service_, all_))
+                                    : nullptr;
+        if (cleared() || all == nullptr) {
+            return ENONET;
+        }
+        for (jsize i = 0; i < env_->GetArrayLength(all); i++) {
+            jobject n = env_->GetObjectArrayElement(all, i);
+            if (n != nullptr && env_->GetIntField(n, netId_) == id) {
+                return EPERM;
+            }
+            env_->DeleteLocalRef(n);
+        }
+        return ENONET;
+    }
+
+private:
+    jclass find(const char* name) {
+        jclass c = env_->FindClass(name);
+        return cleared() ? nullptr : c;
+    }
+
+    // Whether the last call threw; the exception is cleared.
+    bool cleared() {
+        if (!env_->ExceptionCheck()) {
+            return false;
+        }
+        env_->ExceptionClear();
+        return true;
+    }
+
+    JNIEnv* env_;
+    bool framed_ = false;
+    jobject service_ = nullptr;
+    jmethodID active_ = nullptr;
+    jmethodID all_ = nullptr;
+    jfieldID netId_ = nullptr;
+};
+
+int useNetId(JNIEnv* env, jint id) {
+    return id == 0 ? 0 : Networks(env).use(id);
 }
 
-bool known(jlong handle) {
-    return handle == kUnspecified || (handle == kDefaultHandle && networkExists());
+int useHandle(JNIEnv* env, jlong handle) {
+    if (handle == kUnspecified) {
+        return 0;
+    }
+    if ((handle & 0xffffffffL) != kHandleMagic) {
+        return EINVAL;
+    }
+    return useNetId(env, static_cast<jint>(handle >> 32));
 }
 
 int fdOf(JNIEnv* env, jobject javaFd) {
     return AFileDescriptor_getFd(env, javaFd);
 }
 
-jboolean bindProcessToNetworkHandle(JNIEnv*, jclass, jlong handle) {
-    if (!known(handle)) {
-        errno = ENONET;
+jboolean bindProcessToNetworkHandle(JNIEnv* env, jclass, jlong handle) {
+    if (int error = useHandle(env, handle); error != 0) {
+        errno = error;
         return JNI_FALSE;
     }
     gProcessNetwork.store(handle);
@@ -67,12 +168,12 @@ jlong getBoundNetworkHandleForProcess(JNIEnv*, jclass) {
     return gProcessNetwork.load();
 }
 
-jboolean bindProcessToNetworkForHostResolution(JNIEnv*, jclass, jint netId) {
-    return netId == 0 || (netId == kDefaultNetId && networkExists()) ? JNI_TRUE : JNI_FALSE;
+jboolean bindProcessToNetworkForHostResolution(JNIEnv* env, jclass, jint netId) {
+    return useNetId(env, netId) == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
-jint bindSocketToNetworkHandle(JNIEnv*, jclass, jobject, jlong handle) {
-    return known(handle) ? 0 : -ENONET;
+jint bindSocketToNetworkHandle(JNIEnv* env, jclass, jobject, jlong handle) {
+    return -useHandle(env, handle);
 }
 
 void attachDropAllBPFFilter(JNIEnv* env, jclass, jobject) {
@@ -111,7 +212,8 @@ void resNetworkCancel(JNIEnv*, jclass, jobject) {
 
 jobject getDnsNetwork(JNIEnv* env, jclass) {
     // Host names are resolved on the default network, when there is one.
-    if (!networkExists()) {
+    jint id = Networks(env).active();
+    if (id == 0) {
         jniThrowErrnoException(env, "getDnsNetwork", ENONET);
         return nullptr;
     }
@@ -123,7 +225,7 @@ jobject getDnsNetwork(JNIEnv* env, jclass) {
     if (ctor == nullptr) {
         return nullptr;
     }
-    return env->NewObject(cls, ctor, kDefaultNetId);
+    return env->NewObject(cls, ctor, id);
 }
 
 void setsockoptBytes(JNIEnv* env, jclass, jobject javaFd, jint level, jint option,
@@ -204,9 +306,11 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
         return JNI_ERR;
     }
     // Register each method on its own: a method the build left out of
-    // NetworkUtils is skipped instead of failing the whole library.
+    // NetworkUtils is skipped instead of failing the whole library. It is
+    // looked up first: a failed registration dumps the class to the log.
     for (const JNINativeMethod& m : kMethods) {
-        if (env->RegisterNatives(cls, &m, 1) < 0) {
+        if (env->GetStaticMethodID(cls, m.name, m.signature) == nullptr
+                || env->RegisterNatives(cls, &m, 1) < 0) {
             env->ExceptionClear();
             __android_log_print(ANDROID_LOG_WARN, "connectivity_jni",
                     "NetworkUtils.%s%s is not in this build", m.name, m.signature);

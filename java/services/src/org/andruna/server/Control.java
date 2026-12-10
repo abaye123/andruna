@@ -60,24 +60,26 @@ public final class Control {
     public static final int VERSION = 2;
     public static final String REPLY_PREFIX = "@andruna ";
 
-    /** The PC's network, as Windows reports it to sysd. */
-    public static final class NetworkSpec {
-        /** {@code none}, {@code local} or {@code internet}. */
-        public final String level;
-        public final boolean metered;
-        public final boolean roaming;
-        /** {@code wifi}, {@code ethernet}, {@code other} or {@code -}. */
-        public final String transport;
+    /** The networks apps have (sysd's {@code network} line); null before it. */
+    private List<NetworkState> mNetworks;
+    private final List<java.util.function.Consumer<List<NetworkState>>> mNetworkListeners =
+            new ArrayList<>();
 
-        NetworkSpec(String level, boolean metered, boolean roaming, String transport) {
-            this.level = level;
-            this.metered = metered;
-            this.roaming = roaming;
-            this.transport = transport;
+    /** The user's languages sysd sent last (its {@code locales} line), or null. */
+    private String mLocales;
+    private java.util.function.Consumer<String> mLocalesListener;
+
+    /**
+     * Gives {@code l} the user's languages (a list of language tags) sysd
+     * sends from now on, and the last ones sent. Called with the lock
+     * held: it only posts.
+     */
+    synchronized void setLocalesListener(java.util.function.Consumer<String> l) {
+        mLocalesListener = l;
+        if (mLocales != null) {
+            l.accept(mLocales);
         }
     }
-
-    private NetworkSpec mNetwork;
 
     /**
      * Windows' proxy settings in Android's terms (sysd's {@code proxy}
@@ -120,9 +122,25 @@ public final class Control {
         sProxyListener = r;
     }
 
-    /** The network sysd reported, or null before its line. */
-    public synchronized NetworkSpec network() {
-        return mNetwork;
+    /**
+     * The networks sysd reported, the default one first; none before its
+     * line.
+     */
+    public synchronized List<NetworkState> networks() {
+        return mNetworks != null ? mNetworks : java.util.Collections.emptyList();
+    }
+
+    /**
+     * Gives {@code l} the networks now (when sysd reported them) and each
+     * later list, in order. It is called with the lock held, so it only
+     * posts to a thread of its own.
+     */
+    public synchronized void addNetworkListener(
+            java.util.function.Consumer<List<NetworkState>> l) {
+        mNetworkListeners.add(l);
+        if (mNetworks != null) {
+            l.accept(mNetworks);
+        }
     }
 
     /** The PC's power state (sysd's {@code power} line, ADR 0123). */
@@ -646,13 +664,26 @@ public final class Control {
                             Integer.parseInt(w[3]), Float.parseFloat(w[4]));
                     notifyAll();
                     return true;
-                case "network":
-                    if (w.length != 5) {
+                case "locales":
+                    if (w.length != 2) {
                         return false;
                     }
-                    mNetwork = new NetworkSpec(w[1], w[2].equals("metered"),
-                            w[3].equals("roaming"), w[4]);
+                    mLocales = w[1];
+                    if (mLocalesListener != null) {
+                        mLocalesListener.accept(mLocales);
+                    }
                     return true;
+                case "network": {
+                    List<NetworkState> n = NetworkState.parse(w);
+                    if (n == null) {
+                        return false;
+                    }
+                    mNetworks = n;
+                    for (java.util.function.Consumer<List<NetworkState>> l : mNetworkListeners) {
+                        l.accept(n);
+                    }
+                    return true;
+                }
                 case "proxy": {
                     if (w.length != 5) {
                         return false;

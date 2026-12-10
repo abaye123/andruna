@@ -370,12 +370,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (linkToDeath on the caller, or sysd's process exit event) and aborts
   that package's operations at once. (p4-keystore-java, ADR 0091)
 
-- **Connectivity** - the system server's `connectivity` service and
-  `andruna.net.default` are snapshots taken when the framework starts;
-  network changes while apps run are not delivered (a network callback
-  gets `onAvailable` once, at registration, and nothing after). Proper:
-  sysd watches Windows network changes and forwards them to the callbacks.
-  (ADR 0095, ADR 0129)
+- **Connectivity** - apps follow Windows' network as it changes
+  (ADR 0188), but only the network Windows uses, with the one that carries
+  a VPN, is theirs: a request for another connected adapter (Wi-Fi beside
+  a cable) is not satisfied, and sockets and DNS queries cannot be bound to
+  one network. Callbacks by PendingIntent and `onLosing` are missing, and
+  the Wi-Fi details are read again only when the network changes. Proper:
+  per-network sockets in andruna-lx (`IP_UNICAST_IF`), then every connected
+  adapter as a network; `WlanRegisterNotification` for the Wi-Fi details.
+  (crates/andruna-sysd/src/network, ConnectivityService)
 - **Media sessions and the media store** - Windows' media transport
   controls show each package's latest active session and send its buttons
   and the media keys back (ADR 0133). Still missing:
@@ -407,12 +410,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (jobs.bin in the system server's data), and decides charging and
   battery not low from sysd's power line and storage not low from the
   data volume's free space; but power and storage are looked at again
-  only every 60 s while a job waits on them (no change callback), the
-  network constraint uses the state at the system server's start, device
-  idle is always unmet (jobs with it wait for their deadline), and
+  only every 60 s while a job waits on them (no change callback),
+  device idle is always unmet (jobs with it wait for their deadline), and
   content-trigger and user-initiated jobs are not supported. Proper:
-  change notifications for power, storage and network, Windows' idle
-  state. (JobSchedulerService, p3-app-sweep-headless)
+  change notifications for power and storage, Windows' idle state. The
+  network constraint follows Windows' changes (ADR 0188).
+  (JobSchedulerService, p3-app-sweep-headless)
 - **Starting activities** - `startActivity` starts activities of the
   caller's own package (component or intent filter, first match),
   in the same task window, on one back stack per process (Tasks, ADR
@@ -1192,20 +1195,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   line, the process configuration sent to every process of the package,
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).
-
-- **System locales follow a Windows language change only on restart**
-  (ADR 0139, amendment of 2026-12-03) - sysd reads Windows' preferred
-  languages when it starts a framework process, so the system server
-  keeps the list it started with and a running app keeps its
-  configuration; Andruna's own windows (sysd, the launcher) read the list
-  each time and follow at once, the manager at its next start. Proper:
-  sysd watches `WM_SETTINGCHANGE` "intl", sends the new list to the system
-  server on its control pipe, and the system server sets its default
-  locale list and delivers the new global configuration (a locale
-  change, with a newer sequence number) to every process and activity,
-  as Android's `updatePersistentConfiguration` does.
-  (crates/andruna-sysd/src/locales.rs, java/services SystemServer,
-  p6-locale-from-windows)
 
 - **WebView provider package** (ADR 0144) - `org.andruna.webkit` is not
   listed by `getInstalledPackages` (as the platform package is not), and an
