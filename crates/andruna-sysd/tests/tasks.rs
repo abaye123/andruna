@@ -392,6 +392,19 @@ impl Env {
         }
     }
 
+    /// Waits a while for `window` not to be the foreground window, and for
+    /// sysd to know; one that stays in the foreground is fine too.
+    fn leave_foreground(&self, window: WindowId) {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let h = self.hwnd(window).0;
+        let end = Instant::now() + Duration::from_secs(5);
+        // SAFETY: the call takes nothing and only reads the desktop's state.
+        while unsafe { GetForegroundWindow() }.0 as isize == h as isize && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
     /// Restores a minimized window as the taskbar does, but without
     /// activating it: someone may be using the PC.
     fn restore(&self, window: WindowId) {
@@ -690,7 +703,10 @@ fn states_follow_the_window(owner: &str) {
         "the window shows the screen again: {differ} pixels differ"
     );
 
-    // Windows' handler for a link: paused, then resumed, never stopped.
+    // Windows' handler for a link: paused, then resumed, never stopped. A
+    // window that loses the focus meanwhile rightly waits for it to come
+    // back, so one that Windows activated gets time to lose it before.
+    t.leave_foreground(w);
     let from = t.seen;
     t.key(w, keycode::W);
     assert_eq!(t.wait("home", "pause"), home);

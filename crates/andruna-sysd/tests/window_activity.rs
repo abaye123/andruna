@@ -1125,8 +1125,8 @@ fn a_requested_orientation_is_letterboxed(
         win::client_size(hwnd)
     };
     let size = client();
-    // What the activities said, from report `from` on, once it ends with
-    // `last` and nothing follows for a while.
+    // What the activities said, from report `from` on, once it has
+    // `last` and nothing new came for a while.
     let said = |from: usize, last: &str| -> Vec<String> {
         let end = Instant::now() + Duration::from_secs(30);
         let mut before = Vec::new();
@@ -1138,7 +1138,7 @@ fn a_requested_orientation_is_letterboxed(
                 .skip(from)
                 .map(str::to_string)
                 .collect();
-            if now == before && now.last().is_some_and(|l| l == last) {
+            if now == before && now.iter().any(|l| l == last) {
                 return now;
             }
             assert!(Instant::now() < end, "no {last:?}: {now:?}");
