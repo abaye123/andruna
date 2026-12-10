@@ -30,9 +30,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetMessageW,
     GetWindowThreadProcessId, IDC_ARROW, IsIconic, IsWindowVisible, LoadCursorW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_PAINT,
-    WM_QUERYENDSESSION, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPED, WS_OVERLAPPEDWINDOW,
+    PostQuitMessage, RegisterClassExW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow, ShowWindowAsync, TranslateMessage, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
+    WM_ENDSESSION, WM_PAINT, WM_QUERYENDSESSION, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPED,
+    WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -424,6 +425,13 @@ pub fn focus_process_window(pid: u32) -> bool {
         let _ = SetForegroundWindow(fw.found);
     }
     true
+}
+
+/// Minimizes a window of any process as its minimize button does, without
+/// waiting for its thread. False when the window is gone.
+pub fn minimize_window(hwnd: isize) -> bool {
+    // SAFETY: a window handle; a stale one makes the call fail.
+    unsafe { ShowWindowAsync(HWND(hwnd as *mut c_void), SW_MINIMIZE).as_bool() }
 }
 
 /// A window handle that can cross threads; only used to post messages.

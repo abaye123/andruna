@@ -1205,7 +1205,18 @@ impl WindowManager {
         Some(c.focus(w).unwrap_or(false))
     }
 
-    /// Closes the package's window (its app ended); `pid` limits it to the
+    /// Minimizes the package's window (its task moved to the back), without
+    /// waiting for it: the handle is checked as for every other use, and
+    /// the window's own thread does it. False when it has none.
+    pub fn minimize_package(&self, package: &str) -> bool {
+        let Some(h) = self.window_of(package).and_then(|w| self.native_window(w)) else {
+            return false;
+        };
+        crate::sys::minimize_window(h)
+    }
+
+    /// Closes the package's window (its app ended, or its last activity
+    /// finished and the process goes on); `pid` limits it to the
     /// window of that process.
     pub fn close_package(&self, package: &str, pid: Option<u32>) {
         let ws: Vec<WindowId> = self

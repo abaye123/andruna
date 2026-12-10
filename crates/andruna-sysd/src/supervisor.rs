@@ -123,7 +123,8 @@ pub struct Supervisor {
     /// windows are told to the window service (ADR 0085).
     framework_apps: Mutex<std::collections::HashSet<String>>,
     /// Processes the system server had started without a task window, for
-    /// a broadcast, a service or a job: their process ids, by package.
+    /// a broadcast, a service or a job, and those whose window closed with
+    /// their last activity: their process ids, by package.
     background: Mutex<HashMap<String, u32>>,
     /// The CA stores apps trust (`system\cacerts` and
     /// `system\cacerts-added`, ADR 0127, ADR 0148), written before the
@@ -930,6 +931,12 @@ impl Supervisor {
     /// Answers the window service's requests (ADR 0086), off the system
     /// server's output thread.
     fn server_request(self: &Arc<Self>, r: framework::Request) {
+        if let framework::Request::TaskEmpty { package, pid } = &r {
+            // At once, in the order of the system server's lines: a start
+            // that follows replaces the process instead of bringing a
+            // window forward that is about to close.
+            self.window_given_up(package, *pid);
+        }
         let me = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("window-service".into())
@@ -1039,6 +1046,14 @@ impl Supervisor {
                         if let Some(w) = sup.windows.window_of(&package) {
                             let _ = sup.windows.unplace_child_input(w, id);
                         }
+                    }
+                    framework::Request::TaskToBack { package } => {
+                        let done = sup.windows.minimize_package(&package);
+                        info!("task_to_back", package = package, minimized = done);
+                    }
+                    framework::Request::TaskEmpty { package, pid } => {
+                        info!("task_empty", package = package, pid = pid);
+                        sup.windows.close_package(&package, Some(pid));
                     }
                     framework::Request::Caption { package, color } => {
                         sup.windows.set_app_color(&package, color);
@@ -1709,8 +1724,21 @@ impl Supervisor {
         let _ = self.stop(package);
     }
 
-    /// Whether `package`'s running process is one started for background
-    /// work (it has no task window).
+    /// The last activity of `package`'s process `pid` is gone and its window
+    /// closes: from now on it is a process for background work, stopped when
+    /// the system server says it is idle ([`Supervisor::stop_background`])
+    /// and replaced when the user opens the app.
+    fn window_given_up(&self, package: &str, pid: u32) {
+        if self.host_pid(package) == Some(pid) {
+            self.background
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(package.to_string(), pid);
+        }
+    }
+
+    /// Whether `package`'s running process is one for background work (it
+    /// has no task window, or its last activity finished).
     pub fn runs_in_background(&self, package: &str) -> bool {
         let pid = self.host_pid(package);
         pid.is_some()
