@@ -398,11 +398,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change notifications for power, storage and network, Windows' idle
   state. (JobSchedulerService, p3-app-sweep-headless)
 - **Starting activities** - `startActivity` starts activities of the
-  caller's own package only (component or intent filter, first match),
+  caller's own package (component or intent filter, first match),
   in the same task window; the source activity is paused but not stopped
-  and resumes when the new one finishes. Activities of other packages,
-  choosers, launch modes, task flags and the back stack are not
-  implemented. Proper: a task and back stack model with launch modes and
+  and resumes when the new one finishes. Activities of other packages
+  start only for the implicit intents of ADR 0160, in windows of their
+  own and without a result. Choosers, launch modes, task flags and the
+  back stack are not implemented, and an activity that calls `finish()`
+  and then `startActivity` is still the new one's source. Proper: a task and back stack model with launch modes and
   cross-package starts through sysd. (p3-app-sweep-headless)
 - **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
   metrics are ever collected locally (privacy review first). (startup audit)
@@ -1071,16 +1073,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   confirmation, each reporting Android's status to the app's
   `IntentSender`. (PackageInstallerService, fix/reported-crashes)
 
-- **Installer of record: the guest test's APK is not committed yet** -
-  `tests/installer-app` (sources and build.py) and
-  `crates/andruna-sysd/tests/installer_source_app.rs` exist, but the
-  branch was written on a machine without the Android SDK, so
-  `installer.apk` was not built; the test skips without it (fails with
-  `ANDRUNA_REQUIRE_FRAMEWORK=1`), and no PR job compiles
-  `java/services` against the framework. Proper: build and commit the
-  APK (`python tests/installer-app/build.py`), compile the services
-  (`python java/services/build.py`) and run the test with the farm's
-  framework. (tests/installer-app, installer-of-record/code)
+- **Installer of record: the guest test runs only locally** - no PR job
+  compiles `java/services` against the framework or runs
+  `crates/andruna-sysd/tests/installer_source_app.rs`, which skips
+  without it. Proper: a job with the farm's framework that builds the
+  services (`python java/services/build.py`) and runs the test.
+  (tests/installer-app, installer-of-record/code)
 
 - **Starting window** (ADR 0165) - the launcher reads ADR 0109's window
   settings by compiling sysd's `wm/settings.rs` as its own module
