@@ -8,22 +8,31 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.net.NetworkRequest;
+import android.net.wifi.WifiConfiguration;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.net.wifi.WifiNetworkSuggestion;
 import android.os.Bundle;
+import android.os.Handler;
 import android.util.Log;
+
+import java.util.List;
 
 /**
  * The connectivity test app (crates/andruna-sysd/tests/live_connectivity.rs):
  * it registers network callbacks of each kind, a CONNECTIVITY_ACTION
  * receiver and a job that needs an unmetered network, and reports what each
  * gets as "conn: <stream> <what>": stream "cb" the callbacks, "sent" the
- * broadcast, "job" the job, and "state" what the queries answer, whenever
- * that changes.
+ * broadcast, "job" the job, "state" what the queries answer, whenever that
+ * changes, "wifi" what WifiManager answers, whenever that changes, and
+ * "ops" what comes of trying to change Wi-Fi, once at the start.
  */
 public class MainActivity extends Activity {
     static void report(String stream, String s) {
@@ -123,6 +132,7 @@ public class MainActivity extends Activity {
         getSystemService(JobScheduler.class).schedule(
                 new JobInfo.Builder(1, new ComponentName(this, NetJob.class))
                         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).build());
+        wifiOps();
         Thread t = new Thread(this::watch, "state");
         t.setDaemon(true);
         t.start();
@@ -131,7 +141,13 @@ public class MainActivity extends Activity {
     /** Reports what the queries answer when that changes. */
     private void watch() {
         String last = "";
+        String lastWifi = "";
         while (true) {
+            String wifi = wifi();
+            if (!wifi.equals(lastWifi)) {
+                report("wifi", wifi);
+                lastWifi = wifi;
+            }
             String now = state();
             if (!now.equals(last)) {
                 report("state", now);
@@ -143,6 +159,51 @@ public class MainActivity extends Activity {
                 return;
             }
         }
+    }
+
+    /** WifiManager's answers, used without a null check as apps do. */
+    private String wifi() {
+        WifiManager m = getApplicationContext().getSystemService(WifiManager.class);
+        WifiInfo i = m.getConnectionInfo();
+        int ip = i.getIpAddress();
+        return "feature=" + getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI)
+                + " state=" + m.getWifiState() + " enabled=" + m.isWifiEnabled()
+                + " ip=" + (ip & 0xff) + "." + (ip >> 8 & 0xff) + "." + (ip >> 16 & 0xff) + "."
+                + (ip >>> 24) + " dhcp=" + (m.getDhcpInfo().ipAddress == ip)
+                + " ssid=" + i.getSSID() + " bssid=" + i.getBSSID() + " id=" + i.getNetworkId()
+                + " scans=" + m.getScanResults().size();
+    }
+
+    private void wifiOps() {
+        WifiManager m = getApplicationContext().getSystemService(WifiManager.class);
+        WifiConfiguration c = new WifiConfiguration();
+        c.SSID = "\"andruna-test\"";
+        List<WifiNetworkSuggestion> s = List.of(
+                new WifiNetworkSuggestion.Builder().setSsid("andruna-test").build());
+        report("ops", "enable=" + m.setWifiEnabled(true) + " scan=" + m.startScan()
+                + " add=" + m.addNetwork(c) + " suggest=" + m.addNetworkSuggestions(s)
+                + " suggested=" + m.getNetworkSuggestions().size()
+                + " unsuggest=" + m.removeNetworkSuggestions(s)
+                + " 5ghz=" + m.is5GHzBandSupported());
+        // Without the features Android's answer is null; apps ask first.
+        PackageManager pm = getPackageManager();
+        report("ops", "p2p=" + getSystemService(WIFI_P2P_SERVICE) + ","
+                + pm.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)
+                + " aware=" + getSystemService(WIFI_AWARE_SERVICE) + ","
+                + pm.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE)
+                + " rtt=" + getSystemService(WIFI_RTT_RANGING_SERVICE) + ","
+                + pm.hasSystemFeature(PackageManager.FEATURE_WIFI_RTT));
+        m.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback() {
+            @Override
+            public void onStarted(WifiManager.LocalOnlyHotspotReservation r) {
+                report("ops", "hotspot started");
+            }
+
+            @Override
+            public void onFailed(int reason) {
+                report("ops", "hotspot failed " + reason);
+            }
+        }, new Handler(getMainLooper()));
     }
 
     private String state() {

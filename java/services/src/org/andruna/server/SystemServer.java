@@ -100,6 +100,8 @@ public final class SystemServer {
         s.put(LocaleManagerService.NAME, locales);
         s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
         s.put(PrintManagerService.NAME, new PrintManagerService());
+        s.put(TextServicesService.NAME, new TextServicesService());
+        s.put(LegacyPermissionService.NAME, new LegacyPermissionService(control, packages));
         s.put(VibratorManagerService.NAME, new VibratorManagerService());
         BatteryService battery = new BatteryService(control);
         s.put(BatteryService.Properties.NAME, battery.properties());

@@ -145,6 +145,28 @@ aidl = ["framework/java"]
 aidl_include = ["framework/aidl-export"]
 aconfig = ["flags"]
 services = ["WIFI_SERVICE"]
+# WifiManager also exists on a PC without a Wi-Fi adapter, where the wifi
+# service says that Wi-Fi is disabled: Android answers null without
+# FEATURE_WIFI, which few of its devices lack, and apps end on it. The
+# feature stays undeclared (ADR 0124, amendment of 2026-12-11).
+[[source.rewrite]]
+file = "framework/java/android/net/wifi/WifiFrameworkInitializer.java"
+old = """
+                WifiManager.class,
+                (context, serviceBinder) -> {
+                    if (!context.getPackageManager().hasSystemFeature(
+                            PackageManager.FEATURE_WIFI)) {
+                        return null;
+                    }
+"""
+new = """
+                WifiManager.class,
+                (context, serviceBinder) -> {
+                    // Andruna: also without PackageManager.FEATURE_WIFI;
+                    // the service then answers that Wi-Fi is disabled
+                    // (ADR 0124).
+
+"""
 
 [[source]]
 project = "packages/modules/AppSearch"

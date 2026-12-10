@@ -61,7 +61,8 @@ changed. Jobs with a network constraint used the same snapshot.
   Wi-Fi is connected: sockets cannot be sent through it.
 - `onLosing`, callbacks by PendingIntent and per-network sockets and DNS are
   not provided.
-- Wi-Fi details (WifiService) are read again only when the network changes.
+- The Wi-Fi adapter's state (WifiService) is read with the network's and
+  told when it differs, also when no network changed (ADR 0124).
 - Tests: `crates/andruna-sysd/tests/live_connectivity.rs` runs the production
   path from sysd's monitor to an app's callbacks, broadcast receiver, queries
   and job. Its source of the state is a script, because a test must not change

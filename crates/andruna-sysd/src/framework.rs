@@ -1802,13 +1802,28 @@ impl SystemServer {
         ))
     }
 
-    /// Tells the system server the networks apps have now (ADR 0188), and
-    /// the Wi-Fi adapter's state with them.
-    pub fn networks_changed(&self, networks: &[crate::network::Network]) -> io::Result<()> {
-        self.send(&crate::network::line(networks))?;
-        let wifi = crate::wifi::state();
-        crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
-        self.send(&crate::wifi::line(&wifi))
+    /// Tells the system server what changed in the PC's network (ADR 0188).
+    pub fn network_changed(&self, change: crate::network::Change) -> io::Result<()> {
+        use crate::network::Change;
+        match change {
+            Change::Wifi(wifi) => {
+                crate::info!("wifi", link = format!("{:?}", wifi.link).to_lowercase());
+                self.send(&crate::wifi::line(wifi))
+            }
+            Change::Networks(networks) => self.send(&crate::network::line(networks)),
+        }
+    }
+
+    /// Tells the system server the Wi-Fi adapter's state and the networks
+    /// as they are now.
+    pub fn network_now(
+        &self,
+        wifi: &crate::wifi::WifiState,
+        networks: &[crate::network::Network],
+    ) -> io::Result<()> {
+        use crate::network::Change;
+        self.network_changed(Change::Wifi(wifi))?;
+        self.network_changed(Change::Networks(networks))
     }
 
     /// Tells the system server the user's languages (ADR 0139): the same
@@ -2612,7 +2627,7 @@ mod tests {
             )
             .unwrap(),
         );
-        s.networks_changed(&[]).unwrap();
+        s.network_now(&Default::default(), &[]).unwrap();
         s.launch(1, "com.example.app", 10_001, Some(".Main"), false)
             .unwrap();
         let mut text = String::new();
@@ -2621,7 +2636,7 @@ mod tests {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
         assert!(text.starts_with("andruna-system 2\ndisplay "), "{text}");
-        assert!(text.contains("\nnetwork 0\nwifi "), "{text}");
+        assert!(text.contains("\nwifi absent -\nnetwork 0\n"), "{text}");
         assert!(
             text.ends_with("\nlaunch 1 com.example.app 10001 .Main\n"),
             "{text}"

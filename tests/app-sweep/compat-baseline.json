@@ -123,7 +123,6 @@
     "shared library missing: androidx.window.sidecar (optional)"
   ],
   "it.davquar.halfdot_83.apk": [
-    "service asked for, none of that name: textservices",
     "shared library missing: androidx.window.extensions (optional)",
     "shared library missing: androidx.window.sidecar (optional)"
   ],

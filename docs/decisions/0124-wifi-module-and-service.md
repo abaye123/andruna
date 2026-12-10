@@ -1,6 +1,7 @@
 # 0124 - The Wi-Fi module's classes and a wifi service on Windows' adapter
 
-**Status:** proposed, 2026-12-02
+**Status:** proposed, 2026-12-02; amended 2026-12-11 (a PC without a Wi-Fi
+adapter)
 
 ## Context
 framework-wifi (android.net.wifi) is its own jar on Android's boot class
@@ -48,3 +49,48 @@ and for Wi-Fi locks (VoIP, streaming).
   read of the PC's adapters); `tests/native-app` reads the Wi-Fi state and
   address (checked against sysd's reading in native_app.rs) and holds a
   Wi-Fi lock; the native app sweep (Sipdroid).
+
+## Amendment, 2026-12-11: WifiManager on a PC without a Wi-Fi adapter
+
+The decision gave such a PC a null WifiManager. That is what Android's own
+initializer answers without `android.hardware.wifi`, but almost every
+Android device has Wi-Fi, so apps do not check: in the app sweep on a
+machine without an adapter two of 49 apps (WiFiAnalyzer and openHAB) ended
+in `onCreate` with a NullPointerException. Desktop PCs without Wi-Fi are
+common.
+
+What happened: the wifi service was published in any case; only
+WifiFrameworkInitializer's fetcher, in the app's process, answered null
+when the feature was missing.
+
+- **WifiManager always exists.** The framework build takes the feature
+  check out of the `WIFI_SERVICE` fetcher (a `rewrite` in
+  aosp/framework/sources.toml).
+- **Without an adapter the service answers as Android does while Wi-Fi is
+  switched off:** `WIFI_STATE_DISABLED`, no connection, no address, no
+  scan results. `setWifiEnabled` and `startScan` are false.
+- **The feature stays truthful:** `android.hardware.wifi` is declared only
+  with an adapter. An app that asks first takes its path without Wi-Fi.
+- **Nothing is reported as done** (with an adapter too): `addNetwork`
+  answers -1, `addNetworkSuggestions` `ERROR_INTERNAL`, a local-only
+  hotspot fails with `ERROR_GENERIC`, the hotspot is off, and the lists of
+  suggestions and Passpoint configurations are empty. These calls took the
+  unsupported path before, whose 0 means success for the first three and
+  whose null ended the app for the lists.
+- **An adapter that comes or goes is followed.** The Wi-Fi state is part of
+  what sysd's network monitor reads (ADR 0188), so plugging in or removing
+  an adapter changes what WifiManager answers even when no network changes.
+  The feature keeps its value from the system server's start, as Android's
+  features do not change while a device runs and app processes cache them.
+- **The neighbours keep Android's answer,** since most phones lack at least
+  one of them and apps ask first: Wi-Fi Aware, RTT and P2P managers are
+  null and their features are not declared. Wi-Fi Direct is the least
+  certain of these, as most phones have it; a manager without a P2P service
+  behind it would need the service's whole Messenger protocol. Bluetooth
+  without a radio already behaves this way on Android: BluetoothManager
+  exists and its adapter is null (ADR 0131).
+
+Tests: `crates/andruna-sysd/tests/live_connectivity.rs` plays a PC without
+an adapter, then one that is plugged in, connected and removed, from sysd's
+monitor to an app's WifiManager. The state's source is a script; a real USB
+adapter was not exercised.

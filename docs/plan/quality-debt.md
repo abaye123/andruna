@@ -374,11 +374,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (ADR 0188), but only the network Windows uses, with the one that carries
   a VPN, is theirs: a request for another connected adapter (Wi-Fi beside
   a cable) is not satisfied, and sockets and DNS queries cannot be bound to
-  one network. Callbacks by PendingIntent and `onLosing` are missing, and
-  the Wi-Fi details are read again only when the network changes. Proper:
+  one network. Callbacks by PendingIntent and `onLosing` are missing. Proper:
   per-network sockets in andruna-lx (`IP_UNICAST_IF`), then every connected
-  adapter as a network; `WlanRegisterNotification` for the Wi-Fi details.
+  adapter as a network.
   (crates/andruna-sysd/src/network, ConnectivityService)
+- **Wi-Fi changes are not announced** - WifiManager's answers follow the
+  adapter (ADR 0124), but `WIFI_STATE_CHANGED_ACTION`,
+  `NETWORK_STATE_CHANGED_ACTION` and `WifiStateChangedListener` are never
+  sent, so an app that waits for one instead of asking sees no change; an
+  adapter that is not connected reports an unknown state because its radio
+  is not read; and `android.hardware.wifi` keeps its value from the system
+  server's start (the features cache of app processes is written once).
+  Proper: the radio's state and `WlanRegisterNotification` in sysd, then
+  the sticky broadcasts and listeners from it; the feature needs a system
+  server restart, as a reboot on Android. (crates/andruna-sysd/src/wifi.rs,
+  WifiService)
+- **No Wi-Fi Direct** - `getSystemService(WIFI_P2P_SERVICE)` is null and
+  the feature is not declared, as on an Android device without it; most
+  phones have it, so an app may use the manager without a check and end.
+  No app of the sweep ended on it. Proper: a `wifip2p` service that answers
+  "P2P unsupported" over its Messenger, or Windows' Wi-Fi Direct.
+  (aosp/framework/sources.toml, ADR 0124)
 - **Media sessions and the media store** - Windows' media transport
   controls show each package's latest active session and send its buttons
   and the media keys back (ADR 0133). Still missing:

@@ -58,6 +58,10 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.CaptioningManager;
+import android.view.textservice.SentenceSuggestionsInfo;
+import android.view.textservice.SpellCheckerSession;
+import android.view.textservice.SuggestionsInfo;
+import android.view.textservice.TextServicesManager;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -240,6 +244,31 @@ public class MainActivity extends Activity {
                     + " changed=" + mConfigChanged + " broadcast=" + got;
         });
         probe(Context.PRINT_SERVICE, o -> "jobs=" + ((PrintManager) o).getPrintJobs().size());
+        probe(Context.TEXT_SERVICES_MANAGER_SERVICE, o -> {
+            TextServicesManager m = (TextServicesManager) o;
+            SpellCheckerSession.SpellCheckerSessionListener l =
+                    new SpellCheckerSession.SpellCheckerSessionListener() {
+                @Override
+                public void onGetSuggestions(SuggestionsInfo[] results) {
+                }
+
+                @Override
+                public void onGetSentenceSuggestions(SentenceSuggestionsInfo[] results) {
+                }
+            };
+            return "enabled=" + m.isSpellCheckerEnabled() + " current="
+                    + m.getCurrentSpellCheckerInfo() + " checkers="
+                    + m.getEnabledSpellCheckerInfos().size() + " session="
+                    + m.newSpellCheckerSession(
+                            new SpellCheckerSession.SpellCheckerSessionParams.Builder()
+                                    .setShouldReferToSpellCheckerLanguageSettings(true).build(),
+                            Runnable::run, l) + "/"
+                    + m.newSpellCheckerSession(
+                            new SpellCheckerSession.SpellCheckerSessionParams.Builder()
+                                    .setLocale(java.util.Locale.US).build(), Runnable::run, l);
+        });
+        // Not a public name: PermissionManager asks for it in every app.
+        probe("legacy_permission", o -> o.getClass().getSimpleName());
         probe(Context.SENSOR_SERVICE, o -> {
             SensorManager m = (SensorManager) o;
             return "sensors=" + m.getSensorList(Sensor.TYPE_ALL).size() + " accelerometer="
