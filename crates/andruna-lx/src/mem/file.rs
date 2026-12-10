@@ -1009,7 +1009,14 @@ mod tests {
         assert_eq!(msync(a, len, MS_SYNC | MS_ASYNC), Err(Errno::EINVAL));
         munmap(b, PAGE_SIZE).unwrap();
         munmap(a, len).unwrap();
-        assert_eq!(msync(a, len, MS_ASYNC), Err(Errno::ENOMEM));
+        // A test on another thread can map the freed range at once, and
+        // msync then rightly succeeds: try again with a new mapping.
+        let refused = (0..20).any(|_| {
+            let a = mmap(0, len, RW, MAP_SHARED, fd, 0).unwrap();
+            munmap(a, len).unwrap();
+            msync(a, len, MS_ASYNC) == Err(Errno::ENOMEM)
+        });
+        assert!(refused, "msync of an unmapped range succeeds");
         fs::close(fd).unwrap();
     }
 
