@@ -70,13 +70,16 @@ impl Regs {
         }
     }
 
-    /// The caller of the function that calls this one.
+    /// The function that calls this one, where this call returns to. Not
+    /// this function: its frame is gone, and written over, when a walk
+    /// starts.
     #[inline(never)]
     pub fn here() -> Self {
         let mut c = Aligned(CONTEXT::default());
         // SAFETY: an aligned, writable context record.
         unsafe { windows::Win32::System::Diagnostics::Debug::RtlCaptureContext(&mut c.0) };
-        Self::of(&c.0)
+        let here = Self::of(&c.0);
+        host_step(&here, here.pc, true).unwrap_or(here)
     }
 
     fn write(&self, c: &mut CONTEXT) {
@@ -623,6 +626,23 @@ mod tests {
     #[inline(never)]
     fn inner() -> Vec<u64> {
         walk(std::hint::black_box(Regs::here()))
+    }
+
+    /// Writes over the stack below the caller.
+    #[inline(never)]
+    fn overwrite_the_stack() {
+        std::hint::black_box(&mut [0x5a5a_5a5a_5a5a_5a5au64; 1024]);
+    }
+
+    /// The captured registers describe a function that still runs: what
+    /// capturing them had on the stack is gone by the time of the walk.
+    #[test]
+    fn captured_registers_outlive_the_capture() {
+        let r = std::hint::black_box(Regs::here());
+        overwrite_the_stack();
+        let s = walk(r);
+        assert!(s.len() > 3, "{s:x?}");
+        assert!(s[..3].iter().all(|pc| is_code(*pc)), "{s:x?}");
     }
 
     /// Host code is unwound by the system's tables.
