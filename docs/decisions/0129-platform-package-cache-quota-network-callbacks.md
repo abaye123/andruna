@@ -45,3 +45,5 @@ always gives:
   default network callback registered and unregistered, the platform
   package with one signature); the sweep's interact stage for LibreTube
   and Metro.
+
+Amended by ADR 0188 (2026-12-10): callbacks follow network changes.

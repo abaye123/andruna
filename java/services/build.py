@@ -211,6 +211,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ROOT / "crates" / "andruna-sensors" / "tests" / "golden" / "v1-sensors.txt"),
               ("org.andruna.server.MicrogSignatureTest",
                ["org/andruna/server/MicrogSignature.java"], ROOT / "microg.json"),
+              ("org.andruna.server.NetworkCallbacksTest",
+               ["org/andruna/server/NetworkCallbacks.java",
+                "org/andruna/server/NetworkState.java"], None),
               ("org.andruna.server.AccountWireTest", ["org/andruna/server/AccountWire.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-account.txt")]
 

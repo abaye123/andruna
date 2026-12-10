@@ -354,12 +354,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (linkToDeath on the caller, or sysd's process exit event) and aborts
   that package's operations at once. (p4-keystore-java, ADR 0091)
 
-- **Connectivity** - the system server's `connectivity` service and
-  `andruna.net.default` are snapshots taken when the framework starts;
-  network changes while apps run are not delivered (a network callback
-  gets `onAvailable` once, at registration, and nothing after). Proper:
-  sysd watches Windows network changes and forwards them to the callbacks.
-  (ADR 0095, ADR 0129)
+- **Connectivity** - apps follow Windows' network as it changes
+  (ADR 0188), but only the network Windows uses, with the one that carries
+  a VPN, is theirs: a request for another connected adapter (Wi-Fi beside
+  a cable) is not satisfied, and sockets and DNS queries cannot be bound to
+  one network. Callbacks by PendingIntent and `onLosing` are missing, and
+  the Wi-Fi details are read again only when the network changes. Proper:
+  per-network sockets in andruna-lx (`IP_UNICAST_IF`), then every connected
+  adapter as a network; `WlanRegisterNotification` for the Wi-Fi details.
+  (crates/andruna-sysd/src/network, ConnectivityService)
 - **Media sessions and the media store** - Windows' media transport
   controls show each package's latest active session and send its buttons
   and the media keys back (ADR 0133). Still missing:

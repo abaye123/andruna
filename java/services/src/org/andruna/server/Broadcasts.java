@@ -324,8 +324,21 @@ public final class Broadcasts {
     public int send(Intent intent, String resolvedType, IIntentReceiver resultTo, int resultCode,
             String resultData, Bundle extras, String[] requiredPermissions, boolean ordered,
             int senderUid, String senderPackage) {
+        return send(intent, resolvedType, resultTo, resultCode, resultData, extras,
+                requiredPermissions, ordered, senderUid, senderPackage, Integer.MAX_VALUE);
+    }
+
+    /**
+     * As {@link #send}, to manifest receivers only of apps that target
+     * {@code maxManifestSdk} or lower
+     * (BroadcastOptions.setMaxManifestReceiverApiLevel).
+     */
+    public int send(Intent intent, String resolvedType, IIntentReceiver resultTo, int resultCode,
+            String resultData, Bundle extras, String[] requiredPermissions, boolean ordered,
+            int senderUid, String senderPackage, int maxManifestSdk) {
         Intent copy = new Intent(intent);
-        List<Target> targets = targets(copy, resolvedType, requiredPermissions, senderUid);
+        List<Target> targets = targets(copy, resolvedType, requiredPermissions, senderUid,
+                maxManifestSdk);
         Slog.i(TAG, "broadcast " + copy.getAction() + " from " + senderPackage + " to "
                 + targets.size() + " receiver(s)" + (ordered ? ", ordered" : ""));
         mQueue.execute(() -> deliver(copy, targets, resultTo, resultCode, resultData, extras,
@@ -351,7 +364,7 @@ public final class Broadcasts {
     }
 
     private List<Target> targets(Intent intent, String resolvedType, String[] required,
-            int senderUid) {
+            int senderUid, int maxManifestSdk) {
         List<Target> out = new ArrayList<>();
         ComponentName cn = intent.getComponent();
         String pkg = cn != null ? cn.getPackageName() : intent.getPackage();
@@ -377,12 +390,14 @@ public final class Broadcasts {
             }
         }
         if (pkg != null) {
-            manifestTargets(pkg, intent, resolvedType, required, senderUid, false, out);
+            manifestTargets(pkg, intent, resolvedType, required, senderUid, false,
+                    maxManifestSdk, out);
         } else {
             // Implicit: the manifest receivers of every package, by
             // Android's rules for implicit broadcasts.
             for (String p : mPackages.names()) {
-                manifestTargets(p, intent, resolvedType, required, senderUid, true, out);
+                manifestTargets(p, intent, resolvedType, required, senderUid, true,
+                        maxManifestSdk, out);
             }
         }
         return out;
@@ -390,7 +405,8 @@ public final class Broadcasts {
 
     /** The manifest receivers of {@code pkg} the broadcast goes to, into {@code out}. */
     private void manifestTargets(String pkg, Intent intent, String resolvedType,
-            String[] required, int senderUid, boolean implicit, List<Target> out) {
+            String[] required, int senderUid, boolean implicit, int maxManifestSdk,
+            List<Target> out) {
         ComponentName cn = intent.getComponent();
         PackageParser.Package p = mPackages.get(pkg);
         if (p == null || p.receivers.isEmpty()) {
@@ -398,7 +414,7 @@ public final class Broadcasts {
         }
         Proc proc = mProcesses.running(pkg);
         ApplicationInfo ai = mPackages.applicationInfo(pkg, 0);
-        if (ai == null) {
+        if (ai == null || ai.targetSdkVersion > maxManifestSdk) {
             return;
         }
         if (implicit && !BroadcastRules.implicitReachesManifest(intent.getAction(),

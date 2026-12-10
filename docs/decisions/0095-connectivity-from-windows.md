@@ -58,3 +58,7 @@ separate Android network stack (sockets go through Windows, ADR 0065).
 Amended by ADR 0148 (2026-12-03): Windows' proxy settings are passed on
 (`getProxyForNetwork`, `getGlobalProxy`, PAC through Windows) and their
 changes reach running apps.
+
+Amended by ADR 0188 (2026-12-10): the state follows Windows' changes, the
+control line carries each network's addresses, routes and DNS servers, and
+network ids are no longer always 100.

@@ -415,6 +415,17 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         sendSystemBroadcast(i);
     }
 
+    /**
+     * CONNECTIVITY_ACTION (ADR 0188): sticky, and to manifest receivers
+     * only of apps that target API 23 or lower, as Android's
+     * ConnectivityService sends it.
+     */
+    public void sendConnectivityBroadcast(Intent intent) {
+        mBroadcasts.addSticky(intent);
+        mBroadcasts.send(intent, null, null, 0, null, null, null, false,
+                android.os.Process.SYSTEM_UID, "android", android.os.Build.VERSION_CODES.M);
+    }
+
     public void sendSystemBroadcast(Intent intent) {
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
                 android.os.Process.SYSTEM_UID, "android");

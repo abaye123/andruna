@@ -83,6 +83,8 @@ features = [
     "Win32_Graphics_Imaging",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
+    # Which point-to-point links are VPNs (ADR 0188).
+    "Win32_NetworkManagement_Rras",
     "Win32_Networking_WinHttp",
     # Passkeys through Windows' WebAuthn API (ADR 0177).
     "Win32_Networking_WindowsWebServices",

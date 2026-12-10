@@ -530,8 +530,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     private String unmetConstraint(Job j) {
         JobInfo i = j.info;
         if (i.getRequiredNetwork() != null || i.getNetworkType() != JobInfo.NETWORK_TYPE_NONE) {
-            Control.NetworkSpec n = mControl.network();
-            if (n == null || !n.level.equals("internet")) {
+            List<NetworkState> networks = mControl.networks();
+            NetworkState n = networks.isEmpty() ? null : networks.get(0);
+            if (n == null || !n.validated()) {
                 return "network";
             }
             if (i.getNetworkType() == JobInfo.NETWORK_TYPE_UNMETERED && n.metered) {
@@ -664,9 +665,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             finish(r, false);
             return;
         }
-        Control.NetworkSpec n = mControl.network();
-        Network network = n != null && !n.level.equals("none")
-                ? new Network(ConnectivityService.NET_ID) : null;
+        List<NetworkState> networks = mControl.networks();
+        Network network = networks.isEmpty() ? null : new Network(networks.get(0).id);
         r.service = IJobService.Stub.asInterface(binder);
         r.params = new JobParameters(r, r.job.namespace, r.job.info.getId(),
                 r.job.info.getExtras(), r.job.info.getTransientExtras(),
