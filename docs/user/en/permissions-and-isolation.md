@@ -54,14 +54,15 @@ the Andruna app's **Settings**, under **Camera**, you can turn on
 **Allow choosing an image from the PC instead of taking a photo**. It is
 off by default. While it is on:
 
-- When an app opens a camera, Andruna asks "<App> wants to use the
+- When an app starts a camera, Andruna asks "<App> wants to use the
   camera." with **Use the camera**, **Choose an image** and **Cancel**.
   **Choose an image** opens Windows' file dialog, outside the app's box;
   the app then gets the image you chose as the camera's picture. Your
   answer holds until the app closes the camera. **Cancel** gives the app a
-  camera error.
+  camera error; if it keeps trying, Andruna does not ask again until it
+  has stopped for a few seconds.
 - Apps also see one more camera, "Andruna image", even on a PC without a
-  camera. Opening it goes straight to the file dialog.
+  camera. Starting it goes straight to the file dialog.
 - The app still needs the camera permission, asked for as before the
   setting.
 - The app gets only the picture, never the file or where it is. Files

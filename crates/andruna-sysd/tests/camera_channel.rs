@@ -4,9 +4,10 @@
 //! Both ends run in this process here, over the same channels sysd gives
 //! an app process.
 //!
-//! A synthetic device (frames made here) runs on every machine; the PC's
-//! real cameras, listed after it, are captured when there are any (none
-//! on CI: that part is skipped and says so).
+//! A synthetic device (frames made here) runs on every machine. With
+//! `ANDRUNA_TEST_PC_CAMERA=1` the PC's real cameras are listed after it and
+//! the first is captured; without it they are never turned on (that part
+//! is skipped and says so).
 
 use std::fs::File;
 use std::sync::Arc;
@@ -17,6 +18,8 @@ use std::time::Duration;
 use andruna_media::camera::{Device, Frame, Mode, Panel, Sink};
 use andruna_media::camera_host::{CameraFrame, CameraInfo, CameraMode};
 use andruna_media::camera_remote::{MediaFoundation, Opener};
+
+mod common;
 
 const SYNTHETIC: &str = "Synthetic camera";
 
@@ -34,7 +37,7 @@ impl Drop for Synthetic {
     }
 }
 
-/// A synthetic device first, then the PC's cameras.
+/// A synthetic device first, then the PC's cameras when they are allowed.
 struct TestOpener {
     opened: AtomicU32,
 }
@@ -52,7 +55,9 @@ impl Opener for TestOpener {
                 min_fps: 30,
             }],
         }];
-        v.extend(MediaFoundation.devices());
+        if common::synthetic_camera::pc_cameras_allowed() {
+            v.extend(MediaFoundation.devices());
+        }
         v
     }
 
@@ -259,7 +264,9 @@ fn cameras_go_through_the_check() {
 
     // The PC's own camera, when it has one.
     match real.first() {
-        None => eprintln!("skipped: no camera on this machine (the real capture is not tested)"),
+        None => eprintln!(
+            "skipped: no camera, or ANDRUNA_TEST_PC_CAMERA=1 is not set (the real capture is not tested)"
+        ),
         Some(c) => {
             let mut modes = vec![CameraMode::default(); 64];
             // SAFETY: room for 64 modes.

@@ -77,5 +77,5 @@ same broker as the microphone (ADR 0134).
   app draws into its preview window with the CPU.
 - Amended 2026-12-06: when the user turns on "Allow choosing an image from
   the PC instead of taking a photo", sysd adds the camera "Andruna image"
-  and asks at each open whether to use the camera or an image file the
-  user chooses ([ADR 0175](0175-an-image-chosen-in-place-of-a-camera.md)).
+  and asks at the first start of a camera whether to use it or an image
+  file the user chooses ([ADR 0175](0175-an-image-chosen-in-place-of-a-camera.md)).

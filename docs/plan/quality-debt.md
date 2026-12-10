@@ -510,22 +510,33 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/jni/camera_common.cpp`,
   `crates/andruna-media/src/camera.rs`)
 - **An image in place of a camera: shortcuts** - (ADR 0175) sysd keeps the
-  answer to "Use the camera / Choose an image / Cancel" while a stream of
-  that camera is open and for 5 s after the last one closed, because the
+  answer to "Use the camera / Choose an image" while a stream of that
+  camera is open and for 5 s after the last one closed, because the
   guest closes and reopens the camera when the app changes the preview or
   picture size and the camera channel has no "the app released the
-  camera" message. An app that closes the camera and opens it again
+  camera" message. An app that closes the camera and starts it again
   within 5 s is not asked again. Proper: the guest's camera objects send
   an explicit release (`Camera.release`, `CameraDevice.close`) on the
-  channel, and the answer ends there. The camera features are read when
+  channel, and the answer ends there (a guest change: a new host function
+  called by both natives). Cancel fails the start with `ECANCELED`: the
+  legacy camera throws "startPreview failed", and Camera2 gets
+  `onDisconnected`, after which CameraX opens the camera again every 1 to
+  4 s for up to 30 minutes. sysd refuses these opens without asking, for
+  as long as they come less than 5 s apart, so a user who cancelled by
+  mistake is asked again only after the app leaves the camera screen (or
+  pauses) for 5 s. Proper: `AndrunaCameraDevice` reports a cancelled start
+  as `ERROR_CAMERA_DISABLED`, on which CameraX closes the camera and tells
+  the app, and the hold is not renewed. While the question is open the
+  control channel waits for it, so a stop, a close or another camera's
+  request of the same process waits for the answer too. Proper: sysd
+  answers requests while it asks, and a close withdraws the question. The
+  camera features are read when
   the system server starts, so turning the setting on gives a PC without
   a camera `android.hardware.camera` only after Andruna restarts (the
   camera list follows the setting at each app start). Proper: the system
-  server re-reads the features when the setting changes. Cancel fails the
-  open with `ECANCELED`, which the legacy camera reports as "Fail to
-  connect to camera service" and Camera2 as `ERROR_CAMERA_DISCONNECTED`;
-  apps that start `ACTION_IMAGE_CAPTURE` still get no camera app (none is
-  installed). Proper: a capture activity that offers the same choice.
+  server re-reads the features when the setting changes. Apps that start
+  `ACTION_IMAGE_CAPTURE` still get no camera app (none is installed).
+  Proper: a capture activity that offers the same choice.
   (`crates/andruna-media/src/camera_remote.rs`,
   `crates/andruna-sysd/src/camera_source.rs`,
   `crates/andruna-sysd/src/features.rs`)

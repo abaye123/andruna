@@ -45,11 +45,15 @@ import java.util.concurrent.TimeUnit;
  * Camera2 on the PC's cameras (ADR 0156). On start it reports the camera
  * ids and each camera's characteristics, whether a camera opens without
  * the CAMERA permission (it must not), then asks for the permission. When
- * granted it opens the first camera, configures a session with a
+ * granted it opens and closes every camera (as apps do at start; nothing
+ * may be asked for that, ADR 0175), then opens the first camera, configures
+ * a session with a
  * SurfaceTexture, a YUV_420_888 ImageReader and a JPEG ImageReader, runs a
  * repeating preview request to the first two (the frames' and results'
  * timestamps must increase), takes a still capture to the JPEG reader and
- * saves the picture through the media store, reading it back.
+ * saves the picture through the media store, reading it back. When the
+ * camera is lost before its first frame (the user cancelled) it reports
+ * that and falls back to the next camera.
  *
  * <p>Each event is logged as a warning ("camera2-app: ..."), which sysd's
  * log keeps; crates/andruna-sysd/tests/camera2_app.rs answers the
@@ -64,6 +68,16 @@ public class MainActivity extends Activity {
     CameraManager mManager;
     HandlerThread mThread;
     Handler mHandler;
+    /** Why the open camera was lost ("disconnected", "error N"), or null. */
+    volatile String mLost;
+    /** The preview wait of the open camera, ended when it is lost. */
+    volatile CountDownLatch mWait;
+
+    void lost(String why) {
+        mLost = why;
+        CountDownLatch w = mWait;
+        while (w != null && w.getCount() > 0) w.countDown();
+    }
 
     void report(String what) {
         Log.w(TAG, "camera2-app: " + what + " at " + (SystemClock.uptimeMillis() - mStart)
@@ -145,11 +159,13 @@ public class MainActivity extends Activity {
                 }
                 public void onDisconnected(CameraDevice d) {
                     why[0] = "disconnected";
+                    lost(why[0]);
                     d.close();
                     done.countDown();
                 }
                 public void onError(CameraDevice d, int error) {
                     why[0] = "error " + error;
+                    lost(why[0]);
                     d.close();
                     done.countDown();
                 }
@@ -175,7 +191,14 @@ public class MainActivity extends Activity {
                 if (ids.length == 0) {
                     report("no camera");
                 } else if (held().equals("granted")) {
-                    capture(ids[0]);
+                    StringBuilder probe = new StringBuilder("probe");
+                    for (String id : ids) {
+                        probe.append(' ').append(id).append(':').append(open(id, null));
+                    }
+                    report(probe.toString());
+                    for (String id : ids) {
+                        if (capture(id)) break;
+                    }
                 } else {
                     report("open denied " + open(ids[0], null));
                 }
@@ -200,7 +223,9 @@ public class MainActivity extends Activity {
         return best;
     }
 
-    void capture(String id) throws Exception {
+    /** Previews and takes a picture; false when the camera was lost first. */
+    boolean capture(String id) throws Exception {
+        mLost = null;
         CameraCharacteristics ch = mManager.getCameraCharacteristics(id);
         StreamConfigurationMap map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         Size size = pick(map.getOutputSizes(ImageFormat.YUV_420_888));
@@ -208,7 +233,7 @@ public class MainActivity extends Activity {
         CameraDevice[] dev = new CameraDevice[1];
         String opened = open(id, dev);
         report("capture open " + opened);
-        if (dev[0] == null) return;
+        if (dev[0] == null) return false;
         CameraDevice d = dev[0];
         SurfaceTexture texture = new SurfaceTexture(false);
         texture.setDefaultBufferSize(size.getWidth(), size.getHeight());
@@ -285,7 +310,7 @@ public class MainActivity extends Activity {
         report("session " + (session[0] != null ? "configured" : "failed"));
         if (session[0] == null) {
             d.close();
-            return;
+            return true;
         }
         CameraCaptureSession s = session[0];
 
@@ -295,6 +320,7 @@ public class MainActivity extends Activity {
         CaptureRequest.Builder pb = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
         pb.addTarget(preview);
         pb.addTarget(yuv.getSurface());
+        mWait = yuvFrames;
         s.setRepeatingRequest(pb.build(), new CameraCaptureSession.CaptureCallback() {
             public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest req,
                     TotalCaptureResult result) {
@@ -306,6 +332,15 @@ public class MainActivity extends Activity {
             }
         }, mHandler);
         boolean all = yuvFrames.await(60, TimeUnit.SECONDS);
+        mWait = null;
+        if (mLost != null) {
+            report("preview " + id + " lost " + mLost + " frames=" + yuvTimes.size());
+            yuv.close();
+            jpeg.close();
+            preview.release();
+            texture.release();
+            return false;
+        }
         s.stopRepeating();
         synchronized (yuvTimes) {
             report("preview yuv=" + yuvTimes.size() + " all=" + all
@@ -342,6 +377,7 @@ public class MainActivity extends Activity {
         preview.release();
         texture.release();
         if (j != null) report("saved " + save(j));
+        return true;
     }
 
     static boolean increasing(List<Long> t) {

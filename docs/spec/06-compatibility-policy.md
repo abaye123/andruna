@@ -31,7 +31,7 @@ What must stay the same is what the user and the application actually do.
 Rules 1 to 3 have one decided exception. When the user turns on "Allow
 choosing an image from the PC instead of taking a photo" in the management
 app, which is off by default, Andruna offers one more back-facing camera
-named "Andruna image", and asks, when an app opens any camera, whether to
+named "Andruna image", and asks, when an app starts any camera, whether to
 use the camera or an image file the user chooses. The chosen image becomes
 the camera's frames and pictures. The app is not told that it comes from a
 file. Only the user chooses the image, through Windows' file picker, after

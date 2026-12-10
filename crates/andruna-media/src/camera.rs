@@ -853,10 +853,15 @@ mod tests {
         assert_eq!(jpeg(&f, 63, 48, 90).err(), Some(errno::EINVAL));
     }
 
-    /// Lists the PC's cameras (none on CI) and, when there is one, captures
-    /// a few frames with increasing timestamps.
+    /// With `ANDRUNA_TEST_PC_CAMERA=1` (it turns the camera on): lists the
+    /// PC's cameras and, when there is one, captures a few frames with
+    /// increasing timestamps.
     #[test]
     fn lists_and_captures_when_the_pc_has_a_camera() {
+        if std::env::var_os("ANDRUNA_TEST_PC_CAMERA").is_none_or(|v| v != "1") {
+            eprintln!("skipped: ANDRUNA_TEST_PC_CAMERA=1 is not set");
+            return;
+        }
         let list = devices();
         eprintln!("cameras: {list:#?}");
         let Some(d) = list.iter().find(|d| !d.modes.is_empty()) else {

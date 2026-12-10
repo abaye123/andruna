@@ -33,7 +33,9 @@ import java.util.concurrent.TimeUnit;
  * reports the camera features, the cameras the legacy API and Camera2 list,
  * whether it holds the permission and whether a camera opens without it
  * (it must not), then asks for the permission. With the result it reports
- * the permission again and, when granted, opens the back camera, receives
+ * the permission again and, when granted, opens and releases every camera
+ * after reading its parameters (as apps do at start; nothing may be asked
+ * for that, ADR 0175), then opens the back camera, receives
  * preview frames (their arrival times must increase) into callback
  * buffers while a TextureView on screen is the preview target, reads the
  * TextureView's pixels back (they must show the camera's picture, not
@@ -117,6 +119,18 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Opens a camera, reads its parameters and releases it. */
+    static String probe(int id) {
+        try {
+            Camera c = Camera.open(id);
+            int sizes = c.getParameters().getSupportedPictureSizes().size();
+            c.release();
+            return sizes > 0 ? "read" : "no sizes";
+        } catch (RuntimeException e) {
+            return "threw " + e.getMessage();
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         StringBuilder s = new StringBuilder("result " + code);
@@ -130,6 +144,11 @@ public class MainActivity extends Activity {
             if (Camera.getNumberOfCameras() == 0) {
                 report("no camera");
             } else if (held().equals("granted")) {
+                StringBuilder probe = new StringBuilder("probe");
+                for (int i = 0; i < Camera.getNumberOfCameras(); i++) {
+                    probe.append(' ').append(i).append(':').append(probe(i));
+                }
+                report(probe.toString());
                 report("back " + preview(0, true, true));
                 if (sPicture != null) {
                     report("saved " + save(sPicture));

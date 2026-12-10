@@ -11,15 +11,15 @@
 //! ```
 //!
 //! A missing or unreadable file, an unknown key or value: off. While it is
-//! on, each app process lists one more camera, "Andruna image", and an
-//! open of one of the PC's cameras asks the user first (a camera source
-//! dialog, through the manager): "Use the camera", "Choose an image" or
-//! "Cancel". "Choose an image", and every open of "Andruna image", shows
-//! Windows' file picker (through the manager, outside the app's
-//! container). sysd reads the chosen file itself: the app never gets its
-//! path. A file larger than 32 MiB, one that is not an image, and one
-//! inside Andruna's data folder (the apps' own files) are refused, as if
-//! the user cancelled.
+//! on, each app process lists one more camera, "Andruna image", and the
+//! first start of one of the PC's cameras (not its open) asks the user (a
+//! camera source dialog, through the manager): "Use the camera", "Choose
+//! an image" or "Cancel". "Choose an image", and the first start of
+//! "Andruna image", shows Windows' file picker (through the manager,
+//! outside the app's container). sysd reads the chosen file itself: the
+//! app never gets its path. A file larger than 32 MiB, one that is not an
+//! image, and one inside Andruna's data folder (the apps' own files) are
+//! refused, as if the user cancelled.
 //!
 //! The question and the picker belong to the app process that opened the
 //! camera: when it ends (the user closed its window), sysd withdraws them
