@@ -56,10 +56,22 @@ final class ActivityLife {
         mState = DESTROYED;
     }
 
-    /** Sends the launch; only then can anything else be sent. */
-    synchronized <E extends Exception> void launch(Send<E> send) throws E {
+    /**
+     * Sends the launch; only then can anything else be sent. False when it
+     * finished before, and nothing was sent.
+     */
+    synchronized <E extends Exception> boolean launch(Send<E> send) throws E {
+        if (!alive()) {
+            return false;
+        }
         send.run();
         mLaunched = true;
+        return true;
+    }
+
+    /** Whether the launch was sent. */
+    synchronized boolean launched() {
+        return mLaunched;
     }
 
     /**
@@ -75,11 +87,20 @@ final class ActivityLife {
         return true;
     }
 
-    /** Marks the activity as finishing and sends its destruction. */
-    synchronized <E extends Exception> void finish(Send<E> send) throws E {
-        if (!DESTROYED.equals(mState)) {
-            mState = FINISHING;
+    /**
+     * Marks the activity as finishing and sends its destruction. False when
+     * the app does not have it (it was not launched yet): it is destroyed
+     * at once and nothing is sent. Nothing is sent a second time either.
+     */
+    synchronized <E extends Exception> boolean finish(Send<E> send) throws E {
+        if (!mLaunched) {
+            mState = DESTROYED;
+            return false;
         }
-        send.run();
+        if (alive()) {
+            mState = FINISHING;
+            send.run();
+        }
+        return true;
     }
 }

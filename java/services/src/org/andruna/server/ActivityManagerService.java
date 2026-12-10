@@ -81,6 +81,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final ArrayMap<Long, String> mBinding = new ArrayMap<>();
     /** Providers app processes published, by authority. */
     private final ArrayMap<String, ContentProviderHolder> mPublished = new ArrayMap<>();
+    /** The process of each published provider, by authority; with mPublished held. */
+    private final ArrayMap<String, Integer> mPublishers = new ArrayMap<>();
     private final IntentSenders mIntentSenders = new IntentSenders();
     /** The attached app processes, by package (one process per package). */
     private final Map<String, Broadcasts.Proc> mProcs = new HashMap<>();
@@ -137,6 +139,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mControl = control;
         mPackages = packages;
         mAtm = atm;
+        // Without its window it is a process for background work: it ends
+        // when it has none, and a start of the app replaces it.
+        atm.setEmptyProcesses(mBackground::started);
         mSettings = settings;
         mBroadcasts = new Broadcasts(packages, new Broadcasts.Processes() {
             @Override
@@ -645,6 +650,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             mBound.remove(proc.packageName, proc);
         }
         mBackground.died(proc.packageName, proc.pid);
+        mAtm.processDied(proc.pid);
+        synchronized (mPublished) {
+            for (int i = mPublishers.size() - 1; i >= 0; i--) {
+                if (mPublishers.valueAt(i) == proc.pid) {
+                    mPublished.remove(mPublishers.keyAt(i));
+                    mPublishers.removeAt(i);
+                }
+            }
+        }
         java.util.function.IntConsumer deaths = mProcessDeaths;
         if (deaths != null) {
             deaths.accept(proc.pid);
@@ -1172,6 +1186,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (providers == null) {
             return;
         }
+        int pid = Binder.getCallingPid();
         synchronized (mPublished) {
             for (ContentProviderHolder h : providers) {
                 if (h == null || h.info == null || h.info.authority == null) {
@@ -1179,6 +1194,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 }
                 for (String a : h.info.authority.split(";")) {
                     mPublished.put(a, h);
+                    mPublishers.put(a, pid);
                 }
             }
         }

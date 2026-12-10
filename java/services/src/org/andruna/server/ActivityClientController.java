@@ -1,8 +1,10 @@
 package org.andruna.server;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.HandoffActivityData;
 import android.app.IActivityClientController;
+import android.app.IRequestFinishCallback;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
@@ -24,7 +26,9 @@ import org.andruna.server.gen.UnsupportedIActivityClientController;
  * ({@code @andruna resumed <package> <component> <pid>}).
  *
  * <p>Implemented: activityIdle, activityResumed, activityTopResumedStateLost,
- * activityPaused, activityStopped, activityDestroyed, finishActivity,
+ * activityPaused, activityStopped, activityDestroyed, activityRelaunched,
+ * finishActivity, finishActivityAffinity, onBackPressed,
+ * moveActivityTaskToBack, getTaskForActivity, isTopOfTask ({@link Tasks}),
  * reportSizeConfigurations, getDisplayId, setTaskDescription (kept; its
  * colors color the Windows title bar, ADR 0166), setRequestedOrientation and
  * getRequestedOrientation (recorded; desktop windows keep their shape).
@@ -114,14 +118,24 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         if (r != null) {
             r.life.destroyed();
             Slog.i(TAG, r.component.flattenToShortString() + " destroyed");
+            mAtm.removed(r);
         }
-        mAtm.remove(token);
+    }
+
+    @Override
+    public void activityRelaunched(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r != null) {
+            Slog.i(TAG, r.component.flattenToShortString() + " relaunched");
+        }
     }
 
     /**
      * The activity finishes: it is destroyed (the app's transaction executor
      * takes it through onPause and onStop first), as ActivityRecord.finishIfPossible
-     * does; the activity it was started from gets its result and resumes.
+     * does; the activity that asked for a result gets it, and the one below
+     * it resumes. With {@code finishTask} (finishAndRemoveTask from the
+     * root, FINISH_TASK_WITH_ACTIVITY from any) the whole task finishes.
      */
     @Override
     public boolean finishActivity(IBinder token, int resultCode, Intent resultData,
@@ -132,8 +146,13 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         }
         long ident = Binder.clearCallingIdentity();
         try {
-            mAtm.destroy(r);
-            mAtm.finished(r, resultCode, resultData);
+            if (finishTask == Activity.FINISH_TASK_WITH_ACTIVITY
+                    || (finishTask == Activity.FINISH_TASK_WITH_ROOT_ACTIVITY
+                            && mAtm.isRoot(r))) {
+                mAtm.finishTask(r);
+            } else {
+                mAtm.finish(r, resultCode, resultData);
+            }
         } catch (RemoteException e) {
             Slog.w(TAG, "cannot finish " + r.component.flattenToShortString(), e);
             return false;
@@ -141,6 +160,73 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
             Binder.restoreCallingIdentity(ident);
         }
         return true;
+    }
+
+    @Override
+    public boolean finishActivityAffinity(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r == null) {
+            return false;
+        }
+        long ident = Binder.clearCallingIdentity();
+        try {
+            mAtm.finishAffinity(r);
+        } catch (RemoteException e) {
+            Slog.w(TAG, "cannot finish " + r.component.flattenToShortString(), e);
+            return false;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+        return true;
+    }
+
+    /**
+     * Back, which the activity did not handle: the app's first screen goes
+     * to the back with its task, any other activity is asked to finish.
+     */
+    @Override
+    public void onBackPressed(IBinder token, IRequestFinishCallback callback) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r == null || !r.life.alive()) {
+            return;
+        }
+        if (mAtm.back(r) == Tasks.Back.TASK_TO_BACK) {
+            mAtm.toBack(r);
+            return;
+        }
+        long ident = Binder.clearCallingIdentity();
+        try {
+            callback.requestFinish();
+        } catch (RemoteException e) {
+            Slog.w(TAG, "cannot finish " + r.component.flattenToShortString(), e);
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    @Override
+    public boolean moveActivityTaskToBack(IBinder token, boolean nonRoot) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r == null || !r.life.alive() || (!nonRoot && !mAtm.isRoot(r))) {
+            return false;
+        }
+        mAtm.toBack(r);
+        return true;
+    }
+
+    @Override
+    public int getTaskForActivity(IBinder token, boolean onlyRoot) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r == null || (onlyRoot && !mAtm.isRoot(r))) {
+            return Tasks.INVALID_TASK;
+        }
+        return mAtm.taskId(r);
+    }
+
+    @Override
+    public boolean isTopOfTask(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        return r != null && mAtm.isTopOfTask(r);
     }
 
     @Override

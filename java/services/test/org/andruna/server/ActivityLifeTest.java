@@ -41,6 +41,13 @@ public final class ActivityLifeTest {
         check(!a.send(() -> sent.add("gone")), "nothing for a destroyed activity");
         check(sent.equals(List.of("launch", "relaunch", "destroy")), "sent: " + sent);
 
+        // Finished before the launch went out: nothing is ever sent.
+        ActivityLife never = new ActivityLife();
+        List<String> none = new ArrayList<>();
+        check(!never.finish(() -> none.add("destroy")), "the app does not have it");
+        check(!never.launch(() -> none.add("launch")) && !never.launched(), "no launch either");
+        check(none.isEmpty() && !never.alive(), "nothing was sent: " + none);
+
         // A failed launch leaves an activity nothing can be sent to.
         ActivityLife failed = new ActivityLife();
         boolean threw = false;
