@@ -122,3 +122,14 @@ An app with its own locales keeps them first. The registry watch serves in
 place of `WM_SETTINGCHANGE`, so that it does not depend on sysd's hidden
 window. Test: `crates/andruna-sysd/tests/live_locales.rs`, from the changed
 list on; the PC's languages were not changed to test the watch itself.
+
+## Amendment, 2026-12-11: textservices and legacy_permission
+
+The app sweep found two more services apps ask for:
+- `textservices` (5 of 49 apps, from text fields): a device without a spell
+  checker. Spell checking is off, no checker is listed, and a session is
+  null, as Android documents. Using Windows' spell checker is later work.
+- `legacy_permission` (one app; PermissionManager asks for it when it is
+  made): whether an app may read device identifiers (never, as for any app
+  that is not the system's) or the phone number (by its permissions, as on
+  Android). An app may ask about itself only.

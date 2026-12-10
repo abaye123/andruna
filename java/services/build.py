@@ -92,6 +92,8 @@ INTERFACES = [
     "android.app.ILocaleManager",
     "android.view.accessibility.IAccessibilityManager",
     "android.print.IPrintManager",
+    "com.android.internal.textservice.ITextServicesManager",
+    "android.permission.ILegacyPermissionManager",
     "android.os.IVibratorManagerService",
     "android.os.IBatteryPropertiesRegistrar",
     "com.android.internal.app.IBatteryStats",

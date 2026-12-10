@@ -423,6 +423,9 @@ fn with_inputd(r: &[String]) {
         "accessibility enabled=false touch=false services=0 listener=true",
         "layout_inflater ok=true",
         "print jobs=0",
+        // No spell checker: off, none listed, no session.
+        "textservices enabled=false current=null checkers=0 session=null/null",
+        "legacy_permission LegacyPermissionManager",
         "vibrator has=false",
         "vibrator_manager ids=0 default=false",
         // PHONE_TYPE_NONE, SIM_STATE_ABSENT.
