@@ -260,6 +260,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   configuration, link the uses-native-library libraries, and let
   ClassLoaderFactory call CreateClassLoaderNamespace. (p5-native-libs,
   ADR 0112)
+- **Code in splits is not compiled at install** - dex2oat compiles
+  `base.apk` only. The dex files of feature splits, which the class loader
+  takes since the system server parses splits, run in the interpreter and
+  the JIT. Proper: compile each split with code too, its class loader
+  context the base and the splits before it, as Android's dexopt does.
+  (`crates/andruna-pkg/src/compile.rs`, fix/native-lib-lookup, ADR 0112)
+- **Icon and labels from the base APK only** - the installer reads the
+  app's icon and label resources from `base.apk`; an icon that is only in
+  a density split gives "no icon" and the Andruna logo. Proper: resolve
+  them over the base and its splits. (`crates/andruna-pkg/src/store.rs`,
+  `presentation`, fix/native-lib-lookup)
 - **Default namespace global group** - in the default namespace every
   library the executable needs stays in the global group (Andruna's
   earlier behavior); bionic's global group is the executable, its

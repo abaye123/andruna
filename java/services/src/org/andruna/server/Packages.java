@@ -26,9 +26,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The installed packages as the framework sees them: each APK parsed with
- * the framework's own parser (PackageParser), with Andruna's paths and the
- * uid andruna-pkg assigned (sysd's control lines). Package code is at
+ * The installed packages as the framework sees them: each package's base
+ * APK and splits parsed with the framework's own parser (PackageParser),
+ * with Andruna's paths and the uid andruna-pkg assigned (sysd's control lines). Package code is at
  * {@code /data/app/<package>} in every process (sysd mounts the package's
  * code directory there), data at {@code /data/user/0/<package>} and
  * {@code /data/user_de/0/<package>}.
@@ -243,11 +243,14 @@ public final class Packages {
         if (p != null) {
             return p;
         }
+        // An app is parsed from its code directory, the base APK with every
+        // installed split, as Android's package manager parses it: the
+        // splits' names, paths and components are part of the package.
         String apk;
         if (FRAMEWORK.equals(name)) {
             apk = FRAMEWORK_RES;
         } else if (mControl.pkg(name) != null) {
-            apk = codeDir(name) + "/base.apk";
+            apk = codeDir(name);
         } else {
             return null;
         }
@@ -259,6 +262,16 @@ public final class Packages {
         }
         mParsed.put(name, p);
         return p;
+    }
+
+    /**
+     * Forgets what was read from {@code name}'s APKs: they were replaced by
+     * an install or removed ({@code package-changed}, {@code package-reset
+     * ... removed}). The next query reads the files there are then.
+     */
+    public synchronized void forget(String name) {
+        mParsed.remove(name);
+        mAbis.remove(name);
     }
 
     public int uid(String name) {
@@ -290,11 +303,11 @@ public final class Packages {
         String code = codeDir(name);
         ai.sourceDir = code + "/base.apk";
         ai.publicSourceDir = ai.sourceDir;
-        if (ai.splitNames != null) {
-            ai.splitSourceDirs = new String[ai.splitNames.length];
-            for (int i = 0; i < ai.splitNames.length; i++) {
-                ai.splitSourceDirs[i] = code + "/split_" + ai.splitNames[i] + ".apk";
-            }
+        // The splits' files, in the order of ai.splitNames: the class loader
+        // takes code and native libraries from them, the resources theirs.
+        PackageParser.Package parsed = get(name);
+        if (parsed != null && parsed.splitCodePaths != null) {
+            ai.splitSourceDirs = parsed.splitCodePaths.clone();
             ai.splitPublicSourceDirs = ai.splitSourceDirs;
         }
         // As Android's package manager: the native library directory is
@@ -306,7 +319,7 @@ public final class Packages {
         ai.nativeLibraryRootDir = code + "/lib";
         ai.nativeLibraryDir = code + "/lib/"
                 + NativeAbi.instructionSet(primary != null ? primary : abi());
-        ai.sharedLibraryFiles = sharedLibraryFiles(get(name), ai.targetSdkVersion);
+        ai.sharedLibraryFiles = sharedLibraryFiles(parsed, ai.targetSdkVersion);
         // The app's class loader takes a jar library from sharedLibraryInfos
         // (a parent loader per library); LoadedApk reads only .apk entries
         // of sharedLibraryFiles, so the jar alone was never on the path.

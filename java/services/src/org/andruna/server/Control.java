@@ -31,6 +31,7 @@ import java.util.Map;
  * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
+ * package-changed &lt;package&gt;
  * </pre>
  *
  * <p>{@code process-exit}: an app process ended. {@code seq} is its
@@ -45,6 +46,9 @@ import java.util.Map;
  * intents and runtime receivers ({@link PackageListener}); a removed
  * package is forgotten here too. Answered with {@code package-reset
  * <package> <what>=<count>...}.
+ *
+ * <p>{@code package-changed}: sysd installed or updated the package; what
+ * was read from its APKs before is read again ({@link Packages#forget}).
  *
  * <p>{@code dpi} is a monitor's effective DPI (96 at 100%); the display's
  * density follows ADR 0031 ({@link DisplaySpec#densityDpi}). The task lines
@@ -319,6 +323,13 @@ public final class Control {
         }
     }
 
+    private volatile java.util.function.Consumer<String> mPackageFiles = pkg -> {};
+
+    /** {@code forget} drops what was read from a package's APKs. */
+    public void setPackageFilesListener(java.util.function.Consumer<String> forget) {
+        mPackageFiles = forget;
+    }
+
     /** Applies {@code package-reset}: the services forget the package; the reply line. */
     String resetPackage(String packageName, boolean removed) {
         List<PackageListener> ls;
@@ -572,7 +583,20 @@ public final class Control {
             if (w.length != 3 || !(w[2].equals("cleared") || w[2].equals("removed"))) {
                 return false;
             }
-            reply(resetPackage(w[1], w[2].equals("removed")));
+            String dropped = resetPackage(w[1], w[2].equals("removed"));
+            if (w[2].equals("removed")) {
+                mPackageFiles.accept(w[1]);
+            }
+            reply(dropped);
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("package-changed")) {
+            // Outside the lock too: Packages asks this class for packages
+            // under its own.
+            if (w.length != 2) {
+                return false;
+            }
+            mPackageFiles.accept(w[1]);
             return true;
         }
         if (w.length > 0 && w[0].equals("process-exit")) {

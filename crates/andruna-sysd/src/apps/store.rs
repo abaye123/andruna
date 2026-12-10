@@ -129,6 +129,13 @@ pub trait PackageStore: Send + Sync {
         Vec::new()
     }
 
+    /// Whether the package is only part of an app, installed by an
+    /// earlier release without the splits it requires. The default: no.
+    fn lacks_required_splits(&self, package: &str) -> bool {
+        let _ = package;
+        false
+    }
+
     /// Changes the package's runtime permission state; `f` returns
     /// whether it changed anything. The default: unsupported.
     fn update_runtime(
@@ -484,6 +491,10 @@ impl PackageStore for DatabaseStore {
             requested: r.permissions,
             state: r.runtime,
         })
+    }
+
+    fn lacks_required_splits(&self, package: &str) -> bool {
+        self.db.lacks_required_splits(package)
     }
 
     fn signers(&self, package: &str) -> Vec<String> {
