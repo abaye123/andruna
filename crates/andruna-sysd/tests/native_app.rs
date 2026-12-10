@@ -305,12 +305,11 @@ fn run_case(
     sm_cfg: &ServiceManagerConfig,
     log_file: &Path,
 ) {
+    // Cases share packages: the directory and the pipe are the case's own.
+    let tag = case.name().replace(' ', "-");
     // Inside the build tree, never outside the repository.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "andruna-sysd-native-{}-{}",
-        case.package,
-        std::process::id()
-    ));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("andruna-sysd-native-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let layout = Layout::new(root.clone());
@@ -320,8 +319,7 @@ fn run_case(
     common::stage_graphics(system, &config.exe);
 
     let binder = Binder::start(&format!(
-        r"\\.\pipe\Andruna.binder.native.{}.{}",
-        case.package,
+        r"\\.\pipe\Andruna.binder.native.{tag}.{}",
         std::process::id()
     ))
     .unwrap();
