@@ -36,6 +36,7 @@ public final class SystemServer {
             throw new IllegalStateException("sysd sent no display line");
         }
         Packages packages = new Packages(control);
+        control.setPackageFilesListener(packages::forget);
         // Component enabled states apps set, kept across runs in the
         // system server's data, forgotten when the package is uninstalled.
         packages.setComponentStates(new ComponentStates(new java.io.File(

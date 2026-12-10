@@ -56,6 +56,16 @@ libraries in the APK, and the class loader's path names
   load in the class loader's namespace like any other and run through the
   arm64 translator (ADR 0118: the linker hands aarch64 objects to
   andruna-xlate); no native bridge is reported, none is needed.
+- **Splits (amended 2026-12-10).** The system server parses a package's
+  code directory, the base APK with every installed split, not `base.apk`
+  alone. Until 0.1.0-alpha.3 it parsed only the base, so the splits andruna-pkg
+  installed were invisible: an app whose libraries are in its ABI config
+  split got `primaryCpuAbi` null, `nativeLibraryDir` `lib/x86_64` whatever
+  the ABI, and no `split_config.<abi>.apk!/lib/<abi>` on its class
+  loader's path. The split's libraries were then not found when they were
+  mapped from the APK or were arm64. What the system server read from a
+  package's APKs is dropped when sysd installs, updates or removes it (the
+  `package-changed` and `package-reset` control lines).
 
 ## Consequences
 - An app's JNI libraries load with their dependencies, isolated from the
@@ -80,4 +90,5 @@ libraries in the APK, and the class loader's path names
   dependencies from the namespace's directory, isolation, links, the
   global group, `dlopen` in the caller's namespace, a library path inside
   a zip); `crates/andruna-sysd/tests/native_app.rs` with the test APKs of
-  `tests/native-app` (extracted and mapped from the APK).
+  `tests/native-app` (extracted and mapped from the APK, and as a base
+  APK with an ABI config split).

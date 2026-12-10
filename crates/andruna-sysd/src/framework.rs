@@ -842,6 +842,12 @@ pub fn package_reset_line(package: &str, removed: bool) -> String {
     format!("package-reset {package} {how}\n")
 }
 
+/// The control line telling the services that `package`'s APKs were
+/// installed or replaced: what was read from the old ones is dropped.
+pub fn package_changed_line(package: &str) -> String {
+    format!("package-changed {package}\n")
+}
+
 /// Andruna's curated installer list (ADR 0174), shipped inside each
 /// release; the system server reads it from the `installer-list` line.
 pub const INSTALLER_ALLOWLIST: &str = include_str!("../../../installer-allowlist.json");
@@ -1672,6 +1678,11 @@ impl SystemServer {
         self.send(&package_reset_line(package, removed))
     }
 
+    /// Tells the services that `package` was installed or updated.
+    pub fn package_changed(&self, package: &str) -> io::Result<()> {
+        self.send(&package_changed_line(package))
+    }
+
     /// Waits for the system server's answer to [`Self::reset_package`]:
     /// what it dropped, as `kind=count` words.
     pub fn wait_package_reset(&self, package: &str, timeout: Duration) -> Option<String> {
@@ -2194,6 +2205,7 @@ mod tests {
             package_reset_line("a.b", true),
             "package-reset a.b removed\n"
         );
+        assert_eq!(package_changed_line("a.b"), "package-changed a.b\n");
         assert_eq!(
             parse_reply("@andruna package-reset a.b alarms=1 notifications=2"),
             Some(Reply::PackageReset {
