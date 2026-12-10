@@ -105,7 +105,7 @@ final class ConfirmCredential {
             }
             t.addTransactionItem(new ResumeActivityItem(source.token, false /* isForward */,
                     false /* shouldSendCompatFakeFocus */));
-            source.app.scheduleTransaction(t);
+            source.life.send(() -> source.app.scheduleTransaction(t));
         } catch (RemoteException e) {
             Slog.w(TAG, "the activity is gone: " + e.getMessage());
         }

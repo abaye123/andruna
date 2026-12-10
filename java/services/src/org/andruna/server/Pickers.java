@@ -165,7 +165,7 @@ public final class Pickers {
             ClientTransaction t = new ClientTransaction(r.app);
             t.addTransactionItem(new ActivityResultItem(r.token, Collections.singletonList(
                     new ResultInfo(resultWho, requestCode, code, data))));
-            r.app.scheduleTransaction(t);
+            r.life.send(() -> r.app.scheduleTransaction(t));
         } catch (RemoteException e) {
             Slog.w(TAG, "the activity is gone: " + e.getMessage());
         }
