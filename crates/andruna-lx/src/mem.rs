@@ -2382,6 +2382,30 @@ mod tests {
         munmap(alt, MIB).unwrap();
     }
 
+    /// A thread whose page is discarded and committed again by others each
+    /// time before it looks goes on trying; one whose page faults while
+    /// nothing changes does not.
+    #[test]
+    fn a_page_discarded_again_and_again_is_not_a_real_fault() {
+        use super::lazy::{Access, Touch, fault};
+        let a = global(2 * MIB, RW, ANON);
+        for i in 0..50 {
+            madvise(a, 2 * MIB, MADV_DONTNEED).unwrap();
+            // Another thread's first touch, then this thread's fault, which
+            // happened before it.
+            assert_eq!(fault(a, Access::Write), Touch::Ready);
+            assert_eq!(fault(a, Access::Write), Touch::Ready, "round {i}");
+        }
+        // Tests on other threads change lazy memory too: look for a run
+        // without such a change.
+        let gives_up = (0..1000).any(|_| (0..5).any(|_| fault(a, Access::Write) == Touch::NotLazy));
+        assert!(
+            gives_up,
+            "an access that cannot succeed is retried for ever"
+        );
+        munmap(a, 2 * MIB).unwrap();
+    }
+
     /// The cost of first touches against memory committed when mapped:
     /// maps 256 MiB, writes every page, discards it, writes it again, as
     /// a collector filling and freeing regions does. Run with
