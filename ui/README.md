@@ -32,16 +32,33 @@ line to the running instance and exits.
 | --- | --- |
 | (none), `--page library` | The library |
 | `--page settings`, `--page notices`, `--page diagnostics` | That page |
+| `--page updates` | Settings, at its updates |
 | `--app <package>` | The page of one installed app |
 | `--diagnostics <package>` | Diagnostics with that app selected (the crash dialog's "Send report") |
 | `--install <file>`, or a package file alone | The install dialog (the `.apk` file association) |
 | `--background` | No window: only the notification bridge and the system dialogs |
+| `--may-update` | Exits with 10 while the manager's window or an app is open, else 0 (the installer of a waiting update) |
 | `--unregister` | Removes the Windows notification registration and exits (the uninstaller) |
 
 Without a window the manager keeps running while sysd runs, and exits when
 sysd is gone and no system dialog is open
 ([ADR 0033](../docs/decisions/0033-manager-notification-bridge.md)).
 andruna-launch starts it with `--background` after it started an app.
+
+## Updates
+
+`src/Andruna.Manager.Core/Updates/` ([ADR 0193](../docs/decisions/0193-automatic-updates.md)):
+`UpdateService` is the whole state machine and keeps its state in
+`%LOCALAPPDATA%\Andruna\updates`; `UpdateHttp` is the network,
+`InstallerVerifier` decides what may run, `InstalledWork` what is open. In
+the WinUI app `Notifications/UpdatePresenter` runs it for the life of the
+process and `UpdateWindow` asks its questions. A build that was not
+installed does not update itself. To try it, a Debug build reads
+`ANDRUNA_UPDATE_RELEASES` (a release list on the loopback address, as
+GitHub's API writes it) and `ANDRUNA_UPDATE_SIGNER`
+(`<SHA-1 thumbprint>:<SHA-256>` of the certificate); the installer files
+must be under `/download/` of the same server. The tests do this with a
+server and signed stand-in installers of their own (`UpdateTestTools.cs`).
 
 ## Pages
 

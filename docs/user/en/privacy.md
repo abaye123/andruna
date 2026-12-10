@@ -51,10 +51,18 @@
   on in microG's own settings (**Open microG settings** on the Google
   page). Andruna itself (the Andruna app and the Andruna service) sends
   nothing to Google.
-- **No other connections of its own**, except the ones you start yourself.
-  The Andruna app and the Andruna service do not connect to the internet:
-  no update checks, no advertising. (This version has no automatic
-  updates.) The exceptions:
+- **Update checks, which you can turn off.** Versions after 0.1.0-alpha.3
+  look for a newer version when the Andruna app starts and about once a
+  day while it runs. The Andruna app asks GitHub for the public list of
+  Andruna's releases. The request says only that it comes from Andruna's
+  updater: no version, no identifier, nothing about you, your PC or your
+  apps. GitHub sees your internet address, as for any visitor. The
+  installer itself is downloaded from GitHub only after you agreed to that
+  version. To stop the checks, turn off **Check for updates automatically**
+  in Settings; then Andruna asks GitHub only when you choose **Check now**,
+  or to finish a download you agreed to.
+- **No other connections of its own**, except the ones you start yourself:
+  no advertising. The exceptions:
   - When you choose a location by hand and open the map, the Andruna app
     loads the map's pictures from OpenStreetMap while you look at it, so
     OpenStreetMap sees your internet address and the area you look at.
@@ -101,7 +109,9 @@ anything that sends data would be off until you turn it on. There are
 two exceptions: the report above, decided so that Andruna can learn
 which apps need the setting and add them to its list for everyone; and
 microG, on by default since 0.1.0-alpha.3 so that apps that need
-Google's services work without any setting (ADR 0182).
+Google's services work without any setting (ADR 0182). The update check
+sends no data about you, but it is a connection that earlier versions did
+not make.
 If a later version adds anything else that sends data, this page will say
 exactly what is sent.
 
@@ -151,14 +161,15 @@ nothing to set up.
 
 <!-- Sources: no HTTP or socket client in crates/andruna-sysd/src (the
 only network code is crates/andruna-lx/src/inet, the sockets of guest
-apps); the manager's only HTTP client is
+apps); the manager's HTTP clients are
+ui/src/Andruna.Manager.Core/Updates/UpdateHttp.cs (ADR 0193; what a request
+carries: UpdateServiceTests.Requests_CarryNothingAboutTheUser) and
 ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs ReportClient, used
-only by the Send button of the review dialog (ADR 0161; the worker:
+by the Send button of the review dialog (ADR 0161; the worker:
 services/report-worker, rate limit keys in src/report.js rateLimits); the
 automatic installer report: ADR 0174 and docs/spec/06-compatibility-policy.md
 "Installer of record set by the user" (worker POST /installer, the
-manager's queue of at most 3 attempts); docs/spec/01-product.md M-5 (telemetry off by default); self-update:
-roadmap phase 8; Google services: roadmap phase 7, docs/spec/07-google-services.md
+manager's queue of at most 3 attempts); docs/spec/01-product.md M-5 (telemetry off by default); Google services: roadmap phase 7, docs/spec/07-google-services.md
 (microG on by default and what it sends without an account: ADR 0182, crates/andruna-sysd/src/checkin.rs,
 not yet captured on the wire, docs/plan/quality-debt.md;
 sign-in page: ADR 0180; the account store in sysd, encrypted with DPAPI: ADR 0181;

@@ -29,9 +29,37 @@ For administrators: `/S` installs silently.
 
 ## Update to a newer version
 
-Run the newer installer. It closes Andruna and the apps running in it,
-replaces the program files and keeps your installed apps and their data.
-This version does not update itself.
+Versions after 0.1.0-alpha.3 update themselves:
+
+1. Andruna looks for a newer version when it starts and about once a day.
+   When there is one, a message shows its version, what is new and the
+   size of the download (about 400 MB). Nothing is downloaded before you
+   choose **Download**. **Later** asks again in a day or more, **Skip this
+   version** does not ask about it again; you find it in Settings either
+   way.
+2. The download runs in the background. Settings, Updates shows how far it
+   is, with **Pause** and **Cancel the download**. If you close Andruna or
+   restart the PC, it continues from the same place the next time Andruna
+   starts. On a metered connection it waits, unless you agreed to use it.
+3. Andruna checks that the file is complete and signed by the project, and
+   asks when to install it:
+   - **Update now** closes Andruna and opens it again after the update. If
+     apps are open, Andruna asks before it closes them.
+   - **Update when Andruna closes** installs the update once the Andruna
+     app and all apps are closed. It never closes an app, also not one
+     that plays music without a window.
+
+Your apps and their data stay. If a file is in use or something else goes
+wrong, the version you had stays and Andruna tells you so at its next
+start.
+
+In Settings, Updates you can turn off the automatic check, turn off the
+installation when Andruna closes, and choose **Check now**.
+
+**Version 0.1.0-alpha.3 and earlier cannot update themselves.** From them,
+and whenever you prefer it, download the newer installer and run it. It
+closes Andruna and the apps running in it, replaces the program files and
+keeps your installed apps and their data.
 
 ## Uninstall
 
@@ -58,6 +86,7 @@ library.
 (--prepare-runtime, failure does not fail the install, sysd repeats it);
 installer/lang/en-US.nsh (FinishRun, PreparingRuntime, RemoveDataQuestion);
 installer/andruna.nsi (MB_DEFBUTTON2, /SD IDNO: default keeps data);
+updates: ADR 0193, tests/installer/run.ps1;
 docs/plan/phase4/e2e.md steps 1, 7, 8 and "Not done / not verified"
 (reinstall). Signing certificate: installer/README.md "Signing". The SHA-256
 on the release page is an item of docs/release/preview-checklist.md. -->
