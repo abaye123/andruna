@@ -476,8 +476,10 @@ fn camera_is_asked_for_and_captured_through_sysd() {
     );
     assert_eq!(cameras.opened(), opened + 3);
     let log = std::fs::read_to_string(&log_file).unwrap().split_off(start);
-    assert_eq!(log.matches("event=camera_opened").count(), 5, "{log}");
+    // Three for the probe, then each camera again at the default size and at
+    // the preview size the app sets.
+    assert_eq!(log.matches("event=camera_opened").count(), 7, "{log}");
     assert_eq!(log.matches("event=camera_not_started").count(), 2);
-    assert_eq!(log.matches("event=camera_closed").count(), 5);
+    assert_eq!(log.matches("event=camera_closed").count(), 7);
     assert_eq!(log.matches("event=camera_started").count(), 0);
 }
