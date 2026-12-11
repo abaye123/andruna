@@ -185,7 +185,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 // or the first match in the named package).
                 ComponentName cn = resolveService(intent, null);
                 if (cn == null) {
-                    Slog.w(TAG, "pending intent " + intent + " of " + s.packageName
+                    Slog.w(TAG, "pending intent " + Links.describe(intent) + " of " + s.packageName
                             + ": no service");
                     return ActivityManager.START_INTENT_NOT_RESOLVED;
                 }

@@ -402,6 +402,9 @@ impl Context {
             Request::SetInstallerSource { package, choice } => {
                 crate::installer_source::handle(self, &package, Some(choice))
             }
+            Request::GetAppLinks { .. }
+            | Request::SetAppLinks { .. }
+            | Request::OpenLink { .. } => crate::links::handle(self, req, peer_pid),
             Request::GetGoogleAccount => self.google(peer_pid, |g| Ok(g.state())),
             Request::BeginGoogleSignIn => self.google(peer_pid, |g| Ok(g.begin_sign_in())),
             Request::CancelGoogleSignIn => self.google(peer_pid, |g| Ok(g.cancel_sign_in())),

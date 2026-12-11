@@ -13,8 +13,9 @@ use windows::Win32::System::Threading::{
     CreateEventW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, WaitForMultipleObjects,
 };
 use windows::Win32::UI::Controls::{
-    TASKDIALOG_FLAGS, TASKDIALOGCONFIG, TD_ERROR_ICON, TD_WARNING_ICON, TDCBF_CLOSE_BUTTON,
-    TDCBF_NO_BUTTON, TDCBF_YES_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION, TDF_RTL_LAYOUT,
+    TASKDIALOG_BUTTON, TASKDIALOG_FLAGS, TASKDIALOGCONFIG, TD_ERROR_ICON, TD_WARNING_ICON,
+    TDCBF_CANCEL_BUTTON, TDCBF_CLOSE_BUTTON, TDCBF_NO_BUTTON, TDCBF_YES_BUTTON,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_RTL_LAYOUT, TDF_USE_COMMAND_LINKS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_RIGHT, MB_RTLREADING,
@@ -306,4 +307,61 @@ pub fn confirm(
         yes: r == IDYES,
         checked: true,
     }
+}
+
+/// Lets the user pick one of `choices` (a task dialog with a button for
+/// each); `None` when the dialog was closed or cannot be shown.
+pub fn choose(title: &str, instruction: &str, choices: &[&str], rtl: bool) -> Option<usize> {
+    /// Above the ids of the common buttons.
+    const FIRST_ID: i32 = 1000;
+    let title_w = wide(title);
+    let instruction_w = wide(instruction);
+    // A line break would start a command link's note.
+    let texts: Vec<Vec<u16>> = choices
+        .iter()
+        .map(|c| wide(&c.replace(['\r', '\n'], " ")))
+        .collect();
+    let buttons: Vec<TASKDIALOG_BUTTON> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| TASKDIALOG_BUTTON {
+            nButtonID: FIRST_ID + i as i32,
+            pszButtonText: PCWSTR(t.as_ptr()),
+        })
+        .collect();
+    let mut button = 0i32;
+    // SAFETY: as in `show_error`; the buttons and their texts live until
+    // the call returns, and the out pointer is a valid local.
+    let shown = unsafe {
+        LoadLibraryW(w!("comctl32.dll"))
+            .ok()
+            .and_then(|m| GetProcAddress(m, s!("TaskDialogIndirect")))
+            .map(|f| {
+                let f: TaskDialogIndirectFn = std::mem::transmute(f);
+                let mut flags = TDF_ALLOW_DIALOG_CANCELLATION.0 | TDF_USE_COMMAND_LINKS.0;
+                if rtl {
+                    flags |= TDF_RTL_LAYOUT.0;
+                }
+                let cfg = TASKDIALOGCONFIG {
+                    cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+                    dwFlags: TASKDIALOG_FLAGS(flags),
+                    dwCommonButtons: TDCBF_CANCEL_BUTTON,
+                    pszWindowTitle: PCWSTR(title_w.as_ptr()),
+                    pszMainInstruction: PCWSTR(instruction_w.as_ptr()),
+                    cButtons: buttons.len() as u32,
+                    pButtons: buttons.as_ptr(),
+                    ..Default::default()
+                };
+                f(
+                    &cfg,
+                    &mut button,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+                .is_ok()
+            })
+            .unwrap_or(false)
+    };
+    let index = usize::try_from(button - FIRST_ID).ok()?;
+    (shown && index < choices.len()).then_some(index)
 }

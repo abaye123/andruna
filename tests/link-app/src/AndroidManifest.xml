@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.links">
+    <application android:label="Links" android:hasCode="true"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <activity android:name=".HomeActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- As sign-in libraries do it: the redirect is taken by an exported
+             activity, which hands it to the one that opened the browser. -->
+        <activity android:name=".SigninActivity" android:launchMode="singleTask" />
+        <activity android:name=".RedirectActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="org.andruna.links.test" android:host="oauth" />
+            </intent-filter>
+        </activity>
+        <!-- An app whose own screen takes the link. -->
+        <activity android:name=".DirectActivity" android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="org.andruna.links.test" android:host="direct" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="org.andruna.links.taken" />
+            </intent-filter>
+        </activity>
+        <!-- Not for links from outside: without BROWSABLE, not exported, with
+             a permission. -->
+        <activity android:name=".HiddenActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="org.andruna.links.test" android:host="hidden" />
+                <data android:scheme="org.andruna.links.hidden" />
+            </intent-filter>
+        </activity>
+        <activity-alias android:name=".Private" android:targetActivity=".HiddenActivity"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="org.andruna.links.test" android:host="private" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".Guarded" android:targetActivity=".HiddenActivity"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="org.andruna.links.test" android:host="guarded" />
+            </intent-filter>
+        </activity-alias>
+        <!-- Enabled by the app when it wants it. -->
+        <activity-alias android:name=".Later" android:targetActivity=".DirectActivity"
+            android:exported="true" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="org.andruna.links.later" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+</manifest>

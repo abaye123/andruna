@@ -110,6 +110,8 @@ pub struct Inspection {
     /// A 256 px PNG of the icon in `cache\inspect\`.
     pub icon_png: Option<PathBuf>,
     pub installed_version_code: Option<u64>,
+    /// The activities a browser may open with a link (ADR 0199).
+    pub links: Vec<crate::links::LinkActivity>,
 }
 
 /// What [`Store::install`] reports.
@@ -319,6 +321,7 @@ struct Presentation {
     icon: std::result::Result<icon::Icon, String>,
     starting: crate::theme::StartingWindow,
     splash_icon: Option<icon::Icon>,
+    links: Vec<crate::links::LinkActivity>,
 }
 
 fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presentation> {
@@ -352,6 +355,7 @@ fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presen
         activity_labels,
         icon,
         splash_icon,
+        links: crate::links::link_activities(m, table.as_ref()),
     })
 }
 
@@ -616,6 +620,32 @@ impl Store {
         written
     }
 
+    /// Records the link activities (ADR 0199) of every package installed
+    /// before they were recorded; returns how many. A package whose APK
+    /// cannot be read is tried again at the next start.
+    pub fn write_missing_links(&self) -> usize {
+        let mut written = 0;
+        for r in self.list().into_iter().filter(|r| r.links.is_none()) {
+            let Ok(links) = crate::links::of_apk(&self.app_dir(&r.package).join("base.apk")) else {
+                continue;
+            };
+            let mut db = self.lock();
+            // Installed again or removed meanwhile: its own record counts.
+            let Some(mut rec) = db
+                .get(&r.package)
+                .filter(|n| n.links.is_none() && n.updated_ms == r.updated_ms)
+                .cloned()
+            else {
+                continue;
+            };
+            rec.links = Some(links);
+            if db.put(rec).is_ok() {
+                written += 1;
+            }
+        }
+        written
+    }
+
     /// The installed packages, sorted by name.
     pub fn list(&self) -> Vec<PackageRecord> {
         self.lock().packages().cloned().collect()
@@ -689,6 +719,7 @@ impl Store {
                 label,
                 icon_png,
                 installed_version_code,
+                links: pres.links,
             })
         })();
         // The staged copies are not needed once parsed; the icon stays
@@ -977,6 +1008,7 @@ impl Store {
             runtime: old.as_ref().map(|o| o.runtime.clone()).unwrap_or_default(),
             // Once Andruna's, an update by the user keeps it so.
             system: system || old.as_ref().is_some_and(|o| o.system),
+            links: Some(pres.links.clone()),
         };
         rec.runtime.retain_requested(&rec.permissions);
         t.mark("record");

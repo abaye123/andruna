@@ -28,6 +28,39 @@ public sealed record InstallerSourceInfo(InstallerChoice Choice, bool Listed, ul
     public string FirstSigner => Signers.Split(',', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
 }
 
+/// <summary>Whether links in the browser may open an app (proto/links.rs, ADR 0199).</summary>
+public enum LinkChoice : byte
+{
+    /// <summary>The user was not asked yet: they do not.</summary>
+    Undecided = 0,
+    On = 1,
+    Off = 2,
+}
+
+/// <summary>What Windows does with the links of a scheme.</summary>
+public enum LinkState : byte
+{
+    /// <summary>They do not open the app.</summary>
+    Off = 0,
+
+    /// <summary>They open the app.</summary>
+    Registered = 1,
+
+    /// <summary>Windows or another program has them; Andruna leaves them alone.</summary>
+    Taken = 2,
+}
+
+/// <summary>One URI scheme of an app's links.</summary>
+public sealed record AppLink(string Scheme, LinkState State);
+
+/// <summary>Body of the AppLinks response (0x8090): the user's choice and the app's schemes.</summary>
+public sealed record AppLinksInfo(LinkChoice Choice, IReadOnlyList<AppLink> Links)
+{
+    public bool Equals(AppLinksInfo? other) => other is not null && Choice == other.Choice && Links.SequenceEqual(other.Links);
+
+    public override int GetHashCode() => Links.Count;
+}
+
 /// <summary>Body of the Status response (kind 0x8002).</summary>
 public sealed record SysdStatus(
     uint Pid,
@@ -79,12 +112,17 @@ public sealed record PackageDetails(
     IReadOnlyList<string> NativeAbis,
     string SelectedAbi,
     ulong InstalledVersionCode,
-    string IconPngPath)
+    string IconPngPath,
+    IReadOnlyList<string>? LinkSchemes = null)
 {
+    /// <summary>The URI schemes of links in a browser that can open the app (ADR 0199).</summary>
+    public IReadOnlyList<string> Links => LinkSchemes ?? [];
+
     public bool Equals(PackageDetails? other) => other is not null &&
         (Package, VersionCode, VersionName, Label, MinSdk, TargetSdk, SignerSha256, SignatureScheme, SelectedAbi, InstalledVersionCode, IconPngPath) ==
         (other.Package, other.VersionCode, other.VersionName, other.Label, other.MinSdk, other.TargetSdk, other.SignerSha256, other.SignatureScheme, other.SelectedAbi, other.InstalledVersionCode, other.IconPngPath) &&
-        Permissions.SequenceEqual(other.Permissions) && NativeAbis.SequenceEqual(other.NativeAbis);
+        Permissions.SequenceEqual(other.Permissions) && NativeAbis.SequenceEqual(other.NativeAbis) &&
+        Links.SequenceEqual(other.Links);
 
     public override int GetHashCode() => Package.GetHashCode(StringComparison.Ordinal);
 }

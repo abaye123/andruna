@@ -191,6 +191,8 @@ public final class SystemServer {
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);
         s.put(ActivityManagerService.NAME, am);
+        // Links from Windows to apps (ADR 0199).
+        control.setLinks(new Links(packages, atm::startByUser));
         // Windows' proxy changes reach running apps (ADR 0148).
         Control.setProxyListener(() -> {
             connectivity.proxyChanged();

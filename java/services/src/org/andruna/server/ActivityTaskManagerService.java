@@ -554,7 +554,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 }
                 if (r == ActivityManager.START_INTENT_NOT_RESOLVED) {
                     Missing.count(s.uid, NAME + ".startActivity");
-                    Slog.w(TAG, "startActivity " + describe(s.intent) + " from " + s.packageName
+                    Slog.w(TAG, "startActivity " + Links.describe(s.intent) + " from " + s.packageName
                             + ": no activity");
                 }
                 if (r != ActivityManager.START_SUCCESS) {
@@ -565,7 +565,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             if (!allowed(last)) {
                 // Android blocks these the same way: no exception, nothing
                 // started.
-                Slog.w(TAG, "startActivity " + describe(last.intent) + " from "
+                Slog.w(TAG, "startActivity " + Links.describe(last.intent) + " from "
                         + last.packageName
                         + " in the background: not started");
                 cancelResult(last);
@@ -615,7 +615,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                         != android.content.pm.PackageManager.PERMISSION_GRANTED
                                 ? "it requires " + a.permission : null;
         if (denied != null) {
-            denied = "Permission Denial: starting " + describe(s.intent) + " from "
+            denied = "Permission Denial: starting " + Links.describe(s.intent) + " from "
                     + s.packageName
                     + " (uid " + s.uid + "): " + denied;
             if (s.origin == Origin.APP) {
@@ -626,19 +626,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             return ActivityManager.START_PERMISSION_DENIED;
         }
         return ActivityManager.START_SUCCESS;
-    }
-
-    /** {@code intent} for the log: of its data only the scheme, as it may hold a secret. */
-    private static String describe(Intent intent) {
-        if (intent == null) {
-            return "without an intent";
-        }
-        return "{" + intent.getAction()
-                + (intent.getScheme() != null ? " " + intent.getScheme() + ":..." : "")
-                + (intent.getType() != null ? " " + intent.getType() : "")
-                + (intent.getComponent() != null
-                        ? " " + intent.getComponent().flattenToShortString()
-                        : intent.getPackage() != null ? " in " + intent.getPackage() : "") + "}";
     }
 
     /** The one exported activity of other apps that handles {@code s}, or null. */

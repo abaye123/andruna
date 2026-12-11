@@ -78,6 +78,11 @@ pub struct PackageRecord {
     /// keeps it a system package.
     #[serde(default)]
     pub system: bool,
+    /// The activities a browser may open and their URI schemes (ADR 0199);
+    /// `None` for a package installed before they were recorded
+    /// ([`crate::store::Store::write_missing_links`]).
+    #[serde(default)]
+    pub links: Option<Vec<crate::links::LinkActivity>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -224,6 +229,7 @@ pub(crate) mod tests {
             uninstall_key: None,
             runtime: Default::default(),
             system: false,
+            links: None,
         }
     }
 

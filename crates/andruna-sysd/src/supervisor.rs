@@ -62,6 +62,10 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(3);
 /// for the system server to write their exit records, each.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 
+/// How long the system server may take to find a link's activity and give
+/// the link to it.
+const LINK_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// A failed supervision request: the protocol error code and a message.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -115,6 +119,8 @@ pub struct Supervisor {
     keystore: Arc<crate::keystore::KeystoreService>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
     uri_handoff: Arc<crate::uri::UriHandoff>,
+    /// The links Windows hands to apps (ADR 0199), set by sysd's start.
+    app_links: std::sync::OnceLock<Arc<crate::links::AppLinks>>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
     /// Windows' media controls of the packages' sessions (ADR 0133).
@@ -233,11 +239,17 @@ pub struct StartOrigin<'a> {
     pub client_pid: Option<u32>,
 }
 
-/// The [`StartOrigin`] source of a start the system server asked for: it
-/// has the activity already.
+/// The [`StartOrigin`] source of a start the system server asked for.
 const PENDING_INTENT: &str = "pending_intent";
+/// The [`StartOrigin`] source of a link from Windows (ADR 0199).
+pub(crate) const OPEN_LINK: &str = "OpenLink";
 
 impl<'a> StartOrigin<'a> {
+    /// Whether the activity waits in the system server for the process.
+    fn server_has_activity(&self) -> bool {
+        [PENDING_INTENT, OPEN_LINK].contains(&self.source)
+    }
+
     pub fn new(source: &'a str) -> Self {
         Self {
             source,
@@ -322,6 +334,7 @@ impl Supervisor {
             )),
             clipboard_wired: Once::new(),
             uri_handoff: Arc::new(crate::uri::UriHandoff::default()),
+            app_links: std::sync::OnceLock::new(),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
                 layout_root.clone(),
             )),
@@ -1177,6 +1190,12 @@ impl Supervisor {
                             sup.windows.close_package(&package, Some(pid));
                         }
                     }
+                    framework::Request::ComponentsChanged { package } => {
+                        info!("components_changed", package = package);
+                        if let Some(l) = sup.app_links() {
+                            l.reconcile();
+                        }
+                    }
                     framework::Request::Caption { package, color } => {
                         sup.windows.set_app_color(&package, color);
                     }
@@ -1331,6 +1350,52 @@ impl Supervisor {
         &self.keystore
     }
 
+    /// Sets up the links from Windows to apps (once, at sysd's start).
+    pub fn set_app_links(&self, links: Arc<crate::links::AppLinks>) {
+        let _ = self.app_links.set(links);
+    }
+
+    pub fn app_links(&self) -> Option<Arc<crate::links::AppLinks>> {
+        self.app_links.get().cloned()
+    }
+
+    /// Gives a link from Windows (ADR 0199; `uri` is checked) to the
+    /// activity of one of `packages` that takes it. A running app gets it
+    /// as Android delivers it, and its window comes to the front; else the
+    /// app starts with that activity. The system server starts first when
+    /// it does not run.
+    pub fn open_link(
+        self: &Arc<Self>,
+        packages: &[String],
+        uri: &str,
+        origin: &StartOrigin<'_>,
+    ) -> Result<crate::links::LinkAnswer, Failure> {
+        use crate::links::LinkAnswer;
+        self.wait_startup(framework::SYSTEM_PACKAGE)?;
+        let fw = self
+            .framework()
+            .ok_or_else(|| Failure::new(ErrorCode::HostStartFailed, "the framework is missing"))?;
+        let server = {
+            let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            self.ensure_system_server(&fw)?
+        };
+        let answer = server
+            .open_link(packages, uri, LINK_TIMEOUT)
+            .map_err(|e| Failure::new(ErrorCode::Internal, e))?;
+        match &answer {
+            LinkAnswer::Delivered { package } => {
+                if let Err(e) = self.focus(package) {
+                    info!("link_not_focused", package = package, reason = e.message);
+                }
+            }
+            LinkAnswer::Start { package, activity } => {
+                self.start_from(package, Some(activity), origin)?;
+            }
+            LinkAnswer::Choose(_) | LinkAnswer::Nobody => {}
+        }
+        Ok(answer)
+    }
+
     /// The URI handoff to Windows' handlers (ADR 0160).
     pub fn uri_handoff(&self) -> &Arc<crate::uri::UriHandoff> {
         &self.uri_handoff
@@ -1429,6 +1494,9 @@ impl Supervisor {
     /// at its start. A system server started later reads the new files
     /// anyway. Returns whether the package was announced.
     pub fn package_installed(&self, package: &str) -> bool {
+        if let Some(l) = self.app_links() {
+            l.reconcile();
+        }
         let Some(server) = self.system_server() else {
             return false;
         };
@@ -1834,7 +1902,7 @@ impl Supervisor {
         }
         let (pid, already_running) = self.start_with(package, activity, false)?;
         if already_running
-            && origin.source != PENDING_INTENT
+            && !origin.server_has_activity()
             && let Some(server) = self.system_server()
             && let Err(e) = server.open_activity(package, activity)
         {
