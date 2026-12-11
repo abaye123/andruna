@@ -36,6 +36,9 @@
 //! window-state <package> <task> <focused|visible|minimized>
 //!                                                     how Windows shows the task window (ADR 0187)
 //! close-request <package> <task>                      the user closed the task window (ADR 0187)
+//! start-activity <package> <activity|-> user          the user opened the running package (its start
+//!                                                     screen, or that activity; ADR 0187)
+//! notification-click <package> <id> <tag hex|->       the user clicked that notification (ADR 0187)
 //! process-exit <package> <pid> <seq> <code> <cause> <text|->
 //!                                                     an app process ended, and why (ADR 0187)
 //! start-failed <package> <reason...>                  a `start-process` or `start` was refused
@@ -93,11 +96,13 @@
 //! @andruna child-input-bind <package> <id> <surface> <left> <top> <width> <height> <flags hex>
 //!                                                     that window's frame, surface and input flags
 //! @andruna child-input-remove <package> <id>          that window is gone
-//! @andruna start <package> <activity>                 a pending intent starts an activity of a
-//!                                                     package whose process is not running (ADR 0104)
+//! @andruna start <package> <activity>                 an activity was started in a package without a
+//!                                                     window: start its process (ADR 0104, ADR 0187)
 //! @andruna kill-process <package> <pid> <idle|package-changed>
 //!                                                     end that process (ADR 0187): background work
 //!                                                     ended, or its enabled state changed
+//! @andruna focus <package> <task>                     an activity was started in a package whose window
+//!                                                     is open: bring it forward (ADR 0187)
 //! @andruna task-to-back <package> <task>              minimize the package's task window (ADR 0187)
 //! @andruna task-empty <package> <task> <pid>          the process has no activity left: close its
 //!                                                     window, keep the process (ADR 0187)
@@ -138,6 +143,12 @@
 //! the system server has the activities destroyed and answers with
 //! `task-empty` (after 2 s at the latest); sysd, which hid the window,
 //! then ends the process.
+//!
+//! Every start of an activity is decided by the system server (ADR 0187):
+//! sysd passes on what the user opened and what was clicked, and starts a
+//! process or brings a window forward when it is told to. Only a package
+//! without a process is started by sysd at once; its `launch` line then
+//! names the activity.
 //!
 //! `<task>` is 1, the package's one task window. After a `task-empty` that
 //! no `close-request` asked for, the process counts as one started for
@@ -422,6 +433,9 @@ pub enum Request {
     /// The title bar color of `package`'s resumed activity, 0xRRGGBB, or
     /// none (ADR 0166); the system server coalesces these.
     Caption { package: String, color: Option<u32> },
+    /// An activity was started in `package`, whose window is open: it comes
+    /// forward (ADR 0187).
+    Focus { package: String },
     /// `package`'s task moves to the back: its window is minimized (ADR 0187).
     TaskToBack { package: String },
     /// Process `pid` of `package` has no activity left: its window closes
@@ -794,19 +808,19 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 reason: reason.to_string(),
             }
         }
-        "task-to-back" | "task-empty" => {
+        "focus" | "task-to-back" | "task-empty" => {
             let package = w.next()?;
             if !andruna_ipc::is_valid_package_name(package) || w.next()? != ONLY_TASK {
                 return None;
             }
             let package = package.to_string();
-            Reply::Window(if kind == "task-empty" {
-                Request::TaskEmpty {
+            Reply::Window(match kind {
+                "task-empty" => Request::TaskEmpty {
                     package,
                     pid: w.next()?.parse().ok()?,
-                }
-            } else {
-                Request::TaskToBack { package }
+                },
+                "focus" => Request::Focus { package },
+                _ => Request::TaskToBack { package },
             })
         }
         "kill-process" => {
@@ -1009,6 +1023,26 @@ pub fn window_state_line(package: &str, state: crate::wm::TaskWindowState) -> St
 /// The control line saying the user closed a package's task window.
 pub fn close_request_line(package: &str) -> String {
     format!("close-request {package} {WINDOW_TASK}\n")
+}
+
+/// The control line saying the user opened `package` while it runs: its
+/// start screen, or `activity`.
+pub fn start_activity_line(package: &str, activity: Option<&str>) -> String {
+    format!(
+        "start-activity {package} {} user\n",
+        activity.unwrap_or("-")
+    )
+}
+
+/// The control line saying the user clicked a notification of `package`;
+/// the tag is encoded as in the `notify` line.
+pub fn notification_click_line(package: &str, id: i32, tag: &str) -> String {
+    let tag = if tag.is_empty() {
+        "-".to_string()
+    } else {
+        crate::cacerts::hex(tag.as_bytes())
+    };
+    format!("notification-click {package} {id} {tag}\n")
 }
 
 /// `left top width height`, a non-empty frame.
@@ -1818,6 +1852,17 @@ impl SystemServer {
         self.send(&close_request_line(package))
     }
 
+    /// The user opened `package`, which runs: its start screen, or
+    /// `activity`.
+    pub fn open_activity(&self, package: &str, activity: Option<&str>) -> io::Result<()> {
+        self.send(&start_activity_line(package, activity))
+    }
+
+    /// The user clicked the notification `id` with `tag` of `package`.
+    pub fn notification_clicked(&self, package: &str, id: i32, tag: &str) -> io::Result<()> {
+        self.send(&notification_click_line(package, id, tag))
+    }
+
     /// Describes a package (its uid, granted permissions, the permissions
     /// to show a rationale for and the special app accesses allowed).
     pub fn announce(
@@ -2219,6 +2264,26 @@ mod tests {
     }
 
     #[test]
+    fn opening_lines() {
+        assert_eq!(
+            start_activity_line("org.example.app", None),
+            "start-activity org.example.app - user\n"
+        );
+        assert_eq!(
+            start_activity_line("org.example.app", Some("org.example.app.Second")),
+            "start-activity org.example.app org.example.app.Second user\n"
+        );
+        assert_eq!(
+            notification_click_line("org.example.app", -5, "t 1"),
+            "notification-click org.example.app -5 742031\n"
+        );
+        assert_eq!(
+            notification_click_line("org.example.app", 7, ""),
+            "notification-click org.example.app 7 -\n"
+        );
+    }
+
+    #[test]
     fn link_replies() {
         use crate::links::LinkAnswer;
         let answer = |line: &str| match parse_reply(line) {
@@ -2258,6 +2323,12 @@ mod tests {
     #[test]
     fn task_replies() {
         assert_eq!(
+            parse_reply("@andruna focus org.example.app 1"),
+            Some(Reply::Window(Request::Focus {
+                package: "org.example.app".into(),
+            }))
+        );
+        assert_eq!(
             parse_reply("@andruna task-to-back org.example.app 1"),
             Some(Reply::Window(Request::TaskToBack {
                 package: "org.example.app".into(),
@@ -2271,6 +2342,10 @@ mod tests {
             }))
         );
         for bad in [
+            "@andruna focus org.example.app",
+            "@andruna focus org.example.app 2",
+            "@andruna focus ..\\x 1",
+            "@andruna focus a.b 1 extra",
             "@andruna task-to-back org.example.app",
             "@andruna task-to-back org.example.app 2",
             "@andruna task-to-back ..\\x 1",

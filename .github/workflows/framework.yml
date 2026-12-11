@@ -389,6 +389,23 @@ jobs:
             Where-Object FullName -like "*media-controls*" | Copy-Item -Destination out/tasks/media
           if ($code -ne 0) { throw "media controls test failed" }
 
+      # A browser's link back to the app, through andruna-launch (ADR 0199).
+      - name: Links
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force out/tasks/links | Out-Null
+          cargo build -p andruna-launch --release
+          if ($LASTEXITCODE -ne 0) { throw "andruna-launch was not built" }
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test links -- --nocapture *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/tasks/links/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -like "*sysd links*" | Copy-Item -Destination out/tasks/links
+          if ($code -ne 0) { throw "links test failed" }
+
       # How processes end, the window's close button among them (ADR 0187).
       - name: Exit records
         timeout-minutes: 15

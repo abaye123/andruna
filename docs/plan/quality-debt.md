@@ -357,11 +357,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   itself. Proper: reserve with placeholders the linker can split and map
   into, as it does for its own loads. (crates/andruna-linker/src/ext.rs,
   image.rs, dl.rs, ADR 0198)
-- **Activity stacks started at once** - `startActivities` starts only the
-  app's own activities, and of the flags only
-  `FLAG_ACTIVITY_CLEAR_TASK` on the first intent is honored. Proper: the
-  one start path of ADR 0187 (stage 3), with launch modes, `CLEAR_TOP`
-  and `REORDER_TO_FRONT`. (p3-app-scripts, ADR 0122)
 
 - **Synthetic input for test instances** - the app sweep's `InjectTouch`
   and `DumpViews` requests are answered only by a sysd started with
@@ -445,15 +440,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change notifications for power and storage, Windows' idle state. The
   network constraint follows Windows' changes (ADR 0188).
   (JobSchedulerService, p3-app-sweep-headless)
-- **Starting activities** - `startActivity` starts activities of the
-  caller's own package (component or intent filter, first match),
-  in the same task window, on one back stack per process (Tasks, ADR
-  0187 stages 1 and 2). Activities of other packages
-  start only for the implicit intents of ADR 0160, in windows of their
-  own and without a result. Choosers, launch modes and task flags are not
-  implemented. Proper: stages 3 and 4 of
-  [the activity and process model](activity-process-model.md).
-  (p3-app-sweep-headless, ADR 0187)
+- **No chooser** - an implicit intent that activities of several other
+  apps handle is not resolved (`ActivityNotFoundException`), nor is
+  `ACTION_CHOOSER`. Proper: stage 4 of
+  [the activity and process model](activity-process-model.md). (ADR 0187)
+- **Details of starting activities** - `allowTaskReparenting` and the
+  clearing on `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`
+  (`clearTaskOnLaunch`, `finishOnTaskLaunch`) are not followed, the options a
+  start carries (`ActivityOptions`: animations, the sender's opt-in to a
+  background start) are ignored, and `getLaunchedFromUid` and
+  `getLaunchedFromPackage` answer only activities of the same app, not
+  one the caller shares its identity with
+  (`setShareIdentityEnabled`). Proper: carry the options through
+  `ActivityTaskManagerService.Start`. (ActivityStarts, ADR 0187 stage 3)
 - **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
   metrics are ever collected locally (privacy review first). (startup audit)
 - **android.os.Debug** - `dumpNativeHeap`, `dumpNativeMallocInfo`,
@@ -776,6 +775,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Direct3D 11 device per window, whatever the dirty rectangle. Proper:
   upload the dirty rectangle into a persistent texture and copy it into
   the back buffer, on a shared device. (p3-surfaceview, ADR 0120)
+- **A TextureView's only frame can stay away** - once in four local runs of
+  `window_activity` on a busy PC the TextureView that SurfacesActivity
+  clears a single time through EGL14 showed the background for a minute;
+  the window's other surfaces were right. Cause not known. Proper: find
+  where the frame or its onFrameAvailable is lost.
+  (crates/andruna-sysd/tests/window_activity.rs, `surfaces_shown`)
 - **TextureView frames** - a SurfaceTexture's buffers are gralloc
   textures in the app process; HWUI imports each frame as an EGL image.
   `setOnFrameAvailableListener` works (TextureView needs it); frame rate
@@ -906,8 +911,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `Activity.setTaskDescription` is kept by the activity task service per
   package; its colors reach the title bar (ADR 0166), but its label and
   icon do not: the window's caption and taskbar entry keep the app's label
-  and icon. Calls are counted as
-  `activity_task.client.setTaskDescription.window`.
+  and icon.
   Proper: a sysd control line for the task's label and icon (PNG),
   applied with the compositor's `set_title` and `WM_SETICON`.
   (java/services ActivityClientController, p6-services-missing-calls)
@@ -1004,20 +1008,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   consent; a watch on the registry keys of taken schemes; for `https`
   nothing is known that does not see all of the user's browsing.
   (crates/andruna-sysd/src/links.rs)
-- **Launch modes in one task** (ADR 0199, ADR 0088) - `onNewIntent` follows
-  the launch mode, `SINGLE_TOP` and `CLEAR_TOP`; `startActivity` ignores
-  `FLAG_ACTIVITY_CLEAR_TASK`, `REORDER_TO_FRONT` and `NO_HISTORY`, a
-  `NEW_TASK` start of what is the task's root creates it again, and
-  `singleInstance` and other task affinities have no task of their own.
-  Proper: the one start path of ADR 0187 (stage 3), which takes over
-  `startOne` and `Tasks.reuse`. (java/services Tasks.java,
-  ActivityTaskManagerService.java)
 - **Handoff details** (ADR 0160, part A) - other apps' `https` filters
-  never win, as there is no domain verification (assetlinks.json); a
-  pending intent of a URI (a notification's content intent) is not handed
-  off; the denylist is a fixed list. Proper: domain verification through
-  sysd, the handoff in
-  `startPendingActivity`, and a denylist kept with Windows' own list of
+  never win, as there is no domain verification (assetlinks.json); the
+  denylist is a fixed list. Proper: domain verification through sysd, and
+  a denylist kept with Windows' own list of
   dangerous protocols. (java/services UriHandoff.java,
   crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
 
@@ -1223,6 +1217,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).
+- **A click on a notification from before a restart** - the active
+  notifications live in memory: a click on a Windows notification from
+  before the system server restarted opens the app, without the content
+  intent. Proper: keep what a click needs with the notification, as far as
+  its PendingIntent can be made again. (ADR 0187 stage 3)
+- **Pipes between apps** - a pipe or socket pair lives inside one process,
+  and Binder refuses to pass one (ADR 0025), so a provider that answers
+  with a pipe (`ContentProvider.openPipeHelper`,
+  `ParcelFileDescriptor.createPipe`) gives another app's reader a
+  FileNotFoundException; one that answers with a file works. Proper: a pipe
+  on a host object both processes have, made when an end is first passed.
+  (crates/andruna-lx/src/pipe.rs, crates/andruna-binder-device)
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read

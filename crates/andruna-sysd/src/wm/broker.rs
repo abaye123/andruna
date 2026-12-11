@@ -15,7 +15,10 @@
 //! anything else: its values ([`FromApp::validate`]), its order
 //! ([`Session`]), its window handle (a window of the app's own process,
 //! [`WindowCheck`], `GetWindowThreadProcessId`) and its rate (a token
-//! bucket per window, [`BUDGET_BURST`] and [`BUDGET_PER_SECOND`]).
+//! bucket per window, [`BUDGET_BURST`] and [`BUDGET_PER_SECOND`]). Over the
+//! rate, sysd reads the channel more slowly ([`Broker::pace`]): messages
+//! also pile up when sysd got no processor for a while, which is not the
+//! app's fault. One that goes on so for [`FLOOD_LIMIT`] is a violation.
 //! Placement files are written at most every [`PLACEMENT_INTERVAL`] and
 //! the location choice opens at most every [`LOCATION_CHOICE_INTERVAL`],
 //! whatever the app sends. Any refusal is a protocol violation: the window
@@ -55,6 +58,12 @@ pub const APP_MAIN_SURFACE: SurfaceId = SurfaceId(1);
 /// Messages a window may send at once, and per second after that.
 pub const BUDGET_BURST: f64 = 256.0;
 pub const BUDGET_PER_SECOND: f64 = 512.0;
+/// A window over its budget waits until it has this many messages again.
+const BUDGET_STEP: f64 = 16.0;
+/// How long a window may stay over its budget: long enough to read what
+/// piled up while sysd got no processor for many seconds, with the messages
+/// that still come meanwhile.
+pub const FLOOD_LIMIT: Duration = Duration::from_secs(30);
 
 /// How often a window's placement file may be written.
 pub const PLACEMENT_INTERVAL: Duration = Duration::from_secs(1);
@@ -82,7 +91,7 @@ pub enum Refusal {
     NotAWindow { hwnd: isize },
     /// The window belongs to another process.
     OtherProcess { hwnd: isize, owner: u32 },
-    /// Over the window's message budget.
+    /// Over the window's message budget for [`FLOOD_LIMIT`].
     Flood,
     /// The window was cut off before.
     CutOff,
@@ -237,6 +246,18 @@ fn hwnd_of(v: u64) -> isize {
 struct Budget {
     tokens: f64,
     at: Instant,
+    /// Since when the window is over it; until half of it is back.
+    over_since: Option<Instant>,
+    flooded: bool,
+}
+
+/// When the next message of a window may be handled ([`Broker::pace`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    Now,
+    /// Ask again after this time; nothing is read from the channel until
+    /// then.
+    After(Duration),
 }
 
 impl Budget {
@@ -244,19 +265,34 @@ impl Budget {
         Self {
             tokens: BUDGET_BURST,
             at: now,
+            over_since: None,
+            flooded: false,
         }
     }
 
-    fn take(&mut self, now: Instant) -> bool {
+    fn take(&mut self, now: Instant) -> Pace {
         let dt = now.saturating_duration_since(self.at).as_secs_f64();
         self.at = now;
         self.tokens = (self.tokens + dt * BUDGET_PER_SECOND).min(BUDGET_BURST);
+        if self.tokens >= BUDGET_BURST / 2.0 {
+            self.over_since = None;
+        }
+        if self
+            .over_since
+            .is_some_and(|t| now.saturating_duration_since(t) >= FLOOD_LIMIT)
+        {
+            // The message is refused ([`Refusal::Flood`]).
+            self.flooded = true;
+            return Pace::Now;
+        }
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
-            true
-        } else {
-            false
+            return Pace::Now;
         }
+        self.over_since.get_or_insert(now);
+        Pace::After(Duration::from_secs_f64(
+            (BUDGET_STEP - self.tokens) / BUDGET_PER_SECOND,
+        ))
     }
 }
 
@@ -440,6 +476,16 @@ impl Broker {
         out
     }
 
+    /// Whether the next message of `window` may be handled now. Every
+    /// message from a channel asks first; [`Broker::handle`] refuses those
+    /// of a window that stayed over its budget too long.
+    pub fn pace(&mut self, window: WindowId, now: Instant) -> Pace {
+        match self.windows.get_mut(&window) {
+            Some(w) if !w.cut_off => w.budget.take(now),
+            _ => Pace::Now,
+        }
+    }
+
     /// Handles one message of `window`'s app at `now`.
     pub fn handle(
         &mut self,
@@ -460,7 +506,7 @@ impl Broker {
                 refused: Some(Refusal::CutOff),
             };
         }
-        let r = if !w.budget.take(now) {
+        let r = if w.budget.flooded {
             Err(Refusal::Flood)
         } else {
             m.validate()
@@ -1101,39 +1147,81 @@ pub(crate) mod tests {
         );
     }
 
+    /// Reads `count` messages that are in the channel at `t`, as the
+    /// wiring does; when the last one was handled, or the refusal.
+    fn read(
+        b: &mut Broker,
+        w: WindowId,
+        c: &Owners,
+        mut t: Instant,
+        count: usize,
+    ) -> Result<Instant, (Instant, Refusal)> {
+        for _ in 0..count {
+            while let Pace::After(d) = b.pace(w, t) {
+                assert!(d > Duration::ZERO && d < Duration::from_millis(100));
+                t += d;
+            }
+            if let Some(r) = b.handle(w, FromApp::Shown, t, c).refused {
+                return Err((t, r));
+            }
+        }
+        Ok(t)
+    }
+
     #[test]
-    fn a_flood_cuts_the_window_off() {
+    fn a_flood_is_slowed_down_then_cuts_the_window_off() {
         let c = owners();
         let t = Instant::now();
         let mut b = Broker::new();
         let w = b.open(t);
         b.attach(w, APP, &c);
         b.handle(w, FromApp::Created { hwnd: 0x100 }, t, &c);
-        // The burst passes, all at one instant (one token went to Created).
-        for _ in 1..BUDGET_BURST as usize {
-            assert_eq!(b.handle(w, FromApp::Shown, t, &c).refused, None);
-        }
-        let o = b.handle(w, FromApp::Shown, t, &c);
-        assert_eq!(o.refused, Some(Refusal::Flood));
-        assert_eq!(o.effects, vec![Effect::CutOff]);
+        // The burst passes at one instant, what follows at the rate.
+        assert_eq!(read(&mut b, w, &c, t, BUDGET_BURST as usize), Ok(t));
+        assert!(matches!(b.pace(w, t), Pace::After(_)));
+        let (end, refused) = read(&mut b, w, &c, t, 1_000_000).unwrap_err();
+        assert_eq!(refused, Refusal::Flood);
+        let took = end - t;
+        assert!(
+            took >= FLOOD_LIMIT && took < FLOOD_LIMIT + Duration::from_secs(1),
+            "{took:?}"
+        );
         // Time does not bring it back.
-        let later = t + Duration::from_secs(60);
+        let later = end + Duration::from_secs(60);
+        assert_eq!(b.pace(w, later), Pace::Now);
         assert_eq!(
             b.handle(w, FromApp::Shown, later, &c).refused,
             Some(Refusal::CutOff)
         );
+    }
 
-        // The budget refills with time for a window that keeps to it.
+    /// sysd got no processor for some seconds while the user resized the
+    /// window: what piled up is read, and the window stays.
+    #[test]
+    fn messages_that_piled_up_are_no_flood() {
+        let c = owners();
+        let t = Instant::now();
+        let mut b = Broker::new();
         let w = b.open(t);
         b.attach(w, APP, &c);
         b.handle(w, FromApp::Created { hwnd: 0x100 }, t, &c);
-        for i in 0..2000u64 {
-            let at = t + Duration::from_millis(i * 4);
-            assert_eq!(
-                b.handle(w, FromApp::Shown, at, &c).refused,
-                None,
-                "message {i}"
-            );
+        // 300 messages a second all the time; none of them read for the
+        // first 10 s, and again and again for 4 s.
+        let mut now = t;
+        let mut read_so_far = 0;
+        for round in 1..=20u64 {
+            now = now.max(t + Duration::from_secs(round * 10));
+            while (now - t).as_secs_f64() * 300.0 - read_so_far as f64 >= 1.0 {
+                let waiting = (now - t).as_secs_f64() * 300.0 - read_so_far as f64;
+                now = read(&mut b, w, &c, now, waiting as usize).expect("the window stays");
+                read_so_far += waiting as usize;
+            }
+            // Then at the pace they come, up to the next stall.
+            while now < t + Duration::from_secs(round * 10 + 6) {
+                now += Duration::from_millis(10);
+                now = read(&mut b, w, &c, now, 3).expect("the window stays");
+                read_so_far += 3;
+            }
         }
     }
 

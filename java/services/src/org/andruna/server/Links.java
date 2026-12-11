@@ -21,7 +21,7 @@ import java.util.List;
 final class Links {
     private static final String TAG = "AndrunaLinks";
 
-    /** Gives an intent to an activity (the activity manager's part). */
+    /** Gives an intent to an activity ({@link ActivityTaskManagerService#startByUser}). */
     interface Delivery {
         /**
          * True when the package's running process took it; false when it is

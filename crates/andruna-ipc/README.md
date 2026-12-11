@@ -57,6 +57,7 @@ stays open.
 | ListPackageInfo | 0x0009 | `str` locale | PackageInfos (0x8009): `u32` count, PackageInfo each, sorted by package |
 | StartActivity | 0x000A | `str` package, `str` activity | Started (0x8003), as StartPackage |
 | ClearPackageData | 0x000B | `str` package, `bool` cache only | DataCleared (0x800B): `u64` bytes deleted. Cache only: the contents of `cache` and `code_cache` (credential and device protected) and the external cache; the app may run. Otherwise the app is stopped and its data directory emptied, its keystore keys and URI grants deleted, and the system server drops its notifications, alarms, jobs, shortcuts, pending intents and receivers (as on uninstall) |
+| ClickNotification | 0x00A0 | `str` package, `i32` notification id, `str` tag | Started (0x8003), as StartPackage; pid 0 when the package is yet to start (ADR 0187) |
 | WaitEvents | 0x0010 | `u64` epoch, `u64` after, `u32` timeout ms | Events (0x8010): `u64` epoch, `u64` next, `bool` missed, `u32` count, events |
 | GetMissingFunctions | 0x0011 | `str` package | MissingFunctions (0x8011): `u64` updated ms, `u32` count, (`str` name, `u64` calls) each, most-called first |
 | ReportMissingFunctions | 0x0012 | `u32` count, (`str` name, `u64` calls) each | Reported (0x8012) |
@@ -136,6 +137,7 @@ To keep parallel work from colliding:
 | 0x0040..=0x004F | location settings |
 | 0x0050..=0x005F | the launcher's starting window |
 | 0x0060..=0x006F | installs with progress and cancel |
+| 0x00A0..=0x00AF | what the user clicked in the shell (notifications) |
 
 Responses use the same number with the high bit set. Error codes 11..=31
 belong to the package manager, 32..=47 to the 0x0010 range, 48..=63 to

@@ -46,6 +46,7 @@ public final class LifecycleTest {
         final ActivityLife life = new ActivityLife();
         boolean opaque = true;
         boolean held;
+        boolean noHistory;
         int results;
         int config;
         /** What it asks of the window, 0 for nothing; and when it did while resumed. */
@@ -171,6 +172,14 @@ public final class LifecycleTest {
         @Override
         public boolean held(Act a) {
             return a.held;
+        }
+
+        @Override
+        public boolean leave(Act a) {
+            if (a.noHistory) {
+                a.life.finish();
+            }
+            return a.noHistory;
         }
 
         @Override
@@ -421,6 +430,26 @@ public final class LifecycleTest {
         m.window(Window.VISIBLE);
         m.run();
         same(m.log, "a.start", "a.resume");
+    }
+
+    /** One that does not stay in the history goes when another covers it, not on minimizing. */
+    private static void noHistory() {
+        Sim s = running("a", "b");
+        s.stack.get(1).noHistory = true;
+        s.window(Window.MINIMIZED);
+        s.run();
+        same(s.log, "b.not-top", "b.pause", "b.stop");
+        s.window(Window.FOCUSED);
+        s.run();
+        same(s.log, "b.start", "b.resume", "b.top");
+        Act c = s.start("c");
+        s.run();
+        same(s.log, "b.not-top", "b.pause", "c.create", "c.start", "c.resume", "c.top", "b.stop",
+                "b.destroy");
+        s.finish(c);
+        s.run();
+        same(s.log, "c.not-top", "c.pause", "a.start", "a.resume", "a.top", "c.stop",
+                "c.destroy");
     }
 
     private static void held() {
@@ -728,6 +757,7 @@ public final class LifecycleTest {
         translucent();
         windowStates();
         held();
+        noHistory();
         handoff();
         orientation();
         silentApp();

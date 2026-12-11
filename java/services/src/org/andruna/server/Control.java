@@ -31,11 +31,20 @@ import java.util.Map;
  * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
  * window-state &lt;package&gt; &lt;task&gt; focused|visible|minimized
  * close-request &lt;package&gt; &lt;task&gt;
+ * start-activity &lt;package&gt; &lt;activity|-&gt; user
+ * notification-click &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * start-failed &lt;package&gt; &lt;reason...&gt;
  * package-changed &lt;package&gt;
  * </pre>
+ *
+ * <p>{@code start-activity}: the user started a package that runs, whose
+ * window sysd brought forward. {@code notification-click}: the user clicked
+ * a notification; its content intent says what starts. The system server
+ * asks for windows with {@code focus <package> <task>} (bring it forward)
+ * and {@code start <package> <activity>} (start the process, for
+ * activities that wait for it).
  *
  * <p>{@code process-exit}: an app process ended. {@code seq} is its
  * {@code launch}'s; the code, the causes and the text are those of sysd's
@@ -332,6 +341,9 @@ public final class Control {
 
         /** The user closed the package's task window. */
         default void onCloseRequest(String packageName) {}
+
+        /** The user started a running package; {@code activity} may be null. */
+        default void onStartActivity(String packageName, String activity) {}
     }
 
     /** Drops what a service holds for a package (its data was cleared, or it was removed). */
@@ -716,7 +728,49 @@ public final class Control {
             }
             return true;
         }
+        if (w.length > 0 && w[0].equals("start-activity")) {
+            if (w.length != 4 || !w[3].equals("user")) {
+                return false;
+            }
+            for (TaskListener l : listeners()) {
+                l.onStartActivity(w[1], w[2].equals("-") ? null : w[2]);
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("notification-click")) {
+            return applyNotificationClick(w);
+        }
         return applyLocked(w);
+    }
+
+    /** Hears which notification the user clicked. */
+    interface ClickListener {
+        void clicked(String packageName, int id, String tag);
+    }
+
+    private volatile ClickListener mClicks;
+
+    void setClickListener(ClickListener l) {
+        mClicks = l;
+    }
+
+    private boolean applyNotificationClick(String[] w) {
+        ClickListener l = mClicks;
+        if (w.length != 4 || l == null) {
+            return false;
+        }
+        int id;
+        String tag;
+        try {
+            id = Integer.parseInt(w[2]);
+            tag = w[3].equals("-") ? null : new String(
+                    java.util.HexFormat.of().parseHex(w[3]), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        // Not on this thread: what starts may ask sysd, whose lines it reads.
+        new Thread(() -> l.clicked(w[1], id, tag), "andruna-notification-click").start();
+        return true;
     }
 
     private boolean applyWindowState(String[] w) {

@@ -277,11 +277,13 @@ public partial class App : Application
         picker.Activate();
     }
 
-    /// <summary>A notification click: the app, at the activity its content intent starts (ADR 0096).</summary>
+    /// <summary>A notification click: the notification's content intent, or the app (ADR 0187).</summary>
     private void OpenFromNotification(string arguments)
     {
-        if (NotificationBridge.TargetToOpen(arguments) is var (package, activity)
-            && !Launcher.TryOpen(package, activity, out _))
+        if (NotificationBridge.TargetToOpen(arguments) is var (package, notification)
+            && !(notification is null
+                ? Launcher.TryOpen(package, null, out _)
+                : Launcher.TryClick(package, notification, out _)))
         {
             Show(new LaunchRequest("app", package));
         }

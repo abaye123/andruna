@@ -77,11 +77,9 @@ with that activity.
 
 ### Launch modes
 The return depends on them: sign-in libraries hand the redirect to the
-activity that waits (`singleTask`, or `CLEAR_TOP` with `SINGLE_TOP`). Every
-start in an app's task now reuses an activity as Android does (`onNewIntent`)
-for `singleTop`, `singleTask`, `singleInstance`, `FLAG_ACTIVITY_SINGLE_TOP`
-and `FLAG_ACTIVITY_CLEAR_TOP`. An app has one task here (ADR 0088), so a
-`singleInstance` activity moves to the top of it instead of having its own.
+activity that waits (`singleTask`, or `CLEAR_TOP` with `SINGLE_TOP`). A link
+is started like everything else (the one start path of ADR 0187), so launch
+modes, flags and `onNewIntent` work as on Android.
 
 ### Custom Tabs
 No Custom Tabs service exists and none is claimed. Client libraries then

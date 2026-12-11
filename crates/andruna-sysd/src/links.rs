@@ -640,7 +640,7 @@ fn open(ctx: &Context, package: &str, uri: &str, peer_pid: Option<u32>) -> Respo
         return refuse(ErrorCode::NotInstalled, "no app takes it");
     }
     let names: Vec<String> = apps.iter().map(|r| r.package.clone()).collect();
-    let origin = StartOrigin::client("OpenLink", peer_pid);
+    let origin = StartOrigin::client(crate::supervisor::OPEN_LINK, peer_pid);
     match ctx.supervisor.open_link(&names, &uri, &origin) {
         Ok(LinkAnswer::Delivered { package } | LinkAnswer::Start { package, .. }) => {
             info!("link_opened", package = package, scheme = scheme);

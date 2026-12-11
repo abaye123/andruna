@@ -24,12 +24,26 @@ public final class TasksTest {
         check(Objects.equals(got, want), what + ": " + got + ", not " + want);
     }
 
+    private static Tasks.Spec spec(String packageName, String a, String affinity,
+            boolean launcher) {
+        return new Tasks.Spec(packageName, a, affinity, ActivityStarts.STANDARD, a, launcher);
+    }
+
+    /** {@code a} on the process's front task, or on a new one; returns what was on top. */
+    private static String push(Tasks<String> t, String packageName, int pid, String a,
+            String affinity, boolean launcher) {
+        String top = t.top(packageName, pid);
+        Tasks.Spec s = spec(packageName, a, affinity, launcher);
+        t.add(top != null ? t.taskOf(top) : t.create(s, null), a, s, pid);
+        return top;
+    }
+
     private static String push(Tasks<String> t, String a) {
-        return t.push(P, 7, a, a, P, false);
+        return push(t, P, 7, a, P, false);
     }
 
     private static String launch(Tasks<String> t, String a) {
-        return t.push(P, 7, a, a, P, true);
+        return push(t, P, 7, a, P, true);
     }
 
     public static void main(String[] args) {
@@ -39,7 +53,8 @@ public final class TasksTest {
         finishThenStart();
         severalAtOnce();
         processes();
-        launchModes();
+        otherPackages();
+        severalTasks();
         if (sFailures > 0) {
             System.out.println(sFailures + " failures");
             System.exit(1);
@@ -120,7 +135,7 @@ public final class TasksTest {
 
         Tasks<String> u = new Tasks<>();
         launch(u, "a");
-        u.push(P, 7, "x", "x", "other", false);
+        push(u, P, 7, "x", "other", false);
         push(u, "b");
         push(u, "c");
         push(u, "d");
@@ -134,70 +149,75 @@ public final class TasksTest {
         launch(t, "old");
         push(t, "old2");
         // The next process starts before the death of the last is known.
-        same(t.push(P, 8, "new", "new", P, true), null, "nothing of the dead process is paused");
+        same(push(t, P, 8, "new", P, true), null, "nothing of the dead process is paused");
         check(t.isRoot("new"), "a task of its own");
-        t.push("org.example.other", 9, "other", "other", null, true);
+        push(t, "org.example.other", 9, "other", null, true);
         same(t.processDied(7), List.of("old", "old2"), "its activities");
         check(!t.running(P, 7) && t.running(P, 8), "only that process");
         same(t.top("org.example.other", 9), "other", "other packages stay");
     }
 
-    private static final int STANDARD = 0;
-    private static final int SINGLE_TOP = 1;
-    private static final int SINGLE_TASK = 2;
-    private static final int SINGLE_INSTANCE = 3;
-    private static final int FLAG_SINGLE_TOP = 0x20000000;
-    private static final int FLAG_CLEAR_TOP = 0x04000000;
+    private static final String Q = "org.example.picker";
 
-    /** home, login, page: a stack to start over. */
-    private static Tasks<String> stack() {
+    private static void otherPackages() {
         Tasks<String> t = new Tasks<>();
         launch(t, "home");
-        push(t, "login");
-        push(t, "page");
-        return t;
+        Tasks.Spec pick = spec(Q, "pick", Q, false);
+        t.add(t.taskOf("home"), "pick", pick, Tasks.NO_PROCESS);
+        check(t.underAnotherPackage("home"), "home is paused below the other package's");
+        check(!t.underAnotherPackage("pick"), "nothing is above that one");
+        same(t.stack(P, 7), List.of("home"), "its window has its own activities only");
+        same(t.stack(Q, 9), List.of(), "not attached yet");
+        t.attached("pick", 9);
+        same(t.stack(Q, 9), List.of("pick"), "the other window");
+        same(t.back("pick"), Tasks.Back.FINISH, "Back there finishes it");
+        same(t.finish("pick"), "home", "and goes back to the caller");
+        check(!t.underAnotherPackage("home"), "home is not covered any more");
+        t.remove("pick");
+
+        // The caller's window closes: what it asked for closes with it.
+        t.add(t.taskOf("home"), "pick2", pick, 9);
+        launch(t, "home2");
+        same(t.finishWindow(7), List.of("home2", "pick2", "home"), "the whole task");
+
+        // The other window closes: only its part.
+        Tasks<String> u = new Tasks<>();
+        launch(u, "home");
+        u.add(u.taskOf("home"), "pick", pick, 9);
+        same(u.finishWindow(9), List.of("pick"), "the caller stays");
+        same(u.top(P, 7), "home", "and is on top");
+
+        // The caller's process dies: the other's activity stays alone.
+        u.add(u.taskOf("home"), "pick3", pick, 9);
+        same(u.processDied(7), List.of("home"), "only that process's");
+        check(u.isRoot("pick3"), "now the root: the one being destroyed does not count");
     }
 
-    private static void reuses(Tasks<String> t, String component, int mode, int flags,
-            String activity, List<String> cleared, String what) {
-        Tasks.Reuse<String> r = t.reuse(P, 7, component, mode, flags);
-        same(r.activity, activity, what + ": the activity");
-        same(r.cleared, cleared, what + ": cleared");
-    }
-
-    private static void launchModes() {
-        Tasks<String> t = stack();
-        reuses(t, "page", STANDARD, 0, null, List.of(), "standard is always new");
-        reuses(t, "other", SINGLE_TASK, FLAG_CLEAR_TOP, null, List.of(), "none there yet");
-        reuses(t, "page", SINGLE_TOP, 0, "page", List.of(), "singleTop on top");
-        reuses(t, "login", SINGLE_TOP, 0, null, List.of(), "singleTop below another");
-        reuses(t, "page", STANDARD, FLAG_SINGLE_TOP, "page", List.of(), "the flag alone");
-        same(t.top(P, 7), "page", "nothing changed");
-
-        reuses(t, "login", SINGLE_TASK, 0, "login", List.of("page"), "singleTask below");
-        same(t.top(P, 7), "login", "it is on top now");
-        check(t.finishing(P, 7), "page finishes");
-        reuses(t, "login", SINGLE_TASK, 0, "login", List.of(), "singleTask on top");
-
-        t = stack();
-        reuses(t, "login", STANDARD, FLAG_CLEAR_TOP | FLAG_SINGLE_TOP, "login", List.of("page"),
-                "a sign-in library's return");
-        t = stack();
-        reuses(t, "login", STANDARD, FLAG_CLEAR_TOP, null, List.of("page", "login"),
-                "standard with clear top is created again");
-        same(t.top(P, 7), "home", "the one below");
-        t = stack();
-        reuses(t, "home", SINGLE_TOP, FLAG_CLEAR_TOP, "home", List.of("page", "login"),
-                "singleTop with clear top");
-
-        t = stack();
-        reuses(t, "login", SINGLE_INSTANCE, 0, "login", List.of(), "singleInstance");
-        same(t.top(P, 7), "login", "moved to the top");
-        same(t.finish("login"), "page", "the others stayed");
-
-        t = stack();
-        t.finish("page");
-        reuses(t, "page", SINGLE_TOP, 0, null, List.of(), "a finishing one is not reused");
-        reuses(new Tasks<>(), "home", SINGLE_TASK, 0, null, List.of(), "no task");
+    private static void severalTasks() {
+        Tasks<String> t = new Tasks<>();
+        launch(t, "home");
+        Tasks.Spec doc = spec(P, "doc", "docs", false);
+        Tasks.Task<String> second = t.create(doc, null);
+        t.add(second, "doc", doc, 7);
+        same(t.top(P, 7), "doc", "the new task is in front");
+        same(t.stack(P, 7), List.of("home", "doc"), "one window, the front task on top");
+        check(t.isRoot("home") && t.isRoot("doc"), "two roots");
+        check(t.toFront(t.taskOf("home")), "moved");
+        check(!t.toFront(t.taskOf("home")), "there already");
+        same(t.top(P, 7), "home", "now home is in front");
+        same(t.find(spec(P, "x", "docs", false), null), second, "by affinity");
+        same(t.find(spec(P, "x", null, false), null), null, "none for no affinity");
+        same(t.find(spec(Q, "x", "docs", false), null), null, "affinities stay in a package");
+        same(t.find(spec(P, "doc", "docs", false), "data"), null, "a document has its own");
+        Tasks.Task<String> first = t.taskOf("home");
+        same(t.ofPackages(List.of(P)), List.of(first, second), "the front one first");
+        same(t.ofPackages(List.of(Q)), List.of(), "only one's own");
+        same(first.root(), "home", "its root");
+        same(first.size(), 1, "one activity");
+        same(t.finish("home"), null, "the last of its task");
+        same(t.top(P, 7), "doc", "the other task shows again");
+        same(t.ofPackages(List.of(P)), List.of(second), "a finished one is gone");
+        same(first.size(), 0, "nothing in it");
+        same(first.root(), null, "no root");
     }
 }

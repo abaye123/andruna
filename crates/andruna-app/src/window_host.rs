@@ -455,6 +455,9 @@ impl WindowHost {
                     c.focus(w)?;
                 }
             }
+            ToApp::PassForeground { pid } => {
+                andruna_compositor::sys::shell::allow_foreground(pid);
+            }
             ToApp::Drive { id, step: s } => {
                 let error = c.drive(w, step(s)).err().map(|e| e.to_string());
                 return Ok(Some(FromApp::Driven { id, error }));

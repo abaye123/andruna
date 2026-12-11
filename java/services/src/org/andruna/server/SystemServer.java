@@ -221,13 +221,8 @@ public final class SystemServer {
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);
         s.put(ActivityManagerService.NAME, am);
-        // Implicit intents no app handles go to Windows' handlers (ADR 0160).
-        UriHandoff.setControl(control);
-        atm.setOtherApps(am::startPendingActivity);
         // Links from Windows to apps (ADR 0199).
-        // A link from Windows grants no addresses.
-        control.setLinks(new Links(packages,
-                (activity, intent) -> am.deliver(activity, intent, null)));
+        control.setLinks(new Links(packages, atm::startByUser));
         // Windows' proxy changes reach running apps (ADR 0148).
         Control.setProxyListener(() -> {
             connectivity.proxyChanged();
@@ -275,6 +270,19 @@ public final class SystemServer {
                 authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
                         Packages.USER, true));
         am.setNotifications(nms);
+        // A click on a notification sends its content intent.
+        nms.setApps(new NotificationManagerService.Apps() {
+            @Override
+            public void touched(int uid) {
+                atm.touched(uid);
+            }
+
+            @Override
+            public void open(String packageName) {
+                atm.openApp(packageName, null, false);
+            }
+        });
+        control.setClickListener(nms::clicked);
         control.addPackageListener(nms::forgetPackage);
         control.addRemovalListener(nms::packageRemoved);
         s.put(NotificationManagerService.NAME, nms);
