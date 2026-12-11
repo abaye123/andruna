@@ -17,3 +17,9 @@ settings_notification_access = This app asks for access to the notifications of 
 settings_exact_alarm = This app asks to set exact alarms. Andruna cannot allow that yet.
 settings_account_exists = A Google account is signed in already. To use another one, sign out in Andruna first.
 settings_account_failed = The Google sign-in did not succeed. Andruna shows the reason on its Google page.
+# Saved passwords (ADR 0208): what Windows Hello's dialog says, and the
+# notice when the file could not be written.
+password_verify_fill = {app}: sign in with your saved password
+password_verify_show = Show the saved password
+password_verify_copy = Copy the saved password
+password_not_saved = The password was not saved: Andruna could not write its file.

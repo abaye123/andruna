@@ -194,6 +194,11 @@ pub struct Supervisor {
     /// The Google account and the tier (ADR 0181), made on first use
     /// ([`Supervisor::google`]).
     google: std::sync::OnceLock<Arc<crate::gms::GoogleServices>>,
+    /// Windows Hello (ADR 0169), made on first use ([`Supervisor::hello`]).
+    hello: std::sync::OnceLock<Arc<crate::hello::HelloService>>,
+    /// The saved passwords (ADR 0208), made on first use
+    /// ([`Supervisor::passwords`]).
+    passwords: std::sync::OnceLock<Arc<crate::passwords::PasswordService>>,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -393,6 +398,8 @@ impl Supervisor {
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             google: std::sync::OnceLock::new(),
+            hello: std::sync::OnceLock::new(),
+            passwords: std::sync::OnceLock::new(),
         })
     }
 
@@ -1851,6 +1858,89 @@ impl Supervisor {
         signin::MicrogSignIn::new(screen, Arc::downgrade(google))
     }
 
+    /// Windows Hello, for the apps and the saved passwords: Windows shows
+    /// one dialog at a time.
+    pub fn hello(&self) -> &Arc<crate::hello::HelloService> {
+        self.hello.get_or_init(|| {
+            // Windows Hello's dialog is owned by the app's task window (ADR
+            // 0169).
+            let windows = self.windows.clone();
+            crate::hello::HelloService::new(
+                Box::new(crate::hello::WindowsVerifier),
+                self.keystore.clone(),
+                Box::new(move |package| {
+                    windows
+                        .window_of(package)
+                        .and_then(|w| windows.native_window(w))
+                }),
+            )
+        })
+    }
+
+    /// The saved passwords (ADR 0208).
+    pub fn passwords(self: &Arc<Self>) -> &Arc<crate::passwords::PasswordService> {
+        self.passwords.get_or_init(|| {
+            let me = Arc::downgrade(self);
+            let me2 = Arc::downgrade(self);
+            let me3 = Arc::downgrade(self);
+            let me4 = Arc::downgrade(self);
+            let windows = self.windows.clone();
+            let clipboard = self.clipboard.clone();
+            let clipboard2 = self.clipboard.clone();
+            crate::passwords::PasswordService::new(
+                &self.layout.root.join("system"),
+                self.dialogs.clone(),
+                self.hello().clone(),
+                crate::passwords::Hooks {
+                    identity: Box::new(move |package| {
+                        let s = me3.upgrade()?;
+                        let p = s.store.get_installed(package).ok()??;
+                        Some(crate::passwords::Identity {
+                            uid: p.uid?,
+                            signers: s.store.signers(package),
+                        })
+                    }),
+                    rotated_from: Box::new(move |package, signers| {
+                        me4.upgrade()
+                            .is_some_and(|s| s.store.rotated_from(package, signers))
+                    }),
+                    label: Box::new(move |package| {
+                        me.upgrade()
+                            .and_then(|s| {
+                                let p = s.store.get_installed(package).ok()??;
+                                s.store.presentation(&p).label
+                            })
+                            .unwrap_or_else(|| package.to_string())
+                    }),
+                    place: Box::new(move |package, at, rtl| {
+                        let hwnd = windows.native_window(windows.window_of(package)?)?;
+                        if crate::sys::foreground_root_owner() != Some(hwnd) {
+                            return None;
+                        }
+                        let layout = windows.task_state(package)?.0?;
+                        // In physical pixels, as the manager places it.
+                        crate::hardening::win::init_ui_thread();
+                        let g = crate::hardening::win::app_geometry(hwnd)?;
+                        crate::passwords::on_screen(&g, &layout, at, rtl)
+                    }),
+                    copy: Box::new(move |password| {
+                        clipboard.copy_secret(&String::from_utf8_lossy(password.expose()))
+                    }),
+                    clear_copy: Box::new(move |seq| {
+                        if let Err(e) = clipboard2.clear_if(seq) {
+                            warn!("password_copy_not_cleared", error = e);
+                        }
+                    }),
+                    notice: Box::new(move |package, key| {
+                        if let Some(s) = me2.upgrade() {
+                            s.settings_notice(package, key);
+                        }
+                    }),
+                },
+            )
+        })
+    }
+
     /// The services of the broker channel to the system server.
     pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
         let me = Arc::downgrade(self);
@@ -1862,20 +1952,8 @@ impl Supervisor {
                 .with_accounts(self.google().clone())
                 .with_uri_handoff(self.uri_handoff.clone())
                 .with_passkeys(self.passkeys())
-                .with_hello({
-                    // Windows Hello's dialog is owned by the app's task
-                    // window (ADR 0169).
-                    let windows = self.windows.clone();
-                    crate::hello::HelloService::new(
-                        Box::new(crate::hello::WindowsVerifier),
-                        self.keystore.clone(),
-                        Box::new(move |package| {
-                            windows
-                                .window_of(package)
-                                .and_then(|w| windows.native_window(w))
-                        }),
-                    )
-                })
+                .with_hello(self.hello().clone())
+                .with_passwords(self.passwords().clone())
                 .with_shared_storage({
                     let layout = self.layout.clone();
                     Box::new(move |package| {
@@ -3073,11 +3151,13 @@ impl Supervisor {
         // The dialogs this process asked for (a permission question, a
         // file picker, the image in place of a camera) end with it; a
         // newer process of the package keeps its own.
-        let withdrawn = self
-            .dialogs
-            .withdraw(&r.package, replaced.unwrap_or_else(Instant::now));
+        let ended = replaced.unwrap_or_else(Instant::now);
+        let withdrawn = self.dialogs.withdraw(&r.package, ended);
         if withdrawn > 0 {
             info!("dialogs_withdrawn", package = r.package, count = withdrawn);
+        }
+        if let Some(p) = self.passwords.get() {
+            p.process_ended(&r.package, ended);
         }
         let replaced = replaced.is_some();
         {
@@ -3364,6 +3444,9 @@ impl Supervisor {
         }
         self.events.stop();
         self.dialogs.stop();
+        if let Some(p) = self.passwords.get() {
+            p.shutdown();
+        }
         self.job.terminate(1);
         self.windows.shutdown();
     }

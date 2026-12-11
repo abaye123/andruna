@@ -451,6 +451,21 @@ impl Context {
                 name,
                 allowed,
             } => crate::permissions::handle(self, &package, Some((&name, allowed)), peer_pid),
+            Request::Passwords(r) => {
+                // The user's page: an app process learns nothing here.
+                if peer_pid.is_some_and(|p| self.supervisor.package_for_pid(p).is_some()) {
+                    return Response::error(
+                        ErrorCode::NotPermitted,
+                        "app processes do not manage saved passwords",
+                    );
+                }
+                let describe =
+                    |package: &str, locale: &str| pkg::label_and_icon(&self.store, package, locale);
+                match self.supervisor.passwords().manage(peer_pid, r, &describe) {
+                    Ok(r) => Response::Passwords(r),
+                    Err((code, message)) => Response::error(code, message),
+                }
+            }
             Request::GetGoogleAccount => self.google(peer_pid, |g| Ok(g.state())),
             Request::BeginGoogleSignIn => self.google(peer_pid, |g| Ok(g.begin_sign_in())),
             Request::CancelGoogleSignIn => self.google(peer_pid, |g| Ok(g.cancel_sign_in())),
@@ -523,8 +538,15 @@ impl Context {
             // The dialog appears over the app the user works in. Its window
             // is the app's own, so the app gives sysd the right to the
             // foreground first (ADR 0172), and sysd gives it to the manager.
-            self.supervisor.windows().take_foreground();
-            crate::sys::allow_foreground(pid);
+            // Not for a sign-in's list and question (ADR 0208): the user
+            // goes on typing in the app.
+            if !matches!(
+                c.body,
+                andruna_ipc::DialogBody::SignInOffer(_) | andruna_ipc::DialogBody::SavePassword(_)
+            ) {
+                self.supervisor.windows().take_foreground();
+                crate::sys::allow_foreground(pid);
+            }
             let (label, icon_png) = pkg::label_and_icon(&self.store, &c.package, locale);
             let mut body = c.body;
             if let andruna_ipc::DialogBody::Chooser(d) = &mut body {
@@ -776,6 +798,8 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::FilePicker(_) => "file_picker",
         andruna_ipc::DialogBody::CameraSource(_) => "camera_source",
         andruna_ipc::DialogBody::Chooser(_) => "chooser",
+        andruna_ipc::DialogBody::SignInOffer(_) => "sign_in_offer",
+        andruna_ipc::DialogBody::SavePassword(_) => "save_password",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

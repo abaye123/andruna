@@ -65,6 +65,7 @@ pub mod network;
 pub mod notifications;
 pub mod packages;
 pub mod passkey;
+pub mod passwords;
 pub mod pending_resets;
 pub mod permissions;
 pub mod pkg;
