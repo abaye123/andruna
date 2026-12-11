@@ -73,13 +73,8 @@ final class UriHandoff {
     private static final String SETTINGS_SCHEME = "android.settings:";
 
     private static final Map<String, Object[]> sHandlers = new HashMap<>();
-    private static Control sControl;
 
     private UriHandoff() {}
-
-    static void setControl(Control control) {
-        sControl = control;
-    }
 
     static ComponentName component() {
         return new ComponentName(PACKAGE, ACTIVITY);
@@ -344,10 +339,10 @@ final class UriHandoff {
         String name = null;
         boolean answered = false;
         Broker b = Broker.get(1000);
-        if (b != null && sControl != null && callerPkg != null) {
+        if (b != null && callerPkg != null) {
             try {
                 BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.URI_HANDOFF,
-                        Broker.caller(sControl, callerPkg));
+                        new BrokerCodec.Caller(callingUid, callerPkg));
                 m.uri = asked;
                 m.flag = false;
                 BrokerCodec.Message r = b.call(m, Broker.CALL_TIMEOUT_MS);

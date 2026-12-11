@@ -190,8 +190,6 @@ public final class SystemServer {
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);
         s.put(ActivityManagerService.NAME, am);
-        // Implicit intents no app handles go to Windows' handlers (ADR 0160).
-        UriHandoff.setControl(control);
         // Windows' proxy changes reach running apps (ADR 0148).
         Control.setProxyListener(() -> {
             connectivity.proxyChanged();
