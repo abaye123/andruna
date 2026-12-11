@@ -323,14 +323,16 @@ fn composed_text(env: &Env, from: usize, dropped: usize, round: usize) {
     }
 }
 
-/// How often sysd held back text of the service's window.
+/// How often sysd held back text of the service's window: another window is
+/// in the foreground, or, while the foreground changes, none is.
 fn text_dropped(env: &Env) -> usize {
     env.log_lines()
         .iter()
         .filter(|l| {
             l.contains(&format!(
                 "event=ime_dropped package={SERVICE} message=commit"
-            )) && l.contains("reason=window_not_foreground")
+            )) && (l.contains("reason=window_not_foreground")
+                || l.contains("reason=no_foreground_window"))
         })
         .count()
 }
