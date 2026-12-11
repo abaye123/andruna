@@ -792,12 +792,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Direct3D 11 device per window, whatever the dirty rectangle. Proper:
   upload the dirty rectangle into a persistent texture and copy it into
   the back buffer, on a shared device. (p3-surfaceview, ADR 0120)
-- **A TextureView's only frame can stay away** - once in four local runs of
-  `window_activity` on a busy PC the TextureView that SurfacesActivity
-  clears a single time through EGL14 showed the background for a minute;
-  the window's other surfaces were right. Cause not known. Proper: find
-  where the frame or its onFrameAvailable is lost.
-  (crates/andruna-sysd/tests/window_activity.rs, `surfaces_shown`)
 - **TextureView frames** - a SurfaceTexture's buffers are gralloc
   textures in the app process; HWUI imports each frame as an EGL image.
   `setOnFrameAvailableListener` works (TextureView needs it); frame rate

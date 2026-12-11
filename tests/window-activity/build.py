@@ -22,7 +22,10 @@ window_glbench_solo.apk the same with the view drawn once),
 window_caption.apk (org.andruna.window.caption, target SDK 34: sets its
 status bar color after the first draw and on each tap, ADR 0166),
 window_orientation.apk (org.andruna.window.orientation:
-OrientationActivity, which asks for an orientation on a key).
+OrientationActivity, which asks for an orientation on a key) and
+window_textures.apk (org.andruna.window.textures: TexturesActivity, a
+grid of TextureViews drawn once, for
+crates/andruna-sysd/tests/texture_frames.rs).
 
 usage: python tests/window-activity/build.py [window_caption.apk ...]
        (names: build only those APKs)
@@ -69,7 +72,8 @@ def main():
                           ("AndroidManifest-glbench.xml", "window_glbench.apk"),
                           ("AndroidManifest-glbench-solo.xml", "window_glbench_solo.apk"),
                           ("AndroidManifest-caption.xml", "window_caption.apk", "34"),
-                          ("AndroidManifest-orientation.xml", "window_orientation.apk")):
+                          ("AndroidManifest-orientation.xml", "window_orientation.apk"),
+                          ("AndroidManifest-textures.xml", "window_textures.apk")):
         if only and apk not in only:
             continue
         build(os.path.join(SRC, manifest), os.path.join(HERE, apk), *target)
