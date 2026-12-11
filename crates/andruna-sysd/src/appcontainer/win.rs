@@ -502,10 +502,10 @@ pub fn entry_security(path: &Path) -> io::Result<Option<EntrySecurity>> {
 
 /// Makes the DACL of `path` inherit from its parent, with no entries of
 /// its own (afterwards it has exactly the access its parent passes down),
-/// and sets its mandatory label to the one in `label_sddl`. Works on the
-/// opened entry itself, so a reparse point is refused rather than
+/// and sets its mandatory label to the one in `label_sddl`, if any. Works
+/// on the opened entry itself, so a reparse point is refused rather than
 /// followed.
-pub fn inherit_from_parent(path: &Path, label_sddl: &str) -> io::Result<()> {
+pub fn inherit_from_parent(path: &Path, label_sddl: Option<&str>) -> io::Result<()> {
     use windows::Win32::Security::Authorization::SetSecurityInfo;
     use windows::Win32::Security::{
         ACL_REVISION, InitializeAcl, UNPROTECTED_DACL_SECURITY_INFORMATION,
@@ -539,6 +539,9 @@ pub fn inherit_from_parent(path: &Path, label_sddl: &str) -> io::Result<()> {
         ))?;
     }
     drop(f);
+    let Some(label_sddl) = label_sddl else {
+        return Ok(());
+    };
     // The label is set as given rather than made to inherit: changing the
     // SACL's protection needs the security privilege.
     let label = Descriptor::from_sddl(label_sddl)?;
