@@ -292,8 +292,13 @@ pub fn sign_in_list_in_front() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetPropW};
     // SAFETY: no pointers but the constant name; a null or destroyed window
     // has no properties.
-    !unsafe { GetPropW(GetForegroundWindow(), windows::core::w!("Andruna.SignInList")) }
-        .is_invalid()
+    !unsafe {
+        GetPropW(
+            GetForegroundWindow(),
+            windows::core::w!("Andruna.SignInList"),
+        )
+    }
+    .is_invalid()
 }
 
 /// The process that owns window `hwnd`; `None` when `hwnd` is not a

@@ -1887,6 +1887,7 @@ impl Supervisor {
             let windows = self.windows.clone();
             let clipboard = self.clipboard.clone();
             let clipboard2 = self.clipboard.clone();
+            let last_in_front = std::sync::atomic::AtomicIsize::new(0);
             crate::passwords::PasswordService::new(
                 &self.layout.root.join("system"),
                 self.dialogs.clone(),
@@ -1914,8 +1915,12 @@ impl Supervisor {
                     }),
                     place: Box::new(move |package, at, rtl| {
                         let hwnd = windows.native_window(windows.window_of(package)?)?;
-                        if crate::sys::foreground_root_owner() != Some(hwnd)
-                            && !crate::sys::sign_in_list_in_front()
+                        // A click in the list may activate it: the app behind
+                        // it is the one that was in front last.
+                        if crate::sys::foreground_root_owner() == Some(hwnd) {
+                            last_in_front.store(hwnd, Ordering::Relaxed);
+                        } else if last_in_front.load(Ordering::Relaxed) != hwnd
+                            || !crate::sys::sign_in_list_in_front()
                         {
                             return None;
                         }
