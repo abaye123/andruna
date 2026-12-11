@@ -221,6 +221,33 @@ pub fn gid() -> u32 {
     GID.load(Ordering::Relaxed)
 }
 
+/// The supplementary groups Android gives an app's process
+/// (`ProcessList.computeGidsForProcess`, for the first user): the user's
+/// group (`AID_EVERYBODY`), the group of its cache files and its shared
+/// one. A process that is not an app's has none.
+pub fn supplementary_groups() -> Vec<u32> {
+    const AID_EVERYBODY: u32 = 9997;
+    const AID_APP_START: u32 = 10_000;
+    const AID_APP_END: u32 = 19_999;
+    const AID_CACHE_GID_START: u32 = 20_000;
+    const AID_SHARED_GID_START: u32 = 50_000;
+    let uid = uid();
+    if !(AID_APP_START..=AID_APP_END).contains(&uid) {
+        return Vec::new();
+    }
+    let app = uid - AID_APP_START;
+    vec![
+        AID_EVERYBODY,
+        AID_CACHE_GID_START + app,
+        AID_SHARED_GID_START + app,
+    ]
+}
+
+/// Whether the process is in group `g`.
+pub fn in_group(g: u32) -> bool {
+    g == gid() || supplementary_groups().contains(&g)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -49,7 +49,9 @@ pub struct ThreadInfo {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemoryCounters {
     pub virtual_size: u64,
+    pub peak_virtual_size: u64,
     pub working_set: u64,
+    pub peak_working_set: u64,
 }
 
 // `KTHREAD_STATE` values.
@@ -198,7 +200,7 @@ pub fn threads() -> SysResult<Vec<ThreadInfo>> {
     Ok(v)
 }
 
-/// The process's virtual size and working set.
+/// The process's virtual size and working set, now and at their peaks.
 pub fn memory() -> SysResult<MemoryCounters> {
     let mut c = VM_COUNTERS::default();
     let mut len = 0u32;
@@ -218,7 +220,9 @@ pub fn memory() -> SysResult<MemoryCounters> {
     }
     Ok(MemoryCounters {
         virtual_size: c.VirtualSize as u64,
+        peak_virtual_size: c.PeakVirtualSize as u64,
         working_set: c.WorkingSetSize as u64,
+        peak_working_set: c.PeakWorkingSetSize as u64,
     })
 }
 

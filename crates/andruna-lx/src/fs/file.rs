@@ -471,7 +471,12 @@ pub fn stat_from_info(info: &os::Info) -> StatData {
         mode,
         nlink: info.links.max(1),
         uid: process::uid(),
-        gid: process::gid(),
+        // A group the process is in: another app's copy of the data (or a
+        // changed uid) does not bring a foreign group with it.
+        gid: info
+            .gid
+            .filter(|g| process::in_group(*g))
+            .unwrap_or_else(process::gid),
         rdev: 0,
         size: info.size,
         blksize: 4096,
