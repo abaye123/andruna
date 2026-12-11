@@ -851,6 +851,9 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
             mHandler.post(() -> {
                 if (mSession.offer == mOffer) {
                     mSession.offer = null;
+                    // The app keeps a popup it dismissed itself, and the next
+                    // list would go to this presenter.
+                    tell(() -> mSession.client.requestHideFillUi(mSession.id, mOffer.field));
                     withdraw(mSession, mOffer);
                 }
             });

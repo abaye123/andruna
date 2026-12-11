@@ -227,6 +227,17 @@ impl PasswordService {
             Ok(r) => r,
             Err(e) => return Reply::error(BrokerError::Invalid, e.to_string()),
         };
+        // What kind of call, never what is in it. A moved list is no news.
+        let what = match &request {
+            Request::State => Some("state"),
+            Request::Offer { .. } => Some("offer"),
+            Request::Place { .. } => None,
+            Request::Withdraw { .. } => Some("withdraw"),
+            Request::Save { .. } => Some("save"),
+        };
+        if let Some(what) = what {
+            info!("password_request", package = caller.package, what = what);
+        }
         let response = match request {
             Request::State => self.store.read(|p| Response::State {
                 enabled: p.enabled,

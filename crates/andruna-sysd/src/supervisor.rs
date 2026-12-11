@@ -1888,6 +1888,7 @@ impl Supervisor {
             let clipboard = self.clipboard.clone();
             let clipboard2 = self.clipboard.clone();
             let last_in_front = std::sync::atomic::AtomicIsize::new(0);
+            let last_state = Mutex::new("");
             crate::passwords::PasswordService::new(
                 &self.layout.root.join("system"),
                 self.dialogs.clone(),
@@ -1914,21 +1915,39 @@ impl Supervisor {
                             .unwrap_or_else(|| package.to_string())
                     }),
                     place: Box::new(move |package, at, rtl| {
-                        let hwnd = windows.native_window(windows.window_of(package)?)?;
-                        // A click in the list may activate it: the app behind
-                        // it is the one that was in front last.
-                        if crate::sys::foreground_root_owner() == Some(hwnd) {
-                            last_in_front.store(hwnd, Ordering::Relaxed);
-                        } else if last_in_front.load(Ordering::Relaxed) != hwnd
-                            || !crate::sys::sign_in_list_in_front()
-                        {
-                            return None;
+                        let place = || {
+                            let hwnd = windows
+                                .window_of(package)
+                                .and_then(|w| windows.native_window(w))
+                                .ok_or("no_window")?;
+                            // A click in the list may activate it: the app
+                            // behind it is the one that was in front last.
+                            if crate::sys::foreground_root_owner() == Some(hwnd) {
+                                last_in_front.store(hwnd, Ordering::Relaxed);
+                            } else if last_in_front.load(Ordering::Relaxed) != hwnd
+                                || !crate::sys::sign_in_list_in_front()
+                            {
+                                return Err("not_in_front");
+                            }
+                            let layout = windows
+                                .task_state(package)
+                                .and_then(|t| t.0)
+                                .ok_or("no_layout")?;
+                            // In physical pixels, as the manager places it.
+                            crate::hardening::win::init_ui_thread();
+                            let g = crate::hardening::win::app_geometry(hwnd).ok_or("no_window")?;
+                            crate::passwords::on_screen(&g, &layout, at, rtl)
+                                .ok_or("outside_the_window")
+                        };
+                        let r = place();
+                        // Looked at ten times a second: said when it changes.
+                        let state = r.err().unwrap_or("shown");
+                        let mut last = last_state.lock().unwrap_or_else(|e| e.into_inner());
+                        if *last != state {
+                            *last = state;
+                            info!("password_list_place", package = package, state = state);
                         }
-                        let layout = windows.task_state(package)?.0?;
-                        // In physical pixels, as the manager places it.
-                        crate::hardening::win::init_ui_thread();
-                        let g = crate::hardening::win::app_geometry(hwnd)?;
-                        crate::passwords::on_screen(&g, &layout, at, rtl)
+                        r.ok()
                     }),
                     copy: Box::new(move |password| {
                         clipboard.copy_secret(&String::from_utf8_lossy(password.expose()))

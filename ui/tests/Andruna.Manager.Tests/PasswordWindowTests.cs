@@ -108,9 +108,9 @@ public sealed class PasswordWindowTests
         {
             Queue(1, new DialogBody.SignInOffer(200, 220, 420, 188, false, ["first@example.org", "second", "third"]));
             await Until(() => Shown(1), "the list was not shown");
-            await Task.Delay(500);
+            await Until(() => Native.ProcessOf(Native.WindowAt(400, 300)) == (uint)manager.Id,
+                () => "the list is not in front; " + Native.Windows(manager.Id));
             var list = Native.WindowAt(400, 300);
-            Assert.Equal((uint)manager.Id, Native.ProcessOf(list));
             Assert.Equal((200, 220, 420, 188), Native.RectOf(list));
             Assert.NotEqual(0, Native.GetPropW(list, "Andruna.SignInList"));
             Assert.Equal(app.Handle, Native.GetForegroundWindow());
@@ -128,9 +128,9 @@ public sealed class PasswordWindowTests
             await Until(() => Native.GetForegroundWindow() == app.Handle, "the app is not in the foreground again");
             Queue(2, new DialogBody.SavePassword("first@example.org", false));
             await Until(() => Shown(2), "the question was not shown");
-            await Task.Delay(500);
+            await Until(() => Native.ProcessOf(Native.WindowAt(1000 - 16 - 180, 100 + 48 + 60)) == (uint)manager.Id,
+                () => "the question is not in front; " + Native.Windows(manager.Id));
             var question = Native.WindowAt(1000 - 16 - 180, 100 + 48 + 60);
-            Assert.Equal((uint)manager.Id, Native.ProcessOf(question));
             Assert.Equal(app.Handle, Native.GetForegroundWindow());
             Native.PostMessageW(question, 0x0010, 0, 0);
             await Until(() => Answered(2, DialogChoice.Dismissed), "closing the question is not \"not now\"");
@@ -147,14 +147,18 @@ public sealed class PasswordWindowTests
         }
     }
 
-    private static async Task Until(Func<bool> condition, string what)
+    private static Task Until(Func<bool> condition, string what) => Until(condition, () => what);
+
+    private static async Task Until(Func<bool> condition, Func<string> what)
     {
         var start = DateTime.UtcNow;
         while (!condition())
         {
-            Assert.True(
-                DateTime.UtcNow - start < TimeSpan.FromSeconds(30),
-                $"{what}; in the foreground: {Native.Describe(Native.GetForegroundWindow())}");
+            if (DateTime.UtcNow - start > TimeSpan.FromSeconds(15))
+            {
+                Assert.Fail($"{what()}; in the foreground: {Native.Describe(Native.GetForegroundWindow())}; this process: {Environment.ProcessId}");
+            }
+
             await Task.Delay(50);
         }
     }
@@ -323,6 +327,37 @@ public sealed class PasswordWindowTests
             var name = new StringBuilder(128);
             GetClassNameW(hwnd, name, 128);
             return $"{hwnd:x} {name} of process {ProcessOf(hwnd)}";
+        }
+
+        private delegate bool EnumProc(nint hwnd, nint param);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumProc proc, nint param);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(nint hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern nint GetWindowLongPtrW(nint hwnd, int index);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(nint hwnd, uint attribute, out uint value, uint size);
+
+        /// <summary>The visible windows from the front to the back, those of <paramref name="pid"/> also when hidden.</summary>
+        public static string Windows(int pid)
+        {
+            var all = new StringBuilder("windows:");
+            EnumWindows((h, _) =>
+            {
+                if (IsWindowVisible(h) || ProcessOf(h) == (uint)pid)
+                {
+                    DwmGetWindowAttribute(h, 14, out var cloaked, 4);
+                    all.Append($"\n  {Describe(h)} at {RectOf(h)} visible={IsWindowVisible(h)} cloaked={cloaked} ex={GetWindowLongPtrW(h, -20):x}");
+                }
+
+                return true;
+            }, 0);
+            return all.ToString();
         }
 
         public static void Click(int x, int y)
