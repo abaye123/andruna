@@ -1,0 +1,15 @@
+# Members of the public API that are not built into the framework jars, each
+# with the reason (checked by api_members.py at the end of build.py, which
+# fails on a member that is missing here and on a line that matches nothing).
+#
+#   package.Class.member reason     (<init> for constructors)
+#   package.Class.* reason          ($ before a nested class)
+#
+# A line here is a method that throws UnsupportedOperationException or is
+# absent: first add the sources that it needs to sources.toml.
+
+# The SIP address parser (external/nist-sip's javax.sip and gov.nist.javax.sip)
+# is not used: its javax.sip files carry no license. No app gets here as on a
+# phone: FEATURE_SIP is not declared and SipManager.newInstance returns null.
+android.net.sip.SipProfile.* no SIP address parser with a clear license; SipManager.newInstance returns null
+android.net.sip.SipProfile$Builder.* no SIP address parser with a clear license; SipManager.newInstance returns null

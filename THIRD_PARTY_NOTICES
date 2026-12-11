@@ -234,6 +234,17 @@ they ship.
   SdkExtensions; platform/packages/providers/MediaProvider;
   platform/frameworks/opt/net/voip; platform/frameworks/opt/telephony
   (android.telephony.gsm) - Apache-2.0 - file headers
+- MediaParser's libraries, compiled into framework.jar under
+  android.media.internal (aosp/framework/sources.toml): ExoPlayer's
+  common, decoder and extractor libraries - platform/external/exoplayer -
+  Apache-2.0 - LICENSE, file headers; Guava (Android flavor, with
+  failureaccess) - platform/external/guava - Apache-2.0 - file headers
+  (CC0-1.0 dedication in some files of com.google.common.util.concurrent
+  and cache)
+- AIDL and HIDL interfaces compiled into framework.jar:
+  platform/frameworks/av, platform/frameworks/hardware/interfaces,
+  platform/hardware/interfaces (HIDL packages), platform/system/gsid,
+  platform/system/update_engine - Apache-2.0 - file headers
 - org.apache.http.legacy.jar - platform/external/apache-http - Apache-2.0 -
   NOTICE, file headers
 - framework-connectivity-t.jar and libframework-connectivity-tiramisu-jni.so

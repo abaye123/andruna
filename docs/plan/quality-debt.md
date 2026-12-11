@@ -219,13 +219,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   profiling, NFC, UWB, ranging, VCN) answer null from `getSystemService`.
   librtp_jni is not built: AudioStream and AudioGroup
   throw as on a device without RTP support (the `rewrite` entries of
-  `sources.toml`). MediaParser is built without ExoPlayer's extractors
-  (external/exoplayer, not fetched): its parsing methods throw the repair
-  step's "not built" exception. Proper: build librtp_jni and ExoPlayer's
-  extractor library.
-  The check covers classes only; public members that the repair step
-  removed are not checked. Proper: build those modules (Cronet's natives
-  included) and check members against the API signature files too.
+  `sources.toml`). The public members that are not built are listed with
+  the reason in `aosp/framework/api-stubbed.txt` (the build fails on any
+  other one): SipProfile's, whose address parser (external/nist-sip,
+  javax.sip) has no license for those files. Proper: build librtp_jni,
+  and those modules (Cronet's natives included); a SIP address parser
+  with a clear license.
   org.apache.http.legacy is the only shared library, and its rule (declared
   by `<uses-library>`, or a target SDK below 28) is written twice: in
   java/services `Packages`/`SharedLibraries` (the app's
@@ -1188,8 +1187,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   languages. Proper: a setting kept by the manager's settings writer,
   focusable chrome buttons with a focus ring, and a mirrored caption.
 
+- **HIDL without its transport** - the framework's HIDL packages (the CAS
+  interfaces that MediaCas falls back to, constants of the others) are
+  declarations written by `aosp/framework/gen_hidl.py`: no Proxy, no
+  parceling, no hwbinder natives, and `getService` throws what libhidl
+  throws when a service does not exist. Of MediaDescrambler's natives only
+  native_init exists, since no descrambler can be created. Proper: none
+  needed while no HIDL or CAS service can exist on a PC; hidl-gen's output
+  and those natives if one ever does.
+  (fix/framework-stubs)
+
+- **MediaParser's metrics are dropped** - libmediaparser-jni.so is
+  Andruna's (`aosp/guest/mediaparser_jni_dropped.cpp`): its one native
+  sends a record to the media.metrics service, which does not exist, as
+  libstats_jni.so does for statsd. Proper: the module's JNI on
+  libmediametrics when that service exists. (fix/framework-stubs)
+
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
-  (its AIDL is not in the pinned framework sources); downloads fail at
+  (no media.metrics service runs); downloads fail at
   once instead of downloading through sysd; no printing through Windows;
   Windows' assistive technology is not bridged to accessibility;
   `ACTION_BATTERY_CHANGED` is current when read but

@@ -189,6 +189,7 @@ def main():
     common = [
         "-encoding", "UTF-8", "-source", "21", "-target", "21", "--system=none",
         "--module-path", module, "--add-modules", "java.base",
+        "--add-reads", "java.base=ALL-UNNAMED",
     ] + boot_exports(module, work) + [
         "-XDstringConcat=inline", "-g", "-nowarn", "-Xlint:none", "-Xmaxerrs", "1000",
         "-proc:none", "-sourcepath", "",
