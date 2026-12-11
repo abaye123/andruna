@@ -634,9 +634,11 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
             }
             visible &= n.getVisibility() == View.VISIBLE;
             int important = n.getImportantForAutofill();
-            boolean below = excluded
+            boolean here = excluded || important == View.IMPORTANT_FOR_AUTOFILL_NO
                     || important == View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS;
-            boolean here = below || important == View.IMPORTANT_FOR_AUTOFILL_NO;
+            boolean below = excluded
+                    || important == View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                    || important == View.IMPORTANT_FOR_AUTOFILL_YES_EXCLUDE_DESCENDANTS;
             AutofillId raw = n.getAutofillId();
             if (raw != null && n.getAutofillType() == View.AUTOFILL_TYPE_TEXT) {
                 AutofillId id = AutofillId.withoutSession(raw);
