@@ -272,6 +272,7 @@ public final class Packages {
     public synchronized void forget(String name) {
         mParsed.remove(name);
         mAbis.remove(name);
+        mUnsigned.remove(name);
     }
 
     public int uid(String name) {
@@ -388,6 +389,10 @@ public final class Packages {
         if (p == null) {
             return null;
         }
+        if ((flags & (PackageManager.GET_SIGNATURES | PackageManager.GET_SIGNING_CERTIFICATES))
+                != 0) {
+            collectSignatures(name, p);
+        }
         PackageInfo pi = PackageParser.generatePackageInfo(p, new int[0], flags, 0, 0,
                 Collections.emptySet(), userState(name), USER);
         if (pi == null) {
@@ -408,6 +413,41 @@ public final class Packages {
             signAsGoogle(pi, flags);
         }
         return pi;
+    }
+
+    /** The packages whose certificates could not be read: not tried again. */
+    private final java.util.Set<String> mUnsigned = new java.util.HashSet<>();
+
+    /**
+     * Reads the signing certificates of {@code p}'s APKs into it, once.
+     * andruna-pkg verified the signatures when it installed the package
+     * (and every split's signer), so the files are trusted as Android
+     * trusts the ones it installed: the certificates are read without
+     * verifying the contents again.
+     */
+    private synchronized void collectSignatures(String name, PackageParser.Package p) {
+        if (p.mSigningDetails != PackageParser.SigningDetails.UNKNOWN || mUnsigned.contains(name)) {
+            return;
+        }
+        try {
+            PackageParser.collectCertificates(p, true /* skipVerify */);
+        } catch (PackageParser.PackageParserException e) {
+            mUnsigned.add(name);
+            Slog.w(TAG, "cannot read the signing certificates of " + name, e);
+        }
+    }
+
+    /**
+     * The signing certificates {@code name} is presented with, as
+     * getPackageInfo gives them: the package's own, the platform's for the
+     * system packages, Google's public one for microG. UNKNOWN for a
+     * package that is not installed or whose certificates cannot be read.
+     */
+    android.content.pm.SigningDetails signingDetails(String name) {
+        PackageInfo pi = name != null
+                ? packageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES) : null;
+        return pi != null && pi.signingInfo != null ? pi.signingInfo.getSigningDetails()
+                : android.content.pm.SigningDetails.UNKNOWN;
     }
 
     /** Google's public certificate in {@code pi}, as {@code flags} ask for it. */
@@ -702,6 +742,28 @@ public final class Packages {
         return pi;
     }
 
+    /** The component kinds {@link #query} finds by their intent filters. */
+    private enum Kind {
+        ACTIVITY, SERVICE, RECEIVER
+    }
+
+    /** The broadcast receivers whose intent filters match (queryIntentReceivers). */
+    public List<android.content.pm.ResolveInfo> queryReceivers(Intent intent,
+            String resolvedType, int flags) {
+        return query(intent, resolvedType, flags, Kind.RECEIVER, false);
+    }
+
+    /** {@code name}'s answer of {@code kind}; nothing in it when there is none. */
+    private android.content.pm.ResolveInfo resolved(ComponentName name, int flags, Kind kind) {
+        android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
+        switch (kind) {
+            case SERVICE -> ri.serviceInfo = serviceInfo(name, flags);
+            case RECEIVER -> ri.activityInfo = receiverInfo(name, flags);
+            case ACTIVITY -> ri.activityInfo = target(activityInfo(name, flags));
+        }
+        return ri.serviceInfo == null && ri.activityInfo == null ? null : ri;
+    }
+
     /**
      * The services (or activities) whose intent filters match
      * {@code intent}, among {@code intent}'s package or every package sysd
@@ -712,16 +774,17 @@ public final class Packages {
      */
     public List<android.content.pm.ResolveInfo> query(Intent intent, String resolvedType,
             int flags, boolean services, boolean defaultOnly) {
+        return query(intent, resolvedType, flags, services ? Kind.SERVICE : Kind.ACTIVITY,
+                defaultOnly);
+    }
+
+    private List<android.content.pm.ResolveInfo> query(Intent intent, String resolvedType,
+            int flags, Kind kind, boolean defaultOnly) {
         List<android.content.pm.ResolveInfo> out = new ArrayList<>();
         ComponentName cn = intent.getComponent();
         if (cn != null) {
-            android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
-            if (services) {
-                ri.serviceInfo = serviceInfo(cn, flags);
-            } else {
-                ri.activityInfo = target(activityInfo(cn, flags));
-            }
-            if (ri.serviceInfo != null || ri.activityInfo != null) {
+            android.content.pm.ResolveInfo ri = resolved(cn, flags, kind);
+            if (ri != null) {
                 out.add(ri);
             }
             return out;
@@ -742,7 +805,11 @@ public final class Packages {
                 continue;
             }
             List<? extends PackageParser.Component<? extends PackageParser.IntentInfo>> comps =
-                    services ? p.services : p.activities;
+                    switch (kind) {
+                        case SERVICE -> p.services;
+                        case RECEIVER -> p.receivers;
+                        case ACTIVITY -> p.activities;
+                    };
             for (PackageParser.Component<? extends PackageParser.IntentInfo> c : comps) {
                 for (PackageParser.IntentInfo f : c.intents) {
                     int match = f.match(intent.getAction(), type, intent.getScheme(),
@@ -751,13 +818,8 @@ public final class Packages {
                         continue;
                     }
                     ComponentName name = new ComponentName(pkg, c.className);
-                    android.content.pm.ResolveInfo ri = new android.content.pm.ResolveInfo();
-                    if (services) {
-                        ri.serviceInfo = serviceInfo(name, flags);
-                    } else {
-                        ri.activityInfo = target(activityInfo(name, flags));
-                    }
-                    if (ri.serviceInfo == null && ri.activityInfo == null) {
+                    android.content.pm.ResolveInfo ri = resolved(name, flags, kind);
+                    if (ri == null) {
                         break;
                     }
                     ri.priority = f.getPriority();

@@ -20,7 +20,9 @@ GlBenchActivity, a GL thread drawing continuously beside HWUI, for the
 frame time measurement in crates/andruna-sysd/tests/native_graphics.rs;
 window_glbench_solo.apk the same with the view drawn once),
 window_caption.apk (org.andruna.window.caption, target SDK 34: sets its
-status bar color after the first draw and on each tap, ADR 0166).
+status bar color after the first draw and on each tap, ADR 0166),
+window_orientation.apk (org.andruna.window.orientation:
+OrientationActivity, which asks for an orientation on a key).
 
 usage: python tests/window-activity/build.py [window_caption.apk ...]
        (names: build only those APKs)
@@ -66,7 +68,8 @@ def main():
                           ("AndroidManifest-texture.xml", "window_texture.apk"),
                           ("AndroidManifest-glbench.xml", "window_glbench.apk"),
                           ("AndroidManifest-glbench-solo.xml", "window_glbench_solo.apk"),
-                          ("AndroidManifest-caption.xml", "window_caption.apk", "34")):
+                          ("AndroidManifest-caption.xml", "window_caption.apk", "34"),
+                          ("AndroidManifest-orientation.xml", "window_orientation.apk")):
         if only and apk not in only:
             continue
         build(os.path.join(SRC, manifest), os.path.join(HERE, apk), *target)

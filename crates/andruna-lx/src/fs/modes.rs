@@ -11,9 +11,11 @@
 //! - Permission bits are recorded and reported, not enforced: Windows'
 //!   access control decides what the process may open. `faccessat` checks
 //!   the owner bits.
-//! - Every file belongs to the process's user and group. `chown` to those
-//!   ids (or `-1`) succeeds; any other owner is `EPERM`, as for a process
-//!   without `CAP_CHOWN`.
+//! - Every file belongs to the process's user, and to its group unless
+//!   `chown` gave it one of the process's supplementary groups (the
+//!   framework gives an app's cache directories the app's cache group);
+//!   that one is stored with the file. Any other owner or group is `EPERM`,
+//!   as for a process without `CAP_CHOWN`.
 //! - On a volume without extended attributes (FAT, some network shares)
 //!   modes are not stored and the derived ones are reported.
 
@@ -111,18 +113,35 @@ pub fn fchmodat(dirfd: i32, path: &[u8], mode: u32, flags: u32) -> SysResult<()>
 }
 
 fn check_owner(uid: u32, gid: u32) -> SysResult<()> {
-    let ok = |want: u32, have: u32| want == u32::MAX || want == have;
-    if ok(uid, crate::process::uid()) && ok(gid, crate::process::gid()) {
+    let uid_ok = uid == u32::MAX || uid == crate::process::uid();
+    if uid_ok && (gid == u32::MAX || crate::process::in_group(gid)) {
         Ok(())
     } else {
         Err(Errno::EPERM)
     }
 }
 
+/// Whether a change to `gid` must be stored in a file with `info`.
+fn changes_group(gid: u32, info: &os::Info) -> bool {
+    gid != u32::MAX && gid != stat_from_info(info).gid
+}
+
 /// `fchown`.
 pub fn fchown(fd: i32, uid: u32, gid: u32) -> SysResult<()> {
-    FDS.get(fd)?;
-    check_owner(uid, gid)
+    let f = FDS.get(fd)?;
+    check_owner(uid, gid)?;
+    let h = if let Some(r) = f.downcast::<RegularFile>() {
+        r.raw_handle()
+    } else if let Some(d) = f.downcast::<Directory>() {
+        d.raw_handle()
+    } else {
+        // Pipes, sockets and lx's own files keep the process's group.
+        return Ok(());
+    };
+    if changes_group(gid, &os::info(h)?) {
+        ea::write_group(ea::reopen_for_ea(h)?.raw(), gid)?;
+    }
+    Ok(())
 }
 
 /// `fchownat` (and `chown`, `lchown`).
@@ -130,8 +149,23 @@ pub fn fchownat(dirfd: i32, path: &[u8], uid: u32, gid: u32, flags: u32) -> SysR
     if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
         return Err(Errno::EINVAL);
     }
-    fstatat(dirfd, path, flags)?;
-    check_owner(uid, gid)
+    if path.is_empty() && flags & AT_EMPTY_PATH != 0 && dirfd != AT_FDCWD {
+        return fchown(dirfd, uid, gid);
+    }
+    let st = fstatat(dirfd, path, flags)?;
+    check_owner(uid, gid)?;
+    let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
+    if gid == u32::MAX || gid == st.gid || proc_lookup(dirfd, path, nofollow)?.is_some() {
+        return Ok(());
+    }
+    let (h, _) = open_handle(
+        &resolve_at(dirfd, path)?,
+        FILE_READ_ATTRIBUTES.0 | FILE_WRITE_EA.0,
+        OPEN_EXISTING,
+        FILE_FLAGS_AND_ATTRIBUTES(0),
+        nofollow,
+    )?;
+    ea::write_group(h.raw(), gid)
 }
 
 /// Marks the file at `path` (just created by `bind`) as a socket.

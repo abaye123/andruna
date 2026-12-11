@@ -312,6 +312,19 @@ final class Tasks<A> {
         return t != null ? t.id : INVALID_TASK;
     }
 
+    /** All activities of the process, bottom to top, the finishing ones included. */
+    List<A> stack(String packageName, int pid) {
+        List<A> out = new ArrayList<>();
+        for (Task<A> t : mTasks) {
+            if (t.pid == pid && t.packageName.equals(packageName)) {
+                for (Entry<A> e : t.stack) {
+                    out.add(e.activity);
+                }
+            }
+        }
+        return out;
+    }
+
     /** Whether the process has an activity that is not finishing. */
     boolean running(String packageName, int pid) {
         return current(packageName, pid) != null;

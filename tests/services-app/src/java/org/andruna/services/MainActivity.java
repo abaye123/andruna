@@ -878,6 +878,102 @@ public class MainActivity extends Activity {
             File f = getExternalFilesDir(null);
             return f == null ? "null" : "dir";
         });
+        // Every directory the framework names is there and writable; the
+        // cache directory, which only the system makes, also after the app
+        // deleted it.
+        call("external_dirs", () -> {
+            File cache = getExternalCacheDir();
+            boolean gone = cache != null && cache.delete();
+            File again = getExternalCacheDir();
+            StringBuilder sb = new StringBuilder("deleted=" + gone);
+            File[] dirs = {again, getExternalCacheDirs()[0], getExternalMediaDirs()[0],
+                    getObbDir(), getExternalFilesDir(Environment.DIRECTORY_MUSIC)};
+            for (File d : dirs) {
+                File f = new File(d == null ? new File("/none") : d, "probe");
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(1);
+                } catch (java.io.IOException e) {
+                    sb.append(' ').append(d).append(':').append(e.getMessage());
+                }
+                sb.append(f.delete() ? " ok" : " failed");
+            }
+            return sb.toString();
+        });
+        call("signatures", () -> {
+            PackageManager pm = getPackageManager();
+            android.content.pm.PackageInfo pi = pm.getPackageInfo(getPackageName(),
+                    PackageManager.GET_SIGNATURES | PackageManager.GET_SIGNING_CERTIFICATES);
+            byte[] cert = pi.signatures[0].toByteArray();
+            byte[] sha = java.security.MessageDigest.getInstance("SHA-256").digest(cert);
+            // The same certificate read from the APK in the app's process.
+            android.content.pm.PackageInfo file = pm.getPackageArchiveInfo(
+                    getApplicationInfo().sourceDir, PackageManager.GET_SIGNING_CERTIFICATES);
+            return "count=" + pi.signatures.length
+                    + " info=" + pi.signingInfo.getApkContentsSigners()[0]
+                            .equals(pi.signatures[0])
+                    + " archive=" + (file != null && file.signingInfo != null
+                            && file.signingInfo.getApkContentsSigners()[0]
+                                    .equals(pi.signatures[0]))
+                    + " sha=" + pm.hasSigningCertificate(getPackageName(), sha,
+                            PackageManager.CERT_INPUT_SHA256)
+                    + " other=" + pm.hasSigningCertificate(getPackageName(), new byte[32],
+                            PackageManager.CERT_INPUT_SHA256)
+                    + " self=" + pm.checkSignatures(getPackageName(), getPackageName())
+                    + " platform=" + pm.checkSignatures(getPackageName(), "android");
+        });
+        call("receivers", () -> {
+            PackageManager pm = getPackageManager();
+            Intent own = new Intent(this, ProbeReceiver.class);
+            return "own=" + pm.queryBroadcastReceivers(own, 0).size()
+                    + " none=" + pm.queryBroadcastReceivers(
+                            new Intent("org.andruna.services.NO_SUCH"), 0).size()
+                    + " instant=" + pm.isInstantApp();
+        });
+        call("process_memory", () -> "records=" + ((ActivityManager) getSystemService(
+                ACTIVITY_SERVICE)).getProcessMemoryInfo(new int[] {Process.myPid(), 1}).length);
+        call("cancellation", () -> {
+            // A query with a cancellation signal, as loaders and Glide make.
+            try (android.database.Cursor c = getContentResolver().query(
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, null,
+                    null, null, new android.os.CancellationSignal())) {
+                return "cursor=" + (c != null);
+            }
+        });
+        // What apps, crash reporters and engines read of the kernel, and
+        // the attributes and groups the framework sets on cache directories.
+        call("kernel_files", () -> {
+            String mem = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get("/proc/meminfo")));
+            String cpu = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get("/proc/cpuinfo")));
+            String refused = "read";
+            try (java.io.FileInputStream in = new java.io.FileInputStream("/proc/stat")) {
+                in.read();
+            } catch (java.io.IOException e) {
+                refused = String.valueOf(e.getMessage()).contains("EACCES") ? "EACCES"
+                        : e.getMessage();
+            }
+            byte[] inode = android.system.Os.getxattr(getDataDir().getPath(), "user.inode_cache");
+            int gid = android.system.Os.stat(getCacheDir().getPath()).st_gid;
+            return "mem=" + mem.startsWith("MemTotal:") + " cpu=" + cpu.startsWith("processor")
+                    + " stat=" + refused + " inode=" + inode.length
+                    + " cache_group=" + (gid - Process.myUid());
+        });
+        call("storage_stats", () -> {
+            android.app.usage.StorageStatsManager ssm =
+                    (android.app.usage.StorageStatsManager) getSystemService(
+                            STORAGE_STATS_SERVICE);
+            java.util.UUID uuid = android.os.storage.StorageManager.UUID_DEFAULT;
+            long total = ssm.getTotalBytes(uuid);
+            long free = ssm.getFreeBytes(uuid);
+            String own = "measured";
+            try {
+                ssm.queryStatsForPackage(uuid, getPackageName(), Process.myUserHandle());
+            } catch (java.io.IOException e) {
+                own = "IOException";
+            }
+            return "sane=" + (free > 0 && free < total) + " own=" + own;
+        });
         call("shared_storage", () -> {
             File down = Environment.getExternalStoragePublicDirectory(
                     Environment.DIRECTORY_DOWNLOADS);

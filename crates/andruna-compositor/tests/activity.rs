@@ -83,7 +83,7 @@ fn a_non_resizable_activity_keeps_its_size_in_dp() {
         assert_eq!(after.config.density_dpi, fixed.config.density_dpi);
         assert!(after.letterboxed || after.content != fixed.content || after == fixed);
     }
-    // The same attributes again change nothing.
+    // The same attributes again change nothing, and are answered.
     c.maximize(w, false).unwrap();
     let _ = last_config(&rx, w, Duration::from_millis(500));
     c.set_activity(
@@ -95,6 +95,10 @@ fn a_non_resizable_activity_keeps_its_size_in_dp() {
         },
     )
     .unwrap();
-    assert_eq!(last_config(&rx, w, Duration::from_millis(300)), None);
+    let now = c.layout(w).unwrap().unwrap();
+    assert_eq!(
+        last_config(&rx, w, Duration::from_millis(300)),
+        Some((now, 0))
+    );
     c.close(w).unwrap();
 }

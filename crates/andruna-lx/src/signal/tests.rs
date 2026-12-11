@@ -841,3 +841,34 @@ fn racing_first_touches_and_discards_are_not_signals() {
     crate::mem::munmap(a, len).unwrap();
     restore(SIGSEGV, old);
 }
+
+/// A process-directed signal nobody handles (SIGCHLD is ignored by
+/// default) is queued for a thread that may wait for it, and does not end
+/// other threads' waits: ART's `Object.wait` returns when its futex does.
+#[test]
+fn an_ignored_signal_does_not_end_a_wait() {
+    let _g = serial();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = current();
+        tx.send(()).unwrap();
+        let w = std::sync::atomic::AtomicU32::new(0);
+        let start = std::time::Instant::now();
+        let t = crate::futex::Deadline::relative(&Timespec {
+            tv_sec: 0,
+            tv_nsec: 300_000_000,
+        })
+        .unwrap();
+        (crate::futex::wait(&w, 0, Some(t)), start.elapsed())
+    });
+    rx.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    // Blocked by the sender, so that it stays queued.
+    let mask = sigprocmask(SIG_BLOCK, Some(sigbit(SIGCHLD)), 8).unwrap();
+    kill(crate::process::getpid(), SIGCHLD, None).unwrap();
+    let (r, took) = waiter.join().unwrap();
+    sigprocmask(SIG_SETMASK, Some(mask), 8).unwrap();
+    deliver_at_syscall_exit();
+    assert_eq!(r, Err(Errno::ETIMEDOUT));
+    assert!(took >= std::time::Duration::from_millis(300), "{took:?}");
+}

@@ -15,8 +15,6 @@ import android.util.Slog;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * {@code mount}: storage volumes. One emulated primary volume ("Internal
@@ -34,13 +32,11 @@ import java.util.regex.Pattern;
  * Apps size their caches with it (coil's disk cache, for one, refuses 0).
  *
  * <p>An app's own directories under the volume's path
- * ({@code Android/data/<package>} and the like) are made by the app's
- * process itself, in its own data ({@code getExternalFilesDir} creates
- * them). It asks {@code mkdirs} only when it cannot; the system server
- * cannot make a directory in an app's data either, so that is refused the
- * way Android refuses a directory vold could not prepare:
- * {@code IllegalStateException} ("Failed to prepare"), and the app gets
- * null for that directory.
+ * ({@code Android/data/<package>} and the like) are in the app's data too.
+ * The app's process makes most of them itself; the cache directories
+ * ({@code getExternalCacheDir}) it always asks {@code mkdirs} for, and the
+ * others when it cannot make them. Only sysd can write in an app's data,
+ * so it makes them, in the place of Android's vold.
  *
  * <p>Implemented: getVolumeList, getCacheQuotaBytes, mkdirs, fixupAppDir.
  * Other methods: Android's unsupported path.
@@ -94,21 +90,11 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
     }
 
     /**
-     * StorageManagerService.KNOWN_APP_DIR_PATHS, also under the primary
-     * volume's own path: group 1 the user id (or none), group 2 the package.
-     */
-    static Pattern appDirPaths() {
-        return Pattern.compile("(?i)^(?:/storage/[^/]+/(?:([0-9]+)/)?|"
-                + Pattern.quote(volumeRoot()) + "/)Android/(?:data|media|obb|sandbox)/([^/]+)(/.*)?");
-    }
-
-    /**
-     * The app's own directory on shared storage, as Android checks it (a
-     * known app directory of the calling package and user). The app could
-     * not make it in its own data, and the system server cannot either
-     * (the volume's path is in the app's own data), so this throws
-     * {@code IllegalStateException} as Android does when vold cannot
-     * prepare it.
+     * Makes the app's own directory on shared storage, after Android's
+     * checks (a known app directory of the calling package and user):
+     * sysd makes it in the app's data, in the place of vold. A failure is
+     * Android's {@code IllegalStateException} ("Failed to prepare"), and the
+     * app gets null for the directory.
      */
     @Override
     public void mkdirs(String callingPkg, String appPath) {
@@ -124,24 +110,19 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
             throw new IllegalStateException("Failed to resolve " + appPath + ": " + e);
         }
         String path = appFile.getAbsolutePath();
-        if (!path.endsWith("/")) {
-            path = path + "/";
+        BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.STORAGE_MKDIRS,
+                new BrokerCodec.Caller(uid, callingPkg));
+        call.uri = AppStoragePaths.relative(path, volumeRoot(), callingPkg, userId);
+        try {
+            Broker b = Broker.get(Broker.CALL_TIMEOUT_MS);
+            if (b == null) {
+                throw new IOException("sysd's broker channel is not connected");
+            }
+            b.call(call, Broker.CALL_TIMEOUT_MS);
+        } catch (IOException | RuntimeException e) {
+            throw new IllegalStateException("Failed to prepare " + path + ": " + e.getMessage(),
+                    e);
         }
-        Matcher m = appDirPaths().matcher(path);
-        if (!m.matches()) {
-            throw new SecurityException("Invalid mkdirs path: " + appFile
-                    + " is not a known app path.");
-        }
-        if (!m.group(2).equals(callingPkg)) {
-            throw new SecurityException("Invalid mkdirs path: " + appFile
-                    + " does not contain calling package " + callingPkg);
-        }
-        if (m.group(1) != null && !m.group(1).equals(Integer.toString(userId))) {
-            throw new SecurityException("Invalid mkdirs path: " + appFile
-                    + " does not match calling user id " + userId);
-        }
-        throw new IllegalStateException("Failed to prepare " + path
-                + ": the app's storage is in its own process");
     }
 
     /**
@@ -152,8 +133,7 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
      */
     @Override
     public void fixupAppDir(String path) {
-        Matcher m = appDirPaths().matcher(path == null ? "" : path);
-        if (!m.matches()) {
+        if (path == null || !AppStoragePaths.pattern(volumeRoot()).matcher(path).matches()) {
             Slog.e(TAG, "Path " + path + " is not a valid application-specific directory");
         }
     }

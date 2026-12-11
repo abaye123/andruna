@@ -221,6 +221,7 @@ impl Broker {
             | Call::DocDelete { caller, .. }
             | Call::MediaOpen { caller, .. }
             | Call::MediaDelete { caller, .. }
+            | Call::StorageMkdirs { caller, .. }
             | Call::DocPersist { caller, .. }
             | Call::DocPersisted { caller }
             | Call::Keystore { caller, .. }
@@ -346,6 +347,15 @@ impl Broker {
                     Ok(()) => Reply::Done,
                     Err(e) => doc_error(e),
                 },
+                None => Reply::error(ErrorCode::Unsupported, "no shared storage"),
+            },
+            Call::StorageMkdirs { caller, path } => match &self.shared_storage {
+                Some(dir) => {
+                    match documents::shared::mkdirs(&dir(&caller.package), &caller.package, &path) {
+                        Ok(()) => Reply::Done,
+                        Err(e) => doc_error(e),
+                    }
+                }
                 None => Reply::error(ErrorCode::Unsupported, "no shared storage"),
             },
             Call::DocPersist { caller, uri, take } => {

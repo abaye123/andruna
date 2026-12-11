@@ -796,7 +796,7 @@ impl Drop for Compositor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sizing {
     /// The size preset: follows the activity's orientation and
-    /// resizability when they become known.
+    /// resizability when they become known, until the app's first frame.
     Preset,
     /// The caller's size, the saved placement, or the user's: kept.
     Kept,
@@ -1184,6 +1184,7 @@ fn command(c: Cmd) {
             with_window(w, |_, win| win.app_process = Some(process));
         }
         Cmd::SetActivity(w, activity) => {
+            let before = with_window(w, |_, win| win.layout).flatten();
             let changed = with_window(w, |_, win| {
                 if win.spec.activity == activity {
                     return None;
@@ -1233,6 +1234,20 @@ fn command(c: Cmd) {
                     relayout(h);
                 });
             }
+            // Always answered with a configuration, in order with the
+            // window's other changes: who asked waits for it.
+            with_window(w, |s, win| {
+                let told = |l: &WindowLayout| {
+                    before.is_some_and(|b| config::diff(&b.config, &l.config) != 0)
+                };
+                if let Some(layout) = win.layout.filter(|l| !told(l)) {
+                    let _ = s.events.send(Event::Configuration {
+                        window: w,
+                        layout,
+                        changes: 0,
+                    });
+                }
+            });
         }
         Cmd::SetCaptionColor(w, c) => {
             // The same color again changes nothing (an app may report its
@@ -2800,6 +2815,9 @@ fn presented(
     if commit {
         let _ = s.gfx.commit();
     }
+    // The app drew at this size: the window no longer turns with the
+    // activity on top of it, which is letterboxed instead (ADR 0110).
+    w.sizing = Sizing::Kept;
     emit(
         s,
         Event::SurfacePresented {
@@ -3249,9 +3267,6 @@ fn handle_message(m: Msg) -> Option<isize> {
                         && let Some(t) = s.tooltip.as_mut()
                     {
                         t.hide();
-                    }
-                    for c in &w.display_events {
-                        c.close();
                     }
                     if let Some(p) = w.publisher.as_ref() {
                         for v in &w.surfaces {

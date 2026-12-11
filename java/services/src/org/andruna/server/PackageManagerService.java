@@ -34,7 +34,10 @@ import java.util.List;
  * queryIntentActivities lists too; ADR 0160),
  * hasSystemFeature (the features of {@link SystemFeatures}),
  * getComponentEnabledSetting and setComponentEnabledSetting
- * ({@link ComponentStates}), queryIntentContentProviders, notifyDexLoad,
+ * ({@link ComponentStates}), queryIntentContentProviders,
+ * queryIntentReceivers, checkSignatures, checkUidSignatures,
+ * hasSigningCertificate, hasUidSigningCertificate, isInstantApp (no
+ * package is one), notifyDexLoad,
  * getPackageInstaller ({@link PackageInstallerService}). Every
  * other method is Android's unsupported path ({@link Coverage}).
  */
@@ -319,6 +322,72 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
             String resolvedType, long flags, int userId) {
         return new android.content.pm.ParceledListSlice<>(
                 mPackages.query(intent, resolvedType, (int) flags, true, false));
+    }
+
+    @Override
+    public android.content.pm.ParceledListSlice queryIntentReceivers(Intent intent,
+            String resolvedType, long flags, int userId) {
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.queryReceivers(intent, resolvedType, (int) flags));
+    }
+
+    // --- signing certificates ------------------------------------------------------
+
+    /** Compares the certificates the two packages are presented with. */
+    @Override
+    public int checkSignatures(String pkg1, String pkg2, int userId) {
+        if (mPackages.uid(pkg1) < 0 || mPackages.uid(pkg2) < 0) {
+            return PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
+        }
+        return compare(mPackages.signingDetails(pkg1), mPackages.signingDetails(pkg2));
+    }
+
+    @Override
+    public int checkUidSignatures(int uid1, int uid2) {
+        String[] p1 = getPackagesForUid(uid1);
+        String[] p2 = getPackagesForUid(uid2);
+        if (p1 == null || p2 == null) {
+            return PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
+        }
+        return compare(mPackages.signingDetails(p1[0]), mPackages.signingDetails(p2[0]));
+    }
+
+    /** PackageManagerServiceUtils.compareSignatures. */
+    private static int compare(android.content.pm.SigningDetails a,
+            android.content.pm.SigningDetails b) {
+        android.content.pm.Signature[] s1 = a.getSignatures();
+        android.content.pm.Signature[] s2 = b.getSignatures();
+        if (s1 == null) {
+            return s2 == null ? PackageManager.SIGNATURE_NEITHER_SIGNED
+                    : PackageManager.SIGNATURE_FIRST_NOT_SIGNED;
+        }
+        if (s2 == null) {
+            return PackageManager.SIGNATURE_SECOND_NOT_SIGNED;
+        }
+        return new java.util.HashSet<>(List.of(s1)).equals(new java.util.HashSet<>(List.of(s2)))
+                ? PackageManager.SIGNATURE_MATCH : PackageManager.SIGNATURE_NO_MATCH;
+    }
+
+    /** As Android's: the certificate, or its SHA-256 digest, is one of the package's. */
+    @Override
+    public boolean hasSigningCertificate(String packageName, byte[] certificate, int type) {
+        android.content.pm.SigningDetails d = mPackages.signingDetails(packageName);
+        return switch (type) {
+            case PackageManager.CERT_INPUT_RAW_X509 -> d.hasCertificate(certificate);
+            case PackageManager.CERT_INPUT_SHA256 -> d.hasSha256Certificate(certificate);
+            default -> false;
+        };
+    }
+
+    @Override
+    public boolean hasUidSigningCertificate(int uid, byte[] certificate, int type) {
+        String[] p = getPackagesForUid(uid);
+        return p != null && hasSigningCertificate(p[0], certificate, type);
+    }
+
+    @Override
+    public boolean isInstantApp(String packageName, int userId) {
+        return false;
     }
 
     @Override

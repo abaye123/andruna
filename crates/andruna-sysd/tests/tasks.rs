@@ -9,6 +9,11 @@
 //! screen in the middle of the stack that finishes, and a started service.
 //! The app reports its callbacks ("tasks: home#2 resume"), which sysd logs.
 //!
+//! And stage 2, the states that follow the window: stopped when it is
+//! minimized or covered, paused below a translucent screen and for Windows'
+//! own handler, a new instance from the saved state, a window that changes
+//! while an activity starts, and closing in order.
+//!
 //! Both window owners (ADR 0172) run the same steps.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
@@ -78,7 +83,7 @@ impl Drop for Env {
     }
 }
 
-fn setup(owner: &str) -> Option<Env> {
+fn setup(test: &str, owner: &str) -> Option<Env> {
     let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (art, _) = common::guest()?;
     let system = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
@@ -100,8 +105,10 @@ fn setup(owner: &str) -> Option<Env> {
         return None;
     };
     // Inside the build tree, never outside the repository.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("andruna-sysd-tasks-{owner}-{}", std::process::id()));
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "andruna-sysd-tasks-{test}-{owner}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("system")).unwrap();
     std::fs::write(
@@ -118,7 +125,7 @@ fn setup(owner: &str) -> Option<Env> {
     win::init_thread();
 
     let binder = Binder::start(&format!(
-        r"\\.\pipe\Andruna.binder.tasks-{owner}.{}",
+        r"\\.\pipe\Andruna.binder.tasks-{test}-{owner}.{}",
         std::process::id()
     ))
     .unwrap();
@@ -226,6 +233,14 @@ impl Env {
         }
     }
 
+    /// Waits until an activity of `class` resumed and its window has the
+    /// focus: the finished one above it keeps that until it is destroyed.
+    fn back_in(&mut self, class: &str) -> String {
+        let name = self.wait(class, "resume");
+        self.wait(class, "focus true");
+        name
+    }
+
     /// Starts the package (or `activity`) and waits for `class`'s window
     /// focus, so that keys reach it.
     fn open(&mut self, activity: Option<&str>, class: &str) -> (WindowId, u32, String) {
@@ -309,6 +324,87 @@ impl Env {
         }
     }
 
+    fn hwnd(&self, window: WindowId) -> win::Hwnd {
+        win::Hwnd(
+            self.supervisor
+                .windows()
+                .native_window(window)
+                .expect("the window exists"),
+        )
+    }
+
+    /// Waits until the window's picture stays the same.
+    fn idle(&self, window: WindowId) {
+        self.supervisor
+            .windows()
+            .wait_idle(window, Duration::from_millis(500), STEP)
+            .expect("the window is idle");
+    }
+
+    /// Minimizes a window without activating another one.
+    fn minimize(&self, window: WindowId) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindowAsync};
+        let h = HWND(self.hwnd(window).0 as *mut _);
+        // SAFETY: shows a window by handle; a stale handle only fails.
+        let _ = unsafe { ShowWindowAsync(h, SW_SHOWMINNOACTIVE) };
+        assert!(self.minimized(window, true), "the window is minimized");
+    }
+
+    /// The user's click on the window's close button.
+    fn click_close(&self, window: WindowId) {
+        win::post(self.hwnd(window), 0x0010 /* WM_CLOSE */);
+    }
+
+    /// What instance `name` said from report `from` on, but for the window
+    /// focus.
+    fn said_by(&self, name: &str, from: usize) -> Vec<String> {
+        self.reports()
+            .iter()
+            .skip(from)
+            .filter_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+            .filter(|s| !s.starts_with("focus "))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Waits until the last configuration an activity of `class` resumed
+    /// with is `want`.
+    fn configured(&self, class: &str, from: usize, want: &str) {
+        let end = Instant::now() + STEP;
+        loop {
+            let all = self.reports();
+            let last = all
+                .iter()
+                .skip(from)
+                .filter(|l| l.starts_with(&format!("{class}#")))
+                .filter_map(|l| l.split_once(" config ").map(|(_, c)| c.to_string()))
+                .next_back();
+            if last.as_deref() == Some(want) {
+                return;
+            }
+            assert!(
+                Instant::now() < end,
+                "{class} resumed with {last:?}, not {want}: {:?}",
+                &all[from..]
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Waits a while for `window` not to be the foreground window, and for
+    /// sysd to know; one that stays in the foreground is fine too.
+    fn leave_foreground(&self, window: WindowId) {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let h = self.hwnd(window).0;
+        let end = Instant::now() + Duration::from_secs(5);
+        // SAFETY: the call takes nothing and only reads the desktop's state.
+        while unsafe { GetForegroundWindow() }.0 as isize == h && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
     /// Restores a minimized window as the taskbar does, but without
     /// activating it: someone may be using the PC.
     fn restore(&self, window: WindowId) {
@@ -351,7 +447,7 @@ impl Env {
 /// Every step of stage 1 in one run: starting the framework takes most of
 /// the time.
 fn back_and_finish(owner: &str) {
-    let Some(mut t) = setup(owner) else {
+    let Some(mut t) = setup("back", owner) else {
         return;
     };
 
@@ -368,14 +464,14 @@ fn back_and_finish(owner: &str) {
     t.wait("detail", "root false task true");
     t.key(w, keycode::BACK);
     assert_eq!(t.wait("home", "result 5 7 detail"), home);
-    assert_eq!(t.wait("home", "resume"), home);
+    assert_eq!(t.back_in("home"), home);
 
     // A screen in the middle that finishes: Back goes to the one below it.
     t.key(w, keycode::L);
     t.wait("detail", "resume");
     t.key(w, keycode::BACK);
     t.wait("detail", "pause");
-    assert_eq!(t.wait("home", "resume"), home);
+    assert_eq!(t.back_in("home"), home);
 
     // moveTaskToBack(false) works from the root only, (true) from any.
     t.key(w, keycode::D);
@@ -387,7 +483,7 @@ fn back_and_finish(owner: &str) {
     assert!(t.minimized(w, true), "moveTaskToBack minimizes the window");
     t.restore(w);
     t.key(w, keycode::BACK);
-    assert_eq!(t.wait("home", "resume"), home);
+    assert_eq!(t.back_in("home"), home);
 
     // Back at the launcher's root: the window is minimized, the activity
     // stays, and a restore shows the same one.
@@ -504,4 +600,236 @@ fn back_and_finish_in_an_app_owned_window() {
 #[test]
 fn back_and_finish_in_a_sysd_window() {
     back_and_finish("sysd");
+}
+
+/// Whether the window is shown; false when it is gone.
+fn visible(h: win::Hwnd) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    // SAFETY: a query of a window by handle; false for a stale one.
+    unsafe { IsWindowVisible(HWND(h.0 as *mut _)) }.as_bool()
+}
+
+/// Stage 2 in one run.
+fn states_follow_the_window(owner: &str) {
+    let Some(mut t) = setup("states", owner) else {
+        return;
+    };
+    let opened: Arc<Mutex<Vec<String>>> = Arc::default();
+    {
+        let opened = opened.clone();
+        t.supervisor
+            .uri_handoff()
+            .set_opener(Arc::new(move |uri: &str| {
+                opened.lock().unwrap().push(uri.to_string());
+                Ok(())
+            }));
+    }
+
+    // A screen below another one stops, after that one resumed.
+    let (w, pid, home) = t.open(Some(HOME), "home");
+    let from = t.seen;
+    t.key(w, keycode::D);
+    t.wait("detail", "resume");
+    assert_eq!(t.wait("home", "stop"), home);
+    assert_eq!(t.said_by(&home, from), ["pause", "stop"]);
+
+    // Its instance is released: the same screen comes back as a new
+    // instance with what the old one saved, and gets the result.
+    t.key(w, keycode::G);
+    t.wait("detail", "released true");
+    assert_eq!(t.wait("home", "destroy finishing=false"), home);
+    t.key(w, keycode::BACK);
+    let again = t.wait("home", &format!("restored {home}"));
+    assert_ne!(again, home);
+    assert_eq!(t.wait("home", "result 5 7 detail"), again);
+    assert_eq!(t.wait("home", "resume"), again);
+    let home = again;
+
+    // Below a translucent screen it stays visible: paused, not stopped.
+    let from = t.seen;
+    t.key(w, keycode::O);
+    t.wait("overlay", "resume");
+    std::thread::sleep(Duration::from_secs(3));
+    t.key(w, keycode::BACK);
+    t.wait("overlay", "destroy finishing=true");
+    let said = t.said_by(&home, from);
+    assert!(
+        said.contains(&"pause".to_string())
+            && said.contains(&"resume".to_string())
+            && !said.contains(&"stop".to_string()),
+        "{said:?}"
+    );
+    t.seen = t.reports().len();
+
+    // Minimized: stopped, while its service goes on; restored: the same
+    // instance resumes and shows what it showed.
+    t.key(w, keycode::R);
+    t.wait("home", "root true task true");
+    t.idle(w);
+    let before = t.supervisor.windows().screenshot(w).expect("a picture");
+    t.key(w, keycode::S);
+    t.minimize(w);
+    assert_eq!(t.wait("home", "pause"), home);
+    assert_eq!(t.wait("home", "stop"), home);
+    let ticks = |t: &Env| {
+        t.reports()
+            .iter()
+            .filter(|l| l.starts_with("tick "))
+            .count()
+    };
+    let at = ticks(&t);
+    let end = Instant::now() + STEP;
+    while ticks(&t) < at + 3 {
+        assert!(
+            Instant::now() < end,
+            "the service goes on while the window is minimized"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    t.restore(w);
+    assert_eq!(t.wait("home", "restart"), home);
+    assert_eq!(t.wait("home", "resume"), home);
+    t.idle(w);
+    let after = t.supervisor.windows().screenshot(w).expect("a picture");
+    let differ = before
+        .bgra
+        .chunks(4)
+        .zip(after.bgra.chunks(4))
+        .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 16))
+        .count();
+    assert!(
+        before.bgra.len() == after.bgra.len() && differ * 50 < before.bgra.len() / 4,
+        "the window shows the screen again: {differ} pixels differ"
+    );
+
+    // Windows' handler for a link: paused, then resumed, never stopped. A
+    // window that loses the focus meanwhile rightly waits for it to come
+    // back, so one that Windows activated gets time to lose it before.
+    t.leave_foreground(w);
+    let from = t.seen;
+    t.key(w, keycode::W);
+    assert_eq!(t.wait("home", "pause"), home);
+    assert_eq!(t.wait("home", "resume"), home);
+    assert!(!t.said_by(&home, from).contains(&"stop".to_string()));
+    assert_eq!(*opened.lock().unwrap(), ["https://example.com/"]);
+
+    // The languages and the window's size change while an activity is being
+    // created: it ends up with both, and so does the stopped one below it
+    // when it comes back.
+    let current = andruna_sysd::locales::current();
+    t.key(w, keycode::C);
+    t.wait("slow", "create");
+    let from = t.seen;
+    t.supervisor.locales_changed(&["fr-FR".to_string()]);
+    {
+        let _physical = win::PhysicalPixels::enter();
+        win::set_client_size(
+            t.hwnd(w),
+            andruna_compositor::geom::Size {
+                width: 900,
+                height: 620,
+            },
+        );
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let layout = t
+        .supervisor
+        .windows()
+        .surface_of(w)
+        .expect("the window has a layout")
+        .1;
+    let want = format!(
+        "fr {}x{}",
+        layout.config.screen_width_dp, layout.config.screen_height_dp
+    );
+    assert!(
+        !t.reports()[from..].iter().any(|l| l.ends_with(" resume")),
+        "the changes came while it was created"
+    );
+    t.configured("slow", from, &want);
+    let from = t.reports().len();
+    t.key(w, keycode::BACK);
+    t.configured("home", from, &want);
+    let from = t.reports().len();
+    t.supervisor.locales_changed(&current);
+    let language = current[0].split('-').next().unwrap();
+    t.configured("home", from, &want.replace("fr ", &format!("{language} ")));
+
+    // Closing: every callback, then the end of the process, and what
+    // onPause wrote is there at the next start.
+    t.idle(w);
+    let from = t.reports().len();
+    let at = Instant::now();
+    t.click_close(w);
+    let exit = t
+        .supervisor
+        .wait_exit(PACKAGE, pid, STEP)
+        .expect("the process ends");
+    println!("{owner}: closed in {:?}", at.elapsed());
+    assert!(at.elapsed() < Duration::from_secs(3));
+    assert_eq!(exit.stop.map(|c| c.word()), Some("window-closed"));
+    assert!(!exit.killed && exit.crash.is_none());
+    let all = t.reports();
+    let said: Vec<&str> = all[from..]
+        .iter()
+        .filter_map(|l| l.split_once(' ').map(|(_, s)| s))
+        .filter(|s| !s.starts_with("focus"))
+        .collect();
+    assert_eq!(said, ["pause", "stop", "destroy finishing=true"]);
+    assert!(t.supervisor.windows().wait_closed(w, CLOSE_LIMIT));
+    let pauses = all.iter().filter(|l| l.ends_with(" pause")).count();
+    t.seen = all.len();
+    let (w, pid, _) = t.open(Some(HOME), "home");
+    let kept = t
+        .reports()
+        .iter()
+        .filter_map(|l| l.split_once(" pauses ")?.1.parse::<usize>().ok())
+        .next_back();
+    assert_eq!(kept, Some(pauses), "what onPause wrote last was kept");
+
+    // An app that hangs: its window is gone at once, and a start meanwhile
+    // waits for the end of the old process.
+    t.last_key(w, keycode::H);
+    t.wait("home", "hangs");
+    let h = t.hwnd(w);
+    let at = Instant::now();
+    t.click_close(w);
+    while visible(h) {
+        assert!(at.elapsed() < STEP, "the window hides");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let hidden = at.elapsed();
+    println!("{owner}: a hung app's window hidden in {hidden:?}");
+    assert!(hidden < Duration::from_secs(1), "{hidden:?}");
+    let (w, next, _) = t.open(Some(HOME), "home");
+    assert_ne!(next, pid);
+
+    // Its process ends in time.
+    t.last_key(w, keycode::H);
+    t.wait("home", "hangs");
+    let at = Instant::now();
+    t.click_close(w);
+    let exit = t
+        .supervisor
+        .wait_exit(PACKAGE, next, STEP)
+        .expect("the process ends");
+    println!("{owner}: a hung app ended in {:?}", at.elapsed());
+    assert!(
+        at.elapsed() < Duration::from_millis(3500),
+        "{:?}",
+        at.elapsed()
+    );
+    assert_eq!(exit.stop.map(|c| c.word()), Some("window-closed"));
+    t.assert_healthy();
+}
+
+#[test]
+fn states_follow_an_app_owned_window() {
+    states_follow_the_window("app");
+}
+
+#[test]
+fn states_follow_a_sysd_window() {
+    states_follow_the_window("sysd");
 }
