@@ -1,6 +1,8 @@
 package org.andruna.server;
 
 import android.Manifest;
+import android.app.AutomaticZenRule;
+import android.app.ContentProviderHolder;
 import android.app.INotificationManager;
 import android.app.ITransientNotification;
 import android.app.ITransientNotificationCallback;
@@ -9,18 +11,17 @@ import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.AttributionSource;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ParceledListSlice;
-import android.graphics.Bitmap;
-import android.graphics.drawable.Icon;
 import android.os.Binder;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.RemoteException;
 import android.os.UserHandle;
 import android.provider.Settings;
@@ -29,15 +30,15 @@ import android.util.Slog;
 
 import org.andruna.server.gen.UnsupportedINotificationManager;
 
-import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Timer;
-import java.util.TimerTask;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
  * {@code notification}: an app's notifications become Windows
@@ -49,20 +50,25 @@ import java.util.TimerTask;
  * <p>Implemented: enqueueNotificationWithTag, cancelNotificationWithTag,
  * cancelAllNotifications, getAppActiveNotifications, getActiveNotifications
  * (system callers: Android requires ACCESS_NOTIFICATIONS), the channel and
- * channel group calls of an app's own package, areNotificationsEnabledForPackage
+ * channel group calls of an app's own package, setNotificationDelegate,
+ * getNotificationDelegate and canNotifyAsPackage (the delegate posts and
+ * cancels for the package), areNotificationsEnabledForPackage
  * and getPackageImportance (the POST_NOTIFICATIONS grant: Android's per-app
  * switch is that permission), getZenMode (off: Andruna has no do-not-disturb
- * of its own), areBubblesAllowed and getBubblePreferenceForPackage (no
- * bubbles), isNotificationPolicyAccessGranted (no), getNotificationDelegate
- * (none), canNotifyAsPackage (no), enqueueTextToast (sysd shows Android's
- * toast bubble over the app's window, ADR 0096), enqueueToast (false: a
- * custom-view toast is a window the app adds, which is not mapped yet),
- * cancelToast (the toast goes after its duration). Other methods: Android's
+ * of its own), enqueueTextToast, enqueueToast, cancelToast and finishToken
+ * ({@link AppToasts}).
+ *
+ * <p>Answered as a device without the feature, or where the user allowed
+ * this app nothing of it: bubbles, promoted notifications, full-screen
+ * intents, notification listeners and assistants, and do-not-disturb access
+ * (its setters throw Android's SecurityException). Other methods: Android's
  * unsupported path.
  *
- * <p>Channels and active notifications live while the system server runs;
- * they are not persisted yet, so an app creates its channels again on its
- * next start, as apps do at every start.
+ * <p>Channels, groups and delegates are kept across system server starts,
+ * with the identity of the notifications Windows still shows, so that an
+ * app can cancel one from before ({@link NotificationStore}). As after a
+ * restart of a device, those are not the app's active notifications any
+ * more, and ongoing ones are taken away: what they told of ended.
  */
 public final class NotificationManagerService extends UnsupportedINotificationManager {
     public static final String NAME = "notification";
@@ -73,21 +79,29 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     private final IntentSenders mIntentSenders;
     private final Coverage mCoverage;
 
-    /** Per package. */
-    private static final class AppState {
-        final Map<String, NotificationChannel> channels = new LinkedHashMap<>();
-        final Map<String, NotificationChannelGroup> groups = new LinkedHashMap<>();
-        /** Active notifications by "tag\0id". */
-        final Map<String, StatusBarNotification> active = new LinkedHashMap<>();
-    }
+    /** How long changes are collected before they are written. */
+    private static final long SAVE_DELAY_MS = 200;
 
-    private final Map<String, AppState> mApps = new HashMap<>();
-    /** Tells apps when their text toasts are hidden. */
-    private final Timer mToastTimer = new Timer("AndrunaToasts", true);
+    private final Map<String, NotificationState.App> mApps = new HashMap<>();
+    private NotificationStore mStore = new NotificationStore(null);
+    private boolean mSaving;
+    /** Held while the state is written, so that the newest is the last. */
+    private final Object mSaveLock = new Object();
 
-    /** Toast.LENGTH_SHORT and LENGTH_LONG, as NotificationManagerService shows them. */
-    static final int SHORT_DELAY_MS = 2000;
-    static final int LONG_DELAY_MS = 3500;
+    /**
+     * Writes the lines to sysd in the order of the calls, off the Binder
+     * threads (an image may be read from an app), and runs what is due
+     * later.
+     */
+    private final ScheduledExecutorService mWork =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "AndrunaNotifications");
+                t.setDaemon(true);
+                return t;
+            });
+    private final ToastQueue mToasts =
+            new ToastQueue((ms, task) -> mWork.schedule(task, ms, TimeUnit.MILLISECONDS));
+    private NotificationImages mImages = new NotificationImages(authority -> null);
 
     public NotificationManagerService(Control control, Packages packages,
             IntentSenders intentSenders) {
@@ -111,12 +125,88 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         return super.onTransact(code, data, reply, flags);
     }
 
-    private synchronized AppState app(String pkg) {
-        return mApps.computeIfAbsent(pkg, k -> new AppState());
+    /**
+     * Takes up what {@code store} kept and keeps it there from now on;
+     * {@code providers} gives the published provider of an authority.
+     */
+    synchronized void start(NotificationStore store,
+            Function<String, ContentProviderHolder> providers) {
+        mImages = new NotificationImages(providers);
+        mStore = store;
+        mApps.putAll(NotificationState.load(store));
+        mApps.forEach((pkg, app) -> {
+            for (NotificationStore.Shown s : new ArrayList<>(app.earlier.values())) {
+                if (s.ongoing) {
+                    app.cancel(s.tag, s.id);
+                    remove(pkg, s.tag, s.id);
+                    changed();
+                }
+            }
+        });
+    }
+
+    /** The kept state changed: it is written soon. Called with the lock held. */
+    private void changed() {
+        if (!mSaving) {
+            mSaving = true;
+            mWork.schedule(this::save, SAVE_DELAY_MS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void save() {
+        synchronized (mSaveLock) {
+            Map<String, NotificationStore.App> now;
+            synchronized (this) {
+                mSaving = false;
+                now = NotificationState.keep(mApps);
+            }
+            try {
+                mStore.save(now);
+            } catch (IOException e) {
+                Slog.e(TAG, "the notification channels are not kept", e);
+            }
+        }
+    }
+
+    /** Windows shows the notification no more. */
+    private void remove(String pkg, String tag, int id) {
+        mWork.execute(() -> Control.reply(
+                NotificationCodec.unnotifyLine(pkg, id, tag != null ? tag : "")));
+    }
+
+    private void remove(String pkg, List<NotificationStore.Shown> shown) {
+        for (NotificationStore.Shown s : shown) {
+            remove(pkg, s.tag, s.id);
+        }
+    }
+
+    private synchronized NotificationState.App app(String pkg) {
+        return mApps.computeIfAbsent(pkg, k -> new NotificationState.App());
     }
 
     private static String key(String tag, int id) {
-        return (tag == null ? "" : tag) + '\0' + id;
+        return NotificationState.key(tag, id);
+    }
+
+    /**
+     * The uid of {@code pkg} for a caller that runs as it, or as {@code as},
+     * the package it lets post for it (setNotificationDelegate). Throws for
+     * another caller.
+     */
+    private int uidFor(String pkg, String as) {
+        int caller = Binder.getCallingUid();
+        if (as != null && !as.equals(pkg) && caller >= Process.FIRST_APPLICATION_UID
+                && isDelegate(pkg, as)) {
+            Callers.checkPackage(mControl, caller, as);
+            return mPackages.uid(pkg);
+        }
+        Callers.checkPackage(mControl, caller, pkg);
+        return caller;
+    }
+
+    private synchronized boolean isDelegate(String pkg, String as) {
+        NotificationState.App app = mApps.get(pkg);
+        return app != null && as.equals(app.delegate);
     }
 
     private int targetSdk(String pkg) {
@@ -138,8 +228,7 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     @Override
     public void enqueueNotificationWithTag(String pkg, String opPkg, String tag, int id,
             Notification notification, int userId) {
-        int uid = Binder.getCallingUid();
-        Callers.checkPackage(mControl, uid, pkg);
+        int uid = uidFor(pkg, opPkg);
         if (notification == null) {
             throw new IllegalArgumentException("null notification");
         }
@@ -151,9 +240,9 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         }
         int importance;
         String channelId = notification.getChannelId();
-        AppState app = app(pkg);
+        NotificationState.App app = app(pkg);
         synchronized (this) {
-            NotificationChannel ch = channelId != null ? app.channels.get(channelId) : null;
+            NotificationChannel ch = app.channel(channelId);
             if (ch == null && targetSdk(pkg) >= Build.VERSION_CODES.O) {
                 // As Android: no channel, no notification (it logs and shows a
                 // developer warning).
@@ -174,31 +263,20 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         long now = System.currentTimeMillis();
         StatusBarNotification sbn = new StatusBarNotification(pkg, opPkg != null ? opPkg : pkg, id,
                 tag, uid, Binder.getCallingPid(), notification, UserHandle.of(userId), null, now);
-        synchronized (this) {
-            app.active.put(key(tag, id), sbn);
-        }
-        Bundle extras = notification.extras;
-        String title = text(extras, Notification.EXTRA_TITLE);
-        String text = text(extras, Notification.EXTRA_TEXT);
-        if (text.isEmpty()) {
-            text = text(extras, Notification.EXTRA_BIG_TEXT);
-        }
-        if (title.isEmpty() && text.isEmpty() && notification.tickerText != null) {
-            text = notification.tickerText.toString();
-        }
         String activity = activityOf(pkg, notification.contentIntent);
-        byte[] icon = iconPng(notification);
-        Control.reply(NotificationCodec.notifyLine(new NotificationCodec.Posted(pkg, id,
-                tag != null ? tag : "", channelId != null ? channelId : "", importance, activity,
-                title, text, icon)));
-    }
-
-    private static String text(Bundle extras, String key) {
-        if (extras == null) {
-            return "";
+        int shownAs = importance;
+        synchronized (this) {
+            app.posted(sbn);
+            changed();
+            // With the lock held: the lines have the order of the state.
+            mWork.execute(() -> {
+                try {
+                    Control.reply(NotificationLine.of(sbn, shownAs, activity, mImages));
+                } catch (RuntimeException e) {
+                    Slog.e(TAG, pkg + ": notification " + id + " not shown", e);
+                }
+            });
         }
-        CharSequence cs = extras.getCharSequence(key);
-        return cs != null ? cs.toString() : "";
     }
 
     /**
@@ -223,61 +301,15 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         return c.getClassName();
     }
 
-    /**
-     * The small icon (or, without one that is bytes, the large icon) as a
-     * PNG when that is cheap: an icon made from PNG data is sent as it is, a
-     * bitmap icon is compressed. A resource icon would need the app's
-     * resources loaded in the system server; it is not sent yet.
-     */
-    private static byte[] iconPng(Notification n) {
-        byte[] b = png(n.getSmallIcon());
-        return b != null ? b : png(n.getLargeIcon());
-    }
-
-    private static byte[] png(Icon icon) {
-        if (icon == null) {
-            return null;
-        }
-        try {
-            switch (icon.getType()) {
-                case Icon.TYPE_DATA: {
-                    byte[] data = Arrays.copyOfRange(icon.getDataBytes(), icon.getDataOffset(),
-                            icon.getDataOffset() + icon.getDataLength());
-                    return NotificationCodec.isPng(data) ? data : null;
-                }
-                case Icon.TYPE_BITMAP:
-                case Icon.TYPE_ADAPTIVE_BITMAP: {
-                    Bitmap bm = icon.getBitmap();
-                    if (bm == null) {
-                        return null;
-                    }
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    if (!bm.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                        return null;
-                    }
-                    byte[] data = out.toByteArray();
-                    return data.length <= NotificationCodec.MAX_ICON ? data : null;
-                }
-                default:
-                    return null;
-            }
-        } catch (RuntimeException | LinkageError e) {
-            // The graphics natives may be missing in the system server.
-            Slog.w(TAG, "notification icon not converted: " + e);
-            return null;
-        }
-    }
-
     @Override
     public void cancelNotificationWithTag(String pkg, String opPkg, String tag, int id,
             int userId) {
-        Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
-        StatusBarNotification removed;
+        uidFor(pkg, opPkg);
         synchronized (this) {
-            removed = app(pkg).active.remove(key(tag, id));
-        }
-        if (removed != null) {
-            Control.reply(NotificationCodec.unnotifyLine(pkg, id, tag != null ? tag : ""));
+            if (app(pkg).cancel(tag, id)) {
+                remove(pkg, tag, id);
+                changed();
+            }
         }
     }
 
@@ -287,32 +319,42 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
      * NotificationManagerService.clearData).
      */
     public Map<String, Integer> forgetPackage(String pkg) {
-        AppState app;
+        mToasts.forget(pkg);
+        int channels;
+        List<NotificationStore.Shown> shown;
         synchronized (this) {
-            app = mApps.remove(pkg);
+            NotificationState.App app = mApps.remove(pkg);
+            if (app == null) {
+                return Map.of();
+            }
+            channels = app.channels().size();
+            shown = app.cancelAll(null);
+            remove(pkg, shown);
         }
-        if (app == null) {
-            return Map.of();
+        // Before the reset is answered: it is not told again.
+        save();
+        return Map.of("notifications", shown.size(), "channels", channels);
+    }
+
+    /** {@code pkg} was uninstalled: another one of that name is no app's delegate. */
+    public Map<String, Integer> packageRemoved(String pkg) {
+        synchronized (this) {
+            for (NotificationState.App app : mApps.values()) {
+                if (pkg.equals(app.delegate)) {
+                    app.delegate = null;
+                }
+            }
         }
-        for (StatusBarNotification s : app.active.values()) {
-            Control.reply(NotificationCodec.unnotifyLine(pkg, s.getId(),
-                    s.getTag() != null ? s.getTag() : ""));
-        }
-        return Map.of("notifications", app.active.size(), "channels", app.channels.size());
+        save();
+        return Map.of();
     }
 
     @Override
     public void cancelAllNotifications(String pkg, int userId) {
         Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
-        List<StatusBarNotification> removed;
         synchronized (this) {
-            AppState app = app(pkg);
-            removed = new ArrayList<>(app.active.values());
-            app.active.clear();
-        }
-        for (StatusBarNotification s : removed) {
-            Control.reply(NotificationCodec.unnotifyLine(pkg, s.getId(),
-                    s.getTag() != null ? s.getTag() : ""));
+            remove(pkg, app(pkg).cancelAll(null));
+            changed();
         }
     }
 
@@ -332,7 +374,7 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         }
         List<StatusBarNotification> all = new ArrayList<>();
         synchronized (this) {
-            for (AppState a : mApps.values()) {
+            for (NotificationState.App a : mApps.values()) {
                 all.addAll(a.active.values());
             }
         }
@@ -348,42 +390,43 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         if (text == null || text.length() == 0) {
             return false;
         }
-        int ms = duration == 1 /* Toast.LENGTH_LONG */ ? LONG_DELAY_MS : SHORT_DELAY_MS;
-        Control.reply(NotificationCodec.toastLine(pkg, text.toString(), ms));
-        if (callback != null) {
-            try {
-                callback.onToastShown();
-            } catch (RemoteException e) {
-                return true;
-            }
-            mToastTimer.schedule(new TimerTask() {
-                @Override
-                public void run() {
-                    try {
-                        callback.onToastHidden();
-                    } catch (RemoteException e) {
-                        // The app is gone.
-                    }
-                }
-            }, ms);
-        }
-        return true;
+        return mToasts.enqueue(AppToasts.text(pkg, token, text.toString(), duration, callback));
     }
 
     @Override
     public boolean enqueueToast(String pkg, IBinder token, ITransientNotification callback,
             int duration, boolean isUiContext, int displayId) {
-        // A custom-view toast is a window the app adds when asked to show
-        // it; app windows of toasts are not mapped yet. Not shown.
-        Missing.count(Binder.getCallingUid(), NAME + ".enqueueToast");
-        Slog.w(TAG, pkg + ": custom-view toast not shown");
-        return false;
+        int uid = Binder.getCallingUid();
+        Callers.checkPackage(mControl, uid, pkg);
+        if (callback == null) {
+            return false;
+        }
+        if (TaskWindows.INSTANCE.get(pkg) == null) {
+            // The toast is a window in the app's task window. Android does
+            // not show one of an app in the background either, when it
+            // targets Android 11 or later.
+            if (targetSdk(pkg) < Build.VERSION_CODES.R) {
+                Missing.count(uid, NAME + ".enqueueToast.background");
+            }
+            Slog.w(TAG, pkg + ": custom-view toast of an app without a window not shown");
+            return false;
+        }
+        return mToasts.enqueue(AppToasts.window(pkg, token, callback, duration));
     }
 
     @Override
     public void cancelToast(String pkg, IBinder token) {
-        // A text toast goes after its duration; cancelling one early is not
-        // passed to sysd yet.
+        Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
+        if (token != null) {
+            mToasts.cancel(pkg, token);
+        }
+    }
+
+    @Override
+    public void finishToken(String pkg, IBinder token) {
+        // The app removed its toast's window; the token of the window has
+        // nothing more behind it here.
+        Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
     }
 
     // --- whether an app may post ---------------------------------------------------
@@ -423,18 +466,164 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     }
 
     @Override
+    public boolean areBubblesEnabled(UserHandle user) {
+        return false;
+    }
+
+    /** Full-screen intents are not started: the notification is shown. */
+    @Override
+    public boolean canUseFullScreenIntent(AttributionSource source) {
+        return false;
+    }
+
+    /** Promoted ("live update") notifications have no place in Windows. */
+    @Override
+    public boolean canBePromoted(String pkg) {
+        return false;
+    }
+
+    /** Apps are not suspended, so their notifications are never held back. */
+    @Override
+    public boolean isPackagePaused(String pkg) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
+        return false;
+    }
+
+    @Override
+    public boolean shouldHideSilentStatusIcons(String callingPkg) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), callingPkg);
+        return false;
+    }
+
+    // --- listeners and assistants: none is allowed -----------------------------------
+
+    @Override
+    public boolean isNotificationListenerAccessGranted(ComponentName listener) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), listener.getPackageName());
+        return false;
+    }
+
+    @Override
+    public boolean isNotificationAssistantAccessGranted(ComponentName assistant) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), assistant.getPackageName());
+        return false;
+    }
+
+    /** As Android for a listener the user did not allow: it is not bound. */
+    @Override
+    public void requestBindListener(ComponentName listener) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), listener.getPackageName());
+    }
+
+    @Override
+    public void requestUnbindListenerComponent(ComponentName listener) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), listener.getPackageName());
+    }
+
+    // --- do not disturb: off, and no app may change it -------------------------------
+
+    @Override
     public boolean isNotificationPolicyAccessGranted(String pkg) {
         return false;
     }
 
+    /** Nothing is held back. */
     @Override
-    public String getNotificationDelegate(String callingPkg) {
-        return null;
+    public NotificationManager.Policy getNotificationPolicy(String pkg) {
+        return new NotificationManager.Policy(NotificationManager.Policy.PRIORITY_CATEGORY_ALARMS
+                | NotificationManager.Policy.PRIORITY_CATEGORY_CALLS
+                | NotificationManager.Policy.PRIORITY_CATEGORY_CONVERSATIONS
+                | NotificationManager.Policy.PRIORITY_CATEGORY_EVENTS
+                | NotificationManager.Policy.PRIORITY_CATEGORY_MEDIA
+                | NotificationManager.Policy.PRIORITY_CATEGORY_MESSAGES
+                | NotificationManager.Policy.PRIORITY_CATEGORY_REMINDERS
+                | NotificationManager.Policy.PRIORITY_CATEGORY_REPEAT_CALLERS
+                | NotificationManager.Policy.PRIORITY_CATEGORY_SYSTEM,
+                NotificationManager.Policy.PRIORITY_SENDERS_ANY,
+                NotificationManager.Policy.PRIORITY_SENDERS_ANY);
+    }
+
+    @Override
+    public NotificationManager.Policy getConsolidatedNotificationPolicy() {
+        return getNotificationPolicy(null);
+    }
+
+    @Override
+    public boolean areChannelsBypassingDnd() {
+        return false;
+    }
+
+    private static SecurityException noPolicyAccess() {
+        return new SecurityException("Notification policy access denied");
+    }
+
+    @Override
+    public void setNotificationPolicy(String pkg, NotificationManager.Policy policy,
+            boolean fromUser) {
+        throw noPolicyAccess();
+    }
+
+    @Override
+    public void setInterruptionFilter(String pkg, int filter, boolean fromUser) {
+        throw noPolicyAccess();
+    }
+
+    @Override
+    public AutomaticZenRule getAutomaticZenRule(String id) {
+        throw noPolicyAccess();
+    }
+
+    @Override
+    public ParceledListSlice getAutomaticZenRules() {
+        throw noPolicyAccess();
+    }
+
+    @Override
+    public String addAutomaticZenRule(AutomaticZenRule rule, String pkg, boolean fromUser) {
+        throw noPolicyAccess();
+    }
+
+    @Override
+    public boolean updateAutomaticZenRule(String id, AutomaticZenRule rule, boolean fromUser) {
+        throw noPolicyAccess();
+    }
+
+    @Override
+    public boolean removeAutomaticZenRule(String id, boolean fromUser) {
+        throw noPolicyAccess();
+    }
+
+    // --- delegates -----------------------------------------------------------------
+
+    /**
+     * {@code delegate} may post, update and cancel notifications of the
+     * calling package from now on (Firebase lets Google Play services do
+     * it); null takes it back. As on Android, one that is not installed
+     * changes nothing.
+     */
+    @Override
+    public void setNotificationDelegate(String callingPkg, String delegate) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), callingPkg);
+        if (delegate != null && mPackages.applicationInfo(delegate, 0) == null) {
+            Slog.i(TAG, callingPkg + ": delegate " + delegate + " is not installed");
+            return;
+        }
+        synchronized (this) {
+            app(callingPkg).delegate = delegate;
+            changed();
+        }
+    }
+
+    @Override
+    public synchronized String getNotificationDelegate(String callingPkg) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), callingPkg);
+        return app(callingPkg).delegate;
     }
 
     @Override
     public boolean canNotifyAsPackage(String callingPkg, String targetPkg, int userId) {
-        return false;
+        Callers.checkPackage(mControl, Binder.getCallingUid(), callingPkg);
+        return callingPkg.equals(targetPkg) || isDelegate(targetPkg, callingPkg);
     }
 
     // --- channels ------------------------------------------------------------------
@@ -445,46 +634,46 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         @SuppressWarnings("unchecked")
         List<NotificationChannel> list = channelsList != null ? channelsList.getList() : List.of();
         synchronized (this) {
-            AppState app = app(pkg);
+            NotificationState.App app = app(pkg);
             for (NotificationChannel ch : list) {
-                if (ch == null || ch.getId() == null) {
-                    throw new IllegalArgumentException("channel without an id");
-                }
-                NotificationChannel existing = app.channels.get(ch.getId());
-                if (existing == null) {
-                    app.channels.put(ch.getId(), ch);
-                    continue;
-                }
-                // As Android: an app may rename a channel and change its
-                // description and group; it may lower the importance only
-                // while the user did not change it (no user changes here).
-                existing.setName(ch.getName());
-                existing.setDescription(ch.getDescription());
-                if (ch.getGroup() != null) {
-                    existing.setGroup(ch.getGroup());
-                }
-                if (ch.getImportance() < existing.getImportance()) {
-                    existing.setImportance(ch.getImportance());
-                }
+                NotificationState.createChannel(app, ch);
             }
+            changed();
         }
     }
 
     @Override
     public NotificationChannel getNotificationChannel(String callingPkg, int userId, String pkg,
             String channelId) {
-        Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
+        uidFor(pkg, callingPkg);
         synchronized (this) {
-            return app(pkg).channels.get(channelId);
+            return app(pkg).channel(channelId);
+        }
+    }
+
+    @Override
+    public NotificationChannel getConversationNotificationChannel(String callingPkg, int userId,
+            String pkg, String channelId, boolean returnParentIfNoConversationChannel,
+            String conversationId) {
+        uidFor(pkg, callingPkg);
+        synchronized (this) {
+            NotificationState.App app = app(pkg);
+            for (NotificationChannel ch : app.channels()) {
+                if (conversationId != null && conversationId.equals(ch.getConversationId())
+                        && channelId != null && channelId.equals(ch.getParentChannelId())) {
+                    return ch;
+                }
+            }
+            return returnParentIfNoConversationChannel ? app.channel(channelId) : null;
         }
     }
 
     @Override
     public ParceledListSlice getNotificationChannels(String callingPkg, String targetPkg,
             int userId) {
-        Callers.checkPackage(mControl, Binder.getCallingUid(), targetPkg);
+        uidFor(targetPkg, callingPkg);
         synchronized (this) {
-            return new ParceledListSlice<>(new ArrayList<>(app(targetPkg).channels.values()));
+            return new ParceledListSlice<>(app(targetPkg).channels());
         }
     }
 
@@ -494,22 +683,17 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         if (NotificationChannel.DEFAULT_CHANNEL_ID.equals(channelId)) {
             throw new IllegalArgumentException("Cannot delete default channel");
         }
-        List<StatusBarNotification> removed = new ArrayList<>();
         synchronized (this) {
-            AppState app = app(pkg);
-            app.channels.remove(channelId);
+            NotificationState.App app = app(pkg);
+            NotificationChannel ch = app.channel(channelId);
+            if (ch == null) {
+                return;
+            }
+            ch.setDeleted(true);
+            ch.setDeletedTimeMs(System.currentTimeMillis());
             // Android cancels the channel's notifications with it.
-            app.active.values().removeIf(s -> {
-                if (channelId != null && channelId.equals(s.getNotification().getChannelId())) {
-                    removed.add(s);
-                    return true;
-                }
-                return false;
-            });
-        }
-        for (StatusBarNotification s : removed) {
-            Control.reply(NotificationCodec.unnotifyLine(pkg, s.getId(),
-                    s.getTag() != null ? s.getTag() : ""));
+            remove(pkg, app.cancelAll(channelId));
+            changed();
         }
     }
 
@@ -520,13 +704,14 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         List<NotificationChannelGroup> list =
                 channelGroupList != null ? channelGroupList.getList() : List.of();
         synchronized (this) {
-            AppState app = app(pkg);
+            NotificationState.App app = app(pkg);
             for (NotificationChannelGroup g : list) {
                 if (g == null || g.getId() == null) {
                     throw new IllegalArgumentException("channel group without an id");
                 }
                 app.groups.put(g.getId(), g);
             }
+            changed();
         }
     }
 
@@ -534,12 +719,26 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     public NotificationChannelGroup getNotificationChannelGroup(String pkg, String groupId) {
         Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
         synchronized (this) {
-            return app(pkg).groups.get(groupId);
+            NotificationState.App app = app(pkg);
+            return app.withChannels(app.groups.get(groupId));
         }
     }
 
     @Override
     public ParceledListSlice getNotificationChannelGroups(String pkg) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
+        synchronized (this) {
+            NotificationState.App app = app(pkg);
+            List<NotificationChannelGroup> out = new ArrayList<>();
+            for (NotificationChannelGroup g : app.groups.values()) {
+                out.add(app.withChannels(g));
+            }
+            return new ParceledListSlice<>(out);
+        }
+    }
+
+    @Override
+    public ParceledListSlice getNotificationChannelGroupsWithoutChannels(String pkg) {
         Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
         synchronized (this) {
             return new ParceledListSlice<>(new ArrayList<>(app(pkg).groups.values()));
@@ -551,9 +750,10 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
         List<String> channels = new ArrayList<>();
         synchronized (this) {
-            AppState app = app(pkg);
+            NotificationState.App app = app(pkg);
             app.groups.remove(groupId);
-            for (NotificationChannel ch : app.channels.values()) {
+            changed();
+            for (NotificationChannel ch : app.channels()) {
                 if (groupId != null && groupId.equals(ch.getGroup())) {
                     channels.add(ch.getId());
                 }

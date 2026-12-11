@@ -9,6 +9,7 @@
 
 #![allow(dead_code)]
 
+pub mod app_world;
 pub mod camera_image;
 pub mod keyboard;
 pub mod synthetic_camera;

@@ -1153,13 +1153,39 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   zip64, but each APK in it keeps Android's rule (no zip64), and a bundle
   is mapped whole to be read, so it needs that much address space, not
   memory. No change planned: Android installs no such APK either.
-- **Toasts** - custom-view toasts (and text toasts from apps targeting
-  Android 10 or older) are not shown; early `cancelToast` is not
-  forwarded. (ADR 0096)
-- **Notification icons** - resource icons are not converted, so most apps
-  show the Andruna logo; actions and inline reply are not mapped.
-- **Notification state** - channels and active notifications live in
-  memory and are lost when the system server restarts.
+- **Toasts with a view need the app's window** (ADR 0200) - a custom-view
+  toast, and every toast of an app that targets Android 10 or older, is a
+  window inside the app's task window. With no task window it is not shown
+  (Android 11 and later refuse it for apps in the background too; for an
+  older target it is counted as missing). Proper: a top-level window for
+  such a toast, like the text bubble's.
+  (java/services/src/org/andruna/server/NotificationManagerService.java)
+- **Notification actions and inline reply** (ADR 0200) - the buttons and
+  the reply field of a notification are not shown, because a press could
+  not reach the app: the click transport of ADR 0187 carries the content
+  intent only. Proper: the actions' titles and reply labels in the
+  notification's line and event, Windows buttons and a text box in the
+  manager, and the pressed action's index and text back on the click's
+  path, sent as the action's PendingIntent with
+  `RemoteInput.addResultsToIntent`.
+  (java/services/src/org/andruna/server/NotificationLine.java,
+  ui/src/Andruna.Manager/Notifications/ToastPresenter.cs)
+- **A dismissed notification stays active for the app** (ADR 0200) - when
+  the user dismisses a notification in Windows, the app's `deleteIntent`
+  is not sent and `getActiveNotifications` still lists it. Windows reports
+  no dismissal to an unpackaged app's notifications. Proper: compare
+  `AppNotificationManager.GetAllAsync` with the active ones now and then,
+  and tell the system server what is gone.
+  (ui/src/Andruna.Manager/Notifications/ToastPresenter.cs)
+- **Notification images from Andruna's own providers** (ADR 0200) - an
+  icon or picture behind a content address is read only from the app's own
+  provider or one exported to it. Addresses of providers the system server
+  itself answers (the media store) give no image, nor does a big picture
+  that names a resource; the notification shows without it.
+  (java/services/src/org/andruna/server/NotificationImages.java)
+- **No screen for an app's notification channels** (ADR 0200) - channels
+  are kept, but the user can change none of them: there is only the
+  app-wide switch. Proper: the channels in the manager's app page (D-14).
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read
