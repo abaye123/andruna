@@ -523,6 +523,8 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libmedia_jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libaaudio.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libmediandk.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libsync.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libamidi.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libpdfclient.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libOpenSLES.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libutils.so"),

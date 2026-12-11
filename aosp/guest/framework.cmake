@@ -32,6 +32,7 @@
 #   libOpenSLES.so          and its OpenSL ES (media/aaudio.cpp,
 #                           media/opensles.cpp, ADR 0114)
 #   libmediandk.so          the NDK's media library (mediandk.cmake, ADR 0198)
+#   libsync.so, libamidi.so the NDK's fence and MIDI libraries (same file)
 #   libpdfclient.so         PdfRenderer's natives on PDFium (ADR 0168)
 
 set(ANDRUNA_ART_ROOT "" CACHE PATH "The ART root of the art stage (out/guest/<arch>/art-root)")
@@ -104,16 +105,20 @@ endif()
 # --- libandroid.so: the NDK's libandroid (ADR 0113) ----------------------------
 # AOSP's sources for the native activity (ANativeActivity_*), input
 # (AInputQueue, AInputEvent, AKeyEvent, AMotionEvent), the looper
-# (ALooper), assets (AAssetManager, AAsset), configuration (AConfiguration)
-# and tracing (ATrace), on libandroid_runtime, libinput and libandroidfw as
-# on Android; Andruna's window conversions (on the view natives) and
-# sensors (on the sensor service client in libandroid_runtime, ADR 0167).
+# (ALooper), assets (AAssetManager, AAsset), configuration (AConfiguration),
+# tracing (ATrace), shared memory (ASharedMemory) and OBB files (AObb*,
+# AStorageManager), on libandroid_runtime, libinput and libandroidfw as
+# on Android; Andruna's window conversions (on the view natives),
+# sensors (on the sensor service client in libandroid_runtime, ADR 0167),
+# and networks, thermal status and performance hints without netd and those
+# HALs (jni/libandroid_services.cpp, ADR 0198).
 # Exported through AOSP's libandroid.map.txt; the functions not built yet are not defined (--undefined-version). On Android
 # libandroid.so holds libnativewindow, so the NDK's ANativeWindow_*
 # functions are found through it: here it needs the hwui stage's
 # libnativewindow.so, named by a link-only placeholder with that soname.
 if(_fw_input)
   set(_na "${AOSP}/frameworks/base/native/android")
+  set(_storage "${AOSP}/frameworks/base/libs/storage")
   add_library(nativewindow_link_only SHARED "${_empty}")
   set_target_properties(nativewindow_link_only PROPERTIES OUTPUT_NAME "libnativewindow.so"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link-only")
@@ -129,6 +134,11 @@ if(_fw_input)
   add_library(android_ndk_so SHARED
     "${_na}/asset_manager.cpp" "${_na}/configuration.cpp" "${_na}/input.cpp"
     "${_na}/looper.cpp" "${_na}/native_activity.cpp" "${_na}/trace.cpp"
+    "${_na}/sharedmem.cpp" "${_na}/obb.cpp" "${_na}/storage_manager.cpp"
+    "${_storage}/IMountService.cpp" "${_storage}/IMountServiceListener.cpp"
+    "${_storage}/IMountShutdownObserver.cpp" "${_storage}/IObbActionListener.cpp"
+    "${_storage}/ObbInfo.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/jni/libandroid_services.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/jni/libandroid_window.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/jni/libandroid_surface_control.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/jni/sensor_ndk.cpp")
@@ -136,7 +146,11 @@ if(_fw_input)
     target_include_directories(android_ndk_so PRIVATE
       $<TARGET_PROPERTY:${lib},INCLUDE_DIRECTORIES>)
   endforeach()
-  target_include_directories(android_ndk_so PRIVATE "${_na}/include_platform")
+  # Makes sp<> from raw pointers, as Android builds it.
+  set_source_files_properties("${_na}/storage_manager.cpp" PROPERTIES
+    COMPILE_OPTIONS "-UANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION")
+  target_include_directories(android_ndk_so PRIVATE "${_na}/include_platform"
+    "${_storage}/include")
   target_compile_definitions(android_ndk_so PRIVATE
     $<TARGET_PROPERTY:libandroid_runtime_jni,COMPILE_DEFINITIONS>)
   target_compile_options(android_ndk_so PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
@@ -355,7 +369,9 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
     $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
-    $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> $<TARGET_FILE:mediandk> ${_fw_ndk} "${FW_OUT}"
+    $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> $<TARGET_FILE:mediandk>
+    $<TARGET_FILE:sync_so> $<TARGET_FILE:amidi> ${_fw_ndk} "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
-    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client pdfclient mediandk ${_fw_ndk_target}
+    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client pdfclient mediandk
+    sync_so amidi ${_fw_ndk_target}
   VERBATIM)

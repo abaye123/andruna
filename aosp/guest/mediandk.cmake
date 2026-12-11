@@ -51,3 +51,27 @@ target_link_libraries(mediandk PRIVATE aosp_android android_runtime_so system_ro
 target_link_options(mediandk PRIVATE -Wl,--no-undefined
   "-Wl,--version-script,${_av}/media/ndk/libmediandk.map.txt" -Wl,--no-undefined-version)
 guest_shared(mediandk libmediandk.so)
+
+# --- libsync.so: the NDK's fence functions (AOSP's sync.c) -------------------
+# Fences come from drivers; Andruna's are none, so an app has no descriptor
+# to pass, and one that is not a fence fails as on Android.
+add_library(sync_so SHARED "${AOSP}/system/core/libsync/sync.c")
+target_include_directories(sync_so PRIVATE "${AOSP}/system/core/libsync/include")
+set_target_properties(sync_so PROPERTIES OUTPUT_NAME "libsync.so")
+target_link_libraries(sync_so PRIVATE aosp_android)
+target_link_options(sync_so PRIVATE -Wl,--no-undefined
+  "-Wl,--version-script,${AOSP}/system/core/libsync/libsync.map.txt" -Wl,--no-undefined-version)
+guest_shared(sync_so libsync.so)
+
+# --- libamidi.so: the NDK's MIDI functions ------------------------------------
+# Andruna has no MIDI service, so there is never a MidiDevice to open
+# (media/amidi_unavailable.cpp).
+set(_midi "${AOSP}/frameworks/base/media/native/midi")
+add_library(amidi SHARED "${CMAKE_CURRENT_SOURCE_DIR}/media/amidi_unavailable.cpp")
+target_include_directories(amidi PRIVATE "${_midi}/include" "${_av}/media/ndk/include"
+  "${AOSP}/libnativehelper/include_jni")
+set_target_properties(amidi PROPERTIES OUTPUT_NAME "libamidi.so")
+target_link_libraries(amidi PRIVATE aosp_android)
+target_link_options(amidi PRIVATE -Wl,--no-undefined
+  "-Wl,--version-script,${_midi}/libamidi.map.txt" -Wl,--no-undefined-version)
+guest_shared(amidi libamidi.so)
