@@ -1108,9 +1108,13 @@ impl Supervisor {
             // bringing one forward that is about to close.
             self.window_given_up(package, *pid);
         }
-        // The windows there are now: one that a start opens meanwhile stays.
+        // The windows that process has now: one that a start opens meanwhile
+        // stays, and so does the window of the process that came after it
+        // (the line can come after the process has ended).
         let emptied = match &r {
-            framework::Request::TaskEmpty { package, .. } => self.windows.windows_of(package),
+            framework::Request::TaskEmpty { package, pid } => {
+                self.windows.windows_of_process(package, *pid)
+            }
             _ => Vec::new(),
         };
         let me = Arc::downgrade(self);
