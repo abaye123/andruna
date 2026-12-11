@@ -14,6 +14,7 @@ import android.app.servertransaction.ClientTransactionItem;
 import android.app.servertransaction.ConfigurationChangeItem;
 import android.app.servertransaction.DestroyActivityItem;
 import android.app.servertransaction.LaunchActivityItem;
+import android.app.servertransaction.NewIntentItem;
 import android.app.servertransaction.PauseActivityItem;
 import android.app.servertransaction.ResumeActivityItem;
 import android.app.servertransaction.StartActivityItem;
@@ -38,6 +39,8 @@ import android.util.Slog;
 import android.view.Display;
 import android.window.ActivityWindowInfo;
 import android.window.SizeConfigurationBuckets;
+
+import com.android.internal.content.ReferrerIntent;
 
 import org.andruna.server.gen.UnsupportedIActivityTaskManager;
 
@@ -151,6 +154,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         final List<ResultInfo> results = new ArrayList<>();
         /** The addresses its intent and its results grant it, given with their delivery. */
         final List<UriGrants.Needed> grants = new ArrayList<>();
+        /** Intents of starts that reuse it (onNewIntent), delivered when it resumes. */
+        final List<ReferrerIntent> newIntents = new ArrayList<>();
         /** The orientation the activity asked for (setRequestedOrientation), else its manifest's. */
         int requestedOrientation;
         /** The task description the activity set (title, icon, colors), or null. */
@@ -348,7 +353,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // Activities of other packages (another app's process, a chooser)
             // are not started yet.
             Missing.count(uid, NAME + ".startActivity");
-            Slog.w(TAG, "startActivity " + intent + " from " + callingPackage + ": not started");
+            Slog.w(TAG, "startActivity " + Links.describe(intent) + " from " + callingPackage
+                    + ": not started");
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
         ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo) : null;
@@ -364,11 +370,50 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.resultTo = result;
             r.resultWho = resultWho;
             r.requestCode = requestCode;
-            start(List.of(r), false);
+            return startOne(r, source.component.getPackageName());
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
-        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
+     * Starts {@code r} as its launch mode and its intent's flags say
+     * ({@link Tasks#reuse}): an activity that is there already gets the
+     * intent in onNewIntent, or {@code r} is created; those above a reused
+     * one finish. Answers as startActivity. {@code referrer} is the package
+     * the intent comes from, or null.
+     */
+    private int startOne(ActivityRecord r, String referrer) {
+        String pkg = r.component.getPackageName();
+        int answer = ActivityManager.START_SUCCESS;
+        synchronized (this) {
+            ActivityRecord top = mTasks.top(pkg, r.pid);
+            Tasks.Reuse<ActivityRecord> reuse = mTasks.reuse(pkg, r.pid,
+                    r.component.getClassName(), r.info.launchMode, r.intent.getFlags());
+            reuse.cleared.forEach(ActivityTaskManagerService::cancelResult);
+            finishAll(reuse.cleared);
+            if (reuse.activity == null) {
+                start(List.of(r), false);
+            } else {
+                // An activity that was there has no result for the caller.
+                cancelResult(r);
+                reuse.activity.newIntents.add(new ReferrerIntent(r.intent, referrer));
+                reuse.activity.grants.addAll(r.grants);
+                answer = top == reuse.activity ? ActivityManager.START_DELIVERED_TO_TOP
+                        : ActivityManager.START_TASK_TO_FRONT;
+                Slog.i(TAG, "new intent for " + r.component.flattenToShortString());
+                reconcile(reuse.activity);
+            }
+        }
+        return answer;
+    }
+
+    /** The activity that waits for {@code r}'s result, if any, gets RESULT_CANCELED. */
+    private static void cancelResult(ActivityRecord r) {
+        if (r.resultTo != null && r.requestCode >= 0) {
+            r.resultTo.results.add(new ResultInfo(r.resultWho, r.requestCode,
+                    android.app.Activity.RESULT_CANCELED, null));
+        }
     }
 
     /**
@@ -492,7 +537,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     : null;
             if (targets[i] == null) {
                 Missing.count(uid, NAME + ".startActivities");
-                Slog.w(TAG, "startActivities " + intents[i] + " from " + callingPackage
+                Slog.w(TAG, "startActivities " + Links.describe(intents[i]) + " from "
+                        + callingPackage
                         + ": not started");
                 return ActivityManager.START_INTENT_NOT_RESOLVED;
             }
@@ -686,6 +732,30 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             return l;
         }
 
+        private List<ReferrerIntent> takeNewIntents(ActivityRecord r) {
+            if (r.newIntents.isEmpty()) {
+                return null;
+            }
+            giveGrants(r);
+            List<ReferrerIntent> l = List.copyOf(r.newIntents);
+            r.newIntents.clear();
+            return l;
+        }
+
+        /** The results and new intents that {@code r} waits for, in Android's order. */
+        private List<ClientTransactionItem> takeWaiting(ActivityRecord r) {
+            List<ClientTransactionItem> items = new ArrayList<>();
+            List<ResultInfo> results = takeResults(r);
+            if (results != null) {
+                items.add(new ActivityResultItem(r.token, results));
+            }
+            List<ReferrerIntent> intents = takeNewIntents(r);
+            if (intents != null) {
+                items.add(new NewIntentItem(r.token, intents, true /* resume */));
+            }
+            return items;
+        }
+
         @Override
         public boolean shapesWindow(ActivityRecord r) {
             return r.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_BEHIND
@@ -765,7 +835,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     System.identityHashCode(r), r.info, global, override,
                     0 /* deviceId */, null /* referrer */, null /* voiceInteractor */,
                     ActivityManager.PROCESS_STATE_TOP, r.state, r.persistentState,
-                    takeResults(r), null /* pendingNewIntents */,
+                    takeResults(r), takeNewIntents(r),
                     null /* sceneTransitionInfo */, true /* isForward */,
                     null /* profilerInfo */, new Binder() /* assistToken */, mClient,
                     new Binder() /* shareableActivityToken */, false /* launchedFromBubble */,
@@ -779,9 +849,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
         @Override
         public boolean resume(ActivityRecord r) {
-            List<ResultInfo> results = takeResults(r);
-            return results == null ? send(r, resumed(r, false))
-                    : send(r, new ActivityResultItem(r.token, results), resumed(r, false));
+            List<ClientTransactionItem> items = takeWaiting(r);
+            items.add(resumed(r, false));
+            return send(r, items.toArray(new ClientTransactionItem[0]));
         }
 
         @Override
@@ -813,9 +883,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
         @Override
         public void deliver(ActivityRecord r) {
-            List<ResultInfo> results = takeResults(r);
-            if (results != null) {
-                send(r, new ActivityResultItem(r.token, results));
+            List<ClientTransactionItem> items = takeWaiting(r);
+            if (!items.isEmpty()) {
+                send(r, items.toArray(new ClientTransactionItem[0]));
             }
         }
 
@@ -859,7 +929,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 // instance draws.
                 boolean preserve = r.life.state() != ActivityLife.State.STOPPED;
                 sent = send(r, new ActivityRelaunchItem(r.token,
-                        resume ? takeResults(r) : null, null /* pendingNewIntents */, changes,
+                        resume ? takeResults(r) : null,
+                        resume ? takeNewIntents(r) : null, changes,
                         new MergedConfiguration(global, override), preserve,
                         windowInfo(task), Display.DEFAULT_DISPLAY),
                         resume ? resumed(r, true) : paused(r, false, false));
@@ -1416,11 +1487,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /**
      * Starts {@code info} with a pending intent's {@code intent} (ADR 0104)
-     * in its package's attached process, as the own-package startActivity
-     * does: the activity on top of the process's task, if any, pauses and
-     * is resumed again when the new one finishes. {@code grants} are the
-     * addresses the intent gives it, or null. False when the process
-     * cannot show it: the user closed its window.
+     * or a link's (ADR 0199) in its package's attached process, as the
+     * own-package startActivity does ({@link #startOne}). False when the
+     * process cannot show it: the user closed its window.
+     * {@code grants} are the addresses the intent gives it, or null.
      */
     boolean startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
             Intent intent, UriGrants.Needed grants) {
@@ -1434,7 +1504,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (grants != null) {
             r.grants.add(grants);
         }
-        start(List.of(r), false);
+        startOne(r, null /* referrer */);
         return true;
     }
 

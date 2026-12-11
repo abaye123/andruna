@@ -26,6 +26,7 @@ mod dialogs;
 mod events;
 pub mod google;
 mod install;
+pub mod links;
 mod location;
 
 pub use dialogs::{
@@ -38,6 +39,7 @@ pub use events::{
 };
 pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 pub use install::{InstallProgress, InstallStage};
+pub use links::{AppLink, LinkApp, LinkState};
 pub use location::{MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation};
 
 /// The protocol version this crate speaks.
@@ -115,6 +117,12 @@ mod kind {
     pub const WAIT_GOOGLE_ACCOUNT: u16 = 0x0084;
     pub const SET_GOOGLE_TIER: u16 = 0x0085;
 
+    // 0x0090..=0x009F (responses 0x8090..=0x809F): links from Windows to
+    // apps (ADR 0199). See proto/links.rs.
+    pub const GET_APP_LINKS: u16 = 0x0090;
+    pub const SET_APP_LINKS: u16 = 0x0091;
+    pub const OPEN_LINK: u16 = 0x0092;
+
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
     pub const STARTED: u16 = 0x8003;
@@ -143,6 +151,8 @@ mod kind {
     pub const INSTALL_CANCEL_NOTED: u16 = 0x8062;
     pub const INSTALLER_SOURCE: u16 = 0x8070;
     pub const GOOGLE_ACCOUNT: u16 = 0x8080;
+    pub const APP_LINKS: u16 = 0x8090;
+    pub const LINK_OPENED: u16 = 0x8092;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -173,6 +183,9 @@ pub struct PackageDetails {
     /// A PNG of the launcher icon (256 x 256) that sysd wrote to its cache
     /// directory; empty when the APK has no icon sysd can render.
     pub icon_png: String,
+    /// The URI schemes of links in a browser that can open the app (ADR
+    /// 0199), sorted; never `http` or `https`.
+    pub link_schemes: Vec<String>,
 }
 
 /// How the ahead-of-time compilation step of an install ended.
@@ -424,6 +437,17 @@ pub enum Request {
     /// [`google::tier::MICROG`], applied at once; answered with
     /// [`Response::GoogleAccount`].
     SetGoogleTier { tier: u8 },
+    /// Which links in a browser open the package (ADR 0199); answered with
+    /// [`Response::AppLinks`].
+    GetAppLinks { package: String },
+    /// The user's choice: `choice` is [`links::LINKS_ON`] or
+    /// [`links::LINKS_OFF`]; answered with [`Response::AppLinks`]. Not from
+    /// an app process.
+    SetAppLinks { package: String, choice: u8 },
+    /// A link Windows handed to Andruna, for `package` or (empty) the app
+    /// that takes it; answered with [`Response::LinkOpened`]. Not from an
+    /// app process.
+    OpenLink { package: String, uri: String },
 }
 
 /// [`Request::SetInstallerSource`]: no choice of the user, the list decides.
@@ -599,6 +623,17 @@ pub enum Response {
     /// The answer to the Google account requests: e-mail, picture, tier
     /// and sign-in state; never a token.
     GoogleAccount(GoogleAccountState),
+    /// The answer to [`Request::GetAppLinks`] and [`Request::SetAppLinks`].
+    AppLinks {
+        choice: u8,
+        links: Vec<AppLink>,
+    },
+    /// The answer to [`Request::OpenLink`]: the app that got the link, or
+    /// (empty) the apps the user chooses from.
+    LinkOpened {
+        package: String,
+        apps: Vec<LinkApp>,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -1161,6 +1196,23 @@ impl Request {
                 w.u8(*choice);
                 w
             }
+            Self::GetAppLinks { package } => {
+                let mut w = Writer::new(kind::GET_APP_LINKS, id);
+                w.str(package);
+                w
+            }
+            Self::SetAppLinks { package, choice } => {
+                let mut w = Writer::new(kind::SET_APP_LINKS, id);
+                w.str(package);
+                w.u8(*choice);
+                w
+            }
+            Self::OpenLink { package, uri } => {
+                let mut w = Writer::new(kind::OPEN_LINK, id);
+                w.str(package);
+                w.str(uri);
+                w
+            }
             Self::GetGoogleAccount => Writer::new(kind::GET_GOOGLE_ACCOUNT, id),
             Self::BeginGoogleSignIn => Writer::new(kind::BEGIN_GOOGLE_SIGN_IN, id),
             Self::CancelGoogleSignIn => Writer::new(kind::CANCEL_GOOGLE_SIGN_IN, id),
@@ -1266,6 +1318,15 @@ impl Request {
             kind::SET_INSTALLER_SOURCE => Self::SetInstallerSource {
                 package: r.str()?,
                 choice: r.u8()?,
+            },
+            kind::GET_APP_LINKS => Self::GetAppLinks { package: r.str()? },
+            kind::SET_APP_LINKS => Self::SetAppLinks {
+                package: r.str()?,
+                choice: r.u8()?,
+            },
+            kind::OPEN_LINK => Self::OpenLink {
+                package: r.str()?,
+                uri: r.str()?,
             },
             kind::GET_GOOGLE_ACCOUNT => Self::GetGoogleAccount,
             kind::BEGIN_GOOGLE_SIGN_IN => Self::BeginGoogleSignIn,
@@ -1373,6 +1434,7 @@ impl Response {
                 w.str(&d.selected_abi);
                 w.u64(d.installed_version_code);
                 w.str(&d.icon_png);
+                w.strs(&d.link_schemes);
                 w
             }
             Self::Installed(o) => {
@@ -1485,6 +1547,18 @@ impl Response {
                 w.str(signers);
                 w
             }
+            Self::AppLinks { choice, links } => {
+                let mut w = Writer::new(kind::APP_LINKS, id);
+                w.u8(*choice);
+                links::write_links(&mut w, links);
+                w
+            }
+            Self::LinkOpened { package, apps } => {
+                let mut w = Writer::new(kind::LINK_OPENED, id);
+                w.str(package);
+                links::write_apps(&mut w, apps);
+                w
+            }
             Self::GoogleAccount(s) => {
                 let mut w = Writer::new(kind::GOOGLE_ACCOUNT, id);
                 google::write_state(&mut w, s);
@@ -1563,6 +1637,7 @@ impl Response {
                 selected_abi: r.str()?,
                 installed_version_code: r.u64()?,
                 icon_png: r.str()?,
+                link_schemes: r.strs()?,
             }),
             kind::INSTALLED => Self::Installed(InstallOutcome {
                 package: r.str()?,
@@ -1636,6 +1711,14 @@ impl Response {
                 listed: r.bool()?,
                 version_code: r.u64()?,
                 signers: r.str()?,
+            },
+            kind::APP_LINKS => Self::AppLinks {
+                choice: r.u8()?,
+                links: links::read_links(&mut r)?,
+            },
+            kind::LINK_OPENED => Self::LinkOpened {
+                package: r.str()?,
+                apps: links::read_apps(&mut r)?,
             },
             kind::GOOGLE_ACCOUNT => Self::GoogleAccount(google::read_state(&mut r)?),
             kind::ERROR => Self::Error {

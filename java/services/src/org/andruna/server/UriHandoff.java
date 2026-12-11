@@ -440,7 +440,12 @@ final class UriHandoff {
             f.addCategory(Intent.CATEGORY_DEFAULT);
             f.addCategory(Intent.CATEGORY_BROWSABLE);
             String uri = uriFor(intent);
-            if (uri != null && !uri.startsWith(SETTINGS_SCHEME)) {
+            if (uri != null && web(uri)) {
+                // As a browser's filter: sign-in libraries take for a browser
+                // only what has both schemes and no authority (ADR 0199).
+                f.addDataScheme("http");
+                f.addDataScheme("https");
+            } else if (uri != null && !uri.startsWith(SETTINGS_SCHEME)) {
                 f.addDataScheme(Uri.parse(uri).getScheme());
             }
             ri.filter = f;

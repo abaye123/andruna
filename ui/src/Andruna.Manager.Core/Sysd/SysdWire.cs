@@ -69,6 +69,8 @@ public static class SysdWire
         // 0x0070..=0x007F: the installer of record the user set (ADR 0174).
         public const ushort GetInstallerSource = 0x0070;
         public const ushort SetInstallerSource = 0x0071;
+        public const ushort GetAppLinks = 0x0090;
+        public const ushort SetAppLinks = 0x0091;
 
         // 0x0080..=0x008F: the Google account and the Google services tier (ADR 0181).
         public const ushort GetGoogleAccount = 0x0080;
@@ -102,6 +104,7 @@ public static class SysdWire
         public const ushort InstallProgress = 0x8061;
         public const ushort InstallCancelNoted = 0x8062;
         public const ushort InstallerSource = 0x8070;
+        public const ushort AppLinks = 0x8090;
         public const ushort GoogleAccount = 0x8080;
         public const ushort Error = 0x80FF;
     }
@@ -165,6 +168,13 @@ public static class SysdWire
             case Kind.SetInstallerSource:
                 w.Str(request.Package ?? string.Empty);
                 w.U8((byte)request.InstallerChoice);
+                break;
+            case Kind.GetAppLinks:
+                w.Str(request.Package ?? string.Empty);
+                break;
+            case Kind.SetAppLinks:
+                w.Str(request.Package ?? string.Empty);
+                w.U8((byte)request.LinkChoice);
                 break;
             case Kind.UninstallPackage:
                 w.Str(request.Package ?? string.Empty);
@@ -262,7 +272,8 @@ public static class SysdWire
                 NativeAbis: r.StrList(),
                 SelectedAbi: r.Str(),
                 InstalledVersionCode: r.U64(),
-                IconPngPath: r.Str())),
+                IconPngPath: r.Str(),
+                LinkSchemes: r.StrList())),
             Kind.Installed => new SysdResponse.Installed(new InstallOutcome(
                 Package: r.Str(),
                 VersionCode: r.U64(),
@@ -294,6 +305,7 @@ public static class SysdWire
             Kind.InstallCancelNoted => new SysdResponse.InstallCancelNoted(r.Bool()),
             Kind.InstallerSource => new SysdResponse.InstallerSource(new InstallerSourceInfo(
                 (InstallerChoice)r.U8(), r.Bool(), r.U64(), r.Str())),
+            Kind.AppLinks => new SysdResponse.AppLinks(new AppLinksInfo((LinkChoice)r.U8(), r.AppLinks())),
             Kind.GoogleAccount => new SysdResponse.GoogleAccount(r.GoogleAccount()),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
@@ -566,6 +578,19 @@ public static class SysdWire
             }
         }
 
+        public IReadOnlyList<AppLink> AppLinks()
+        {
+            // A scheme's length prefix and its state: at least 3 bytes.
+            var n = Count(3);
+            var list = new List<AppLink>(n);
+            for (var i = 0; i < n; i++)
+            {
+                list.Add(new AppLink(Str(), (LinkState)U8()));
+            }
+
+            return list;
+        }
+
         public IReadOnlyList<string> StrList()
         {
             var count = U32();
@@ -789,6 +814,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     /// <summary>SetInstallerSource: the user's choice.</summary>
     public InstallerChoice InstallerChoice { get; init; }
 
+    /// <summary>SetAppLinks: the user's choice.</summary>
+    public LinkChoice LinkChoice { get; init; }
+
     /// <summary>SetGoogleTier: the user's choice.</summary>
     public GoogleTier Tier { get; init; }
 
@@ -832,6 +860,11 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest SetInstallerSource(string package, InstallerChoice choice) =>
         new(SysdWire.Kind.SetInstallerSource, package) { InstallerChoice = choice };
+
+    public static SysdRequest GetAppLinks(string package) => new(SysdWire.Kind.GetAppLinks, package);
+
+    public static SysdRequest SetAppLinks(string package, LinkChoice choice) =>
+        new(SysdWire.Kind.SetAppLinks, package) { LinkChoice = choice };
 
     public static SysdRequest UninstallPackage(string package, bool keepData) =>
         new(SysdWire.Kind.UninstallPackage, package) { KeepData = keepData };
@@ -960,6 +993,9 @@ public abstract record SysdResponse
 
     /// <summary>GetInstallerSource's and SetInstallerSource's answer (0x8070).</summary>
     public sealed record InstallerSource(InstallerSourceInfo Value) : SysdResponse;
+
+    /// <summary>GetAppLinks's and SetAppLinks's answer (0x8090).</summary>
+    public sealed record AppLinks(AppLinksInfo Value) : SysdResponse;
 
     /// <summary>The answer to every Google account request (0x8080).</summary>
     public sealed record GoogleAccount(GoogleAccountState Value) : SysdResponse;

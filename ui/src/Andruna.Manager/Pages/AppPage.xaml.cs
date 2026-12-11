@@ -54,6 +54,15 @@ public sealed partial class AppPage : Page
         }
     }
 
+    private async void OnLinksToggled(object sender, RoutedEventArgs e)
+    {
+        // As above: the binding sets IsOn too.
+        if (sender is ToggleSwitch t && t.IsOn != Vm.OpensLinks)
+        {
+            await Vm.SetOpensLinksAsync(t.IsOn);
+        }
+    }
+
     private async void OnClearCacheClick(object sender, RoutedEventArgs e) => await Vm.ClearAsync(cacheOnly: true);
 
     private async void OnClearDataClick(object sender, RoutedEventArgs e)

@@ -222,6 +222,10 @@ public final class SystemServer {
         // Implicit intents no app handles go to Windows' handlers (ADR 0160).
         UriHandoff.setControl(control);
         atm.setOtherApps(am::startPendingActivity);
+        // Links from Windows to apps (ADR 0199).
+        // A link from Windows grants no addresses.
+        control.setLinks(new Links(packages,
+                (activity, intent) -> am.deliver(activity, intent, null)));
         // Windows' proxy changes reach running apps (ADR 0148).
         Control.setProxyListener(() -> {
             connectivity.proxyChanged();

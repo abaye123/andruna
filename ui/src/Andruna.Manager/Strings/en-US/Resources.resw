@@ -804,6 +804,12 @@
   <data name="SysdErrorUnknownInstall" xml:space="preserve">
     <value>The service no longer knows this install. Try installing again.</value>
   </data>
+  <data name="InstallLinks" xml:space="preserve">
+    <value>Let links in the browser open this app. Signing in through the browser needs this.</value>
+  </data>
+  <data name="InstallLinksFailed" xml:space="preserve">
+    <value>Links in the browser could not be set to open it; you can turn them on from the app's page.</value>
+  </data>
   <data name="InstallTrustNote" xml:space="preserve">
     <value>Install apps only from sources you trust. Andruna checked that the file wasn't changed since the developer signed it.</value>
   </data>
@@ -1423,6 +1429,21 @@
   </data>
   <data name="AppSectionInstaller" xml:space="preserve">
     <value>Install source</value>
+  </data>
+  <data name="AppSectionLinks" xml:space="preserve">
+    <value>Links</value>
+  </data>
+  <data name="AppLinksOpen" xml:space="preserve">
+    <value>Links in the browser open this app</value>
+  </data>
+  <data name="AppLinksDescription" xml:space="preserve">
+    <value>When you sign in through the browser, the page returns to the app with such a link. The browser may ask before it opens the app.</value>
+  </data>
+  <data name="AppLinksSchemes" xml:space="preserve">
+    <value>Links that start with: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppLinksTaken" xml:space="preserve">
+    <value>Another program on this PC opens these links, and Andruna does not replace it: &#x2066;{0}&#x2069;</value>
   </data>
   <data name="AppInstallerFromPlay" xml:space="preserve">
     <value>Set as installed from Google Play</value>
