@@ -914,7 +914,7 @@ pub fn package_signers_line(package: &str, signers: &[String]) -> String {
 
 /// Why the system server may start a process without a window
 /// (`start-process`).
-pub const BACKGROUND_REASONS: [&str; 3] = ["broadcast", "service", "job"];
+pub const BACKGROUND_REASONS: [&str; 4] = ["broadcast", "service", "job", "provider"];
 
 /// Why the system server may end a process (`kill-process`): its background
 /// work is done, or its package was enabled or disabled, in whole or in
@@ -922,7 +922,8 @@ pub const BACKGROUND_REASONS: [&str; 3] = ["broadcast", "service", "job"];
 pub const KILL_REASONS: [&str; 2] = ["idle", "package-changed"];
 
 /// The control line announcing a launch. A background launch (a process
-/// for a broadcast, a service or a job) has no activity and no window.
+/// for a broadcast, a service, a job or a content provider) has no activity
+/// and no window.
 pub fn launch_line(
     seq: u64,
     package: &str,

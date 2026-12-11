@@ -168,6 +168,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private UriGrants mUriGrants;
     private PermissionRequests mPermissionRequests;
     private ConfirmCredential mConfirmCredential;
     private Packages mPackages;
@@ -222,6 +223,21 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Keeps the processes whose last activity finished (the activity manager). */
     void setEmptyProcesses(EmptyProcesses processes) {
         mEmptyProcesses = processes;
+    }
+
+    /** Keeps the addresses intents grant to the activities they start (ADR 0196). */
+    void setUriGrants(UriGrants grants) {
+        mUriGrants = grants;
+    }
+
+    /**
+     * {@code r} gets the addresses its intent, sent by {@code uid}, grants;
+     * a SecurityException when the sender may not grant one.
+     */
+    private ActivityRecord granted(ActivityRecord r, int uid) {
+        mUriGrants.give(mUriGrants.needed(uid, r.component.getPackageName(), r.intent), r.token,
+                r.pid);
+        return r;
     }
 
     /** Answers the pickers' intents with sysd's file dialog. */
@@ -294,6 +310,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             if (windowless(source.pid)) {
                 return mOtherApps.start(callingPackage, r.intent);
             }
+            granted(r, uid);
             r.resultTo = result;
             r.resultWho = resultWho;
             r.requestCode = requestCode;
@@ -435,7 +452,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             List<ActivityRecord> stack = new ArrayList<>();
             for (int i = 0; i < intents.length; i++) {
-                stack.add(record(targets[i], intents[i], source));
+                stack.add(granted(record(targets[i], intents[i], source), uid));
             }
             start(stack, false);
             destroy(cleared);
@@ -554,12 +571,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * one below it resumes. Without one below, the window closes.
      */
     void finish(ActivityRecord r, int resultCode, Intent resultData) throws RemoteException {
+        UriGrants.Needed grants = r.resultTo == null ? null
+                : mUriGrants.needed(r.uid, r.resultTo.component.getPackageName(), resultData);
         ActivityRecord next;
         synchronized (this) {
             next = mTasks.finish(r);
             if (r.resultTo != null && r.requestCode >= 0 && r.life.alive()) {
                 r.resultTo.results.add(new ResultInfo(r.resultWho, r.requestCode, resultCode,
                         resultData));
+                // The result's addresses are the receiving activity's.
+                mUriGrants.give(grants, r.resultTo.token, r.resultTo.pid);
             }
         }
         destroy(List.of(r));
@@ -703,6 +724,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             mActivities.remove(r.token);
             mTasks.remove(r);
         }
+        mUriGrants.end(r.token);
         closeIfEmpty(r.component.getPackageName(), r.pid, false);
     }
 
@@ -873,14 +895,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * Starts {@code info} with a pending intent's {@code intent} (ADR 0104)
      * in its package's attached process, as the own-package startActivity
      * does: the activity on top of the process's task, if any, pauses and
-     * is resumed again when the new one finishes.
+     * is resumed again when the new one finishes. {@code grants} are the
+     * addresses the intent gives it.
      */
-    public void startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
-            Intent intent) throws RemoteException {
+    void startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
+            Intent intent, UriGrants.Needed grants) throws RemoteException {
         Intent launched = new Intent(intent)
                 .setComponent(new ComponentName(info.packageName, info.name))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        start(List.of(new ActivityRecord(info, launched, pid, uid, app)), false);
+        ActivityRecord r = new ActivityRecord(info, launched, pid, uid, app);
+        mUriGrants.give(grants, r.token, pid);
+        start(List.of(r), false);
     }
 
     /**
@@ -938,6 +963,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         });
         if (!launched) {
             // It finished while its launch was prepared.
+            mUriGrants.end(r.token);
             synchronized (this) {
                 mActivities.remove(r.token);
             }

@@ -8,6 +8,7 @@ import android.content.ContentProviderOperation;
 import android.content.ContentProviderResult;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
@@ -57,9 +58,15 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
     private static final String TAG = "AndrunaBrokerProvider";
     private static final String PACKAGE = "org.andruna.system";
 
+    /** The document flags that say it can be written. */
+    private static final int WRITABLE = DocumentsContract.Document.FLAG_SUPPORTS_WRITE
+            | DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE
+            | DocumentsContract.Document.FLAG_SUPPORTS_DELETE;
+
     private final String mAuthority;
     private final Control mControl;
     private final ContentProviderHolder mHolder;
+    private volatile UriGrants mGrants;
 
     public BrokerProvider(String authority, Control control) {
         mAuthority = authority;
@@ -101,8 +108,44 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
         return BrokerCodec.DOCUMENTS_AUTHORITY.equals(mAuthority);
     }
 
+    /** Where apps' grants of documents to other apps are kept (ADR 0196). */
+    void setGrants(UriGrants grants) {
+        mGrants = grants;
+    }
+
     private BrokerCodec.Caller caller(AttributionSource as) {
         return Broker.caller(mControl, as != null ? as.getPackageName() : null);
+    }
+
+    /** The caller, or the app whose access to the document {@code uri} it was granted. */
+    private BrokerCodec.Caller caller(AttributionSource as, Uri uri, int modeFlags) {
+        UriGrants grants = mGrants;
+        return grants != null ? grants.via(caller(as), uri, modeFlags) : caller(as);
+    }
+
+    /** sysd's grants of documents, by package; its clipboard is guarded there per call. */
+    @Override
+    public boolean holds(Uri uri, int uid, int modeFlags) {
+        if (!documents()) {
+            return (modeFlags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0;
+        }
+        java.util.List<Control.Pkg> pkgs = mControl.packagesForUid(uid);
+        if (pkgs.isEmpty()) {
+            return false;
+        }
+        BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOC_QUERY,
+                new BrokerCodec.Caller(uid, pkgs.get(0).name));
+        call.uri = uri.toString();
+        try {
+            BrokerCodec.Message r = ask(call);
+            return (modeFlags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0
+                    || (r.docs != null && !r.docs.isEmpty() && (r.docs.get(0).flags & WRITABLE) != 0);
+        } catch (FileNotFoundException e) {
+            // A granted document that is gone: the grant is still there.
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     private Uri checked(Uri uri) throws FileNotFoundException {
@@ -135,7 +178,7 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
         String m = mode == null || mode.isEmpty() ? "r" : mode;
         BrokerCodec.Message call;
         if (documents()) {
-            call = BrokerCodec.call(BrokerCodec.DOC_OPEN, caller(as));
+            call = BrokerCodec.call(BrokerCodec.DOC_OPEN, caller(as, uri, UriGrants.modeFlags(m)));
             call.uri = uri.toString();
             call.mode = m;
         } else {
@@ -191,7 +234,8 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
         }
         try {
             checked(uri);
-            BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOC_QUERY, caller(as));
+            BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOC_QUERY,
+                    caller(as, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION));
             call.uri = uri.toString();
             BrokerCodec.Message r = ask(call);
             return r.docs != null && !r.docs.isEmpty() ? r.docs.get(0).mimeType : null;
@@ -304,8 +348,8 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
 
     @Override
     public int checkUriPermission(AttributionSource as, Uri uri, int uid, int modeFlags) {
-        // Grants are sysd's, by package; none is an Android URI grant.
-        return PackageManager.PERMISSION_DENIED;
+        return holds(uri, uid, modeFlags) ? PackageManager.PERMISSION_GRANTED
+                : PackageManager.PERMISSION_DENIED;
     }
 
     @Override

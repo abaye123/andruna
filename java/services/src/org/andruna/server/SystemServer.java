@@ -124,9 +124,15 @@ public final class SystemServer {
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control, hello));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(InputManagerService.NAME, new InputManagerService());
-        s.put(ClipboardService.NAME, new ClipboardService(control));
         s.put(KeystoreService.NAME, new KeystoreService(control));
-        s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
+        // Which app was granted which content address (ADR 0196); the
+        // persisted grants are kept across runs in the system server's data.
+        UriGrants uriGrants = new UriGrants(control, packages, new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "uri-grants.txt"));
+        control.addPackageListener(uriGrants::forgetPackage);
+        s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control, uriGrants));
+        atm.setUriGrants(uriGrants);
+        s.put(ClipboardService.NAME, new ClipboardService(control, uriGrants));
         AudioService audio = new AudioService();
         s.put(AudioService.NAME, audio);
         atm.setPickers(new Pickers(control, atm));
@@ -141,8 +147,8 @@ public final class SystemServer {
         control.addRemovalListener(pkg -> java.util.Map.of("android-id",
                 androidIds.forgetPackage(pkg) ? 1 : 0));
         ActivityManagerService am = new ActivityManagerService(control, packages, atm,
-                new SettingsProvider(control, androidIds));
-        AppServices appServices = new AppServices(packages);
+                new SettingsProvider(control, androidIds), uriGrants);
+        AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
         // Why app processes ended, kept across runs in the system server's
         // data, forgotten when the package is uninstalled (ADR 0187).
@@ -183,9 +189,11 @@ public final class SystemServer {
                 Broadcasts.START_TIMEOUT_MS) != null);
         control.addPackageListener(jobs::forgetPackage);
         s.put(JobSchedulerService.NAME, jobs);
-        am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
+        BrokerProvider documents = new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control);
+        documents.setGrants(uriGrants);
+        am.addProvider(documents);
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
-        am.addProvider(new MediaStoreProvider(control, content));
+        am.addProvider(new MediaStoreProvider(control, content, uriGrants));
         DownloadsProvider downloads = new DownloadsProvider();
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);

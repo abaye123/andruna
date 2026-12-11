@@ -292,7 +292,18 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
 
     @Override
     public int checkUriPermission(AttributionSource as, Uri uri, int uid, int modeFlags) {
-        return PackageManager.PERMISSION_DENIED;
+        return holds(uri, uid, modeFlags) ? PackageManager.PERMISSION_GRANTED
+                : PackageManager.PERMISSION_DENIED;
+    }
+
+    /** An app has its own requests. */
+    @Override
+    public boolean holds(Uri uri, int uid, int modeFlags) {
+        long id = idOf(uri);
+        synchronized (mRows) {
+            Row r = id >= 0 ? mRows.get(id) : null;
+            return r != null && r.uid == uid;
+        }
     }
 
     @Override
