@@ -209,7 +209,15 @@ public final class TasksTest {
         same(t.find(spec(P, "x", null, false), null), null, "none for no affinity");
         same(t.find(spec(Q, "x", "docs", false), null), null, "affinities stay in a package");
         same(t.find(spec(P, "doc", "docs", false), "data"), null, "a document has its own");
+        Tasks.Task<String> first = t.taskOf("home");
+        same(t.ofPackages(List.of(P)), List.of(first, second), "the front one first");
+        same(t.ofPackages(List.of(Q)), List.of(), "only one's own");
+        same(first.root(), "home", "its root");
+        same(first.size(), 1, "one activity");
         same(t.finish("home"), null, "the last of its task");
         same(t.top(P, 7), "doc", "the other task shows again");
+        same(t.ofPackages(List.of(P)), List.of(second), "a finished one is gone");
+        same(first.size(), 0, "nothing in it");
+        same(first.root(), null, "no root");
     }
 }

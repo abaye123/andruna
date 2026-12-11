@@ -311,10 +311,10 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
     /**
      * The activity's task description (title, icon, colors), kept for its
      * package's task. Its colors (the status bar color, else the primary
-     * color) color the Windows title bar (ADR 0166). Its label and icon do
-     * not reach the Windows window yet (its caption and taskbar entry keep
-     * the app's label and icon): sysd has no line for them
-     * (docs/plan/quality-debt.md); counted.
+     * color) color the Windows title bar (ADR 0166), and it is the task's in
+     * {@code AppTask.getTaskInfo}. Its label and icon do not reach the
+     * Windows window yet, whose caption and taskbar entry keep the app's
+     * (docs/plan/quality-debt.md).
      */
     @Override
     public void setTaskDescription(IBinder token, ActivityManager.TaskDescription values) {
@@ -323,7 +323,6 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
             return;
         }
         mAtm.setTaskDescription(r, values);
-        Missing.count(r.uid, "activity_task.client.setTaskDescription.window");
         Slog.i(TAG, r.component.flattenToShortString() + " task description: label="
                 + values.getLabel() + " primary color #"
                 + Integer.toHexString(values.getPrimaryColor()));

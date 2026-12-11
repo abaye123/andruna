@@ -1,6 +1,7 @@
 package org.andruna.server;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 
@@ -141,6 +142,21 @@ final class Tasks<A> {
             return null;
         }
 
+        /** The lowest activity that does not finish, or null. */
+        A root() {
+            Entry<A> e = rootEntry();
+            return e != null ? e.activity : null;
+        }
+
+        /** The number of activities that do not finish. */
+        int size() {
+            int n = 0;
+            for (Entry<A> e : mStack) {
+                n += e.finishing ? 0 : 1;
+            }
+            return n;
+        }
+
         /** The topmost activity that does not finish, or null. */
         A top() {
             Entry<A> e = topEntry();
@@ -255,6 +271,21 @@ final class Tasks<A> {
             }
         }
         return null;
+    }
+
+    /**
+     * The tasks that apps of {@code packages} started, the front one first;
+     * those whose activities all finish are gone.
+     */
+    List<Task<A>> ofPackages(Collection<String> packages) {
+        List<Task<A>> out = new ArrayList<>();
+        for (int i = mTasks.size() - 1; i >= 0; i--) {
+            Task<A> t = mTasks.get(i);
+            if (t.top() != null && packages.contains(t.mBase.packageName)) {
+                out.add(t);
+            }
+        }
+        return out;
     }
 
     /** {@code a}'s task, or null. */

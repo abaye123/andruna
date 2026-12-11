@@ -27,6 +27,7 @@ import android.content.IIntentSender;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ConfigurationInfo;
+import android.content.pm.ParceledListSlice;
 import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -1312,6 +1313,166 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             mTasks.finish(r);
             return first ? List.of(r) : List.of();
         }, resultCode, resultData);
+    }
+
+    // --- an app's own tasks (AppTasks) ---------------------------------------------
+
+    @Override
+    public List<IBinder> getAppTasks(String callingPackage) {
+        int uid = Binder.getCallingUid();
+        Callers.checkPackage(mControl, uid, callingPackage);
+        List<IBinder> out = new ArrayList<>();
+        synchronized (this) {
+            for (Tasks.Task<ActivityRecord> t : tasksOf(uid)) {
+                out.add(new AppTasks.AppTask(this, t.id, uid).asBinder());
+            }
+        }
+        return out;
+    }
+
+    /** The caller's own tasks, as for every app without REAL_GET_TASKS. */
+    @Override
+    public List<ActivityManager.RunningTaskInfo> getTasks(int maxNum,
+            boolean filterOnlyVisibleRecents, boolean keepIntentExtra, int displayId) {
+        List<ActivityManager.RunningTaskInfo> out = new ArrayList<>();
+        int uid = Binder.getCallingUid();
+        synchronized (this) {
+            for (Tasks.Task<ActivityRecord> t : tasksOf(uid)) {
+                if (out.size() >= maxNum) {
+                    break;
+                }
+                ActivityManager.RunningTaskInfo info = new ActivityManager.RunningTaskInfo();
+                describe(info, t, keepIntentExtra);
+                info.id = t.id;
+                out.add(info);
+            }
+        }
+        return out;
+    }
+
+    /** As {@link #getTasks}: there is no list of recent tasks beyond the living ones. */
+    @Override
+    public ParceledListSlice<ActivityManager.RecentTaskInfo> getRecentTasks(int maxNum,
+            int flags, int userId) {
+        List<ActivityManager.RecentTaskInfo> all = recentTasksOf(Binder.getCallingUid(),
+                Tasks.INVALID_TASK);
+        return new ParceledListSlice<>(
+                new ArrayList<>(all.subList(0, Math.max(0, Math.min(maxNum, all.size())))));
+    }
+
+    @Override
+    public void moveTaskToFront(IApplicationThread app, String callingPackage, int task,
+            int flags, Bundle options) {
+        int uid = Binder.getCallingUid();
+        if (Permissions.check(android.Manifest.permission.REORDER_TASKS, uid)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException("Permission Denial: moveTaskToFront() from uid " + uid
+                    + " requires android.permission.REORDER_TASKS");
+        }
+        Callers.checkPackage(mControl, uid, callingPackage);
+        taskToFrontOf(uid, task);
+    }
+
+    /** The tasks of the app {@code uid}, the front one first; with the lock held. */
+    private List<Tasks.Task<ActivityRecord>> tasksOf(int uid) {
+        List<String> packages = new ArrayList<>();
+        for (Control.Pkg p : mControl.packagesForUid(uid)) {
+            packages.add(p.name);
+        }
+        return mTasks.ofPackages(packages);
+    }
+
+    /** The task {@code id} if it is one of the app {@code uid}; with the lock held. */
+    private Tasks.Task<ActivityRecord> taskOf(int uid, int id) {
+        for (Tasks.Task<ActivityRecord> t : tasksOf(uid)) {
+            if (t.id == id) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    private void describe(android.app.TaskInfo info, Tasks.Task<ActivityRecord> t,
+            boolean extras) {
+        ActivityRecord top = t.top();
+        String packageName = top.component.getPackageName();
+        int state = processStateOf(top);
+        Lifecycle.Window window = mControl.windowState(packageName);
+        boolean visible = state >= 0
+                && state <= ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND
+                && window != Lifecycle.Window.MINIMIZED;
+        AppTasks.describe(info, t, extras, visible,
+                visible && window == Lifecycle.Window.FOCUSED
+                        && mTasks.top(packageName, top.pid) == top,
+                mTaskDescriptions.get(t.base().packageName));
+    }
+
+    /** The tasks of the app {@code uid}; only {@code id} unless it is INVALID_TASK. */
+    synchronized List<ActivityManager.RecentTaskInfo> recentTasksOf(int uid, int id) {
+        List<ActivityManager.RecentTaskInfo> out = new ArrayList<>();
+        for (Tasks.Task<ActivityRecord> t : tasksOf(uid)) {
+            if (id == Tasks.INVALID_TASK || id == t.id) {
+                ActivityManager.RecentTaskInfo info = new ActivityManager.RecentTaskInfo();
+                describe(info, t, true);
+                info.id = t.id;
+                info.persistentId = t.id;
+                out.add(info);
+            }
+        }
+        return out;
+    }
+
+    /** The task {@code id} of the app {@code uid} finishes; false when there is none. */
+    boolean removeTaskOf(int uid, int id) {
+        ActivityRecord top;
+        synchronized (this) {
+            Tasks.Task<ActivityRecord> t = taskOf(uid, id);
+            if (t == null) {
+                return false;
+            }
+            top = t.top();
+        }
+        finishTask(top);
+        return true;
+    }
+
+    /** The task {@code id} of the app {@code uid} and its window come forward. */
+    void taskToFrontOf(int uid, int id) {
+        Set<ActivityRecord> changed = new HashSet<>();
+        synchronized (this) {
+            Tasks.Task<ActivityRecord> t = taskOf(uid, id);
+            if (t == null) {
+                Slog.w(TAG, "moveTaskToFront: uid " + uid + " has no task " + id);
+                return;
+            }
+            if (!ActivityStarts.allowed(Origin.APP, seen(uid), seen(uid), false)) {
+                Slog.w(TAG, "moveTaskToFront of uid " + uid
+                        + " in the background: not done");
+                return;
+            }
+            if (mTasks.toFront(t)) {
+                changed.addAll(mActivities.values());
+            }
+            ActivityRecord top = t.top();
+            if (top.app != null) {
+                focus(top.component.getPackageName());
+            }
+        }
+        reconcile(changed);
+    }
+
+    /** {@code AppTask.startActivity}: {@code intent} on top of the task {@code id}. */
+    int startInTask(int uid, int id, String packageName, Intent intent, String type) {
+        Callers.checkPackage(mControl, uid, packageName);
+        Start s = new Start(Origin.APP, uid, packageName, uid, intent, type);
+        synchronized (this) {
+            Tasks.Task<ActivityRecord> t = taskOf(uid, id);
+            if (t == null) {
+                throw new IllegalArgumentException("Unable to find task ID " + id);
+            }
+            s.source = t.top();
+        }
+        return start(List.of(s));
     }
 
     /** {@code r}'s whole task finishes (finishAndRemoveTask). */
