@@ -74,6 +74,7 @@ pub mod regwatch;
 pub mod runtime;
 pub mod serial;
 pub mod server;
+pub mod state_file;
 pub mod supervisor;
 mod sys;
 pub mod uri;

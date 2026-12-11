@@ -42,7 +42,7 @@ public final class JobsTest {
 
     /** Has the writer bring the files up to date. */
     private static void written() {
-        check(StateWriter.SYSTEM.flush(30_000), "written");
+        check(StateWriter.SYSTEM.flushFiles(30_000), "written");
     }
 
     private static void store(File dir) throws Exception {

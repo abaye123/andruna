@@ -35,7 +35,7 @@ public final class UriGrantTableTest {
 
     /** What a system server finds that starts now. */
     private static UriGrantTable read(File file) {
-        check(StateWriter.SYSTEM.flush(30_000), "written");
+        check(StateWriter.SYSTEM.flushFiles(30_000), "written");
         return new UriGrantTable(file);
     }
 

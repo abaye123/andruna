@@ -352,8 +352,9 @@ fn exits_bin(dir: &Path) -> Option<PathBuf> {
 /// How often `what` is in the records' file.
 fn kept(root: &Path, what: &str) -> usize {
     let b = exits_bin(root)
-        .and_then(|f| std::fs::read(f).ok())
-        .unwrap_or_default();
+        .and_then(|f| andruna_sysd::state_file::read(&f).ok())
+        .unwrap_or_default()
+        .0;
     b.windows(what.len())
         .filter(|w| *w == what.as_bytes())
         .count()

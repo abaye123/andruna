@@ -55,7 +55,7 @@ use andruna_ipc::broker::{
 use andruna_ipc::{DialogBody, FilePickerDialog, PickerMode, choice};
 
 use crate::dialogs::{Dialogs, RequestError};
-use crate::file_writer::{Content, writer};
+use crate::file_writer::writer;
 use crate::{info, warn};
 
 pub use win::{duplicate_into, open_process_for_handles};
@@ -361,7 +361,7 @@ impl Documents {
     pub fn new(dir: PathBuf, dialogs: Arc<Dialogs>) -> Self {
         let file = dir.join("grants.tsv");
         let mut state = State::default();
-        if let Ok(text) = fs::read_to_string(&file) {
+        if let Ok(text) = writer().load(&file) {
             for line in text.lines() {
                 let f: Vec<&str> = line.split('\t').collect();
                 if let [token, package, tree, write, ms, path] = f.as_slice()
@@ -413,7 +413,7 @@ impl Documents {
                 r.path.display()
             ));
         }
-        writer().save(&self.file, Content::new(text));
+        writer().keep(&self.file, text);
     }
 
     /// The file picker body for an app's intent: filter patterns from the

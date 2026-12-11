@@ -36,7 +36,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use andruna_ipc::broker::{Fix, LocationAnswer, LocationMode, fix_source};
 use andruna_ipc::{ManualLocation, WindowsLocation};
 
-use crate::file_writer::{Content, writer};
+use crate::file_writer::writer;
 use crate::{info, warn};
 
 /// Android's default accuracy of approximate location
@@ -189,7 +189,7 @@ const ALL_APPS: &str = "*";
 impl ManualStore {
     fn open(file: PathBuf) -> Self {
         let mut entries = HashMap::new();
-        if let Ok(text) = std::fs::read_to_string(&file) {
+        if let Ok(text) = writer().load(&file) {
             for line in text.lines() {
                 let f: Vec<&str> = line.split('\t').collect();
                 if f.len() != 5 {
@@ -225,7 +225,7 @@ impl ManualStore {
                 l.latitude_e7, l.longitude_e7, l.accuracy_m, l.label
             ));
         }
-        writer().save(&self.file, Content::new(text));
+        writer().keep(&self.file, text);
     }
 
     fn for_package(&self, package: &str) -> Option<&ManualLocation> {
@@ -954,7 +954,7 @@ mod tests {
         assert_eq!(s.manual_settings("a.b").0, Some(hfa.clone()));
         // Kept on disk.
         let file = s.manual.lock().unwrap().file.clone();
-        assert!(writer().flush(FOREVER).is_empty());
+        assert!(writer().flush_files(FOREVER).is_empty());
         let again = ManualStore::open(file.clone());
         assert_eq!(again.entries.len(), 2);
 
@@ -968,8 +968,14 @@ mod tests {
         assert_eq!(s.manual_for("a.b").unwrap().label, "Tel Aviv Yafo");
         assert_eq!(s.manual_for("c.d"), Some(hfa));
         assert!(t.elapsed() < Duration::from_secs(5));
-        drop(held);
+        // The newest choice outlives an end of sysd before the disk answers.
         assert!(writer().flush(FOREVER).is_empty());
+        assert_eq!(
+            ManualStore::open(file.clone()).entries,
+            s.manual.lock().unwrap().entries
+        );
+        drop(held);
+        assert!(writer().flush_files(FOREVER).is_empty());
         let again = ManualStore::open(file);
         assert_eq!(again.entries, s.manual.lock().unwrap().entries);
         assert!(!again.entries.contains_key("a.b"));

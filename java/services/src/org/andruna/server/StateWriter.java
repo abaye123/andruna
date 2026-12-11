@@ -15,7 +15,9 @@ import java.util.Map;
  *
  * <p>Each {@link StateFile} has at most one write waiting, and what it
  * writes is taken when its turn comes, so the newest state wins and an
- * older one is never written after it. Plain Java, so the host test runs it.
+ * older one is never written after it. A state that is written is kept
+ * beside its file; the {@link StateSettler} replaces the file with it, and
+ * no method here waits for that. Plain Java, so the host test runs it.
  */
 final class StateWriter {
     /** The system server's. */
@@ -25,6 +27,7 @@ final class StateWriter {
     private static final long MAX_RETRY_MS = 60_000;
 
     private final String mName;
+    private final StateSettler mSettler;
     /** What waits, in order; guarded by itself, as everything below. */
     private final Map<Object, Runnable> mWaiting = new LinkedHashMap<>();
     /** Files whose last write failed, with the content they still need. */
@@ -38,6 +41,12 @@ final class StateWriter {
 
     StateWriter(String name) {
         mName = name;
+        mSettler = new StateSettler(name + "-settler");
+    }
+
+    /** Puts what this writer kept in the files' place. */
+    StateSettler settler() {
+        return mSettler;
     }
 
     /**
@@ -49,7 +58,7 @@ final class StateWriter {
         synchronized (mWaiting) {
             // A write that waits keeps its place.
             mWaiting.put(file, () -> {
-                boolean ok = file.replace(content);
+                boolean ok = file.keep(content);
                 synchronized (mWaiting) {
                     if (ok) {
                         mFailed.remove(file);
@@ -115,6 +124,17 @@ final class StateWriter {
                 }
             }
             return mFailed.isEmpty();
+        }
+    }
+
+    /** As {@link #flush}, until the files themselves have it (for tests). */
+    boolean flushFiles(long ms) {
+        long end = System.nanoTime() + ms * 1_000_000;
+        try {
+            return flush(ms) && mSettler.await((end - System.nanoTime()) / 1_000_000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

@@ -32,6 +32,23 @@ public final class StateWriterTest {
         return Files.readString(f.toPath());
     }
 
+    /** Waits until the files themselves have what was written. */
+    private static boolean settled(StateWriter w) {
+        return w.flushFiles(30_000);
+    }
+
+    private static String read(File f) {
+        byte[] b = new StateFile(f, new StateWriter("test-reader")).read();
+        return b != null ? new String(b, StandardCharsets.UTF_8) : null;
+    }
+
+    /** The files in {@code dir} whose names begin with {@code name}. */
+    private static List<String> beside(File dir, String name) {
+        String[] all = dir.list((d, n) -> n.startsWith(name));
+        java.util.Arrays.sort(all);
+        return List.of(all);
+    }
+
     /** Holds the writer, as a disk that does not answer. */
     private static CountDownLatch stall(StateWriter w) throws InterruptedException {
         CountDownLatch go = new CountDownLatch(1);
@@ -70,7 +87,7 @@ public final class StateWriterTest {
         check(!w.flush(50), "a flush gives up in its time");
         check(!file.exists(), "nothing written while the disk is busy");
         go.countDown();
-        check(w.flush(10_000), "flushed");
+        check(settled(w), "flushed");
         check(on(file).equals("state 999") && on(other).equals("b"), "the newest state");
         check(asked.get() == 1, "one write for all changes: " + asked);
         check(!new File(file.getPath() + ".new").exists(), "no temporary file left");
@@ -78,10 +95,11 @@ public final class StateWriterTest {
         // The same content again leaves the file alone.
         check(file.setLastModified(1_000_000_000_000L), "set the time");
         a.write(() -> text("state 999"));
-        check(w.flush(10_000) && file.lastModified() == 1_000_000_000_000L, "not written again");
+        check(settled(w) && file.lastModified() == 1_000_000_000_000L, "not written again");
         a.write(() -> text("over it"));
         a.sync();
-        check(on(file).equals("over it"), "replaced, and there after sync");
+        check(read(file).equals("over it"), "kept after sync");
+        check(settled(w) && on(file).equals("over it"), "and in the file's place");
         check(new String(new StateFile(file, w).read(), StandardCharsets.UTF_8)
                 .equals("over it"), "read back");
         Files.move(file.toPath(), new File(file.getPath() + ".new").toPath());
@@ -114,7 +132,7 @@ public final class StateWriterTest {
             w.whenKept(() -> kept.add("reset"));
             StateFile good = new StateFile(new File(dir, "good.txt"), w);
             good.write(() -> text("good"));
-            check(!w.flush(10_000) && on(new File(dir, "good.txt")).equals("good"),
+            check(!w.flush(10_000) && w.settler().await(10_000) && on(new File(dir, "good.txt")).equals("good"),
                     "other files are written");
             check(kept.isEmpty(), "not kept while a file is missing");
         } finally {
@@ -128,7 +146,7 @@ public final class StateWriterTest {
         while (kept.isEmpty() && System.nanoTime() < end) {
             Thread.sleep(20);
         }
-        check(on(new File(blocked, "state.txt")).equals("lost"), "tried again by itself");
+        check(read(new File(blocked, "state.txt")).equals("lost"), "tried again by itself");
         f.write(() -> text("found"));
         f.sync();
         check(w.flush(10_000), "written at the next change");
@@ -152,7 +170,72 @@ public final class StateWriterTest {
         } finally {
             System.setErr(err);
         }
-        check(on(new File(blocked, "state.txt")).equals("second try"), "by the flush");
+        check(read(new File(blocked, "state.txt")).equals("second try"), "by the flush");
+    }
+
+    /**
+     * The file cannot be replaced (a directory with a file is in its place):
+     * the end does not wait for it, the next system server reads the last
+     * change, and finishes the replacement when it can.
+     */
+    private static void heldReplacement(File dir) throws Exception {
+        File file = new File(dir, "held.txt");
+        File in = new File(file, "x");
+        file.mkdirs();
+        Files.writeString(in.toPath(), "x");
+        StateWriter old = new StateWriter("test-old");
+        StateFile a = new StateFile(file, old);
+        PrintStream err = System.err;
+        ByteArrayOutputStream said = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(said, true, StandardCharsets.UTF_8));
+        StateWriter next = new StateWriter("test-next");
+        StateFile b = new StateFile(file, next);
+        try {
+            a.write(() -> text("state of gone"));
+            List<String> kept = Collections.synchronizedList(new ArrayList<>());
+            check(old.flush(10_000), "kept without the replacement");
+            a.write(() -> text("state without it"));
+            old.whenKept(() -> kept.add("reset"));
+            check(old.flush(10_000) && !old.settler().await(200), "the end waits for no replacement");
+            check(kept.equals(List.of("reset")), "a reset is kept");
+
+            check(new String(b.read(), StandardCharsets.UTF_8).equals("state without it"),
+                    "the next server has the last change");
+            check(b.readLines()[0].equals("state without it"), "also by lines");
+            b.write(() -> text("newer"));
+            check(next.flush(10_000) && read(file).equals("newer"), "and changes it");
+        } finally {
+            System.setErr(err);
+        }
+        Files.delete(in.toPath());
+        Files.delete(file.toPath());
+        check(settled(old) && settled(next), "replaced once it can be");
+        check(on(file).equals("newer"), "by the newest state");
+        check(beside(dir, "held.txt").equals(List.of("held.txt")), "nothing left beside it: "
+                + beside(dir, "held.txt"));
+        String out = said.toString(StandardCharsets.UTF_8);
+        check(out.split("cannot replace", -1).length <= 4, "told once for each: " + out);
+    }
+
+    /** What earlier runs and versions can have left. */
+    private static void leftBehind(File dir) throws Exception {
+        File file = new File(dir, "left.txt");
+        Files.writeString(file.toPath(), "file");
+        Files.writeString(new File(dir, "left.txt.new").toPath(), "cu");
+        Files.writeString(new File(dir, "left.txt.next.x").toPath(), "no number");
+        check(read(file).equals("file"), "a cut new file is not read");
+        Files.writeString(new File(dir, "left.txt.next.9").toPath(), "nine");
+        Files.writeString(new File(dir, "left.txt.next.10").toPath(), "ten");
+        StateWriter w = new StateWriter("test-left");
+        // The next write comes before anything was replaced.
+        StateFile f = new StateFile(file, w);
+        f.write(() -> text("eleven"));
+        check(settled(w) && on(file).equals("eleven"), "the next write is the newest");
+        check(beside(dir, "left.txt").equals(List.of("left.txt", "left.txt.next.x")),
+                "the others are gone: " + beside(dir, "left.txt"));
+        Files.writeString(new File(dir, "left.txt.next.3").toPath(), "three");
+        check(new String(f.read(), StandardCharsets.UTF_8).equals("three"), "taken by a read");
+        check(settled(w) && on(file).equals("three"), "which finishes the replacement");
     }
 
     /** A service's lock is held while its state changes, and taken by its content. */
@@ -183,7 +266,7 @@ public final class StateWriterTest {
         CountDownLatch kept = new CountDownLatch(1);
         w.whenKept(kept::countDown);
         check(kept.await(30, TimeUnit.SECONDS), "kept");
-        check(on(new File(dir, "locks.txt")).equals("2000"), "the last of all changes");
+        check(read(new File(dir, "locks.txt")).equals("2000"), "the last of all changes");
         new StateFile(null, w).write(() -> {
             throw new IllegalStateException("a null file keeps nothing");
         });
@@ -195,6 +278,8 @@ public final class StateWriterTest {
         dir.mkdirs();
         newestWins(dir);
         failures(dir);
+        heldReplacement(dir);
+        leftBehind(dir);
         locks(dir);
         if (sFailures > 0) {
             System.exit(1);

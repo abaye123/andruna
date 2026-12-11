@@ -4,7 +4,9 @@
 //! system server's `notification` service writes them on the control
 //! channel and sysd publishes NotificationPosted with the drawn logo. Then
 //! the system server starts again: the channels are there, and the app can
-//! cancel a notification from before.
+//! cancel a notification from before. Last, the system server ends while the
+//! disk holds up the replacement of its file, and the next one has the last
+//! change (ADR 0204).
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs (the ART root
 //! with the framework and andruna-services.jar, the system root, andruna-app);
@@ -12,7 +14,10 @@
 //! `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use andruna_pkg::testkit::disk::HeldFile;
 
 use andruna_ipc::{EventKind, Notification, Progress, Response};
 use andruna_sysd::events::Events;
@@ -21,6 +26,21 @@ mod common;
 use common::app_world::{World, png_pixel};
 
 const PACKAGE: &str = "org.andruna.notify";
+
+/// The file of the system server's notification service.
+fn state_file(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find_map(|p| {
+            if p.is_dir() {
+                state_file(&p)
+            } else {
+                (p.file_name()? == "notifications.bin").then_some(p)
+            }
+        })
+}
 
 /// Reads events until `done` says so for what came so far.
 fn events_until(events: &Events, mut done: impl FnMut(&EventKind) -> bool) {
@@ -137,12 +157,16 @@ fn app_notifications_are_published_and_outlive_the_system_server() {
     // A new system server over the same data.
     let supervisor = world.supervisor();
     supervisor.start(PACKAGE).expect("start again");
+    let file = state_file(&world.root).expect("notifications.bin");
+    let mut held = None;
     let mut removed = Vec::new();
     events_until(supervisor.events(), |e| {
         if let EventKind::NotificationRemoved { package, id, tag } = e
             && package == PACKAGE
         {
             removed.push((*id, tag.clone()));
+            // The server has read the file, and the app is yet to come.
+            held.get_or_insert_with(|| HeldFile::hold(&file).expect("hold"));
         }
         removed.len() == 2
     });
@@ -156,6 +180,44 @@ fn app_notifications_are_published_and_outlive_the_system_server() {
         format!("again: channels 2, messages Messages 4, active 0, delegate {PACKAGE}")
     );
     assert_eq!(again[1], "again: now Chat 3");
+
+    // Andruna closes soon after the change, and the file cannot be replaced
+    // yet: what the app changed is there for the next system server.
+    let held = held.expect("held");
+    assert!(held.wait_asked(Duration::from_secs(60)));
+    let t = Instant::now();
+    supervisor.shutdown();
+    println!(
+        "notification: the end with a held file took {:.1} ms",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+    drop(supervisor);
+    let log = std::fs::read_to_string(world.root.join("sysd.log")).unwrap();
+    assert!(!log.contains("are not on disk"), "the end gave up a change");
+    let before = world.reports(PACKAGE, "notify").len();
+    let supervisor = world.supervisor();
+    supervisor.start(PACKAGE).expect("start a third time");
+    let third = world.wait_ready(PACKAGE, "notify", before);
+    println!("third run: {third:?}");
+    assert_eq!(
+        third[0],
+        format!("again: channels 2, messages Chat 3, active 0, delegate {PACKAGE}")
+    );
+    // The file gets its state once the disk answers.
+    drop(held);
+    let left = || {
+        std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("notifications.bin."))
+            .collect::<Vec<_>>()
+    };
+    let end = Instant::now() + Duration::from_secs(60);
+    while !left().is_empty() {
+        assert!(Instant::now() < end, "left beside the file: {:?}", left());
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     supervisor.shutdown();
     let root = world.root.clone();

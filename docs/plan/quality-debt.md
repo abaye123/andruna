@@ -1243,11 +1243,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   background; not measured. Proper: measure it in an app, sign
   with a certificate scanners trust, and report the program to their vendors.
   (crates/andruna-lx/src/sys/file.rs, `rename`)
-- **Two writer threads in sysd** - window placements have a thread of their
-  own beside the one of the other stores (ADR 0206): the code of the
-  placements was being changed elsewhere. Proper: save them with
-  `file_writer.rs`, which then also needs to drop what waits for a package
-  that is uninstalled. (crates/andruna-sysd/src/wm, `remember`)
+- **Window placements have a writer of their own** - beside the writer of the
+  other stores (ADR 0206), as the code of the placements was being changed
+  elsewhere. It replaces the file itself, so where the first replacing rename
+  waits 20 s, an Andruna that is closed before that loses the last places of
+  its windows, as the other stores did before ADR 0204 kept their states
+  beside the files. Proper: save them with `FileWriter::keep`, which then also
+  needs to drop what waits for a package that is uninstalled.
+  (crates/andruna-sysd/src/wm/placements.rs)
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).

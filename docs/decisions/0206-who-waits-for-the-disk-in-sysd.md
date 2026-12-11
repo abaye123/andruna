@@ -19,13 +19,16 @@ file under the lock its readers take, or on a thread that others wait for:
   input method, moves, closes and the start of input passed there behind it.
 
 ## Decision
-### One writer thread for what nobody has to wait for
-`file_writer.rs` has one thread for sysd, as `StateWriter` is the one of the
-system server. Of each file only the newest content waits, so an older one
-never replaces it. Content is synced and renamed over the file. A failed write
+### Writer threads for what nobody has to wait for
+`file_writer.rs` has two threads for sysd, as the system server has
+(ADR 0204). Of each file only the newest content waits, so an older one never
+replaces it. A store's content is synced and kept beside the file as
+`<name>.next.<n>`, which is the state from then on; the second thread replaces
+the file with it. `layout.kcm`, which andruna_inputd reads, has no state beside
+it: only the second thread writes it. A failed write
 is tried again after 50 ms and then at doubling times up to a minute, and
-logged (`file_not_written`) from the fourth failure. The thread ends when
-nothing waits. It writes:
+logged (`file_not_written`) from the fourth failure. A thread ends when
+nothing waits for it. It writes:
 
 | File | What a kill between the change and its write loses |
 | --- | --- |
@@ -33,8 +36,7 @@ nothing waits. It writes:
 | `locations.tsv` | the last manual location chosen or removed |
 | `layout.kcm` | nothing: it is written again at each start |
 
-The time is milliseconds, and up to 20 s for the first replacement where
-renames wait. Android writes persisted URI grants late, too.
+The time is milliseconds, also where renames wait. Android writes persisted URI grants late, too.
 
 - At its orderly end, after the apps and the windows, sysd waits 5 s at most for
   what is left and logs each file it gave up (`file_lost`).
