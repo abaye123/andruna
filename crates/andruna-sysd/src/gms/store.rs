@@ -3,7 +3,9 @@
 //! encrypted with DPAPI for the Windows user (`system\accounts.dat`).
 //!
 //! The file is read once and kept in memory; every change writes it again
-//! (a new file, then a rename). Nothing in it is ever written in plain
+//! (a new file, then a rename) and its caller waits for that. Who only reads
+//! does not wait (ADR 0206): the accounts in memory change once the file
+//! has. Nothing in it is ever written in plain
 //! text, logged or returned by `Debug`. A file that cannot be decrypted
 //! (the profile moved to another PC or user, a damaged file) is moved
 //! aside as `accounts-unreadable-<ms>.dat` and the store starts empty: the
@@ -24,7 +26,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use andruna_ipc::account::{Account, MAX_SECRET, Secret};
 
@@ -67,6 +69,10 @@ impl Entry {
         self.tokens.insert((package, token_type), token);
     }
 
+    pub fn any_expired(&self, now: u64) -> bool {
+        self.tokens.keys().any(|(_, t)| self.expired(t, now))
+    }
+
     /// Forgets the tokens that ended. Returns whether there were any.
     pub fn drop_expired(&mut self, now: u64) -> bool {
         let gone: Vec<(String, String)> = self
@@ -94,6 +100,10 @@ impl std::fmt::Debug for Entry {
 /// The encrypted file and its contents.
 pub struct AccountStore {
     path: PathBuf,
+    /// Held from reading the accounts for a change until the file and
+    /// `loaded` have it: one change after another.
+    changing: Mutex<()>,
+    /// What the file has; held only to read or replace it.
     loaded: Mutex<Option<BTreeMap<Account, Entry>>>,
 }
 
@@ -106,6 +116,7 @@ impl AccountStore {
     pub fn at(path: PathBuf) -> Self {
         Self {
             path,
+            changing: Mutex::new(()),
             loaded: Mutex::new(None),
         }
     }
@@ -114,41 +125,50 @@ impl AccountStore {
         &self.path
     }
 
-    /// Runs `f` on the accounts; when it returns `Ok(true)`, the changed
-    /// accounts are written.
+    fn changing(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn loaded(&self) -> MutexGuard<'_, Option<BTreeMap<Account, Entry>>> {
+        self.loaded.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs `f` on the accounts as the file has them.
+    pub fn read<T>(&self, f: impl FnOnce(&BTreeMap<Account, Entry>) -> T) -> T {
+        f(self.loaded().get_or_insert_with(|| self.load()))
+    }
+
+    /// Runs `f` on the accounts to change them; when it returns true with
+    /// its answer, they are written. When that fails, the accounts stay as
+    /// they were, as the file has them.
     pub fn with<T>(
         &self,
         f: impl FnOnce(&mut BTreeMap<Account, Entry>) -> (T, bool),
     ) -> io::Result<T> {
-        let mut g = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
-        if g.is_none() {
-            *g = Some(self.load());
-        }
-        let accounts = g.as_mut().expect("loaded above");
-        let before = accounts.clone();
-        let (out, changed) = f(accounts);
-        if changed && let Err(e) = self.save(accounts) {
-            // The file still has the old state: so does memory.
-            *accounts = before;
-            return Err(e);
+        let _one = self.changing();
+        let mut accounts = self.read(BTreeMap::clone);
+        let (out, changed) = f(&mut accounts);
+        if changed {
+            self.save(&accounts)?;
+            *self.loaded() = Some(accounts);
         }
         Ok(out)
     }
 
     /// The accounts kept, sorted.
-    pub fn accounts(&self) -> io::Result<Vec<Account>> {
-        self.with(|a| (a.keys().cloned().collect(), false))
+    pub fn accounts(&self) -> Vec<Account> {
+        self.read(|a| a.keys().cloned().collect())
     }
 
     /// Forgets every account and deletes the file.
     pub fn clear(&self) -> io::Result<()> {
-        let mut g = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = self.changing();
         match std::fs::remove_file(&self.path) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        *g = Some(BTreeMap::new());
+        *self.loaded() = Some(BTreeMap::new());
         Ok(())
     }
 
@@ -343,21 +363,18 @@ mod tests {
         }
         // A new store (sysd started again) decrypts it.
         let again = AccountStore::new(&d);
-        let (pw, tok) = again
-            .with(|a| {
-                let e = &a[&Account::new("user@example.org", "com.google")];
-                let tok =
-                    e.tokens[&("com.example.a".to_string(), "oauth2:email".to_string())].clone();
-                ((e.password.clone(), tok), false)
-            })
-            .unwrap();
+        let (pw, tok) = again.read(|a| {
+            let e = &a[&Account::new("user@example.org", "com.google")];
+            let tok = e.tokens[&("com.example.a".to_string(), "oauth2:email".to_string())].clone();
+            (e.password.clone(), tok)
+        });
         assert_eq!(pw.expose(), TOKEN.as_bytes());
         assert_eq!(tok.expose(), b"ya29.MADE-UP-SCOPED");
-        let shown = format!("{:?}", again.with(|a| (a.clone(), false)).unwrap());
+        let shown = format!("{:?}", again.read(BTreeMap::clone));
         assert!(!shown.contains("MADE-UP"), "{shown}");
         again.clear().unwrap();
         assert!(!s.path().exists());
-        assert!(AccountStore::new(&d).accounts().unwrap().is_empty());
+        assert!(AccountStore::new(&d).accounts().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -371,7 +388,7 @@ mod tests {
         raw[n - 1] ^= 0x5a;
         std::fs::write(s.path(), &raw).unwrap();
         let again = AccountStore::new(&d);
-        assert!(again.accounts().unwrap().is_empty());
+        assert!(again.accounts().is_empty());
         assert!(!again.path().exists());
         let aside = std::fs::read_dir(&d)
             .unwrap()
@@ -400,5 +417,60 @@ mod tests {
         let mut long = good.expose().to_vec();
         long.push(0);
         assert!(decode(&long).is_err());
+    }
+
+    #[test]
+    fn readers_do_not_wait_for_the_disk_and_a_failed_change_is_undone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::{Duration, Instant};
+
+        use andruna_pkg::testkit::disk::HeldFile;
+
+        let d = dir("slow");
+        let s = AccountStore::new(&d);
+        sample(&s);
+        let one = Account::new("user@example.org", "com.google");
+        let set = |k: &str| {
+            s.with(|a| {
+                let e = a.get_mut(&one).unwrap();
+                e.user_data.insert(k.into(), Secret::from("made-up"));
+                (e.user_data.len(), true)
+            })
+        };
+        let keys = |s: &AccountStore| s.read(|a| a[&one].user_data.len());
+        let held = HeldFile::hold(s.path()).unwrap();
+        std::thread::scope(|t| {
+            let first = t.spawn(|| set("a").unwrap());
+            assert!(held.wait_asked(Duration::from_secs(60)));
+            let second = t.spawn(|| set("b").unwrap());
+            std::thread::sleep(Duration::from_millis(100));
+            let at = Instant::now();
+            assert_eq!(s.accounts().len(), 1);
+            assert_eq!(keys(&s), 1);
+            assert!(at.elapsed() < Duration::from_secs(5));
+            // Who changes them waits, one after another.
+            assert!(!first.is_finished() && !second.is_finished());
+            drop(held);
+            let mut n = [first.join().unwrap(), second.join().unwrap()];
+            n.sort();
+            assert_eq!(n, [2, 3]);
+        });
+        assert_eq!(keys(&s), 3);
+        assert_eq!(keys(&AccountStore::new(&d)), 3);
+
+        // Shared for reading only: nobody can replace or delete it.
+        const FILE_SHARE_READ: u32 = 1;
+        let open = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(s.path())
+            .unwrap();
+        assert!(set("c").is_err());
+        assert!(s.clear().is_err());
+        assert_eq!(keys(&s), 3);
+        drop(open);
+        assert_eq!(set("c").unwrap(), 4);
+        assert_eq!(keys(&AccountStore::new(&d)), 4);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
