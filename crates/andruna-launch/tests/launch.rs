@@ -167,8 +167,9 @@ impl Env {
     }
 }
 
-impl Drop for Env {
-    fn drop(&mut self) {
+impl Env {
+    /// Ends the sysd a launch started, if one runs.
+    fn end_sysd(&self) {
         // Ending sysd ends its job and with it the hosts.
         if let Some(c) = self.client() {
             let pid = c.server_pid();
@@ -181,6 +182,12 @@ impl Drop for Env {
         while self.client().is_some() && t.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        self.end_sysd();
         for (p, salt) in &self.packages {
             let _ = andruna_sysd::appcontainer::uninstall(
                 &andruna_sysd::Layout::new(self.root.clone()),
@@ -546,6 +553,8 @@ fn shows_the_starting_window_at_once() {
         if shown < Duration::from_millis(300) {
             return;
         }
+        // With sysd running the launcher shows no window of its own.
+        env.end_sysd();
     }
     panic!("the starting window took {times:?} ms");
 }
