@@ -422,8 +422,14 @@ impl Env {
     }
 
     fn assert_healthy(&self) {
+        // A process gives up each window it had once.
         let mut emptied = std::collections::HashSet::new();
         for l in self.log_lines() {
+            if let Some((_, rest)) = l.split_once("event=window_given ")
+                && let Some(pid) = rest.split(' ').find_map(|w| w.strip_prefix("pid="))
+            {
+                emptied.remove(pid);
+            }
             if l.contains("event=task_empty ") {
                 let pid = l.rsplit("pid=").next().unwrap_or_default().to_string();
                 assert!(emptied.insert(pid), "a window given up twice: {l}");
