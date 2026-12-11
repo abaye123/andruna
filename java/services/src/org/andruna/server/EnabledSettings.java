@@ -141,6 +141,13 @@ public final class EnabledSettings {
             }
         }
         tell(settings, changed);
+        // sysd registers the schemes of links by what is enabled (ADR 0199).
+        Set<String> told = new HashSet<>();
+        for (ComponentStates.Change c : changed) {
+            if (told.add(c.pkg)) {
+                Control.reply("components-changed " + c.pkg);
+            }
+        }
     }
 
     /** Android's checks of the settings among themselves. */

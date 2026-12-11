@@ -50,6 +50,19 @@ What a package's entry in Windows "Installed apps" runs
 `--keep-data` is given. A running app is closed first, as Android does; if
 it does not close, nothing is removed and the user is asked to try again.
 
+## Links
+
+```
+andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] --view <uri>
+```
+
+What Windows runs for a link of an app's own URI scheme
+([ADR 0199](../../docs/decisions/0199-links-from-windows-open-the-app.md)):
+sends `OpenLink`, and sysd gives the link to the app. When several apps take
+it, the user chooses one (`--quiet`: exit code 3). The link comes from
+outside: `--view` is the last option, exactly one argument follows it, and
+it is never read as an option, logged or shown.
+
 ## Shortcuts
 
 Start menu shortcuts of installed apps follow one convention, shared by the

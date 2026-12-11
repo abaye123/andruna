@@ -10,7 +10,9 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Slog;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -30,7 +32,7 @@ public final class SystemServer {
     private SystemServer() {}
 
     /** The services, by servicemanager name, in registration order. */
-    static Map<String, Binder> createServices(Control control) {
+    static Map<String, Binder> createServices(Control control, List<Runnable> whenRegistered) {
         Control.DisplaySpec display = control.display();
         if (display == null) {
             throw new IllegalStateException("sysd sent no display line");
@@ -124,9 +126,15 @@ public final class SystemServer {
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control, hello));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(InputManagerService.NAME, new InputManagerService());
-        s.put(ClipboardService.NAME, new ClipboardService(control));
         s.put(KeystoreService.NAME, new KeystoreService(control));
-        s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
+        // Which app was granted which content address (ADR 0196); the
+        // persisted grants are kept across runs in the system server's data.
+        UriGrants uriGrants = new UriGrants(control, packages, new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "uri-grants.txt"));
+        control.addPackageListener(uriGrants::forgetPackage);
+        s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control, uriGrants));
+        atm.setUriGrants(uriGrants);
+        s.put(ClipboardService.NAME, new ClipboardService(control, uriGrants));
         AudioService audio = new AudioService();
         s.put(AudioService.NAME, audio);
         atm.setPickers(new Pickers(control, atm));
@@ -141,8 +149,8 @@ public final class SystemServer {
         control.addRemovalListener(pkg -> java.util.Map.of("android-id",
                 androidIds.forgetPackage(pkg) ? 1 : 0));
         ActivityManagerService am = new ActivityManagerService(control, packages, atm,
-                new SettingsProvider(control, androidIds));
-        AppServices appServices = new AppServices(packages);
+                new SettingsProvider(control, androidIds), uriGrants);
+        AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
         // Which packages' manifest receivers take which broadcasts, kept
         // across runs in the system server's data (ADR 0187).
@@ -203,9 +211,11 @@ public final class SystemServer {
                 Broadcasts.START_TIMEOUT_MS) != null);
         control.addPackageListener(jobs::forgetPackage);
         s.put(JobSchedulerService.NAME, jobs);
-        am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
+        BrokerProvider documents = new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control);
+        documents.setGrants(uriGrants);
+        am.addProvider(documents);
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
-        am.addProvider(new MediaStoreProvider(control, content));
+        am.addProvider(new MediaStoreProvider(control, content, uriGrants));
         DownloadsProvider downloads = new DownloadsProvider();
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);
@@ -213,13 +223,19 @@ public final class SystemServer {
         // Implicit intents no app handles go to Windows' handlers (ADR 0160).
         UriHandoff.setControl(control);
         atm.setOtherApps(am::startPendingActivity);
+        // Links from Windows to apps (ADR 0199).
+        // A link from Windows grants no addresses.
+        control.setLinks(new Links(packages,
+                (activity, intent) -> am.deliver(activity, intent, null)));
         // Windows' proxy changes reach running apps (ADR 0148).
         Control.setProxyListener(() -> {
             connectivity.proxyChanged();
             am.proxyChanged(ConnectivityService.proxyInfo(control.proxy()));
         });
-        // CONNECTIVITY_ACTION on network changes (ADR 0188).
-        connectivity.setBroadcaster(am::sendConnectivityBroadcast);
+        // CONNECTIVITY_ACTION on network changes (ADR 0188). The networks
+        // are known by now, and a broadcast parses the packages to find its
+        // receivers, which asks the registered permission manager.
+        whenRegistered.add(() -> connectivity.setBroadcaster(am::sendConnectivityBroadcast));
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
         // Windows' languages changed: running apps follow (ADR 0139).
@@ -299,7 +315,8 @@ public final class SystemServer {
         Missing.start(control);
         Permissions.init(control);
         SystemFeatures.init(control);
-        Map<String, Binder> services = createServices(control);
+        List<Runnable> whenRegistered = new ArrayList<>();
+        Map<String, Binder> services = createServices(control, whenRegistered);
         control.servicesCreated();
         int registered = 0;
         for (Map.Entry<String, Binder> e : services.entrySet()) {
@@ -316,6 +333,7 @@ public final class SystemServer {
             ServiceManager.addService(e.getKey(), (IBinder) e.getValue());
             registered++;
         }
+        whenRegistered.forEach(Runnable::run);
         Slog.i(TAG, registered + " services registered in "
                 + (SystemClock.elapsedRealtime() - t0) + " ms (pid " + Process.myPid() + ")");
         Control.reply("ready");

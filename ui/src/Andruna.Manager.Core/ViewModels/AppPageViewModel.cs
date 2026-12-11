@@ -38,6 +38,8 @@ public sealed class AppPageViewModel : ObservableObject
     private LocationSettings? _location;
     private bool _requestsLocation;
     private InstallerSourceInfo? _installer;
+    private AppLinksInfo? _links;
+    private bool _changingLinks;
     private bool _changingInstaller;
 
     public AppPageViewModel(string packageName, ServiceConnection service, IStrings strings, AppPageServices services)
@@ -181,6 +183,7 @@ public sealed class AppPageViewModel : ObservableObject
 
             DataSizeText = PackageList.FormatSize(await Task.Run(() => AndrunaPaths.DirectorySize(_services.Paths.DataDir(PackageName))));
             await LoadInstallerSourceAsync();
+            await LoadLinksAsync();
             await LoadPermissionsAsync();
         }
         finally
@@ -472,6 +475,72 @@ public sealed class AppPageViewModel : ObservableObject
     private void RaiseInstaller()
     {
         foreach (var name in new[] { nameof(ShowsInstallerSource), nameof(IsInstalledFromPlay), nameof(IsOnInstallerList), nameof(CanChangeInstallerSource) })
+        {
+            OnPropertyChanged(name);
+        }
+    }
+
+    /// <summary>The card about links in the browser (ADR 0199): shown for an app that takes any.</summary>
+    public bool ShowsLinks => _links is { Links.Count: > 0 };
+
+    /// <summary>Whether the user lets links in the browser open the app.</summary>
+    public bool OpensLinks => _links?.Choice == LinkChoice.On;
+
+    public bool CanChangeLinks => ShowsLinks && !_changingLinks && IsInstalled;
+
+    /// <summary>The app's schemes.</summary>
+    public string LinksText => _links is { } l
+        ? _strings.Format("AppLinksSchemes", InstallViewModel.FormatSchemes([.. l.Links.Select(x => x.Scheme)]))
+        : string.Empty;
+
+    /// <summary>The schemes another program has, or an empty string.</summary>
+    public string LinksTakenText => _links?.Links.Where(x => x.State == LinkState.Taken).Select(x => x.Scheme).ToList() is { Count: > 0 } taken
+        ? _strings.Format("AppLinksTaken", InstallViewModel.FormatSchemes(taken))
+        : string.Empty;
+
+    /// <summary>Reads the app's links from sysd; an older sysd has none.</summary>
+    public async Task LoadLinksAsync()
+    {
+        var r = await _service.Client.GetAppLinksAsync(PackageName);
+        _links = r.IsOk ? r.Value : null;
+        RaiseLinks();
+    }
+
+    /// <summary>Turns links in the browser on or off for the app.</summary>
+    public async Task SetOpensLinksAsync(bool on)
+    {
+        if (_links is null || OpensLinks == on || _changingLinks)
+        {
+            RaiseLinks();
+            return;
+        }
+
+        _changingLinks = true;
+        RaiseLinks();
+        try
+        {
+            var r = await _service.Client.SetAppLinksAsync(PackageName, on ? LinkChoice.On : LinkChoice.Off);
+            if (r.IsOk)
+            {
+                _links = r.Value;
+            }
+            else
+            {
+                Notice = new UserMessage(
+                    _strings.Get("AppInstallerFailedTitle"),
+                    r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+            }
+        }
+        finally
+        {
+            _changingLinks = false;
+            RaiseLinks();
+        }
+    }
+
+    private void RaiseLinks()
+    {
+        foreach (var name in new[] { nameof(ShowsLinks), nameof(OpensLinks), nameof(CanChangeLinks), nameof(LinksText), nameof(LinksTakenText) })
         {
             OnPropertyChanged(name);
         }

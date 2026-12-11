@@ -66,6 +66,10 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 /// It is done in milliseconds unless the disk is busy.
 const SERVER_WAIT: Duration = Duration::from_secs(5);
 
+/// How long the system server may take to find a link's activity and give
+/// the link to it.
+const LINK_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// A failed supervision request: the protocol error code and a message.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -121,6 +125,8 @@ pub struct Supervisor {
     keystore: Arc<crate::keystore::KeystoreService>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
     uri_handoff: Arc<crate::uri::UriHandoff>,
+    /// The links Windows hands to apps (ADR 0199), set by sysd's start.
+    app_links: std::sync::OnceLock<Arc<crate::links::AppLinks>>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
     /// Windows' media controls of the packages' sessions (ADR 0133).
@@ -325,6 +331,7 @@ impl Supervisor {
             )),
             clipboard_wired: Once::new(),
             uri_handoff: Arc::new(crate::uri::UriHandoff::default()),
+            app_links: std::sync::OnceLock::new(),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
                 layout_root.clone(),
             )),
@@ -514,6 +521,27 @@ impl Supervisor {
             && let Err(e) = s.reset_package(package, removed)
         {
             warn!("package_reset_failed", package = package, error = e);
+        }
+        if removed {
+            self.announce_changed_grants();
+        }
+    }
+
+    /// Tells the running system server about the packages whose granted
+    /// permissions changed with another package: one that declares a
+    /// permission they request was installed, updated or removed (ADR
+    /// 0196).
+    fn announce_changed_grants(&self) {
+        let Some(server) = self.system_server() else {
+            return;
+        };
+        for name in self.store.names() {
+            if let Ok(Some(p)) = self.store.get(&name)
+                && server.grants_changed(&name, &p.permissions)
+            {
+                info!("grants_changed", package = name);
+                self.announce_package(&name);
+            }
         }
     }
 
@@ -1203,6 +1231,12 @@ impl Supervisor {
                             sup.windows.close_package(&package, Some(pid));
                         }
                     }
+                    framework::Request::ComponentsChanged { package } => {
+                        info!("components_changed", package = package);
+                        if let Some(l) = sup.app_links() {
+                            l.reconcile();
+                        }
+                    }
                     framework::Request::Caption { package, color } => {
                         sup.windows.set_app_color(&package, color);
                     }
@@ -1357,6 +1391,52 @@ impl Supervisor {
         &self.keystore
     }
 
+    /// Sets up the links from Windows to apps (once, at sysd's start).
+    pub fn set_app_links(&self, links: Arc<crate::links::AppLinks>) {
+        let _ = self.app_links.set(links);
+    }
+
+    pub fn app_links(&self) -> Option<Arc<crate::links::AppLinks>> {
+        self.app_links.get().cloned()
+    }
+
+    /// Gives a link from Windows (ADR 0199; `uri` is checked) to the
+    /// activity of one of `packages` that takes it. A running app gets it
+    /// as Android delivers it, and its window comes to the front; else the
+    /// app starts with that activity. The system server starts first when
+    /// it does not run.
+    pub fn open_link(
+        self: &Arc<Self>,
+        packages: &[String],
+        uri: &str,
+        origin: &StartOrigin<'_>,
+    ) -> Result<crate::links::LinkAnswer, Failure> {
+        use crate::links::LinkAnswer;
+        self.wait_startup(framework::SYSTEM_PACKAGE)?;
+        let fw = self
+            .framework()
+            .ok_or_else(|| Failure::new(ErrorCode::HostStartFailed, "the framework is missing"))?;
+        let server = {
+            let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            self.ensure_system_server(&fw)?
+        };
+        let answer = server
+            .open_link(packages, uri, LINK_TIMEOUT)
+            .map_err(|e| Failure::new(ErrorCode::Internal, e))?;
+        match &answer {
+            LinkAnswer::Delivered { package } => {
+                if let Err(e) = self.focus(package) {
+                    info!("link_not_focused", package = package, reason = e.message);
+                }
+            }
+            LinkAnswer::Start { package, activity } => {
+                self.start_from(package, Some(activity), origin)?;
+            }
+            LinkAnswer::Choose(_) | LinkAnswer::Nobody => {}
+        }
+        Ok(answer)
+    }
+
     /// The URI handoff to Windows' handlers (ADR 0160).
     pub fn uri_handoff(&self) -> &Arc<crate::uri::UriHandoff> {
         &self.uri_handoff
@@ -1455,16 +1535,21 @@ impl Supervisor {
     /// at its start. A system server started later reads the new files
     /// anyway. Returns whether the package was announced.
     pub fn package_installed(&self, package: &str) -> bool {
+        if let Some(l) = self.app_links() {
+            l.reconcile();
+        }
         let Some(server) = self.system_server() else {
             return false;
         };
-        server
+        let announced = server
             .package_changed(package)
             .and_then(|_| self.announce_new_package(&server, package))
             .unwrap_or_else(|e| {
                 warn!("announce_failed", package = package, error = e);
                 false
-            })
+            });
+        self.announce_changed_grants();
+        announced
     }
 
     /// Tells `server` about `package` as at its start: its code directory
@@ -2547,18 +2632,10 @@ impl Supervisor {
             }
         }
         let shutting_down = self.stopping.load(Ordering::SeqCst);
-        // "Only this time" ends with the process (ADR 0134).
-        if !replaced && crate::permissions::end_once(&*self.store, &r.package) {
-            info!("permissions_once_ended", package = r.package);
-            self.announce_package(&r.package);
-        }
-        // The app's window goes with it.
+        // Asked before its window goes.
         let shown_since = self.windows.shown_since(&r.package, r.pid);
-        self.windows.close_package(&r.package, Some(r.pid));
-        if !replaced {
-            // Its windows are no longer watched (app-owned windows).
-            self.windows.app_exited(&r.package);
-        }
+        // Told before anything that waits for the disk: the window's place
+        // and the permissions are files.
         info!(
             "host_exited",
             package = r.package,
@@ -2569,8 +2646,15 @@ impl Supervisor {
             cause = r.stop.map_or("-", StopCause::word),
             killed = r.killed,
             crashed = r.crash.is_some(),
-            run_ms = r.run_time.as_millis()
+            run_ms = r.run_time.as_millis(),
+            told_ms = r.ended.elapsed().as_millis()
         );
+        // The app's window goes with it.
+        self.windows.close_package(&r.package, Some(r.pid));
+        if !replaced {
+            // Its windows are no longer watched (app-owned windows).
+            self.windows.app_exited(&r.package);
+        }
         let end = End::of(&r);
         if r.killed {
             // Ended from outside sysd (TerminateProcess, the Task Manager):
@@ -2644,7 +2728,13 @@ impl Supervisor {
             && let Some(fw) = self.framework()
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
-            server.app_ended(&r.package, &end.describe());
+            server.app_ended(&r.package, r.start_seq, &end.describe());
+        }
+        // "Only this time" ends with the process (ADR 0134): a write, so
+        // what waits for the end of a launch is told before it.
+        if !replaced && crate::permissions::end_once(&*self.store, &r.package) {
+            info!("permissions_once_ended", package = r.package);
+            self.announce_package(&r.package);
         }
         self.exits
             .lock()

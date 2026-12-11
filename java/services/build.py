@@ -188,6 +188,11 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                [*STATE, "org/andruna/server/NotificationStore.java",
                 "org/andruna/server/NotificationText.java"], "notifications"),
               ("org.andruna.server.StateWriterTest", STATE, "state-writer"),
+              ("org.andruna.server.SlowDiskTest",
+               [*STATE, *[f"org/andruna/server/{n}.java" for n in (
+                   "ControlLines", "Launches", "InstallerSources", "ComponentStates",
+                   "AppLocales", "ExitRecords", "UriGrantTable", "ShortcutStore")]],
+               "slow-disk"),
               ("org.andruna.server.ToastQueueTest", ["org/andruna/server/ToastQueue.java"], None),
               ("org.andruna.server.AlarmQueueTest",
                ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
@@ -243,6 +248,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.AppStoragePathsTest",
                ["org/andruna/server/AppStoragePaths.java"], None),
               ("org.andruna.server.TasksTest", ["org/andruna/server/Tasks.java"], None),
+              ("org.andruna.server.UriGrantTableTest", [*STATE, "org/andruna/server/UriGrantTable.java"],
+               "uri-grants"),
               ("org.andruna.server.AndroidIdsTest",
                [*STATE, "org/andruna/server/AndroidIds.java"],
                "android-ids"),
@@ -269,7 +276,7 @@ def host_tests(out):
         run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", out, test,
              *[HERE / "src" / s for s in srcs]])
         if arg in ("component-states", "app-locales", "jobs", "shortcuts", "installer-sources",
-                   "state-writer",
+                   "state-writer", "slow-disk", "uri-grants",
                    "android-ids", "exit-records", "receivers", "notifications"):
             arg = out / arg
         extra = []

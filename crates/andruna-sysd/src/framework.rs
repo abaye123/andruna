@@ -40,6 +40,7 @@
 //!                                                     an app process ended, and why (ADR 0187)
 //! start-failed <package> <reason...>                  a `start-process` or `start` was refused
 //!                                                     (ADR 0187)
+//! open-link <seq> <package,...> <uri>                 a link from Windows for one of these packages (ADR 0199)
 //! ```
 //!
 //! The `window` lines (ADR 0085) are sent when the app's process got its
@@ -102,7 +103,15 @@
 //!                                                     window, keep the process (ADR 0187)
 //! @andruna caption <package> <RRGGBB|->               the title bar color of the package's resumed
 //!                                                     activity, or none (ADR 0166)
+//! @andruna link <seq> delivered <package> | start <package> <activity> | choose <package,...> | none
+//!                                                     what became of an open-link (ADR 0199)
+//! @andruna components-changed <package>               the package's enabled states changed (ADR 0199)
 //! ```
+//!
+//! `open-link`: the URI is checked and percent-encoded ([`crate::links`]),
+//! so it has no spaces; it may carry a sign-in code and is logged by
+//! neither side. After `start` the system server holds the intent until the
+//! package's process attaches with that activity.
 //!
 //! `surface` (ADR 0108): a dialog, popup or other window of a package
 //! beyond the one drawing into the task window's main surface gets a
@@ -280,6 +289,31 @@ pub enum Reply {
         package: String,
         dropped: String,
     },
+    /// `link <seq> ...`: what became of an `open-link` (ADR 0199).
+    Link {
+        seq: u64,
+        answer: crate::links::LinkAnswer,
+    },
+}
+
+fn parse_link<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<crate::links::LinkAnswer> {
+    use crate::links::LinkAnswer;
+    let package = |s: &str| andruna_ipc::is_valid_package_name(s).then(|| s.to_string());
+    Some(match w.next()? {
+        "delivered" => LinkAnswer::Delivered {
+            package: package(w.next()?)?,
+        },
+        "start" => LinkAnswer::Start {
+            package: package(w.next()?)?,
+            activity: w
+                .next()
+                .filter(|a| andruna_ipc::is_valid_activity_name(a))?
+                .to_string(),
+        },
+        "choose" => LinkAnswer::Choose(w.next()?.split(',').map(package).collect::<Option<_>>()?),
+        "none" => LinkAnswer::Nobody,
+        _ => return None,
+    })
 }
 
 /// Standard base64 (with padding) as bytes.
@@ -396,6 +430,9 @@ pub enum Request {
     /// Process `pid` of `package` has no activity left: its window closes
     /// and the process goes on without one (ADR 0187).
     TaskEmpty { package: String, pid: u32 },
+    /// `components-changed <package>`: an app changed the enabled state of
+    /// its components or package (the links it takes may differ, ADR 0199).
+    ComponentsChanged { package: String },
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -744,6 +781,13 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 activity: activity.to_string(),
             }
         }
+        "link" => Reply::Link {
+            seq: w.next()?.parse().ok()?,
+            answer: parse_link(&mut w)?,
+        },
+        "components-changed" => Reply::Window(Request::ComponentsChanged {
+            package: w.next()?.to_string(),
+        }),
         "start-process" => {
             let package = w.next()?;
             let reason = w.next()?;
@@ -904,7 +948,7 @@ pub fn package_signers_line(package: &str, signers: &[String]) -> String {
 
 /// Why the system server may start a process without a window
 /// (`start-process`).
-pub const BACKGROUND_REASONS: [&str; 3] = ["broadcast", "service", "job"];
+pub const BACKGROUND_REASONS: [&str; 4] = ["broadcast", "service", "job", "provider"];
 
 /// Why the system server may end a process (`kill-process`): its background
 /// work is done, or its package was enabled or disabled, in whole or in
@@ -912,7 +956,8 @@ pub const BACKGROUND_REASONS: [&str; 3] = ["broadcast", "service", "job"];
 pub const KILL_REASONS: [&str; 2] = ["idle", "package-changed"];
 
 /// The control line announcing a launch. A background launch (a process
-/// for a broadcast, a service or a job) has no activity and no window.
+/// for a broadcast, a service, a job or a content provider) has no activity
+/// and no window.
 pub fn launch_line(
     seq: u64,
     package: &str,
@@ -1118,6 +1163,8 @@ pub struct Resumed {
 struct State {
     ready: bool,
     closed: bool,
+    /// The sequence number of each package's last launch.
+    launched: HashMap<String, u64>,
     resumed: HashMap<String, Resumed>,
     failed: HashMap<String, String>,
     /// When a window of each package first finished drawing (since its
@@ -1129,6 +1176,10 @@ struct State {
     views: HashMap<u64, Vec<Option<Vec<u8>>>>,
     /// The last `package-reset` answer per package.
     reset: HashMap<String, String>,
+    /// The granted permissions last sent per package.
+    granted: HashMap<String, Vec<String>>,
+    /// The links asked for: the answer, once it came.
+    links: HashMap<u64, Option<crate::links::LinkAnswer>>,
 }
 
 /// At most this many bytes of control lines wait for the system server
@@ -1324,6 +1375,45 @@ impl SystemServer {
                 .0;
         }
     }
+
+    /// Gives a checked link ([`crate::links::check_uri`]) to the activity
+    /// of one of `packages` that takes it, and says what became of it.
+    pub fn open_link(
+        &self,
+        packages: &[String],
+        uri: &str,
+        timeout: Duration,
+    ) -> Result<crate::links::LinkAnswer, String> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let lock = || self.state.lock().unwrap_or_else(|e| e.into_inner());
+        lock().links.insert(seq, None);
+        let sent = self.send(&format!("open-link {seq} {} {uri}\n", packages.join(",")));
+        let end = Instant::now() + timeout;
+        let mut s = lock();
+        if let Err(e) = sent {
+            s.links.remove(&seq);
+            return Err(e.to_string());
+        }
+        loop {
+            if s.links.get(&seq).is_some_and(Option::is_some)
+                && let Some(Some(answer)) = s.links.remove(&seq)
+            {
+                return Ok(answer);
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || s.closed {
+                s.links.remove(&seq);
+                return Err("the system server did not answer".into());
+            }
+            s = self
+                .changed
+                .wait_timeout(s, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     /// Who handles the system server's requests (without one, they are
     /// answered as failed).
     pub fn set_request_handler(&self, h: Option<RequestHandler>) {
@@ -1391,6 +1481,12 @@ impl SystemServer {
                 }
                 if let Some(p) = parts.get_mut(index as usize) {
                     *p = Some(data.unwrap_or_default());
+                }
+            }
+            Reply::Link { seq, answer } => {
+                // Without an entry nobody waits any more: it came too late.
+                if let Some(a) = s.links.get_mut(&seq) {
+                    *a = Some(answer);
                 }
             }
             Reply::Drawn { package } => {
@@ -1588,12 +1684,16 @@ impl SystemServer {
         self.send(&start_failed_line(package, reason))
     }
 
-    /// An app's process ended. A launch still waiting for its activity
-    /// fails with `reason` instead of waiting for a resume that cannot
-    /// come.
-    pub fn app_ended(&self, package: &str, reason: &str) {
+    /// The app process of launch `seq` ended. If that launch still waits
+    /// for its activity it fails with `reason` instead of waiting for a
+    /// resume that cannot come. The end of an earlier process says nothing
+    /// about a launch made since.
+    pub fn app_ended(&self, package: &str, seq: u64, reason: &str) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !s.resumed.contains_key(package) && !s.failed.contains_key(package) {
+        if s.launched.get(package) == Some(&seq)
+            && !s.resumed.contains_key(package)
+            && !s.failed.contains_key(package)
+        {
             s.failed.insert(
                 package.to_string(),
                 format!("the app's process ended: {reason}"),
@@ -1734,7 +1834,23 @@ impl SystemServer {
         rationale: &[String],
         ops: &[String],
     ) -> io::Result<()> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .granted
+            .insert(package.to_string(), granted.to_vec());
         self.send(&package_line(package, uid, granted, rationale, ops))
+    }
+
+    /// Whether the system server was told other granted permissions of
+    /// `package` than `granted`; false for a package it does not know.
+    pub fn grants_changed(&self, package: &str, granted: &[String]) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .granted
+            .get(package)
+            .is_some_and(|told| told != granted)
     }
 
     /// Sends the curated installer list (ADR 0174).
@@ -1762,6 +1878,13 @@ impl SystemServer {
             .unwrap_or_else(|e| e.into_inner())
             .reset
             .remove(package);
+        if removed {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .granted
+                .remove(package);
+        }
         self.send(&package_reset_line(package, removed))
     }
 
@@ -1814,6 +1937,7 @@ impl SystemServer {
     ) -> io::Result<()> {
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.launched.insert(package.to_string(), seq);
             s.resumed.remove(package);
             s.failed.remove(package);
             s.drawn.remove(package);
@@ -2104,6 +2228,43 @@ mod tests {
         assert_eq!(parse_reply("@andruna start org.example.app"), None);
         assert_eq!(parse_reply("@andruna start ..\\x org.example.Main"), None);
         assert_eq!(parse_reply("@andruna start a.b a.b.Main extra"), None);
+    }
+
+    #[test]
+    fn link_replies() {
+        use crate::links::LinkAnswer;
+        let answer = |line: &str| match parse_reply(line) {
+            Some(Reply::Link { seq: 7, answer }) => Some(answer),
+            None => None,
+            r => panic!("{r:?}"),
+        };
+        assert_eq!(
+            answer("@andruna link 7 delivered a.b"),
+            Some(LinkAnswer::Delivered {
+                package: "a.b".into()
+            })
+        );
+        assert_eq!(
+            answer("@andruna link 7 start a.b a.b.Main"),
+            Some(LinkAnswer::Start {
+                package: "a.b".into(),
+                activity: "a.b.Main".into()
+            })
+        );
+        assert_eq!(
+            answer("@andruna link 7 choose a.b,c.d"),
+            Some(LinkAnswer::Choose(vec!["a.b".into(), "c.d".into()]))
+        );
+        assert_eq!(answer("@andruna link 7 none"), Some(LinkAnswer::Nobody));
+        assert_eq!(answer("@andruna link 7 start a.b ..\\x"), None);
+        assert_eq!(answer("@andruna link 7 choose a.b,"), None);
+        assert_eq!(answer("@andruna link 7 delivered a.b more"), None);
+        assert_eq!(
+            parse_reply("@andruna components-changed a.b"),
+            Some(Reply::Window(Request::ComponentsChanged {
+                package: "a.b".into()
+            }))
+        );
     }
 
     #[test]
@@ -2739,12 +2900,20 @@ mod tests {
         );
         // An app process that ends before its activity resumed fails the
         // wait; one that resumed keeps its report.
-        s.app_ended("com.example.d", "UncaughtException");
+        s.launch(2, "com.example.d", 10_002, None, false).unwrap();
+        s.app_ended("com.example.d", 2, "UncaughtException");
         let e = s
             .wait_resumed("com.example.d", Duration::from_secs(1))
             .unwrap_err();
         assert!(e.contains("UncaughtException"), "{e}");
-        s.app_ended("com.example.app", "stopped");
+        // The end of the process before it, told after the new launch.
+        s.launch(3, "com.example.d", 10_002, None, false).unwrap();
+        s.app_ended("com.example.d", 2, "stopped");
+        let e = s
+            .wait_resumed("com.example.d", Duration::from_millis(10))
+            .unwrap_err();
+        assert!(e.contains("no activity"), "{e}");
+        s.app_ended("com.example.app", 1, "stopped");
         assert!(
             s.wait_resumed("com.example.app", Duration::from_secs(1))
                 .is_ok()
@@ -2754,6 +2923,6 @@ mod tests {
             s.wait_resumed("com.example.c", Duration::from_secs(5))
                 .is_err()
         );
-        assert!(s.launch(2, "com.example.c", 1, None, false).is_err());
+        assert!(s.launch(4, "com.example.c", 1, None, false).is_err());
     }
 }

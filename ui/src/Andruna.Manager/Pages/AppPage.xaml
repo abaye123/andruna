@@ -186,6 +186,33 @@
                 </Grid>
             </Border>
 
+            <TextBlock Text="{l:Str Key=AppSectionLinks}" Style="{StaticResource SectionHeaderStyle}"
+                       Visibility="{x:Bind Vm.ShowsLinks, Mode=OneWay}" />
+            <Border Style="{StaticResource CardStyle}" Visibility="{x:Bind Vm.ShowsLinks, Mode=OneWay}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE71B;" FontSize="20" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{l:Str Key=AppLinksOpen}" TextWrapping="Wrap" />
+                        <TextBlock Text="{l:Str Key=AppLinksDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        <TextBlock Text="{x:Bind Vm.LinksText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        <TextBlock Text="{x:Bind Vm.LinksTakenText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   TextWrapping="Wrap" Visibility="{x:Bind local:Ui.NotEmpty(Vm.LinksTakenText), Mode=OneWay}" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="LinksToggle" Grid.Column="2" VerticalAlignment="Center" MinWidth="0"
+                                  IsOn="{x:Bind Vm.OpensLinks, Mode=OneWay}"
+                                  IsEnabled="{x:Bind Vm.CanChangeLinks, Mode=OneWay}"
+                                  AutomationProperties.Name="{l:Str Key=AppLinksOpen}"
+                                  Toggled="OnLinksToggled" />
+                </Grid>
+            </Border>
+
             <TextBlock Text="{l:Str Key=AppSectionWindow}" Style="{StaticResource SectionHeaderStyle}" />
             <StackPanel Spacing="4">
                 <Border Style="{StaticResource CardStyle}">

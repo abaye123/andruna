@@ -2,11 +2,9 @@ package org.andruna.server;
 
 import android.util.Slog;
 
-import java.io.BufferedReader;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -633,6 +631,13 @@ public final class Control {
         return true;
     }
 
+    private volatile Links mLinks;
+
+    /** Who opens the links of {@code open-link} lines (ADR 0199). */
+    void setLinks(Links links) {
+        mLinks = links;
+    }
+
     /** Forgets the installer choice and signers of an uninstalled package. */
     private Map<String, Integer> forgetInstaller(String packageName) {
         boolean had;
@@ -972,6 +977,28 @@ public final class Control {
                     }
                     return true;
                 }
+                case "open-link": {
+                    // Its own thread: the app's process may have to bind first.
+                    final Links links = mLinks;
+                    if (w.length != 4 || links == null) {
+                        return false;
+                    }
+                    final String seq = w[1];
+                    final List<String> pkgs = List.of(w[2].split(","));
+                    final String uri = w[3];
+                    new Thread(() -> {
+                        String answer;
+                        try {
+                            answer = links.open(pkgs, uri);
+                        } catch (RuntimeException e) {
+                            // Without its message, which may have the URI.
+                            Slog.w(TAG, "open-link: " + e.getClass().getName());
+                            answer = "none";
+                        }
+                        reply("link " + seq + " " + answer);
+                    }, "andruna-link").start();
+                    return true;
+                }
                 case "dump-views": {
                     // A test instance's sysd asks for the view hierarchy of
                     // a package's windows (the app sweep's scripts).
@@ -1156,15 +1183,9 @@ public final class Control {
     /** Reads standard input until it closes (sysd ended). */
     public void startReader() {
         Thread t = new Thread(() -> {
-            try (BufferedReader r = new BufferedReader(
-                    new InputStreamReader(new FileInputStream(FileDescriptor.in),
-                            StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    if (!line.isEmpty() && !apply(line)) {
-                        Slog.w(TAG, "control line not understood: " + line);
-                    }
-                }
+            try {
+                ControlLines.read(new FileInputStream(FileDescriptor.in), this::apply,
+                        kind -> Slog.w(TAG, "control line not understood: " + kind));
             } catch (Exception e) {
                 Slog.w(TAG, "control channel failed", e);
             }

@@ -110,6 +110,8 @@ pub struct Inspection {
     /// A 256 px PNG of the icon in `cache\inspect\`.
     pub icon_png: Option<PathBuf>,
     pub installed_version_code: Option<u64>,
+    /// The activities a browser may open with a link (ADR 0199).
+    pub links: Vec<crate::links::LinkActivity>,
 }
 
 /// What [`Store::install`] reports.
@@ -319,6 +321,7 @@ struct Presentation {
     icon: std::result::Result<icon::Icon, String>,
     starting: crate::theme::StartingWindow,
     splash_icon: Option<icon::Icon>,
+    links: Vec<crate::links::LinkActivity>,
 }
 
 fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presentation> {
@@ -352,6 +355,7 @@ fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presen
         activity_labels,
         icon,
         splash_icon,
+        links: crate::links::link_activities(m, table.as_ref()),
     })
 }
 
@@ -415,6 +419,7 @@ impl Store {
             framework: std::sync::OnceLock::new(),
         };
         store.clean_leftovers();
+        store.read_missing_declarations()?;
         Ok(store)
     }
 
@@ -619,6 +624,74 @@ impl Store {
         written
     }
 
+    /// Reads the permissions that packages installed before they were kept
+    /// declare (ADR 0196); everything else in the records, the user's
+    /// answers included, stays. A package whose APK cannot be read is tried
+    /// again at the next start, and declares nothing until then.
+    fn read_missing_declarations(&self) -> Result<()> {
+        let mut db = self.lock();
+        let read: Vec<PackageRecord> = db
+            .packages()
+            .filter(|r| r.declared.is_none())
+            .filter_map(|r| {
+                let base = self.app_dir(&r.package).join("base.apk");
+                let mut r = r.clone();
+                r.declared = Some(apk::declared_permissions(&base).ok()?);
+                Some(r)
+            })
+            .collect();
+        if read.is_empty() {
+            return Ok(());
+        }
+        db.put_all(read)
+    }
+
+    /// The permissions `package` holds ([`crate::permissions::granted`]).
+    pub fn granted(&self, package: &str) -> Vec<String> {
+        let db = self.lock();
+        db.get(package)
+            .map(|r| crate::permissions::granted(r, db.registry()))
+            .unwrap_or_default()
+    }
+
+    /// The permissions `package` requests and its signature does not give
+    /// it ([`crate::protection::Registry::allows`]).
+    pub fn refused(&self, package: &str) -> Vec<String> {
+        let db = self.lock();
+        db.get(package)
+            .map(|r| {
+                let refused = |p: &&String| !db.registry().allows(r, p);
+                r.permissions.iter().filter(refused).cloned().collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Records the link activities (ADR 0199) of every package installed
+    /// before they were recorded; returns how many. A package whose APK
+    /// cannot be read is tried again at the next start.
+    pub fn write_missing_links(&self) -> usize {
+        let mut written = 0;
+        for r in self.list().into_iter().filter(|r| r.links.is_none()) {
+            let Ok(links) = crate::links::of_apk(&self.app_dir(&r.package).join("base.apk")) else {
+                continue;
+            };
+            let mut db = self.lock();
+            // Installed again or removed meanwhile: its own record counts.
+            let Some(mut rec) = db
+                .get(&r.package)
+                .filter(|n| n.links.is_none() && n.updated_ms == r.updated_ms)
+                .cloned()
+            else {
+                continue;
+            };
+            rec.links = Some(links);
+            if db.put(rec).is_ok() {
+                written += 1;
+            }
+        }
+        written
+    }
+
     /// The installed packages, sorted by name.
     pub fn list(&self) -> Vec<PackageRecord> {
         self.lock().packages().cloned().collect()
@@ -692,6 +765,7 @@ impl Store {
                 label,
                 icon_png,
                 installed_version_code,
+                links: pres.links,
             })
         })();
         // The staged copies are not needed once parsed; the icon stays
@@ -849,6 +923,22 @@ impl Store {
                 ));
             }
         }
+        let mut declared = apk::declared_permissions(&set.base.path)?;
+        if let Some(known) = old.as_ref().and_then(|o| o.declared.as_ref()) {
+            crate::protection::keep_levels(known, &mut declared);
+        }
+        // A system package is the owner of what it declares, whoever
+        // declared it before.
+        let duplicate = db
+            .registry()
+            .duplicate(&package, &set.base.signing, &declared)
+            .filter(|_| !system);
+        if let Some((name, owner)) = duplicate {
+            return Err(Error::new(
+                Code::DuplicatePermission,
+                format!("{package} declares the permission {name}, which {owner} owns"),
+            ));
+        }
         // Final file names.
         let base_path = staging.join("base.apk");
         tree::rename_file(&set.base.path, &base_path).map_err(io_err(&base_path))?;
@@ -971,6 +1061,7 @@ impl Store {
             has_code: m.has_code,
             launchers,
             permissions: m.permissions.iter().map(|p| p.name.clone()).collect(),
+            declared: Some(declared),
             installed_ms: old.as_ref().map(|o| o.installed_ms).unwrap_or(now),
             updated_ms: now,
             size_bytes: dir_size(staging),
@@ -980,6 +1071,7 @@ impl Store {
             runtime: old.as_ref().map(|o| o.runtime.clone()).unwrap_or_default(),
             // Once Andruna's, an update by the user keeps it so.
             system: system || old.as_ref().is_some_and(|o| o.system),
+            links: Some(pres.links.clone()),
         };
         rec.runtime.retain_requested(&rec.permissions);
         t.mark("record");

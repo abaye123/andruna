@@ -135,7 +135,7 @@ final class Lifecycle<A> {
         /** Creates it with its saved state, and resumes or pauses it. */
         boolean launch(A a, boolean resume);
 
-        /** Resumes it with the results it waits for. */
+        /** Resumes it with the results and new intents it waits for. */
         boolean resume(A a);
 
         /** Makes it visible without resuming it. */
@@ -156,7 +156,7 @@ final class Lifecycle<A> {
          */
         boolean configure(A a, boolean resume);
 
-        /** Delivers the results that came while it is resumed. */
+        /** Delivers the results and new intents that came while it is resumed. */
         void deliver(A a);
 
         /** It is no longer there: never created, or not destroyed in time. */

@@ -551,6 +551,7 @@ public class InstallViewModelTests
     [InlineData(SysdErrorCode.MixedSigners, "SysdErrorMixedSigners")]
     [InlineData(SysdErrorCode.MissingBase, "SysdErrorMissingBase")]
     [InlineData(SysdErrorCode.MissingSplits, "SysdErrorMissingSplits")]
+    [InlineData(SysdErrorCode.DuplicatePermission, "SysdErrorDuplicatePermission")]
     [InlineData(SysdErrorCode.SystemPackage, "SysdErrorSystemPackage")]
     public async Task Refusals_AreExplained(SysdErrorCode code, string message)
     {

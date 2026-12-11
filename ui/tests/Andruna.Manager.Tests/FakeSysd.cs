@@ -209,6 +209,7 @@ internal static class TestWire
                 Str(d.SelectedAbi);
                 U64(d.InstalledVersionCode);
                 Str(d.IconPngPath);
+                Strs(d.Links);
                 break;
             case SysdResponse.Installed { Value: var o }:
                 kind = SysdWire.Kind.Installed;
@@ -416,6 +417,17 @@ internal static class TestWire
                 U64(src.VersionCode);
                 Str(src.Signers);
                 break;
+            case SysdResponse.AppLinks { Value: var links }:
+                kind = SysdWire.Kind.AppLinks;
+                body.Add((byte)links.Choice);
+                U32((uint)links.Links.Count);
+                foreach (var l in links.Links)
+                {
+                    Str(l.Scheme);
+                    body.Add((byte)l.State);
+                }
+
+                break;
             case SysdResponse.GoogleAccount { Value: var g }:
                 kind = SysdWire.Kind.GoogleAccount;
                 U32(g.Sequence);
@@ -606,6 +618,8 @@ internal static class TestWire
             SysdWire.Kind.SetGoogleTier => new SysdRequest(kind) { Tier = (GoogleTier)payload[at++] },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
+            SysdWire.Kind.GetAppLinks => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetAppLinks => new SysdRequest(kind, Str()) { LinkChoice = (LinkChoice)payload[at++] },
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },
             SysdWire.Kind.ClearPackageData => new SysdRequest(kind, Str()) { CacheOnly = payload[at++] == 1 },
             SysdWire.Kind.ListPackageInfo => new SysdRequest(kind) { Locale = Str() },

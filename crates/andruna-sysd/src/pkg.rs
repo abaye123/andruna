@@ -36,6 +36,7 @@ pub fn error_code(c: Code) -> ErrorCode {
         Code::SdkTooNew => ErrorCode::SdkTooNew,
         Code::IncompatibleAbi => ErrorCode::IncompatibleAbi,
         Code::Downgrade => ErrorCode::Downgrade,
+        Code::DuplicatePermission => ErrorCode::DuplicatePermission,
         Code::NotInstalled => ErrorCode::NotInstalled,
         Code::Io | Code::Database | Code::CompileFailed | Code::Desktop => ErrorCode::InstallFailed,
         Code::Cancelled => ErrorCode::Cancelled,
@@ -137,6 +138,7 @@ pub fn inspect(store: &Store, raw: &[String], loc: &str) -> Response {
                     .icon_png
                     .map(|p| p.display().to_string())
                     .unwrap_or_default(),
+                link_schemes: crate::links::link_schemes(&i.links),
             })
         }
         Err(e) => {
@@ -267,6 +269,10 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
                     package = package,
                     error = e
                 );
+            }
+            // So do the links it took from Windows (ADR 0199).
+            if let Some(l) = ctx.supervisor.app_links() {
+                l.forget(package);
             }
             // Its keystore keys go with its data (kept with the data, so
             // a reinstall can still decrypt what the app encrypted), and

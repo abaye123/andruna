@@ -150,13 +150,15 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
 
     private final ContentProviderHolder mHolder;
     private final Control mControl;
+    private final UriGrants mGrants;
     private final ContentService mContent;
     private final Map<Long, Row> mRows = new LinkedHashMap<>();
     private long mNextId = 1;
     private long mGeneration;
 
-    public MediaStoreProvider(Control control, ContentService content) {
+    public MediaStoreProvider(Control control, ContentService content, UriGrants grants) {
         mControl = control;
+        mGrants = grants;
         mContent = content;
         ApplicationInfo ai = new ApplicationInfo();
         ai.packageName = PACKAGE;
@@ -531,14 +533,14 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         }
         String[] cols = projection != null && projection.length > 0 ? projection
                 : DEFAULT_COLUMNS;
-        List<Row> rows = rows(Binder.getCallingUid(), t, where,
+        List<Row> rows = rows(uidFor(uri, t, Intent.FLAG_GRANT_READ_URI_PERMISSION), t, where,
                 a.getInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_DEFAULT),
                 a.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_DEFAULT));
         BrokerCodec.Caller c = null;
         for (Row r : rows) {
             if (r.dirty) {
                 if (c == null) {
-                    c = caller(as);
+                    c = mGrants.via(caller(as), uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 }
                 long size = sizeOf(c, r.path());
                 synchronized (mRows) {
@@ -957,12 +959,18 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         return op.resolveExtrasBackReferences(back, i);
     }
 
-    private Row row(Uri uri) throws FileNotFoundException {
+    /** Whose items the caller sees at {@code uri}: its own, or those of the app that granted it. */
+    private int uidFor(Uri uri, Target t, int modeFlags) {
+        int uid = Binder.getCallingUid();
+        return t.id < 0 ? uid : mGrants.via(new BrokerCodec.Caller(uid, null), uri, modeFlags).uid;
+    }
+
+    private Row row(Uri uri, int modeFlags) throws FileNotFoundException {
         Target t = parse(uri);
         if (t == null || t.id < 0) {
             throw new FileNotFoundException("no media item " + uri);
         }
-        List<Row> rows = rows(Binder.getCallingUid(), t, null, MediaStore.MATCH_INCLUDE,
+        List<Row> rows = rows(uidFor(uri, t, modeFlags), t, null, MediaStore.MATCH_INCLUDE,
                 MediaStore.MATCH_INCLUDE);
         if (rows.isEmpty()) {
             throw new FileNotFoundException("no media item " + uri);
@@ -989,7 +997,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             }
         }
         try {
-            return row(uri).mimeType;
+            return row(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION).mimeType;
         } catch (FileNotFoundException e) {
             return null;
         }
@@ -1019,9 +1027,10 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     @Override
     public ParcelFileDescriptor openFile(AttributionSource as, Uri uri, String mode,
             ICancellationSignal signal) throws FileNotFoundException {
-        Row r = row(uri);
         String m = mode == null || mode.isEmpty() ? "r" : mode;
-        ParcelFileDescriptor pfd = open(caller(as), r.path(), m);
+        int flags = UriGrants.modeFlags(m);
+        Row r = row(uri, flags);
+        ParcelFileDescriptor pfd = open(mGrants.via(caller(as), uri, flags), r.path(), m);
         if (!m.equals("r")) {
             synchronized (mRows) {
                 r.dirty = true;
@@ -1043,7 +1052,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     public AssetFileDescriptor openTypedAssetFile(AttributionSource as, Uri uri,
             String mimeTypeFilter, Bundle opts, ICancellationSignal signal)
             throws FileNotFoundException {
-        Row r = row(uri);
+        Row r = row(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if (!ClipDescription.compareMimeTypes(r.mimeType, mimeTypeFilter)) {
             throw new FileNotFoundException("no " + mimeTypeFilter + " for " + uri);
         }
@@ -1052,16 +1061,23 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
 
     @Override
     public int checkUriPermission(AttributionSource as, Uri uri, int uid, int modeFlags) {
+        return holds(uri, uid, modeFlags) ? PackageManager.PERMISSION_GRANTED
+                : PackageManager.PERMISSION_DENIED;
+    }
+
+    /** An app has the items it made. */
+    @Override
+    public boolean holds(Uri uri, int uid, int modeFlags) {
         Target t = parse(uri);
         if (t != null && t.id >= 0) {
             synchronized (mRows) {
                 Row r = mRows.get(t.id);
                 if (r != null && r.uid == uid) {
-                    return PackageManager.PERMISSION_GRANTED;
+                    return true;
                 }
             }
         }
-        return PackageManager.PERMISSION_DENIED;
+        return false;
     }
 
     @Override

@@ -967,3 +967,48 @@ fn a_system_package_is_not_on_the_desktop() {
     );
     assert_eq!(env.store.get("org.example.system").unwrap().version_code, 3);
 }
+
+#[test]
+fn links_of_earlier_installs_are_read_from_their_apk() {
+    let env = Env::new("links");
+    let mut spec = ApkSpec::new("org.example.links");
+    spec.activities = vec![
+        ActivitySpec::launcher(".Main"),
+        ActivitySpec::links(".Back", &["org.example.links", "https"]),
+    ];
+    let apk = env.apk("links.apk", &spec, key());
+    let seen = env
+        .store
+        .inspect(std::slice::from_ref(&apk), "en")
+        .unwrap()
+        .links;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].activity, "org.example.links.Back");
+    let rec = env
+        .store
+        .install(std::slice::from_ref(&apk))
+        .unwrap()
+        .record;
+    assert_eq!(rec.links.as_ref(), Some(&seen));
+    assert_eq!(env.store.write_missing_links(), 0);
+
+    // A database an earlier release wrote has no links.
+    let db = env.dir.join("root").join("system").join("packages.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&db).unwrap()).unwrap();
+    fn drop_links(v: &mut serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Object(o) => {
+                let here = usize::from(o.remove("links").is_some());
+                here + o.values_mut().map(drop_links).sum::<usize>()
+            }
+            serde_json::Value::Array(a) => a.iter_mut().map(drop_links).sum(),
+            _ => 0,
+        }
+    }
+    assert_eq!(drop_links(&mut doc), 1);
+    std::fs::write(&db, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let store = Store::open(StoreConfig::new(env.dir.join("root"))).unwrap();
+    assert_eq!(store.get("org.example.links").unwrap().links, None);
+    assert_eq!(store.write_missing_links(), 1);
+    assert_eq!(store.get("org.example.links").unwrap().links, Some(seen));
+}
