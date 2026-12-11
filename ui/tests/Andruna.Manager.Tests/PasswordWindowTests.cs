@@ -159,6 +159,140 @@ public sealed class PasswordWindowTests
         }
     }
 
+    // Temporary: which sequence of windows Windows keeps on top.
+    [Fact]
+    public async Task Probe()
+    {
+        if (Environment.GetEnvironmentVariable("ANDRUNA_TEST_DESKTOP_INPUT") != "1")
+        {
+            return;
+        }
+
+        var log = new StringBuilder();
+        foreach (var steps in new[] { "Q", "QQ", "QcQ", "LL", "LcL", "LQ", "LcQ", "LkcQ", "LkcL", "LkQ", "QL", "cQ" })
+        {
+            log.Append($"\nprobe {steps}:");
+            var work = Path.Combine(Path.GetTempPath(), "andruna-probe-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(work);
+            File.WriteAllText(Path.Combine(work, "settings.json"), "{ \"language\": \"english\", \"theme\": \"light\" }");
+            using var app = new AppWindow(100, 100, 900, 600);
+            app.Click(800, 550);
+            var gate = new object();
+            var queue = new Queue<SysdDialog>();
+            var shown = new List<ulong>();
+            var managerId = 0;
+            var instance = "probe-" + Guid.NewGuid().ToString("N")[..8];
+            await using var sysd = new FakeSysd((id, req) =>
+            {
+                switch (req.Kind)
+                {
+                    case SysdWire.Kind.WaitDialog:
+                        Thread.Sleep(50);
+                        lock (gate)
+                        {
+                            if (queue.TryDequeue(out var d))
+                            {
+                                Native.AllowSetForegroundWindow(Volatile.Read(ref managerId));
+                            }
+
+                            return TestWire.Encode(new SysdResponse.Dialogs(new DialogBatch([], d)), id);
+                        }
+
+                    case SysdWire.Kind.DialogShown:
+                        lock (gate)
+                        {
+                            shown.Add(req.DialogId);
+                        }
+
+                        return TestWire.Encode(new SysdResponse.DialogShownNoted(), id);
+                    case SysdWire.Kind.FinishDialog:
+                        return TestWire.Encode(new SysdResponse.DialogFinished(), id);
+                    case SysdWire.Kind.WaitEvents:
+                        Thread.Sleep(200);
+                        return TestWire.Encode(new SysdResponse.Events(new SysdEventBatch(7, 0, false, [])), id);
+                    default:
+                        return FakeSysd.Answer(id, req, []);
+                }
+            }, SysdEndpoint.PipeNameForCurrentUser(instance));
+            var info = new ProcessStartInfo(Screenshots.ManagerExe(), "--background") { UseShellExecute = false };
+            info.Environment["ANDRUNA_MANAGER_INSTANCE"] = instance;
+            info.Environment["ANDRUNA_MANAGER_ROOT"] = work;
+            info.Environment["ANDRUNA_MANAGER_SETTINGS"] = Path.Combine(work, "settings.json");
+            using var manager = Process.Start(info)!;
+            Volatile.Write(ref managerId, manager.Id);
+            try
+            {
+                ulong next = 0;
+                for (var i = 0; i < steps.Length; i++)
+                {
+                    if (steps[i] == 'c')
+                    {
+                        app.Click(800, 550);
+                        continue;
+                    }
+
+                    if (steps[i] == 'k')
+                    {
+                        continue;
+                    }
+
+                    var dialog = ++next;
+                    DialogBody body = steps[i] == 'L'
+                        ? new DialogBody.SignInOffer(200, 220, 420, 188, false, ["first@example.org", "second", "third"])
+                        : new DialogBody.SavePassword("first@example.org", false);
+                    lock (gate)
+                    {
+                        queue.Enqueue(new SysdDialog(dialog, "com.example.bank", "Bank", string.Empty, body));
+                    }
+
+                    bool IsShown()
+                    {
+                        lock (gate)
+                        {
+                            return shown.Contains(dialog);
+                        }
+                    }
+
+                    await Until(IsShown, "probe: not shown");
+                    await Task.Delay(500);
+                    var open = Native.FirstOf(manager.Id);
+                    var fg = Native.GetForegroundWindow();
+                    log.Append($"\n  {steps[i]} top={Native.IsTopmost(open)} app in front={fg == app.Handle} {Native.StatesOf(manager.Id)}");
+                    if (!Native.IsTopmost(open))
+                    {
+                        Native.SetWindowPos(open, 0, 0, 0, 0, 0, 0x13);
+                        log.Append($" | HWND_TOP from the app: above={Native.ProcessOf(Native.WindowAt(800, 250)) == (uint)manager.Id}");
+                        var ok = Native.SetWindowPos(open, -1, 0, 0, 0, 0, 0x13);
+                        log.Append($" | HWND_TOPMOST from the app: {ok} top={Native.IsTopmost(open)}");
+                    }
+
+                    if (i + 1 < steps.Length && steps[i + 1] == 'k')
+                    {
+                        Native.Click(400, 220 + 110);
+                    }
+                    else
+                    {
+                        Native.PostMessageW(open, 0x0010, 0, 0);
+                    }
+
+                    await Until(() => !Native.IsWindow(open), "probe: not closed");
+                    await Task.Delay(300);
+                }
+            }
+            catch (Exception e)
+            {
+                log.Append($"\n  {e.Message}");
+            }
+            finally
+            {
+                manager.Kill();
+                await manager.WaitForExitAsync();
+            }
+        }
+
+        Assert.Fail(log.ToString());
+    }
+
     /// <summary>Above the others by its own style (WS_EX_TOPMOST), not by chance, and still after a second.</summary>
     private static async Task StaysOnTop(nint window, int manager)
     {
@@ -429,6 +563,23 @@ public sealed class PasswordWindowTests
                 },
                 0);
             return s.ToString();
+        }
+
+        public static nint FirstOf(int pid)
+        {
+            nint found = 0;
+            EnumWindows(
+                (h, _) =>
+                {
+                    if (found == 0 && ProcessOf(h) == (uint)pid && IsWindowVisible(h))
+                    {
+                        found = h;
+                    }
+
+                    return true;
+                },
+                0);
+            return found;
         }
 
         public static bool IsTopmost(nint hwnd) => (GetWindowLongPtrW(hwnd, -20) & 8) != 0;
