@@ -18,7 +18,7 @@ public class Screenshots
 {
     private const string Instance = "screenshots";
 
-    private static string ManagerExe([CallerFilePath] string here = "") => Path.GetFullPath(Path.Combine(
+    internal static string ManagerExe([CallerFilePath] string here = "") => Path.GetFullPath(Path.Combine(
         Path.GetDirectoryName(here)!, "..", "..", "src", "Andruna.Manager", "bin", "x64", "Debug", "net10.0-windows10.0.26100.0", "win-x64", "Andruna.Manager.exe"));
 
     [Fact]
