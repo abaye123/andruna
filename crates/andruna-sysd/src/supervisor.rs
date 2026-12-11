@@ -2025,6 +2025,20 @@ impl Supervisor {
         use crate::location::Access;
         use andruna_compositor::chrome::LocationUse;
         use andruna_ipc::broker::{ErrorCode, LocationMode, Reply};
+        if mode == LocationMode::Served {
+            // Another app (microG) gets the location for it: the system
+            // server saw the app op and says so again every few seconds
+            // while it lasts. Not a use by the app itself, so nothing here
+            // asks the user or Windows.
+            self.windows.location_used(
+                &caller.package,
+                LocationUse::Position {
+                    hold: Duration::ZERO,
+                },
+            );
+            info!("location_served_by_other", package = caller.package);
+            return Reply::Location(Default::default());
+        }
         let access = if mode == LocationMode::Status {
             // An app that requests location but does not hold it yet will
             // likely ask: the dialog's look at Windows starts now.
@@ -2068,7 +2082,7 @@ impl Supervisor {
         // and a registered listener's status checks keep it on.
         let used = match mode {
             LocationMode::Status => LocationUse::Status,
-            LocationMode::Last => LocationUse::Position {
+            LocationMode::Last | LocationMode::Served => LocationUse::Position {
                 hold: Duration::ZERO,
             },
             LocationMode::Current => LocationUse::Position {

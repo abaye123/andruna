@@ -164,10 +164,12 @@ public final class BrokerCodec {
     public static final int LOCATION_CHANGED = 0x03C2;
 
     // Picker actions.
-    /** {@code LOCATION} modes: the state only, the last position, a current one. */
+    /** {@code LOCATION} modes: the state only, the last position, a current
+     * one; the app gets the location through another app (its indicator). */
     public static final int LOC_STATUS = 0;
     public static final int LOC_LAST = 1;
     public static final int LOC_CURRENT = 2;
+    public static final int LOC_SERVED = 3;
 
     /** Where a position came from ({@link Fix#source}). */
     public static final int SRC_UNKNOWN = 0;
@@ -808,7 +810,7 @@ public final class BrokerCodec {
             case LOCATION -> {
                 m.caller = r.caller();
                 m.locationMode = r.u8();
-                if (m.locationMode > LOC_CURRENT) {
+                if (m.locationMode > LOC_SERVED) {
                     throw new DecodeException("unknown location mode " + m.locationMode);
                 }
                 m.satellite = r.bool();

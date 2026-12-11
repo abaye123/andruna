@@ -456,6 +456,17 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             }),
         ),
         (
+            "call.location_served",
+            32,
+            Message::Call(Call::Location {
+                caller: c.clone(),
+                mode: LocationMode::Served,
+                satellite: false,
+                max_age_ms: 0,
+                timeout_ms: 0,
+            }),
+        ),
+        (
             "reply.location",
             30,
             Message::Reply(Reply::Location(LocationAnswer {

@@ -225,6 +225,10 @@ pub enum LocationMode {
     /// A position no older than `max_age_ms`, waiting up to `timeout_ms`
     /// for a new one.
     Current,
+    /// No question: the caller gets the location through another app that
+    /// may do so (microG), and its window shows the indicator (ADR 0145).
+    /// Repeated while that goes on.
+    Served,
 }
 
 impl LocationMode {
@@ -233,6 +237,7 @@ impl LocationMode {
             Self::Status => 0,
             Self::Last => 1,
             Self::Current => 2,
+            Self::Served => 3,
         }
     }
 
@@ -241,6 +246,7 @@ impl LocationMode {
             0 => Ok(Self::Status),
             1 => Ok(Self::Last),
             2 => Ok(Self::Current),
+            3 => Ok(Self::Served),
             _ => Err(DecodeError::UnknownKind(u16::from(v))),
         }
     }

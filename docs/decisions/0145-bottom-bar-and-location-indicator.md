@@ -1,6 +1,6 @@
 # 0145 - The window's bottom bar and location indicator
 
-**Status:** proposed, 2026-12-03
+**Status:** proposed, 2026-12-03; amended 2026-12-11 (apps served by microG)
 
 ## Context
 A task window had one way back: the small back button at the left of the
@@ -43,6 +43,21 @@ Windows had no precise position, from the permission dialog.
   plus 10 s; a registered listener's status checks (every 5 s) keep it on;
   a request for the last known position shows it for 10 s. When requests
   stop, it goes.
+- **An app microG gets the location for** (amendment of 2026-12-11). Most
+  map apps ask microG, and the request that reaches sysd is microG's. The
+  indicator belongs on the window of the app that uses the location. As on
+  Android, microG notes and starts the location app ops for that app, so
+  the app ops service tells sysd: once when an op is noted or started, and
+  every 5 s while one is in progress (`LocationMode::Served` on the broker
+  channel). Each shows the indicator for 10 s. There is no message for the
+  end: the indicator goes within 10 s when the op finishes, or when the
+  app, microG or the system server ends. Only an op of a process that holds
+  `UPDATE_APP_OPS_STATS` (the genuine microG, ADR 0196) for another uid
+  counts, so an app can neither raise the indicator on another app's window
+  nor end its own.
+- **Location ops follow the permission.** The service answers
+  `MODE_IGNORED` for a location op of an app without the location
+  permission; before, it answered `MODE_ALLOWED`.
 - **Manual choice from the indicator.** Clicking it (or invoking it
   through UI Automation) starts the manager with
   `--choose-location <package> --label <label>`, which shows only ADR
@@ -59,5 +74,8 @@ Windows had no precise position, from the permission dialog.
 - A chosen location reaches a `getCurrentLocation` at once. Registered
   listeners get it at once too, since ADR 0153 (before that, at their
   next interval).
+- A place chosen for one app does not reach it when microG serves it, also
+  when it was chosen from the indicator: microG asks sysd in its own name.
+  Only a place for all apps (or for microG) does. Recorded in quality debt.
 - Recorded in [quality debt](../plan/quality-debt.md): no keyboard focus
   on chrome buttons, no setting.

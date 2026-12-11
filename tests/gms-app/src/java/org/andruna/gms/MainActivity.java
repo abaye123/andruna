@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.ConfigurationInfo;
 import android.database.Cursor;
+import android.location.Location;
 import android.net.Uri;
 import android.opengl.GLES10;
 import android.os.Bundle;
@@ -40,7 +41,8 @@ import javax.microedition.khronos.egl.EGLSurface;
  * (which is microG's own packages' only), loads the
  * Google Maps renderer from microG's package into this process as the Maps
  * client does (createPackageContext with code, then the renderer's
- * CreatorImpl) and shows its map. The client library is not used: its
+ * CreatorImpl) and shows its map. It asks microG for the location with the
+ * fused location client and keeps listening until it ends. The client library is not used: its
  * steps are made by reflection on microG's classes. Reports are at warning
  * level, "gms: ...".
  */
@@ -140,6 +142,7 @@ public class MainActivity extends Activity {
                 }
             });
             step("billing", () -> report("billing answered " + billingSupported()));
+            step("location", this::location);
             report("done");
         }).start();
     }
@@ -235,6 +238,46 @@ public class MainActivity extends Activity {
             in.recycle();
             out.recycle();
         }
+    }
+
+    /** The fused location client: the last location, then updates every second. */
+    private void location() throws Exception {
+        ClassLoader l = createPackageContext(GMS,
+                Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY).getClassLoader();
+        String pkg = "com.google.android.gms.location.";
+        Object client = l.loadClass(pkg + "LocationServices")
+                .getMethod("getFusedLocationProviderClient", Context.class).invoke(null, this);
+        Class<?> task = l.loadClass("com.google.android.gms.tasks.Task");
+        Method await = l.loadClass("com.google.android.gms.tasks.Tasks")
+                .getMethod("await", task, long.class, TimeUnit.class);
+        Location last = (Location) await.invoke(null,
+                client.getClass().getMethod("getLastLocation").invoke(client), 60L,
+                TimeUnit.SECONDS);
+        report("location last " + (last == null ? "none" : String.format(java.util.Locale.ROOT,
+                "lat=%.3f lon=%.3f mock=%b", last.getLatitude(), last.getLongitude(),
+                last.isMock())));
+        Class<?> request = l.loadClass(pkg + "LocationRequest");
+        Class<?> builder = l.loadClass(pkg + "LocationRequest$Builder");
+        Class<?> listener = l.loadClass(pkg + "LocationListener");
+        // PRIORITY_HIGH_ACCURACY.
+        Object asked = builder.getMethod("build").invoke(
+                builder.getConstructor(int.class, long.class).newInstance(100, 1000L));
+        Object on = Proxy.newProxyInstance(l, new Class<?>[] {listener}, (proxy, m, args) -> {
+            switch (m.getName()) {
+                case "equals":
+                    return proxy == args[0];
+                case "hashCode":
+                    return System.identityHashCode(proxy);
+                case "toString":
+                    return "listener";
+                default:
+                    return null;
+            }
+        });
+        await.invoke(null, client.getClass()
+                .getMethod("requestLocationUpdates", request, listener, Looper.class)
+                .invoke(client, asked, on, Looper.getMainLooper()), 60L, TimeUnit.SECONDS);
+        report("location requested");
     }
 
     private void showMap() throws Exception {

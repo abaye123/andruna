@@ -6,6 +6,7 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.location.Criteria;
+import android.location.GnssCapabilities;
 import android.location.ILocationCallback;
 import android.location.ILocationListener;
 import android.location.ILocationManager;
@@ -65,7 +66,7 @@ import java.util.Map;
  * isAutomotiveGnssSuspended, getLastLocation, getCurrentLocation,
  * registerLocationListener, registerLocationPendingIntent,
  * unregisterLocationListener, unregisterLocationPendingIntent,
- * requestListenerFlush, requestPendingIntentFlush, isGeocodeAvailable,
+ * requestListenerFlush, requestPendingIntentFlush, isGeocodeAvailable, getGnssCapabilities,
  * getGnssYearOfHardware, getGnssHardwareModelName. Other methods:
  * Android's unsupported path.
  */
@@ -204,6 +205,21 @@ public final class LocationManagerService extends UnsupportedILocationManager {
             throw Broker.exception(r);
         }
         return r;
+    }
+
+    /**
+     * Tells sysd that {@code packageName} gets the location through another
+     * app (microG, {@link AppOpsService}): its window shows the indicator.
+     */
+    static void servedByOther(int uid, String packageName) {
+        if (uid < 0) {
+            return;
+        }
+        try {
+            call(new BrokerCodec.Caller(uid, packageName), BrokerCodec.LOC_SERVED, false, 0, 0);
+        } catch (IOException | RuntimeException e) {
+            Slog.w(TAG, "location indicator of " + packageName + ": " + e.getMessage());
+        }
     }
 
     /** Hears sysd's notices on the current broker channel (once per channel). */
@@ -419,6 +435,12 @@ public final class LocationManagerService extends UnsupportedILocationManager {
     @Override
     public boolean isGeocodeAvailable() {
         return false;
+    }
+
+    /** None: no GNSS measurements, antennas or batching are offered. Never null. */
+    @Override
+    public GnssCapabilities getGnssCapabilities() {
+        return new GnssCapabilities.Builder().build();
     }
 
     @Override

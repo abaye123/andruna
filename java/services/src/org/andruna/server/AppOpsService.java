@@ -21,6 +21,7 @@ import org.andruna.server.gen.UnsupportedIAppOpsService;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * {@code appops}: every operation has Android's default mode
@@ -28,7 +29,8 @@ import java.util.Map;
  * the user allowed for a package (all files access, ADR 0146; drawing over
  * other apps and changing system settings, ADR 0203): sysd
  * announces their app ops with the package, and they are
- * {@code MODE_ALLOWED}. Other per-app modes are not stored yet.
+ * {@code MODE_ALLOWED}; and the location ops, which are ignored for an app
+ * without the location permission. Other per-app modes are not stored yet.
  *
  * <p>Started ops are kept as on Android ({@link StartedOps}): the client's
  * token, op, uid, package, attribution tag and number of starts, until they
@@ -37,6 +39,11 @@ import java.util.Map;
  * uid only with {@code UPDATE_APP_OPS_STATS} (else SecurityException), or
  * as that app's proxy: the op must be allowed for the proxied app, then
  * starts for the proxy, then for the proxied app.
+ *
+ * <p>When a process that may do so for other uids (microG) notes or starts a
+ * location op for an app, sysd is told that the app gets the location
+ * ({@link ServedApps}), and its window shows the location indicator (ADR
+ * 0145). An app cannot cause this for another app, nor end it for itself.
  *
  * <p>Not recorded: notes, refused ops, and when an op ran and how long;
  * so there is no usage history ({@code getOpsForPackage},
@@ -62,6 +69,9 @@ import java.util.Map;
 public final class AppOpsService extends UnsupportedIAppOpsService {
     public static final String NAME = "appops";
     private static final String TAG = "AndrunaAppOps";
+    /** Less than the indicator's grace time in sysd (10 s). */
+    private static final long LOCATION_RENEW_MS = 5_000;
+    private static final long LOCATION_GAP_MS = 1_000;
 
     private final Packages mPackages;
     private final Coverage mCoverage;
@@ -70,10 +80,15 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
     private final Map<IBinder, IBinder.DeathRecipient> mClients = new IdentityHashMap<>();
     /** Set while this thread answers a call of another process. */
     private final ThreadLocal<Boolean> mRemote = new ThreadLocal<>();
+    /** The apps another app gets the location for. */
+    private final ServedApps mLocated;
 
-    public AppOpsService(Packages packages) {
+    /** @param located tells sysd that a package gets the location through another app */
+    public AppOpsService(Packages packages, Consumer<String> located) {
         super(Permissions.Enforcer.INSTANCE);
         mPackages = packages;
+        mLocated = new ServedApps(() -> mStarted.servedByOthers(AppOpsService::location), located,
+                LOCATION_RENEW_MS, LOCATION_GAP_MS);
         mCoverage = new Coverage(NAME, getClass(), IAppOpsService.Stub.class);
     }
 
@@ -141,9 +156,31 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
 
     // --- modes -----------------------------------------------------------------
 
+    /** The ops that stand for getting the location. */
+    private static boolean location(int code) {
+        return switch (code) {
+            case AppOpsManager.OP_COARSE_LOCATION, AppOpsManager.OP_FINE_LOCATION,
+                    AppOpsManager.OP_GPS, AppOpsManager.OP_MONITOR_LOCATION,
+                    AppOpsManager.OP_MONITOR_HIGH_POWER_LOCATION,
+                    AppOpsManager.OP_COARSE_LOCATION_SOURCE,
+                    AppOpsManager.OP_FINE_LOCATION_SOURCE -> true;
+            default -> false;
+        };
+    }
+
+    /** Whether the uid's permissions let it use the location op {@code code}. */
+    private static boolean mayLocate(int code, int uid) {
+        return holds(Manifest.permission.ACCESS_FINE_LOCATION, uid)
+                || (AppOpsManager.opToSwitch(code) != AppOpsManager.OP_FINE_LOCATION
+                && holds(Manifest.permission.ACCESS_COARSE_LOCATION, uid));
+    }
+
     private int mode(int code, int uid, String packageName) {
         if (packageName != null && mPackages.uid(packageName) != uid) {
             return AppOpsManager.MODE_ERRORED;
+        }
+        if (location(code) && !mayLocate(code, uid)) {
+            return AppOpsManager.MODE_IGNORED;
         }
         if (Permissions.opAllowed(AppOpsManager.opToPublicName(code), uid, packageName)) {
             return AppOpsManager.MODE_ALLOWED;
@@ -220,10 +257,26 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
         return mode(code, uid, pkg);
     }
 
+    /** An allowed op was noted or started for a package: is it served the location? */
+    private void used(int code, int uid, String packageName) {
+        if (location(code) && uid != callingUid() && trustedCaller()) {
+            mLocated.served(AppOpsManager.resolvePackageName(uid, packageName));
+        }
+    }
+
+    /** Notes the op for the package; its mode. */
+    private int noted(int code, int uid, String packageName, int deviceId) {
+        int mode = modeToUse(code, uid, packageName, deviceId);
+        if (mode == AppOpsManager.MODE_ALLOWED) {
+            used(code, uid, packageName);
+        }
+        return mode;
+    }
+
     private SyncNotedAppOp note(int code, int uid, String packageName, String tag, int deviceId) {
         verifyUid(uid);
         verifyOp(code);
-        return answer(modeToUse(code, uid, packageName, deviceId), code, packageName, tag);
+        return answer(noted(code, uid, packageName, deviceId), code, packageName, tag);
     }
 
     @Override
@@ -247,14 +300,14 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
         String pkg = source.getNextPackageName();
         String tag = source.getNextAttributionTag();
         if (!(skipProxy && trustedCaller())) {
-            int proxyMode = modeToUse(code, source.getUid(), source.getPackageName(),
+            int proxyMode = noted(code, source.getUid(), source.getPackageName(),
                     source.getDeviceId());
             if (proxyMode != AppOpsManager.MODE_ALLOWED) {
                 return answer(proxyMode, code, pkg, tag);
             }
         }
-        return answer(modeToUse(code, source.getNextUid(), pkg, source.getNextDeviceId()), code,
-                pkg, tag);
+        return answer(noted(code, source.getNextUid(), pkg, source.getNextDeviceId()), code, pkg,
+                tag);
     }
 
     @Override
@@ -301,6 +354,7 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
             }
             mStarted.start(key, trustedCaller(), proxy);
         }
+        used(key.op, key.uid, key.packageName);
     }
 
     private void clientDied(IBinder token) {

@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use andruna_compositor::drive::Gesture;
 use andruna_compositor::sys::gfx::Image;
+use andruna_ipc::ManualLocation;
 use andruna_ipc::proto::{SignInOutcome, SignInState};
 use andruna_sysd::apps::store::{
     DatabaseStore, InstalledPackage, PackageStore, Presentation, RecordStore, RuntimeInfo,
@@ -144,6 +145,15 @@ impl Setup {
                 Some(v.strip_suffix('"').unwrap_or(v).to_string())
             })
             .collect()
+    }
+
+    /// How often sysd was told that microG gets the location for the app.
+    fn served(&self) -> usize {
+        let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let pkg = format!("package={PACKAGE}");
+        text.lines()
+            .filter(|l| l.contains("event=location_served_by_other") && l.contains(&pkg))
+            .count()
     }
 
     /// The steps of the sign-ins so far, in sysd's log.
@@ -289,6 +299,27 @@ fn apps_load_the_maps_renderer_and_a_sign_in_without_a_network_ends() {
 fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {
     let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\gms-app\gms.apk");
     env.store.install(&[apk]).expect("install");
+    // The location is allowed for both, and chosen by hand: one place for
+    // the app, another one for all apps.
+    for package in [PACKAGE, microg::GMS] {
+        env.store
+            .update_runtime(package, |s| {
+                for p in ["COARSE", "FINE", "BACKGROUND"] {
+                    s.grant(&format!("android.permission.ACCESS_{p}_LOCATION"), false);
+                }
+                true
+            })
+            .expect("grant the location");
+    }
+    let location = env.supervisor.location();
+    for (package, latitude) in [(PACKAGE, 10.0), ("", 20.0)] {
+        location
+            .set_manual(
+                package,
+                ManualLocation::from_degrees(latitude, 30.0, 10, "a test"),
+            )
+            .expect("choose a place");
+    }
     env.supervisor.start(PACKAGE).expect("start");
     let window = env
         .supervisor
@@ -311,12 +342,29 @@ fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {
         "service true",
         "settings refused",
         "billing answered 3",
+        // What microG gives an app is asked for by microG: the place of all
+        // apps, not the app's own (docs/plan/quality-debt.md).
+        "location last lat=20.000 lon=30.000 mock=true",
+        "location requested",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
     assert!(r.iter().any(|l| l.starts_with("map view ")), "{r:?}");
     assert!(!r.iter().any(|l| l.contains(" failed ")), "{r:?}");
+    // While microG's op for the app is in progress sysd is told of it again
+    // (the indicator on the app's window, ADR 0145), and no longer after the
+    // app's end.
+    let before = env.served();
+    let end = Instant::now() + Duration::from_secs(60);
+    while env.served() < before + 2 {
+        assert!(Instant::now() < end, "served {} times", env.served());
+        std::thread::sleep(Duration::from_millis(200));
+    }
     let _ = env.supervisor.stop(PACKAGE);
+    std::thread::sleep(Duration::from_secs(10));
+    let after = env.served();
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(env.served(), after, "served after its end");
 }
 
 /// microG's sign-in screen without a network: its "Sign in" button is
