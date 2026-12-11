@@ -209,6 +209,9 @@ pub enum Origin {
     Memory,
 }
 
+/// Device, inode and offset of an object in its file.
+pub type FileId = (u64, u64, u64);
+
 pub struct Object {
     pub id: ObjectId,
     /// The name it was loaded as (a `DT_NEEDED` name or the file name).
@@ -238,6 +241,8 @@ pub struct Object {
     /// Opened with `RTLD_GLOBAL` (or marked `DF_1_GLOBAL`): shared with
     /// namespaces created afterwards (see [`crate::namespace`]).
     pub dlopen_global: bool,
+    /// The file it was loaded from: device, inode, offset in the file.
+    pub file_id: Option<FileId>,
     /// The linker namespace the object was loaded in.
     pub ns: crate::namespace::NsId,
     pub nodelete: bool,

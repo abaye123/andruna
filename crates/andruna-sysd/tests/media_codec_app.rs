@@ -222,6 +222,9 @@ fn an_app_decodes_and_plays_audio_and_video() {
     assert!(num(&video, "error") <= 2, "{video}");
     assert_eq!(num(&video, "changes"), 1, "{video}");
 
+    // configure() and start() after stop().
+    assert_eq!(find("codec again "), "codec again true");
+
     // The tone, about 1 s of it, in callback mode.
     let audio = find("audio ");
     assert!(audio.starts_with("audio ended "), "{audio}");

@@ -10,15 +10,22 @@
                      libraries only (lib/arm64-v8a), extracted at install:
                      on x64 they run through the arm64 translator
                      (andruna-xlate, ADR 0118)
+  native-arm64-mapped.apk  org.andruna.nativeapp.arm64.mapped, the same with
+                     the arm64 libraries mapped from the APK, as browsers
+                     ship them (ADR 0198)
 
 The first two hold lib/x86_64/libnativetest.so (JNI_OnLoad, RegisterNatives, a
 dependency on libnativedep.so and liblog.so), libnativedep.so and
-libnativeactivity.so (a NativeActivity drawing with EGL and GLES 2), plus
-assets/hello.txt.
+libnativeactivity.so (a NativeActivity drawing with EGL and GLES 2),
+libnativendk.so (the NDK's media library and android_dlopen_ext, ADR 0198)
+and the libnativeext.so it opens, plus assets/hello.txt and assets/clip.mp4
+(30 H.264 frames of flat gray and a second of an AAC tone, made by
+`cargo run -p andruna-media --bin andruna-audio -- clip <path>`).
 
 The native libraries are Android ELF objects built with llvm-mingw's clang
 against the guest bionic sysroot, as an NDK build links them: against the
-system's liblog.so, libandroid.so, libEGL.so and libGLESv2.so by soname.
+system's liblog.so, libandroid.so, libEGL.so, libGLESv2.so,
+libmediandk.so, libsync.so and libamidi.so by soname.
 aapt2 links the manifest, javac and d8 build classes.dex, zipalign aligns
 (-p: shared objects page aligned), and apksigner signs (schemes v2 and v3)
 with a key generated for this run. The APKs are committed so
@@ -26,7 +33,7 @@ crates/andruna-sysd/tests/native_app.rs needs no SDK; rerun this script
 only to change the app.
 
 usage: python tests/native-app/build.py [--arm64-only]
-  (--arm64-only rebuilds native-arm64.apk only; its libraries link
+  (--arm64-only rebuilds the arm64 APKs only; its libraries link
   against the arm64 sysroot, out/guest/arm64, cargo xtask fetch-guest
   --arch arm64 --stage sysroot)
   needs ANDROID_HOME or %LOCALAPPDATA%\\Android\\Sdk (build-tools 34+,
@@ -93,11 +100,12 @@ def find_lib(name):
 # The target triple and the APK's ABI directory per architecture.
 ARCHES = {"x64": ("x86_64-linux-android29", "x86_64"),
           "arm64": ("aarch64-linux-android29", "arm64-v8a")}
-SYSTEM_LIBS = ("liblog.so", "libandroid.so", "libEGL.so", "libGLESv2.so")
+SYSTEM_LIBS = ("liblog.so", "libandroid.so", "libEGL.so", "libGLESv2.so",
+               "libmediandk.so", "libsync.so", "libamidi.so")
 
 
 def build_natives(work, arch="x64"):
-    """The three libraries, in work/lib-<arch>."""
+    """The libraries, in work/lib-<arch>."""
     aosp = aosp_dir()
     triple = ARCHES[arch][0]
     guest = ROOT / "out" / "guest" / arch
@@ -128,11 +136,16 @@ def build_natives(work, arch="x64"):
            aosp / "frameworks" / "native" / "include",
            aosp / "frameworks" / "native" / "libs" / "nativewindow" / "include",
            aosp / "frameworks" / "native" / "libs" / "arect" / "include",
-           aosp / "frameworks" / "native" / "opengl" / "include"]
+           aosp / "frameworks" / "native" / "opengl" / "include",
+           ROOT / "out" / "framework" / "deps" / "frameworks" / "av" / "media" / "ndk" / "include",
+           aosp / "system" / "core" / "libsync" / "include" / "ndk",
+           aosp / "frameworks" / "base" / "media" / "native" / "midi" / "include"]
 
-    def so(name, src, libs):
-        cmd = [LLVM_MINGW / "bin" / "clang.exe", f"--target={triple}", "-fuse-ld=lld",
+    def so(name, src, libs, api="29"):
+        target = triple.removesuffix("29") + api
+        cmd = [LLVM_MINGW / "bin" / "clang.exe", f"--target={target}", "-fuse-ld=lld",
                "-O2", "-fPIC", "-shared", f"--sysroot={sysroot}", "-nostdlib", "-Wall", "-Werror",
+               "-Wno-nullability-completeness", "-Wno-deprecated-declarations",
                "-Wl,--build-id=sha1", f"-Wl,-soname,{name}", "-Wl,-z,max-page-size=16384"]
         for i in inc:
             cmd += ["-I", i]
@@ -143,6 +156,9 @@ def build_natives(work, arch="x64"):
     so("libnativedep.so", JNI / "nativedep.c", [])
     so("libnativetest.so", JNI / "nativetest.c", ["-lnativedep", "-llog"])
     so("libnativeactivity.so", JNI / "nativeactivity.c", ["-landroid", "-llog", "-lEGL", "-lGLESv2"])
+    so("libnativeext.so", JNI / "nativeext.c", [])
+    so("libnativendk.so", JNI / "nativendk.c", ["-lmediandk", "-landroid", "-lsync", "-lamidi"],
+       api="36")
     return out
 
 
@@ -200,6 +216,8 @@ def main():
         arm64 = build_natives(work, "arm64")
         build_apk(tools, android_jar, work, arm64, True, "org.andruna.nativeapp.arm64",
                   "native-arm64.apk", abi="arm64-v8a")
+        build_apk(tools, android_jar, work, arm64, False, "org.andruna.nativeapp.arm64.mapped",
+                  "native-arm64-mapped.apk", abi="arm64-v8a")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

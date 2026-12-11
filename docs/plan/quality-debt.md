@@ -247,15 +247,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 - **Class loader namespaces** - libnativeloader's host variant with
   Andruna's namespaces (`nativeloader_andruna.cpp`): the class loader's
-  `uses-native-library` libraries (sonameList) are not linked, the public
+  `uses-native-library` libraries (sonameList) are not linked and the public
   library list is a constant (Android reads public.libraries.txt and the
-  partitions' lists), and ClassLoaderFactory still reports no namespace
-  (patch 0006 of frameworks/base), so the namespace is made on the first
-  library and is never "shared" for system class loaders. Proper: build
+  partitions' lists). No partition of Andruna's has public libraries of its
+  own, so there is nothing to link today. Proper: build
   the target variant's library_namespaces against an Andruna linker
-  configuration, link the uses-native-library libraries, and let
-  ClassLoaderFactory call CreateClassLoaderNamespace. (p5-native-libs,
-  ADR 0112)
+  configuration and link the uses-native-library libraries. (p5-native-libs,
+  ADR 0112; ClassLoaderFactory makes the namespace since ADR 0198)
 - **Code in splits is not compiled at install** - dex2oat compiles
   `base.apk` only. The dex files of feature splits, which the class loader
   takes since the system server parses splits, run in the interpreter and
@@ -271,20 +269,28 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   library the executable needs stays in the global group (Andruna's
   earlier behavior); bionic's global group is the executable, its
   `LD_PRELOAD` and `DF_1_GLOBAL` libraries. Application namespaces follow
-  bionic. Proper: bionic's rule in the default namespace too, after
-  checking the framework processes. (p5-native-libs, ADR 0112)
-- **libandroid coverage** - libandroid.so builds the native activity,
-  input, looper, asset, configuration and trace functions and Andruna's
-  window conversions; AChoreographer and ASurfaceTexture are
-  libnativedisplay's exports found through it (p5-native-graphics, ADR
-  0121); AStorageManager, AObb, AThermal, APerformanceHint,
-  ASharedMemory, AFont, AActivityManager and APermissionManager are absent
-  (an app that needs one fails to load). libandroid.so needs
-  libnativewindow.so and libnativedisplay.so through link-only
-  placeholders instead of holding them. Proper: build the rest of
-  libandroid on the hwui stage's libraries (one stage with the
-  framework's natives), libnativewindow and libnativedisplay folded in as
-  on Android. (p5-native-libs, ADR 0113)
+  bionic. Measured on a framework process (2026-12-11): under bionic's rule
+  libopenjdk.so and libraries opened after it would bind to the copies of
+  libbase and zlib that are linked statically into them and exported, which
+  Android's are not, and libbase's logger and aborter would exist twice.
+  Proper: hide the symbols of statically linked libraries in the art
+  stage's shared objects, then bionic's rule in the default namespace too.
+  (p5-native-libs, ADR 0112)
+- **libandroid coverage** - absent from libandroid.so (an app that needs one
+  fails to load): the system fonts (ASystemFontIterator, AFont,
+  AFontMatcher), AInputTransferToken and AInputReceiver, ADisplayLuts,
+  ANativeService, and the system's own AActivityManager,
+  APermissionManager and ADynamicInstrumentationManager. The resolver of a
+  given network (`android_res_*`) and socket tags answer ENOSYS.
+  AStorageManager needs a "mount" service with OBB support; without it
+  `AStorageManager_new` gives null. AChoreographer and ASurfaceTexture are
+  libnativedisplay's exports found through libandroid (p5-native-graphics,
+  ADR 0121), which needs libnativewindow.so and libnativedisplay.so through
+  link-only placeholders instead of holding them. Proper: the fonts on
+  libhwui's minikin, the rest of libandroid on the hwui stage's libraries
+  (one stage with the framework's natives), libnativewindow and
+  libnativedisplay folded in as on Android. (p5-native-libs, ADR 0113,
+  ADR 0198)
 - **ASurfaceControl and AImageDecoder in libandruna_view.so** - both are
   implemented in the hwui stage's libandruna_view.so (the stage with
   libgui's, HWUI's and Skia's headers) and libandroid.so and
@@ -320,16 +326,37 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: drop them from opengl_es1.cpp (keeping the *Bounds functions)
   with the next change of the hwui stage, which rebuilds it anyway.
   (fix-sweep-stale-runtime)
-- **Missing public libraries** - libmediandk, libvulkan, libsync and
-  libamidi are not shipped; an app that needs one fails to load with
-  "library not found". libjnigraphics.so is built in the framework stage
+- **Missing public libraries** - libvulkan, libcamera2ndk,
+  libneuralnetworks, libOpenMAXAL, libRS and libwebviewchromium_plat_support are
+  not shipped; an app that needs one fails to load with "library not
+  found". libamidi.so refuses every call, since there is no MIDI service.
+  libjnigraphics.so is built in the framework stage
   against libhwui.so by soname through a link-only placeholder, with
   AImageDecoder forwarded to libandruna_view.so (p5-native-graphics,
   p5-surface-control, ADR 0121). Proper: libjnigraphics in the hwui stage
-  (see the entry above); libmediandk on Media Foundation (phase 6); libvulkan as
+  (see the entry above); libcamera2ndk on the in-process camera service
+  (ADR 0156); MIDI on Windows' MIDI API; libvulkan as
   ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
-  ADR 0113)
+  ADR 0113, ADR 0198)
+- **libmediandk's limits** - the codec's state machine is written twice,
+  for Java (`aosp/guest/jni/media_codec.cpp`) and for the NDK
+  (`aosp/guest/media/mediandk_codec.cpp`). `releaseOutputBufferAtTime` draws
+  at once, `setParameters` is ignored, every seek mode goes to the sync sample
+  before, and the cached duration is unknown. AImageReader keeps images in
+  CPU memory: `AImage_getHardwareBuffer` is unsupported, and so are usages
+  that need a graphic buffer. No encoders, muxer, DRM or crypto. Proper: one
+  codec core for both, encoders and a muxer on Media Foundation, images on
+  graphic buffers. (ADR 0198)
+- **Libraries loaded at a reserved address are copied** - Windows maps files
+  at 64 KiB steps, so a library that android_dlopen_ext loads into a caller's
+  reservation is mostly read into private memory instead of mapped, and its
+  RELRO pages are shared with other processes only where they line up. The
+  cost for a large library was not measured. libart's forced loads of oat
+  files into its reservation are refused for this reason, and ART maps them
+  itself. Proper: reserve with placeholders the linker can split and map
+  into, as it does for its own loads. (crates/andruna-linker/src/ext.rs,
+  image.rs, dl.rs, ADR 0198)
 - **Activity stacks started at once** - `startActivities` starts only the
   app's own activities, and of the flags only
   `FLAG_ACTIVITY_CLEAR_TASK` on the first intent is honored. Proper: the
@@ -630,12 +657,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `createEncoderByType` fails with IllegalArgumentException; encoders and
   input surfaces fail as on a device without them. Proper: Media
   Foundation's H.264, HEVC and AAC encoders. (ADR 0150)
-- **MediaCodec without Image, block model or NDK** - `getInputImage` and
+- **MediaCodec without Image or block model** - `getInputImage` and
   `getOutputImage` answer null, the block model (LinearBlock,
   HardwareBuffer) and secure decoding are refused, frame-rendered
-  callbacks never come, the render time of `releaseOutputBuffer` is
-  ignored (drawn at once), and the NDK's AMediaCodec/AMediaExtractor
-  (libmediandk) are not there. Proper: as apps need them, the NDK first.
+  callbacks never come, and the render time of `releaseOutputBuffer` is
+  ignored (drawn at once). Proper: as apps need them.
   (aosp/guest/jni/media_codec.cpp, ADR 0150)
 - **Extractor seeking** - every MediaExtractor seek mode goes to the sync
   sample at or before the time; Ogg seeks restart the page walk from the

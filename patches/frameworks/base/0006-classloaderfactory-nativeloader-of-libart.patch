@@ -1,0 +1,57 @@
+ClassLoaderFactory: the namespaces of libart's libnativeloader.
+
+Under ANDRUNA, libnativeloader is linked into libart.so (its class loader
+namespaces: patches/art/0006, ADR 0112). createClassloaderNamespace calls
+the function libart exports, so a class loader has its namespace, with the
+permitted paths and the sharing ClassLoaderFactory asks for, before its first
+library, as on Android.
+--- a/core/jni/com_android_internal_os_ClassLoaderFactory.cpp
++++ b/core/jni/com_android_internal_os_ClassLoaderFactory.cpp
+@@ -20,6 +20,29 @@
+ 
+ #include "core_jni_helpers.h"
+ 
++#if defined(ANDRUNA)
++#include <dlfcn.h>
++
++// Andruna: libnativeloader is part of libart.so, which exports its C
++// functions. Found at run time: this library does not link to libart.
++static jstring createInLibart(JNIEnv* env, int32_t targetSdkVersion, jobject classLoader,
++                              bool isShared, jstring dexPath, jstring librarySearchPath,
++                              jstring libraryPermittedPath, jstring sonameList) {
++    using Create = decltype(&android::CreateClassLoaderNamespace);
++    static const Create create = [] {
++        void* art = dlopen("libart.so", RTLD_NOW | RTLD_NOLOAD);
++        return art == nullptr
++                ? nullptr
++                : reinterpret_cast<Create>(dlsym(art, "CreateClassLoaderNamespace"));
++    }();
++    if (create == nullptr) {
++        return env->NewStringUTF("libart.so has no CreateClassLoaderNamespace");
++    }
++    return create(env, targetSdkVersion, classLoader, isShared, dexPath, librarySearchPath,
++                  libraryPermittedPath, sonameList);
++}
++#endif
++
+ 
+ static jstring createClassloaderNamespace_native(JNIEnv* env,
+                                               jobject clazz,
+@@ -30,12 +53,17 @@
+                                               jboolean isShared,
+                                               jstring dexPath,
+                                               jstring sonameList) {
++#if defined(ANDRUNA)
++    return createInLibart(env, targetSdkVersion, classLoader, isShared == JNI_TRUE, dexPath,
++                          librarySearchPath, libraryPermittedPath, sonameList);
++#else
+     return android::CreateClassLoaderNamespace(env, targetSdkVersion,
+                                                classLoader, isShared == JNI_TRUE,
+                                                dexPath,
+                                                librarySearchPath,
+                                                libraryPermittedPath,
+                                                sonameList);
++#endif
+ }
+ 
+ static const JNINativeMethod g_methods[] = {
