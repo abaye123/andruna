@@ -42,6 +42,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use andruna_compositor::config::{Placement, SizePreset};
 use andruna_ipc::is_valid_package_name;
@@ -164,6 +166,97 @@ pub struct WindowOpening {
     pub placement: Option<Placement>,
 }
 
+/// The placements on their way to the disk, by file: the last one of each
+/// window. A slow disk delays them and nothing else; the threads that read
+/// the windows' messages never write files.
+#[derive(Default)]
+struct Saves {
+    waiting: Option<HashMap<PathBuf, Save>>,
+    writing: Option<(PathBuf, Placement)>,
+    /// The writer thread runs; it ends when nothing waits.
+    running: bool,
+}
+
+struct Save {
+    settings: WindowSettings,
+    package: String,
+    placement: Placement,
+}
+
+static SAVES: Mutex<Saves> = Mutex::new(Saves {
+    waiting: None,
+    writing: None,
+    running: false,
+});
+static SAVED: Condvar = Condvar::new();
+
+fn saves() -> MutexGuard<'static, Saves> {
+    SAVES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Saves {
+    /// The newest placement of `path` that is not on the disk yet.
+    fn pending(&self, path: &Path) -> Option<Placement> {
+        let waiting = self.waiting.as_ref().and_then(|w| w.get(path));
+        waiting.map(|s| s.placement).or_else(|| {
+            self.writing
+                .as_ref()
+                .filter(|(p, _)| p == path)
+                .map(|(_, p)| *p)
+        })
+    }
+
+    fn next(&mut self) -> Option<(PathBuf, Save)> {
+        let w = self.waiting.as_mut()?;
+        let path = w.keys().next()?.clone();
+        w.remove_entry(&path)
+    }
+}
+
+fn write_saves() {
+    let mut g = saves();
+    while let Some((path, s)) = g.next() {
+        g.writing = Some((path, s.placement));
+        drop(g);
+        let p = s.placement;
+        match s.settings.remember(&s.package, &p) {
+            Ok(true) => crate::info!(
+                "window_placement_saved",
+                package = s.package,
+                left = p.left,
+                top = p.top,
+                width_dip = p.width_dip,
+                height_dip = p.height_dip
+            ),
+            Ok(false) => {}
+            Err(e) => crate::warn!("window_placement_failed", package = s.package, error = e),
+        }
+        g = saves();
+        g.writing = None;
+        SAVED.notify_all();
+    }
+    g.running = false;
+    SAVED.notify_all();
+}
+
+/// Waits until every placement is on the disk, at most `limit`; false when
+/// some are not. sysd calls it before it exits.
+pub fn finish_saves(limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    let mut g = saves();
+    while g.running {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        g = SAVED
+            .wait_timeout(g, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    true
+}
+
 /// The window size settings in a `system\` directory.
 #[derive(Clone, Debug)]
 pub struct WindowSettings {
@@ -223,10 +316,42 @@ impl WindowSettings {
         }
     }
 
-    /// The placement saved for `package`.
+    /// The placement saved for `package`, or on its way to the disk.
     pub fn saved(&self, package: &str) -> Option<Placement> {
-        let text = fs::read_to_string(self.placement_file(package)?).ok()?;
+        let path = self.placement_file(package)?;
+        if let Some(p) = saves().pending(&path) {
+            return Some(p);
+        }
+        let text = fs::read_to_string(path).ok()?;
         parse_placement(&text)
+    }
+
+    /// [`Self::remember`] on the writer thread, logged there. Only the last
+    /// placement of a window that waits is written.
+    pub fn remember_later(&self, package: &str, p: &Placement) {
+        let Some(path) = self.placement_file(package) else {
+            return;
+        };
+        let mut g = saves();
+        g.waiting.get_or_insert_default().insert(
+            path,
+            Save {
+                settings: self.clone(),
+                package: package.to_string(),
+                placement: *p,
+            },
+        );
+        if g.running {
+            return;
+        }
+        g.running = true;
+        if let Err(e) = std::thread::Builder::new()
+            .name("window-placements".into())
+            .spawn(write_saves)
+        {
+            g.running = false;
+            crate::warn!("window_placement_failed", package = package, error = e);
+        }
     }
 
     /// Saves where the user left `package`'s window, when remembering is
@@ -254,6 +379,16 @@ impl WindowSettings {
         let Some(placement) = self.placement_file(package) else {
             return Ok(());
         };
+        // A placement still on its way would bring the file back.
+        {
+            let mut g = saves();
+            if let Some(w) = g.waiting.as_mut() {
+                w.remove(&placement);
+            }
+            while g.writing.as_ref().is_some_and(|(p, _)| *p == placement) {
+                g = SAVED.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+        }
         match fs::remove_file(&placement) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -443,6 +578,33 @@ mod tests {
         assert_eq!(s.saved("com.example.app"), None);
         fs::write(&f, "left=1\ntop=2\nwidth=0\nheight=4\n").unwrap();
         assert_eq!(s.saved("com.example.app"), None);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn placements_are_written_by_their_own_thread() {
+        let d = dir("later");
+        let s = WindowSettings::new(d.clone());
+        let at = |left| Placement {
+            left,
+            top: 20,
+            width_dip: 412,
+            height_dip: 947,
+        };
+        for left in 0..50 {
+            s.remember_later("com.example.app", &at(left));
+            // Seen at once, written or not.
+            assert_eq!(s.saved("com.example.app"), Some(at(left)));
+        }
+        s.remember_later("com.example.other", &at(7));
+        s.remember_later("..\\evil", &at(8));
+        // Forgotten while it may still be on its way: it does not come back.
+        s.forget("com.example.other").unwrap();
+        assert!(finish_saves(Duration::from_secs(60)));
+        let file = s.placement_file("com.example.app").unwrap();
+        let text = fs::read_to_string(file).unwrap();
+        assert_eq!(parse_placement(&text), Some(at(49)));
+        assert_eq!(s.saved("com.example.other"), None);
         fs::remove_dir_all(&d).unwrap();
     }
 

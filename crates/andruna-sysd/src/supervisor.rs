@@ -58,6 +58,9 @@ pub const STOP_GRACE: Duration = Duration::from_secs(2);
 /// activities are destroyed in 2 s at most (the system server's limit),
 /// the rest is for the process. After this it is killed.
 const CLOSE_LIMIT: Duration = Duration::from_secs(3);
+/// How long sysd's end waits for window placements that are not on the disk
+/// yet.
+const PLACEMENTS_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long [`Supervisor::shutdown`] waits for the apps it killed, and then
 /// for the system server to write their exit records, each.
@@ -2887,5 +2890,8 @@ impl Supervisor {
         self.dialogs.stop();
         self.job.terminate(1);
         self.windows.shutdown();
+        if !crate::wm::finish_saves(PLACEMENTS_LIMIT) {
+            warn!("window_placements_not_written");
+        }
     }
 }
