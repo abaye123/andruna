@@ -1329,6 +1329,14 @@ impl WindowManager {
         }
     }
 
+    /// Takes the toasts of `package` away before their time.
+    pub fn cancel_toast(&self, package: &str) {
+        let g = self.toasts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = g.as_ref() {
+            p.remove_package(package);
+        }
+    }
+
     /// Where a toast of `package` goes now.
     fn toast_anchor(&self, package: &str) -> Anchor {
         let hwnd = self.window_of(package).and_then(|w| self.native_window(w));

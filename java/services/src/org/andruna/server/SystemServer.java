@@ -254,8 +254,13 @@ public final class SystemServer {
         control.addPackageListener(am.broadcasts()::forgetPackage);
         NotificationManagerService nms =
                 new NotificationManagerService(control, packages, am.intentSenders());
+        nms.start(new NotificationStore(new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "notifications.bin")),
+                authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
+                        Packages.USER, true));
         am.setNotifications(nms);
         control.addPackageListener(nms::forgetPackage);
+        control.addRemovalListener(nms::packageRemoved);
         s.put(NotificationManagerService.NAME, nms);
         AlarmManagerService alarms = new AlarmManagerService(control, packages);
         control.addPackageListener(alarms::forgetPackage);

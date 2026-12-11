@@ -6,15 +6,19 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.drawable.Icon;
 import android.os.Bundle;
 import android.util.Log;
 
 /**
- * Posts one notification the way apps do (ADR 0096): it creates a channel,
- * builds the notification with a small icon made from PNG data and a
- * content intent that opens {@link ThreadActivity}, and posts it with a
- * tag. crates/andruna-sysd/tests/notification.rs checks what sysd
+ * Posts notifications the way apps do (ADR 0096, 0200): one with a small
+ * icon made from PNG data, long text and a content intent that opens
+ * {@link ThreadActivity}; one with a vector icon from the resources and a
+ * progress bar; one with a picture and a large icon behind a content
+ * address; and an ongoing one. Started again after a restart of the system
+ * server, it reports what is left of its channels and cancels the first
+ * notification. crates/andruna-sysd/tests/notification.rs checks what sysd
  * publishes. The activity shows no window (Theme.NoDisplay) and finishes.
  */
 public class MainActivity extends Activity {
@@ -31,15 +35,17 @@ public class MainActivity extends Activity {
     };
 
     private static void step(String line) {
-        System.out.println("notify: " + line);
-        System.out.flush();
-        Log.i(TAG, line);
+        Log.w(TAG, "notify: " + line);
     }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         NotificationManager nm = getSystemService(NotificationManager.class);
+        if (new java.io.File(getFilesDir(), "posted").exists()) {
+            again(nm);
+            return;
+        }
         nm.createNotificationChannel(
                 new NotificationChannel("messages", "Messages", NotificationManager.IMPORTANCE_HIGH));
         step("enabled " + nm.areNotificationsEnabled() + ", channels "
@@ -51,10 +57,68 @@ public class MainActivity extends Activity {
                 .setSmallIcon(Icon.createWithData(PNG, 0, PNG.length))
                 .setContentTitle("Hello")
                 .setContentText("From Andruna")
+                .setStyle(new Notification.BigTextStyle().bigText("From Andruna, all of it"))
                 .setContentIntent(open)
                 .build();
         nm.notify("chat", 42, n);
         step("posted, active " + nm.getActiveNotifications().length);
+        more(nm);
+        nm.setNotificationDelegate("org.andruna.not.installed");
+        step("delegate " + nm.getNotificationDelegate());
+        nm.setNotificationDelegate(getPackageName());
+        step("delegate " + nm.getNotificationDelegate());
+        try {
+            new java.io.File(getFilesDir(), "posted").createNewFile();
+        } catch (java.io.IOException e) {
+            step("failed: " + e);
+        }
+        step("ready");
+    }
+
+    private void more(NotificationManager nm) {
+        nm.createNotificationChannel(
+                new NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW));
+        nm.notify(2, new Notification.Builder(this, "downloads")
+                .setSmallIcon(R.drawable.glyph)
+                .setColor(0xFF0055AA)
+                .setContentTitle("Copying")
+                .setContentText("3 of 7")
+                .setSubText("Files")
+                .setProgress(1000, 425, false)
+                .setOnlyAlertOnce(true)
+                .build());
+        Bitmap picture = Bitmap.createBitmap(800, 400, Bitmap.Config.ARGB_8888);
+        picture.eraseColor(0xFFFF8800);
+        nm.notify(3, new Notification.Builder(this, "messages")
+                .setSmallIcon(R.drawable.glyph)
+                .setLargeIcon(Icon.createWithContentUri("content://org.andruna.notify.icons/green"))
+                .setContentTitle("Photo")
+                .setStyle(new Notification.BigPictureStyle().bigPicture(picture))
+                .build());
+        nm.notify(5, new Notification.Builder(this, "downloads")
+                .setSmallIcon(R.drawable.glyph)
+                .setContentTitle("Working")
+                .setOngoing(true)
+                .setProgress(0, 0, true)
+                .build());
+    }
+
+    /** After a restart of the system server. */
+    private void again(NotificationManager nm) {
+        NotificationChannel messages = nm.getNotificationChannel("messages");
+        step("again: channels " + nm.getNotificationChannels().size() + ", messages "
+                + (messages == null ? "gone" : messages.getName() + " " + messages.getImportance())
+                + ", active " + nm.getActiveNotifications().length + ", delegate "
+                + nm.getNotificationDelegate());
+        // As Android: an app can lower a channel's importance, not raise it.
+        nm.createNotificationChannel(
+                new NotificationChannel("messages", "Chat", NotificationManager.IMPORTANCE_DEFAULT));
+        nm.createNotificationChannel(
+                new NotificationChannel("messages", "Chat", NotificationManager.IMPORTANCE_HIGH));
+        messages = nm.getNotificationChannel("messages");
+        step("again: now " + messages.getName() + " " + messages.getImportance());
+        nm.cancel("chat", 42);
+        step("ready");
     }
 
     @Override

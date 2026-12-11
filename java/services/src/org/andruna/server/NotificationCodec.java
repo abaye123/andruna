@@ -1,6 +1,7 @@
 package org.andruna.server;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 
 /**
  * The notification lines the system server writes on sysd's control
@@ -9,9 +10,10 @@ import java.nio.charset.StandardCharsets;
  * sysd's parser (crates/andruna-sysd/src/framework.rs) reads too.
  *
  * <pre>
- * notify &lt;package&gt; &lt;id&gt; &lt;tag&gt; &lt;channel&gt; &lt;importance&gt; &lt;activity&gt; &lt;title&gt; &lt;text&gt; &lt;icon&gt;
+ * notify &lt;package&gt; &lt;id&gt; &lt;tag&gt; &lt;channel&gt; &lt;importance&gt; &lt;activity&gt; &lt;title&gt; &lt;text&gt; [&lt;key&gt;=&lt;value&gt;]...
  * unnotify &lt;package&gt; &lt;id&gt; &lt;tag&gt;
  * toast &lt;package&gt; &lt;text&gt; &lt;duration ms&gt;
+ * toast-cancel &lt;package&gt;
  * </pre>
  *
  * <p>Words are separated by one space. {@code package} is a package name,
@@ -20,7 +22,9 @@ import java.nio.charset.StandardCharsets;
  * {@code activity} the content intent's activity class or {@code -}. The
  * free-text words ({@code tag}, {@code channel}, {@code title},
  * {@code text}) are their UTF-8 bytes in lower-case hex, {@code -} for an
- * empty one; {@code icon} is a PNG in hex or {@code -}.
+ * empty one. The pairs after them are there only when the notification has
+ * what they say ({@link Posted}'s fields); crates/andruna-sysd/src/notifications.rs
+ * lists them.
  */
 public final class NotificationCodec {
     /** Longest title, in UTF-8 bytes; longer ones are cut at a character. */
@@ -29,8 +33,10 @@ public final class NotificationCodec {
     public static final int MAX_TEXT = 4096;
     /** Longest tag and channel id, in UTF-8 bytes (beyond: not sent). */
     public static final int MAX_ID = 1024;
-    /** Largest icon PNG sent; a larger one is left out. */
-    public static final int MAX_ICON = 64 * 1024;
+    /** Largest icon image sent; a larger one is left out. */
+    public static final int MAX_ICON = 128 * 1024;
+    /** Largest picture sent; a larger one is left out. */
+    public static final int MAX_PICTURE = 256 * 1024;
 
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
@@ -46,10 +52,22 @@ public final class NotificationCodec {
         public final String activity;
         public final String title;
         public final String text;
-        public final byte[] iconPng;
+        /** The icons, from {@link #resourceIcon} or {@link #imageIcon}; null for none. */
+        public String smallIcon;
+        public String largeIcon;
+        /** Notification.color; 0 for none. */
+        public int color;
+        /** What the app shows beside its name, or null. */
+        public String subText;
+        /** The big picture, a PNG or JPEG, or null. */
+        public byte[] picture;
+        /** {@link NotificationText#progress}. */
+        public String progress;
+        /** Whether an update does not alert again (FLAG_ONLY_ALERT_ONCE). */
+        public boolean alertOnce;
 
         public Posted(String pkg, int id, String tag, String channel, int importance,
-                String activity, String title, String text, byte[] iconPng) {
+                String activity, String title, String text) {
             this.pkg = pkg;
             this.id = id;
             this.tag = tag;
@@ -58,7 +76,6 @@ public final class NotificationCodec {
             this.activity = activity;
             this.title = title;
             this.text = text;
-            this.iconPng = iconPng;
         }
     }
 
@@ -71,11 +88,45 @@ public final class NotificationCodec {
         b.append(Math.max(0, Math.min(5, p.importance))).append(' ');
         b.append(isClassName(p.activity) ? p.activity : "-").append(' ');
         b.append(word(p.title, MAX_TITLE)).append(' ');
-        b.append(word(p.text, MAX_TEXT)).append(' ');
-        byte[] icon = p.iconPng;
-        b.append(icon != null && icon.length > 0 && icon.length <= MAX_ICON && isPng(icon)
-                ? hex(icon) : "-");
+        b.append(word(p.text, MAX_TEXT));
+        if (p.smallIcon != null) {
+            b.append(" small=").append(p.smallIcon);
+        }
+        if (p.largeIcon != null) {
+            b.append(" large=").append(p.largeIcon);
+        }
+        if (p.color != 0) {
+            b.append(" color=").append(String.format(java.util.Locale.ROOT, "%08x", p.color));
+        }
+        if (p.subText != null && !p.subText.isEmpty()) {
+            b.append(" sub=").append(word(p.subText, MAX_TITLE));
+        }
+        if (p.picture != null && p.picture.length > 0 && p.picture.length <= MAX_PICTURE) {
+            b.append(" picture=").append(Base64.getEncoder().encodeToString(p.picture));
+        }
+        if (p.progress != null) {
+            b.append(" progress=").append(p.progress);
+        }
+        if (p.alertOnce) {
+            b.append(" once=1");
+        }
         return b.toString();
+    }
+
+    /** An icon that is a drawable resource of {@code pkg}, or null when it names none. */
+    public static String resourceIcon(String pkg, int id) {
+        return id != 0 && ("android".equals(pkg) || isPackageName(pkg))
+                ? String.format(java.util.Locale.ROOT, "res:%s:%08x", pkg, id) : null;
+    }
+
+    /**
+     * An icon that is an encoded image, or null for one that is missing or
+     * too large; {@code adaptive} when it has an adaptive icon's margins.
+     */
+    public static String imageIcon(byte[] image, boolean adaptive) {
+        return image != null && image.length > 0 && image.length <= MAX_ICON
+                ? (adaptive ? "adaptive:" : "img:") + Base64.getEncoder().encodeToString(image)
+                : null;
     }
 
     /** The {@code unnotify} line. */
@@ -86,6 +137,11 @@ public final class NotificationCodec {
     /** The {@code toast} line of a text toast shown for {@code durationMs}. */
     public static String toastLine(String pkg, String text, int durationMs) {
         return "toast " + pkg + " " + word(text, MAX_TEXT) + " " + Math.max(0, durationMs);
+    }
+
+    /** The line that takes the text toast of {@code pkg} away before its time. */
+    public static String toastCancelLine(String pkg) {
+        return "toast-cancel " + pkg;
     }
 
     /** Whether a package name can be written as one word. */
@@ -130,11 +186,6 @@ public final class NotificationCodec {
         return true;
     }
 
-    static boolean isPng(byte[] b) {
-        return b.length >= 8 && (b[0] & 0xff) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G'
-                && b[4] == 0x0d && b[5] == 0x0a && b[6] == 0x1a && b[7] == 0x0a;
-    }
-
     /** A free-text word: UTF-8 hex, cut to {@code max} bytes at a character; "-" when empty. */
     static String word(String s, int max) {
         if (s == null || s.isEmpty()) {
@@ -153,10 +204,6 @@ public final class NotificationCodec {
             return "-";
         }
         return hex(u, n);
-    }
-
-    static String hex(byte[] b) {
-        return hex(b, b.length);
     }
 
     private static String hex(byte[] b, int n) {

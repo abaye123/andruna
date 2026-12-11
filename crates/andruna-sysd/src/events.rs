@@ -15,6 +15,46 @@ use andruna_ipc::{Event, EventKind, Response};
 /// Events kept for clients that are behind.
 pub const CAPACITY: usize = 256;
 
+/// Most image bytes the kept events hold: beyond it, the oldest
+/// notifications lose their pictures and icons.
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Most bytes of events in one answer, below the protocol's frame
+/// (`andruna_ipc::MAX_FRAME`); the client asks again for the rest.
+const MAX_ANSWER: usize = 768 * 1024;
+
+fn image_bytes(e: &Event) -> usize {
+    match &e.kind {
+        EventKind::NotificationPosted(n) => n.icon_png.len() + n.picture.len(),
+        _ => 0,
+    }
+}
+
+/// About an event's size on the wire.
+fn size(e: &Event) -> usize {
+    128 + image_bytes(e)
+        + match &e.kind {
+            EventKind::NotificationPosted(n) => {
+                n.title.len() + n.text.len() + n.sub_text.len() + n.tag.len() + n.channel.len()
+            }
+            EventKind::AppCrashed { reason, .. } => reason.len(),
+            _ => 0,
+        }
+}
+
+/// The first of `events` that fit in an answer, at least one.
+fn first_that_fit<'a>(events: impl Iterator<Item = &'a Event>) -> Vec<Event> {
+    let mut total = 0;
+    events
+        .enumerate()
+        .take_while(|(i, e)| {
+            total += size(e);
+            *i == 0 || total <= MAX_ANSWER
+        })
+        .map(|(_, e)| e.clone())
+        .collect()
+}
+
 struct Ring {
     /// Sequence number of the next event; the first is 1.
     next_seq: u64,
@@ -75,6 +115,17 @@ impl Events {
             time_ms: now_ms(),
             kind,
         });
+        let mut images: usize = r.items.iter().map(image_bytes).sum();
+        for e in r.items.iter_mut() {
+            if images <= MAX_IMAGE_BYTES {
+                break;
+            }
+            images -= image_bytes(e);
+            if let EventKind::NotificationPosted(n) = &mut e.kind {
+                n.icon_png = Vec::new();
+                n.picture = Vec::new();
+            }
+        }
         self.changed.notify_all();
         seq
     }
@@ -105,7 +156,7 @@ impl Events {
         let after = if restarted { 0 } else { after };
         loop {
             let first_kept = r.items.front().map(|e| e.seq);
-            let events: Vec<Event> = r.items.iter().filter(|e| e.seq > after).cloned().collect();
+            let events = first_that_fit(r.items.iter().filter(|e| e.seq > after));
             let now = Instant::now();
             if !events.is_empty() || r.stopped || now >= deadline {
                 let missed = restarted && after == 0 && epoch != 0 && epoch != self.epoch
@@ -152,6 +203,51 @@ mod tests {
             } => (epoch, next, missed, events),
             other => panic!("{other:?}"),
         }
+    }
+
+    fn pictured(id: i32, picture: usize) -> EventKind {
+        EventKind::NotificationPosted(andruna_ipc::Notification {
+            package: "a.b".into(),
+            id,
+            tag: String::new(),
+            channel: String::new(),
+            title: String::new(),
+            text: String::new(),
+            importance: 3,
+            activity: String::new(),
+            icon_png: Vec::new(),
+            sub_text: String::new(),
+            picture: vec![1; picture],
+            progress: None,
+            alert_once: false,
+        })
+    }
+
+    /// Pictures neither make an answer longer than a frame nor fill sysd's
+    /// memory; no event is lost for them.
+    #[test]
+    fn pictures_are_bounded() {
+        let e = Events::new();
+        for id in 0..50 {
+            e.publish(pictured(id, 250 * 1024));
+        }
+        let (mut after, mut got, mut answers) = (0, Vec::new(), 0);
+        while got.len() < 50 {
+            let r = e.wait(e.epoch(), after, Duration::ZERO);
+            let Response::Events { next, events, .. } = &r else {
+                panic!("{r:?}");
+            };
+            assert!(!events.is_empty() && events.iter().map(size).sum::<usize>() <= MAX_ANSWER);
+            assert_eq!(*next, events.last().unwrap().seq);
+            after = *next;
+            got.extend(events.clone());
+            answers += 1;
+        }
+        assert!(answers > 10);
+        let kept: usize = got.iter().map(image_bytes).sum();
+        assert!(kept <= MAX_IMAGE_BYTES && kept > MAX_IMAGE_BYTES / 2);
+        assert_eq!(image_bytes(&got[0]), 0, "the oldest lost its picture");
+        assert_eq!(image_bytes(&got[49]), 250 * 1024);
     }
 
     #[test]

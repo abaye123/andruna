@@ -5,7 +5,9 @@
 //! against the same file. `ANDRUNA_BLESS=1 cargo test -p andruna-ipc --test
 //! golden_events` rewrites it after an intended change.
 
-use andruna_ipc::{ErrorCode, Event, EventKind, MissingFunction, Notification, Request, Response};
+use andruna_ipc::{
+    ErrorCode, Event, EventKind, MissingFunction, Notification, Progress, Request, Response,
+};
 
 fn requests() -> Vec<(&'static str, u32, Request)> {
     vec![
@@ -86,6 +88,10 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                             importance: 4,
                             activity: "com.example.chat.MainActivity".into(),
                             icon_png: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+                            sub_text: "dana@example.com".into(),
+                            picture: vec![0xFF, 0xD8, 0xFF, 0xE0],
+                            progress: Some(Progress::PerMille(425)),
+                            alert_once: true,
                         }),
                     },
                     Event {

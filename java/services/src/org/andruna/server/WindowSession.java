@@ -617,7 +617,16 @@ public final class WindowSession extends UnsupportedIWindowSession
         SurfaceControl sc = controlFor(s, s.child, attrs.format, surface.width(),
                 surface.height(), "AndrunaWindowSession.relayoutChild");
         outSurface.copyFrom(sc, "AndrunaWindowSession.relayoutChild");
-        if (s.input >= 0) {
+        // A window that takes neither touches nor keys (a toast) lets them
+        // through to the windows below: its channel is not placed.
+        boolean takesInput = (attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0
+                || (attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+        if (s.input >= 0 && !takesInput && s.inputFrame != null) {
+            mWindows.hideChildInput(s.packageName, s.input);
+            s.inputFrame = null;
+            s.inputFlags = 0;
+        }
+        if (s.input >= 0 && takesInput) {
             // Its input: the window's frame (without the surface insets).
             Rect inputFrame = new Rect(frame);
             inputFrame.offset(-w.left, -w.top);

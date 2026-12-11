@@ -272,6 +272,14 @@ internal static class TestWire
                             var icon = n.Icon?.Bytes ?? [];
                             U32((uint)icon.Length);
                             body.AddRange(icon);
+                            Str(n.SubText);
+                            var picture = n.Picture?.Bytes ?? [];
+                            U32((uint)picture.Length);
+                            body.AddRange(picture);
+                            var progress = n.Progress is null ? 0xFFFF : n.Progress.Value is { } part ? (int)Math.Round(part * 1000) : 0xFFFE;
+                            body.Add((byte)progress);
+                            body.Add((byte)(progress >> 8));
+                            body.Add(n.AlertOnce ? (byte)1 : (byte)0);
                             break;
                         case SysdEvent.NotificationRemoved r:
                             type = SysdWire.EventType.NotificationRemoved;

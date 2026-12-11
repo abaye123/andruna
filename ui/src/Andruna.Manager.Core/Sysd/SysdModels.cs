@@ -159,6 +159,17 @@ public sealed record PngImage(byte[] Bytes)
     public override int GetHashCode() => Bytes.Length;
 }
 
+/// <summary>A picture, a PNG or JPEG, compared by content.</summary>
+public sealed record PictureImage(byte[] Bytes)
+{
+    public bool Equals(PictureImage? other) => other is not null && Bytes.AsSpan().SequenceEqual(other.Bytes);
+
+    public override int GetHashCode() => Bytes.Length;
+}
+
+/// <summary>A notification's progress bar: the part done (0 to 1), or null for work of unknown length.</summary>
+public sealed record NotificationProgress(double? Value);
+
 /// <summary>An event from the sysd event stream (0x8010).</summary>
 public abstract record SysdEvent(ulong Seq, ulong TimeMs)
 {
@@ -166,10 +177,14 @@ public abstract record SysdEvent(ulong Seq, ulong TimeMs)
     /// An app posted or updated a notification (type 1). <paramref name="Importance"/>
     /// is the channel's (Android's IMPORTANCE_*, 3 when sysd did not send it),
     /// <paramref name="Activity"/> the activity the click opens (empty: the
-    /// launcher activity), <paramref name="Icon"/> the small icon (ADR 0096).
+    /// launcher activity), <paramref name="Icon"/> the logo drawn from its icons,
+    /// <paramref name="SubText"/> what the app shows beside its name, and
+    /// <paramref name="AlertOnce"/> whether an update stays quiet (ADR 0096,
+    /// 0200).
     /// </summary>
     public sealed record NotificationPosted(ulong Seq, ulong TimeMs, string Package, int Id, string Tag, string Channel, string Title, string Text,
-        byte Importance = NotificationPosted.DefaultImportance, string Activity = "", PngImage? Icon = null)
+        byte Importance = NotificationPosted.DefaultImportance, string Activity = "", PngImage? Icon = null,
+        string SubText = "", PictureImage? Picture = null, NotificationProgress? Progress = null, bool AlertOnce = false)
         : SysdEvent(Seq, TimeMs)
     {
         public const byte DefaultImportance = 3;

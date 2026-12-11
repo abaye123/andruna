@@ -224,7 +224,7 @@ pub enum Reply {
     /// The broker channel: opened, or the reason it was not.
     Broker(Result<(), String>),
     /// An app posted or updated a notification (ADR 0096).
-    Notify(andruna_ipc::Notification),
+    Notify(Box<crate::notifications::Posted>),
     /// An app cancelled a notification.
     Unnotify {
         package: String,
@@ -236,6 +236,11 @@ pub enum Reply {
         package: String,
         text: String,
         duration_ms: u32,
+    },
+    /// The text toast of `package` goes before its time (the app cancelled
+    /// it, or its process ended).
+    ToastCancel {
+        package: String,
     },
     /// One part of a view hierarchy dump (base64; none for a package
     /// without windows): `views <seq> <index> <count> <base64|->`.
@@ -278,7 +283,7 @@ pub enum Reply {
 }
 
 /// Standard base64 (with padding) as bytes.
-fn unbase64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn unbase64(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
             b'A'..=b'Z' => c - b'A',
@@ -322,49 +327,8 @@ fn unhex(w: &str) -> Option<Vec<u8>> {
 }
 
 /// A UTF-8 string of a hex word.
-fn unhex_str(w: &str) -> Option<String> {
+pub(crate) fn unhex_str(w: &str) -> Option<String> {
     String::from_utf8(unhex(w)?).ok()
-}
-
-/// Longest PNG a notify line may carry (NotificationCodec.MAX_ICON).
-pub const MAX_NOTIFICATION_ICON: usize = 64 * 1024;
-
-fn parse_notify<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<andruna_ipc::Notification> {
-    let package = w.next()?;
-    if !andruna_ipc::is_valid_package_name(package) {
-        return None;
-    }
-    let id = w.next()?.parse().ok()?;
-    let tag = unhex_str(w.next()?)?;
-    let channel = unhex_str(w.next()?)?;
-    let importance: u8 = w.next()?.parse().ok()?;
-    if importance > 5 {
-        return None;
-    }
-    let activity = match w.next()? {
-        "-" => String::new(),
-        a if andruna_ipc::is_valid_activity_name(a) && !a.starts_with('.') => a.to_string(),
-        _ => return None,
-    };
-    let title = unhex_str(w.next()?)?;
-    let text = unhex_str(w.next()?)?;
-    let icon_png = unhex(w.next()?)?;
-    if icon_png.len() > MAX_NOTIFICATION_ICON
-        || (!icon_png.is_empty() && !icon_png.starts_with(b"\x89PNG\r\n\x1a\n"))
-    {
-        return None;
-    }
-    Some(andruna_ipc::Notification {
-        package: package.to_string(),
-        id,
-        tag,
-        channel,
-        title,
-        text,
-        importance,
-        activity,
-        icon_png,
-    })
 }
 
 /// What the system server asks sysd for (handled outside its reader).
@@ -687,7 +651,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             package: w.next()?.to_string(),
             spec: parse_activity(&mut w)?,
         },
-        "notify" => Reply::Notify(parse_notify(&mut w)?),
+        "notify" => Reply::Notify(Box::new(crate::notifications::parse_posted(&mut w)?)),
         "media-session" => {
             let package = w.next()?;
             if !andruna_ipc::is_valid_package_name(package) {
@@ -738,6 +702,15 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 package: package.to_string(),
                 id: w.next()?.parse().ok()?,
                 tag: unhex_str(w.next()?)?,
+            }
+        }
+        "toast-cancel" => {
+            let package = w.next()?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            Reply::ToastCancel {
+                package: package.to_string(),
             }
         }
         "toast" => {
@@ -1102,13 +1075,14 @@ pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> ActivityApplied + S
 
 /// Receives the system server's notification events (ADR 0096): sysd
 /// publishes them to its event stream, which the manager shows.
-pub type NotificationHandler = Box<dyn Fn(andruna_ipc::EventKind) + Send + Sync>;
+pub type NotificationHandler = Box<dyn Fn(crate::notifications::Change) + Send + Sync>;
 /// Takes what the packages' media sessions show (ADR 0133).
 pub type MediaHandler = Box<dyn Fn(MediaUpdate) + Send + Sync>;
 
 /// Receives the system server's text toasts (package, text, duration in
 /// ms): shown as Android's toast bubble over the app's window (ADR 0096).
-pub type ToastHandler = Box<dyn Fn(&str, String, u32) + Send + Sync>;
+/// Without a text, the package's toast goes at once.
+pub type ToastHandler = Box<dyn Fn(&str, Option<String>, u32) + Send + Sync>;
 
 /// Starts an activity (package, full class name) for the system server: a
 /// pending intent of a package whose process is not running (ADR 0104).
@@ -1472,19 +1446,12 @@ impl SystemServer {
             }
             Reply::Notify(n) => {
                 drop(s);
-                crate::info!(
-                    "notification_posted",
-                    package = n.package,
-                    id = n.id,
-                    importance = n.importance
-                );
-                self.notification(andruna_ipc::EventKind::NotificationPosted(n));
+                self.notification(crate::notifications::Change::Posted(n));
                 return;
             }
             Reply::Unnotify { package, id, tag } => {
                 drop(s);
-                crate::info!("notification_removed", package = package, id = id);
-                self.notification(andruna_ipc::EventKind::NotificationRemoved { package, id, tag });
+                self.notification(crate::notifications::Change::Removed { package, id, tag });
                 return;
             }
             Reply::Toast {
@@ -1494,14 +1461,13 @@ impl SystemServer {
             } => {
                 drop(s);
                 crate::info!("toast", package = package, duration_ms = duration_ms);
-                if let Some(h) = self
-                    .on_toast
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                {
-                    h(&package, text, duration_ms);
-                }
+                self.toast(&package, Some(text), duration_ms);
+                return;
+            }
+            Reply::ToastCancel { package } => {
+                drop(s);
+                crate::info!("toast_cancelled", package = package);
+                self.toast(&package, None, 0);
                 return;
             }
             Reply::Start { package, activity } => {
@@ -1713,14 +1679,25 @@ impl SystemServer {
             .unwrap_or_else(|e| e.into_inner()) = Some(h);
     }
 
-    fn notification(&self, kind: andruna_ipc::EventKind) {
+    fn toast(&self, package: &str, text: Option<String>, duration_ms: u32) {
+        if let Some(h) = self
+            .on_toast
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            h(package, text, duration_ms);
+        }
+    }
+
+    fn notification(&self, change: crate::notifications::Change) {
         if let Some(h) = self
             .on_notification
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
         {
-            h(kind);
+            h(change);
         }
     }
 
