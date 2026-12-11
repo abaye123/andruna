@@ -1,7 +1,9 @@
 package org.andruna.server;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 
 /**
  * The notification lines the system server writes on sysd's control
@@ -38,9 +40,37 @@ public final class NotificationCodec {
     /** Largest picture sent; a larger one is left out. */
     public static final int MAX_PICTURE = 256 * 1024;
 
+    /** Most actions sent: Windows shows no more than five buttons. */
+    public static final int MAX_ACTIONS = 5;
+    /** Highest index of an action that is sent. */
+    public static final int MAX_ACTION_INDEX = 255;
+    /** Longest title of an action and label of its input, in UTF-8 bytes. */
+    public static final int MAX_ACTION_TEXT = 256;
+
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private NotificationCodec() {}
+
+    /** A button of a notification (ADR 0207). */
+    public static final class Action {
+        /** Its place in the app's list, which a press names. */
+        public final int index;
+        /**
+         * Tells it from another action the app puts at the same place in an
+         * update: a press for the old one must not send the new one.
+         */
+        public final int key;
+        public final String title;
+        /** The label of its text input, empty for one without; null for no input. */
+        public final String reply;
+
+        public Action(int index, String title, String reply) {
+            this.index = index;
+            this.title = title;
+            this.reply = reply;
+            this.key = 31 * title.hashCode() + (reply != null ? reply.hashCode() + 1 : 0);
+        }
+    }
 
     /** A posted notification, as sysd shows it. */
     public static final class Posted {
@@ -65,6 +95,8 @@ public final class NotificationCodec {
         public String progress;
         /** Whether an update does not alert again (FLAG_ONLY_ALERT_ONCE). */
         public boolean alertOnce;
+        /** Its buttons, in the order they are shown. */
+        public final List<Action> actions = new ArrayList<>();
 
         public Posted(String pkg, int id, String tag, String channel, int importance,
                 String activity, String title, String text) {
@@ -109,6 +141,14 @@ public final class NotificationCodec {
         }
         if (p.alertOnce) {
             b.append(" once=1");
+        }
+        for (int i = 0; i < p.actions.size() && i < MAX_ACTIONS; i++) {
+            Action a = p.actions.get(i);
+            b.append(String.format(java.util.Locale.ROOT, " action=%d:%08x:", a.index, a.key));
+            b.append(word(a.title, MAX_ACTION_TEXT));
+            if (a.reply != null) {
+                b.append(':').append(word(a.reply, MAX_ACTION_TEXT));
+            }
         }
         return b.toString();
     }

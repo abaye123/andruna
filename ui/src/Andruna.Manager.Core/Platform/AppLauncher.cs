@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text;
+using Andruna.Manager.Core.Events;
 
 namespace Andruna.Manager.Core.Platform;
 
@@ -14,6 +16,9 @@ public interface IAppLauncher
     /// colon. Returns as <see cref="TryOpen"/>.
     /// </summary>
     bool TryClick(string package, string notification, out string? error);
+
+    /// <summary>Passes on a press on a notification's button, with the text typed for it. Returns as <see cref="TryOpen"/>.</summary>
+    bool TryPress(NotificationPress press, out string? error);
 }
 
 /// <summary>
@@ -77,7 +82,18 @@ public sealed class LaunchExecutable(string directory, IReadOnlyList<string>? in
     public static IReadOnlyList<string> ClickTarget(string package, string notification) =>
         ["--notification", notification, package];
 
-    private bool TryRun(IReadOnlyList<string> target, out string? error)
+    public bool TryPress(NotificationPress press, out string? error) =>
+        TryRun(PressTarget(press), out error, press.Text);
+
+    /// <summary>
+    /// The arguments andruna-launch takes for a press on a notification's
+    /// button. The text goes to its standard input: other programs can read
+    /// a command line.
+    /// </summary>
+    public static IReadOnlyList<string> PressTarget(NotificationPress press) =>
+        ["--notification", press.Notification, "--action", press.Action, .. press.Text is null ? Array.Empty<string>() : ["--reply-stdin"], press.Package];
+
+    private bool TryRun(IReadOnlyList<string> target, out string? error, string? input = null)
     {
         if (!File.Exists(ExecutablePath))
         {
@@ -93,7 +109,19 @@ public sealed class LaunchExecutable(string directory, IReadOnlyList<string>? in
                 info.ArgumentList.Add(a);
             }
 
+            if (input is not null)
+            {
+                info.RedirectStandardInput = true;
+                info.StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+            }
+
             using var process = Process.Start(info);
+            if (input is not null)
+            {
+                using var text = process?.StandardInput;
+                text?.Write(input);
+            }
+
             error = process is null ? "the process did not start" : null;
             return process is not null;
         }

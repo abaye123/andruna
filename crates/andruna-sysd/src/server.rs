@@ -354,6 +354,41 @@ impl Context {
                     }
                 }
             }
+            Request::PressNotificationAction {
+                package,
+                id,
+                tag,
+                index,
+                key,
+                text,
+            } => {
+                let press = crate::framework::ActionPress {
+                    id,
+                    tag: &tag,
+                    index,
+                    key,
+                    text: &text,
+                };
+                match self
+                    .supervisor
+                    .press_notification_action(&package, &press, peer_pid)
+                {
+                    Ok((pid, already_running)) => Response::Started {
+                        pid,
+                        already_running,
+                    },
+                    Err(f) => {
+                        info!(
+                            "notification_action_refused",
+                            package = package,
+                            id = id,
+                            code = format!("{:?}", f.code),
+                            reason = f.message
+                        );
+                        Response::error(f.code, f.message)
+                    }
+                }
+            }
             Request::WaitTaskWindow {
                 package,
                 timeout_ms,

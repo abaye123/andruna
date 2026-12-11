@@ -39,6 +39,9 @@
 //! start-activity <package> <activity|-> user          the user opened the running package (its start
 //!                                                     screen, or that activity; ADR 0187)
 //! notification-click <package> <id> <tag hex|->       the user clicked that notification (ADR 0187)
+//! notification-action <package> <id> <tag hex|-> <index> <key> <locked|unlocked> <text hex|->
+//!                                                     the user pressed that button of it, with the
+//!                                                     text they typed (ADR 0207)
 //! process-exit <package> <pid> <seq> <code> <cause> <text|->
 //!                                                     an app process ended, and why (ADR 0187)
 //! window-opened <package> <pid> <activity|->          a running process got its window: launch
@@ -1055,12 +1058,42 @@ pub fn start_activity_line(package: &str, activity: Option<&str>) -> String {
 /// The control line saying the user clicked a notification of `package`;
 /// the tag is encoded as in the `notify` line.
 pub fn notification_click_line(package: &str, id: i32, tag: &str) -> String {
-    let tag = if tag.is_empty() {
+    format!("notification-click {package} {id} {}\n", hex_word(tag))
+}
+
+/// A free-text word of a line: its bytes in hex, `-` when empty.
+fn hex_word(s: &str) -> String {
+    if s.is_empty() {
         "-".to_string()
     } else {
-        crate::cacerts::hex(tag.as_bytes())
-    };
-    format!("notification-click {package} {id} {tag}\n")
+        crate::cacerts::hex(s.as_bytes())
+    }
+}
+
+/// A button of a notification the user pressed (ADR 0207).
+#[derive(Clone, Copy)]
+pub struct ActionPress<'a> {
+    pub id: i32,
+    pub tag: &'a str,
+    /// The action, as [`andruna_ipc::NotificationAction`] names it.
+    pub index: u8,
+    pub key: u32,
+    /// What the user typed for it, or empty. Never logged.
+    pub text: &'a str,
+}
+
+/// The control line saying the user pressed a button of a notification of
+/// `package`; `locked` when the Windows session is.
+pub fn notification_action_line(package: &str, p: &ActionPress<'_>, locked: bool) -> String {
+    format!(
+        "notification-action {package} {} {} {} {:08x} {} {}\n",
+        p.id,
+        hex_word(p.tag),
+        p.index,
+        p.key,
+        if locked { "locked" } else { "unlocked" },
+        hex_word(p.text)
+    )
 }
 
 /// `left top width height`, a non-empty frame.
@@ -1881,6 +1914,16 @@ impl SystemServer {
         self.send(&notification_click_line(package, id, tag))
     }
 
+    /// The user pressed a button of a notification of `package`.
+    pub fn notification_action(
+        &self,
+        package: &str,
+        press: &ActionPress<'_>,
+        locked: bool,
+    ) -> io::Result<()> {
+        self.send(&notification_action_line(package, press, locked))
+    }
+
     /// Describes a package (its uid, granted permissions, the permissions
     /// to show a rationale for and the special app accesses allowed).
     pub fn announce(
@@ -2319,6 +2362,26 @@ mod tests {
         assert_eq!(
             notification_click_line("org.example.app", 7, ""),
             "notification-click org.example.app 7 -\n"
+        );
+        let press = ActionPress {
+            id: -5,
+            tag: "t 1",
+            index: 2,
+            key: 0xab,
+            text: "a\nb",
+        };
+        assert_eq!(
+            notification_action_line("org.example.app", &press, false),
+            "notification-action org.example.app -5 742031 2 000000ab unlocked 610A62\n"
+        );
+        let press = ActionPress {
+            tag: "",
+            text: "",
+            ..press
+        };
+        assert_eq!(
+            notification_action_line("org.example.app", &press, true),
+            "notification-action org.example.app -5 - 2 000000ab locked -\n"
         );
     }
 

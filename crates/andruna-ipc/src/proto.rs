@@ -35,8 +35,8 @@ pub use dialogs::{
     FilePickerDialog, PermissionDialog, PickedDocument, PickerMode, choice,
 };
 pub use events::{
-    Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification, Progress,
-    is_valid_activity_name,
+    Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_NOTIFICATION_ACTIONS, MAX_WAIT_MS,
+    MissingFunction, Notification, NotificationAction, Progress, is_valid_activity_name,
 };
 pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 pub use install::{InstallProgress, InstallStage};
@@ -49,6 +49,10 @@ pub const PROTOCOL_VERSION: u16 = 1;
 
 /// Largest accepted payload (header + body) in bytes.
 pub const MAX_FRAME: usize = 1 << 20;
+
+/// Longest text typed into a notification that is passed on, in UTF-8
+/// bytes.
+pub const MAX_REPLY: usize = 32 * 1024;
 
 /// Size of the header that starts every payload.
 pub const HEADER_LEN: usize = 8;
@@ -128,6 +132,7 @@ mod kind {
     // 0x00A0..=0x00AF (responses 0x80A0..=0x80AF): what the user clicked
     // in the shell (ADR 0187).
     pub const CLICK_NOTIFICATION: u16 = 0x00A0;
+    pub const PRESS_NOTIFICATION_ACTION: u16 = 0x00A1;
 
     // 0x00B0..=0x00BF (responses 0x80B0..=0x80BF): what the user allowed
     // an app (ADR 0203). See proto/permissions.rs.
@@ -411,6 +416,21 @@ pub enum Request {
         package: String,
         id: i32,
         tag: String,
+    },
+    /// From the launcher: the user pressed the button of an action of the
+    /// package's notification `id` with `tag`, named as in its event
+    /// ([`NotificationAction`]). `text` is what they typed for it (at most
+    /// [`MAX_REPLY`] bytes), empty for an action that takes no text. The
+    /// action's intent is sent; when the notification or the action is not
+    /// known any more, the package is opened. Answered as
+    /// [`Request::ClickNotification`] (ADR 0207).
+    PressNotificationAction {
+        package: String,
+        id: i32,
+        tag: String,
+        index: u8,
+        key: u32,
+        text: String,
     },
     /// From the launcher: wait up to `timeout_ms` (at most
     /// [`MAX_WAIT_MS`]) until the package's task window shows. Answered
@@ -1206,6 +1226,23 @@ impl Request {
                 w.str(tag);
                 w
             }
+            Self::PressNotificationAction {
+                package,
+                id: notification,
+                tag,
+                index,
+                key,
+                text,
+            } => {
+                let mut w = Writer::new(kind::PRESS_NOTIFICATION_ACTION, id);
+                w.str(package);
+                w.i32(*notification);
+                w.str(tag);
+                w.u8(*index);
+                w.u32(*key);
+                w.str(text);
+                w
+            }
             Self::WaitTaskWindow {
                 package,
                 timeout_ms,
@@ -1374,6 +1411,14 @@ impl Request {
                 package: r.str()?,
                 id: r.i32()?,
                 tag: r.str()?,
+            },
+            kind::PRESS_NOTIFICATION_ACTION => Self::PressNotificationAction {
+                package: r.str()?,
+                id: r.i32()?,
+                tag: r.str()?,
+                index: r.u8()?,
+                key: r.u32()?,
+                text: r.str()?,
             },
             kind::WAIT_TASK_WINDOW => Self::WaitTaskWindow {
                 package: r.str()?,
@@ -1935,6 +1980,14 @@ mod tests {
                 package: "a.b".into(),
                 id: -42,
                 tag: "chat \u{5d0};".into(),
+            },
+            Request::PressNotificationAction {
+                package: "a.b".into(),
+                id: -42,
+                tag: "chat".into(),
+                index: 255,
+                key: 0xFFFF_0001,
+                text: "yes \u{5d0}\n".into(),
             },
             Request::WaitTaskWindow {
                 package: "a.b".into(),

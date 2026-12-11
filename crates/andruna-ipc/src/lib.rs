@@ -33,9 +33,10 @@ pub use pipe::{
 pub use proto::{
     AppLink, CameraSourceDialog, ChooserDialog, ChooserTarget, CompileStatus, CrashDialog, Dialog,
     DialogBody, ErrorCode, Event, EventKind, FilePickerDialog, InstallOutcome, InstallProgress,
-    InstallStage, LinkApp, LinkState, ManualLocation, MissingFunction, Notification,
-    PROTOCOL_VERSION, PackageDetails, PackageInfo, PermissionDialog, PermissionSetting,
-    PermissionState, PickedDocument, PickerMode, Progress, Request, Response, Status,
-    TaskWindowState, WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
+    InstallStage, LinkApp, LinkState, MAX_NOTIFICATION_ACTIONS, MAX_REPLY, ManualLocation,
+    MissingFunction, Notification, NotificationAction, PROTOCOL_VERSION, PackageDetails,
+    PackageInfo, PermissionDialog, PermissionSetting, PermissionState, PickedDocument, PickerMode,
+    Progress, Request, Response, Status, TaskWindowState, WindowsLocation, choice,
+    is_valid_activity_name, is_valid_package_name,
 };
 pub use sys::Sid;

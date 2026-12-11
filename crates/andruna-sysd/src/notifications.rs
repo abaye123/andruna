@@ -11,6 +11,9 @@
 //!     picture=<base64>  the big picture, a PNG or JPEG
 //!     progress=<n>      thousandths done, or `busy`
 //!     once=1            an update does not alert again
+//!     action=<index>:<key>:<title hex>[:<label hex>]
+//!                       a button, with the label of the text it takes
+//!                       (ADR 0207); one word per button
 //! unnotify <package> <id> <tag>
 //! ```
 //!
@@ -26,7 +29,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
-use andruna_ipc::{EventKind, Notification, Progress, is_valid_package_name};
+use andruna_ipc::{
+    EventKind, MAX_NOTIFICATION_ACTIONS, Notification, NotificationAction, Progress,
+    is_valid_package_name,
+};
 use andruna_pkg::icon::notification::{self as draw, Raster};
 
 use crate::framework::{unbase64, unhex_str};
@@ -133,6 +139,7 @@ pub(crate) fn parse_posted<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<
             picture: Vec::new(),
             progress: None,
             alert_once: false,
+            actions: Vec::new(),
         },
         small: None,
         large: None,
@@ -162,10 +169,28 @@ pub(crate) fn parse_posted<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<
                 };
             }
             "once" => n.alert_once = value == "1",
+            "action" if n.actions.len() < MAX_NOTIFICATION_ACTIONS => {
+                n.actions.extend(parse_action(value));
+            }
             _ => {}
         }
     }
     Some(p)
+}
+
+/// `<index>:<key>:<title>[:<label>]`; None for one without a title.
+fn parse_action(s: &str) -> Option<NotificationAction> {
+    let mut w = s.split(':');
+    let a = NotificationAction {
+        index: w.next()?.parse().ok()?,
+        key: u32::from_str_radix(w.next()?, 16).ok()?,
+        title: unhex_str(w.next()?).filter(|t| !t.is_empty())?,
+        reply: match w.next() {
+            Some(label) => Some(unhex_str(label)?),
+            None => None,
+        },
+    };
+    w.next().is_none().then_some(a)
 }
 
 fn is_picture(b: &[u8]) -> bool {
@@ -346,6 +371,26 @@ mod tests {
         assert_eq!((&p.small, &p.large, p.color), (&None, &None, 0));
         assert!(p.notification.picture.is_empty() && p.notification.sub_text.is_empty());
         assert!(p.notification.progress.is_none() && !p.notification.alert_once);
+        // A button that is not one leaves the others.
+        let p = posted(
+            "a.b 1 - - 3 - - - action=256:1:74 action=1:x:74 action=1:1:- action=1:1:74:7 \
+             action=1:1:74:-:- action=1:1:74:-",
+        )
+        .unwrap();
+        assert_eq!(
+            p.notification.actions,
+            [NotificationAction {
+                index: 1,
+                key: 1,
+                title: "t".into(),
+                reply: Some(String::new()),
+            }]
+        );
+        let many = format!("a.b 1 - - 3 - - -{}", " action=1:1:74".repeat(9));
+        assert_eq!(
+            posted(&many).unwrap().notification.actions.len(),
+            MAX_NOTIFICATION_ACTIONS
+        );
         // A word that is no pair is not this format.
         assert!(posted("a.b 1 - - 3 - 74 78 x").is_none());
         assert_eq!(IconSource::parse("res:a.b:0"), None);

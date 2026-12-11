@@ -1207,16 +1207,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   older target it is counted as missing). Proper: a top-level window for
   such a toast, like the text bubble's.
   (java/services/src/org/andruna/server/NotificationManagerService.java)
-- **Notification actions and inline reply** (ADR 0200) - the buttons and
-  the reply field of a notification are not shown, because a press could
-  not reach the app: the click transport of ADR 0187 carries the content
-  intent only. Proper: the actions' titles and reply labels in the
-  notification's line and event, Windows buttons and a text box in the
-  manager, and the pressed action's index and text back on the click's
-  path, sent as the action's PendingIntent with
-  `RemoteInput.addResultsToIntent`.
-  (java/services/src/org/andruna/server/NotificationLine.java,
-  ui/src/Andruna.Manager/Notifications/ToastPresenter.cs)
 - **A dismissed notification stays active for the app** (ADR 0200) - when
   the user dismisses a notification in Windows, the app's `deleteIntent`
   is not sent and `getActiveNotifications` still lists it. Windows reports
@@ -1251,8 +1241,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **A click on a notification from before a restart** - the active
   notifications live in memory: a click on a Windows notification from
   before the system server restarted opens the app, without the content
-  intent. Proper: keep what a click needs with the notification, as far as
-  its PendingIntent can be made again. (ADR 0187 stage 3)
+  intent. A press on one of its buttons does the same, and a typed reply is
+  lost (ADR 0207). Proper: keep what a click needs with the notification, as
+  far as its PendingIntent can be made again. (ADR 0187 stage 3)
 - **Pipes between apps** - a pipe or socket pair lives inside one process,
   and Binder refuses to pass one (ADR 0025), so a provider that answers
   with a pipe (`ContentProvider.openPipeHelper`,

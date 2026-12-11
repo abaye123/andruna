@@ -281,6 +281,16 @@ internal static class TestWire
                             body.Add((byte)progress);
                             body.Add((byte)(progress >> 8));
                             body.Add(n.AlertOnce ? (byte)1 : (byte)0);
+                            body.Add((byte)n.Actions.Count);
+                            foreach (var a in n.Actions)
+                            {
+                                body.Add(a.Index);
+                                U32(a.Key);
+                                Str(a.Title);
+                                body.Add(a.Reply is null ? (byte)0 : (byte)1);
+                                Str(a.Reply ?? string.Empty);
+                            }
+
                             break;
                         case SysdEvent.NotificationRemoved r:
                             type = SysdWire.EventType.NotificationRemoved;

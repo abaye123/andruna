@@ -17,7 +17,30 @@ namespace Andruna.Manager.Core.Events;
 /// <paramref name="Quiet"/> goes to the notification center without popping
 /// up: an update the app does not want to alert again.</remarks>
 public sealed record ToastRequest(string Tag, string Group, string Title, string Text, string Attribution, string Arguments,
-    PngImage? Icon = null, bool Silent = false, PictureImage? Picture = null, NotificationProgress? Progress = null, bool Quiet = false);
+    PngImage? Icon = null, bool Silent = false, PictureImage? Picture = null, NotificationProgress? Progress = null, bool Quiet = false)
+{
+    /// <summary>Its buttons, at most <see cref="NotificationBridge.MaxActions"/>.</summary>
+    public ValueList<ToastAction> Actions { get; init; } = ValueList<ToastAction>.Empty;
+}
+
+/// <summary>
+/// A button of a toast: its title, the arguments of a press, and for one
+/// that takes a text the id and the placeholder of its text box.
+/// </summary>
+public sealed record ToastAction(string Title, string Arguments, string? InputId = null, string Placeholder = "");
+
+/// <summary>
+/// A press on a notification's button (ADR 0207): the notification and the
+/// action as andruna-launch takes them, and the text the user typed, null
+/// for an action that takes none.
+/// </summary>
+public sealed record NotificationPress(string Package, int Id, string TagHex, string Action, string? Text)
+{
+    public string Notification => NotificationBridge.Target(Id, TagHex);
+
+    /// <summary>Whether there is something to send: an empty reply is none, as on Android.</summary>
+    public bool Complete => Text != string.Empty;
+}
 
 /// <summary>Shows and removes Windows app notifications (the Windows App SDK in the app, a recorder in tests).</summary>
 public interface IToastPresenter
@@ -90,22 +113,19 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
                     return;
                 }
 
-                var label = labelOf(n.Package) ?? n.Package;
-                Post(n, new ToastRequest(
-                    TagFor(n.Id, n.Tag),
-                    GroupFor(n.Package),
-                    string.IsNullOrWhiteSpace(n.Title) ? label : n.Title,
-                    n.Text,
-                    string.IsNullOrWhiteSpace(n.SubText) ? label : $"{label} \u00B7 {n.SubText}",
-                    ClickArguments(n.Package, n.Id, n.Tag),
-                    n.Icon,
-                    Silent: n.Importance <= LowImportance,
-                    n.Picture,
-                    n.Progress));
+                lock (_shown)
+                {
+                    Post(n, Request(n, labelOf(n.Package) ?? n.Package));
+                }
+
                 break;
             case SysdEvent.NotificationRemoved r:
-                _shown.Remove((TagFor(r.Id, r.Tag), GroupFor(r.Package)));
-                toasts.Remove(TagFor(r.Id, r.Tag), GroupFor(r.Package));
+                lock (_shown)
+                {
+                    _shown.Remove((TagFor(r.Id, r.Tag), GroupFor(r.Package)));
+                    toasts.Remove(TagFor(r.Id, r.Tag), GroupFor(r.Package));
+                }
+
                 break;
             case SysdEvent.AppCrashed c when CrashesFromEvents:
                 crashes.ShowCrash(Explain(c, labelOf(c.Package) ?? c.Package, strings));
@@ -133,6 +153,137 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
                 break;
         }
     }
+
+    /// <summary>
+    /// The toast of a notification. All text in it is the app's: it is
+    /// cleaned and cut so that Windows takes the toast, the buttons' part
+    /// first, and a button that would leave too little for the text is left
+    /// out.
+    /// </summary>
+    private static ToastRequest Request(SysdEvent.NotificationPosted n, string label)
+    {
+        var attribution = ToastText.Line(string.IsNullOrWhiteSpace(n.SubText) ? label : $"{label} \u00B7 {n.SubText}", 200);
+        var arguments = ClickArguments(n.Package, n.Id, n.Tag);
+        var left = ToastText.Budget - ToastText.Cost(attribution) - ToastText.Cost(arguments);
+        var actions = new List<ToastAction>();
+        foreach (var a in n.Actions.Take(MaxActions))
+        {
+            if (PressArguments(n.Package, n.Id, n.Tag, a) is not { } press)
+            {
+                break;
+            }
+
+            var title = ToastText.Line(a.Title, MaxActionText);
+            var action = a.Reply is null
+                ? new ToastAction(title, press)
+                : new ToastAction(title, press, InputOf(a.Index), ToastText.Line(string.IsNullOrWhiteSpace(a.Reply) ? a.Title : a.Reply, MaxActionText));
+            var cost = ActionMarkup + ToastText.Cost(action.Title) + ToastText.Cost(press) + ToastText.Cost(action.Placeholder);
+            if (left - cost < MinText)
+            {
+                break;
+            }
+
+            left -= cost;
+            actions.Add(action);
+        }
+
+        var heading = ToastText.Clean(string.IsNullOrWhiteSpace(n.Title) ? label : n.Title, MinText / 2);
+        return new ToastRequest(
+            TagFor(n.Id, n.Tag),
+            GroupFor(n.Package),
+            heading,
+            ToastText.Clean(n.Text, left - ToastText.Cost(heading)),
+            attribution,
+            arguments,
+            n.Icon,
+            Silent: n.Importance <= LowImportance,
+            n.Picture,
+            n.Progress)
+        {
+            Actions = new([.. actions]),
+        };
+    }
+
+    /// <summary>Most buttons of a Windows notification.</summary>
+    public const int MaxActions = 5;
+
+    /// <summary>Longest title of a button and placeholder of its text box, escaped.</summary>
+    private const int MaxActionText = 120;
+
+    /// <summary>What the buttons leave for the title and the text.</summary>
+    private const int MinText = 800;
+
+    /// <summary>The markup of a button and its text box, without the app's texts and the arguments.</summary>
+    private const int ActionMarkup = 160;
+
+    /// <summary>
+    /// Puts the notification of <paramref name="press"/> back, without
+    /// popping up: Windows takes a notification away when one of its buttons
+    /// is pressed, and Android leaves it until the app changes or cancels it.
+    /// Called before the press is sent, so that the app's answer comes later.
+    /// </summary>
+    public void Restore(NotificationPress press)
+    {
+        var tag = Encoding.UTF8.GetString(Convert.FromHexString(press.TagHex));
+        lock (_shown)
+        {
+            if (_shown.TryGetValue((TagFor(press.Id, tag), GroupFor(press.Package)), out var toast))
+            {
+                toasts.Show(toast with { Quiet = true });
+            }
+        }
+    }
+
+    /// <summary>The id of the text box of the action <paramref name="index"/>.</summary>
+    private static string InputOf(byte index) => string.Create(CultureInfo.InvariantCulture, $"reply{index}");
+
+    /// <summary>The arguments of a press on a button, or null when the notification's tag is too long for one.</summary>
+    public static string? PressArguments(string package, int id, string tag, NotificationAction action)
+    {
+        var hex = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(tag));
+        return hex.Length > MaxTagHex
+            ? null
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"action=press;package={package};id={id}{(hex.Length > 0 ? ";tag=" : string.Empty)}{hex};index={action.Index};key={action.Key:x8}{(action.Reply is null ? string.Empty : ";text=1")}");
+    }
+
+    /// <summary>
+    /// The press that a toast's arguments and the text of its boxes say, or
+    /// null for other arguments.
+    /// </summary>
+    public static NotificationPress? PressedAction(string arguments, IReadOnlyDictionary<string, string> input)
+    {
+        var values = Arguments(arguments);
+        if (values.GetValueOrDefault("action") != "press"
+            || !values.TryGetValue("package", out var package) || !PackageNames.IsValid(package)
+            || NotificationOf(values) is not var (id, tag)
+            || !byte.TryParse(values.GetValueOrDefault("index"), NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+            || !uint.TryParse(values.GetValueOrDefault("key"), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var key))
+        {
+            return null;
+        }
+
+        return new NotificationPress(
+            package,
+            id,
+            tag,
+            string.Create(CultureInfo.InvariantCulture, $"{index}:{key:x8}"),
+            values.ContainsKey("text") ? input.GetValueOrDefault(InputOf(index), string.Empty) : null);
+    }
+
+    private static (int Id, string TagHex)? NotificationOf(Dictionary<string, string> values)
+    {
+        var tag = values.GetValueOrDefault("tag", string.Empty);
+        return int.TryParse(values.GetValueOrDefault("id"), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id)
+            && tag.Length % 2 == 0 && tag.All(char.IsAsciiHexDigit)
+            ? (id, tag)
+            : null;
+    }
+
+    /// <summary>A notification as andruna-launch takes it: its id, and its tag in hex after a colon.</summary>
+    public static string Target(int id, string tagHex) =>
+        string.Create(CultureInfo.InvariantCulture, $"{id}{(tagHex.Length > 0 ? ":" : string.Empty)}{tagHex}");
 
     /// <summary>The tag of an app's microphone notification (never an Android notification's: those are "id:tag").</summary>
     public const string MicrophoneTag = "andruna:microphone";
@@ -176,12 +327,7 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             return null;
         }
 
-        var values = Arguments(arguments);
-        var tag = values.GetValueOrDefault("tag", string.Empty);
-        return int.TryParse(values.GetValueOrDefault("id"), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id)
-            && tag.Length % 2 == 0 && tag.All(char.IsAsciiHexDigit)
-            ? (package, string.Create(CultureInfo.InvariantCulture, $"{id}{(tag.Length > 0 ? ":" : string.Empty)}{tag}"))
-            : (package, null);
+        return (package, NotificationOf(Arguments(arguments)) is var (id, tag) ? Target(id, tag) : null);
     }
 
     private static Dictionary<string, string> Arguments(string arguments) =>
