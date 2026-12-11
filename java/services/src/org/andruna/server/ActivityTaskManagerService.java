@@ -460,6 +460,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 Slog.i(TAG, intent.getAction() + " from " + callingPackage + " started "
                         + a.packageName + "/" + a.name);
             } else {
+                ActivityRecord waits = resultTo != null && requestCode >= 0 ? record(resultTo)
+                        : null;
+                if (UriHandoff.addAccount(this, choice, new BrokerCodec.Caller(uid,
+                        source.component.getPackageName()), source,
+                        waits != null && waits.uid == uid ? waits : null, resultWho,
+                        requestCode)) {
+                    return ActivityManager.START_SUCCESS;
+                }
                 // From before the handler opens: it may take the focus
                 // before sysd answers.
                 Lifecycle.Handoff handoff = new Lifecycle.Handoff();

@@ -8,3 +8,12 @@ chrome_back = Back
 chrome_back_tip = Back (Alt+Left arrow)
 chrome_location = Location in use
 chrome_location_tip = {app} is using your location. Click to choose a location by hand.
+# An app opened a settings page every Android device has, for access that
+# Andruna does not give (ADR 0202).
+settings_unknown_sources = This app asks to install other apps. Apps cannot do that in Andruna: save the APK file and open it in Windows.
+settings_battery = Andruna does not limit apps to save battery, so there is nothing to allow.
+settings_usage_access = This app asks to see which apps you use. Andruna does not support that.
+settings_notification_access = This app asks for access to the notifications of other apps. Andruna does not support that.
+settings_exact_alarm = This app asks to set exact alarms. Andruna cannot allow that yet.
+settings_account_exists = A Google account is signed in already. To use another one, sign out in Andruna first.
+settings_account_failed = The Google sign-in did not succeed. Andruna shows the reason on its Google page.

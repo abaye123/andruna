@@ -946,6 +946,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   through sysd's package record and a new `package` line; these
   activities answered in `resolveIntent`. (PermissionRequests,
   andruna-pkg `RuntimeState::allowed_ops`)
+- **An app cannot copy its own window** - `PixelCopy` of a window ends with
+  `ERROR_SOURCE_NO_DATA`: the window draws into a swap chain of ANGLE that
+  hands out no buffers, so there is no last queued buffer to read (issue 81).
+  Screenshots an app makes of itself and session recorders get no picture.
+  A `SurfaceView` or `TextureView` on a buffer queue is not affected. Proper:
+  keep the last presented frame of the swap chain readable and answer
+  `NATIVE_WINDOW_GET_LAST_QUEUED_BUFFER2` with a hardware buffer of it.
+  (andruna-gles `native_window`)
+- **Access that Andruna only explains** (ADR 0202) - battery optimization,
+  usage access, notification listeners, Do Not Disturb access, exact alarms
+  and installs by apps have no switch: the user reads a sentence. Proper:
+  each as a special app access on the manager's page of the app, once there
+  is something behind it. (andruna-sysd `uri::settings_notice`)
 - **An app's details page is Windows' list of apps** (ADR 0186) -
   `APPLICATION_DETAILS_SETTINGS` opens Windows' installed apps and
   `APP_NOTIFICATION_SETTINGS` its notification page, neither at the app,

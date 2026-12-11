@@ -1434,6 +1434,51 @@ impl Supervisor {
         &self.uri_handoff
     }
 
+    /// Andruna's own answers to settings intents (ADR 0202).
+    fn settings_screens(self: &Arc<Self>) -> crate::uri::Screens {
+        let (a, b, c) = (
+            Arc::downgrade(self),
+            Arc::downgrade(self),
+            Arc::downgrade(self),
+        );
+        crate::uri::Screens {
+            can_add_account: Box::new(move || {
+                a.upgrade().is_some_and(|s| s.google().can_sign_in())
+            }),
+            add_account: Box::new(move |package| {
+                use andruna_ipc::proto::SignInOutcome;
+                let Some(s) = b.upgrade() else {
+                    return false;
+                };
+                // One Google account at a time.
+                if s.google().has_account() {
+                    s.settings_notice(package, "settings_account_exists");
+                    return false;
+                }
+                match s.google().sign_in_and_wait() {
+                    SignInOutcome::SignedIn => true,
+                    SignInOutcome::Cancelled => false,
+                    _ => {
+                        s.settings_notice(package, "settings_account_failed");
+                        false
+                    }
+                }
+            }),
+            notice: Box::new(move |package, key| {
+                if let Some(s) = c.upgrade() {
+                    s.settings_notice(package, key);
+                }
+            }),
+        }
+    }
+
+    /// A text of sysd's over the window of `package`, long enough to read.
+    fn settings_notice(&self, package: &str, key: &str) {
+        let text = crate::l10n::text(crate::l10n::Lang::current(), key, &[]);
+        self.windows
+            .show_toast(package, text, Duration::from_secs(6));
+    }
+
     /// The Google account, its tokens and the tier (ADR 0181, ADR 0182).
     pub fn google(self: &Arc<Self>) -> &Arc<crate::gms::GoogleServices> {
         self.google.get_or_init(|| {
@@ -1641,6 +1686,8 @@ impl Supervisor {
     /// The services of the broker channel to the system server.
     pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
         let me = Arc::downgrade(self);
+        self.uri_handoff
+            .set_default_screens(self.settings_screens());
         Arc::new(
             Broker::new(self.clipboard().clone(), self.documents.clone())
                 .with_keystore(self.keystore.clone())

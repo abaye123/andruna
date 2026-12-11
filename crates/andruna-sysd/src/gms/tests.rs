@@ -552,6 +552,38 @@ fn the_shipped_authenticator_is_microg_signed_by_the_pinned_key() {
 }
 
 #[test]
+fn an_apps_sign_in_waits_for_its_end() {
+    let f = fixture_off("app-waits");
+    assert!(!f.google.can_sign_in());
+    assert_eq!(f.google.sign_in_and_wait(), SignInOutcome::Unavailable);
+    let page = Arc::new(Page::default());
+    f.google.set_driver(page.clone());
+    assert!(f.google.can_sign_in());
+    let waits = |end: &(dyn Fn() + Sync)| {
+        std::thread::scope(|s| {
+            let t = s.spawn(|| f.google.sign_in_and_wait());
+            let until = Instant::now() + Duration::from_secs(10);
+            while f.google.state().sign_in != SignInState::Running {
+                assert!(Instant::now() < until, "no sign-in started");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!t.is_finished());
+            end();
+            t.join().unwrap()
+        })
+    };
+    let outcome = waits(&|| f.google.sign_in_closed(None));
+    assert_eq!(outcome, SignInOutcome::Cancelled);
+    assert!(!f.google.has_account());
+    let outcome = waits(&|| {
+        add(&f.google).unwrap();
+    });
+    assert_eq!(outcome, SignInOutcome::SignedIn);
+    assert!(f.google.has_account());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
 fn a_cancelled_sign_in_leaves_microg_off_when_the_user_turned_it_off() {
     let f = fixture_off("cancel");
     // No page: sign-in is unavailable, honestly.
