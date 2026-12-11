@@ -98,6 +98,7 @@ mod kind {
     pub const PASSKEY: u16 = 0x0373;
     pub const PASSKEY_CANCEL: u16 = 0x0374;
     pub const ACCOUNT: u16 = 0x037A;
+    pub const PASSWORDS: u16 = 0x037B;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -116,12 +117,14 @@ mod kind {
     pub const PASSKEY_REPLY: u16 = 0x0393;
     pub const ACCOUNT_REPLY: u16 = 0x0394;
     pub const CHOSEN: u16 = 0x0395;
+    pub const PASSWORDS_REPLY: u16 = 0x0396;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
     pub const BLUETOOTH_EVENT: u16 = 0x03C1;
     pub const LOCATION_CHANGED: u16 = 0x03C2;
     pub const ACCOUNTS_CHANGED: u16 = 0x03C4;
+    pub const PASSWORDS_CHANGED: u16 = 0x03C5;
 }
 
 /// Why a message could not be decoded.
@@ -567,6 +570,10 @@ pub enum Call {
     /// may not do it. The request may carry a token: it is a [`Secret`],
     /// never shown by `Debug`.
     Account { caller: Caller, request: Secret },
+    /// What the `autofill` service asks about the caller's sign-in form
+    /// (ADR 0208): `request` is a [`crate::passwords::Request`]; answered
+    /// with [`Reply::Passwords`], an offer once the user chose.
+    Passwords { caller: Caller, request: Secret },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -675,6 +682,8 @@ pub enum Reply {
     },
     /// An [`crate::account::Response`].
     Account(Secret),
+    /// A [`crate::passwords::Response`].
+    Passwords(Secret),
     Error {
         code: ErrorCode,
         message: String,
@@ -708,6 +717,9 @@ pub enum Notice {
     /// server (the user signed out in the management app, ADR 0181): the
     /// account manager tells the apps (`LOGIN_ACCOUNTS_CHANGED`).
     AccountsChanged,
+    /// The user switched saved passwords on or off (ADR 0208): the
+    /// `autofill` service asks again and tells the apps that run.
+    PasswordsChanged,
 }
 
 /// Anything on the channel.
@@ -1199,6 +1211,11 @@ impl Message {
                     w.bytes(request.expose());
                     kind::ACCOUNT
                 }
+                Call::Passwords { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request.expose());
+                    kind::PASSWORDS
+                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -1299,6 +1316,10 @@ impl Message {
                     w.bytes(b.expose());
                     kind::ACCOUNT_REPLY
                 }
+                Reply::Passwords(b) => {
+                    w.bytes(b.expose());
+                    kind::PASSWORDS_REPLY
+                }
                 Reply::Error { code, message } => {
                     w.u16(code.to_u16());
                     w.str(message);
@@ -1321,6 +1342,7 @@ impl Message {
                 kind::LOCATION_CHANGED
             }
             Message::Notice(Notice::AccountsChanged) => kind::ACCOUNTS_CHANGED,
+            Message::Notice(Notice::PasswordsChanged) => kind::PASSWORDS_CHANGED,
         };
         (k, w.0)
     }
@@ -1510,6 +1532,12 @@ impl Message {
             }),
             kind::ACCOUNT_REPLY => Message::Reply(Reply::Account(Secret::new(r.bytes()?))),
             kind::ACCOUNTS_CHANGED => Message::Notice(Notice::AccountsChanged),
+            kind::PASSWORDS => Message::Call(Call::Passwords {
+                caller: r.caller()?,
+                request: Secret::new(r.bytes()?),
+            }),
+            kind::PASSWORDS_REPLY => Message::Reply(Reply::Passwords(Secret::new(r.bytes()?))),
+            kind::PASSWORDS_CHANGED => Message::Notice(Notice::PasswordsChanged),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::LOCATION_CHANGED => {
                 Message::Notice(Notice::LocationChanged { package: r.str()? })

@@ -34,6 +34,14 @@
 //!
 //! A chooser (type 5, ADR 0187) asks which app takes what an app opens or
 //! shares.
+//!
+//! A sign-in offer (type 6, ADR 0208) is the list under a sign-in field of
+//! an app: user names only, at a place on the screen sysd worked out from
+//! the app's window. It is a window that does not take the foreground or
+//! the keyboard. A question to save a sign-in (type 7) follows a form. Both
+//! carry user names: their `Debug` does not show them.
+
+use std::fmt;
 
 use super::location::WindowsLocation;
 use super::{DecodeError, Reader, Writer};
@@ -44,6 +52,8 @@ mod dialog_type {
     pub const FILE_PICKER: u16 = 3;
     pub const CAMERA_SOURCE: u16 = 4;
     pub const CHOOSER: u16 = 5;
+    pub const SIGN_IN_OFFER: u16 = 6;
+    pub const SAVE_PASSWORD: u16 = 7;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -75,6 +85,16 @@ pub mod choice {
     pub const CAMERA_CHOOSE_IMAGE: u16 = 2;
     /// Chooser: added to the target's number for "Always".
     pub const CHOOSER_ALWAYS: u16 = 0x8000;
+
+    /// Save password: "Save" or "Update".
+    pub const PASSWORD_SAVE: u16 = 1;
+    /// Save password: "Never for this app". Closing it is "Not now".
+    pub const PASSWORD_NEVER: u16 = 2;
+
+    /// Sign-in offer: the user name `index` (its number is one more).
+    pub fn sign_in(index: u16) -> u16 {
+        index + 1
+    }
 
     /// Chooser: the target `index` (its number is one more).
     pub fn chooser_target(index: u16) -> u16 {
@@ -236,6 +256,52 @@ impl ChooserDialog {
     }
 }
 
+/// The saved sign-ins of an app, under one of its fields (type 6, ADR
+/// 0208). Answered with [`choice::sign_in`] or [`choice::DISMISSED`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct SignInOfferDialog {
+    /// Where the list goes, in physical pixels of the screen.
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    /// The field is laid out from right to left.
+    pub rtl: bool,
+    /// One per sign-in, in the order offered; one may be empty (a password
+    /// saved without a user name).
+    pub users: Vec<String>,
+}
+
+impl fmt::Debug for SignInOfferDialog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignInOfferDialog")
+            .field("left", &self.left)
+            .field("top", &self.top)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether to save what the user signed in with (type 7, ADR 0208).
+/// Answered with [`choice::PASSWORD_SAVE`], [`choice::PASSWORD_NEVER`] or
+/// [`choice::DISMISSED`] ("Not now").
+#[derive(Clone, PartialEq, Eq)]
+pub struct SavePasswordDialog {
+    /// Empty when the form had no user name.
+    pub user: String,
+    /// The app has a sign-in with this user name and another password.
+    pub update: bool,
+}
+
+impl fmt::Debug for SavePasswordDialog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SavePasswordDialog")
+            .field("update", &self.update)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -249,6 +315,10 @@ pub enum DialogBody {
     CameraSource(CameraSourceDialog),
     /// Type 5.
     Chooser(ChooserDialog),
+    /// Type 6.
+    SignInOffer(SignInOfferDialog),
+    /// Type 7.
+    SavePassword(SavePasswordDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -269,6 +339,11 @@ impl DialogBody {
                 choice::DISMISSED | choice::CAMERA_USE | choice::CAMERA_CHOOSE_IMAGE
             ),
             Self::Chooser(d) => c == choice::DISMISSED || d.chosen(c).is_some(),
+            Self::SignInOffer(d) => usize::from(c) <= d.users.len(),
+            Self::SavePassword(_) => matches!(
+                c,
+                choice::DISMISSED | choice::PASSWORD_SAVE | choice::PASSWORD_NEVER
+            ),
             Self::Unknown(_) => c == choice::DISMISSED,
         }
     }
@@ -334,6 +409,20 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             }
             dialog_type::CHOOSER
         }
+        DialogBody::SignInOffer(o) => {
+            body.i32(o.left);
+            body.i32(o.top);
+            body.u32(o.width);
+            body.u32(o.height);
+            body.u8(u8::from(o.rtl));
+            body.strs(&o.users);
+            dialog_type::SIGN_IN_OFFER
+        }
+        DialogBody::SavePassword(s) => {
+            body.str(&s.user);
+            body.u8(u8::from(s.update));
+            dialog_type::SAVE_PASSWORD
+        }
         // Never produced by a server; written with an empty body.
         DialogBody::Unknown(t) => *t,
     };
@@ -395,6 +484,18 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
                 offer_always,
             })
         }
+        dialog_type::SIGN_IN_OFFER => DialogBody::SignInOffer(SignInOfferDialog {
+            left: b.i32()?,
+            top: b.i32()?,
+            width: b.u32()?,
+            height: b.u32()?,
+            rtl: b.bool()?,
+            users: b.strs()?,
+        }),
+        dialog_type::SAVE_PASSWORD => DialogBody::SavePassword(SavePasswordDialog {
+            user: b.str()?,
+            update: b.bool()?,
+        }),
         t => {
             b.0 = &[];
             DialogBody::Unknown(t)

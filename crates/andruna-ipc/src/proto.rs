@@ -28,12 +28,14 @@ pub mod google;
 mod install;
 pub mod links;
 mod location;
+mod passwords;
 pub mod permissions;
 pub mod running;
 
 pub use dialogs::{
     CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog, DialogBody,
-    FilePickerDialog, PermissionDialog, PickedDocument, PickerMode, choice,
+    FilePickerDialog, PermissionDialog, PickedDocument, PickerMode, SavePasswordDialog,
+    SignInOfferDialog, choice,
 };
 pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_NOTIFICATION_ACTIONS, MAX_WAIT_MS,
@@ -43,6 +45,7 @@ pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 pub use install::{InstallProgress, InstallStage};
 pub use links::{AppLink, LinkApp, LinkState};
 pub use location::{MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation};
+pub use passwords::{PasswordApp, PasswordOwner, PasswordsRequest, PasswordsResponse, SavedSignIn};
 pub use permissions::{PermissionSetting, PermissionState};
 pub use running::{RunState, RunningApp};
 
@@ -145,6 +148,9 @@ mod kind {
     // 0187). See proto/running.rs.
     pub const LIST_RUNNING_APPS: u16 = 0x00C0;
     pub const STOP_APP: u16 = 0x00C1;
+
+    // 0x00D0..=0x00DF (responses 0x80D0..=0x80DF): the saved passwords
+    // (ADR 0208). See proto/passwords.rs, which has the kinds.
 
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
@@ -511,6 +517,9 @@ pub enum Request {
     /// that takes it; answered with [`Response::LinkOpened`]. Not from an
     /// app process.
     OpenLink { package: String, uri: String },
+    /// The saved passwords' page (ADR 0208); answered with
+    /// [`Response::Passwords`]. Not from an app process.
+    Passwords(PasswordsRequest),
     /// The apps that run, with a window or without (ADR 0187); answered
     /// with [`Response::RunningApps`]. Not from an app process.
     ListRunningApps,
@@ -711,6 +720,8 @@ pub enum Response {
     /// The answer to [`Request::ListRunningApps`] and [`Request::StopApp`],
     /// by package.
     RunningApps(Vec<RunningApp>),
+    /// The answer to [`Request::Passwords`].
+    Passwords(PasswordsResponse),
     Error {
         code: ErrorCode,
         message: String,
@@ -1334,6 +1345,7 @@ impl Request {
                 w.str(uri);
                 w
             }
+            Self::Passwords(p) => p.write(id),
             Self::ListRunningApps => Writer::new(kind::LIST_RUNNING_APPS, id),
             Self::StopApp { package } => {
                 let mut w = Writer::new(kind::STOP_APP, id);
@@ -1485,6 +1497,7 @@ impl Request {
                 timeout_ms: r.u32()?,
             },
             kind::SET_GOOGLE_TIER => Self::SetGoogleTier { tier: r.u8()? },
+            k if passwords::is_request(k) => Self::Passwords(PasswordsRequest::read(k, &mut r)?),
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1717,6 +1730,7 @@ impl Response {
                 running::write_apps(&mut w, apps);
                 w
             }
+            Self::Passwords(p) => p.write(id),
             Self::GoogleAccount(s) => {
                 let mut w = Writer::new(kind::GOOGLE_ACCOUNT, id);
                 google::write_state(&mut w, s);
@@ -1883,6 +1897,7 @@ impl Response {
             },
             kind::RUNNING_APPS => Self::RunningApps(running::read_apps(&mut r)?),
             kind::GOOGLE_ACCOUNT => Self::GoogleAccount(google::read_state(&mut r)?),
+            k if passwords::is_response(k) => Self::Passwords(PasswordsResponse::read(k, &mut r)?),
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),
                 message: r.str()?,
