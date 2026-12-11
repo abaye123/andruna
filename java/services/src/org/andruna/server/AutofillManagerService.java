@@ -73,7 +73,8 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
     /** The list: rows shown before it scrolls, and its size in dp. */
     private static final int MAX_ROWS = 5;
     private static final int ROW_DP = 48;
-    private static final int PADDING_DP = 8;
+    /** Around the rows: its heading and its padding (SignInOfferWindow.cs). */
+    private static final int HEADING_DP = 44;
     private static final int MIN_WIDTH_DP = 240;
 
     private final Control mControl;
@@ -775,7 +776,7 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
         TaskWindows.Window w = TaskWindows.INSTANCE.get(s.caller.packageName);
         float density = w == null ? 1 : w.density / 160f;
         int rows = (int) Math.min(MAX_ROWS, s.state.count);
-        int height = Math.round((rows * ROW_DP + 2 * PADDING_DP) * density);
+        int height = Math.round((rows * ROW_DP + HEADING_DP) * density);
         int width = Math.max(s.widths.getOrDefault(id, 0), Math.round(MIN_WIDTH_DP * density));
         if (w != null && w.width > 0) {
             width = Math.min(width, w.width);

@@ -50,6 +50,11 @@
                         <FontIcon Glyph="&#xE77B;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem x:Name="PasswordsItem" Tag="passwords" Content="{l:Str Key=NavPasswords}">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8D7;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
             </NavigationView.MenuItems>
             <NavigationView.FooterMenuItems>
                 <!-- The updater's state (ADR 0193), only while there is something to tell; opens its part of the settings page. -->

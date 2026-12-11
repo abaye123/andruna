@@ -78,6 +78,15 @@ public static class SysdWire
         public const ushort ListRunningApps = 0x00C0;
         public const ushort StopApp = 0x00C1;
 
+        // 0x00D0..=0x00DF: the saved passwords (ADR 0208).
+        public const ushort ListPasswords = 0x00D0;
+        public const ushort SetPasswordsEnabled = 0x00D1;
+        public const ushort RevealPassword = 0x00D2;
+        public const ushort CopyPassword = 0x00D3;
+        public const ushort EditPassword = 0x00D4;
+        public const ushort DeletePasswords = 0x00D5;
+        public const ushort AllowSavingPasswords = 0x00D6;
+
         // 0x0080..=0x008F: the Google account and the Google services tier (ADR 0181).
         public const ushort GetGoogleAccount = 0x0080;
         public const ushort BeginGoogleSignIn = 0x0081;
@@ -114,6 +123,10 @@ public static class SysdWire
         public const ushort Permissions = 0x80B0;
         public const ushort RunningApps = 0x80C0;
         public const ushort GoogleAccount = 0x8080;
+        public const ushort Passwords = 0x80D0;
+        public const ushort PasswordsChanged = 0x80D1;
+        public const ushort PasswordRevealed = 0x80D2;
+        public const ushort PasswordNotVerified = 0x80D3;
         public const ushort Error = 0x80FF;
     }
 
@@ -134,6 +147,8 @@ public static class SysdWire
         public const ushort FilePicker = 3;
         public const ushort CameraSource = 4;
         public const ushort Chooser = 5;
+        public const ushort SignInOffer = 6;
+        public const ushort SavePassword = 7;
     }
 
     /// <summary>Encodes a request payload (without the length prefix).</summary>
@@ -170,6 +185,12 @@ public static class SysdWire
                 break;
             case Kind.SetGoogleTier:
                 w.U8((byte)request.Tier);
+                break;
+            case Kind.ListPasswords:
+                w.Str(request.Locale ?? string.Empty);
+                break;
+            case >= Kind.SetPasswordsEnabled and <= Kind.AllowSavingPasswords:
+                w.Passwords(request.Kind, request.Passwords ?? new PasswordArguments());
                 break;
             case Kind.GetInstallerSource:
                 w.Str(request.Package ?? string.Empty);
@@ -327,6 +348,10 @@ public static class SysdWire
             Kind.Permissions => new SysdResponse.Permissions(r.Permissions()),
             Kind.RunningApps => new SysdResponse.RunningApps(r.RunningApps()),
             Kind.GoogleAccount => new SysdResponse.GoogleAccount(r.GoogleAccount()),
+            Kind.Passwords => new SysdResponse.Passwords(r.Passwords()),
+            Kind.PasswordsChanged => new SysdResponse.PasswordsChanged(),
+            Kind.PasswordRevealed => new SysdResponse.PasswordRevealed(r.Text()),
+            Kind.PasswordNotVerified => new SysdResponse.PasswordNotVerified(r.U8()),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
         };
@@ -456,6 +481,20 @@ public static class SysdWire
                     }
 
                     break;
+                case DialogBody.SignInOffer o:
+                    type = DialogType.SignInOffer;
+                    b.U32(unchecked((uint)o.Left));
+                    b.U32(unchecked((uint)o.Top));
+                    b.U32(o.Width);
+                    b.U32(o.Height);
+                    b.U8(o.RightToLeft ? (byte)1 : (byte)0);
+                    b.Strs(o.Users);
+                    break;
+                case DialogBody.SavePassword s:
+                    type = DialogType.SavePassword;
+                    b.Str(s.User);
+                    b.U8(s.Update ? (byte)1 : (byte)0);
+                    break;
                 case DialogBody.Unknown u:
                     type = u.Type;
                     break;
@@ -469,6 +508,48 @@ public static class SysdWire
         }
 
         public byte[] ToArray() => [.. _bytes];
+
+        /// <summary>A saved password request after the list (proto/passwords.rs).</summary>
+        public void Passwords(ushort kind, PasswordArguments p)
+        {
+            switch (kind)
+            {
+                case Kind.SetPasswordsEnabled:
+                    U8(p.Enabled ? (byte)1 : (byte)0);
+                    break;
+                case Kind.RevealPassword or Kind.CopyPassword:
+                    U64(p.Ids[0]);
+                    U64(p.Window);
+                    break;
+                case Kind.EditPassword:
+                    U64(p.Ids[0]);
+                    Bytes(Encoding.UTF8.GetBytes(p.User));
+                    U8(p.Password is null ? (byte)0 : (byte)1);
+                    if (p.Password is not null)
+                    {
+                        Bytes(Encoding.UTF8.GetBytes(p.Password));
+                    }
+
+                    break;
+                case Kind.DeletePasswords:
+                    U32((uint)p.Ids.Count);
+                    foreach (var id in p.Ids)
+                    {
+                        U64(id);
+                    }
+
+                    break;
+                default:
+                    U64(p.Ids[0]);
+                    break;
+            }
+        }
+
+        private void Bytes(byte[] value)
+        {
+            U32((uint)value.Length);
+            _bytes.AddRange(value);
+        }
 
         /// <summary>An optional manual location: a flag, then latitude, longitude, accuracy and label.</summary>
         public void Manual(ManualLocation? l)
@@ -787,6 +868,47 @@ public static class SysdWire
             return new DialogBatch(cancelled, dialog);
         }
 
+        /// <summary>The Passwords body (0x80D0).</summary>
+        public PasswordList Passwords()
+        {
+            var enabled = Bool();
+            var hello = U8();
+
+            // An owner: its id, three length prefixes and its state.
+            var entries = new List<SavedSignIn>();
+            for (var n = Count(8 + (3 * 2) + 1 + 4 + 8); n > 0; n--)
+            {
+                entries.Add(new SavedSignIn(PasswordOwner(), Text(), U64()));
+            }
+
+            var never = new List<PasswordOwner>();
+            for (var n = Count(8 + (3 * 2) + 1); n > 0; n--)
+            {
+                never.Add(PasswordOwner());
+            }
+
+            return new PasswordList(enabled, hello, entries, never);
+        }
+
+        private PasswordOwner PasswordOwner()
+        {
+            var owner = new PasswordOwner(U64(), Str(), Str(), Str(), (PasswordApp)U8());
+            return Enum.IsDefined(owner.App) ? owner : throw new SysdProtocolException("unknown app state");
+        }
+
+        /// <summary>UTF-8 text with a u32 length: a user name or a password.</summary>
+        public string Text()
+        {
+            try
+            {
+                return StrictUtf8.GetString(Bytes());
+            }
+            catch (DecoderFallbackException)
+            {
+                throw new SysdProtocolException("text is not UTF-8");
+            }
+        }
+
         /// <summary>The GoogleAccount body (0x8080); an empty picture is none.</summary>
         public GoogleAccountState GoogleAccount()
         {
@@ -825,6 +947,8 @@ public static class SysdWire
                 DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)body.U8(), body.StrList(), body.StrList(), body.Bool(), body.Str(), body.Str()),
                 DialogType.CameraSource => new DialogBody.CameraSource(body.Str()),
                 DialogType.Chooser => body.ChooserOf(),
+                DialogType.SignInOffer => new DialogBody.SignInOffer(body.I32(), body.I32(), body.U32(), body.U32(), body.Bool(), body.StrList()),
+                DialogType.SavePassword => new DialogBody.SavePassword(body.Str(), body.Bool()),
                 _ => new DialogBody.Unknown(type),
             };
             if (d is not DialogBody.Unknown)
@@ -913,6 +1037,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     /// <summary>SetPermission: whether the user allows it.</summary>
     public bool Allowed { get; init; }
 
+    /// <summary>The saved password requests after ListPasswords: what they carry.</summary>
+    public PasswordArguments? Passwords { get; init; }
+
     /// <summary>SetGoogleTier: the user's choice.</summary>
     public GoogleTier Tier { get; init; }
 
@@ -999,6 +1126,29 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest FinishPicker(ulong id, IReadOnlyList<string> paths) =>
         new(SysdWire.Kind.FinishPicker) { DialogId = id, Paths = paths };
+
+    /// <summary>The saved sign-ins, without passwords (ListPasswords, 0x00D0, ADR 0208).</summary>
+    public static SysdRequest ListPasswords(string locale) => new(SysdWire.Kind.ListPasswords) { Locale = locale };
+
+    public static SysdRequest SetPasswordsEnabled(bool enabled) =>
+        new(SysdWire.Kind.SetPasswordsEnabled) { Passwords = new() { Enabled = enabled } };
+
+    /// <summary>One password, after Windows Hello over <paramref name="window"/> (RevealPassword, 0x00D2).</summary>
+    public static SysdRequest RevealPassword(ulong id, ulong window) =>
+        new(SysdWire.Kind.RevealPassword) { Passwords = new() { Ids = [id], Window = window } };
+
+    public static SysdRequest CopyPassword(ulong id, ulong window) =>
+        new(SysdWire.Kind.CopyPassword) { Passwords = new() { Ids = [id], Window = window } };
+
+    /// <summary>A null password stays as it is (EditPassword, 0x00D4).</summary>
+    public static SysdRequest EditPassword(ulong id, string user, string? password) =>
+        new(SysdWire.Kind.EditPassword) { Passwords = new() { Ids = [id], User = user, Password = password } };
+
+    public static SysdRequest DeletePasswords(IReadOnlyList<ulong> ids) =>
+        new(SysdWire.Kind.DeletePasswords) { Passwords = new() { Ids = ids } };
+
+    public static SysdRequest AllowSavingPasswords(ulong id) =>
+        new(SysdWire.Kind.AllowSavingPasswords) { Passwords = new() { Ids = [id] } };
 
     /// <summary>The Google account and tier (GetGoogleAccount, 0x0080).</summary>
     public static SysdRequest GetGoogleAccount { get; } = new(SysdWire.Kind.GetGoogleAccount);
@@ -1117,6 +1267,20 @@ public abstract record SysdResponse
 
         public override int GetHashCode() => Value.Count;
     }
+
+    /// <summary>ListPasswords's answer (0x80D0).</summary>
+    public sealed record Passwords(PasswordList Value) : SysdResponse;
+
+    public sealed record PasswordsChanged : SysdResponse;
+
+    /// <summary>RevealPassword's answer (0x80D2); its text does not say the password.</summary>
+    public sealed record PasswordRevealed(string Password) : SysdResponse
+    {
+        public override string ToString() => "PasswordRevealed";
+    }
+
+    /// <summary>The user was not verified: Windows Hello's outcome (0x80D3).</summary>
+    public sealed record PasswordNotVerified(byte Outcome) : SysdResponse;
 
     /// <summary>The answer to every Google account request (0x8080).</summary>
     public sealed record GoogleAccount(GoogleAccountState Value) : SysdResponse;

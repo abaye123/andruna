@@ -285,6 +285,17 @@ pub fn foreground_root_owner() -> Option<isize> {
     (!h.is_invalid()).then_some(h.0 as isize)
 }
 
+/// Whether the foreground window is the manager's list under a sign-in
+/// field (ADR 0208), which the manager marks (ui/src/Andruna.Manager/
+/// NativeWindow.cs): the app it stands over is still the one the user is in.
+pub fn sign_in_list_in_front() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetPropW};
+    // SAFETY: no pointers but the constant name; a null or destroyed window
+    // has no properties.
+    !unsafe { GetPropW(GetForegroundWindow(), windows::core::w!("Andruna.SignInList")) }
+        .is_invalid()
+}
+
 /// The process that owns window `hwnd`; `None` when `hwnd` is not a
 /// window (never was, or is gone). Any value is accepted: the handle may
 /// come from an untrusted process (ADR 0172).

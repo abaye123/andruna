@@ -106,8 +106,20 @@ public class Screenshots
             return TestWire.Encode(new SysdResponse.Dialogs(new DialogBatch([], dialog)), id);
         }
 
+        PasswordOwner Owner(ulong id, int app, string locale, PasswordApp state = PasswordApp.Installed) => new(
+            id, apps[app].Package, locale.StartsWith("he", StringComparison.Ordinal) ? apps[app].He : apps[app].En,
+            state == PasswordApp.Installed ? WriteIcon(Path.Combine(icons, apps[app].Package + ".png"), apps[app].Color) : string.Empty, state);
+
         byte[]? Handle(uint id, SysdRequest req) => google.Answer(id, req) ?? req.Kind switch
         {
+            SysdWire.Kind.ListPasswords => TestWire.Encode(new SysdResponse.Passwords(new PasswordList(
+                true, 0,
+                [
+                    new(Owner(1, 4, req.Locale ?? "en"), "someone@example.org", 1_795_000_000_000),
+                    new(Owner(2, 4, req.Locale ?? "en"), "second-user", 1_795_000_000_000),
+                    new(Owner(3, 2, req.Locale ?? "en", PasswordApp.NotInstalled), "someone", 1_795_000_000_000),
+                ],
+                [Owner(4, 3, req.Locale ?? "en")])), id),
             SysdWire.Kind.WaitDialog => Dialog(id, req),
             SysdWire.Kind.DialogShown => TestWire.Encode(new SysdResponse.DialogShownNoted(), id),
             SysdWire.Kind.FinishDialog => TestWire.Encode(new SysdResponse.DialogFinished(), id),
@@ -155,6 +167,7 @@ public class Screenshots
                          {
                              ("library", ["--page", "library"]),
                              ("google", ["--page", "google"]),
+                             ("passwords", ["--page", "passwords"]),
                              ("app", ["--app", "com.example.notes"]),
                              ("install", ["--install", apk]),
                              ("install-many", ["--install", bigApk]),
@@ -226,6 +239,9 @@ public class Screenshots
                              ("permission-location", new DialogBody.Permission("android.permission-group.LOCATION", ["android.permission.ACCESS_FINE_LOCATION"], true)),
                              ("permission-location-manual", new DialogBody.Permission(
                                  "android.permission-group.LOCATION", ["android.permission.ACCESS_FINE_LOCATION"], true, WindowsLocation.NoPosition)),
+                             // The list under a sign-in field and the question to save (ADR 0208).
+                             ("sign-in-offer", new DialogBody.SignInOffer(200, 200, 360, 140, language == "hebrew", ["someone@example.org", "second-user"])),
+                             ("save-password", new DialogBody.SavePassword("someone@example.org", false)),
                              ("permission-contacts", new DialogBody.Permission("android.permission-group.CONTACTS", ["android.permission.READ_CONTACTS"], false)),
                          })
                 {

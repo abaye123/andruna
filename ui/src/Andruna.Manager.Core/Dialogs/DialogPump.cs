@@ -97,6 +97,12 @@ public interface IDialogPresenter
     /// <summary>Which app takes what an app opens or shares; the session gets the choice.</summary>
     void ShowChooser(DialogSession session, ChooserPrompt prompt);
 
+    /// <summary>The app's saved sign-ins under its field (ADR 0208), without taking the foreground.</summary>
+    void ShowSignInOffer(DialogSession session, DialogBody.SignInOffer offer);
+
+    /// <summary>Whether to save a password, without taking the foreground.</summary>
+    void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt);
+
     /// <summary>sysd cancelled the dialog (its requester gave up): close it without a choice.</summary>
     void Close(ulong id);
 }
@@ -249,6 +255,14 @@ public sealed class DialogPump(
             case DialogBody.Chooser:
                 Track(session);
                 presenter.ShowChooser(session, ChooserPrompt.For(d, strings));
+                break;
+            case DialogBody.SignInOffer offer:
+                Track(session);
+                presenter.ShowSignInOffer(session, offer);
+                break;
+            case DialogBody.SavePassword:
+                Track(session);
+                presenter.ShowSavePassword(session, SavePasswordPrompt.For(d, strings));
                 break;
             default:
                 // A type this manager does not know: closed without a choice.

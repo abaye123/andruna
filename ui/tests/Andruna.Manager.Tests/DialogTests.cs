@@ -182,6 +182,26 @@ internal sealed class RecordingDialogs : IDialogPresenter
         }
     }
 
+    public List<(DialogSession Session, DialogBody.SignInOffer Offer)> Offers { get; } = [];
+
+    public void ShowSignInOffer(DialogSession session, DialogBody.SignInOffer offer)
+    {
+        lock (this)
+        {
+            Offers.Add((session, offer));
+        }
+    }
+
+    public List<(DialogSession Session, SavePasswordPrompt Prompt)> Saves { get; } = [];
+
+    public void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt)
+    {
+        lock (this)
+        {
+            Saves.Add((session, prompt));
+        }
+    }
+
     public List<(DialogSession Session, ChooserPrompt Prompt)> Choosers { get; } = [];
 
     public void ShowChooser(DialogSession session, ChooserPrompt prompt)

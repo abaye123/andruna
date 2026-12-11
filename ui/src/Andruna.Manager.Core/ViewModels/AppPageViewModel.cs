@@ -273,14 +273,39 @@ public sealed class AppPageViewModel : ObservableObject
         }
     }
 
-    /// <summary>Removes the app; its data is kept when <paramref name="keepData"/>.</summary>
-    public async Task UninstallAsync(bool keepData)
+    /// <summary>
+    /// The sign-ins saved for the app (ADR 0208), which the uninstall dialog
+    /// offers to delete; none when sysd does not answer.
+    /// </summary>
+    public async Task<IReadOnlyList<ulong>> SavedPasswordsAsync()
+    {
+        if (_service.Client is not IPasswordClient passwords)
+        {
+            return [];
+        }
+
+        var r = await passwords.ListPasswordsAsync(string.Empty);
+        return r.IsOk
+            ? r.Value!.Entries.Where(e => e.Owner.Package == PackageName && e.Owner.App == PasswordApp.Installed).Select(e => e.Owner.Id).ToList()
+            : [];
+    }
+
+    /// <summary>
+    /// Removes the app; its data is kept when <paramref name="keepData"/>.
+    /// Its saved sign-ins stay, except <paramref name="deletePasswords"/>.
+    /// </summary>
+    public async Task UninstallAsync(bool keepData, IReadOnlyList<ulong>? deletePasswords = null)
     {
         var r = await _service.Client.UninstallPackageAsync(PackageName, keepData);
         if (r.IsOk)
         {
             _uninstalled = true;
             Notice = new UserMessage(_strings.Get("AppUninstalledTitle"), _strings.Format("AppUninstalledMessage", Title));
+            if (deletePasswords is { Count: > 0 } && _service.Client is IPasswordClient passwords
+                && !(await passwords.DeletePasswordsAsync(deletePasswords)).IsOk)
+            {
+                Notice = new UserMessage(_strings.Get("AppUninstalledTitle"), _strings.Get("AppUninstallPasswordsStay"));
+            }
         }
         else if (r.IsUnsupported)
         {

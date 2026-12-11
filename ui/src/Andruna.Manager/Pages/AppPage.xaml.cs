@@ -125,6 +125,15 @@ public sealed partial class AppPage : Page
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(Ui.Paragraph(Loc.Get("AppUninstallConfirmMessage")));
         body.Children.Add(keep);
+
+        // They stay otherwise, so that installing the app again finds them.
+        var saved = await Vm.SavedPasswordsAsync();
+        var passwords = new CheckBox { Content = Loc.Get("AppUninstallDeletePasswords"), IsChecked = false };
+        if (saved.Count > 0)
+        {
+            body.Children.Add(passwords);
+        }
+
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -138,7 +147,7 @@ public sealed partial class AppPage : Page
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
         {
-            await Vm.UninstallAsync(keep.IsChecked == true);
+            await Vm.UninstallAsync(keep.IsChecked == true, passwords.IsChecked == true ? saved : null);
         }
     }
 }

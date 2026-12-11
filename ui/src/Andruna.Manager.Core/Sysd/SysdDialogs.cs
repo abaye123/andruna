@@ -33,6 +33,15 @@ public static class DialogChoice
     /// <summary>Camera source: "Choose an image" (sysd then queues a file picker).</summary>
     public const ushort CameraChooseImage = 2;
 
+    /// <summary>Save a password (ADR 0208): save it, or update the saved one.</summary>
+    public const ushort PasswordSave = 1;
+
+    /// <summary>Save a password: never for this app. "Not now" is <see cref="Dismissed"/>.</summary>
+    public const ushort PasswordNever = 2;
+
+    /// <summary>The list under a sign-in field: the user name at <paramref name="index"/> of it.</summary>
+    public static ushort SignIn(int index) => (ushort)(index + 1);
+
     /// <summary>Chooser: added to the target's number (from 1) for "Always" (ADR 0187).</summary>
     public const ushort ChooserAlways = 0x8000;
 }
@@ -136,6 +145,34 @@ public abstract record DialogBody
             (Title, OfferAlways) == (other.Title, other.OfferAlways) && Targets.SequenceEqual(other.Targets);
 
         public override int GetHashCode() => Title.GetHashCode(StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The app's saved sign-ins, under the field the user is in (type 6, ADR
+    /// 0208): user names only, at a place on the screen in physical pixels.
+    /// Answered with <see cref="DialogChoice.SignIn"/>. It takes neither the
+    /// foreground nor the keyboard.
+    /// </summary>
+    public sealed record SignInOffer(int Left, int Top, uint Width, uint Height, bool RightToLeft, IReadOnlyList<string> Users) : DialogBody
+    {
+        public bool Equals(SignInOffer? other) => other is not null &&
+            (Left, Top, Width, Height, RightToLeft) == (other.Left, other.Top, other.Width, other.Height, other.RightToLeft) &&
+            Users.SequenceEqual(other.Users);
+
+        public override int GetHashCode() => Users.Count;
+
+        // User names are in no log.
+        public override string ToString() => $"SignInOffer {{ {Width} x {Height} at {Left}, {Top} }}";
+    }
+
+    /// <summary>
+    /// Whether to save what the user signed in with (type 7, ADR 0208), or,
+    /// with <paramref name="Update"/>, to replace the saved password of the
+    /// same user name. The password is not here.
+    /// </summary>
+    public sealed record SavePassword(string User, bool Update) : DialogBody
+    {
+        public override string ToString() => $"SavePassword {{ Update = {Update} }}";
     }
 
     /// <summary>A type this version does not know; it is answered <see cref="DialogChoice.Dismissed"/>.</summary>

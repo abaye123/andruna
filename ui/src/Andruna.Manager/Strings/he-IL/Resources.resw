@@ -1632,4 +1632,160 @@
   <data name="SuggestFeatureButton" xml:space="preserve">
     <value>הצעת תכונה</value>
   </data>
+  <data name="NavPasswords" xml:space="preserve">
+    <value>סיסמאות</value>
+  </data>
+  <data name="PasswordsTitle" xml:space="preserve">
+    <value>סיסמאות</value>
+  </data>
+  <data name="PasswordsIntro" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; יכולה לשמור את פרטי ההתחברות שלכם ולהציע אותם מתחת לשדות ההתחברות של אותה אפליקציה. הסיסמאות נשמרות מוצפנות במחשב הזה בלבד.</value>
+  </data>
+  <data name="PasswordsSwitch" xml:space="preserve">
+    <value>לשמור ולהציע סיסמאות</value>
+  </data>
+  <data name="PasswordsSwitchNote" xml:space="preserve">
+    <value>כיבוי לא מוחק את מה שכבר נשמר.</value>
+  </data>
+  <data name="PasswordsSavedHeader" xml:space="preserve">
+    <value>סיסמאות שמורות</value>
+  </data>
+  <data name="PasswordsSearchPlaceholder" xml:space="preserve">
+    <value>חיפוש לפי אפליקציה או שם משתמש</value>
+  </data>
+  <data name="PasswordsEmpty" xml:space="preserve">
+    <value>עדיין לא נשמרו סיסמאות. אחרי שתתחברו באפליקציה, &#x2066;Andruna&#x2069; תשאל אם לשמור את הסיסמה.</value>
+  </data>
+  <data name="PasswordsNothingFound" xml:space="preserve">
+    <value>לא נמצאו תוצאות לחיפוש.</value>
+  </data>
+  <data name="PasswordsNoUser" xml:space="preserve">
+    <value>(ללא שם משתמש)</value>
+  </data>
+  <data name="PasswordsNotInstalled" xml:space="preserve">
+    <value>האפליקציה לא מותקנת. אם תתקינו אותה שוב, הסיסמה תוצע בה.</value>
+  </data>
+  <data name="PasswordsOtherSigner" xml:space="preserve">
+    <value>מותקנת עכשיו אפליקציה אחרת באותו שם; הסיסמה לא מוצעת לה.</value>
+  </data>
+  <data name="PasswordsNeedHello" xml:space="preserve">
+    <value>כדי להציג ולהעתיק סיסמאות צריך את &#x2066;Windows Hello&#x2069;. אפשר להגדיר קוד &#x2066;PIN&#x2069; בהגדרות &#x2066;Windows&#x2069;, תחת חשבונות &gt; אפשרויות כניסה.</value>
+  </data>
+  <data name="PasswordsShow" xml:space="preserve">
+    <value>הצגה</value>
+  </data>
+  <data name="PasswordsCopy" xml:space="preserve">
+    <value>העתקה</value>
+  </data>
+  <data name="PasswordsEdit" xml:space="preserve">
+    <value>עריכה</value>
+  </data>
+  <data name="PasswordsDelete" xml:space="preserve">
+    <value>מחיקה</value>
+  </data>
+  <data name="PasswordsShowName" xml:space="preserve">
+    <value>הצגת הסיסמה של &#x2068;{1}&#x2069; באפליקציה &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="PasswordsCopyName" xml:space="preserve">
+    <value>העתקת הסיסמה של &#x2068;{1}&#x2069; באפליקציה &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="PasswordsEditName" xml:space="preserve">
+    <value>עריכת פרטי ההתחברות של &#x2068;{1}&#x2069; באפליקציה &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="PasswordsDeleteName" xml:space="preserve">
+    <value>מחיקת פרטי ההתחברות של &#x2068;{1}&#x2069; באפליקציה &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="PasswordsCopied" xml:space="preserve">
+    <value>הסיסמה הועתקה. היא תוסר מהלוח אחרי דקה.</value>
+  </data>
+  <data name="PasswordsDeleted" xml:space="preserve">
+    <value>פרטי ההתחברות נמחקו.</value>
+  </data>
+  <data name="PasswordsEdited" xml:space="preserve">
+    <value>פרטי ההתחברות עודכנו.</value>
+  </data>
+  <data name="PasswordsFailedTitle" xml:space="preserve">
+    <value>הפעולה לא בוצעה</value>
+  </data>
+  <data name="PasswordsNotVerifiedTitle" xml:space="preserve">
+    <value>הזיהוי לא הצליח</value>
+  </data>
+  <data name="PasswordsNotVerifiedMessage" xml:space="preserve">
+    <value>&#x200F;&#x2066;Windows Hello&#x2069; לא אישר את הזיהוי, ולכן הסיסמה לא הוצגה ולא הועתקה.</value>
+  </data>
+  <data name="PasswordsUserLabel" xml:space="preserve">
+    <value>שם משתמש</value>
+  </data>
+  <data name="PasswordsPasswordLabel" xml:space="preserve">
+    <value>סיסמה</value>
+  </data>
+  <data name="PasswordsNewPasswordLabel" xml:space="preserve">
+    <value>סיסמה חדשה</value>
+  </data>
+  <data name="PasswordsNewPasswordHint" xml:space="preserve">
+    <value>השאירו ריק כדי לא לשנות את הסיסמה השמורה</value>
+  </data>
+  <data name="PasswordsEditNote" xml:space="preserve">
+    <value>השינוי חל רק על מה ש-&#x2066;Andruna&#x2069; שמרה, לא על החשבון שלכם באפליקציה.</value>
+  </data>
+  <data name="PasswordsEditTaken" xml:space="preserve">
+    <value>שם המשתמש הזה כבר שמור עבור האפליקציה.</value>
+  </data>
+  <data name="PasswordsSaveButton" xml:space="preserve">
+    <value>שמירה</value>
+  </data>
+  <data name="PasswordsDeleteConfirmTitle" xml:space="preserve">
+    <value>למחוק את פרטי ההתחברות?</value>
+  </data>
+  <data name="PasswordsDeleteConfirmMessage" xml:space="preserve">
+    <value>הסיסמה של &#x2068;{1}&#x2069; באפליקציה &#x2068;{0}&#x2069; לא תוצע יותר. אי אפשר לבטל את המחיקה.</value>
+  </data>
+  <data name="PasswordsNeverHeader" xml:space="preserve">
+    <value>אפליקציות שלא שואלים עליהן</value>
+  </data>
+  <data name="PasswordsNeverNote" xml:space="preserve">
+    <value>בחרתם לא לשמור סיסמאות באפליקציות האלה.</value>
+  </data>
+  <data name="PasswordsAllow" xml:space="preserve">
+    <value>לשאול שוב</value>
+  </data>
+  <data name="PasswordsAllowName" xml:space="preserve">
+    <value>לשאול שוב על סיסמאות באפליקציה &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="SavePasswordWindowTitle" xml:space="preserve">
+    <value>לשמור את הסיסמה?</value>
+  </data>
+  <data name="SavePasswordQuestion" xml:space="preserve">
+    <value>לשמור את הסיסמה של &#x2068;{0}&#x2069;?</value>
+  </data>
+  <data name="SavePasswordUpdateQuestion" xml:space="preserve">
+    <value>לעדכן את הסיסמה השמורה של &#x2068;{0}&#x2069;?</value>
+  </data>
+  <data name="SavePasswordNote" xml:space="preserve">
+    <value>היא נשמרת מוצפנת במחשב הזה, ומוצעת רק לאפליקציה הזאת.</value>
+  </data>
+  <data name="SavePasswordSave" xml:space="preserve">
+    <value>לשמור</value>
+  </data>
+  <data name="SavePasswordUpdate" xml:space="preserve">
+    <value>לעדכן</value>
+  </data>
+  <data name="SavePasswordNotNow" xml:space="preserve">
+    <value>לא עכשיו</value>
+  </data>
+  <data name="SavePasswordNever" xml:space="preserve">
+    <value>אף פעם באפליקציה הזאת</value>
+  </data>
+  <data name="SignInOfferTitle" xml:space="preserve">
+    <value>סיסמאות שמורות ב-&#x2066;Andruna&#x2069;</value>
+  </data>
+  <data name="SignInOfferClose" xml:space="preserve">
+    <value>סגירת הרשימה</value>
+  </data>
+  <data name="AppUninstallDeletePasswords" xml:space="preserve">
+    <value>למחוק גם את הסיסמאות השמורות של האפליקציה</value>
+  </data>
+  <data name="AppUninstallPasswordsStay" xml:space="preserve">
+    <value>האפליקציה הוסרה, אבל לא ניתן היה למחוק את הסיסמאות השמורות שלה. אפשר למחוק אותן בדף הסיסמאות.</value>
+  </data>
 </root>

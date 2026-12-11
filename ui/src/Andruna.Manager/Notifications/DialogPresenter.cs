@@ -30,6 +30,12 @@ internal sealed class DialogPresenter(DispatcherQueue dispatcher) : IDialogPrese
     public void ShowChooser(DialogSession session, ChooserPrompt prompt) => dispatcher.TryEnqueue(() =>
         Open(session, new ChooserWindow(session, prompt)));
 
+    public void ShowSignInOffer(DialogSession session, DialogBody.SignInOffer offer) => dispatcher.TryEnqueue(() =>
+        Open(session, new SignInOfferWindow(session, offer)));
+
+    public void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt) => dispatcher.TryEnqueue(() =>
+        Open(session, new SavePasswordWindow(session, prompt)));
+
     public void ShowCrash(DialogSession session, CrashReport report) => dispatcher.TryEnqueue(() =>
     {
         if (_crashes >= MaxCrashDialogs)
@@ -108,6 +114,14 @@ internal sealed class DialogPresenter(DispatcherQueue dispatcher) : IDialogPrese
             Interlocked.Decrement(ref _open);
             App.Instance?.ExitIfIdle();
         };
+        if (window is SignInOfferWindow or SavePasswordWindow)
+        {
+            // In front of the app, which keeps the foreground: the user goes
+            // on typing there.
+            NativeWindow.ShowInactive(window);
+            return;
+        }
+
         if (window is PermissionWindow or ChooserWindow)
         {
             NativeWindow.KeepOnTop(window);

@@ -472,6 +472,49 @@ internal static class TestWire
                 body.AddRange(avatar);
                 Str(g.Message);
                 break;
+            case SysdResponse.Passwords { Value: var p }:
+                kind = SysdWire.Kind.Passwords;
+                body.Add(p.Enabled ? (byte)1 : (byte)0);
+                body.Add(p.Hello);
+                void Owner(PasswordOwner o)
+                {
+                    U64(o.Id);
+                    Str(o.Package);
+                    Str(o.Label);
+                    Str(o.IconPngPath);
+                    body.Add((byte)o.App);
+                }
+
+                U32((uint)p.Entries.Count);
+                foreach (var s in p.Entries)
+                {
+                    Owner(s.Owner);
+                    var user = Encoding.UTF8.GetBytes(s.User);
+                    U32((uint)user.Length);
+                    body.AddRange(user);
+                    U64(s.UpdatedMs);
+                }
+
+                U32((uint)p.Never.Count);
+                foreach (var o in p.Never)
+                {
+                    Owner(o);
+                }
+
+                break;
+            case SysdResponse.PasswordsChanged:
+                kind = SysdWire.Kind.PasswordsChanged;
+                break;
+            case SysdResponse.PasswordRevealed r:
+                kind = SysdWire.Kind.PasswordRevealed;
+                var secret = Encoding.UTF8.GetBytes(r.Password);
+                U32((uint)secret.Length);
+                body.AddRange(secret);
+                break;
+            case SysdResponse.PasswordNotVerified n:
+                kind = SysdWire.Kind.PasswordNotVerified;
+                body.Add(n.Outcome);
+                break;
             case SysdResponse.Error e:
                 kind = SysdWire.Kind.Error;
                 U16((ushort)e.Code);
@@ -559,6 +602,25 @@ internal static class TestWire
                     }
                 }
 
+                break;
+            case DialogBody.SignInOffer o:
+                type = SysdWire.DialogType.SignInOffer;
+                b.AddRange(BitConverter.GetBytes(o.Left));
+                b.AddRange(BitConverter.GetBytes(o.Top));
+                b.AddRange(BitConverter.GetBytes(o.Width));
+                b.AddRange(BitConverter.GetBytes(o.Height));
+                b.Add(o.RightToLeft ? (byte)1 : (byte)0);
+                b.AddRange(BitConverter.GetBytes((uint)o.Users.Count));
+                foreach (var s in o.Users)
+                {
+                    Str(s);
+                }
+
+                break;
+            case DialogBody.SavePassword s:
+                type = SysdWire.DialogType.SavePassword;
+                Str(s.User);
+                b.Add(s.Update ? (byte)1 : (byte)0);
                 break;
             case DialogBody.Unknown u:
                 type = u.Type;
@@ -654,6 +716,16 @@ internal static class TestWire
             ? new ManualLocation(unchecked((int)U32()), unchecked((int)U32()), U32(), Str())
             : null;
 
+        string Text()
+        {
+            var n = (int)U32();
+            var s = Encoding.UTF8.GetString(payload, at, n);
+            at += n;
+            return s;
+        }
+
+        PasswordArguments Edit() => new() { Ids = [U64()], User = Text(), Password = payload[at++] == 1 ? Text() : null };
+
         List<string> Strs()
         {
             var n = U32();
@@ -676,6 +748,12 @@ internal static class TestWire
             SysdWire.Kind.CancelInstall => new SysdRequest(kind) { InstallId = U64() },
             SysdWire.Kind.WaitGoogleAccount => new SysdRequest(kind) { Sequence = U32(), TimeoutMs = U32() },
             SysdWire.Kind.SetGoogleTier => new SysdRequest(kind) { Tier = (GoogleTier)payload[at++] },
+            SysdWire.Kind.ListPasswords => new SysdRequest(kind) { Locale = Str() },
+            SysdWire.Kind.SetPasswordsEnabled => new SysdRequest(kind) { Passwords = new() { Enabled = payload[at++] == 1 } },
+            SysdWire.Kind.RevealPassword or SysdWire.Kind.CopyPassword => new SysdRequest(kind) { Passwords = new() { Ids = [U64()], Window = U64() } },
+            SysdWire.Kind.EditPassword => new SysdRequest(kind) { Passwords = Edit() },
+            SysdWire.Kind.DeletePasswords => new SysdRequest(kind) { Passwords = new() { Ids = [.. Enumerable.Range(0, (int)U32()).Select(_ => U64())] } },
+            SysdWire.Kind.AllowSavingPasswords => new SysdRequest(kind) { Passwords = new() { Ids = [U64()] } },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
             SysdWire.Kind.GetAppLinks or SysdWire.Kind.StopApp => new SysdRequest(kind, Str()),

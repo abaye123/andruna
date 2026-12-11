@@ -1914,7 +1914,9 @@ impl Supervisor {
                     }),
                     place: Box::new(move |package, at, rtl| {
                         let hwnd = windows.native_window(windows.window_of(package)?)?;
-                        if crate::sys::foreground_root_owner() != Some(hwnd) {
+                        if crate::sys::foreground_root_owner() != Some(hwnd)
+                            && !crate::sys::sign_in_list_in_front()
+                        {
                             return None;
                         }
                         let layout = windows.task_state(package)?.0?;

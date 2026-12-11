@@ -11,6 +11,8 @@ internal static class NativeWindow
 {
     private const int GwlExStyle = -20;
     private const long WsExLayoutRtl = 0x00400000;
+    private const long WsExToolWindow = 0x00000080;
+    private const long WsExNoActivate = 0x08000000;
     private const uint AnyProcess = 0xFFFFFFFF;
 
     public static nint Handle(Window window) => WindowNative.GetWindowHandle(window);
@@ -52,6 +54,55 @@ internal static class NativeWindow
         {
             p.IsAlwaysOnTop = true;
         }
+    }
+
+    /// <summary>Shows a window on top of the others without activating it.</summary>
+    public static void ShowInactive(Window window)
+    {
+        KeepOnTop(window);
+        window.AppWindow.IsShownInSwitchers = false;
+        window.AppWindow.Show(activateWindow: false);
+        window.AppWindow.MoveInZOrderAtTop();
+    }
+
+    /// <summary>
+    /// Marks the list under an app's sign-in field (ADR 0208): a click in it
+    /// does not activate it, and while it is in the foreground all the same
+    /// sysd counts the app behind it as in front
+    /// (crates/andruna-sysd/src/sys.rs, sign_in_list_in_front).
+    /// </summary>
+    public static void MarkSignInList(Window window)
+    {
+        var hwnd = Handle(window);
+        var style = GetWindowLongPtrW(hwnd, GwlExStyle);
+        SetWindowLongPtrW(hwnd, GwlExStyle, (nint)((long)style | WsExToolWindow | WsExNoActivate));
+        SetPropW(hwnd, "Andruna.SignInList", 1);
+    }
+
+    /// <summary>
+    /// Sizes the window and puts it in the upper corner of the window in the
+    /// foreground, at the end of its lines, as a browser's question.
+    /// </summary>
+    public static void PlaceInCorner(Window window, int width, int height, int margin, bool rightToLeft)
+    {
+        var area = DisplayArea.Primary.WorkArea;
+        var box = area;
+        var fg = GetForegroundWindow();
+        if (fg != 0 && fg != GetShellWindow() && GetWindowRect(fg, out var r) && r.Right - r.Left > 0)
+        {
+            box = new RectInt32(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+            area = DisplayArea.GetFromRect(box, DisplayAreaFallback.Primary).WorkArea;
+        }
+
+        var x = rightToLeft ? box.X + margin : box.X + box.Width - width - margin;
+
+        // Below the app's caption.
+        var y = box.Y + (3 * margin);
+        window.AppWindow.MoveAndResize(new RectInt32(
+            Math.Clamp(x, area.X, Math.Max(area.X, area.X + area.Width - width)),
+            Math.Clamp(y, area.Y, Math.Max(area.Y, area.Y + area.Height - height)),
+            width,
+            height));
     }
 
     /// <summary>
