@@ -266,7 +266,7 @@ pub fn live_profiles(root: &Path) -> Live {
     if db.exists() {
         match andruna_pkg::db::Database::open(&db) {
             Ok(d) => {
-                for r in d.packages() {
+                for r in d.packages().iter() {
                     add(&r.package, &r.install_salt);
                 }
             }

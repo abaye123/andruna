@@ -311,7 +311,7 @@ fn input_and_input_method_services() {
     // The services get the layout the compositor thread will report, so
     // opening the window changes nothing and the layout change below is
     // the test's own.
-    services.set_layout(&InputSetup::current().overlay).unwrap();
+    services.set_layout(&InputSetup::current().overlay);
     let Some(wm) = sysd_windows("input-services") else {
         return;
     };
@@ -360,13 +360,10 @@ fn input_and_input_method_services() {
     let mut rest = Vec::new();
     until(&arx, "LAYOUT_WAIT", &mut rest);
     let from = rest.len();
-    services.set_layout(&hebrew).unwrap();
+    services.set_layout(&hebrew);
     let t = Instant::now();
-    assert!(services.set_layout(&us).unwrap());
-    assert!(
-        !services.set_layout(&us).unwrap(),
-        "the same layout reloaded"
-    );
+    assert!(services.set_layout(&us));
+    assert!(!services.set_layout(&us), "the same layout reloaded");
     until(&arx, "DONE", &mut rest);
     println!(
         "layout change to DONE: {:.2} ms",

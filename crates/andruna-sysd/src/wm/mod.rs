@@ -1689,12 +1689,10 @@ impl WindowManager {
                 }
             }
             Event::KeyboardLayout { layout, kcm } => {
-                if let Some(s) = self.input_services() {
-                    match s.set_layout(&kcm) {
-                        Ok(true) => info!("keyboard_layout", layout = format!("{layout:#x}")),
-                        Ok(false) => {}
-                        Err(e) => warn!("keyboard_layout_failed", error = e),
-                    }
+                if let Some(s) = self.input_services()
+                    && s.set_layout(&kcm)
+                {
+                    info!("keyboard_layout", layout = format!("{layout:#x}"));
                 }
             }
             Event::Shown { window } => {
