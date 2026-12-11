@@ -4,12 +4,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
+import org.andruna.server.ActivityLife.State;
+
 /**
  * Host test of {@link ActivityLife}: nothing but the launch and the
  * destruction reaches an activity the app does not have, also when the
- * activity reports that it resumed after it finished, and when threads
- * race. Run by {@code python java/services/build.py --test}; exits 1 on a
- * failure.
+ * activity reports that it resumed after it finished, when reports come
+ * late or twice, and when threads race. Run by
+ * {@code python java/services/build.py --test}; exits 1 on a failure.
  */
 public final class ActivityLifeTest {
     private static int sFailures;
@@ -21,50 +23,92 @@ public final class ActivityLifeTest {
         }
     }
 
+    private static final long NEVER = ActivityLife.NEVER;
+
+    private static ActivityLife resumed(List<String> sent) {
+        ActivityLife a = new ActivityLife();
+        a.launch(true, () -> sent.add("launch"));
+        a.report(State.RESUMED, 1);
+        return a;
+    }
+
     public static void main(String[] args) throws Exception {
         List<String> sent = new ArrayList<>();
         ActivityLife a = new ActivityLife();
-        check(!a.send(() -> sent.add("early")), "nothing before the launch");
-        a.launch(() -> sent.add("launch"));
-        check(a.send(() -> sent.add("relaunch")), "after the launch");
-        check(a.report("paused") && a.state().equals("paused"), "reports are kept");
+        check(!a.move(State.PAUSED, NEVER, () -> sent.add("early")), "nothing before the launch");
+        check(a.fresh() && a.launch(true, () -> sent.add("launch")), "the launch");
+        check(!a.fresh() && a.launched() && !a.settled() && a.resumes(), "it is under way");
+        check(!a.move(State.PAUSED, NEVER, () -> sent.add("early")), "one transition at a time");
+        check(!a.report(State.PAUSED, 5), "a report of another state ends nothing");
+        check(a.report(State.RESUMED, 10) && a.state() == State.RESUMED && a.resumedAt() == 10,
+                "the launch ends resumed");
+        check(!a.report(State.RESUMED, 20) && a.resumedAt() == 10, "a second report is nothing");
+        a.idle();
+        check(a.wasIdle(), "idle after it resumed");
+        check(a.move(State.PAUSED, 100, () -> sent.add("pause")) && !a.wasIdle()
+                && a.deadline() == 100, "pausing");
+        check(!a.expire(99) && a.state() == State.PAUSING, "still in time");
+        check(a.expire(100) && a.state() == State.PAUSED && a.deadline() == NEVER,
+                "the time limit counts as the report");
+        check(!a.report(State.PAUSED, 120), "the late report is nothing");
+        check(a.move(State.STOPPED, NEVER, () -> sent.add("stop"))
+                && a.report(State.STOPPED, 130), "stopped");
+        a.started();
+        check(a.state() == State.PAUSED, "visible again without a resume");
 
         // finish() in onCreate: the launch's resume still reports.
-        a.finish(() -> sent.add("destroy"));
-        check(!a.report(ActivityLife.RESUMED), "a late resume is not a resume");
-        check(a.state().equals(ActivityLife.FINISHING) && !a.alive(), "still finishing");
-        check(!a.send(() -> sent.add("late")), "nothing after the destruction was sent");
-        a.destroyed();
-        check(!a.report(ActivityLife.RESUMED), "destroyed is final");
-        a.finish(() -> { });
-        check(a.state().equals(ActivityLife.DESTROYED), "also when finished again");
-        check(!a.send(() -> sent.add("gone")), "nothing for a destroyed activity");
-        check(sent.equals(List.of("launch", "relaunch", "destroy")), "sent: " + sent);
+        List<String> early = new ArrayList<>();
+        ActivityLife b = new ActivityLife();
+        b.launch(true, () -> early.add("launch"));
+        check(b.finish() && !b.finish(), "finishes once");
+        check(b.destroy(NEVER, () -> early.add("destroy")), "destroyed while it is created");
+        check(!b.report(State.RESUMED, 1), "a late resume is not a resume");
+        check(b.state() == State.FINISHING && !b.alive(), "still finishing");
+        check(!b.expire(NEVER), "a destruction does not end by itself");
+        check(!b.move(State.PAUSED, NEVER, () -> early.add("late"))
+                && !b.destroy(NEVER, () -> early.add("again")),
+                "nothing after the destruction was sent");
+        b.destroyed();
+        check(b.state() == State.DESTROYED && !b.report(State.RESUMED, 2), "destroyed is final");
+        check(!b.finish() && b.state() == State.DESTROYED, "also when finished again");
+        check(!b.launch(true, () -> early.add("gone")), "nothing for a destroyed activity");
+        check(early.equals(List.of("launch", "destroy")), "sent: " + early);
+
+        // Destroyed without finishing: a new instance can be launched.
+        List<String> again = new ArrayList<>();
+        ActivityLife released = resumed(again);
+        released.destroy(NEVER, () -> again.add("destroy"));
+        released.destroyed();
+        check(released.alive() && released.state() == State.INITIALIZING && !released.fresh()
+                && released.launch(false, () -> again.add("launch")), "launched again");
+        check(released.report(State.PAUSED, 1), "and paused");
+
+        // A relaunch: the reports of the old instance do not end it.
+        ActivityLife re = resumed(new ArrayList<>());
+        re.relaunching(true);
+        check(!re.settled() && !re.report(State.RESUMED, 5), "before activityRelaunched");
+        re.relaunched();
+        check(re.report(State.RESUMED, 6) && re.settled(), "the new instance resumed");
 
         // Finished before the launch went out: nothing is ever sent.
         ActivityLife never = new ActivityLife();
         List<String> none = new ArrayList<>();
-        check(!never.finish(() -> none.add("destroy")), "the app does not have it");
-        check(!never.launch(() -> none.add("launch")) && !never.launched(), "no launch either");
+        never.finish();
+        check(!never.destroy(NEVER, () -> none.add("destroy")), "the app does not have it");
+        check(!never.launch(true, () -> none.add("launch")) && !never.launched(),
+                "no launch either");
         check(none.isEmpty() && !never.alive(), "nothing was sent: " + none);
 
-        // A failed launch leaves an activity nothing can be sent to.
+        // The process is gone: a launch that fails leaves an activity
+        // nothing can be sent to.
         ActivityLife failed = new ActivityLife();
-        boolean threw = false;
-        try {
-            failed.launch(() -> {
-                throw new java.io.IOException("the process is gone");
-            });
-        } catch (java.io.IOException e) {
-            threw = true;
-        }
-        check(threw && !failed.send(() -> { }), "a failed launch");
+        check(!failed.launch(true, () -> false) && !failed.launched()
+                && !failed.move(State.PAUSED, NEVER, () -> true), "a failed launch");
 
-        // Configuration changes racing with the finish.
+        // Transitions racing with the destruction.
         for (int i = 0; i < 2000; i++) {
-            ActivityLife r = new ActivityLife();
             List<String> order = new ArrayList<>();
-            r.launch(() -> order.add("launch"));
+            ActivityLife r = resumed(order);
             CountDownLatch go = new CountDownLatch(1);
             Thread t = new Thread(() -> {
                 try {
@@ -73,13 +117,14 @@ public final class ActivityLifeTest {
                     return;
                 }
                 for (int k = 0; k < 5; k++) {
-                    r.send(() -> order.add("relaunch"));
-                    r.report(ActivityLife.RESUMED);
+                    r.move(State.PAUSED, NEVER, () -> order.add("pause"));
+                    r.report(State.PAUSED, 1);
                 }
             });
             t.start();
             go.countDown();
-            r.finish(() -> order.add("destroy"));
+            r.finish();
+            r.destroy(NEVER, () -> order.add("destroy"));
             t.join();
             if (!order.get(order.size() - 1).equals("destroy")) {
                 check(false, "round " + i + ": " + order);

@@ -349,13 +349,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // activity: sysd starts the package again with its window.
             p = null;
         }
-        if (p != null) {
-            try {
-                mAtm.startPending(p.app, info, p.pid, p.uid, intent, grants);
-                return ActivityManager.START_SUCCESS;
-            } catch (RemoteException e) {
-                Slog.w(TAG, "process of " + pkg + " is gone");
-            }
+        if (p != null && mAtm.startPending(p.app, info, p.pid, p.uid, intent, grants)) {
+            return ActivityManager.START_SUCCESS;
         }
         synchronized (mPendingStarts) {
             mPendingStarts.put(pkg, new PendingStart(new Intent(intent).setComponent(cn), grants));
@@ -846,6 +841,22 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         getMyMemoryState(info);
         list.add(info);
         return list;
+    }
+
+    /**
+     * One record for each of {@code pids}, as Android always answers. The
+     * figures are 0, what Android gives for a process it does not report:
+     * Windows does not let this process read the memory of an app's
+     * (docs/plan/quality-debt.md). An app reads its own with
+     * {@code Debug.getMemoryInfo} or {@code /proc/self/status}.
+     */
+    @Override
+    public android.os.Debug.MemoryInfo[] getProcessMemoryInfo(int[] pids) {
+        android.os.Debug.MemoryInfo[] infos = new android.os.Debug.MemoryInfo[pids.length];
+        for (int i = 0; i < infos.length; i++) {
+            infos[i] = new android.os.Debug.MemoryInfo();
+        }
+        return infos;
     }
 
     /**

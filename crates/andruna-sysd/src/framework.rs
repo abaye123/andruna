@@ -33,6 +33,9 @@
 //! child-input <token> <id> <handle> | <token> -       the answer to a child-input request (ADR 0108)
 //! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
 //! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
+//! window-state <package> <task> <focused|visible|minimized>
+//!                                                     how Windows shows the task window (ADR 0187)
+//! close-request <package> <task>                      the user closed the task window (ADR 0187)
 //! process-exit <package> <pid> <seq> <code> <cause> <text|->
 //!                                                     an app process ended, and why (ADR 0187)
 //! ```
@@ -119,8 +122,14 @@
 //! causes are in [`crate::exits`]. The reason behind a `kill-process` stays
 //! with the system server, which keeps the exit records.
 //!
-//! `task-to-back` and `task-empty`: `<task>` is 1, the package's one task
-//! window. After `task-empty` the process counts as one started for
+//! `window-state` is sent when the window opens and on every change; the
+//! activities follow it (resumed, paused, stopped). After `close-request`
+//! the system server has the activities destroyed and answers with
+//! `task-empty` (after 2 s at the latest); sysd, which hid the window,
+//! then ends the process.
+//!
+//! `<task>` is 1, the package's one task window. After a `task-empty` that
+//! no `close-request` asked for, the process counts as one started for
 //! background work: the system server has it stopped when it is idle, and a
 //! start of the package replaces it.
 //!
@@ -958,6 +967,19 @@ pub fn window_closed_line(package: &str, pid: u32) -> String {
     format!("window-closed {package} {pid}\n")
 }
 
+/// The one task window of a package, in the lines that name it.
+const WINDOW_TASK: u32 = 1;
+
+/// The control line saying how Windows shows a package's task window.
+pub fn window_state_line(package: &str, state: crate::wm::TaskWindowState) -> String {
+    format!("window-state {package} {WINDOW_TASK} {}\n", state.word())
+}
+
+/// The control line saying the user closed a package's task window.
+pub fn close_request_line(package: &str) -> String {
+    format!("close-request {package} {WINDOW_TASK}\n")
+}
+
 /// `left top width height`, a non-empty frame.
 fn parse_frame<'a>(
     w: &mut impl Iterator<Item = &'a str>,
@@ -1050,9 +1072,20 @@ pub fn task_config_line(package: &str, layout: &WindowLayout, changes: u32) -> S
     )
 }
 
-/// Applies an activity's window attributes; returns its window's
-/// configuration afterwards (`None`: the package has no task window).
-pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> Option<WindowLayout> + Send + Sync>;
+/// What an activity's window attributes did to its task window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ActivityApplied {
+    /// The window's configuration with them.
+    Now(WindowLayout),
+    /// The app process that owns the window applies them; the window's next
+    /// configuration is the answer, which the app always sends.
+    Later,
+    /// The package has no task window.
+    NoWindow,
+}
+
+/// Applies an activity's window attributes to its package's task window.
+pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> ActivityApplied + Send + Sync>;
 
 /// Receives the system server's notification events (ADR 0096): sysd
 /// publishes them to its event stream, which the manager shows.
@@ -1539,18 +1572,19 @@ impl SystemServer {
                     resizeable = spec.resizeable,
                     target_sdk = spec.target_sdk
                 );
-                let layout = self
+                let applied = self
                     .on_activity
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
-                    .and_then(|h| h(&package, spec));
+                    .map_or(ActivityApplied::NoWindow, |h| h(&package, spec));
                 // Always answered, so the system server does not wait for
                 // a configuration that will not come; without a task window
                 // it launches with the display's configuration.
-                let line = match layout {
-                    Some(l) => task_config_line(&package, &l, 0),
-                    None => format!("task-config {package} none\n"),
+                let line = match applied {
+                    ActivityApplied::Now(l) => task_config_line(&package, &l, 0),
+                    ActivityApplied::Later => return,
+                    ActivityApplied::NoWindow => format!("task-config {package} none\n"),
                 };
                 let _ = self.send(&line);
                 return;
@@ -1680,7 +1714,14 @@ impl SystemServer {
                 self.send(&task_config_line(package, layout, *changes))
             }
             TaskChange::Display(d) => self.send(&task_display_line(package, d)),
+            TaskChange::State(s) => self.send(&window_state_line(package, *s)),
         }
+    }
+
+    /// The user closed the package's task window: its activities are to be
+    /// destroyed; answered with `task-empty`.
+    pub fn close_request(&self, package: &str) -> io::Result<()> {
+        self.send(&close_request_line(package))
     }
 
     /// Describes a package (its uid, granted permissions, the permissions
@@ -2349,6 +2390,14 @@ mod tests {
             "window com.example.app 42 5 0 0 1600 1000 240\n"
         );
         assert_eq!(
+            window_state_line("com.example.app", crate::wm::TaskWindowState::Minimized),
+            "window-state com.example.app 1 minimized\n"
+        );
+        assert_eq!(
+            close_request_line("com.example.app"),
+            "close-request com.example.app 1\n"
+        );
+        assert_eq!(
             window_closed_line("com.example.app", 42),
             "window-closed com.example.app 42\n"
         );
@@ -2557,15 +2606,23 @@ mod tests {
         let v = seen.clone();
         s.set_activity_handler(Box::new(move |p, spec| {
             v.lock().unwrap().push((p.to_string(), spec.resizeable));
-            None
+            if p == "com.example.app" {
+                return ActivityApplied::Later;
+            }
+            ActivityApplied::NoWindow
         }));
+        // The app that owns the window answers with its next configuration.
+        s.on_line("@andruna activity com.example.app 1 - - landscape 36 - -");
         s.on_line("@andruna activity com.example.b 0 - - landscape 30 - -");
         line.clear();
         io::BufRead::read_line(&mut reader, &mut line).unwrap();
         assert_eq!(line, "task-config com.example.b none\n");
         assert_eq!(
-            seen.lock().unwrap()[0],
-            ("com.example.b".to_string(), false)
+            *seen.lock().unwrap(),
+            [
+                ("com.example.app".to_string(), true),
+                ("com.example.b".to_string(), false)
+            ]
         );
     }
 

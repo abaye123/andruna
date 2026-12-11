@@ -90,3 +90,14 @@ the hwui stage, libandroid_runtime in the framework stage).
 - A process with a window is unchanged: its connections come from the
   compositor on its window channel. The window channel is in place
   before the guest starts, so a process never switches sources.
+
+## Amendment, 2026-12-11 (pending the maintainer's review)
+- **The window closing no longer ends its connections.** A process goes on
+  without its window while a service of it runs (ADR 0187), and any
+  Choreographer use there (an animator, a handler that posts a frame)
+  threw "Failed to schedule next vertical sync pulse" and crashed the app.
+  A connection now lives until the app closes its end, also when the
+  compositor of an app-owned window is gone: the dispatch thread ends with
+  its last connection.
+- A connection opened after the window closed comes from the process's own
+  timer source, as in a process that never had a window.

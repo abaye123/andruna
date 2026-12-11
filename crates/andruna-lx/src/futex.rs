@@ -1,15 +1,22 @@
 //! `futex` on `WaitOnAddress` / `WakeByAddress*`.
 //!
-//! Supported: `FUTEX_WAIT`, `FUTEX_WAKE`, and `FUTEX_WAIT_BITSET` /
-//! `FUTEX_WAKE_BITSET` with `FUTEX_BITSET_MATCH_ANY` (what bionic uses for
-//! absolute timeouts), private or not, with `FUTEX_CLOCK_REALTIME`.
+//! Supported: `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_WAIT_BITSET` and
+//! `FUTEX_WAKE_BITSET` (bionic uses `FUTEX_BITSET_MATCH_ANY` for absolute
+//! timeouts), private or not, with `FUTEX_CLOCK_REALTIME`.
 //!
-//! `WaitOnAddress` compares and sleeps atomically with respect to
-//! `WakeByAddress*`, which gives the Linux guarantee that a waiter that saw
-//! the expected value cannot miss a wake that follows a store. Windows does
-//! not report how many threads a wake reached, so lx counts waiters per
-//! address and returns `min(val, waiters)`; a waiter that is just leaving
-//! (timed out or woken) can still be counted.
+//! As in Linux, the waiters of an address are in a queue: a waiter checks
+//! the value and joins the queue under the queue's lock, and a wake takes
+//! waiters from it, oldest first, under the same lock. So a waiter that saw
+//! the expected value cannot miss a wake that follows a store, a wake
+//! returns how many waiters it woke, and a wait returns 0 only when a wake
+//! took it.
+//!
+//! Each waiter sleeps with `WaitOnAddress` on a word of its own, which the
+//! wake sets. Sleeping on the futex word itself is not enough:
+//! `WaitOnAddress` may return for no reason, and a wait that returns early
+//! reaches applications, because ART's `Object.wait(timeout)` returns when
+//! its futex wait does (an application that treats the return as its
+//! timeout then reports one that did not happen).
 //!
 //! # Deviations
 //!
@@ -31,7 +38,6 @@
 //!   arrives then can take it first. A lock wait is not ended by signals
 //!   (Linux restarts it after the handler); `FUTEX_WAIT_REQUEUE_PI` and
 //!   `FUTEX_CMP_REQUEUE_PI` return `ENOSYS`.
-//! - Bitsets other than `FUTEX_BITSET_MATCH_ANY` return `ENOSYS`.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -39,42 +45,51 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::errno::{Errno, SysResult};
 use crate::linux::futex::*;
 use crate::linux::time::{CLOCK_MONOTONIC, CLOCK_REALTIME, Timespec};
-use crate::sys::sync::{self as os, Wait};
+use crate::sys::sync as os;
 use crate::time::clock_gettime;
 use crate::util::lock;
 
 const SHARDS: usize = 64;
 
-/// Number of threads waiting per address, sharded by address.
-static WAITERS: [Mutex<Vec<(usize, u32)>>; SHARDS] = [const { Mutex::new(Vec::new()) }; SHARDS];
+/// A thread waiting on a futex word.
+struct Waiter {
+    /// The futex word's address.
+    addr: usize,
+    /// The bits a `FUTEX_WAKE_BITSET` must share with the waiter's.
+    bitset: u32,
+    /// The waiter's own word, on its stack: 0 while it waits, 1 once a wake
+    /// took it. Valid while the entry is in the queue: the waiter leaves
+    /// [`sleep`] only after it removed the entry, or after a wake did.
+    word: *const AtomicU32,
+}
 
-fn shard(addr: usize) -> &'static Mutex<Vec<(usize, u32)>> {
+// SAFETY: `word` points to an atomic, which any thread may use while the
+// entry is in the queue (see `Waiter::word`).
+unsafe impl Send for Waiter {}
+
+/// The waiting threads, oldest first, sharded by address.
+static WAITERS: [Mutex<Vec<Waiter>>; SHARDS] = [const { Mutex::new(Vec::new()) }; SHARDS];
+
+fn shard(addr: usize) -> &'static Mutex<Vec<Waiter>> {
     &WAITERS[(addr >> 2) % SHARDS]
 }
 
-fn add_waiter(addr: usize) {
-    let mut v = lock(shard(addr));
-    match v.iter_mut().find(|(a, _)| *a == addr) {
-        Some((_, n)) => *n += 1,
-        None => v.push((addr, 1)),
-    }
-}
-
-fn remove_waiter(addr: usize) {
-    let mut v = lock(shard(addr));
-    if let Some(i) = v.iter().position(|(a, _)| *a == addr) {
-        v[i].1 -= 1;
-        if v[i].1 == 0 {
-            v.swap_remove(i);
-        }
-    }
-}
-
+/// Number of threads waiting on `addr`.
 fn waiters(addr: usize) -> u32 {
-    lock(shard(addr))
-        .iter()
-        .find(|(a, _)| *a == addr)
-        .map_or(0, |(_, n)| *n)
+    lock(shard(addr)).iter().filter(|w| w.addr == addr).count() as u32
+}
+
+/// Takes the waiter that sleeps on `word` out of the queue of `addr`;
+/// `false` when a wake took it before.
+fn leave(addr: usize, word: &AtomicU32) -> bool {
+    let mut q = lock(shard(addr));
+    match q.iter().position(|w| core::ptr::eq(w.word, word)) {
+        Some(i) => {
+            q.remove(i);
+            true
+        }
+        None => false,
+    }
 }
 
 /// A wait deadline: an instant on a clock, in nanoseconds.
@@ -124,28 +139,60 @@ impl Deadline {
     }
 }
 
-/// `FUTEX_WAIT`: sleeps while `*word == val`. `Ok` on a wake-up (which may
-/// be spurious, as on Linux), `EAGAIN` if the value differed, `ETIMEDOUT`.
+/// `FUTEX_WAIT`: sleeps while `*word == val`. `Ok` when a wake took the
+/// thread, `EAGAIN` if the value differed, `ETIMEDOUT`, or `EINTR` for a
+/// signal.
 pub fn wait(word: &AtomicU32, val: u32, deadline: Option<Deadline>) -> SysResult<()> {
+    sleep(word, val, deadline, FUTEX_BITSET_MATCH_ANY, true)
+}
+
+/// Joins the queue of `word` if it still holds `val` and sleeps until a
+/// wake takes the thread, `deadline`, or (with `signals`) a signal.
+fn sleep(
+    word: &AtomicU32,
+    val: u32,
+    deadline: Option<Deadline>,
+    bitset: u32,
+    signals: bool,
+) -> SysResult<()> {
+    // Read before the lock is taken: an unmapped word faults here.
     if word.load(Ordering::SeqCst) != val {
         return Err(Errno::EAGAIN);
     }
     let addr = word.as_ptr() as usize;
-    add_waiter(addr);
+    let mine = AtomicU32::new(0);
     // A thread with signal state can be interrupted: senders wake it on
-    // `addr`. A wake that comes between the check and the sleep is lost,
-    // so such a thread sleeps at most a second at a time.
-    let interruptible = crate::signal::sleeping_on(addr);
-    let r = loop {
+    // its own word. Such a wake that comes between the check and the sleep
+    // is lost, so the thread sleeps at most a second at a time.
+    let interruptible = if signals {
+        crate::signal::sleeping_on(mine.as_ptr() as usize)
+    } else {
+        None
+    };
+    {
+        let mut q = lock(shard(addr));
+        if word.load(Ordering::SeqCst) != val {
+            return Err(Errno::EAGAIN);
+        }
+        q.push(Waiter {
+            addr,
+            bitset,
+            word: &mine,
+        });
+    }
+    let e = loop {
+        if mine.load(Ordering::SeqCst) != 0 {
+            return Ok(());
+        }
         if interruptible.is_some() && crate::signal::interrupted() {
-            break Err(Errno::EINTR);
+            break Errno::EINTR;
         }
         let ms = match deadline {
             None => None,
             Some(d) => match d.remaining_ms() {
                 Ok(Some(ms)) => Some(ms),
-                Ok(None) => break Err(Errno::ETIMEDOUT),
-                Err(e) => break Err(e),
+                Ok(None) => break Errno::ETIMEDOUT,
+                Err(e) => break e,
             },
         };
         let ms = if interruptible.is_some() {
@@ -153,37 +200,56 @@ pub fn wait(word: &AtomicU32, val: u32, deadline: Option<Deadline>) -> SysResult
         } else {
             ms
         };
-        match os::wait_on_address(word, val, ms) {
-            Wait::Woken if interruptible.is_some() && crate::signal::interrupted() => {
-                break Err(Errno::EINTR);
-            }
-            Wait::Woken => break Ok(()),
-            // Re-check the deadline: a Windows timeout can end slightly
-            // before it on the Linux clock.
-            Wait::TimedOut => continue,
-        }
+        // The loop checks what ended the sleep: it can be a wake, a signal,
+        // the timeout (a little early on the Linux clock) or nothing.
+        os::wait_on_address(&mine, 0, ms);
     };
-    remove_waiter(addr);
-    r
+    // A wake that took the thread at the last moment counts, as on Linux:
+    // the waker was told that it woke a thread.
+    if leave(addr, &mine) { Err(e) } else { Ok(()) }
 }
 
-/// `FUTEX_WAKE`: wakes up to `n` waiters on `addr`; returns how many were
-/// waiting and were woken.
+/// `FUTEX_WAKE`: wakes up to `n` waiters on `addr`, oldest first; returns
+/// how many.
 pub fn wake(addr: usize, n: i32) -> u32 {
-    let waiting = waiters(addr);
-    if waiting == 0 {
-        return 0;
-    }
+    wake_matching(addr, n, FUTEX_BITSET_MATCH_ANY)
+}
+
+/// Wakes up to `n` waiters on `addr` whose bitset shares a bit with
+/// `bitset`.
+fn wake_matching(addr: usize, n: i32, bitset: u32) -> u32 {
     // Linux wakes at least one waiter even for n <= 0.
     let n = n.max(1) as u32;
-    if n >= waiting {
-        os::wake_all(addr);
-        waiting
-    } else {
-        for _ in 0..n {
-            os::wake_one(addr);
+    let mut woken = 0;
+    loop {
+        // Taken under the lock, woken after it. The sleeping threads' words
+        // are only keys then: a thread that saw its word set may be gone.
+        let mut keys = [0usize; 16];
+        let mut taken = 0;
+        {
+            let mut q = lock(shard(addr));
+            q.retain(|w| {
+                let take = w.addr == addr
+                    && w.bitset & bitset != 0
+                    && taken < keys.len()
+                    && woken + (taken as u32) < n;
+                if take {
+                    // SAFETY: the entry is in the queue, so its thread is
+                    // still in `sleep` and the word is alive.
+                    unsafe { &*w.word }.store(1, Ordering::SeqCst);
+                    keys[taken] = w.word as usize;
+                    taken += 1;
+                }
+                !take
+            });
         }
-        n
+        for k in &keys[..taken] {
+            os::wake_one(*k);
+        }
+        woken += taken as u32;
+        if taken < keys.len() || woken >= n {
+            return woken;
+        }
     }
 }
 
@@ -192,12 +258,11 @@ pub fn wake(addr: usize, n: i32) -> u32 {
 pub fn lock_pi(word: &AtomicU32, deadline: Option<Deadline>, try_only: bool) -> SysResult<i64> {
     let me = crate::process::gettid() as u32;
     let addr = word.as_ptr() as usize;
-    let mut registered = false;
-    let r = loop {
+    loop {
         let v = word.load(Ordering::SeqCst);
         let owner = v & FUTEX_TID_MASK;
         if owner == 0 {
-            let others = waiters(addr) - u32::from(registered);
+            let others = waiters(addr);
             let mut new = me | (v & FUTEX_OWNER_DIED);
             if others > 0 {
                 new |= FUTEX_WAITERS;
@@ -220,10 +285,6 @@ pub fn lock_pi(word: &AtomicU32, deadline: Option<Deadline>, try_only: bool) -> 
             // The owner is gone and nobody marked the word.
             break Err(Errno::ESRCH);
         }
-        if !registered {
-            add_waiter(addr);
-            registered = true;
-        }
         let want = v | FUTEX_WAITERS;
         if v != want
             && word
@@ -232,21 +293,24 @@ pub fn lock_pi(word: &AtomicU32, deadline: Option<Deadline>, try_only: bool) -> 
         {
             continue;
         }
-        let ms = match deadline {
-            None => 1000,
-            Some(d) => match d.remaining_ms() {
-                Ok(Some(ms)) => ms.min(1000),
-                Ok(None) => break Err(Errno::ETIMEDOUT),
-                Err(e) => break Err(e),
-            },
-        };
+        if let Some(d) = deadline
+            && d.remaining_ms()?.is_none()
+        {
+            break Err(Errno::ETIMEDOUT);
+        }
         // Bounded, so that an owner that ends without unlocking is noticed.
-        os::wait_on_address(word, want, Some(ms));
-    };
-    if registered {
-        remove_waiter(addr);
+        // The loop checks the word and the deadline again, whatever ended
+        // the sleep.
+        let bound = Deadline::relative(&Timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        })?;
+        let until = match deadline {
+            Some(d) if d.remaining_ms()?.is_none_or(|ms| ms < 1000) => d,
+            _ => bound,
+        };
+        let _ = sleep(word, want, Some(until), FUTEX_BITSET_MATCH_ANY, false);
     }
-    r
 }
 
 /// `FUTEX_UNLOCK_PI`: releases `word`, which the calling thread owns, and
@@ -258,10 +322,7 @@ pub fn unlock_pi(word: &AtomicU32) -> SysResult<i64> {
         return Err(Errno::EPERM);
     }
     word.store(0, Ordering::SeqCst);
-    let addr = word.as_ptr() as usize;
-    if waiters(addr) > 0 {
-        os::wake_one(addr);
-    }
+    wake(word.as_ptr() as usize, 1);
     Ok(0)
 }
 
@@ -281,28 +342,31 @@ pub fn futex(
             wait(word, val, d).map(|()| 0)
         }
         FUTEX_WAIT_BITSET => {
-            match val3 {
-                0 => return Err(Errno::EINVAL),
-                FUTEX_BITSET_MATCH_ANY => {}
-                _ => return Err(Errno::ENOSYS),
+            if val3 == 0 {
+                return Err(Errno::EINVAL);
             }
             let d = timeout
                 .map(|t| Deadline::absolute(t, realtime))
                 .transpose()?;
-            wait(word, val, d).map(|()| 0)
+            sleep(word, val, d, val3, true).map(|()| 0)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => {
             if realtime {
                 return Err(Errno::ENOSYS);
             }
-            if op & FUTEX_CMD_MASK == FUTEX_WAKE_BITSET {
-                match val3 {
-                    0 => return Err(Errno::EINVAL),
-                    FUTEX_BITSET_MATCH_ANY => {}
-                    _ => return Err(Errno::ENOSYS),
-                }
+            let bitset = if op & FUTEX_CMD_MASK == FUTEX_WAKE_BITSET {
+                val3
+            } else {
+                FUTEX_BITSET_MATCH_ANY
+            };
+            if bitset == 0 {
+                return Err(Errno::EINVAL);
             }
-            Ok(i64::from(wake(word.as_ptr() as usize, val as i32)))
+            Ok(i64::from(wake_matching(
+                word.as_ptr() as usize,
+                val as i32,
+                bitset,
+            )))
         }
         // FUTEX_LOCK_PI's timeout is on CLOCK_REALTIME; FUTEX_LOCK_PI2's on
         // CLOCK_MONOTONIC unless FUTEX_CLOCK_REALTIME is given.
@@ -328,8 +392,7 @@ fn wake_n(addr: usize, n: u32) -> u32 {
 
 /// `FUTEX_REQUEUE` / `FUTEX_CMP_REQUEUE` (with `expected`): wakes up to
 /// `n_wake` waiters on `word` and moves up to `n_requeue` others to
-/// `word2`. `WaitOnAddress` cannot move a waiter to another address, so
-/// the ones to move are woken instead: a futex waiter treats that as a
+/// `word2`. The ones to move are woken instead: a futex waiter treats that as a
 /// spurious wake-up, checks its condition and waits again (on `word2`, if
 /// that is where its condition now lives). Returns the number woken plus
 /// the number "moved", as Linux does.
@@ -349,12 +412,8 @@ pub fn requeue(
         return Err(Errno::EAGAIN);
     }
     let addr = word.as_ptr() as usize;
-    let waiting = waiters(addr);
-    let woken = wake_n(addr, n_wake.min(waiting));
-    let moved = (waiting - woken).min(n_requeue);
-    if moved > 0 {
-        os::wake_all(addr);
-    }
+    let woken = wake_n(addr, n_wake);
+    let moved = wake_n(addr, n_requeue);
     Ok(i64::from(woken + moved))
 }
 
@@ -512,25 +571,14 @@ mod tests {
     fn wait_times_out() {
         let w = AtomicU32::new(0);
         let start = Instant::now();
-        // A wake-up may be spurious (WaitOnAddress, as FUTEX_WAIT on
-        // Linux): callers wait again, and so does the test, for the time
-        // left. Under load one sleep can end early that way.
-        loop {
-            let left = Duration::from_millis(30).saturating_sub(start.elapsed());
-            let t = if left.is_zero() {
-                Timespec::default()
-            } else {
-                Timespec {
-                    tv_sec: 0,
-                    tv_nsec: left.as_nanos() as i64,
-                }
-            };
-            match futex(&w, FUTEX_WAIT | PRIV, 0, Some(&t), 0) {
-                Err(Errno::ETIMEDOUT) => break,
-                Ok(_) => assert!(start.elapsed() < Duration::from_secs(5), "never timed out"),
-                r => panic!("{r:?}"),
-            }
-        }
+        let t = Timespec {
+            tv_sec: 0,
+            tv_nsec: 30_000_000,
+        };
+        assert_eq!(
+            futex(&w, FUTEX_WAIT | PRIV, 0, Some(&t), 0),
+            Err(Errno::ETIMEDOUT)
+        );
         assert!(start.elapsed() >= Duration::from_millis(30));
         // Absolute deadline in the past, realtime clock.
         assert_eq!(
@@ -555,12 +603,15 @@ mod tests {
     fn wake_counts_and_wakes() {
         let w = Arc::new(AtomicU32::new(0));
         let n = 4;
+        let returned = Arc::new(AtomicU32::new(0));
         let threads: Vec<_> = (0..n)
             .map(|_| {
-                let w = w.clone();
+                let (w, returned) = (w.clone(), returned.clone());
                 std::thread::spawn(move || {
                     while w.load(Ordering::SeqCst) == 0 {
-                        let _ = futex(&w, FUTEX_WAIT | PRIV, 0, None, 0);
+                        let r = futex(&w, FUTEX_WAIT | PRIV, 0, None, 0);
+                        assert!(matches!(r, Ok(0) | Err(Errno::EAGAIN)), "{r:?}");
+                        returned.fetch_add(1, Ordering::SeqCst);
                     }
                 })
             })
@@ -572,14 +623,19 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::yield_now();
         }
-        // Give them time to enter WaitOnAddress.
-        std::thread::sleep(Duration::from_millis(20));
         // One wake without changing the value: exactly one returns and goes
         // back to sleep.
         assert_eq!(futex(&w, FUTEX_WAKE | PRIV, 1, None, 0), Ok(1));
+        while returned.load(Ordering::SeqCst) < 1 || waiters(addr) < n {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        assert_eq!(returned.load(Ordering::SeqCst), 1);
         w.store(1, Ordering::SeqCst);
-        let woken = futex(&w, FUTEX_WAKE | PRIV, i32::MAX as u32, None, 0).unwrap();
-        assert!((1..=4).contains(&woken), "{woken}");
+        assert_eq!(
+            futex(&w, FUTEX_WAKE | PRIV, i32::MAX as u32, None, 0),
+            Ok(i64::from(n))
+        );
         for t in threads {
             t.join().unwrap();
         }
@@ -590,7 +646,6 @@ mod tests {
     fn bitset_rules() {
         let w = AtomicU32::new(0);
         assert_eq!(futex(&w, FUTEX_WAIT_BITSET, 0, None, 0), Err(Errno::EINVAL));
-        assert_eq!(futex(&w, FUTEX_WAIT_BITSET, 0, None, 1), Err(Errno::ENOSYS));
         assert_eq!(futex(&w, FUTEX_WAKE_BITSET, 1, None, 0), Err(Errno::EINVAL));
         assert_eq!(
             futex(&w, FUTEX_WAKE_BITSET, 1, None, FUTEX_BITSET_MATCH_ANY),
@@ -611,5 +666,100 @@ mod tests {
         assert_eq!(futex(&w, FUTEX_WAIT, 0, Some(&bad), 0), Err(Errno::EINVAL));
         assert_eq!(check_uaddr(0), Err(Errno::EFAULT));
         assert_eq!(check_uaddr(2), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn a_bitset_wake_takes_only_matching_waiters() {
+        let w = Arc::new(AtomicU32::new(0));
+        let waiter = |bits: u32| {
+            let w = w.clone();
+            std::thread::spawn(move || futex(&w, FUTEX_WAIT_BITSET | PRIV, 0, None, bits))
+        };
+        let (reader, writer) = (waiter(1), waiter(2));
+        while waiters(w.as_ptr() as usize) < 2 {
+            std::thread::yield_now();
+        }
+        let op = FUTEX_WAKE_BITSET | PRIV;
+        assert_eq!(futex(&w, op, 10, None, 4), Ok(0));
+        assert_eq!(futex(&w, op, 10, None, 2), Ok(1));
+        assert_eq!(writer.join().unwrap(), Ok(0));
+        assert_eq!(waiters(w.as_ptr() as usize), 1);
+        assert_eq!(futex(&w, FUTEX_WAKE | PRIV, 10, None, 0), Ok(1));
+        assert_eq!(reader.join().unwrap(), Ok(0));
+    }
+
+    /// A timed wait nobody wakes lasts its whole time, whatever wakes of
+    /// other words and of its own sleeping word arrive: ART's
+    /// `Object.wait(timeout)` returns when this does.
+    #[test]
+    fn a_wait_without_a_wake_never_returns_early() {
+        let w = Arc::new(AtomicU32::new(0));
+        let addr = w.as_ptr() as usize;
+        let t = {
+            let w = w.clone();
+            std::thread::spawn(move || {
+                let t = Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 300_000_000,
+                };
+                let start = Instant::now();
+                (
+                    futex(&w, FUTEX_WAIT | PRIV, 0, Some(&t), 0),
+                    start.elapsed(),
+                )
+            })
+        };
+        while waiters(addr) < 1 && !t.is_finished() {
+            std::thread::yield_now();
+        }
+        // What made `WaitOnAddress` return on the futex word.
+        while !t.is_finished() {
+            os::wake_all(addr);
+            for q in lock(shard(addr)).iter().filter(|q| q.addr == addr) {
+                os::wake_one(q.word as usize);
+            }
+            wake(addr + 4, 1);
+            std::thread::yield_now();
+        }
+        let (r, took) = t.join().unwrap();
+        assert_eq!(r, Err(Errno::ETIMEDOUT));
+        assert!(took >= Duration::from_millis(300), "{took:?}");
+    }
+
+    /// Wakes and timeouts that race: every wake that says it took a waiter
+    /// is seen by one, so no wake-up is lost.
+    #[test]
+    fn wakes_and_timeouts_agree() {
+        let w = Arc::new(AtomicU32::new(0));
+        let woken = Arc::new(AtomicU32::new(0));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let (w, woken) = (w.clone(), woken.clone());
+                std::thread::spawn(move || {
+                    let t = Timespec {
+                        tv_sec: 0,
+                        tv_nsec: 500_000,
+                    };
+                    for _ in 0..300 {
+                        match futex(&w, FUTEX_WAIT | PRIV, 0, Some(&t), 0) {
+                            Ok(_) => {
+                                woken.fetch_add(1, Ordering::SeqCst);
+                            }
+                            r => assert_eq!(r, Err(Errno::ETIMEDOUT)),
+                        }
+                    }
+                })
+            })
+            .collect();
+        let mut sent = 0;
+        while threads.iter().any(|t| !t.is_finished()) {
+            sent += wake(w.as_ptr() as usize, 1);
+            std::thread::yield_now();
+        }
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(woken.load(Ordering::SeqCst), sent);
+        assert_eq!(waiters(w.as_ptr() as usize), 0);
     }
 }

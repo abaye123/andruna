@@ -180,6 +180,14 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             }),
         ),
         (
+            "call.storage_mkdirs",
+            62,
+            Message::Call(Call::StorageMkdirs {
+                caller: c.clone(),
+                path: "Android/data/com.example.notes/cache".into(),
+            }),
+        ),
+        (
             "call.doc_persist",
             15,
             Message::Call(Call::DocPersist {

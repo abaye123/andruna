@@ -5,7 +5,7 @@
 | | Requirement |
 | --- | --- |
 | Windows | Windows 11 (build 22000 or later). Windows 10 is not supported; the installer stops with a message on older Windows. |
-| Processor | 64-bit: x64 (Intel or AMD) or ARM64. One installer contains both; it installs the build for your processor. |
+| Processor | 64-bit: x64 (Intel or AMD) or ARM64. One installer contains both; it installs the build for your processor. An x64 processor needs the FSGSBASE instructions, which every processor Windows 11 supports has; on an older PC where Windows 11 was installed anyway, apps may not start. |
 | Account | A normal user account. No administrator rights are needed; Andruna is installed for your user only. |
 | Disk space | About 277 MB for the installer download, and about 725 MB once installed (x64: 725 MB; ARM64 similar, not measured), most of it Android's runtime and framework prepared for your PC during the install. Each app needs room for its package and its compiled code, often two to three times the size of the APK. We suggest at least 1 GB free. |
 | Memory | At least 8 GB of RAM; 16 GB recommended if you want to run several apps next to other programs. Measured on an x64 PC with apps in their windows: Andruna's service with Android's system services used about 180 MB of private memory, and each app with its window about 200 to 500 MB more. Each app process commits about 300 to 350 MB of virtual memory, counted against your RAM plus the page file. Graphics memory is not included. |

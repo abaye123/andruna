@@ -1082,7 +1082,9 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
 
     @Override
     public ICancellationSignal createCancellationSignal() {
-        return null;
+        // Never null: ContentProviderNative sends its binder. Queries here
+        // are short, so a cancelled one just finishes.
+        return android.os.CancellationSignal.createTransport();
     }
 
     @Override

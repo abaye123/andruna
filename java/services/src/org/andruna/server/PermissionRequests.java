@@ -2,18 +2,12 @@ package org.andruna.server;
 
 import android.app.Activity;
 import android.app.ActivityManager;
-import android.app.ResultInfo;
 import android.app.AppOpsManager;
-import android.app.servertransaction.ActivityResultItem;
-import android.app.servertransaction.ClientTransaction;
-import android.app.servertransaction.PauseActivityItem;
-import android.app.servertransaction.ResumeActivityItem;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.IBinder;
-import android.os.RemoteException;
 import android.provider.Settings;
 import android.util.Slog;
 
@@ -30,7 +24,7 @@ import java.util.List;
  * permissions to sysd ({@code PERM_REQUEST}), which asks the user (one
  * dialog per permission group, shown by the manager), stores the answers
  * and announces the package's new permissions; the results go to the
- * calling activity ({@code ActivityResultItem}), which takes them through
+ * calling activity, which takes them through
  * onPause, onRequestPermissionsResult and onResume as when the permission
  * controller's activity finishes on Android. There is no permission
  * controller process.
@@ -99,16 +93,8 @@ public final class PermissionRequests {
                     + ": not started");
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
-        long ident = Binder.clearCallingIdentity();
-        try {
-            ClientTransaction pause = new ClientTransaction(source.app);
-            pause.addTransactionItem(new PauseActivityItem(source.token, false /* finished */,
-                    true /* userLeaving */, false /* dontReport */, false /* autoEnteringPip */));
-            source.app.scheduleTransaction(pause);
-        } catch (RemoteException e) {
+        if (!mAtm.hold(source)) {
             return ActivityManager.START_CANCELED;
-        } finally {
-            Binder.restoreCallingIdentity(ident);
         }
         Waiter w = new Waiter(source, result, resultWho, requestCode);
         Slog.i(TAG, "all files access for " + source.component.flattenToShortString()
@@ -181,29 +167,12 @@ public final class PermissionRequests {
         synchronized (mAllFiles) {
             waiters = mAllFiles.remove(caller.packageName);
         }
-        // Each activity once: its results, then it resumes.
-        List<IBinder> resumed = new ArrayList<>();
         for (Waiter w : waiters) {
-            if (resumed.contains(w.source.token) || mAtm.record(w.source.token) == null) {
-                continue;
+            if (w.result != null && w.requestCode >= 0) {
+                mAtm.deliverResult(w.result, w.resultWho, w.requestCode,
+                        Activity.RESULT_CANCELED, null);
             }
-            resumed.add(w.source.token);
-            try {
-                ClientTransaction t = new ClientTransaction(w.source.app);
-                for (Waiter r : waiters) {
-                    if (r.result != null && r.requestCode >= 0
-                            && r.result.token == w.source.token) {
-                        t.addTransactionItem(new ActivityResultItem(r.result.token,
-                                Collections.singletonList(new ResultInfo(r.resultWho,
-                                        r.requestCode, Activity.RESULT_CANCELED, null))));
-                    }
-                }
-                t.addTransactionItem(new ResumeActivityItem(w.source.token,
-                        false /* isForward */, false /* shouldSendCompatFakeFocus */));
-                w.source.life.send(() -> w.source.app.scheduleTransaction(t));
-            } catch (RemoteException e) {
-                Slog.w(TAG, "the activity is gone: " + e.getMessage());
-            }
+            mAtm.release(w.source);
         }
     }
 
@@ -286,17 +255,9 @@ public final class PermissionRequests {
         mControl.addGranted(caller.packageName, now);
         Slog.i(TAG, "requestPermissions for " + caller.packageName + ": "
                 + Arrays.toString(names) + " -> " + Arrays.toString(granted));
-        if (requestCode < 0 || mAtm.record(r.token) == null) {
-            return;
-        }
-        try {
-            ClientTransaction t = new ClientTransaction(r.app);
-            t.addTransactionItem(new ActivityResultItem(r.token, Collections.singletonList(
-                    new ResultInfo(resultWho, requestCode, Activity.RESULT_OK,
-                            resultData(names, granted)))));
-            r.life.send(() -> r.app.scheduleTransaction(t));
-        } catch (RemoteException e) {
-            Slog.w(TAG, "the activity is gone: " + e.getMessage());
+        if (requestCode >= 0) {
+            mAtm.deliverResult(r, resultWho, requestCode, Activity.RESULT_OK,
+                    resultData(names, granted));
         }
     }
 }

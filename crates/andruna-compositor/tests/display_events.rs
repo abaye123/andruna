@@ -164,14 +164,14 @@ fn choreographer_style_requests_follow_the_monitor() {
         );
     }
 
-    // The window closing ends the connection.
+    // The process may go on without its window, and without the compositor
+    // when that is its own: Choreographer still gets its vsyncs.
     c.close(w).unwrap();
-    let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        match pipe.recv(Some(Duration::from_millis(200))) {
-            Err(andruna_seqpacket::Error::Closed) => break,
-            _ if Instant::now() > end => panic!("connection still open after the window closed"),
-            _ => {}
-        }
-    }
+    std::thread::sleep(Duration::from_millis(100));
+    drop(c);
+    while pipe.recv(Some(Duration::from_millis(200))).is_ok() {}
+    pipe.send(&Request::Next.encode(), How::Block)
+        .expect("the connection is still open after the window closed");
+    let m = pipe.recv(Some(Duration::from_secs(2))).expect("a vsync");
+    assert!(matches!(Event::decode(&m), Some(Event::Vsync(..))));
 }
