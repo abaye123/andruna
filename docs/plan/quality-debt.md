@@ -342,11 +342,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
-- **Activity stacks started at once** - `startActivities` starts only the
-  app's own activities, and of the flags only
-  `FLAG_ACTIVITY_CLEAR_TASK` on the first intent is honored. Proper: the
-  one start path of ADR 0187 (stage 3), with launch modes, `CLEAR_TOP`
-  and `REORDER_TO_FRONT`. (p3-app-scripts, ADR 0122)
+>>>>
 
 - **Synthetic input for test instances** - the app sweep's `InjectTouch`
   and `DumpViews` requests are answered only by a sysd started with
@@ -432,15 +428,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change notifications for power and storage, Windows' idle state. The
   network constraint follows Windows' changes (ADR 0188).
   (JobSchedulerService, p3-app-sweep-headless)
-- **Starting activities** - `startActivity` starts activities of the
-  caller's own package (component or intent filter, first match),
-  in the same task window, on one back stack per process (Tasks, ADR
-  0187 stages 1 and 2). Activities of other packages
-  start only for the implicit intents of ADR 0160, in windows of their
-  own and without a result. Choosers, launch modes and task flags are not
-  implemented. Proper: stages 3 and 4 of
-  [the activity and process model](activity-process-model.md).
-  (p3-app-sweep-headless, ADR 0187)
+- **No chooser** - an implicit intent that activities of several other
+  apps handle is not resolved (`ActivityNotFoundException`), nor is
+  `ACTION_CHOOSER`. Proper: stage 4 of
+  [the activity and process model](activity-process-model.md). (ADR 0187)
+- **Details of starting activities** - `allowTaskReparenting` and the
+  clearing on `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`
+  (`clearTaskOnLaunch`, `finishOnTaskLaunch`) are not followed, the options a
+  start carries (`ActivityOptions`: animations, the sender's opt-in to a
+  background start) are ignored, and `getLaunchedFromUid` and
+  `getLaunchedFromPackage` answer only activities of the same app, not
+  one the caller shares its identity with
+  (`setShareIdentityEnabled`). Proper: carry the options through
+  `ActivityTaskManagerService.Start`. (ActivityStarts, ADR 0187 stage 3)
 - **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
   metrics are ever collected locally (privacy review first). (startup audit)
 - **android.os.Debug** - `dumpNativeHeap`, `dumpNativeMallocInfo`,
@@ -896,8 +896,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `Activity.setTaskDescription` is kept by the activity task service per
   package; its colors reach the title bar (ADR 0166), but its label and
   icon do not: the window's caption and taskbar entry keep the app's label
-  and icon. Calls are counted as
-  `activity_task.client.setTaskDescription.window`.
+  and icon.
   Proper: a sysd control line for the task's label and icon (PNG),
   applied with the compositor's `set_title` and `WM_SETICON`.
   (java/services ActivityClientController, p6-services-missing-calls)
@@ -999,11 +998,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   uninstall. (crates/andruna-sysd, ui/manager, crates/andruna-launch,
   p6-view-intent-browser)
 - **Handoff details** (ADR 0160, part A) - other apps' `https` filters
-  never win, as there is no domain verification (assetlinks.json); a
-  pending intent of a URI (a notification's content intent) is not handed
-  off; the denylist is a fixed list. Proper: domain verification through
-  sysd, the handoff in
-  `startPendingActivity`, and a denylist kept with Windows' own list of
+  never win, as there is no domain verification (assetlinks.json); the
+  denylist is a fixed list. Proper: domain verification through sysd, and
+  a denylist kept with Windows' own list of
   dangerous protocols. (java/services UriHandoff.java,
   crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
 
@@ -1171,7 +1168,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Notification icons** - resource icons are not converted, so most apps
   show the Andruna logo; actions and inline reply are not mapped.
 - **Notification state** - channels and active notifications live in
-  memory and are lost when the system server restarts.
+  memory and are lost when the system server restarts: a click on a
+  Windows notification from before then opens the app, without the
+  content intent.
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read
