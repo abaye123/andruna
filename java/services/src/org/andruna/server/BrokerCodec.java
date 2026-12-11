@@ -53,6 +53,11 @@ public final class BrokerCodec {
     public static final int MEDIA_OPEN = 0x0318;
     /** Deletes a media store item's file ({@code uri}: the relative path). */
     public static final int MEDIA_DELETE = 0x0319;
+    /**
+     * {@code StorageManager.mkdirs}: an app directory in the caller's shared
+     * storage ({@code uri}: the relative path).
+     */
+    public static final int STORAGE_MKDIRS = 0x031A;
     /** A keystore request (andruna-keystore's wire format) for the caller (ADR 0091). */
     public static final int KEYSTORE = 0x0320;
     /** {@code requestPermissions}: the permissions to ask the user for (ADR 0134). */
@@ -444,7 +449,7 @@ public final class BrokerCodec {
             case CLIP_GET, CLIP_DESCRIPTION, CLIP_HAS, CLIP_CLEAR, DOC_PERSISTED ->
                     w.caller(m.caller);
             case CLIP_WATCH -> w.caller(m.caller).bool(m.flag);
-            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE, MEDIA_DELETE ->
+            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE, MEDIA_DELETE, STORAGE_MKDIRS ->
                     w.caller(m.caller).str(m.uri);
             case DOC_PICK -> w.caller(m.caller).u8(m.action).strs(m.mimeTypes).bool(m.flag)
                     .str(m.name).str(m.uri);
@@ -678,7 +683,8 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.flag = r.bool();
             }
-            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE, MEDIA_DELETE -> {
+            case CLIP_OPEN, DOC_QUERY, DOC_CHILDREN, DOC_DELETE, MEDIA_DELETE,
+                    STORAGE_MKDIRS -> {
                 m.caller = r.caller();
                 m.uri = r.str();
             }
