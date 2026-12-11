@@ -1,0 +1,31 @@
+HWUI: a TextureView's last frame follows the view's size.
+
+DeferredLayerUpdater::apply set the layer's size only together with a
+buffer from the SurfaceTexture. A new TextureView's layer is pushed to the
+render thread before the view gave it a size (TextureLayer.prepare comes
+with the first onFrameAvailable). When the producer had queued its frame by
+then, the frame was taken for a layer of 0x0; when the producer also
+disconnected before the next frame, the SurfaceTexture forgot the buffer,
+apply got none and left the layer at 0x0: the only frame of an app that
+draws once and destroys its surface was never seen.
+--- a/libs/hwui/DeferredLayerUpdater.cpp
++++ b/libs/hwui/DeferredLayerUpdater.cpp
+@@ -228,6 +228,18 @@
+                     mDataspace = dataspace;
+                 }
+             }
++#if defined(ANDRUNA)
++            else if (mLayer->getImage()) {
++                // The producer disconnected after its last frame was taken:
++                // the SurfaceTexture has no buffer any more, but the layer
++                // keeps the frame. Its size still follows the view, which
++                // may not have had one when the frame was taken.
++                mLayer->setBlend(mBlend);
++                mLayer->setForceFilter(mWidth != mLayer->getImage()->width() ||
++                                       mHeight != mLayer->getImage()->height());
++                mLayer->setSize(mWidth, mHeight);
++            }
++#endif
+         }
+ 
+         if (mTransform) {

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TexturesActivity: TextureViews that are drawn once (ADR 0120). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.window.textures">
+    <application android:label="Textures" android:hasCode="true">
+        <activity android:name="org.andruna.window.TexturesActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
