@@ -40,6 +40,9 @@ target_include_directories(mediandk PRIVATE
   "${_fnd}/include" "${_fnd}/include/media/stagefright/foundation"
   "${AOSP}/system/media/audio/include"
   "${AOSP}/frameworks/native/libs/binder/include"
+  "${AOSP}/frameworks/native/libs/nativewindow/include"
+  "${AOSP}/frameworks/native/libs/arect/include"
+  "${AOSP}/frameworks/native/libs/nativebase/include"
   $<TARGET_PROPERTY:libandroid_runtime_jni,INCLUDE_DIRECTORIES>)
 target_compile_definitions(mediandk PRIVATE
   "EXPORT=__attribute__((visibility(\"default\")))" ANDRUNA)
