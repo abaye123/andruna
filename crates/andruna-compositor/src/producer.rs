@@ -620,6 +620,13 @@ impl Drop for Connection {
         if let Some(r) = self.reader.take() {
             let _ = r.join();
         }
+        // A surface taken from the connection refers back to it: without
+        // this the two keep each other, the channel and the surface's
+        // handle for the life of the process.
+        let surfaces = std::mem::take(&mut self.inner.lock().surfaces);
+        for s in surfaces.values() {
+            s.open.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -807,6 +814,21 @@ mod tests {
             translucent: false,
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_dropped_connection_frees_its_channel_and_surfaces() {
+        let (c, a) = InputChannel::pair(4096).unwrap();
+        let p = InputPublisher::new(c);
+        let conn = Connection::from_channel(a).unwrap();
+        attach(&p, 9, 640, 480);
+        let s = conn.next_surface(Duration::from_secs(5)).expect("surface");
+        let (inner, surface) = (Arc::downgrade(&conn.inner), Arc::downgrade(&s));
+        drop(conn);
+        assert!(!s.is_open());
+        drop(s);
+        assert!(surface.upgrade().is_none(), "the surface is kept");
+        assert!(inner.upgrade().is_none(), "the channel is kept");
     }
 
     #[test]
