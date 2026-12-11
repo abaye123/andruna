@@ -1186,7 +1186,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Services write synced files on the control thread** - clearing or
   uninstalling a package saves the jobs, the shortcuts and the other kept
   state with `fsync` on the system server's control thread. Every
-  line of sysd waits for it (launches, window changes). In 3 of 12 runs of
+  line of sysd waits for it (launches, window changes). In 3 of 11 runs of
   `package_reset.rs` the answer to an uninstall did not come within 10 s: the
   stores' new files were written and not yet renamed. The likely cause is a
   busy disk (in the same minutes sysd's own deletes took 7 to 20 s, 60 ms
