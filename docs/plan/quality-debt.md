@@ -259,15 +259,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 - **Class loader namespaces** - libnativeloader's host variant with
   Andruna's namespaces (`nativeloader_andruna.cpp`): the class loader's
-  `uses-native-library` libraries (sonameList) are not linked, the public
+  `uses-native-library` libraries (sonameList) are not linked and the public
   library list is a constant (Android reads public.libraries.txt and the
-  partitions' lists), and ClassLoaderFactory still reports no namespace
-  (patch 0006 of frameworks/base), so the namespace is made on the first
-  library and is never "shared" for system class loaders. Proper: build
+  partitions' lists). No partition of Andruna's has public libraries of its
+  own, so there is nothing to link today. Proper: build
   the target variant's library_namespaces against an Andruna linker
-  configuration, link the uses-native-library libraries, and let
-  ClassLoaderFactory call CreateClassLoaderNamespace. (p5-native-libs,
-  ADR 0112)
+  configuration and link the uses-native-library libraries. (p5-native-libs,
+  ADR 0112; ClassLoaderFactory makes the namespace since ADR 0198)
 - **Code in splits is not compiled at install** - dex2oat compiles
   `base.apk` only. The dex files of feature splits, which the class loader
   takes since the system server parses splits, run in the interpreter and
@@ -283,8 +281,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   library the executable needs stays in the global group (Andruna's
   earlier behavior); bionic's global group is the executable, its
   `LD_PRELOAD` and `DF_1_GLOBAL` libraries. Application namespaces follow
-  bionic. Proper: bionic's rule in the default namespace too, after
-  checking the framework processes. (p5-native-libs, ADR 0112)
+  bionic. Measured on a framework process (2026-12-11): under bionic's rule
+  libopenjdk.so and libraries opened after it would bind to the copies of
+  libbase and zlib that are linked statically into them and exported, which
+  Android's are not, and libbase's logger and aborter would exist twice.
+  Proper: hide the symbols of statically linked libraries in the art
+  stage's shared objects, then bionic's rule in the default namespace too.
+  (p5-native-libs, ADR 0112)
 - **libandroid coverage** - absent from libandroid.so (an app that needs one
   fails to load): the system fonts (ASystemFontIterator, AFont,
   AFontMatcher), AInputTransferToken and AInputReceiver, ADisplayLuts,

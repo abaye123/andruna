@@ -42,6 +42,10 @@ libRS, libvulkan and parts of libandroid.
   cannot be mapped at its place in the reservation is copied there.
   One deviation: libart's forced loads of oat files into its own reservation are
   refused, and ART maps them itself.
+- **ClassLoaderFactory makes the namespace.** It calls the function libart.so
+  exports (libnativeloader is part of it), so an app's class loader has its
+  namespace, with its permitted paths and sharing, from the start, as on
+  Android. Before, the first library made it, without both.
 - **Not built:** libcamera2ndk, libneuralnetworks, libOpenMAXAL, libRS and
   libwebviewchromium_plat_support (each is a subsystem), and libvulkan
   (ADR 0121: apps fall back to GLES). They stay "library not found".

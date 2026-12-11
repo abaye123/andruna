@@ -81,9 +81,8 @@ libraries in the APK, and the class loader's path names
   and libamidi with ADR 0198) are not found: the app gets Android's own failure for a
   missing library, never a stand-in.
 - Not done: the class loader's `uses-native-library` shared libraries
-  (sonameList) and the namespace of shared library class loaders through
-  ClassLoaderFactory (it still reports no namespace; the namespace is then
-  created on the first load); native bridge. The other options of
+  (sonameList); native bridge. ClassLoaderFactory makes the namespace since
+  ADR 0198; a class loader an app makes itself gets one on its first library. The other options of
   `android_dlopen_ext` came with ADR 0198.
 - Tests: andruna-linker unit tests (archive entries, namespace paths and
   links) and the guest test `namespace_test` (same name in two namespaces,
