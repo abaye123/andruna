@@ -984,6 +984,60 @@ fn back_and_finish_in_a_sysd_window() {
     back_and_finish("sysd");
 }
 
+/// The process ends or its window closes at a moment the system server does
+/// not expect.
+fn ends_in_between(owner: &str) {
+    let Some(mut t) = setup("between", owner) else {
+        return;
+    };
+    // Stopped while its last activity is being destroyed, and opened again
+    // at once: the system server has nothing more to say of the old process,
+    // and the new one keeps its window.
+    let (w, old, _) = t.open(Some(HOME), "home");
+    t.key(w, keycode::NUM_1);
+    t.wait("home", "slow to destroy");
+    t.last_key(w, keycode::F);
+    t.wait("home", "destroy finishing=true");
+    t.supervisor.stop(PACKAGE).expect("stop");
+    assert!(t.supervisor.wait_exit(PACKAGE, old, STEP).is_some());
+    let (w, pid, _) = t.open(Some(HOME), "home");
+    assert_ne!(pid, old);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !t.log_lines()
+            .iter()
+            .any(|l| l.contains("event=task_empty ") && l.ends_with(&format!("pid={old}"))),
+        "an ended process gave up its window"
+    );
+    assert_eq!(t.supervisor.windows().window_of(PACKAGE), Some(w));
+
+    // The window goes while the activity is created: it is added without
+    // one, which is no reason to crash.
+    t.supervisor.stop(PACKAGE).expect("stop");
+    assert!(t.supervisor.wait_exit(PACKAGE, pid, STEP).is_some());
+    let (pid, _) = t
+        .supervisor
+        .start_activity(PACKAGE, "org.andruna.tasks.SlowActivity")
+        .expect("start");
+    t.wait("slow", "create");
+    let w = t.supervisor.windows().window_of(PACKAGE).expect("a window");
+    t.supervisor.windows().close(w);
+    t.wait("slow", "resume");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(t.supervisor.host_pid(PACKAGE), Some(pid));
+    t.assert_healthy();
+}
+
+#[test]
+fn ends_in_between_in_an_app_owned_window() {
+    ends_in_between("app");
+}
+
+#[test]
+fn ends_in_between_in_a_sysd_window() {
+    ends_in_between("sysd");
+}
+
 /// Whether the window is shown; false when it is gone.
 fn visible(h: win::Hwnd) -> bool {
     use windows::Win32::Foundation::HWND;

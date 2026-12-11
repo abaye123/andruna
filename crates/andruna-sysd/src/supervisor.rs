@@ -45,6 +45,10 @@ use crate::sys::{self, Job};
 use crate::wm::{TaskSpec, WindowManager};
 use crate::{Layout, diagnostics, error, info, warn};
 
+/// The id of a child input channel without a window: the compositor counts
+/// from 1.
+const NO_CHILD_INPUT: u64 = 0;
+
 /// Most host processes sysd runs at once.
 pub const MAX_HOSTS: usize = 32;
 
@@ -1396,11 +1400,13 @@ impl Supervisor {
     /// duplicate from the answer on.
     fn input_channel_for(&self, package: &str) -> io::Result<u64> {
         use std::os::windows::io::AsRawHandle;
-        let window = self
-            .windows
-            .window_of(package)
-            .ok_or_else(|| io::Error::other(format!("{package} has no task window")))?;
-        let pipe = self.windows.input_channel(window)?;
+        let pipe = match self.windows.window_of(package) {
+            Some(window) => self
+                .windows
+                .input_channel(window)
+                .or_else(|e| self.closed_input_channel(package, e))?,
+            None => self.closed_input_channel(package, io::Error::other("no task window"))?,
+        };
         let server = self
             .host(framework::SYSTEM_PACKAGE)
             .ok_or_else(|| io::Error::other("the system server is not running"))?;
@@ -1409,16 +1415,37 @@ impl Supervisor {
         Ok(value as u64)
     }
 
+    /// What an app gets that adds a window after its task window closed (it
+    /// was still starting): a channel whose other end is closed, as Android's
+    /// is for a window that was removed. Without one the app would crash.
+    /// Fails with `why` when the task window is there.
+    fn closed_input_channel(
+        &self,
+        package: &str,
+        why: io::Error,
+    ) -> io::Result<andruna_seqpacket::SeqPacket> {
+        if self.windows.window_of(package).is_some() {
+            return Err(why);
+        }
+        info!("input_channel_closed", package = package, why = why);
+        Ok(andruna_seqpacket::SeqPacket::pair()?.0)
+    }
+
     /// An InputChannel for another window of `package` (ADR 0108): its id
     /// and the app's end duplicated into the system server, which opens it
     /// as `/dev/andruna-handle/<value>` (ADR 0089).
     fn child_input_for(&self, package: &str) -> io::Result<(u64, u64)> {
         use std::os::windows::io::AsRawHandle;
-        let window = self
-            .windows
-            .window_of(package)
-            .ok_or_else(|| io::Error::other(format!("{package} has no task window")))?;
-        let (id, pipe) = self.windows.child_input(window)?;
+        let (id, pipe) = match self.windows.window_of(package) {
+            Some(window) => self.windows.child_input(window).or_else(|e| {
+                self.closed_input_channel(package, e)
+                    .map(|pipe| (NO_CHILD_INPUT, pipe))
+            })?,
+            None => (
+                NO_CHILD_INPUT,
+                self.closed_input_channel(package, io::Error::other("no task window"))?,
+            ),
+        };
         let server = self
             .host(framework::SYSTEM_PACKAGE)
             .ok_or_else(|| io::Error::other("the system server is not running"))?;
