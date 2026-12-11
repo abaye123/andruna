@@ -1,15 +1,21 @@
 package org.andruna.server;
 
+import android.Manifest;
+import android.app.AppOpsManager;
 import android.app.ContentProviderHolder;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.UserHandle;
 import android.provider.Settings;
 import android.util.Slog;
 
@@ -19,10 +25,14 @@ import java.util.List;
 /**
  * The {@code settings} provider: Settings.System, Secure, Global and Config
  * (DeviceConfig) through {@code call}. {@code Secure.ANDROID_ID} has the
- * caller's value ({@link AndroidIds}), as every Android device has one. No
- * other setting has a value yet, so every other read answers "not set" and
- * callers use their defaults, as for a setting a device never wrote. Writes
- * are refused (nothing stores them yet).
+ * caller's value ({@link AndroidIds}), as every Android device has one.
+ * Settings.System has the values apps wrote (ADR 0203), one table for all
+ * apps: an app writes the public settings once the user let it change
+ * system settings, and gets Android's exceptions otherwise. Andruna itself
+ * follows none of them yet. Every other read answers "not set" and callers
+ * use their defaults, as for a setting a device never wrote; an app that
+ * writes Secure or Global settings gets the SecurityException of Android,
+ * where only system apps may.
  */
 public final class SettingsProvider extends ContentProvider {
     public static final String AUTHORITY = Settings.AUTHORITY;
@@ -32,9 +42,16 @@ public final class SettingsProvider extends ContentProvider {
     private final ContentProviderHolder mHolder;
     private final Control mControl;
     private final AndroidIds mAndroidIds;
+    private final Packages mPackages;
+    private final ContentService mContent;
+    private final SystemSettings mSystem;
 
-    public SettingsProvider(Control control, AndroidIds androidIds) {
+    public SettingsProvider(Control control, AndroidIds androidIds, Packages packages,
+            ContentService content, SystemSettings system) {
         mControl = control;
+        mPackages = packages;
+        mContent = content;
+        mSystem = system;
         mAndroidIds = androidIds;
         ApplicationInfo ai = new ApplicationInfo();
         ai.packageName = PACKAGE;
@@ -79,8 +96,103 @@ public final class SettingsProvider extends ContentProvider {
         }
     }
 
+    /** The value of {@code name} in {@code table}, or null. */
+    private String read(String table, String name) {
+        switch (table) {
+            case "system":
+                return mSystem.get(name);
+            case "secure":
+                return Settings.Secure.ANDROID_ID.equals(name) ? androidId() : null;
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * As Android's provider: the write of the calling app is allowed, or it
+     * throws what Android throws. The system writes everything.
+     */
+    private void enforceWrite(String table, String name, String value, boolean delete) {
+        int uid = Binder.getCallingUid();
+        if (uid < Process.FIRST_APPLICATION_UID) {
+            return;
+        }
+        if (!"system".equals(table)) {
+            throw new SecurityException("Permission denial: writing to settings requires:"
+                    + Manifest.permission.WRITE_SECURE_SETTINGS);
+        }
+        List<Control.Pkg> pkgs = mControl.packagesForUid(uid);
+        String pkg = pkgs.isEmpty() ? null : pkgs.get(0).name;
+        if (!Permissions.opAllowed(AppOpsManager.OPSTR_WRITE_SETTINGS, uid, null)
+                && Permissions.check(Manifest.permission.WRITE_SETTINGS, uid)
+                        != PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException(pkg + " was not granted this permission: "
+                    + Manifest.permission.WRITE_SETTINGS + ".");
+        }
+        if (Settings.System.PUBLIC_SETTINGS.contains(name)) {
+            if (delete) {
+                throw new IllegalArgumentException(
+                        "You cannot delete system defined secure settings.");
+            }
+        } else if (Settings.System.PRIVATE_SETTINGS.contains(name)) {
+            throw new IllegalArgumentException("You cannot change private system settings.");
+        } else {
+            ApplicationInfo ai = pkg != null ? mPackages.applicationInfo(pkg, 0) : null;
+            if (ai == null || ai.targetSdkVersion > Build.VERSION_CODES.LOLLIPOP_MR1) {
+                throw new IllegalArgumentException(
+                        "You cannot keep your settings in the secure settings.");
+            }
+        }
+        if (!delete && !SystemSettings.valid(name, value)) {
+            throw new IllegalArgumentException("Invalid value: " + value + " for setting: "
+                    + name);
+        }
+    }
+
+    /** Writes {@code name} and tells its observers; whether it is written. */
+    private boolean write(String table, String name, String value, boolean delete) {
+        if (name == null) {
+            return false;
+        }
+        enforceWrite(table, name, value, delete);
+        if (!"system".equals(table)) {
+            Slog.w(TAG, table + " setting " + name + " of the system is not kept");
+            return false;
+        }
+        List<Control.Pkg> pkgs = mControl.packagesForUid(Binder.getCallingUid());
+        if (mSystem.put(pkgs.isEmpty() ? Packages.FRAMEWORK : pkgs.get(0).name, name, value)) {
+            mContent.notifyChange(new Uri[] {Settings.System.getUriFor(name)}, null, true, 0,
+                    UserHandle.USER_ALL, 0, PACKAGE);
+        }
+        return true;
+    }
+
+    /** The table of {@code method} after {@code prefix} ({@code PUT_system}). */
+    private static String table(String method, String prefix) {
+        String t = method != null && method.startsWith(prefix)
+                ? method.substring(prefix.length()) : "";
+        return t.equals("system") || t.equals("secure") || t.equals("global") ? t : null;
+    }
+
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
+        String table = table(method, "PUT_");
+        if (table != null) {
+            write(table, arg, extras != null
+                    ? extras.getString(Settings.NameValueTable.VALUE) : null, false);
+            return null;
+        }
+        table = table(method, "DELETE_");
+        if (table != null) {
+            Bundle b = new Bundle();
+            b.putInt("result_rows_deleted", write(table, arg, null, true) ? 1 : 0);
+            return b;
+        }
+        if (Settings.CALL_METHOD_GET_SYSTEM.equals(method) && arg != null) {
+            Bundle b = new Bundle();
+            b.putString(Settings.NameValueTable.VALUE, read("system", arg));
+            return b;
+        }
         if (Settings.CALL_METHOD_GET_SECURE.equals(method)
                 && Settings.Secure.ANDROID_ID.equals(arg)) {
             Bundle b = new Bundle();
@@ -96,14 +208,30 @@ public final class SettingsProvider extends ContentProvider {
         if (method != null && method.startsWith("LIST_")) {
             return new Bundle();
         }
-        Slog.w(TAG, "settings call " + method + " " + arg + " refused: settings are read-only");
+        Slog.w(TAG, "settings call " + method + " " + arg + " is not supported");
         return null;
     }
 
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs,
             String sortOrder) {
-        return null;
+        // One setting (Settings.System.getUriFor); the whole tables are not
+        // listed.
+        List<String> path = uri.getPathSegments();
+        String[] columns = projection != null ? projection
+                : new String[] {"_id", Settings.NameValueTable.NAME, Settings.NameValueTable.VALUE};
+        MatrixCursor c = new MatrixCursor(columns, 1);
+        String value = path.size() == 2 ? read(path.get(0), path.get(1)) : null;
+        if (value != null) {
+            Object[] row = new Object[columns.length];
+            for (int i = 0; i < columns.length; i++) {
+                row[i] = Settings.NameValueTable.NAME.equals(columns[i]) ? path.get(1)
+                        : Settings.NameValueTable.VALUE.equals(columns[i]) ? value
+                        : "_id".equals(columns[i]) ? 1 : null;
+            }
+            c.addRow(row);
+        }
+        return c;
     }
 
     @Override
@@ -113,7 +241,14 @@ public final class SettingsProvider extends ContentProvider {
 
     @Override
     public Uri insert(Uri uri, ContentValues values) {
-        return null;
+        List<String> path = uri.getPathSegments();
+        String name = values != null ? values.getAsString(Settings.NameValueTable.NAME) : null;
+        String table = path.isEmpty() ? null : table("PUT_" + path.get(0), "PUT_");
+        if (table == null || name == null || !write(table, name,
+                values.getAsString(Settings.NameValueTable.VALUE), false)) {
+            return null;
+        }
+        return Uri.withAppendedPath(Uri.parse("content://" + AUTHORITY + "/" + table), name);
     }
 
     @Override

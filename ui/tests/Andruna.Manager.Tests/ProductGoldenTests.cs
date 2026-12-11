@@ -6,14 +6,14 @@ namespace Andruna.Manager.Tests;
 /// <summary>
 /// The manager's codec for the package manager messages (golden file
 /// <c>v1-pkg.txt</c>) and the event and diagnostics messages
-/// (<c>v1-events.txt</c>) and those about links (<c>v1-links.txt</c>), written by the Rust encoder in crates/andruna-ipc.
+/// (<c>v1-events.txt</c>) and those about links (<c>v1-links.txt</c>) and permissions (<c>v1-permissions.txt</c>), written by the Rust encoder in crates/andruna-ipc.
 /// </summary>
 public class ProductGoldenTests
 {
     private static string Fixture(string name, [CallerFilePath] string here = "") => Path.GetFullPath(Path.Combine(
         Path.GetDirectoryName(here)!, "..", "..", "..", "crates", "andruna-ipc", "tests", "golden", name));
 
-    private static readonly Dictionary<string, (uint Id, byte[] Payload)> Golden = new[] { "v1-pkg.txt", "v1-events.txt", "v1-links.txt" }
+    private static readonly Dictionary<string, (uint Id, byte[] Payload)> Golden = new[] { "v1-pkg.txt", "v1-events.txt", "v1-links.txt", "v1-permissions.txt" }
         .SelectMany(f => File.ReadAllLines(Fixture(f)))
         .Where(l => l.Length > 0 && !l.StartsWith('#'))
         .Select(l => l.Split(' '))
@@ -37,6 +37,8 @@ public class ProductGoldenTests
         { "request.set_installer_source", SysdRequest.SetInstallerSource("com.example.app", InstallerChoice.On) },
         { "request.get_app_links", SysdRequest.GetAppLinks("com.example.app") },
         { "request.set_app_links", SysdRequest.SetAppLinks("com.example.app", LinkChoice.On) },
+        { "request.get_permissions", SysdRequest.GetPermissions("com.example.app") },
+        { "request.set_permission", SysdRequest.SetPermission("com.example.app", "android.permission.SYSTEM_ALERT_WINDOW", true) },
         { "request.wait_events", SysdRequest.WaitEvents(0x0102030405060708, 41, 25_000) },
         { "request.wait_events_now", SysdRequest.WaitEvents(0, ulong.MaxValue, 0) },
         { "request.get_missing_functions", SysdRequest.GetMissingFunctions("com.example.app") },
@@ -62,6 +64,11 @@ public class ProductGoldenTests
         {
             "response.app_links", new SysdResponse.AppLinks(new AppLinksInfo(LinkChoice.On, [
                 new("com.example.app", LinkState.Registered), new("example", LinkState.Taken), new("fb123", LinkState.Off)]))
+        },
+        {
+            "response.permissions", new SysdResponse.Permissions([
+                new("android.permission-group.CAMERA", PermissionState.Once), new("android.permission-group.LOCATION", PermissionState.Off),
+                new("android.permission.SYSTEM_ALERT_WINDOW", PermissionState.On)])
         },
         { "response.error_cancelled", new SysdResponse.Error(SysdErrorCode.Cancelled, "the install was cancelled (cancelled)") },
         {

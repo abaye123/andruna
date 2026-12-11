@@ -103,7 +103,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             new BackgroundProcesses.Host() {
                 @Override
                 public boolean otherWork(String packageName, int pid) {
-                    return mAppServices != null && mAppServices.hasServices(pid);
+                    return services(pid) || mProviders.inUse(pid, p -> working(p));
                 }
 
                 @Override
@@ -121,6 +121,26 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * before they attached, by pid; guarded by {@link #mProcs}.
      */
     private final Map<Integer, Optional<String>> mOpened = new HashMap<>();
+
+    private boolean services(int pid) {
+        return mAppServices != null && mAppServices.hasServices(pid);
+    }
+
+    /** Whether the process has a window or background work of its own. */
+    private boolean working(int pid) {
+        if (services(pid)) {
+            return true;
+        }
+        synchronized (mProcs) {
+            for (ProcessRecord p : mProcs.values()) {
+                if (p.pid == pid) {
+                    return mBackground.busy(p.packageName) != 0;
+                }
+            }
+        }
+        return false;
+    }
+
     private AppServices mAppServices;
     /** Why app processes ended; in memory only until {@link #setExitRecords}. */
     private volatile ExitRecords mExits = new ExitRecords(null, this::importanceOf);
@@ -1281,7 +1301,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         int pid = Binder.getCallingPid();
         long ident = Binder.clearCallingIdentity();
         try {
-            return mProviders.get(name, uid, pid, callingPackage);
+            return mProviders.connect(name, uid, pid, callingPackage, stable);
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -1321,13 +1341,18 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     @Override
     public boolean refContentProvider(IBinder connection, int stableDelta, int unstableDelta) {
-        // Provider connections are not counted: the settings provider lives
-        // as long as the system server.
-        return true;
+        // The system server's own providers have none: they live as long as
+        // it does.
+        return connection == null || mProviders.ref(Binder.getCallingPid(), connection,
+                stableDelta, unstableDelta);
     }
 
     @Override
     public void removeContentProvider(IBinder connection, boolean stable) {
+        if (connection != null) {
+            // One way: the calling process is not known (0).
+            mProviders.ref(Binder.getCallingPid(), connection, stable ? -1 : 0, stable ? 0 : -1);
+        }
     }
 
     @Override

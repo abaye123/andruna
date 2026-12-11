@@ -16,9 +16,9 @@ public sealed record PromptButton(string Text, ushort Choice);
 /// For location, when Windows has no position (or only a rough one, or
 /// location is off), <see cref="LocationNote"/> says so and the dialog offers
 /// to choose a location by hand (ADR 0136).
-/// All files access (a special app access, ADR 0146) comes with the
-/// permission itself as its group: one question and what the access covers,
-/// the shared folders Andruna keeps for that app.
+/// A special app access (all files, ADR 0146; drawing over other apps and
+/// changing system settings, ADR 0203) comes with the permission itself as
+/// its group: one question and what the access covers in Andruna.
 /// </summary>
 public sealed record PermissionPrompt(
     string WindowTitle,
@@ -45,6 +45,12 @@ public sealed record PermissionPrompt(
     /// <summary>All files access: sysd asks for it with the permission as the group.</summary>
     public const string AllFilesAccess = "android.permission.MANAGE_EXTERNAL_STORAGE";
 
+    /// <summary>Drawing over other apps.</summary>
+    public const string Overlay = "android.permission.SYSTEM_ALERT_WINDOW";
+
+    /// <summary>Changing Android's system settings.</summary>
+    public const string WriteSettings = "android.permission.WRITE_SETTINGS";
+
     /// <summary>The prompt for a permission dialog; the label is isolated as its own direction inside the sentence.</summary>
     public static PermissionPrompt For(SysdDialog dialog, IStrings strings)
     {
@@ -69,15 +75,20 @@ public sealed record PermissionPrompt(
             "SMS" => strings.Format("PermissionAskSms", label),
             "STORAGE" => strings.Format("PermissionAskStorage", label),
             AllFilesAccess => strings.Format("PermissionAskAllFiles", label),
+            Overlay => strings.Format("PermissionAskOverlay", label),
+            WriteSettings => strings.Format("PermissionAskWriteSettings", label),
             _ => null,
         };
 
         // A group without its own sentence: the generic question and what each permission does.
-        IReadOnlyList<string> details = group == AllFilesAccess
-            ? [strings.Format("PermissionAllFilesDetail", label)]
-            : question is null
-            ? Permissions.Describe(p.Permissions, strings).Select(i => i.Description).Distinct(StringComparer.Ordinal).ToList()
-            : [];
+        IReadOnlyList<string> details = group switch
+        {
+            AllFilesAccess => [strings.Format("PermissionAllFilesDetail", label)],
+            Overlay => [strings.Format("PermissionOverlayDetail", label)],
+            WriteSettings => [strings.Get("PermissionWriteSettingsDetail")],
+            _ when question is null => Permissions.Describe(p.Permissions, strings).Select(i => i.Description).Distinct(StringComparer.Ordinal).ToList(),
+            _ => [],
+        };
         question ??= strings.Format("PermissionAskOther", label);
 
         IReadOnlyList<PromptButton> buttons = p.OneTime

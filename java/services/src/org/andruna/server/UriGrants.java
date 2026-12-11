@@ -89,9 +89,11 @@ public final class UriGrants {
     /** The addresses on the clipboard and the app that put them there; its grants' owner. */
     private Needed mClip;
     /**
-     * What {@link #needed} found and nobody received yet. On Android it is
-     * given at once; here it comes with the launch or the result, and what
-     * is revoked until then must not be given. Also the lock of both.
+     * What {@link #needed} found and may still be given. On Android it is
+     * given at once; here it comes with the launch or the result, and again
+     * with a start that is delivered again, and what is revoked until then
+     * must not be given. An entry goes with its holder. Also the lock of
+     * both.
      */
     private final Set<Needed> mWaiting = Collections.newSetFromMap(new WeakHashMap<>());
 
@@ -276,7 +278,6 @@ public final class UriGrants {
             return;
         }
         synchronized (mWaiting) {
-            mWaiting.remove(n);
             for (Item i : n.mItems) {
                 if ((i.flags & ACCESS) == 0) {
                     continue;

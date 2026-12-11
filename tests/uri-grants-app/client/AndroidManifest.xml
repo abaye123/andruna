@@ -7,8 +7,7 @@
     <!-- Signed by another certificate than the owner: not granted. -->
     <uses-permission android:name="org.andruna.grantowner.PRIVATE" />
     <application android:label="Grant client" android:hasCode="true">
-        <activity android:name=".MainActivity" android:exported="true"
-            android:theme="@android:style/Theme.NoDisplay">
+        <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

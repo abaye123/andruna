@@ -31,10 +31,11 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+
+import org.andruna.server.MediaIndex.Row;
 
 /**
  * The media store ({@code media}, MediaStore.AUTHORITY, ADR 0128 and its
@@ -50,11 +51,13 @@ import java.util.Map;
  * queries until the app clears it; update and delete change the app's own
  * items. A file the app wrote itself is added with {@code scan_file}
  * (MediaScannerConnection). An app sees only its own items, as no other
- * app's files are in its storage. Rows live as long as the system server
- * (quality debt: no index across restarts). Other calls answer as a
- * device with no other media.
+ * app's files are in its storage. The items are kept across restarts
+ * ({@link MediaIndex}); one whose file the app deleted itself goes when its
+ * address is queried, or with the first query after a restart. Other calls
+ * answer as a device with no other media.
  */
 public final class MediaStoreProvider extends ContentProviderNative implements SystemProvider {
+    private static final String TAG = "AndrunaMediaStore";
     private static final String PACKAGE = "com.android.providers.media.module";
     /** MediaStore.AUTHORITY, GET_VERSION_CALL and GET_GENERATION_CALL. */
     static final String AUTHORITY = "media";
@@ -102,38 +105,6 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         }
     }
 
-    /** One item. */
-    static final class Row {
-        final long id;
-        final int uid;
-        final String packageName;
-        int mediaType;
-        String relativePath;
-        String displayName;
-        String mimeType;
-        boolean pending;
-        boolean trashed;
-        boolean favorite;
-        long dateAdded;
-        long dateModified;
-        long size;
-        /** Opened for writing since its size was read. */
-        boolean dirty;
-        /** Other columns the app set. */
-        final ContentValues extra = new ContentValues();
-
-        Row(long id, int uid, String packageName) {
-            this.id = id;
-            this.uid = uid;
-            this.packageName = packageName;
-        }
-
-        /** The path relative to shared storage. */
-        String path() {
-            return relativePath + displayName;
-        }
-    }
-
     /** A parsed {@code content://media/...} URI. */
     static final class Target {
         final String volume;
@@ -152,11 +123,12 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     private final Control mControl;
     private final UriGrants mGrants;
     private final ContentService mContent;
-    private final Map<Long, Row> mRows = new LinkedHashMap<>();
-    private long mNextId = 1;
-    private long mGeneration;
+    /** The items; also the lock of every {@link Row}. */
+    private final MediaIndex mRows;
 
-    public MediaStoreProvider(Control control, ContentService content, UriGrants grants) {
+    public MediaStoreProvider(Control control, ContentService content, UriGrants grants,
+            java.io.File index) {
+        mRows = new MediaIndex(index);
         mControl = control;
         mGrants = grants;
         mContent = content;
@@ -329,7 +301,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     private static BrokerCodec.Message ask(BrokerCodec.Message call) throws IOException {
         Broker b = Broker.get(Broker.CALL_TIMEOUT_MS);
         if (b == null) {
-            throw new FileNotFoundException("sysd's broker channel is not connected");
+            throw new IOException("sysd's broker channel is not connected");
         }
         return b.call(call, Broker.CALL_TIMEOUT_MS);
     }
@@ -355,13 +327,70 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         }
     }
 
-    /** The size of the file at {@code path}, or -1 when there is none. */
+    /** The size of the file at {@code path}, or -1 when there is none or it cannot be read. */
     private static long sizeOf(BrokerCodec.Caller c, String path) {
-        try (ParcelFileDescriptor pfd = open(c, path, "r")) {
-            return pfd.getStatSize();
+        try {
+            return size(c, path);
         } catch (IOException | RuntimeException e) {
             return -1;
         }
+    }
+
+    /** The size of the file at {@code path}; FileNotFoundException only when sysd has none. */
+    private static long size(BrokerCodec.Caller c, String path) throws IOException {
+        BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.MEDIA_OPEN, c);
+        call.uri = path;
+        call.mode = "r";
+        BrokerCodec.Message r = ask(call);
+        if (r.kind != BrokerCodec.HANDLE) {
+            throw new IOException("sysd gave no file for " + path);
+        }
+        try (ParcelFileDescriptor pfd = Broker.adopt(r, "r")) {
+            return pfd.getStatSize();
+        }
+    }
+
+    /**
+     * Reads the size of {@code r}'s file again when it may have changed; an
+     * item whose file is gone goes too, as on Android, where the store sees
+     * an app delete a file.
+     */
+    private boolean fresh(BrokerCodec.Caller c, Row r) {
+        String path;
+        synchronized (mRows) {
+            if (!r.dirty) {
+                return true;
+            }
+            path = r.path();
+        }
+        try {
+            long size = size(c, path);
+            synchronized (mRows) {
+                r.dirty = false;
+                if (r.size != size) {
+                    r.size = size;
+                    mRows.put(r);
+                }
+            }
+            return true;
+        } catch (FileNotFoundException e) {
+            synchronized (mRows) {
+                if (!r.pending) {
+                    mRows.remove(r.id);
+                    return false;
+                }
+            }
+            return true;
+        } catch (IOException | RuntimeException e) {
+            // Not known now: as it was, and read again the next time.
+            return true;
+        }
+    }
+
+    /** A package listener: {@code pkg} was removed or its data cleared, its files with it. */
+    Map<String, Integer> forgetPackage(String pkg) {
+        int n = mRows.forget(pkg);
+        return n > 0 ? Map.of("media-items", n) : Map.of();
     }
 
     private static void deleteFile(BrokerCodec.Caller c, String path) {
@@ -370,7 +399,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         try {
             ask(call);
         } catch (IOException | RuntimeException e) {
-            android.util.Log.w("AndrunaMediaStore", "cannot delete " + path + ": " + e);
+            android.util.Log.w(TAG, "cannot delete " + path + ": " + e);
         }
     }
 
@@ -378,7 +407,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         try {
             mContent.notifyChange(uris, null, true, 0, UserHandle.USER_ALL, 0, PACKAGE);
         } catch (RuntimeException e) {
-            android.util.Log.w("AndrunaMediaStore", "notifyChange: " + e);
+            android.util.Log.w(TAG, "notifyChange: " + e);
         }
     }
 
@@ -408,7 +437,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     private List<Row> rows(int uid, Target t, Where where, int pending, int trashed) {
         List<Row> out = new ArrayList<>();
         synchronized (mRows) {
-            for (Row r : mRows.values()) {
+            for (Row r : mRows.rows()) {
                 if (r.uid != uid || !in(r, t) || (t.id >= 0 && r.id != t.id)) {
                     continue;
                 }
@@ -457,8 +486,8 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             case MediaStore.MediaColumns.DATE_MODIFIED:
                 return r.dateModified;
             case MediaStore.MediaColumns.DATE_TAKEN: {
-                Long t = r.extra.getAsLong(column);
-                return t != null ? t : r.dateAdded * 1000;
+                Object t = r.extra.get(column);
+                return t instanceof Long ? t : r.dateAdded * 1000;
             }
             case MediaStore.MediaColumns.IS_PENDING:
                 return r.pending ? 1 : 0;
@@ -480,16 +509,17 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
                 return (long) r.relativePath.substring(0, r.relativePath.length() - 1)
                         .toLowerCase(Locale.ROOT).hashCode();
             case MediaStore.MediaColumns.TITLE: {
-                String t = r.extra.getAsString(column);
+                Object t = r.extra.get(column);
                 if (t != null) {
-                    return t;
+                    return t.toString();
                 }
                 int dot = r.displayName.lastIndexOf('.');
                 return dot > 0 ? r.displayName.substring(0, dot) : r.displayName;
             }
             case MediaStore.MediaColumns.GENERATION_ADDED:
+                return r.generationAdded;
             case MediaStore.MediaColumns.GENERATION_MODIFIED:
-                return mGeneration;
+                return r.generationModified;
             case MediaStore.MediaColumns.IS_DOWNLOAD:
                 return r.relativePath.startsWith("Download/") ? 1 : 0;
             default:
@@ -536,18 +566,17 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         List<Row> rows = rows(uidFor(uri, t, Intent.FLAG_GRANT_READ_URI_PERMISSION), t, where,
                 a.getInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_DEFAULT),
                 a.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_DEFAULT));
-        BrokerCodec.Caller c = null;
-        for (Row r : rows) {
-            if (r.dirty) {
-                if (c == null) {
-                    c = mGrants.via(caller(as), uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                }
-                long size = sizeOf(c, r.path());
-                synchronized (mRows) {
-                    r.size = Math.max(size, 0);
-                    r.dirty = false;
-                }
+        if (t.id >= 0) {
+            // Asked for by its address: the app may have deleted or written
+            // the file itself. A list does not look at every file.
+            synchronized (mRows) {
+                rows.forEach(r -> r.dirty = true);
             }
+        }
+        if (rows.stream().anyMatch(r -> r.dirty)) {
+            BrokerCodec.Caller c = mGrants.via(caller(as), uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            rows.removeIf(r -> !fresh(c, r));
         }
         String sort = a.getString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER);
         int limit = a.getInt(ContentResolver.QUERY_ARG_LIMIT, -1);
@@ -619,7 +648,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
                 return out;
             case GET_GENERATION_CALL:
                 synchronized (mRows) {
-                    out.putLong(Intent.EXTRA_INDEX, mGeneration);
+                    out.putLong(Intent.EXTRA_INDEX, mRows.generation());
                 }
                 return out;
             case SCAN_FILE_CALL: {
@@ -675,24 +704,23 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         Row row;
         synchronized (mRows) {
             row = null;
-            for (Row r : mRows.values()) {
+            for (Row r : mRows.rows()) {
                 if (r.uid == c.uid && r.path().equalsIgnoreCase(rel)) {
                     row = r;
                 }
             }
             if (row == null) {
-                row = new Row(mNextId++, c.uid, c.packageName);
+                row = mRows.create(c.uid, c.packageName);
                 row.relativePath = dir;
                 row.displayName = name;
                 row.dateAdded = now();
-                mRows.put(row.id, row);
             }
             row.mimeType = mime;
             row.mediaType = type;
             row.size = size;
             row.dirty = false;
             row.dateModified = now();
-            mGeneration++;
+            mRows.put(row);
         }
         Uri item = uriOf(MediaStore.VOLUME_EXTERNAL_PRIMARY, coll, row.id);
         notify(item);
@@ -758,7 +786,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         }
         Row row;
         synchronized (mRows) {
-            row = new Row(mNextId++, c.uid, c.packageName);
+            row = mRows.create(c.uid, c.packageName);
             row.relativePath = dir;
             row.displayName = free;
             row.mimeType = mime;
@@ -778,9 +806,10 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
                     MediaStore.Files.FileColumns.MEDIA_TYPE}) {
                 v.remove(k);
             }
-            row.extra.putAll(v);
-            mRows.put(row.id, row);
-            mGeneration++;
+            for (String k : v.keySet()) {
+                extra(row, k, v);
+            }
+            mRows.put(row);
         }
         // The file exists from the insert, as on Android.
         long size = legacy != null ? sizeOf(c, row.path()) : -1;
@@ -788,15 +817,16 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             try (ParcelFileDescriptor pfd = open(c, row.path(), legacy != null ? "rw" : "w")) {
                 size = 0;
             } catch (IOException | RuntimeException e) {
-                synchronized (mRows) {
-                    mRows.remove(row.id);
-                }
+                mRows.remove(row.id);
                 throw new IllegalStateException("Failed to create " + row.path() + ": "
                         + e.getMessage(), e);
             }
         }
         synchronized (mRows) {
-            row.size = size;
+            if (row.size != size) {
+                row.size = size;
+                mRows.put(row);
+            }
         }
         Uri item = uriOf(t.volume, t.collection, row.id);
         if (!row.pending) {
@@ -808,7 +838,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     /** Whether {@code path} is an item's or a file's of the caller. */
     private boolean taken(BrokerCodec.Caller c, String path) {
         synchronized (mRows) {
-            for (Row r : mRows.values()) {
+            for (Row r : mRows.rows()) {
                 if (r.uid == c.uid && r.path().equalsIgnoreCase(path)) {
                     return true;
                 }
@@ -855,13 +885,8 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             return 0;
         }
         BrokerCodec.Caller c = caller(as);
-        synchronized (mRows) {
-            for (Row r : rows) {
-                mRows.remove(r.id);
-            }
-            mGeneration++;
-        }
         for (Row r : rows) {
+            mRows.remove(r.id);
             deleteFile(c, r.path());
         }
         notify(uri);
@@ -907,29 +932,38 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
                             Missing.count(r.uid, "media.update." + k);
                             break;
                         default:
-                            r.extra.put(k, values.getAsString(k));
-                            if (values.get(k) instanceof Number) {
-                                r.extra.put(k, values.getAsLong(k));
-                            }
+                            extra(r, k, values);
                     }
                 }
                 r.dateModified = now();
-                mGeneration++;
+                mRows.put(r);
             }
             if (wasPending && !r.pending) {
                 // Published: the file is final, as MediaProvider rescans it.
                 if (c == null) {
                     c = caller(as);
                 }
-                long size = sizeOf(c, r.path());
                 synchronized (mRows) {
-                    r.size = Math.max(size, 0);
-                    r.dirty = false;
+                    r.dirty = true;
                 }
+                fresh(c, r);
             }
         }
         notify(uri);
         return rows.size();
+    }
+
+    /** Another column of the app: a number or a text. */
+    private static void extra(Row r, String column, ContentValues v) {
+        Object x = v.get(column);
+        if (x == null) {
+            r.extra.remove(column);
+        } else if (x instanceof Number || x instanceof Boolean) {
+            r.extra.put(column, v.getAsLong(column) != null ? v.getAsLong(column)
+                    : Boolean.TRUE.equals(x) ? 1L : 0L);
+        } else {
+            r.extra.put(column, v.getAsString(column));
+        }
     }
 
     @Override

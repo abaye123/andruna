@@ -1,9 +1,17 @@
 using Andruna.Manager.Core.Localization;
+using Andruna.Manager.Core.Sysd;
 
 namespace Andruna.Manager.Core.ViewModels;
 
 /// <summary>One requested Android permission, with a plain-language description when one is known.</summary>
 public sealed record PermissionItem(string Name, string Description, bool IsSensitive);
+
+/// <summary>
+/// A permission the user turns on and off on the app's page: its name
+/// towards sysd (a permission group or a special app access), what it
+/// allows, and a note ("Only this time") or an empty string.
+/// </summary>
+public sealed record PermissionToggle(string Name, string Description, string Note, bool IsOn);
 
 public static class Permissions
 {
@@ -38,11 +46,36 @@ public static class Permissions
         ["READ_CALENDAR"] = true,
         ["WRITE_CALENDAR"] = true,
         ["WRITE_SETTINGS"] = false,
+        ["SYSTEM_ALERT_WINDOW"] = false,
         ["QUERY_ALL_PACKAGES"] = false,
         ["INSTALL_SHORTCUT"] = false,
     };
 
     private const string AndroidPrefix = "android.permission.";
+
+    /// <summary>The groups the user decides about: the description's key, and the permissions in it.</summary>
+    private static readonly IReadOnlyDictionary<string, (string Key, string[] Members)> Groups = new Dictionary<string, (string, string[])>(StringComparer.Ordinal)
+    {
+        ["android.permission-group.MICROPHONE"] = ("Perm_RECORD_AUDIO", ["RECORD_AUDIO"]),
+        ["android.permission-group.CAMERA"] = ("Perm_CAMERA", ["CAMERA"]),
+        ["android.permission-group.NEARBY_DEVICES"] = ("Perm_BLUETOOTH_CONNECT", ["BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE"]),
+        ["android.permission-group.LOCATION"] = ("PermGroupLocation", ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION"]),
+    };
+
+    /// <summary>sysd's permission settings of an app as the user reads them; one this version has no text for is left out.</summary>
+    public static IReadOnlyList<PermissionToggle> Toggles(IEnumerable<PermissionSetting> settings, IStrings strings) => settings
+        .Select(s => (Setting: s, Key: Groups.TryGetValue(s.Name, out var g) ? g.Key : KeyOf(s.Name) is { } k && Known.ContainsKey(k) ? "Perm_" + k : null))
+        .Where(x => x.Key is not null)
+        .Select(x => new PermissionToggle(
+            x.Setting.Name,
+            strings.Get(x.Key!),
+            x.Setting.State == PermissionState.Once ? strings.Get("PermissionOnlyThisTime") : string.Empty,
+            x.Setting.State != PermissionState.Off))
+        .ToList();
+
+    /// <summary>Whether one of <paramref name="toggles"/> decides about the permission.</summary>
+    public static bool IsToggled(string permission, IReadOnlyList<PermissionToggle> toggles) => toggles.Any(t =>
+        t.Name == permission || (Groups.TryGetValue(t.Name, out var g) && g.Members.Any(m => AndroidPrefix + m == permission)));
 
     /// <summary>Permissions outside <c>android.permission.</c> with a description.</summary>
     private static readonly IReadOnlyDictionary<string, string> Other = new Dictionary<string, string>(StringComparer.Ordinal)

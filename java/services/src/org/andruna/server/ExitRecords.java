@@ -54,6 +54,7 @@ public final class ExitRecords {
     public static final int REASON_CRASH = 4;
     public static final int REASON_CRASH_NATIVE = 5;
     public static final int REASON_INITIALIZATION_FAILURE = 7;
+    public static final int REASON_PERMISSION_CHANGE = 8;
     public static final int REASON_USER_REQUESTED = 10;
     public static final int REASON_OTHER = 13;
     public static final int REASON_PACKAGE_STATE_CHANGE = 15;
@@ -369,6 +370,10 @@ public final class ExitRecords {
             case "data-cleared":
                 r.set(REASON_USER_REQUESTED, SUBREASON_FORCE_STOP, 0,
                         "stop " + p.packageName + " due to clear data");
+                break;
+            case "permission-revoked":
+                // As PermissionManagerService ends it.
+                r.set(REASON_PERMISSION_CHANGE, SUBREASON_UNKNOWN, 0, "permissions revoked");
                 break;
             case "stopped":
                 r.set(REASON_USER_REQUESTED, SUBREASON_FORCE_STOP, 0, "stop " + p.packageName);

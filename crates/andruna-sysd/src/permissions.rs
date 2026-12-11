@@ -28,11 +28,16 @@
 
 use std::time::Duration;
 
-use andruna_ipc::{DialogBody, PermissionDialog, WindowsLocation, choice};
+use andruna_ipc::{
+    DialogBody, ErrorCode, PermissionDialog, PermissionSetting, PermissionState, Response,
+    WindowsLocation, choice, is_valid_package_name,
+};
 use andruna_pkg::permissions::{self as rt, RuntimePermission};
 
 use crate::apps::store::{PackageStore, RuntimeInfo};
 use crate::dialogs::{Dialogs, RequestError};
+use crate::server::Context;
+use crate::supervisor::Failure;
 use crate::{info, warn};
 
 /// The microphone's permission (sysd brokers capture, ADR 0134).
@@ -138,12 +143,10 @@ fn record(store: &dyn PackageStore, package: &str, names: &[String], answer: Ans
 }
 
 /// Whether the package holds `name` now (no question). A special app
-/// access is never held as a permission (see [`allowed`]).
+/// access is held only by an app targeting an API level below 23, and not
+/// all of them (`RuntimeInfo::refused`); else see [`allowed`].
 fn holds(info: &RuntimeInfo, name: &str) -> bool {
-    if !info.requested.iter().any(|p| p == name)
-        || info.refused.iter().any(|p| p == name)
-        || rt::special(name).is_some()
-    {
+    if !info.requested.iter().any(|p| p == name) || info.refused.iter().any(|p| p == name) {
         return false;
     }
     if rt::runtime(name).is_none() || !info.asks_at_runtime {
@@ -156,8 +159,8 @@ fn holds(info: &RuntimeInfo, name: &str) -> bool {
 /// app access whose app op the user allowed.
 fn allowed(info: &RuntimeInfo, name: &str) -> bool {
     match rt::special(name) {
-        Some(s) => info.requested.iter().any(|p| p == name) && info.state.op_allowed(s.op),
-        None => holds(info, name),
+        Some(s) if info.requested.iter().any(|p| p == name) && info.state.op_allowed(s.op) => true,
+        _ => holds(info, name),
     }
 }
 
@@ -383,6 +386,164 @@ pub fn allowed_ops(store: &dyn PackageStore, package: &str) -> Vec<String> {
         .collect()
 }
 
+/// The permissions of `group` that the user decides for the package:
+/// requested, not refused, and not background location, which Andruna does
+/// not offer. An app below API 23 holds its permissions from install; only
+/// what it was asked about at its first use (see [`may_use`]) is here.
+fn members(info: &RuntimeInfo, group: &str) -> Vec<String> {
+    let own: Vec<String> = rt::RUNTIME
+        .iter()
+        .filter(|p| p.group == group && p.name != rt::BACKGROUND_LOCATION)
+        .filter(|p| info.requested.iter().any(|r| r == p.name))
+        .filter(|p| !info.refused.iter().any(|r| r == p.name))
+        .map(|p| p.name.to_string())
+        .collect();
+    let asked = |n: &String| info.state.is_granted(n) || info.state.denials(n) > 0;
+    if info.asks_at_runtime || own.iter().any(asked) {
+        own
+    } else {
+        Vec::new()
+    }
+}
+
+/// What the user decides for a package and what they decided: the groups
+/// of its runtime permissions, then its special app accesses, without those
+/// an app below API 23 holds from install.
+pub fn settings(info: &RuntimeInfo) -> Vec<PermissionSetting> {
+    let mut out: Vec<PermissionSetting> = Vec::new();
+    for p in rt::RUNTIME {
+        if out.iter().any(|s| s.name == p.group) {
+            continue;
+        }
+        let names = members(info, p.group);
+        if names.is_empty() {
+            continue;
+        }
+        let in_list = |l: &[String]| names.iter().any(|n| l.contains(n));
+        out.push(PermissionSetting {
+            name: p.group.to_string(),
+            state: if in_list(&info.state.granted) {
+                PermissionState::On
+            } else if in_list(&info.state.once) {
+                PermissionState::Once
+            } else {
+                PermissionState::Off
+            },
+        });
+    }
+    for s in rt::SPECIAL {
+        if info.requested.iter().any(|p| p == s.permission) && !holds(info, s.permission) {
+            out.push(PermissionSetting {
+                name: s.permission.to_string(),
+                state: if info.state.op_allowed(s.op) {
+                    PermissionState::On
+                } else {
+                    PermissionState::Off
+                },
+            });
+        }
+    }
+    out
+}
+
+/// What [`set`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Set {
+    /// Whether the stored state changed (announce the package again).
+    pub changed: bool,
+    /// Whether the package lost something its process may have open.
+    pub ends_process: bool,
+}
+
+/// The user's change of one of [`settings`]. Taken back, a runtime
+/// permission counts as denied once: the app may ask once more, as after a
+/// change in Android's settings.
+pub fn set(
+    store: &dyn PackageStore,
+    package: &str,
+    name: &str,
+    allowed: bool,
+) -> Result<Set, Failure> {
+    let listed = store
+        .runtime(package)
+        .filter(|i| settings(i).iter().any(|s| s.name == name));
+    let Some(info) = listed else {
+        return Err(Failure::new(
+            ErrorCode::InvalidChoice,
+            format!("{package} has no setting `{name}`"),
+        ));
+    };
+    let mut out = Set {
+        changed: false,
+        ends_process: false,
+    };
+    let stored = store.update_runtime(package, &mut |s| {
+        if let Some(sp) = rt::special(name) {
+            out.changed = if allowed {
+                s.allow_op(sp.op)
+            } else {
+                s.disallow_op(sp.op)
+            };
+            // The files it has open; the other accesses are asked at each use.
+            out.ends_process =
+                out.changed && !allowed && sp.permission == rt::MANAGE_EXTERNAL_STORAGE;
+            return out.changed;
+        }
+        for n in members(&info, name) {
+            if allowed {
+                out.changed |= !s.granted.contains(&n);
+                s.grant(&n, false);
+            } else {
+                let had = s.is_granted(&n);
+                if had || s.denials(&n) == 0 {
+                    s.deny(&n);
+                    out.changed = true;
+                }
+                out.ends_process |= had;
+            }
+        }
+        out.changed
+    });
+    stored
+        .map_err(|e| Failure::new(ErrorCode::Internal, format!("cannot keep the setting: {e}")))?;
+    Ok(out)
+}
+
+/// `GetPermissions`, and `SetPermission` (`change` given).
+pub fn handle(
+    ctx: &Context,
+    package: &str,
+    change: Option<(&str, bool)>,
+    peer_pid: Option<u32>,
+) -> Response {
+    if !is_valid_package_name(package) {
+        return Response::error(
+            ErrorCode::InvalidPackageName,
+            format!("`{package}` is not a valid package name"),
+        );
+    }
+    if ctx.store.get(package).is_none() {
+        return Response::error(
+            ErrorCode::NotInstalled,
+            format!("{package} is not installed"),
+        );
+    }
+    if let Some((name, allowed)) = change {
+        if peer_pid.is_some_and(|p| ctx.supervisor.package_for_pid(p).is_some()) {
+            return Response::error(
+                ErrorCode::NotPermitted,
+                "app processes do not change permissions",
+            );
+        }
+        if let Err(e) = ctx.supervisor.set_permission(package, name, allowed) {
+            return Response::error(e.code, e.message);
+        }
+    }
+    Response::Permissions {
+        settings: ctx.supervisor.permission_settings(package),
+    }
+}
+
 /// Drops `package`'s "only this time" grants (its process ended);
 /// whether any was dropped.
 pub fn end_once(store: &dyn PackageStore, package: &str) -> bool {
@@ -420,7 +581,11 @@ mod tests {
             Self {
                 info: Mutex::new(RuntimeInfo {
                     requested: requested.iter().map(|s| s.to_string()).collect(),
-                    refused: Vec::new(),
+                    refused: requested
+                        .iter()
+                        .filter(|p| **p == rt::MANAGE_EXTERNAL_STORAGE)
+                        .map(|s| s.to_string())
+                        .collect(),
                     asks_at_runtime: asks,
                     state: RuntimeState::default(),
                 }),
@@ -502,6 +667,98 @@ mod tests {
         assert!(held(NET) && held(PRIVATE));
         s.info.lock().unwrap().refused = vec![PRIVATE.into()];
         assert!(held(NET) && !held(PRIVATE));
+    }
+
+    /// What the manager's page of the app shows and changes (ADR 0203).
+    #[test]
+    fn the_user_changes_permissions_on_the_apps_page() {
+        const APP: &str = "org.example.a";
+        const MIC_GROUP: &str = "android.permission-group.MICROPHONE";
+        let s = Fake::new(
+            true,
+            &[
+                NET,
+                MIC,
+                rt::FINE_LOCATION,
+                rt::COARSE_LOCATION,
+                ALL_FILES,
+                rt::WRITE_SETTINGS,
+            ],
+        );
+        s.info.lock().unwrap().refused = vec![ALL_FILES.into(), rt::WRITE_SETTINGS.into()];
+        let list = |s: &Fake| -> Vec<(String, PermissionState)> {
+            settings(&s.runtime(APP).unwrap())
+                .into_iter()
+                .map(|p| (p.name, p.state))
+                .collect()
+        };
+        let off = PermissionState::Off;
+        assert_eq!(
+            list(&s),
+            [MIC_GROUP, rt::LOCATION_GROUP, ALL_FILES, rt::WRITE_SETTINGS]
+                .map(|n| (n.to_string(), off))
+        );
+        let did = |changed, ends_process| Set {
+            changed,
+            ends_process,
+        };
+        // Allowed without a question, both permissions of a group at once.
+        assert_eq!(
+            set(&s, APP, rt::LOCATION_GROUP, true).unwrap(),
+            did(true, false)
+        );
+        assert_eq!(
+            set(&s, APP, rt::LOCATION_GROUP, true).unwrap(),
+            did(false, false)
+        );
+        assert_eq!(s.state().granted, [rt::FINE_LOCATION, rt::COARSE_LOCATION]);
+        assert_eq!(
+            set(&s, APP, rt::WRITE_SETTINGS, true).unwrap(),
+            did(true, false)
+        );
+        assert_eq!(allowed_ops(&s, APP), ["android:write_settings"]);
+        // Taken back: the process ends where something may be open.
+        assert_eq!(
+            set(&s, APP, rt::LOCATION_GROUP, false).unwrap(),
+            did(true, true)
+        );
+        assert_eq!(s.state().denials(rt::FINE_LOCATION), 1);
+        assert_eq!(
+            set(&s, APP, rt::LOCATION_GROUP, false).unwrap(),
+            did(false, false)
+        );
+        assert_eq!(
+            set(&s, APP, rt::WRITE_SETTINGS, false).unwrap(),
+            did(true, false)
+        );
+        set(&s, APP, ALL_FILES, true).unwrap();
+        assert_eq!(set(&s, APP, ALL_FILES, false).unwrap(), did(true, true));
+        // "Only this time", and the way back from "don't ask again".
+        s.info.lock().unwrap().state.grant(MIC, true);
+        assert_eq!(list(&s)[0].1, PermissionState::Once);
+        for _ in 0..2 {
+            s.info.lock().unwrap().state.deny(MIC);
+        }
+        assert!(s.state().is_fixed(MIC));
+        set(&s, APP, MIC_GROUP, true).unwrap();
+        assert!(s.state().is_granted(MIC) && !s.state().is_fixed(MIC));
+        // Nothing else is a setting.
+        for n in [
+            NET,
+            MIC,
+            "android.permission-group.CAMERA",
+            rt::SYSTEM_ALERT_WINDOW,
+        ] {
+            assert_eq!(
+                set(&s, APP, n, true).unwrap_err().code,
+                ErrorCode::InvalidChoice
+            );
+        }
+        // Before API 23: only what it was asked about.
+        let s = Fake::new(false, &[MIC, rt::WRITE_SETTINGS]);
+        assert!(list(&s).is_empty());
+        s.info.lock().unwrap().state.deny(MIC);
+        assert_eq!(list(&s), [(MIC_GROUP.to_string(), off)]);
     }
 
     const ALL_FILES: &str = rt::MANAGE_EXTERNAL_STORAGE;

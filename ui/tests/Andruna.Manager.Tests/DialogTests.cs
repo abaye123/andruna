@@ -534,6 +534,17 @@ public class PermissionPromptTests
         Assert.Equal([new PromptButton("PermissionAllow", DialogChoice.Allow), new PromptButton("PermissionDeny", DialogChoice.Deny)], p.Buttons);
     }
 
+    [Theory]
+    [InlineData(PermissionPrompt.Overlay, "PermissionAskOverlay", "PermissionOverlayDetail:\u2068Example\u2069")]
+    [InlineData(PermissionPrompt.WriteSettings, "PermissionAskWriteSettings", "PermissionWriteSettingsDetail")]
+    public void ASpecialAccess_SaysWhatItCovers(string permission, string question, string detail)
+    {
+        var p = PermissionPrompt.For(Dialog(permission, false, permission), Strings);
+        Assert.Equal(question + ":\u2068Example\u2069", p.Question);
+        Assert.Equal([detail], p.Details);
+        Assert.Equal([DialogChoice.Allow, DialogChoice.Deny], p.Buttons.Select(b => b.Choice));
+    }
+
     [Fact]
     public void ALabelessApp_IsNamedByItsPackage()
     {

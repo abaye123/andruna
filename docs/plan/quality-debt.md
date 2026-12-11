@@ -420,7 +420,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   - the position is sent on state changes only;
   - no other app lists the sessions;
   - the media store holds only what each app adds to its own shared
-    storage (ADR 0128 amendment), see "The media store keeps no index".
+    storage (ADR 0128 amendment), see "Shared storage in the app's own data".
 
   Proper: an SMTC per session (or a combined one), with timeline seeking,
   shuffle, repeat and the queue; controls for background playback without
@@ -563,11 +563,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
 - **Runtime permissions only for some groups** - `RUNTIME` lists the
   microphone, the camera, nearby devices and location; the other dangerous
-  permissions an app requests are still granted at install, and the
-  manager's app page cannot revoke a grant yet; permission change
-  listeners are not called. Proper: contacts and the rest as their
-  brokers come, revocation on the app page (it stops the app, as
-  Android's does). (ADR 0134, ADR 0135)
+  permissions an app requests are still granted at install, so the
+  manager's app page has no switch for them; permission change listeners are
+  not called. An app below API 23 holds its permissions from install and has
+  a switch only for what it was asked about at its first use. Proper:
+  contacts and the rest as their brokers come, and their switches.
+  (ADR 0134, ADR 0135, ADR 0203)
 - **No game controllers** - connected controllers do not reach apps:
   there is no gamepad input, so `android.hardware.gamepad` is not
   declared even when the PC has one. Proper: controller input (XInput /
@@ -968,28 +969,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   shared storage mapped to the user's Downloads, Pictures, Music, Videos
   and Documents through sysd, indexed for the media store.
   (andruna-app `framework::prepare`, StorageManagerService, ADR 0146)
-- **The media store keeps no index** - an app's media store items (ADR
-  0128, amendment of 2026-12-03) are rows in the system server's memory:
-  they are lost when it restarts, though the files stay in the app's
-  shared storage. `update` does not rename or move an item's file; a
-  pending item's file has its final name (Android names it `.pending-`);
-  no thumbnails are made (`openTypedAssetFile` gives the item itself);
-  selections are the simple `AND`ed forms (anything else matches nothing,
-  counted as missing); `applyBatch` passes no selection. Proper: an index
-  in sysd per app (or per user folder with D-19), rebuilt from the files,
-  with MediaProvider's SQL. (MediaStoreProvider, andruna-sysd
+- **The media store has only simple queries and no renames** - an app's
+  media store items (ADR 0128, amendments of 2026-12-03 and 2026-12-11)
+  are kept across restarts, but: `update` does not rename or move an
+  item's file; a pending item's file has its final name (Android names it
+  `.pending-`); no thumbnails are made (`openTypedAssetFile` gives the item
+  itself); selections are the simple `AND`ed forms (anything else matches
+  nothing, counted as missing); `applyBatch` passes no selection; a file
+  the app wrote itself is an item only after `scan_file`, and one it
+  deleted stays in lists until its address is queried or the system server
+  restarts. Proper: an index
+  over the files themselves (per user folder with D-19) with
+  MediaProvider's SQL. (MediaStoreProvider, MediaIndex, andruna-sysd
   `documents::shared`)
-- **All files access cannot be taken back** - the user allows all
-  files access in sysd's dialog (ADR 0146, amendment of 2026-12-03), but
-  the manager has no per-app permissions page with toggles, so the
-  access stays until the app is removed or stops requesting the
-  permission. Another package's settings page is not opened, and the
-  two all files access intents do not resolve through `PackageManager`
-  (an app that checks `resolveActivity` first does not open them).
-  Proper: a toggle for special app accesses on the manager's app page,
-  through sysd's package record and a new `package` line; these
-  activities answered in `resolveIntent`. (PermissionRequests,
-  andruna-pkg `RuntimeState::allowed_ops`)
+- **Values of system settings are checked for a few names** - Android
+  validates every public `Settings.System` value; its validators are not
+  in framework.jar, so `SystemSettings.valid` checks the switches, the
+  screen timeout, rotation, font scale and clock format, and takes any
+  value of the others (ADR 0203). Proper: a check for every public name.
+  (SystemSettings, SettingsProvider)
 - **An app cannot copy its own window** - `PixelCopy` of a window ends with
   `ERROR_SOURCE_NO_DATA`: the window draws into a swap chain of ANGLE that
   hands out no buffers, so there is no last queued buffer to read (issue 81).
@@ -1006,8 +1004,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **An app's details page is Windows' list of apps** (ADR 0186) -
   `APPLICATION_DETAILS_SETTINGS` opens Windows' installed apps and
   `APP_NOTIFICATION_SETTINGS` its notification page, neither at the app,
-  and an app sent there to change a permission finds no switch for it.
-  Proper: the manager's page of that app, with its permissions, opened by
+  and the user sent there to change a permission finds no switch for it.
+  Proper: the manager's page of that app, which has them (ADR 0203), opened by
   sysd for the package in the intent's data. (andruna-sysd
   `uri::settings_page`)
 
@@ -1483,29 +1481,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   got it with. Proper: give it when the job is scheduled, with the job as
   the owner, and end it when the job is done. (ADR 0196)
   (java/services/src/org/andruna/server/JobSchedulerService.java)
-- **Clients of a content provider do not hold its process** - a process
-  that was started for its provider (or has no other work) ends after 30
-  seconds without broadcasts, services and jobs, also when another app
-  still uses the provider, which then gets Android's dead provider and, on
-  its next call, a new process. Providers of a second process of an app
-  (`android:process`) are never published. Proper: count provider
-  connections (`refContentProvider`, `removeContentProvider`) as work of
-  the process. (ADR 0196)
+- **Providers of a second process are not published** - an app has one
+  process here, so a provider declared for another one (`android:process`)
+  is not found by other apps. Proper: processes by name. (ADR 0196)
   (java/services/src/org/andruna/server/Providers.java)
-- **No page to allow drawing over other apps or changing system settings** -
-  an app that requests `SYSTEM_ALERT_WINDOW` or `WRITE_SETTINGS` does not
-  hold it: `Settings.canDrawOverlays` and `Settings.System.canWrite` are
-  false, and `ACTION_MANAGE_OVERLAY_PERMISSION` and
-  `ACTION_MANAGE_WRITE_SETTINGS` fail with `ActivityNotFoundException`, as
-  nothing in Andruna can allow either. An app that insists on one before it
-  goes on stays at that step, or ends when it does not catch the exception;
-  until ADR 0196 both counted as granted. Behind both is nothing to allow
-  yet: an overlay shows only in the app's own window, and written settings
-  are dropped. Proper: overlay windows of their own and a store for
-  `Settings.System`, then both as special app accesses with sysd's dialog,
-  as all files access. (crates/andruna-pkg/src/permissions.rs `SPECIAL`,
-  java/services/src/org/andruna/server/PermissionRequests.java,
-  WindowSession.java, SettingsProvider.java)
+- **Overlay windows stay in the app's window, and nothing follows
+  Settings.System** - a `TYPE_APPLICATION_OVERLAY` window shows only inside
+  its app's own task window, so a floating button is gone when that window
+  is minimized; and the system settings apps write (screen brightness and
+  timeout, ringtones, font scale) are kept and read back, but Andruna
+  follows none of them, and a setting nobody wrote has no value where a
+  phone has a default. Proper: overlay windows of their own, the settings
+  that make sense per app window applied to it, and the platform's defaults.
+  (WindowSession.java, SettingsProvider.java, ADR 0203)
 - **Memory of an app's process from the system** -
   `ActivityManager.getProcessMemoryInfo` answers one record for each
   process asked for, with 0 in every figure: the system server is another

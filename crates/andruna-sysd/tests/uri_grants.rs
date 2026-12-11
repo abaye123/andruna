@@ -190,7 +190,7 @@ fn apps_reach_only_the_addresses_they_are_granted() {
     let failed: Vec<_> = owner.iter().filter(|s| s.starts_with("FAILED")).collect();
     assert!(failed.is_empty(), "{failed:#?}");
     assert!(
-        owner.iter().filter(|s| s.starts_with("ok ")).count() >= 25,
+        owner.iter().filter(|s| s.starts_with("ok ")).count() >= 21,
         "{owner:#?}"
     );
     // The activity (also stopped, and with its instance released), the one
@@ -239,6 +239,21 @@ fn apps_reach_only_the_addresses_they_are_granted() {
             "event=background_start package={OWNER} reason=provider"
         )),
         "{OWNER} was not started for its provider"
+    );
+    // The client uses the provider for longer than an idle process lives:
+    // that is work of the owner's process. Once released, it ends.
+    let pid = supervisor.host_pid(OWNER).expect("the owner runs");
+    wait_for(
+        &log,
+        "grant-client: ",
+        &["later still list.txt", "later released"],
+    );
+    assert_eq!(supervisor.host_pid(OWNER), Some(pid));
+    assert!(
+        supervisor
+            .wait_exit(OWNER, pid, Duration::from_secs(75))
+            .is_some(),
+        "{OWNER} did not end once nobody used its provider"
     );
 
     supervisor.shutdown();

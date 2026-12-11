@@ -13,7 +13,8 @@ import java.util.concurrent.TimeUnit;
  * counts the work running in each, and when a process has had none for
  * {@link #IDLE_STOP_MS}, asks sysd to end it ({@code kill-process}), as
  * Android ends a cached process. A process with other work at that time
- * (a started or bound service) is checked again after the same delay.
+ * (a started or bound service, a provider another process uses) is checked
+ * again after the same delay.
  * Processes with a window are not tracked while they have one: they end
  * when the user closes it, and are tracked from the time their last
  * activity finished until they get another ({@link #windowed}).
@@ -25,7 +26,7 @@ public final class BackgroundProcesses {
 
     /** What the tracker asks of the activity manager. */
     public interface Host {
-        /** Whether the process runs other work (services) at this time. */
+        /** Whether the process has other work (services, providers in use) at this time. */
         boolean otherWork(String packageName, int pid);
 
         /** Stops the idle process (sysd's {@code kill-process}). */
@@ -114,7 +115,7 @@ public final class BackgroundProcesses {
         return mEntries.containsKey(packageName);
     }
 
-    /** The work running in {@code packageName}'s background process (tests). */
+    /** The work running in {@code packageName}'s background process; -1 when it has none such. */
     synchronized int busy(String packageName) {
         Entry e = mEntries.get(packageName);
         return e != null ? e.busy : -1;

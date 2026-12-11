@@ -357,10 +357,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         ActivityRecord source = ownRecord(resultTo, uid);
         ActivityRecord result = requestCode >= 0 ? source : null;
-        if (mPermissionRequests != null && PermissionRequests.matchesAllFiles(intent)) {
-            return mPermissionRequests.startAllFiles(callingPackage, intent, asker, result,
-                    resultWho, requestCode);
-        }
         if (mConfirmCredential != null && ConfirmCredential.matches(intent)) {
             return mConfirmCredential.start(intent, asker, result, resultWho, requestCode);
         }
@@ -989,6 +985,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * once, as Android answers a start into a new task.
      */
     private int handOff(Start s) {
+        if (mPermissionRequests != null && PermissionRequests.matchesAccess(s.intent)) {
+            // The page opens for the app whose start it is, not for who
+            // sent its pending intent.
+            ActivityRecord page = s.source != null && s.source.uid == s.uid ? s.source
+                    : topOf(s.uid);
+            int r = mPermissionRequests.startAccess(s.intent, page, s.result, s.resultWho,
+                    s.requestCode);
+            if (r != ActivityManager.START_SUCCESS) {
+                cancelResult(s);
+            }
+            return r;
+        }
         BrokerCodec.Caller caller = new BrokerCodec.Caller(s.uid, s.packageName);
         if (UriHandoff.addAccount(this, s.handler.uri, caller, s.source, s.result,
                 s.resultWho, s.requestCode)) {
@@ -1065,6 +1073,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         for (ActivityRecord a : mActivities.values()) {
             if (a.uid == uid && a.app != null && a.app.asBinder() == caller.asBinder()) {
+                ActivityRecord top = mTasks.top(a.component.getPackageName(), a.pid);
+                return top != null ? top : a;
+            }
+        }
+        return null;
+    }
+
+    /** The activity on top in a window of the app {@code uid}, or null. */
+    private synchronized ActivityRecord topOf(int uid) {
+        for (ActivityRecord a : mActivities.values()) {
+            if (a.uid == uid) {
                 ActivityRecord top = mTasks.top(a.component.getPackageName(), a.pid);
                 return top != null ? top : a;
             }
