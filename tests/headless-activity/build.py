@@ -19,6 +19,10 @@ import tempfile
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import apk_sources  # noqa: E402 (tests/apk_sources.py)
+
 SRC = os.path.join(HERE, "src")
 
 
@@ -72,6 +76,9 @@ def build(src, out, name, extra=()):
             "--output", dex_out, *class_files)
         with zipfile.ZipFile(linked, "a", zipfile.ZIP_DEFLATED) as z:
             z.write(os.path.join(dex_out, "classes.dex"), "classes.dex")
+            source = apk_sources.describe(src)
+            if source:
+                z.writestr(apk_sources.ENTRY, source)
             for arcname, path in extra:
                 # Stored, as Android wants native libraries and assets that
                 # are opened as file descriptors (AssetManager.openFd).

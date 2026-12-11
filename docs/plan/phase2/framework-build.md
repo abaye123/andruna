@@ -53,6 +53,9 @@ boot image extension and runs the framework tests of andruna-app with
 | javanano | `gen_nano.py` | messages, enums, repeated and packed fields; no maps, groups, extensions |
 | aconfig (Java) | `gen_aconfig.py` | every flag disabled |
 | logtags | `gen_logtags.py` | |
+| xsdc | `gen_xsd.py` | elements with attributes and references; `enums_only` schemas |
+| hidl-gen (Java) | `gen_hidl.py` | declarations and constants, no hwbinder transport: `getService` throws NoSuchElementException as without the service |
+| safeparcel-annotation-processor | the processor's own sources, run by javac | `processor/` stands in for the template engine and the two helpers it uses |
 
 ## What is built
 
@@ -112,7 +115,11 @@ the test starts in `crates/andruna-app/tests/run.rs`.
   `api.toml`: every module on the public SDK's boot class path) with the
   classes of the jars and the core libraries, and the build fails on a
   missing public class that `api-absent.txt` does not list with its
-  reason (`out/framework/api-check.json`).
+  reason (`out/framework/api-check.json`). Then `api_members.py` checks
+  the members of those classes: a public method whose body the repair step
+  replaced, a missing member or a constant without its value fails the
+  build unless `api-stubbed.txt` lists it with its reason. Every method
+  that is not built, public or not, is in `out/framework/stubbed.json`.
 - `repair.py` lists in `out/framework/report.json` ("not_built") every
   method, field initializer, member or type it left out because a
   dependency is missing; such methods throw

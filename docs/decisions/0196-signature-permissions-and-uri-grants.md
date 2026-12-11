@@ -68,8 +68,14 @@ address and mode, with Android's lifetimes:
 - Apps that check `SYSTEM_ALERT_WINDOW`, `WRITE_SETTINGS` or another
   platform permission above their reach now hear that they do not hold it,
   as on a phone before the user allows it.
-  There is no page to allow the first two (docs/plan/quality-debt.md).
+  [ADR 0203](0203-permissions-the-user-allows-and-takes-back.md) has the
+  question for the first two.
 - Two apps that declare the same permission with different certificates
   cannot both be installed, as on Android.
+- A process whose provider another process with work uses is not idle
+  (`ProviderConnections`), so an app does not lose a provider it reads
+  from: each use ranks it as a binding to a service does (ADR 0187,
+  `ProcessRanking`). Once nobody uses it, it is a cached process and ends
+  as those do.
 - `uri_grants.rs` and `signature_permissions.rs` test both on the
   production path. What is left is in the quality debt.

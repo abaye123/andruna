@@ -127,6 +127,8 @@ public class Screenshots
                 ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.READ_MEDIA_IMAGES", "android.permission.POST_NOTIFICATIONS", "android.permission.VIBRATE"],
                 [], string.Empty, 30, string.Empty)), id),
             SysdWire.Kind.ListRunningApps => TestWire.Encode(new SysdResponse.RunningApps([new("com.example.notes", RunState.Background)]), id),
+            SysdWire.Kind.GetPermissions => TestWire.Encode(new SysdResponse.Permissions([
+                new("android.permission-group.CAMERA", PermissionState.On), new("android.permission.SYSTEM_ALERT_WINDOW", PermissionState.Off)]), id),
             SysdWire.Kind.GetAppLinks => TestWire.Encode(new SysdResponse.AppLinks(new AppLinksInfo(LinkChoice.On, [
                 new("com.example.notes", LinkState.Registered), new("notes", LinkState.Taken)])), id),
             SysdWire.Kind.WaitEvents when req.After == ulong.MaxValue => TestWire.Encode(new SysdResponse.Events(new SysdEventBatch(7, 3, false, [])), id),

@@ -58,6 +58,15 @@ public sealed partial class AppPage : Page
         }
     }
 
+    private async void OnPermissionToggled(object sender, RoutedEventArgs e)
+    {
+        // As above: the binding sets IsOn too.
+        if (sender is ToggleSwitch { Tag: string name } t && Vm.PermissionToggles.Any(p => p.Name == name && p.IsOn != t.IsOn))
+        {
+            await Vm.SetPermissionAsync(name, t.IsOn);
+        }
+    }
+
     private async void OnLinksToggled(object sender, RoutedEventArgs e)
     {
         // As above: the binding sets IsOn too.

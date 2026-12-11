@@ -12,7 +12,8 @@ import org.andruna.server.gen.UnsupportedIAppOpsService;
 /**
  * {@code appops}: every operation has Android's default mode
  * ({@code AppOpsManager.opToDefaultMode}), except the special app accesses
- * the user allowed for a package (all files access, ADR 0146): sysd
+ * the user allowed for a package (all files access, ADR 0146; drawing over
+ * other apps and changing system settings, ADR 0203): sysd
  * announces their app ops with the package, and they are
  * {@code MODE_ALLOWED}. Other per-app modes are not stored yet. Notes are
  * not recorded.

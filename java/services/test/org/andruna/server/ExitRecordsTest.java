@@ -119,6 +119,8 @@ public final class ExitRecordsTest {
         is(end(e, 8, 0, "data-cleared", null), ExitRecords.REASON_USER_REQUESTED,
                 ExitRecords.SUBREASON_FORCE_STOP, 0, "stop a.b due to clear data",
                 "data cleared");
+        is(end(e, 21, 0, "permission-revoked", null), ExitRecords.REASON_PERMISSION_CHANGE, 0, 0,
+                "permissions revoked", "permission revoked");
         is(end(e, 9, 0, "stopped", null), ExitRecords.REASON_USER_REQUESTED,
                 ExitRecords.SUBREASON_FORCE_STOP, 0, "stop a.b", "stopped");
         is(end(e, 10, 0, "replaced", null), ExitRecords.REASON_OTHER, 0, 0,

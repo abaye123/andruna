@@ -71,10 +71,12 @@ public static class SysdWire
         public const ushort SetInstallerSource = 0x0071;
         public const ushort GetAppLinks = 0x0090;
         public const ushort SetAppLinks = 0x0091;
+        public const ushort GetPermissions = 0x00B0;
+        public const ushort SetPermission = 0x00B1;
 
-        // 0x00B0..=0x00BF: the apps that run (ADR 0187).
-        public const ushort ListRunningApps = 0x00B0;
-        public const ushort StopApp = 0x00B1;
+        // 0x00C0..=0x00CF: the apps that run (ADR 0187).
+        public const ushort ListRunningApps = 0x00C0;
+        public const ushort StopApp = 0x00C1;
 
         // 0x0080..=0x008F: the Google account and the Google services tier (ADR 0181).
         public const ushort GetGoogleAccount = 0x0080;
@@ -109,7 +111,8 @@ public static class SysdWire
         public const ushort InstallCancelNoted = 0x8062;
         public const ushort InstallerSource = 0x8070;
         public const ushort AppLinks = 0x8090;
-        public const ushort RunningApps = 0x80B0;
+        public const ushort Permissions = 0x80B0;
+        public const ushort RunningApps = 0x80C0;
         public const ushort GoogleAccount = 0x8080;
         public const ushort Error = 0x80FF;
     }
@@ -178,6 +181,14 @@ public static class SysdWire
             case Kind.GetAppLinks:
             case Kind.StopApp:
                 w.Str(request.Package ?? string.Empty);
+                break;
+            case Kind.GetPermissions:
+                w.Str(request.Package ?? string.Empty);
+                break;
+            case Kind.SetPermission:
+                w.Str(request.Package ?? string.Empty);
+                w.Str(request.Permission ?? string.Empty);
+                w.U8(request.Allowed ? (byte)1 : (byte)0);
                 break;
             case Kind.SetAppLinks:
                 w.Str(request.Package ?? string.Empty);
@@ -313,6 +324,7 @@ public static class SysdWire
             Kind.InstallerSource => new SysdResponse.InstallerSource(new InstallerSourceInfo(
                 (InstallerChoice)r.U8(), r.Bool(), r.U64(), r.Str())),
             Kind.AppLinks => new SysdResponse.AppLinks(new AppLinksInfo((LinkChoice)r.U8(), r.AppLinks())),
+            Kind.Permissions => new SysdResponse.Permissions(r.Permissions()),
             Kind.RunningApps => new SysdResponse.RunningApps(r.RunningApps()),
             Kind.GoogleAccount => new SysdResponse.GoogleAccount(r.GoogleAccount()),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
@@ -614,6 +626,19 @@ public static class SysdWire
             return list;
         }
 
+        public IReadOnlyList<PermissionSetting> Permissions()
+        {
+            // A name's length prefix and its state: at least 3 bytes.
+            var n = Count(3);
+            var list = new List<PermissionSetting>(n);
+            for (var i = 0; i < n; i++)
+            {
+                list.Add(new PermissionSetting(Str(), (PermissionState)U8()));
+            }
+
+            return list;
+        }
+
         public IReadOnlyList<AppLink> AppLinks()
         {
             // A scheme's length prefix and its state: at least 3 bytes.
@@ -867,6 +892,12 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     /// <summary>SetAppLinks: the user's choice.</summary>
     public LinkChoice LinkChoice { get; init; }
 
+    /// <summary>SetPermission: the permission group or special app access.</summary>
+    public string? Permission { get; init; }
+
+    /// <summary>SetPermission: whether the user allows it.</summary>
+    public bool Allowed { get; init; }
+
     /// <summary>SetGoogleTier: the user's choice.</summary>
     public GoogleTier Tier { get; init; }
 
@@ -910,6 +941,11 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest SetInstallerSource(string package, InstallerChoice choice) =>
         new(SysdWire.Kind.SetInstallerSource, package) { InstallerChoice = choice };
+
+    public static SysdRequest GetPermissions(string package) => new(SysdWire.Kind.GetPermissions, package);
+
+    public static SysdRequest SetPermission(string package, string name, bool allowed) =>
+        new(SysdWire.Kind.SetPermission, package) { Permission = name, Allowed = allowed };
 
     public static SysdRequest GetAppLinks(string package) => new(SysdWire.Kind.GetAppLinks, package);
 
@@ -1051,12 +1087,20 @@ public abstract record SysdResponse
     /// <summary>GetAppLinks's and SetAppLinks's answer (0x8090).</summary>
     public sealed record AppLinks(AppLinksInfo Value) : SysdResponse;
 
-    /// <summary>ListRunningApps's and StopApp's answer (0x80B0): every app that runs.</summary>
+    /// <summary>ListRunningApps's and StopApp's answer (0x80C0): every app that runs.</summary>
     public sealed record RunningApps(IReadOnlyList<RunningApp> Apps) : SysdResponse
     {
         public bool Equals(RunningApps? other) => other is not null && Apps.SequenceEqual(other.Apps);
 
         public override int GetHashCode() => Apps.Count;
+    }
+
+    /// <summary>GetPermissions's and SetPermission's answer (0x80B0).</summary>
+    public sealed record Permissions(IReadOnlyList<PermissionSetting> Value) : SysdResponse
+    {
+        public bool Equals(Permissions? other) => other is not null && Value.SequenceEqual(other.Value);
+
+        public override int GetHashCode() => Value.Count;
     }
 
     /// <summary>The answer to every Google account request (0x8080).</summary>

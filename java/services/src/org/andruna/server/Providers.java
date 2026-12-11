@@ -2,6 +2,8 @@ package org.andruna.server;
 
 import android.app.ContentProviderHolder;
 import android.content.pm.ProviderInfo;
+import android.os.Binder;
+import android.os.IBinder;
 import android.util.Slog;
 
 import java.util.HashMap;
@@ -41,10 +43,54 @@ final class Providers {
     /** By authority; also the lock the waiting callers wait on. */
     private final Map<String, Published> mPublished = new HashMap<>();
 
-    Providers(Packages packages, UriGrants grants, Starter starter) {
+    /** The uses of providers by other processes: work of the provider's process. */
+    private final ProviderConnections mUses = new ProviderConnections();
+    private final Runnable mUsesChanged;
+
+    /** {@code usesChanged} runs when a process uses a provider that it did not, or no more. */
+    Providers(Packages packages, UriGrants grants, Starter starter, Runnable usesChanged) {
         mPackages = packages;
         mGrants = grants;
         mStarter = starter;
+        mUsesChanged = usesChanged;
+    }
+
+    /**
+     * {@link #get} for an app process, which says when it no longer uses the
+     * provider ({@link #ref}).
+     */
+    ContentProviderHolder connect(String authority, int uid, int pid, String callingPackage,
+            boolean stable) {
+        ContentProviderHolder h = get(authority, uid, pid, callingPackage);
+        if (h == null || h.provider == null) {
+            return h;
+        }
+        synchronized (mPublished) {
+            Published p = mPublished.get(authority);
+            if (p == null || p.holder != h || p.pid == pid) {
+                // Its process just ended, or it is the caller's own.
+                return h;
+            }
+            ContentProviderHolder counted = new ContentProviderHolder(h.info);
+            counted.provider = h.provider;
+            counted.connection = (IBinder) mUses.acquire(pid, p.pid, p, stable, Binder::new);
+            counted.noReleaseNeeded = false;
+            h = counted;
+        }
+        mUsesChanged.run();
+        return h;
+    }
+
+    /** {@code pid} uses the provider of {@code connection} so much more or less. */
+    boolean ref(int pid, IBinder connection, int stable, int unstable) {
+        boolean known = mUses.ref(pid, connection, stable, unstable);
+        mUsesChanged.run();
+        return known;
+    }
+
+    /** Who uses the providers of the processes {@code facts}, by pid. */
+    void addFacts(Map<Integer, ProcessRanking.Facts> facts) {
+        mUses.addFacts(facts);
     }
 
     /** The provider of {@code authority} for a caller, or null when there is none. */
@@ -142,5 +188,6 @@ final class Providers {
         synchronized (mPublished) {
             mPublished.values().removeIf(p -> p.pid == pid);
         }
+        mUses.processDied(pid);
     }
 }

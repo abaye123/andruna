@@ -180,6 +180,12 @@ public class ServiceConnectionTests
         public Task<SysdResult<ulong>> ClearPackageDataAsync(string package, bool cacheOnly, CancellationToken ct = default) =>
             (current() ?? Nothing).ClearPackageDataAsync(package, cacheOnly, ct);
 
+        public Task<SysdResult<IReadOnlyList<PermissionSetting>>> GetPermissionsAsync(string package, CancellationToken ct = default) =>
+            (current() ?? Nothing).GetPermissionsAsync(package, ct);
+
+        public Task<SysdResult<IReadOnlyList<PermissionSetting>>> SetPermissionAsync(string package, string name, bool allowed, CancellationToken ct = default) =>
+            (current() ?? Nothing).SetPermissionAsync(package, name, allowed, ct);
+
         public Task<SysdResult<AppLinksInfo>> GetAppLinksAsync(string package, CancellationToken ct = default) =>
             (current() ?? Nothing).GetAppLinksAsync(package, ct);
 

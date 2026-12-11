@@ -77,6 +77,23 @@ public sealed record AppLinksInfo(LinkChoice Choice, IReadOnlyList<AppLink> Link
     public override int GetHashCode() => Links.Count;
 }
 
+/// <summary>What the user decided about a permission (proto/permissions.rs, ADR 0203).</summary>
+public enum PermissionState : byte
+{
+    /// <summary>Not allowed, or not asked yet.</summary>
+    Off = 0,
+    On = 1,
+
+    /// <summary>Allowed until the app's process ends.</summary>
+    Once = 2,
+}
+
+/// <summary>
+/// One permission group (<c>android.permission-group.CAMERA</c>) or special
+/// app access (<c>android.permission.SYSTEM_ALERT_WINDOW</c>) of an app.
+/// </summary>
+public sealed record PermissionSetting(string Name, PermissionState State);
+
 /// <summary>Body of the Status response (kind 0x8002).</summary>
 public sealed record SysdStatus(
     uint Pid,

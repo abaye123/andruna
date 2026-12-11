@@ -28,6 +28,7 @@ pub mod google;
 mod install;
 pub mod links;
 mod location;
+pub mod permissions;
 pub mod running;
 
 pub use dialogs::{
@@ -42,6 +43,7 @@ pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 pub use install::{InstallProgress, InstallStage};
 pub use links::{AppLink, LinkApp, LinkState};
 pub use location::{MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation};
+pub use permissions::{PermissionSetting, PermissionState};
 pub use running::{RunState, RunningApp};
 
 /// The protocol version this crate speaks.
@@ -129,10 +131,15 @@ mod kind {
     // in the shell (ADR 0187).
     pub const CLICK_NOTIFICATION: u16 = 0x00A0;
 
-    // 0x00B0..=0x00BF (responses 0x80B0..=0x80BF): the apps that run (ADR
+    // 0x00B0..=0x00BF (responses 0x80B0..=0x80BF): what the user allowed
+    // an app (ADR 0203). See proto/permissions.rs.
+    pub const GET_PERMISSIONS: u16 = 0x00B0;
+    pub const SET_PERMISSION: u16 = 0x00B1;
+
+    // 0x00C0..=0x00CF (responses 0x80C0..=0x80CF): the apps that run (ADR
     // 0187). See proto/running.rs.
-    pub const LIST_RUNNING_APPS: u16 = 0x00B0;
-    pub const STOP_APP: u16 = 0x00B1;
+    pub const LIST_RUNNING_APPS: u16 = 0x00C0;
+    pub const STOP_APP: u16 = 0x00C1;
 
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
@@ -164,7 +171,8 @@ mod kind {
     pub const GOOGLE_ACCOUNT: u16 = 0x8080;
     pub const APP_LINKS: u16 = 0x8090;
     pub const LINK_OPENED: u16 = 0x8092;
-    pub const RUNNING_APPS: u16 = 0x80B0;
+    pub const PERMISSIONS: u16 = 0x80B0;
+    pub const RUNNING_APPS: u16 = 0x80C0;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -468,6 +476,17 @@ pub enum Request {
     /// [`links::LINKS_OFF`]; answered with [`Response::AppLinks`]. Not from
     /// an app process.
     SetAppLinks { package: String, choice: u8 },
+    /// What the user allowed the package (ADR 0203); answered with
+    /// [`Response::Permissions`].
+    GetPermissions { package: String },
+    /// The user allows the permission group or special app access `name`,
+    /// or takes it back; answered with [`Response::Permissions`]. Not from
+    /// an app process.
+    SetPermission {
+        package: String,
+        name: String,
+        allowed: bool,
+    },
     /// A link Windows handed to Andruna, for `package` or (empty) the app
     /// that takes it; answered with [`Response::LinkOpened`]. Not from an
     /// app process.
@@ -657,6 +676,11 @@ pub enum Response {
     AppLinks {
         choice: u8,
         links: Vec<AppLink>,
+    },
+    /// The answer to [`Request::GetPermissions`] and
+    /// [`Request::SetPermission`].
+    Permissions {
+        settings: Vec<PermissionSetting>,
     },
     /// The answer to [`Request::OpenLink`]: the app that got the link, or
     /// (empty) the apps the user chooses from.
@@ -1251,6 +1275,22 @@ impl Request {
                 w.u8(*choice);
                 w
             }
+            Self::GetPermissions { package } => {
+                let mut w = Writer::new(kind::GET_PERMISSIONS, id);
+                w.str(package);
+                w
+            }
+            Self::SetPermission {
+                package,
+                name,
+                allowed,
+            } => {
+                let mut w = Writer::new(kind::SET_PERMISSION, id);
+                w.str(package);
+                w.str(name);
+                w.u8(u8::from(*allowed));
+                w
+            }
             Self::OpenLink { package, uri } => {
                 let mut w = Writer::new(kind::OPEN_LINK, id);
                 w.str(package);
@@ -1378,6 +1418,12 @@ impl Request {
             kind::SET_APP_LINKS => Self::SetAppLinks {
                 package: r.str()?,
                 choice: r.u8()?,
+            },
+            kind::GET_PERMISSIONS => Self::GetPermissions { package: r.str()? },
+            kind::SET_PERMISSION => Self::SetPermission {
+                package: r.str()?,
+                name: r.str()?,
+                allowed: r.bool()?,
             },
             kind::OPEN_LINK => Self::OpenLink {
                 package: r.str()?,
@@ -1610,6 +1656,11 @@ impl Response {
                 links::write_links(&mut w, links);
                 w
             }
+            Self::Permissions { settings } => {
+                let mut w = Writer::new(kind::PERMISSIONS, id);
+                permissions::write(&mut w, settings);
+                w
+            }
             Self::LinkOpened { package, apps } => {
                 let mut w = Writer::new(kind::LINK_OPENED, id);
                 w.str(package);
@@ -1777,6 +1828,9 @@ impl Response {
             kind::APP_LINKS => Self::AppLinks {
                 choice: r.u8()?,
                 links: links::read_links(&mut r)?,
+            },
+            kind::PERMISSIONS => Self::Permissions {
+                settings: permissions::read(&mut r)?,
             },
             kind::LINK_OPENED => Self::LinkOpened {
                 package: r.str()?,

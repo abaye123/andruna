@@ -1,4 +1,4 @@
-//! Messages of the kinds 0x00B0..=0x00BF: the apps that run (ADR 0187), for
+//! Messages of the kinds 0x00C0..=0x00CF: the apps that run (ADR 0187), for
 //! the management app.
 //!
 //! ```text

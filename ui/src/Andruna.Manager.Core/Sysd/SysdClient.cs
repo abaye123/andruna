@@ -54,10 +54,16 @@ public interface ISysdClient
     /// <summary>Changes it (SetAppLinks, 0x0091); the state after the change.</summary>
     Task<SysdResult<AppLinksInfo>> SetAppLinksAsync(string package, LinkChoice choice, CancellationToken ct = default);
 
-    /// <summary>The apps that run, with or without a window (ListRunningApps, 0x00B0, ADR 0187).</summary>
+    /// <summary>What the user allowed the app (GetPermissions, 0x00B0, ADR 0203).</summary>
+    Task<SysdResult<IReadOnlyList<PermissionSetting>>> GetPermissionsAsync(string package, CancellationToken ct = default);
+
+    /// <summary>Allows one of them or takes it back (SetPermission, 0x00B1); all of them after the change.</summary>
+    Task<SysdResult<IReadOnlyList<PermissionSetting>>> SetPermissionAsync(string package, string name, bool allowed, CancellationToken ct = default);
+
+    /// <summary>The apps that run, with or without a window (ListRunningApps, 0x00C0, ADR 0187).</summary>
     Task<SysdResult<IReadOnlyList<RunningApp>>> ListRunningAppsAsync(CancellationToken ct = default);
 
-    /// <summary>Ends an app's process (StopApp, 0x00B1); the apps that run then.</summary>
+    /// <summary>Ends an app's process (StopApp, 0x00C1); the apps that run then.</summary>
     Task<SysdResult<IReadOnlyList<RunningApp>>> StopAppAsync(string package, CancellationToken ct = default);
 
     /// <summary>Removes a package (UninstallPackage, 0x0008).</summary>
@@ -232,6 +238,18 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
     {
         var r = await RequestAsync(SysdRequest.CancelInstall(install), ct).ConfigureAwait(false);
         return r.Value is SysdResponse.InstallCancelNoted c ? SysdResult<bool>.Ok(c.Cancelling) : Unexpected<bool>(r);
+    }
+
+    public async Task<SysdResult<IReadOnlyList<PermissionSetting>>> GetPermissionsAsync(string package, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.GetPermissions(package), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.Permissions s ? SysdResult<IReadOnlyList<PermissionSetting>>.Ok(s.Value) : Unexpected<IReadOnlyList<PermissionSetting>>(r);
+    }
+
+    public async Task<SysdResult<IReadOnlyList<PermissionSetting>>> SetPermissionAsync(string package, string name, bool allowed, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.SetPermission(package, name, allowed), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.Permissions s ? SysdResult<IReadOnlyList<PermissionSetting>>.Ok(s.Value) : Unexpected<IReadOnlyList<PermissionSetting>>(r);
     }
 
     public async Task<SysdResult<AppLinksInfo>> GetAppLinksAsync(string package, CancellationToken ct = default)

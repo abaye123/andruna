@@ -88,6 +88,33 @@
                     <TextBlock Text="{l:Str Key=AppSectionPermissionsDescription}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Text="{x:Bind Vm.PermissionsNote, Mode=OneWay}" Visibility="{x:Bind local:Ui.NotEmpty(Vm.PermissionsNote), Mode=OneWay}"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    <ItemsRepeater ItemsSource="{x:Bind Vm.PermissionToggles, Mode=OneWay}"
+                                   Visibility="{x:Bind Vm.HasPermissionToggles, Mode=OneWay}">
+                        <ItemsRepeater.Layout>
+                            <StackLayout Spacing="8" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate x:DataType="vm:PermissionToggle">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind Description}" TextWrapping="Wrap" />
+                                        <TextBlock Text="{x:Bind Note}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   Visibility="{x:Bind local:Ui.NotEmpty(Note)}" />
+                                    </StackPanel>
+                                    <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" MinWidth="0" Tag="{x:Bind Name}" IsOn="{x:Bind IsOn}"
+                                                  AutomationProperties.Name="{x:Bind Description}" Toggled="OnPermissionToggled" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+                    <TextBlock Text="{l:Str Key=AppPermissionsToggleNote}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               Visibility="{x:Bind Vm.HasPermissionToggles, Mode=OneWay}" />
                     <ItemsRepeater ItemsSource="{x:Bind Vm.PermissionList, Mode=OneWay}">
                         <ItemsRepeater.Layout>
                             <StackLayout Spacing="8" />

@@ -166,7 +166,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mSettings = settings;
         mUriGrants = uriGrants;
         mProviders = new Providers(packages, uriGrants, (pkg, timeoutMs) ->
-                startProcess(pkg, "provider", timeoutMs) != null);
+                startProcess(pkg, "provider", timeoutMs) != null, mStates::changed);
         mBroadcasts = new Broadcasts(packages, new Broadcasts.Processes() {
             @Override
             public ProcessRecord running(String packageName) {
@@ -463,6 +463,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (mAppServices != null) {
             mAppServices.addFacts(facts);
         }
+        mProviders.addFacts(facts);
         return facts;
     }
 
@@ -1505,7 +1506,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         int pid = Binder.getCallingPid();
         long ident = Binder.clearCallingIdentity();
         try {
-            return mProviders.get(name, uid, pid, callingPackage);
+            return mProviders.connect(name, uid, pid, callingPackage, stable);
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -1545,13 +1546,18 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     @Override
     public boolean refContentProvider(IBinder connection, int stableDelta, int unstableDelta) {
-        // Provider connections are not counted: the settings provider lives
-        // as long as the system server.
-        return true;
+        // The system server's own providers have none: they live as long as
+        // it does.
+        return connection == null || mProviders.ref(Binder.getCallingPid(), connection,
+                stableDelta, unstableDelta);
     }
 
     @Override
     public void removeContentProvider(IBinder connection, boolean stable) {
+        if (connection != null) {
+            // One way: the calling process is not known (0).
+            mProviders.ref(Binder.getCallingPid(), connection, stable ? -1 : 0, stable ? 0 : -1);
+        }
     }
 
     @Override

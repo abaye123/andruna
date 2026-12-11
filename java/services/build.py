@@ -253,11 +253,18 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.LaunchesTest", ["org/andruna/server/Launches.java"], None),
               ("org.andruna.server.AppStoragePathsTest",
                ["org/andruna/server/AppStoragePaths.java"], None),
+              ("org.andruna.server.ProviderConnectionsTest",
+               ["org/andruna/server/ProviderConnections.java",
+                "org/andruna/server/ProcessRanking.java"], None),
               ("org.andruna.server.UriGrantTableTest", [*STATE, "org/andruna/server/UriGrantTable.java"],
                "uri-grants"),
               ("org.andruna.server.AndroidIdsTest",
                [*STATE, "org/andruna/server/AndroidIds.java"],
                "android-ids"),
+              ("org.andruna.server.SystemSettingsTest", [*STATE, "org/andruna/server/SystemSettings.java"],
+               "system-settings"),
+              ("org.andruna.server.MediaIndexTest", [*STATE, "org/andruna/server/MediaIndex.java"],
+               "media-index"),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
               ("org.andruna.server.SensorWireTest", ["org/andruna/server/SensorWire.java"],
@@ -282,7 +289,8 @@ def host_tests(out):
              *[HERE / "src" / s for s in srcs]])
         if arg in ("component-states", "app-locales", "jobs", "shortcuts", "installer-sources",
                    "state-writer", "slow-disk", "uri-grants",
-                   "android-ids", "exit-records", "receivers", "notifications"):
+                   "android-ids", "exit-records", "receivers", "notifications",
+                   "system-settings", "media-index"):
             arg = out / arg
         extra = []
         if cls == "org.andruna.server.InstallerSourcesTest":

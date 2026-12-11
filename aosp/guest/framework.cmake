@@ -18,6 +18,8 @@
 #                           answers (netd_client_proxy.cpp)
 #   libstats_jni.so         StatsLog.writeImpl (framework-statsd): no
 #                           statsd, atoms are dropped
+#   libmediaparser-jni.so   MediaParser's one native (its metrics): no
+#                           media.metrics service, the record is dropped
 #   libframework-connectivity-tiramisu-jni.so
 #                           TrafficStats' natives (Connectivity framework-t/jni,
 #                           fetched by aosp/framework/build.py), socket
@@ -251,6 +253,15 @@ set_target_properties(stats_jni PROPERTIES OUTPUT_NAME "libstats_jni.so")
 guest_shared(stats_jni libstats_jni.so)
 target_link_options(stats_jni PRIVATE -Wl,--no-undefined)
 
+# MediaParser's native (libmediaparser-jni.so, loaded by its static
+# initializer): no media.metrics service, the record is dropped.
+add_library(mediaparser_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/mediaparser_jni_dropped.cpp")
+target_link_libraries(mediaparser_jni PRIVATE aosp_android)
+target_include_directories(mediaparser_jni PRIVATE "${AOSP}/libnativehelper/include_jni")
+set_target_properties(mediaparser_jni PROPERTIES OUTPUT_NAME "libmediaparser-jni.so")
+guest_shared(mediaparser_jni libmediaparser-jni.so)
+target_link_options(mediaparser_jni PRIVATE -Wl,--no-undefined)
+
 # SoundPool's natives, and MediaPlayer's, MediaCodec's and MediaExtractor's,
 # on the host's decoders and output (ADR 0114, ADR 0150;
 # aosp/guest/jni/soundpool.cpp, media_*.cpp).
@@ -262,6 +273,7 @@ foreach(t soundpool media_jni)
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_common.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_codec.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_extractor.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_descrambler.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_recorder.cpp")
   endif()
   add_library(${t}_none SHARED ${_src})
@@ -367,11 +379,11 @@ add_custom_target(framework_install ALL
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
-    $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
+    $<TARGET_FILE:stats_jni> $<TARGET_FILE:mediaparser_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
     $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
     $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> $<TARGET_FILE:mediandk>
     $<TARGET_FILE:sync_so> $<TARGET_FILE:amidi> ${_fw_ndk} "${FW_OUT}"
-  DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
+  DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni mediaparser_jni
     connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client pdfclient mediandk
     sync_so amidi ${_fw_ndk_target}
   VERBATIM)

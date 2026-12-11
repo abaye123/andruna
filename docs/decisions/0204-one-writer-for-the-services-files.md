@@ -104,6 +104,8 @@ The change is lost and the file has the state before it, whole. For each file:
 | `exits.bin` | the records of the last process ends |
 | `receivers.txt` | nothing: packages are read again |
 | `uri-grants.txt` | the last address an app took or released for good (Android writes it later, too) |
+| `media-index.txt` | the last items added or changed in the media store (their files stay; their ids are not given again) |
+| `system-settings.txt` | the last `Settings.System` value an app wrote |
 
 `component-states.txt` is also read by sysd, which registers the schemes of
 links by it (ADR 0199): `components-changed` is sent once the file is

@@ -27,6 +27,8 @@ pub enum StopCause {
     WindowClosed,
     /// Its data is being cleared.
     DataCleared,
+    /// The user took a permission back from it.
+    PermissionRevoked,
     /// It ran without a window and the app is opened: a process with a
     /// window takes its place.
     Replaced,
@@ -45,6 +47,7 @@ impl StopCause {
             Self::Stopped => "stopped",
             Self::WindowClosed => "window-closed",
             Self::DataCleared => "data-cleared",
+            Self::PermissionRevoked => "permission-revoked",
             Self::Replaced => "replaced",
             Self::Requested => "requested",
             Self::StartFailed => "start-failed",
@@ -267,6 +270,7 @@ mod tests {
             (StopCause::Stopped, "stopped"),
             (StopCause::WindowClosed, "window-closed"),
             (StopCause::DataCleared, "data-cleared"),
+            (StopCause::PermissionRevoked, "permission-revoked"),
             (StopCause::Replaced, "replaced"),
             (StopCause::Requested, "requested"),
             (StopCause::StartFailed, "start-failed"),

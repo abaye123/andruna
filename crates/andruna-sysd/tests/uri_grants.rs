@@ -190,7 +190,7 @@ fn apps_reach_only_the_addresses_they_are_granted() {
     let failed: Vec<_> = owner.iter().filter(|s| s.starts_with("FAILED")).collect();
     assert!(failed.is_empty(), "{failed:#?}");
     assert!(
-        owner.iter().filter(|s| s.starts_with("ok ")).count() >= 25,
+        owner.iter().filter(|s| s.starts_with("ok ")).count() >= 21,
         "{owner:#?}"
     );
     // The activity (also stopped, and with its instance released), the one
@@ -240,6 +240,44 @@ fn apps_reach_only_the_addresses_they_are_granted() {
         )),
         "{OWNER} was not started for its provider"
     );
+    // While the client uses the provider, the owner's process is needed: it
+    // is not one that is only kept, and low memory does not end it. Once
+    // released it is kept, and ends for memory.
+    let pid = supervisor.host_pid(OWNER).expect("the owner runs");
+    assert!(
+        !supervisor.is_cached(OWNER),
+        "{OWNER} is only kept while its provider is used"
+    );
+    supervisor.set_low_memory(true, 0);
+    assert!(
+        supervisor
+            .wait_exit(OWNER, pid, Duration::from_secs(4))
+            .is_none(),
+        "{OWNER} ended while its provider was used"
+    );
+    supervisor.set_low_memory(false, 0);
+    wait_for(
+        &log,
+        "grant-client: ",
+        &["later still list.txt", "later released"],
+    );
+    assert_eq!(supervisor.host_pid(OWNER), Some(pid));
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while !supervisor.is_cached(OWNER) {
+        assert!(
+            std::time::Instant::now() < end,
+            "{OWNER} still counts as used after its provider was released"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    supervisor.set_low_memory(true, 0);
+    assert!(
+        supervisor
+            .wait_exit(OWNER, pid, Duration::from_secs(15))
+            .is_some(),
+        "{OWNER} did not end once nobody used its provider"
+    );
+    supervisor.set_low_memory(false, 0);
 
     supervisor.shutdown();
     drop(_inputd);

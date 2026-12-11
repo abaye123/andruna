@@ -96,6 +96,12 @@ jobs:
           # xtask's symbol archive tests build and crash a guest program.
           ANDRUNA_REQUIRE_LLVM_MINGW: "1"
 
+      # Committed test APKs that record their sources are made from the
+      # sources in the checkout (tests/apk_sources.py).
+      - name: Test APKs match their sources
+        if: matrix.arch == 'x64'
+        run: python tests/apk_sources.py
+
       # The system server's code that needs no framework (the broker codec
       # against the Rust golden parts), on the host JDK.
       - name: Java host tests

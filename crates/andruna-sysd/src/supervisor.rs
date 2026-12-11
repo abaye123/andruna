@@ -22,8 +22,8 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use andruna_ipc::{
-    ErrorCode, EventKind, MissingFunction, RunState, RunningApp, is_valid_activity_name,
-    is_valid_package_name,
+    ErrorCode, EventKind, MissingFunction, PermissionSetting, RunState, RunningApp,
+    is_valid_activity_name, is_valid_package_name,
 };
 
 use crate::activity::Activity;
@@ -86,7 +86,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -2088,6 +2088,36 @@ impl Supervisor {
             self.announce_package(package);
         }
         r.results
+    }
+
+    /// What the user decides for `package` (ADR 0203).
+    pub fn permission_settings(&self, package: &str) -> Vec<PermissionSetting> {
+        self.store
+            .runtime(package)
+            .map(|i| crate::permissions::settings(&i))
+            .unwrap_or_default()
+    }
+
+    /// The user allows `name` (a permission group or a special app access)
+    /// for `package`, or takes it back, on the manager's page of the app.
+    /// Losing what a running process may have open (a runtime permission,
+    /// all files access) ends the process, as on Android.
+    pub fn set_permission(&self, package: &str, name: &str, allowed: bool) -> Result<(), Failure> {
+        let c = crate::permissions::set(&*self.store, package, name, allowed)?;
+        info!(
+            "permission_set",
+            package = package,
+            name = name,
+            allowed = allowed,
+            changed = c.changed
+        );
+        if c.changed {
+            self.announce_package(package);
+        }
+        if c.ends_process {
+            let _ = self.stop_for(package, StopCause::PermissionRevoked);
+        }
+        Ok(())
     }
 
     /// Whether `package` may use what permission `name` guards, for a use

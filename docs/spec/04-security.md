@@ -100,6 +100,12 @@ announces it to the system server. "Only this time" ends with the app's
 process. An app below API 23 holds them from install, as on Android, and
 sysd asks the user before its first brokered use.
 
+Special app accesses (all files, drawing over other apps, changing system
+settings) are never granted at install: the app opens a page, sysd asks the
+user, and the answer is the app op's mode. The manager's page of an app turns
+these and the runtime permissions on and off; app processes cannot send that
+request ([ADR 0203](../decisions/0203-permissions-the-user-allows-and-takes-back.md)).
+
 ### Permissions and addresses between apps
 
 [ADR 0196](../decisions/0196-signature-permissions-and-uri-grants.md):
