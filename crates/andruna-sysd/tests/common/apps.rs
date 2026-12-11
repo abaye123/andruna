@@ -259,3 +259,34 @@ impl Env {
         assert!(out.status.success(), "{out:?}");
     }
 }
+
+/// What a process holds.
+#[derive(Clone, Copy, Debug)]
+pub struct Counters {
+    pub handles: u32,
+    pub gdi_objects: u32,
+    pub user_objects: u32,
+}
+
+/// What the process `pid` holds now.
+pub fn counters(pid: u32) -> Counters {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Threading::{
+        GR_GDIOBJECTS, GR_USEROBJECTS, GetGuiResources, GetProcessHandleCount, OpenProcess,
+        PROCESS_QUERY_INFORMATION,
+    };
+    // SAFETY: plain calls with a handle owned here and an out value.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid).expect("the process");
+        let p = OwnedHandle::from_raw_handle(p.0);
+        let process = HANDLE(p.as_raw_handle());
+        let mut handles = 0;
+        GetProcessHandleCount(process, &mut handles).expect("the handle count");
+        Counters {
+            handles,
+            gdi_objects: GetGuiResources(process, GR_GDIOBJECTS),
+            user_objects: GetGuiResources(process, GR_USEROBJECTS),
+        }
+    }
+}

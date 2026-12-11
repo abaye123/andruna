@@ -20,7 +20,10 @@
 //! held only while some connection waits for a vsync: no app drawing means
 //! no wakeups, as with SurfaceFlinger's event thread. A process without
 //! a window serves its own connections from a timer source instead
-//! ([`DisplayEventServer::start_timer`]). A connection ends when the app
+//! ([`DisplayEventServer::start_timer`]), and one that owns its window
+//! changes that server's clock when the window opens and closes
+//! ([`DisplayEventServer::follow`]): a thread's Choreographer keeps its one
+//! connection for the life of the process. A connection ends when the app
 //! closes its end, not with its window or the server: the process may go
 //! on without one, and Choreographer throws when it cannot ask for a vsync.
 
@@ -405,6 +408,9 @@ pub fn mode_record(target: Option<TargetId>, period: i64, now_ns: i64) -> Event 
 pub struct Connection {
     pipe: SeqPacket,
     pacing: Mutex<Pacing>,
+    /// The receiver registered for mode changes. libgui's AChoreographer
+    /// does not, and aborts the process when it gets one.
+    mode_changes: bool,
     server: Weak<Shared>,
     closed: std::sync::atomic::AtomicBool,
 }
@@ -416,7 +422,7 @@ impl Connection {
 
     /// The connection's display (its window's monitor) and that display's
     /// refresh period. A changed period is announced with a mode change
-    /// record.
+    /// record to a receiver that registered for them.
     pub fn set_display(&self, target: Option<TargetId>, period_ns: Option<i64>) {
         let announce = {
             let mut p = self.lock();
@@ -428,7 +434,7 @@ impl Connection {
                 _ => None,
             }
         };
-        if let Some(period) = announce {
+        if let Some(period) = announce.filter(|_| self.mode_changes) {
             let rec = mode_record(target, period, crate::clock::uptime_ns()).encode();
             let _ = self.pipe.send(&rec, How::NonBlock);
         }
@@ -445,9 +451,39 @@ impl Connection {
     }
 }
 
-#[derive(Default)]
+/// What the vsyncs of a server come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clock {
+    /// A timer with this period: no window.
+    Timer(i64),
+    /// The compositor clock, at the rate of the display the window is on
+    /// (its refresh period when known).
+    Display {
+        target: Option<TargetId>,
+        period_ns: Option<i64>,
+    },
+}
+
+impl Clock {
+    /// The timer's period, `None` for the compositor clock.
+    fn timer(self) -> Option<i64> {
+        match self {
+            Clock::Timer(p) => Some(p),
+            Clock::Display { .. } => None,
+        }
+    }
+
+    fn display(self) -> (Option<TargetId>, Option<i64>) {
+        match self {
+            Clock::Timer(p) => (None, Some(p)),
+            Clock::Display { target, period_ns } => (target, period_ns),
+        }
+    }
+}
+
 struct ServerState {
     conns: Vec<Arc<Connection>>,
+    clock: Clock,
     /// The server was dropped: the dispatcher ends with the last connection.
     stop: bool,
 }
@@ -478,20 +514,26 @@ impl DisplayEventServer {
     /// Starts the dispatch thread; the vsync source starts with the first
     /// request.
     pub fn start() -> std::io::Result<DisplayEventServer> {
-        Self::start_with(None)
+        Self::start_with(Clock::Display {
+            target: None,
+            period_ns: None,
+        })
     }
 
     /// A server fed by a timer source ticking every `period_ns`
     /// ([`VsyncSource::start_timer`]), for a process without a window.
     pub fn start_timer(period_ns: i64) -> std::io::Result<DisplayEventServer> {
-        Self::start_with(Some(period_ns))
+        Self::start_with(Clock::Timer(period_ns))
     }
 
-    /// `timer`: the timer source's period, `None` for the compositor
-    /// clock.
-    fn start_with(timer: Option<i64>) -> std::io::Result<DisplayEventServer> {
+    /// A server on `clock`, which [`DisplayEventServer::follow`] changes.
+    pub fn start_with(clock: Clock) -> std::io::Result<DisplayEventServer> {
         let shared = Arc::new(Shared {
-            state: Mutex::new(ServerState::default()),
+            state: Mutex::new(ServerState {
+                conns: Vec::new(),
+                clock,
+                stop: false,
+            }),
             wake: Condvar::new(),
             #[cfg(test)]
             before_sleep: Mutex::new(None),
@@ -499,11 +541,48 @@ impl DisplayEventServer {
         let s = shared.clone();
         let join = std::thread::Builder::new()
             .name("display-events".into())
-            .spawn(move || dispatch(s, timer))?;
+            .spawn(move || dispatch(s))?;
         Ok(DisplayEventServer {
             shared,
             join: Some(join),
         })
+    }
+
+    /// Puts every connection, and those opened later with
+    /// [`DisplayEventServer::connect_following`], on `clock`. One whose
+    /// refresh period changes hears it with a mode change record, if it
+    /// registered for them; a request
+    /// that waits for a vsync gets it from the new clock.
+    pub fn follow(&self, clock: Clock) {
+        let conns = {
+            let mut g = self.shared.lock();
+            g.clock = clock;
+            g.conns.clone()
+        };
+        let (target, period_ns) = clock.display();
+        for c in conns {
+            c.set_display(target, period_ns);
+        }
+        self.shared.wake.notify_all();
+    }
+
+    /// [`DisplayEventServer::connect`] on the server's clock
+    /// ([`DisplayEventServer::follow`]). `mode_changes`: the receiver
+    /// registered for mode change records.
+    pub fn connect_following(
+        &self,
+        mode_changes: bool,
+    ) -> std::io::Result<(Arc<Connection>, SeqPacket)> {
+        let clock = self.shared.lock().clock;
+        let (target, period_ns) = clock.display();
+        let r = self.open(target, period_ns, mode_changes)?;
+        // The clock may have changed before the connection was listed.
+        let now = self.shared.lock().clock;
+        if now != clock {
+            let (target, period_ns) = now.display();
+            r.0.set_display(target, period_ns);
+        }
+        Ok(r)
     }
 
     /// A new connection: the server keeps one end, the other is returned
@@ -513,6 +592,15 @@ impl DisplayEventServer {
         target: Option<TargetId>,
         period_ns: Option<i64>,
     ) -> std::io::Result<(Arc<Connection>, SeqPacket)> {
+        self.open(target, period_ns, true)
+    }
+
+    fn open(
+        &self,
+        target: Option<TargetId>,
+        period_ns: Option<i64>,
+        mode_changes: bool,
+    ) -> std::io::Result<(Arc<Connection>, SeqPacket)> {
         let (ours, theirs) = SeqPacket::pair()?;
         let c = Arc::new(Connection {
             pipe: ours,
@@ -521,6 +609,7 @@ impl DisplayEventServer {
                 period_ns,
                 ..Default::default()
             }),
+            mode_changes,
             server: Arc::downgrade(&self.shared),
             closed: std::sync::atomic::AtomicBool::new(false),
         });
@@ -593,12 +682,13 @@ fn read_requests(c: Arc<Connection>) {
 /// ticks. SurfaceFlinger keeps its vsync on for a while the same way.
 const IDLE_TICKS: u32 = 12;
 
-fn dispatch(shared: Arc<Shared>, timer: Option<i64>) {
+fn dispatch(shared: Arc<Shared>) {
+    let mut timer = shared.lock().clock.timer();
     let mut source: Option<VsyncSource> = None;
     let mut rx: Option<Receiver<VsyncEvent>> = None;
     let mut idle = 0u32;
     loop {
-        let conns = {
+        let (conns, clock) = {
             let mut g = shared.lock();
             loop {
                 if g.stop && g.conns.is_empty() {
@@ -622,8 +712,14 @@ fn dispatch(shared: Arc<Shared>, timer: Option<i64>) {
                 }
                 g = shared.wake.wait(g).unwrap_or_else(|e| e.into_inner());
             }
-            g.conns.clone()
+            (g.conns.clone(), g.clock.timer())
         };
+        if clock != timer {
+            // Another clock: the old subscription ends with its source.
+            timer = clock;
+            rx = None;
+            source = None;
+        }
         if rx.is_none() {
             if source.is_none() {
                 let started = match timer {
@@ -752,6 +848,54 @@ mod tests {
         assert_eq!(p.count, 4);
         p.apply(Request::Rate(0));
         assert!(!p.wants());
+    }
+
+    /// A connection opened without a window follows the window's display
+    /// while there is one and goes back to the timer after it: every
+    /// request is answered on either clock.
+    #[test]
+    fn a_connection_moves_between_the_timer_and_a_display() {
+        let timer = 20_000_000;
+        let server = DisplayEventServer::start_timer(timer).unwrap();
+        let (conn, app) = server.connect_following(true).unwrap();
+        let next = |want: i64| {
+            app.send(&Request::Next.encode(), How::Block).unwrap();
+            let mut changed = None;
+            loop {
+                let m = app.recv(Some(Duration::from_secs(2))).expect("a record");
+                match Event::decode(&m).unwrap() {
+                    Event::Vsync(_, v) => {
+                        assert_eq!(v.frame_interval, want);
+                        return changed;
+                    }
+                    Event::ModeChange(_, m) => changed = Some(m.vsync_period),
+                }
+            }
+        };
+        assert_eq!(next(timer), None);
+        for _ in 0..3 {
+            server.follow(Clock::Display {
+                target: None,
+                period_ns: Some(P60),
+            });
+            assert_eq!(conn.pacing().period_ns, Some(P60));
+            assert_eq!(next(P60), Some(P60));
+            assert_eq!(next(P60), None);
+            server.follow(Clock::Timer(timer));
+            assert_eq!(next(timer), Some(timer));
+        }
+        // One opened now is on the clock the server has now.
+        server.follow(Clock::Display {
+            target: None,
+            period_ns: Some(P120),
+        });
+        let (later, app) = server.connect_following(false).unwrap();
+        assert_eq!(later.pacing().period_ns, Some(P120));
+        // It did not register for mode changes, and hears of none.
+        server.follow(Clock::Timer(timer));
+        app.send(&Request::Next.encode(), How::Block).unwrap();
+        let m = app.recv(Some(Duration::from_secs(2))).expect("a record");
+        assert!(matches!(Event::decode(&m), Some(Event::Vsync(_, v)) if v.frame_interval == timer));
     }
 
     #[test]

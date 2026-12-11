@@ -244,6 +244,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Map<String, Integer> mConfigurations = new HashMap<>();
     private final AppSide mApp = new AppSide();
     private final Lifecycle<ActivityRecord> mLifecycle = new Lifecycle<>(mApp);
+    /** Runs {@link #inOrder}. */
+    private final java.util.concurrent.Executor mUserStarts = Executors.newSingleThreadExecutor(
+            r -> new Thread(r, "user-starts"));
     /** Closes windows whose last activity takes long to be destroyed. */
     private final ScheduledExecutorService mTimer = Executors.newSingleThreadScheduledExecutor(
             r -> {
@@ -512,9 +515,21 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     @Override
     public void onStartActivity(String packageName, String activity) {
-        if (!openApp(packageName, activity, true)) {
-            Slog.w(TAG, "the user started " + packageName + "/" + activity + ": no such activity");
-        }
+        inOrder(() -> {
+            if (!openApp(packageName, activity, true)) {
+                Slog.w(TAG, "the user started " + packageName + "/" + activity
+                        + ": no such activity");
+            }
+        });
+    }
+
+    /**
+     * Runs what sysd says of the windows the user opens, off its reader (a
+     * launch waits for lines it reads) and in the order it said it: what is
+     * opened while a running process gets its window comes after that.
+     */
+    void inOrder(Runnable r) {
+        mUserStarts.execute(r);
     }
 
     // --- the start path (docs/plan/activity-process-model.md, stage 3) ------------
@@ -1413,6 +1428,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /** The process has a window again: its activities start there. */
+    synchronized void windowOpened(int pid) {
+        mEmptied.remove(pid);
+    }
+
     /** Whether the user closed the process's window. */
     private synchronized boolean closing(int pid) {
         return mClosing.contains(pid);
@@ -1883,6 +1903,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             mEmptyProcesses.activitiesGone(packageName, pid);
         }
         Control.reply("task-empty " + packageName + " " + WINDOW_TASK + " " + pid);
+    }
+
+    /** The process got a window, but there is nothing to show in it. */
+    void nothingToShow(String packageName, int pid) {
+        closeIfEmpty(packageName, pid, false);
     }
 
     /** The process {@code pid} ended: its activities are gone. */

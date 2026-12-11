@@ -125,6 +125,17 @@ impl Drop for DeviceLock<'_> {
     }
 }
 
+/// DirectComposition frees what a batch refers to only when a later batch is
+/// committed: without this the composition device, the composition objects
+/// and, when it is not shared, the Direct3D device stay for the life of the
+/// process.
+impl Drop for Gfx {
+    fn drop(&mut self) {
+        drop(self.black.take());
+        let _ = self.commit();
+    }
+}
+
 impl Gfx {
     /// Creates the devices on the default adapter (WARP when there is no
     /// hardware device, as on some CI machines).

@@ -25,8 +25,8 @@ Starts, services and background processes were added one need at a time
   which process ends. sysd owns processes, windows, focus, the memory
   signal and the cause of each exit. Their control channel carries facts
   to the system server (`start-activity`, `window-state`, `close-request`,
-  `process-exit`, `memory`) and orders to sysd (`task-to-back`,
-  `task-empty`, `focus`, `open-window`, `kill-process`, `process-state`).
+  `process-exit`, `window-opened`, `memory`) and orders to sysd
+  (`task-to-back`, `task-empty`, `focus`, `kill-process`, `process-state`).
 - **Real tasks.** A task is an ordered list of activities with an affinity
   and a base intent. Every start (apps, pending intents, notifications,
   the Start menu) takes one path that applies launch modes and flags. One

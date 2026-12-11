@@ -135,6 +135,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   window manager reports focused (the guest's focus lines). (aosp/guest/
   input/inputd/inputd.cpp, crates/andruna-sysd/src/ime, aow/t6-ime, ADR
   0172)
+- **sysd-owned windows: mode changes for receivers that did not ask** -
+  with `window_owner=sysd` a display event connection is opened without
+  the receiver's registration, so a window that moves to a monitor with
+  another refresh rate sends a mode change also to libgui's AChoreographer,
+  which aborts the process. Connections of app-owned windows carry the
+  registration. Fix: pass the flags in the open message, or drop the path
+  with `window_owner=sysd` (crates/andruna-compositor/src/compositor.rs,
+  crates/andruna-app/src/display.rs).
 - **App-owned window: one key character map for all apps** - sysd keeps
   a single overlay in andruna_inputd and rewrites it for the layout of
   the window that has the focus (on `KeyboardLayout`, on focus and on its
@@ -738,12 +746,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   0104 amendment); the system server stops it 30 s after its last
   receiver ends unless it runs a service, instead of keeping it cached
   by Android's LRU and memory rules. A process whose last activity
-  finished loses its window and is treated the same way. Opening the app while such a
-  process runs stops it and starts a new one with the window (the window
-  channel is passed at process start), so what ran in it ends. Of the
+  finished loses its window and is treated the same way. With
+  `window_owner=sysd` opening the app while such a process runs stops it
+  and starts a new one with the window, so what ran in it ends. Of the
   broadcast options only "replace pending" and "most recent" are used, not
   the merged policy or the foreground queue. Proper: a cached process state
-  with memory pressure from sysd, a task window given to a running process.
+  with memory pressure from sysd; the sysd-owned window path goes away.
   (Broadcasts, BackgroundProcesses,
   crates/andruna-sysd/src/supervisor.rs)
 - **Alarms only while the system server runs** - no wakeup of a sleeping

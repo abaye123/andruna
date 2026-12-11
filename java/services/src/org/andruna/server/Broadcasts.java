@@ -2,7 +2,6 @@ package org.andruna.server;
 
 import android.app.ActivityManager;
 import android.app.BroadcastOptions;
-import android.app.IApplicationThread;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.IIntentReceiver;
@@ -88,36 +87,21 @@ public final class Broadcasts {
     /** How long a broadcast waits for a receiver's process sysd starts. */
     static final long START_TIMEOUT_MS = 30_000;
 
-    /** A running app process. */
-    public static final class Proc {
-        public final String packageName;
-        public final IApplicationThread app;
-        public final int pid;
-        public final int uid;
-
-        public Proc(String packageName, IApplicationThread app, int pid, int uid) {
-            this.packageName = packageName;
-            this.app = app;
-            this.pid = pid;
-            this.uid = uid;
-        }
-    }
-
     /** The app processes, by package. */
     public interface Processes {
-        Proc running(String packageName);
+        ProcessRecord running(String packageName);
 
-        List<Proc> all();
+        List<ProcessRecord> all();
 
         /** The package's process when it is bound and ready for receivers, or null. */
-        Proc bound(String packageName);
+        ProcessRecord bound(String packageName);
 
         /**
          * Waits for the package's process to be bound: the running one, else
          * one sysd starts without a window for {@code reason} (at most
          * {@code timeoutMs}); null when it did not come.
          */
-        Proc start(String packageName, String reason, long timeoutMs);
+        ProcessRecord start(String packageName, String reason, long timeoutMs);
 
         /** Background work for the package begins or ends (idle tracking). */
         void work(String packageName, boolean begins);
@@ -125,12 +109,12 @@ public final class Broadcasts {
 
     private static final class Registered {
         final IIntentReceiver receiver;
-        final Proc proc;
+        final ProcessRecord proc;
         final List<IntentFilter> filters = new ArrayList<>();
         final String permission;
         final boolean exported;
 
-        Registered(IIntentReceiver receiver, Proc proc, String permission, boolean exported) {
+        Registered(IIntentReceiver receiver, ProcessRecord proc, String permission, boolean exported) {
             this.receiver = receiver;
             this.proc = proc;
             this.permission = permission;
@@ -142,12 +126,12 @@ public final class Broadcasts {
      * One receiver a broadcast goes to: a registered one in its process, or
      * a manifest one (whose process may not run yet: {@code proc} null).
      */
-    private static final class Target implements BroadcastQueues.Receiver<Proc> {
-        final Proc proc;
+    private static final class Target implements BroadcastQueues.Receiver<ProcessRecord> {
+        final ProcessRecord proc;
         final Registered registered;
         final ActivityInfo manifest;
 
-        Target(Proc proc, Registered registered, ActivityInfo manifest) {
+        Target(ProcessRecord proc, Registered registered, ActivityInfo manifest) {
             this.proc = proc;
             this.registered = registered;
             this.manifest = manifest;
@@ -159,12 +143,12 @@ public final class Broadcasts {
         }
 
         @Override
-        public Proc owner() {
+        public ProcessRecord owner() {
             return proc;
         }
 
         @Override
-        public boolean same(BroadcastQueues.Receiver<Proc> o) {
+        public boolean same(BroadcastQueues.Receiver<ProcessRecord> o) {
             Target t = (Target) o;
             return manifest != null ? t.manifest != null
                     && manifest.packageName.equals(t.manifest.packageName)
@@ -191,7 +175,7 @@ public final class Broadcasts {
     }
 
     /** One broadcast that was sent. */
-    private static final class Sent extends BroadcastQueues.Broadcast<Proc> {
+    private static final class Sent extends BroadcastQueues.Broadcast<ProcessRecord> {
         final Intent intent;
         final boolean sticky;
         final IIntentReceiver resultTo;
@@ -220,7 +204,7 @@ public final class Broadcasts {
 
         /** As BroadcastRecord.matchesDeliveryGroup. */
         @Override
-        boolean sameGroup(BroadcastQueues.Broadcast<Proc> o) {
+        boolean sameGroup(BroadcastQueues.Broadcast<ProcessRecord> o) {
             Sent older = (Sent) o;
             if (senderUid != older.senderUid || older.sticky) {
                 return false;
@@ -241,7 +225,7 @@ public final class Broadcasts {
     /** The sticky intents kept (the battery's is not: it is read when asked). */
     private final List<Intent> mSticky = new ArrayList<>();
     private volatile Set<String> mProtected;
-    private final BroadcastQueues<Proc> mQueues =
+    private final BroadcastQueues<ProcessRecord> mQueues =
             new BroadcastQueues<>(new Delivery(), FINISH_TIMEOUT_MS);
     /** The actions of the packages' manifest receivers; in memory until {@link #setIndexFile}. */
     private volatile ReceiverIndex mIndex;
@@ -369,7 +353,7 @@ public final class Broadcasts {
      * the first sticky intent the filter matches, or null. Each matching
      * sticky intent is also delivered to the receiver.
      */
-    public Intent register(Proc proc, IIntentReceiver receiver, IntentFilter filter,
+    public Intent register(ProcessRecord proc, IIntentReceiver receiver, IntentFilter filter,
             String permission, int flags) {
         List<Intent> sticky = sticky(filter);
         Intent first = sticky.isEmpty() ? null : sticky.get(0);
@@ -427,7 +411,7 @@ public final class Broadcasts {
     }
 
     /** The receivers of a process that ended. */
-    public void processDied(Proc proc) {
+    public void processDied(ProcessRecord proc) {
         synchronized (this) {
             mRegistered.values().removeIf(r -> r.proc == proc);
         }
@@ -522,8 +506,8 @@ public final class Broadcasts {
 
     /** finishReceiver: an ordered receiver (or a manifest receiver) is done. */
     public void finish(IBinder who, int code, String data, Bundle extras, boolean abort) {
-        for (Proc p : mProcesses.all()) {
-            if (p.app.asBinder() == who) {
+        for (ProcessRecord p : mProcesses.all()) {
+            if (p.thread.asBinder() == who) {
                 mQueues.finished(p, new Result(code, data, extras), abort);
                 poke();
                 return;
@@ -589,7 +573,7 @@ public final class Broadcasts {
         if (p == null || p.receivers.isEmpty()) {
             return;
         }
-        Proc proc = mProcesses.running(pkg);
+        ProcessRecord proc = mProcesses.running(pkg);
         ApplicationInfo ai = mPackages.applicationInfo(pkg, 0);
         if (ai == null || ai.targetSdkVersion > maxManifestSdk) {
             return;
@@ -652,9 +636,9 @@ public final class Broadcasts {
     }
 
     /** What the queues ask for, on the broadcast thread. */
-    private final class Delivery implements BroadcastQueues.Host<Proc> {
+    private final class Delivery implements BroadcastQueues.Host<ProcessRecord> {
         @Override
-        public Proc running(String name) {
+        public ProcessRecord running(String name) {
             return mProcesses.bound(name);
         }
 
@@ -668,7 +652,7 @@ public final class Broadcasts {
         }
 
         @Override
-        public boolean deliver(BroadcastQueues.Broadcast<Proc> b, int receiver, Proc proc) {
+        public boolean deliver(BroadcastQueues.Broadcast<ProcessRecord> b, int receiver, ProcessRecord proc) {
             Sent s = (Sent) b;
             Target t = (Target) b.receivers.get(receiver);
             Result r = (Result) b.result;
@@ -682,13 +666,13 @@ public final class Broadcasts {
                     // Manifest receivers are delivered one at a time and
                     // report their end, as on Android (never "assumed
                     // delivered": the app sends finishReceiver only then).
-                    proc.app.scheduleReceiver(i, t.manifest,
+                    proc.thread.scheduleReceiver(i, t.manifest,
                             CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, r.code, r.data,
                             r.extras, s.ordered, false /* assumeDelivered */, Packages.USER,
                             ActivityManager.PROCESS_STATE_TOP, s.senderUid, s.senderPackage);
                     return true;
                 }
-                proc.app.scheduleRegisteredReceiver(t.registered.receiver, i, r.code, r.data,
+                proc.thread.scheduleRegisteredReceiver(t.registered.receiver, i, r.code, r.data,
                         r.extras, s.ordered, s.sticky, !s.ordered /* assumeDelivered */,
                         Packages.USER, ActivityManager.PROCESS_STATE_TOP, s.senderUid,
                         s.senderPackage);
@@ -702,7 +686,7 @@ public final class Broadcasts {
         }
 
         @Override
-        public void ended(BroadcastQueues.Broadcast<Proc> b, int receiver, Proc proc,
+        public void ended(BroadcastQueues.Broadcast<ProcessRecord> b, int receiver, ProcessRecord proc,
                 BroadcastQueues.End end) {
             Target t = (Target) b.receivers.get(receiver);
             String what = "broadcast " + ((Sent) b).intent.getAction() + " for " + t;
@@ -726,7 +710,7 @@ public final class Broadcasts {
         }
 
         @Override
-        public void done(BroadcastQueues.Broadcast<Proc> b) {
+        public void done(BroadcastQueues.Broadcast<ProcessRecord> b) {
             Sent s = (Sent) b;
             if (s.resultTo == null) {
                 return;
@@ -735,10 +719,10 @@ public final class Broadcasts {
             try {
                 // Through the sender's process, as Android does: its
                 // receiver dispatcher expects scheduleRegisteredReceiver.
-                Proc sender = s.senderPackage != null ? mProcesses.running(s.senderPackage)
+                ProcessRecord sender = s.senderPackage != null ? mProcesses.running(s.senderPackage)
                         : null;
                 if (sender != null && sender.uid == s.senderUid) {
-                    sender.app.scheduleRegisteredReceiver(s.resultTo, s.intent, r.code, r.data,
+                    sender.thread.scheduleRegisteredReceiver(s.resultTo, s.intent, r.code, r.data,
                             r.extras, false, false, true /* assumeDelivered */, Packages.USER,
                             ActivityManager.PROCESS_STATE_TOP, s.senderUid, s.senderPackage);
                 } else {

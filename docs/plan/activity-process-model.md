@@ -362,25 +362,28 @@ memory it holds. Such an app gets `onTrimMemory` instead.
 
 App-owned path:
 
-1. The system server sends `open-window <package> <pid>`.
+1. A start (the Start menu's, or a `start` line of the system server for
+   another app or a pending intent) finds the process running without a
+   window.
 2. sysd calls `open_task` as for a start, with the splash, duplicates the
    app's ends of the two pipes into the process, and sends a new host
    message, `ToHost::Window { read, write }`.
-3. The app runs `open_own_window` with them on its channel thread. The
-   window reports `Created` and its configuration; sysd sends the usual
-   `window` and `task-config` lines, and the launch goes on as in a new
+3. The app opens the window from them on a thread of its own. The window
+   reports `Created` and its configuration; sysd sends the usual `window`
+   and `task-config` lines, then `window-opened <package> <pid>
+   <activity|->`, and the system server launches the activity in the
    process.
 
-For this `COMPOSITOR` and `OWN_WINDOW` become replaceable (a connection
-that has ended can be set again), the WebView parent is asked for when a
-WebView is created, and display event connections that were opened on the
-timer move to the compositor's clock when a window opens and back when it
-closes. Closing the window with `ToApp::Close` must leave the process
-running and release its surfaces.
+For this the process's window channel is replaceable (a connection that has
+ended makes room for the next), the WebView parent is asked for when a
+WebView is created, and the process serves its own display event
+connections, whose clock is the compositor's while there is a window and a
+timer's while there is none. Closing the window with `ToApp::Close` leaves
+the process running and releases its surfaces.
 
-With `window_owner=sysd`, `open-window` answers `unsupported`, and the
-system server asks for `kill-process` and a new start, which is today's
-behavior. A process that cannot open the window is treated the same way.
+With `window_owner=sysd`, sysd ends the process and starts another with the
+window, as before this stage. A process that does not open the window
+within 10 s is treated the same way.
 
 ### Exit records
 
@@ -399,7 +402,7 @@ that completes the record. Mapping:
 | Stopped (`Supervisor::stop`), data cleared | `REASON_USER_REQUESTED`, force stop |
 | The host refused the app or did not get to run it | `REASON_INITIALIZATION_FAILURE` |
 | Background process idle for 30 s (until stage 8) | `REASON_OTHER`, trim empty |
-| Background process replaced by one with a window (until stage 6) | `REASON_OTHER` with a description |
+| Background process replaced by one with a window (`window_owner=sysd`, or the window did not open) | `REASON_OTHER` with a description |
 | Window closed and the process ended with it | `REASON_USER_REQUESTED`, remove task |
 | Cache limit or age | `REASON_OTHER`, too many cached |
 | Memory | `REASON_LOW_MEMORY` |
@@ -439,8 +442,7 @@ period; `CONTROL_VERSION` becomes 3 with the first incompatible change
 | `process-exit <package> <pid> <seq> <code> <cause> <text>` | to the system server | Every app process end | 5 |
 | `kill-process <package> <pid> <reason>` | to sysd | End a process; replaces `stop-process` | 5 |
 | `start-failed <package> <reason>` | to the system server | A `start-process` or `start` was refused | 7 |
-| `open-window <package> <pid>` | to sysd | Give a running process a window | 6 |
-| `open-window-failed <package> <pid> <why>` | to the system server | `unsupported` on the sysd path | 6 |
+| `window-opened <package> <pid> <activity\|->` | to the system server | A running process got a window: launch the activity there | 6 |
 | `process-state <package> <pid> <state>` | to sysd | For the idle timeout, efficiency mode and the manager | 8 |
 | `memory <low\|normal>` | to the system server | Windows' notification | 8 |
 
@@ -816,6 +818,48 @@ Findings and corrections:
   opens), `webview_activity.rs` in a process that started without a
   window; on `window_owner=sysd` the replacement still works.
 - Debts closed: the window part of "Background processes".
+
+**Built.** Findings and corrections:
+
+- **sysd gives the window without being asked.** Every start of a package
+  whose process has no window comes to sysd's `start_with` already, with
+  its activity: `open-window` and its answer would have been a round trip
+  in which nothing is decided. The fallback stays in sysd for the same
+  reason. The one new line is `window-opened`.
+- **The activity is launched only when the window is open**, so the window
+  service always finds the surface, as after a cold start. A process that
+  got a window before it attached launches the activity right after its
+  application is bound.
+- **Choreographer keeps one connection per thread for life**, so a
+  connection cannot come from the window: it would stay with the first
+  one. A process with a window of its own serves the connections itself and
+  changes their clock (ADR 0087, amendment).
+- **A WebView may outlive its window** (one an app keeps to show again):
+  Windows destroys a window's children with it, so the views leave the
+  window before it closes and wait hidden for the next one.
+- **The user's close button still ends the process**, and a service with
+  it. Which processes stay after it, and how the user sees and stops them,
+  is stage 8. Until then a window closes without its process only when the
+  last activity finishes.
+- **What a window left behind.** Nobody had closed a window without its
+  process before. Each one left handles open: the composition device
+  (DirectComposition frees objects only with a later commit), the window
+  channel and its surface (they referred to each other), and the swap
+  chain's latency object. All are freed now; the process held 661 handles
+  after its fourth window and 665 after its tenth, with no more GDI or USER
+  objects.
+- **libgui's AChoreographer aborts on a mode change it did not register
+  for**, which the change of clocks sent it. A connection now carries its
+  registration.
+- Measured on the development PC (debug build), from the start to the first
+  frame: 125 to 580 ms in the running process, median about 240 ms, against
+  2.1 to 2.7 s in a new one.
+- A composed text reaches an app-owned window only while Windows has it in
+  the foreground (ADR 0172). On a PC in use the test's window is not, and
+  the test then accepts sysd's report of the held back text.
+- The test without a guest (`window_owner.rs`) was not extended: the ten
+  rounds run in a real app with its service, field and page
+  (`app_processes.rs`).
 
 ### Stage 7: Services, broadcast queues, provider processes
 
