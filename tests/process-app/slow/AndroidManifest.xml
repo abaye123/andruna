@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.procslow">
+    <application android:label="Process slow" android:hasCode="true">
+        <!-- Holds up the start of its process. -->
+        <provider android:name=".SlowProvider"
+            android:authorities="org.andruna.procslow.start"
+            android:exported="false" />
+        <receiver android:name=".EventReceiver" android:exported="true" />
+        <service android:name=".IdleService" android:exported="true" />
+    </application>
+</manifest>
