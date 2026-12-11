@@ -3,9 +3,13 @@
 # small libraries it pulls in.
 
 # --- art_defaults ---------------------------------------------------------
-# Windows ARM64's exception dispatcher uses about 7.1 KiB of the faulting
-# stack (S1.md), more than Android's 8 KiB arm64 gap leaves: 16 KiB there.
-# Only the arm64 build reads this value.
+# The stack overflow gap: compiled code probes this far below its stack
+# pointer, and the probe's fault needs room for Windows' exception dispatch
+# above the protected page. x86_64: Windows reserves the processor's whole
+# extended state in the exception context, 14.6 KiB in all on a processor
+# with AMX, so 20 KiB instead of Android's 8 KiB (ADR 0205). arm64: the
+# dispatcher uses up to 7.1 KiB (S1.md), so 16 KiB. Each build reads only its
+# own architecture's value.
 if(ANDRUNA_ARCH STREQUAL "arm64")
   set(_art_gap_arm64 16384)
 else()
@@ -32,7 +36,7 @@ target_compile_definitions(art_defaults INTERFACE
   ART_STACK_OVERFLOW_GAP_arm64=${_art_gap_arm64}
   ART_STACK_OVERFLOW_GAP_riscv64=8192
   ART_STACK_OVERFLOW_GAP_x86=8192
-  ART_STACK_OVERFLOW_GAP_x86_64=8192
+  ART_STACK_OVERFLOW_GAP_x86_64=20480
   ART_PAGE_SIZE_AGNOSTIC=1
   USE_D8_DESUGAR=1
   ART_FRAME_SIZE_LIMIT=1744

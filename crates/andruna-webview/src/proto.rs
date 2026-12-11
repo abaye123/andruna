@@ -361,6 +361,9 @@ pub enum Command {
     /// Places every view again (the task's occluders changed); sent by
     /// the host itself.
     Reclip,
+    /// Moves every view to where views go now (the process's window opened
+    /// or closes); sent by the host itself.
+    Rehome,
 }
 
 /// Parses a command.

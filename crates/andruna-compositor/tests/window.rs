@@ -10,13 +10,16 @@ use std::time::{Duration, Instant};
 
 use andruna_compositor::android::config::*;
 use andruna_compositor::android::{key, keycode, motion};
+use andruna_compositor::channel::{DEFAULT_CAPACITY, InputChannel, InputPublisher};
 use andruna_compositor::clock;
-use andruna_compositor::compositor::{Compositor, Event, WindowId, WindowSpec};
+use andruna_compositor::compositor::{Compositor, Event, SharedDevice, WindowId, WindowSpec};
 use andruna_compositor::config::{self, ActivitySpec, RequestedOrientation};
 use andruna_compositor::geom::{Rect, Size};
 use andruna_compositor::input::InputEvent;
+use andruna_compositor::producer::Connection;
 use andruna_compositor::surface::{BufferFormat, NativeSurface, create_device};
 use andruna_compositor::sys::gfx::Image;
+use andruna_compositor::sys::swapchain::SwapChain;
 use andruna_compositor::sys::{inject, win};
 
 static DESKTOP: Mutex<()> = Mutex::new(());
@@ -843,4 +846,53 @@ fn child_surfaces_below_and_above_their_parent() {
     }
     assert!(!cs.is_open());
     c.close(w).unwrap();
+}
+
+/// The handles this process has open.
+fn handles() -> u32 {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut n = 0;
+    // SAFETY: the pseudo handle of this process and an out value.
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) }.expect("the handle count");
+    n
+}
+
+/// A process opens and closes its window many times (ADR 0187, stage 6):
+/// the compositor of a closed window leaves nothing behind.
+#[test]
+fn closed_compositors_leave_no_handles() {
+    let _g = desktop();
+    let device = create_device().expect("device");
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        let shared = SharedDevice::new(device.clone(), false);
+        let (c, rx) = Compositor::start_on(Some(shared)).expect("compositor");
+        let w = c
+            .create_window(WindowSpec {
+                title: "Andruna compositor test".into(),
+                client_size: Some(Size::new(640, 480)),
+                ..Default::default()
+            })
+            .expect("window");
+        config_of(&rx, w).expect("configuration");
+        let (theirs, ours) = InputChannel::pair(DEFAULT_CAPACITY).expect("channel");
+        c.attach_input(w, InputPublisher::new(theirs)).unwrap();
+        let app = Connection::from_channel(ours).expect("connection");
+        c.add_own_surface(w, 0, Rect::new(0, 0, 640, 480), false)
+            .expect("surface");
+        let s = app.next_surface(Duration::from_secs(5)).expect("attached");
+        let chain = SwapChain::create(&device, s.handle(), 640, 480, BufferFormat::Rgbx8888, 2)
+            .expect("swap chain");
+        chain.clear([1.0, 0.0, 0.0, 1.0]).unwrap();
+        chain.present(0).unwrap();
+        s.presented(640, 480, false);
+        c.first_frame(w).unwrap();
+        c.close(w).unwrap();
+        drop((chain, s, app, c));
+        std::thread::sleep(Duration::from_millis(200));
+        seen.push(handles());
+    }
+    println!("handles after each compositor: {seen:?}");
+    let grown = seen[11].saturating_sub(seen[3]);
+    assert!(grown < 8, "handles per compositor: {seen:?}");
 }

@@ -101,3 +101,11 @@ the hwui stage, libandroid_runtime in the framework stage).
   its last connection.
 - A connection opened after the window closed comes from the process's own
   timer source, as in a process that never had a window.
+- **A process that owns its window serves its connections itself at all
+  times** (ADR 0187, stage 6). A Choreographer keeps its one connection for
+  the life of its thread, while the process's window may close and another
+  open. The server's clock changes instead: the compositor clock at the
+  rate of the window's display while there is a window, the timer while
+  there is none. A change of the rate is told with a mode change record.
+  Only with sysd's own compositor does a connection come from the window
+  channel, and such a process never gets a second window.

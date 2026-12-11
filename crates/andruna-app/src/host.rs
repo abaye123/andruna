@@ -23,6 +23,10 @@
 //! `ANDRUNA_HOST_CHANNEL`); the host opens it as `--compositor` does, so
 //! the guest's windows are the compositor's surfaces.
 //!
+//! A process without a window (started for background work, or its last
+//! activity finished) gets one while it runs with [`ToHost::Window`]
+//! ([`open_next_window`]).
+//!
 //! What runs is [`Entry::Main`] (a class's `main`, as `dalvikvm`),
 //! [`Entry::Exec`] (a native guest program, as `--exec`), or the framework
 //! ([`crate::framework`]): [`Entry::Framework`] runs `ActivityThread.main`
@@ -216,28 +220,83 @@ pub fn window_channels() -> Option<(File, File)> {
 /// How long the host waits for sysd's window spec and the window.
 const WINDOW_WAIT: Duration = Duration::from_secs(30);
 
+/// Held by the thread of the process's own window while it has it: the
+/// next window waits for the end of the one before.
+static WINDOW_TURN: Mutex<()> = Mutex::new(());
+
 /// Opens the window this process owns from sysd's spec on the window
 /// channel and makes its surfaces the guest's windows; the channel keeps
-/// running on a thread of its own.
-fn open_own_window(from_sysd: File, to_sysd: File) -> Result<(), String> {
-    let (tx, rx) = mpsc::channel();
+/// running on a thread of its own. `opened` hears once, on that thread,
+/// when the window is the guest's or why there is none.
+fn own_window(
+    from_sysd: File,
+    to_sysd: File,
+    opened: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> Result<(), String> {
+    let run = move || {
+        let _turn = WINDOW_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut opened = Some(opened);
+        let mut connection = None;
+        let r = crate::window_host::serve(from_sysd, to_sysd, |c, hwnd| {
+            let r = crate::attach_guest_window(c, hwnd).map(|c| connection = Some(c));
+            if let Some(f) = opened.take() {
+                f(r);
+            }
+        });
+        if let Err(e) = &r {
+            eprintln!("andruna-app: window channel: {e}");
+        }
+        if let Some(c) = connection {
+            crate::detach_guest_window(&c);
+        }
+        if let Some(f) = opened.take() {
+            f(Err(r.err().map_or_else(
+                || "the window channel closed before the window opened".into(),
+                |e| e.to_string(),
+            )));
+        }
+    };
     std::thread::Builder::new()
         .name("window-channel".into())
-        .spawn(move || {
-            let r = crate::window_host::serve(from_sysd, to_sysd, |c, hwnd| {
-                let _ = tx.send((c, hwnd));
-            });
-            if let Err(e) = r {
-                eprintln!("andruna-app: window channel: {e}");
-            }
-        })
-        .map_err(|e| format!("cannot start the window channel thread: {e}"))?;
-    let (c, hwnd) = rx
-        .recv_timeout(WINDOW_WAIT)
-        .map_err(|_| "the app's window did not open".to_string())?;
-    crate::attach_guest_window(c, hwnd)?;
+        .spawn(run)
+        .map(|_| ())
+        .map_err(|e| format!("cannot start the window channel thread: {e}"))
+}
+
+/// [`own_window`] at the start of the process: waits for it.
+fn open_own_window(from_sysd: File, to_sysd: File) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    own_window(from_sysd, to_sysd, move |r| {
+        let _ = tx.send(r);
+    })?;
+    rx.recv_timeout(WINDOW_WAIT)
+        .map_err(|_| "the app's window did not open".to_string())??;
     andruna_linker::profile::mark("own window opened");
     Ok(())
+}
+
+/// sysd gives the running process a window ([`ToHost::Window`]): the ends
+/// of its channel. sysd sees on the channel whether the window opens.
+fn open_next_window(read: u64, write: u64) {
+    // SAFETY: sysd duplicated these two handles into this process for this
+    // message; nothing else in the process knows them, and they are taken
+    // once, here.
+    let (r, w) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(read as usize as RawHandle),
+            OwnedHandle::from_raw_handle(write as usize as RawHandle),
+        )
+    };
+    crate::task_window_opening();
+    let opened = |r: Result<(), String>| {
+        if let Err(e) = r {
+            eprintln!("andruna-app: no window: {e}");
+            crate::task_window_failed();
+        }
+    };
+    if let Err(e) = own_window(File::from(r), File::from(w), opened) {
+        opened(Err(e));
+    }
 }
 
 /// The guest's window channel: the window this process owns when sysd
@@ -617,6 +676,7 @@ fn run_attached(p: crate::Plan, mut from_sysd: File) -> Result<std::convert::Inf
                     }
                     Ok(Some(ToHost::Attach(_))) => continue,
                     Ok(Some(ToHost::LocalProxies(v))) => set_local_proxies(&v),
+                    Ok(Some(ToHost::Window { read, write })) => open_next_window(read, write),
                     Ok(Some(ToHost::Connected { id, result })) => on_connected(id, result),
                     // sysd closed the channel: it ends the process through
                     // the job when it needs to.

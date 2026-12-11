@@ -206,6 +206,7 @@ u16 type, u32 body length, body
 | 2 | Crash | `u32` pid, `u32` exit code, `str` reason | 0 dismissed, 1 close, 2 open again, 3 report a problem |
 | 3 | File picker | `u8` mode (1 open, 2 create, 3 folder), `strs` MIME types, `strs` patterns (empty: all files), `bool` multiple, `str` suggested name, `str` initial folder | 0 dismissed (FinishDialog), 1 picked (only through FinishPicker with the paths: one, or more when multiple) |
 | 4 | Camera source ([ADR 0175](../../docs/decisions/0175-an-image-chosen-in-place-of-a-camera.md)) | `str` the camera's name | 0 dismissed (Cancel), 1 use the camera, 2 choose an image (sysd then queues a file picker) |
+| 5 | Chooser ([ADR 0187](../../docs/decisions/0187-one-activity-service-and-process-model.md)) | `str` the app's title, `bool` "Always" offered, `u32` count of targets, each `str` package (empty: Windows' handler), activity, label, the activity's own label, icon PNG | 0 dismissed, n the target n (from 1), plus 0x8000 for "Always" |
 
 Unknown types are skipped and answered 0. RequestDialog is a test
 trigger: sysd accepts it only with `--test-dialogs` (else NotPermitted)
@@ -255,6 +256,7 @@ the reply has the call's `seq`, notices have `seq` 0.
 | DocPersist | 0x0316 | Done |
 | DocPersisted | 0x0317 | Grants (0x0387) |
 | Keystore | 0x0320: `bytes` request (`andruna_keystore::wire`, ADR 0091) | Keystore (0x0388): `bytes` response |
+| Choose | 0x0331: `str` title, `str` what "Always" is about (empty: not offered), `u32` count of targets, each `str` package, activity, label | Chosen (0x0395): `u32` the target from 1, 0 when dismissed |
 | (any) | | Error (0x03FF): `u16` code (1 denied, 2 not found, 3 invalid, 4 no dialog host, 5 I/O, 6 unsupported), `str` message |
 
 Notices sysd sends on its own: ClipChanged (0x03C0), Bluetooth (0x03C1,

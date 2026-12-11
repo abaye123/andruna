@@ -82,6 +82,11 @@ public final class ComponentStates {
         }
     }
 
+    /** Calls {@code then} once the states set so far are in the file. */
+    void whenKept(Runnable then) {
+        mFile.whenKept(then);
+    }
+
     private static String key(int user, String pkg) {
         return user + " " + pkg;
     }

@@ -66,6 +66,21 @@ public final class ComponentStatesTest {
         ComponentStates third = new ComponentStates(file);
         check(third.get(0, "a.b", "a.b.Alias") == ComponentStates.DEFAULT, "forgotten on disk");
 
+        // sysd reads the file when it hears of a change.
+        third.set(0, "a.b", "a.b.Told", ComponentStates.ENABLED);
+        java.util.concurrent.CompletableFuture<String> told =
+                new java.util.concurrent.CompletableFuture<>();
+        third.whenKept(() -> {
+            try {
+                told.complete(Files.readString(file.toPath()));
+            } catch (java.io.IOException e) {
+                told.completeExceptionally(e);
+            }
+        });
+        check(told.get(30, java.util.concurrent.TimeUnit.SECONDS).contains("a.b.Told"),
+                "told once the file has it");
+        third.set(0, "a.b", "a.b.Told", ComponentStates.DEFAULT);
+
         // Several at once, with the package's own state.
         ComponentStates.Change whole =
                 new ComponentStates.Change("a.b", null, ComponentStates.DISABLED_USER);

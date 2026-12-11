@@ -345,6 +345,39 @@
   <data name="CameraSourceCancel" xml:space="preserve">
     <value>ביטול</value>
   </data>
+  <data name="ChooserWindowTitle" xml:space="preserve">
+    <value>בחירת אפליקציה</value>
+  </data>
+  <data name="ChooserOpenWith" xml:space="preserve">
+    <value>פתיחה באמצעות</value>
+  </data>
+  <data name="ChooserNoApps" xml:space="preserve">
+    <value>אין אפליקציה מותקנת שיכולה לבצע את זה</value>
+  </data>
+  <data name="ChooserWindowsApp" xml:space="preserve">
+    <value>אפליקציה של &#x2066;Windows&#x2069;</value>
+  </data>
+  <data name="ChooserAlways" xml:space="preserve">
+    <value>להשתמש תמיד באפליקציה שאבחר</value>
+  </data>
+  <data name="ChooserCancel" xml:space="preserve">
+    <value>ביטול</value>
+  </data>
+  <data name="AppSectionDefaults" xml:space="preserve">
+    <value>פתיחה כברירת מחדל</value>
+  </data>
+  <data name="AppDefaultsSet" xml:space="preserve">
+    <value>בחרתם לפתוח תמיד קישורים או קבצים מסוימים באפליקציה הזו</value>
+  </data>
+  <data name="AppDefaultsNone" xml:space="preserve">
+    <value>שום דבר לא נפתח תמיד באפליקציה הזו</value>
+  </data>
+  <data name="AppDefaultsClear" xml:space="preserve">
+    <value>ניקוי ברירות המחדל</value>
+  </data>
+  <data name="AppDefaultsFailedTitle" xml:space="preserve">
+    <value>לא היה אפשר לנקות את ברירות המחדל</value>
+  </data>
   <data name="AppSectionGpu" xml:space="preserve">
     <value>מעבד גרפי</value>
   </data>

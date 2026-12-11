@@ -125,6 +125,7 @@ public static class SysdWire
         public const ushort Crash = 2;
         public const ushort FilePicker = 3;
         public const ushort CameraSource = 4;
+        public const ushort Chooser = 5;
     }
 
     /// <summary>Encodes a request payload (without the length prefix).</summary>
@@ -420,6 +421,21 @@ public static class SysdWire
                 case DialogBody.CameraSource cs:
                     type = DialogType.CameraSource;
                     b.Str(cs.Camera);
+                    break;
+                case DialogBody.Chooser c:
+                    type = DialogType.Chooser;
+                    b.Str(c.Title);
+                    b.U8(c.OfferAlways ? (byte)1 : (byte)0);
+                    b.U32((uint)c.Targets.Count);
+                    foreach (var t in c.Targets)
+                    {
+                        b.Str(t.Package);
+                        b.Str(t.Activity);
+                        b.Str(t.Label);
+                        b.Str(t.Detail);
+                        b.Str(t.IconPngPath);
+                    }
+
                     break;
                 case DialogBody.Unknown u:
                     type = u.Type;
@@ -748,6 +764,7 @@ public static class SysdWire
                 DialogType.Crash => new DialogBody.Crash(body.U32(), body.U32(), body.Str(), !body.AtEnd && body.Bool(), body.AtEnd ? string.Empty : body.Str()),
                 DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)body.U8(), body.StrList(), body.StrList(), body.Bool(), body.Str(), body.Str()),
                 DialogType.CameraSource => new DialogBody.CameraSource(body.Str()),
+                DialogType.Chooser => body.ChooserOf(),
                 _ => new DialogBody.Unknown(type),
             };
             if (d is not DialogBody.Unknown)
@@ -756,6 +773,19 @@ public static class SysdWire
             }
 
             return d;
+        }
+
+        private DialogBody.Chooser ChooserOf()
+        {
+            var title = Str();
+            var always = Bool();
+            var targets = new List<ChooserTarget>();
+            for (var n = U32(); n > 0; n--)
+            {
+                targets.Add(new ChooserTarget(Str(), Str(), Str(), Str(), Str()));
+            }
+
+            return new DialogBody.Chooser(title, targets, always);
         }
 
         public readonly bool AtEnd => _rest.IsEmpty;

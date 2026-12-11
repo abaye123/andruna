@@ -106,6 +106,11 @@ pub fn label_and_icon(store: &Store, package: &str, loc: &str) -> (String, Strin
     }
 }
 
+/// What an installed package calls one of its activities, in `loc`.
+pub fn activity_label(store: &Store, package: &str, activity: &str, loc: &str) -> Option<String> {
+    store.activity_label(package, activity, &locale(loc))
+}
+
 pub fn inspect(store: &Store, raw: &[String], loc: &str) -> Response {
     let paths = match paths(raw) {
         Ok(p) => p,
@@ -273,6 +278,14 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             // So do the links it took from Windows (ADR 0199).
             if let Some(l) = ctx.supervisor.app_links() {
                 l.forget(package);
+            }
+            // Nothing opens with it by itself any more (ADR 0187).
+            if let Err(e) = ctx.supervisor.defaults().forget(package) {
+                warn!(
+                    "chooser_defaults_not_forgotten",
+                    package = package,
+                    error = e
+                );
             }
             // Its keystore keys go with its data (kept with the data, so
             // a reinstall can still decrypt what the app encrypted), and

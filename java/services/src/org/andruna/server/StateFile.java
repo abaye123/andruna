@@ -109,6 +109,18 @@ final class StateFile {
         }
     }
 
+    /**
+     * Calls {@code then} once what was given to {@link #write} is on disk:
+     * for readers of the file itself. At once when nothing is kept.
+     */
+    void whenKept(Runnable then) {
+        if (mFile == null) {
+            then.run();
+        } else {
+            mWriter.whenKept(then);
+        }
+    }
+
     private File fresh() {
         return new File(mFile.getPath() + ".new");
     }

@@ -13,7 +13,8 @@
 //! Windows' handlers (ADR 0160), which this test observes instead of
 //! starting a browser. It also reads platform values whose absence ended
 //! apps: ANDROID_ID, the package installer, the network interfaces (ADR
-//! 0185) and the restrictions manager.
+//! 0185) and the restrictions manager, and it catches the
+//! StackOverflowError of endless recursion in compiled code (ADR 0205).
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -453,6 +454,13 @@ fn with_inputd(r: &[String]) {
     let accel = present.contains(&andruna_sensors::event::TYPE_ACCELEROMETER);
     let want = format!("sensor sensors={} accelerometer={accel}", present.len());
     assert!(r.contains(&want), "{want:?} missing in {r:?}");
+    // Stack overflows of compiled code, through Windows' exception
+    // dispatch in ART's gap (ADR 0205).
+    let overflow = line("stack_overflow");
+    assert!(
+        overflow.starts_with("stack_overflow compiled=5 "),
+        "{overflow:?}"
+    );
     let interfaces = line("interfaces");
     assert!(
         interfaces.starts_with("interfaces lo=true named=true others="),

@@ -263,6 +263,9 @@ pub fn release(p: usize) {
         set.remove(&p);
         drop(g);
         crate::cpu::forget(p);
+        if crate::tracing() {
+            crate::log(format_args!("native window {p:#x} ends"));
+        }
         // SAFETY: the last reference of a window made by `create`.
         drop(unsafe { Box::from_raw(p as *mut NativeWindow) });
     }

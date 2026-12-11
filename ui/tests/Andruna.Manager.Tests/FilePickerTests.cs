@@ -243,6 +243,8 @@ public sealed class RealSysdPickerTests : IDisposable
 
         public void ShowCrash(DialogSession session, CrashReport report) => session.Finish(DialogChoice.Dismissed);
 
+        public void ShowChooser(DialogSession session, ChooserPrompt prompt) => session.Finish(DialogChoice.Dismissed);
+
         public void ShowFilePicker(DialogSession session, FilePickerPrompt prompt)
         {
             Prompt = prompt;

@@ -19,6 +19,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -142,13 +143,17 @@ public final class EnabledSettings {
         }
         tell(settings, changed);
         // sysd registers the schemes of links by what is enabled (ADR 0199).
-        Set<String> told = new HashSet<>();
+        // It reads that from the file, so it hears of it once that is written.
+        Set<String> told = new LinkedHashSet<>();
         for (ComponentStates.Change c : changed) {
-            if (told.add(c.pkg)) {
-                // sysd reads the states from their file (links.rs).
-                StateWriter.SYSTEM.whenKept(
-                        () -> Control.reply("components-changed " + c.pkg));
-            }
+            told.add(c.pkg);
+        }
+        if (!told.isEmpty()) {
+            mPackages.componentStates().whenKept(() -> {
+                for (String pkg : told) {
+                    Control.reply("components-changed " + pkg);
+                }
+            });
         }
     }
 

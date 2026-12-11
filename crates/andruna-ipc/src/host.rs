@@ -32,7 +32,9 @@
 //! loopback endpoints the app may reach change (ADR 0148); the first list
 //! is part of [`Attach`]. The host asks for a connection to one of them
 //! with [`FromHost::Connect`]; sysd answers [`ToHost::Connected`] with the
-//! same id. A host that ends without [`FromHost::Exit`]
+//! same id. A process that runs without a task window gets one with
+//! [`ToHost::Window`] (ADR 0187, stage 6). A host that ends without
+//! [`FromHost::Exit`]
 //! (killed, or a fault in the host itself) is reported by sysd from its
 //! exit code.
 
@@ -41,7 +43,7 @@ use std::io::{self, Read, Write};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 5;
+pub const HOST_PROTOCOL_VERSION: u16 = 6;
 
 /// The folder in a package's data directory with its WebViews' profile
 /// (WebView2's user data folder).
@@ -59,6 +61,7 @@ mod kind {
     pub const STOP: u16 = 0x0102;
     pub const LOCAL_PROXIES: u16 = 0x0103;
     pub const CONNECTED: u16 = 0x0104;
+    pub const WINDOW: u16 = 0x0105;
 
     pub const HELLO: u16 = 0x0181;
     pub const RUNNING: u16 = 0x0182;
@@ -187,6 +190,13 @@ pub enum ToHost {
     Connected {
         id: u32,
         result: Result<Vec<u8>, i32>,
+    },
+    /// The process gets a task window of its own (ADR 0172) while it runs:
+    /// the app's ends of a new window channel, as handle values sysd
+    /// duplicated into it. The window it had before is closed.
+    Window {
+        read: u64,
+        write: u64,
     },
 }
 
@@ -457,6 +467,12 @@ impl ToHost {
                 }
                 w.0
             }
+            Self::Window { read, write } => {
+                let mut w = W::new(kind::WINDOW);
+                w.u64(*read);
+                w.u64(*write);
+                w.0
+            }
             Self::Attach(a) => {
                 let mut w = W::new(kind::ATTACH);
                 w.str(&a.package);
@@ -542,6 +558,10 @@ impl ToHost {
                 };
                 Self::Connected { id, result }
             }
+            kind::WINDOW => Self::Window {
+                read: r.u64()?,
+                write: r.u64()?,
+            },
             kind::ATTACH => {
                 let package = r.str()?;
                 let data_dir = r.str()?;
@@ -817,6 +837,10 @@ mod tests {
     fn round_trips() {
         let to = [
             ToHost::Stop,
+            ToHost::Window {
+                read: 0x1a4,
+                write: u64::MAX,
+            },
             ToHost::LocalProxies(vec![]),
             ToHost::LocalProxies(vec!["127.0.0.1:3128".into()]),
             ToHost::Connected {
