@@ -12,7 +12,6 @@ import android.util.Slog;
 
 import org.andruna.server.gen.UnsupportedILocaleManager;
 
-import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -162,15 +161,7 @@ public final class LocaleManagerService extends UnsupportedILocaleManager {
             boolean fromDelegate) {
         check(packageName);
         String tags = locales != null ? locales.toLanguageTags() : "";
-        boolean changed;
-        try {
-            changed = mApp.set(packageName, tags);
-        } catch (IOException e) {
-            // Kept in memory: a restart of the system server forgets them.
-            Slog.w(TAG, "cannot keep the locales of " + packageName, e);
-            changed = true;
-        }
-        if (!changed) {
+        if (!mApp.set(packageName, tags)) {
             return;
         }
         String now = mApp.get(packageName);

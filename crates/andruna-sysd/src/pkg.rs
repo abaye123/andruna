@@ -278,8 +278,7 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             // a reinstall can still decrypt what the app encrypted), and
             // so do its window size choices (ADR 0109).
             if !keep_data {
-                let windows = crate::wm::WindowSettings::new(ctx.layout.root.join("system"));
-                if let Err(e) = windows.forget(package) {
+                if let Err(e) = ctx.supervisor.windows().forget_settings(package) {
                     warn!(
                         "window_settings_not_forgotten",
                         package = package,
@@ -313,7 +312,12 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 /// Stops `package` when it runs and waits until its process has ended;
 /// the error answer when it does not end in time (`what` is what did not
 /// happen to it).
-pub(crate) fn stop_and_wait(ctx: &Context, package: &str, what: &str, cause: StopCause) -> Option<Response> {
+pub(crate) fn stop_and_wait(
+    ctx: &Context,
+    package: &str,
+    what: &str,
+    cause: StopCause,
+) -> Option<Response> {
     // Not running: nothing to stop.
     ctx.supervisor.host_pid(package)?;
     let _ = ctx.supervisor.stop_for(package, cause);

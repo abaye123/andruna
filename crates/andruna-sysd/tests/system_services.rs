@@ -169,6 +169,25 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
                 Ok(())
             }));
     }
+    // Andruna's own answers to settings intents, seen here instead of
+    // shown: a sign-in that takes a while and adds an account.
+    let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        let (a, b) = (told.clone(), told.clone());
+        supervisor
+            .uri_handoff()
+            .set_screens(andruna_sysd::uri::Screens {
+                can_add_account: Box::new(|| true),
+                add_account: Box::new(move |package| {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    a.lock().unwrap().push(format!("{package} signed in"));
+                    true
+                }),
+                notice: Box::new(move |package, key| {
+                    b.lock().unwrap().push(format!("{package} {key}"));
+                }),
+            });
+    }
     let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\services-app\services.apk");
     store.install(&[apk]).expect("install");
 
@@ -205,6 +224,16 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
         println!("  {l}");
     }
     uri_handoff(&r, &opened);
+    assert_eq!(
+        *told.lock().unwrap(),
+        [
+            "settings_usage_access",
+            "settings_unknown_sources",
+            "settings_battery",
+            "signed in"
+        ]
+        .map(|t| format!("{PACKAGE} {t}"))
+    );
     // The answer is kept with the package and announced to a new process.
     let rec = store.get(PACKAGE).expect("installed");
     assert_eq!(
@@ -289,6 +318,11 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
         // Windows Settings' page (ADR 0186), and what has none.
         format!("uri_settings resolve={HANDLER} start=ok"),
         format!("uri_settings_none resolve=null start={ANF}"),
+        format!("uri_settings_access USAGE_ACCESS_SETTINGS resolve={HANDLER} start=ok"),
+        format!("uri_settings_access MANAGE_UNKNOWN_APP_SOURCES resolve={HANDLER} start=ok"),
+        format!(
+            "uri_settings_access REQUEST_IGNORE_BATTERY_OPTIMIZATIONS resolve={HANDLER} start=ok"
+        ),
         format!("uri_settings_own resolve=null start={ANF}"),
         // Never a call without the user; never Android's own or denied
         // schemes; an unknown scheme as on a phone without an app for it.
@@ -301,6 +335,9 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
     ] {
         assert!(r.contains(&want), "{want:?} missing in {r:?}");
     }
+    // An unknown page, and an account of a type nobody adds.
+    let none = r.iter().filter(|l| l.starts_with("uri_settings_none "));
+    assert!(none.clone().count() == 2 && none.clone().all(|l| l.contains("resolve=null")));
     let mut expected = Vec::new();
     if https {
         expected.extend([
@@ -535,6 +572,12 @@ fn with_inputd(r: &[String]) {
         // app op is MODE_ALLOWED when the result arrives and on resume.
         "all_files_result code=0 data=false manager=true",
         "all_files_resumed manager=true",
+        // The Google sign-in of "add an account" (ADR 0202): RESULT_OK once
+        // it ended with an account.
+        "add_account resolve=org.andruna.windowshandlers",
+        "add_account_result code=-1 waited=true",
+        // What Android's init gives every process (issue 54).
+        "environment unset=[] external=true",
         "network_callback ok",
         "rectangle ok=true",
         "dex_load ok=true",

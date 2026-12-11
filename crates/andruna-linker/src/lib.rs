@@ -57,6 +57,7 @@ pub mod debug;
 pub mod dl;
 pub mod elf;
 pub mod error;
+pub mod ext;
 pub mod guestfs;
 pub mod host;
 pub mod icu;

@@ -1,12 +1,10 @@
 package org.andruna.server;
 
-import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -15,12 +13,10 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.IntUnaryOperator;
 
 /**
@@ -46,8 +42,6 @@ public final class ExitRecords {
     public static final int MAX_PER_PACKAGE = 16;
     /** How long a record waits for the other report of the same end. */
     public static final long PAIR_MS = 2_000;
-    /** How long {@link #flush} waits for the file. */
-    private static final long FLUSH_MS = 5_000;
     /** Ends whose record is written, kept for a cause that comes late. */
     private static final int MAX_DONE = 64;
     /** The longest description kept. */
@@ -180,7 +174,7 @@ public final class ExitRecords {
         }
     }
 
-    private final File mFile;
+    private final StateFile mFile;
     private final long mPairMs;
     private final IntUnaryOperator mImportance;
     private final Map<Long, Proc> mProcs = new HashMap<>();
@@ -192,8 +186,6 @@ public final class ExitRecords {
     };
     /** Each package's records, oldest first. */
     private final Map<String, List<Record>> mRecords;
-    /** Serializes the writes of the file; taken before the records' lock. */
-    private final Object mWrite = new Object();
     private final ScheduledExecutorService mThread = Executors.newSingleThreadScheduledExecutor(
             r -> {
                 Thread t = new Thread(r, "exit-records");
@@ -211,7 +203,7 @@ public final class ExitRecords {
     }
 
     ExitRecords(File file, IntUnaryOperator importance, long pairMs) {
-        mFile = file;
+        mFile = new StateFile(file);
         mImportance = importance;
         mPairMs = pairMs;
         mRecords = load();
@@ -450,49 +442,28 @@ public final class ExitRecords {
     }
 
     /**
-     * The system server ends: writes the record of every process whose end
-     * was reported, and the file, before it returns.
+     * The system server ends: makes the record of every process whose end
+     * was reported. The writer's flush after it keeps them.
      */
-    public void flush() {
-        synchronized (this) {
-            for (Proc p : new ArrayList<>(mProcs.values())) {
-                if (p.ended != 0) {
-                    finish(p);
-                }
+    public synchronized void finishEnded() {
+        for (Proc p : new ArrayList<>(mProcs.values())) {
+            if (p.ended != 0) {
+                finish(p);
             }
-        }
-        try {
-            // After the writes already asked for, so none is left.
-            mThread.submit(this::save).get(FLUSH_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException e) {
-            System.err.println("cannot write " + mFile + ": " + e);
         }
     }
 
     private void saveSoon() {
-        if (mFile != null) {
-            mThread.execute(this::save);
-        }
+        mFile.write(this::bytes);
     }
 
     private Map<String, List<Record>> load() {
         Map<String, List<Record>> out = new LinkedHashMap<>();
-        if (mFile == null) {
+        byte[] kept = mFile.read();
+        if (kept == null) {
             return out;
         }
-        File file = mFile;
-        if (!file.isFile()) {
-            // save() ended between removing the old file and renaming the
-            // new one, which was synced before.
-            file = new File(mFile.getPath() + ".new");
-            if (!file.isFile()) {
-                return out;
-            }
-        }
-        try (DataInputStream in = new DataInputStream(
-                new BufferedInputStream(new FileInputStream(file)))) {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(kept))) {
             if (in.readInt() != MAGIC || in.readInt() != VERSION) {
                 return out;
             }
@@ -525,19 +496,6 @@ public final class ExitRecords {
         return out;
     }
 
-    private void save() {
-        if (mFile == null) {
-            return;
-        }
-        synchronized (mWrite) {
-            try {
-                write(bytes());
-            } catch (IOException e) {
-                System.err.println("cannot write " + mFile + ": " + e);
-            }
-        }
-    }
-
     private synchronized byte[] bytes() throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
@@ -564,24 +522,5 @@ public final class ExitRecords {
             }
         }
         return bytes.toByteArray();
-    }
-
-    private void write(byte[] bytes) throws IOException {
-        File dir = mFile.getParentFile();
-        if (dir != null) {
-            dir.mkdirs();
-        }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (FileOutputStream f = new FileOutputStream(tmp)) {
-            f.write(bytes);
-            f.getFD().sync();
-        }
-        if (!tmp.renameTo(mFile)) {
-            // Windows-backed directories refuse a rename over a file.
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
     }
 }

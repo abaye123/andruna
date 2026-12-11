@@ -192,6 +192,23 @@ pub fn install_std_streams() -> SysResult<()> {
     Ok(())
 }
 
+/// The standard descriptors of an app's process (ADR 0201), after
+/// [`install_std_streams`]: their numbers stay theirs, also after a close
+/// ([`crate::fd::FdTable::keep_standard`]). With `null_input` descriptor 0
+/// is `/dev/null`, as zygote gives it to every app: the standard input
+/// Windows gives an app process is its hidden console's, where a read
+/// waits for keys nobody can press.
+pub fn keep_std_streams(null_input: bool) -> SysResult<()> {
+    if null_input {
+        let null = crate::fs::openat(AT_FDCWD, b"/dev/null", O_RDWR, 0)?;
+        let r = FDS.dup2(null, 0);
+        FDS.close(null)?;
+        r?;
+    }
+    FDS.keep_standard();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

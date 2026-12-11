@@ -103,6 +103,16 @@ fn wait_removed(events: &andruna_sysd::events::Events, after: &mut u64) -> bool 
     false
 }
 
+/// Waits for `done`; a busy disk can hold a write for seconds.
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(60), "no {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("{what}: {:.1} ms", start.elapsed().as_secs_f64() * 1e3);
+}
+
 /// The first file named `name` under `dir`.
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     for e in std::fs::read_dir(dir).ok()?.flatten() {
@@ -235,10 +245,10 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
             .and_then(|f| std::fs::read(f).ok())
             .is_some_and(|b| b.windows(PACKAGE.len()).any(|w| w == PACKAGE.as_bytes()))
     };
-    assert!(
-        kept(&root),
-        "the shortcut of {PACKAGE} is not in shortcuts.bin"
-    );
+    // The services' files follow their state (ADR 0204).
+    wait_for("the shortcut in shortcuts.bin", || kept(&root));
+    let pending = root.join("system").join("pending-resets.txt");
+    assert!(!pending.exists(), "a reset is pending before any");
 
     // Clear data: the system server drops all of it.
     let t = Instant::now();
@@ -272,13 +282,48 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
     // Runtime receivers go with the stopped process or here.
     assert!(c.contains_key("receivers"), "{dropped}");
     assert!(wait_removed(&events, &mut after), "no NotificationRemoved");
+    // Once sysd takes the reset off its list, no file has the state.
+    wait_for("the reset on disk", || !pending.exists());
     assert!(
         !kept(&root),
         "the shortcut of {PACKAGE} is still in shortcuts.bin after clear data"
     );
 
-    // Again, then uninstall while it runs: dropped as well.
+    // Again, and the system server ends without a word: what was on disk
+    // is there for the next one. Data cleared meanwhile is remembered and
+    // dropped by the next one, before the app runs.
+    run(&supervisor, &log);
+    wait_for("the shortcut in shortcuts.bin again", || kept(&root));
+    let pid = supervisor
+        .host_pid(andruna_sysd::framework::SYSTEM_PACKAGE)
+        .expect("the system server's process");
+    let killed = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output()
+        .expect("taskkill runs");
+    assert!(killed.status.success(), "{killed:?}");
+    wait_for("the end of the system server", || {
+        supervisor.system_server().is_none()
+    });
+    assert!(kept(&root), "the killed system server lost the shortcut");
+    assert!(matches!(
+        andruna_sysd::pkg::clear_data(&ctx, PACKAGE, false),
+        Response::DataCleared { .. }
+    ));
+    assert!(pending.exists(), "the reset is not remembered");
+
+    // Then uninstall while it runs: dropped as well.
     let r = run(&supervisor, &log);
+    let server = supervisor.system_server().expect("the system server runs");
+    let dropped = server
+        .wait_package_reset(PACKAGE, Duration::from_secs(10))
+        .expect("the new system server answered package-reset");
+    println!("after a kill: dropped {dropped}");
+    let c = counts(&dropped);
+    for kind in ["channels", "shortcuts"] {
+        assert_eq!(c.get(kind), Some(&1), "{kind} in {dropped}");
+    }
+    wait_for("the remembered reset on disk", || !pending.exists());
     assert!(r.iter().any(|l| l == "job scheduled, pending 1"), "{r:?}");
     assert_eq!(
         andruna_sysd::pkg::uninstall(&ctx, PACKAGE, false),
@@ -302,7 +347,14 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
         reports(&log)
     );
 
+    // The uninstall and the end at once: nothing of the app is left.
+    let t = Instant::now();
     supervisor.shutdown();
+    println!("shutdown: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    assert!(
+        pending.exists() || !kept(&root),
+        "the uninstalled app's shortcut would come back"
+    );
     drop(_inputd);
     drop(sm);
 }

@@ -116,9 +116,8 @@ const SETTINGS_SCHEME: &str = "android.settings";
 
 /// The page of Windows Settings (`ms-settings:<page>`) for the settings
 /// action `android.settings.<name>`, where Windows has the same settings.
-/// Actions about access an Android app can be given (overlays, usage
-/// access, notification listeners, exact alarms, unknown sources...) have
-/// none: no page of Windows gives it.
+/// Actions about access an Android app can be given have none, since no
+/// page of Windows gives it: see [`settings_notice`].
 fn settings_page(name: &str) -> Option<&'static str> {
     Some(match name {
         // The home page.
@@ -175,6 +174,46 @@ fn settings_page(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Android's "add an account" page, for Google accounts: the system server
+/// asks for it only when the intent's account types allow `com.google`.
+const ADD_ACCOUNT: &str = "ADD_ACCOUNT_SETTINGS";
+
+/// What the user is told when an app opens a settings page for access that
+/// Andruna cannot give or that needs no permission here (ADR 0202): the key
+/// of the text in `res/strings.*.txt`. Every Android device has these
+/// pages, so apps do not expect that none opens.
+fn settings_notice(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "MANAGE_UNKNOWN_APP_SOURCES" => "settings_unknown_sources",
+        "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" | "IGNORE_BATTERY_OPTIMIZATION_SETTINGS" => {
+            "settings_battery"
+        }
+        "USAGE_ACCESS_SETTINGS" => "settings_usage_access",
+        "ACTION_NOTIFICATION_LISTENER_SETTINGS"
+        | "NOTIFICATION_LISTENER_DETAIL_SETTINGS"
+        | "NOTIFICATION_POLICY_ACCESS_SETTINGS" => "settings_notification_access",
+        "REQUEST_SCHEDULE_EXACT_ALARM" => "settings_exact_alarm",
+        _ => return None,
+    })
+}
+
+/// Shows a text (its key) to the user of a package.
+pub type Notice = Box<dyn Fn(&str, &'static str) + Send + Sync>;
+
+/// Andruna's own answers to settings intents (the supervisor's, or a
+/// test's).
+pub struct Screens {
+    /// Whether there is a Google sign-in (microG is installed). An account
+    /// that is signed in already does not matter here:
+    /// [`Self::add_account`] tells the user.
+    pub can_add_account: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Opens the Google sign-in for an app (the package) and waits for its
+    /// end; true when the account was added.
+    pub add_account: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Shows the text of the key over the package's window.
+    pub notice: Notice,
+}
+
 /// Why a URI is not handed to Windows.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -184,6 +223,8 @@ pub enum Refused {
     NoHandler,
     /// The caller opened too many URIs lately.
     RateLimited,
+    /// The user did not add an account.
+    NotAdded,
 }
 
 /// The lowercase scheme of `uri`, or None when it has none (RFC 3986:
@@ -291,6 +332,7 @@ pub struct UriHandoff {
     lookup: HandlerLookup,
     opener: Mutex<Opener>,
     opened: Mutex<HashMap<String, VecDeque<Instant>>>,
+    screens: Mutex<Option<Arc<Screens>>>,
 }
 
 impl Default for UriHandoff {
@@ -308,7 +350,21 @@ impl UriHandoff {
             lookup,
             opener: Mutex::new(opener),
             opened: Mutex::new(HashMap::new()),
+            screens: Mutex::new(None),
         }
+    }
+
+    /// Sets what answers the settings intents that are Andruna's own.
+    pub fn set_screens(&self, screens: Screens) {
+        *self.screens.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(screens));
+    }
+
+    /// [`Self::set_screens`] unless something answers already (a test).
+    pub fn set_default_screens(&self, screens: Screens) {
+        self.screens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| Arc::new(screens));
     }
 
     /// Replaces what starts Windows' handler. Tests observe the URIs sysd
@@ -358,10 +414,59 @@ impl UriHandoff {
         true
     }
 
+    /// Answers a settings intent with Andruna's own screen or text; `None`
+    /// when `uri` is not one of those.
+    fn own_screen(
+        &self,
+        caller: &Caller,
+        uri: &str,
+        open: bool,
+    ) -> Option<Result<String, Refused>> {
+        let name = uri.strip_prefix(SETTINGS_SCHEME)?.strip_prefix(':')?;
+        let notice = settings_notice(name);
+        if notice.is_none() && name != ADD_ACCOUNT {
+            return None;
+        }
+        let screens = self
+            .screens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Some((|| {
+            let screens = screens.ok_or(Refused::NoHandler)?;
+            if notice.is_none() && !(screens.can_add_account)() {
+                return Err(Refused::NoHandler);
+            }
+            if open {
+                // Counted apart from what opens programs of Windows.
+                let own = format!("{}/settings", caller.package);
+                if !self.admit(&own, Instant::now()) {
+                    warn!(
+                        "settings_rate_limited",
+                        package = caller.package,
+                        action = name
+                    );
+                    return Err(Refused::RateLimited);
+                }
+                info!("settings_opened", package = caller.package, action = name);
+                match notice {
+                    Some(key) => (screens.notice)(&caller.package, key),
+                    None if (screens.add_account)(&caller.package) => {}
+                    None => return Err(Refused::NotAdded),
+                }
+            }
+            Ok("Andruna".into())
+        })())
+    }
+
     /// Checks `uri` for `caller` and, with `open`, starts Windows'
     /// handler with it on a thread of its own (the app's startActivity
-    /// does not wait for the browser to start).
+    /// does not wait for the browser to start). Only the Google sign-in is
+    /// waited for.
     pub fn handoff(&self, caller: &Caller, uri: &str, open: bool) -> Result<String, Refused> {
+        if let Some(r) = self.own_screen(caller, uri, open) {
+            return r;
+        }
         let (uri, handler) = self.check(uri)?;
         if !open {
             return Ok(handler.name);
@@ -417,6 +522,7 @@ impl UriHandoff {
             Err(Refused::RateLimited) => {
                 Reply::error(ErrorCode::Denied, "too many URIs opened in a short time")
             }
+            Err(Refused::NotAdded) => Reply::error(ErrorCode::Denied, "no account was added"),
         }
     }
 }
@@ -589,6 +695,68 @@ mod tests {
             none.check("android.settings:SETTINGS").unwrap_err(),
             Refused::NoHandler
         );
+    }
+
+    /// Pages Android always has and Windows does not: a text for access
+    /// Andruna does not give, the Google sign-in for a new account.
+    #[test]
+    fn settings_of_andruna() {
+        let h = handoff(Arc::default());
+        let c = app();
+        let usage = "android.settings:USAGE_ACCESS_SETTINGS";
+        let add = "android.settings:ADD_ACCOUNT_SETTINGS";
+        assert_eq!(h.handoff(&c, usage, false), Err(Refused::NoHandler));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let t = told.clone();
+        let microg = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let m = microg.clone();
+        h.set_screens(Screens {
+            can_add_account: Box::new(move || m.load(std::sync::atomic::Ordering::Relaxed)),
+            add_account: Box::new(|p| p == "com.example.mail"),
+            notice: Box::new(move |p, key| t.lock().unwrap().push(format!("{p} {key}"))),
+        });
+        assert_eq!(h.handoff(&c, usage, false), Ok("Andruna".into()));
+        assert!(told.lock().unwrap().is_empty());
+        assert_eq!(h.handoff(&c, usage, true), Ok("Andruna".into()));
+        assert_eq!(
+            *told.lock().unwrap(),
+            ["com.example.mail settings_usage_access"]
+        );
+        // No microG: as a device without the page.
+        assert_eq!(h.handoff(&c, add, true), Err(Refused::NoHandler));
+        microg.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(h.handoff(&c, add, false), Ok("Andruna".into()));
+        assert_eq!(h.handoff(&c, add, true), Ok("Andruna".into()));
+        let other = Caller {
+            uid: 10_043,
+            package: "org.example.b".into(),
+        };
+        assert_eq!(h.handoff(&other, add, true), Err(Refused::NotAdded));
+        // Windows' pages as before, and nothing for unknown names.
+        assert!(
+            h.handoff(&c, "android.settings:WIFI_SETTINGS", false)
+                .is_ok()
+        );
+        assert_eq!(
+            h.handoff(&c, "android.settings:NO_SUCH", false),
+            Err(Refused::NoHandler)
+        );
+    }
+
+    #[test]
+    fn every_settings_text_exists() {
+        use crate::l10n::{Lang, text};
+        for name in [
+            "MANAGE_UNKNOWN_APP_SOURCES",
+            "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+            "USAGE_ACCESS_SETTINGS",
+            "ACTION_NOTIFICATION_LISTENER_SETTINGS",
+            "REQUEST_SCHEDULE_EXACT_ALARM",
+        ] {
+            let key = settings_notice(name).unwrap();
+            assert_ne!(text(Lang::En, key, &[]), key);
+            assert_ne!(text(Lang::He, key, &[]), key);
+        }
     }
 
     #[test]

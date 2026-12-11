@@ -6,15 +6,22 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 
-/** A foreground service that counts five times a second, as a player plays. */
+/**
+ * A foreground service with a media session that counts five times a second,
+ * as a player plays.
+ */
 public class PlayerService extends Service {
     static int sCount;
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private MediaSession mSession;
     private final Runnable mTick = new Runnable() {
         @Override
         public void run() {
@@ -27,6 +34,13 @@ public class PlayerService extends Service {
     public void onCreate() {
         sCount = 0;
         mHandler.post(mTick);
+        mSession = new MediaSession(this, "player");
+        mSession.setMetadata(new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "Counting").build());
+        mSession.setPlaybackState(new PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PAUSE)
+                .setState(PlaybackState.STATE_PLAYING, 0, 1f).build());
+        mSession.setActive(true);
     }
 
     @Override
@@ -49,6 +63,7 @@ public class PlayerService extends Service {
     @Override
     public void onDestroy() {
         mHandler.removeCallbacks(mTick);
+        mSession.release();
         App.report("stopped");
     }
 }

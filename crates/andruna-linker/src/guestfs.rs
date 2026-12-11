@@ -1,5 +1,6 @@
 //! Objects opened by guest path, through andruna-lx's file system.
 
+use andruna_lx::errno::Errno;
 use andruna_lx::linux::fcntl::{AT_FDCWD, O_CLOEXEC, O_RDONLY};
 
 use crate::error::{Error, Result};
@@ -7,8 +8,12 @@ use crate::image::SegmentSource;
 
 #[cfg(target_arch = "x86_64")]
 const SYS_PREAD64: i64 = 17;
+#[cfg(target_arch = "x86_64")]
+const SYS_WRITE: i64 = 1;
 #[cfg(target_arch = "aarch64")]
 const SYS_PREAD64: i64 = 67;
+#[cfg(target_arch = "aarch64")]
+const SYS_WRITE: i64 = 64;
 
 /// Whether `path` names a file in the guest file system.
 pub fn exists(path: &str) -> bool {
@@ -51,6 +56,88 @@ pub fn guest_path_of(path: &std::path::Path) -> Option<String> {
         return None;
     }
     String::from_utf8(linux).ok()
+}
+
+/// Writes all of `buf` to a guest descriptor, at its position.
+pub fn write_all(fd: i32, buf: &[u8]) -> core::result::Result<(), Errno> {
+    let mut done = 0usize;
+    while done < buf.len() {
+        // SAFETY: the rest of `buf` is readable for the length passed.
+        let n = unsafe {
+            crate::syscall::lx_raw(
+                SYS_WRITE,
+                [
+                    i64::from(fd),
+                    buf.as_ptr().add(done) as i64,
+                    (buf.len() - done) as i64,
+                    0,
+                    0,
+                    0,
+                ],
+            )
+        };
+        match n {
+            0 => return Err(Errno::EIO),
+            n if n < 0 => return Err(Errno(-n as i32)),
+            n => done += n as usize,
+        }
+    }
+    Ok(())
+}
+
+/// Fills `buf` from offset `off` of a guest descriptor (`EIO` when the file
+/// ends before).
+pub fn read_exact_at(fd: i32, buf: &mut [u8], off: u64) -> core::result::Result<(), Errno> {
+    let mut done = 0usize;
+    while done < buf.len() {
+        // SAFETY: the rest of `buf` is writable for the length passed.
+        let n = unsafe {
+            crate::syscall::lx_raw(
+                SYS_PREAD64,
+                [
+                    i64::from(fd),
+                    buf.as_mut_ptr().add(done) as i64,
+                    (buf.len() - done) as i64,
+                    (off + done as u64) as i64,
+                    0,
+                    0,
+                ],
+            )
+        };
+        match n {
+            0 => return Err(Errno::EIO),
+            n if n < 0 => return Err(Errno(-n as i32)),
+            n => done += n as usize,
+        }
+    }
+    Ok(())
+}
+
+/// The file a caller of `android_dlopen_ext` has open
+/// (`ANDROID_DLEXT_USE_LIBRARY_FD`).
+pub struct CallerFile {
+    /// Its own descriptor: the caller keeps the one it passed.
+    pub file: GuestFile,
+    /// The path the descriptor was opened by.
+    pub path: Option<String>,
+    /// Memory of the process (`memfd_create`, ashmem), which no namespace
+    /// refuses (bionic's tmpfs rule).
+    pub memory: bool,
+}
+
+pub fn caller_file(fd: i32) -> core::result::Result<CallerFile, Errno> {
+    let open = andruna_lx::fd::FDS.get(fd)?;
+    let memory = open.downcast::<andruna_lx::shm::Shm>().is_some();
+    let path = open
+        .ops()
+        .path()
+        .and_then(|p| String::from_utf8(p.to_vec()).ok());
+    let dup = andruna_lx::fd::FDS.insert(open, true, 0)?;
+    Ok(CallerFile {
+        file: GuestFile { fd: dup },
+        path,
+        memory,
+    })
 }
 
 /// A file opened through lx; segments can be file-mapped by lx when it
@@ -138,5 +225,10 @@ impl SegmentSource for GuestFile {
 
     fn lx_fd(&self) -> Option<i32> {
         Some(self.fd)
+    }
+
+    fn ident(&self) -> Option<(u64, u64)> {
+        let s = andruna_lx::fs::fstat(self.fd).ok()?;
+        (s.ino != 0).then_some((s.dev, s.ino))
     }
 }

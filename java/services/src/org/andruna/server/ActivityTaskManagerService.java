@@ -115,11 +115,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * closes anyway. Until then another activity can still take the window.
      */
     private static final long DESTROY_WAIT_MS = 800;
-    /**
-     * How long the activities may take in all when the user closes the
-     * window; sysd ends the process after 3 s without an answer.
-     */
-    private static final long CLOSE_WAIT_MS = 2000;
     /** How long an activity waits for its process; then its caller's result is canceled. */
     private static final long PROCESS_WAIT_MS = 60_000;
     /** How long an app counts as seen after an activity of it started or finished. */
@@ -939,6 +934,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * once, as Android answers a start into a new task.
      */
     private int handOff(Start s) {
+        BrokerCodec.Caller caller = new BrokerCodec.Caller(s.uid, s.packageName);
+        if (UriHandoff.addAccount(this, s.handler, caller, s.source, s.result, s.resultWho,
+                s.requestCode)) {
+            return ActivityManager.START_SUCCESS;
+        }
         String what = "startActivity " + s.intent.getAction() + " from " + s.packageName;
         // From before the handler opens: it may take the focus before sysd
         // answers.
@@ -950,7 +950,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         int r = ActivityManager.START_SUCCESS;
         try {
-            UriHandoff.open(new BrokerCodec.Caller(s.uid, s.packageName), s.handler.uri);
+            UriHandoff.open(caller, s.handler.uri);
             Slog.i(TAG, what + ": " + android.net.Uri.parse(s.handler.uri).getScheme()
                     + " handed to " + s.handler.handler);
             if (s.source != null) {
@@ -1630,8 +1630,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         processes.forEach((pid, packageName) -> {
             if (!mTasks.running(packageName, pid)) {
-                mTimer.schedule(() -> closeIfEmpty(packageName, pid, true),
-                        mClosing.contains(pid) ? CLOSE_WAIT_MS : DESTROY_WAIT_MS,
+                mTimer.schedule(() -> closeIfEmpty(packageName, pid, true), DESTROY_WAIT_MS,
                         TimeUnit.MILLISECONDS);
             }
         });
@@ -1830,14 +1829,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /**
      * Closes the window of a process that has no activity left: when the
      * last one was destroyed, or ({@code late}) when one is still not after
-     * {@link #DESTROY_WAIT_MS}.
+     * {@link #DESTROY_WAIT_MS}. Not late when the user closed the window:
+     * it is hidden already, and an app that does not answer is not one to
+     * keep. sysd ends it when it hears nothing in time.
      */
     private void closeIfEmpty(String packageName, int pid, boolean late) {
         synchronized (this) {
             // A late check finds nothing when all were destroyed in time
             // (the window is closed) or the process ended.
             if (mTasks.running(packageName, pid) || mEmptied.contains(pid)
-                    || late != mTasks.finishing(packageName, pid)) {
+                    || late != mTasks.finishing(packageName, pid)
+                    || (late && mClosing.contains(pid))) {
                 return;
             }
             mEmptied.add(pid);
@@ -1894,9 +1896,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /**
      * The user closed {@code packageName}'s window (sysd hid it): its
      * activities finish, each through onPause, onStop and onDestroy. sysd
-     * hears {@code task-empty} when they are done, after
-     * {@link #CLOSE_WAIT_MS} at the latest. The process goes on for what it
-     * runs, or is cached ({@link ProcessStates}).
+     * hears {@code task-empty} when they are done; it ends a process that
+     * does not get there in 3 s. The others go on for what they run, or are
+     * cached ({@link ProcessStates}).
      */
     @Override
     public void onCloseRequest(String packageName) {

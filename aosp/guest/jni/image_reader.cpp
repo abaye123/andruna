@@ -105,6 +105,10 @@ struct Queue : public ANativeWindow {
     int total = 0;
     bool closed = false;
     jobject weakReader = nullptr;  // global ref, cleared when the reader closes
+    // The native listener (AImageReader), called with its lock held.
+    std::mutex listenerLock;
+    void (*listener)(void*) = nullptr;
+    void* listenerContext = nullptr;
 
     // The CPU producer's locked image and its settings.
     Image* locked = nullptr;
@@ -148,7 +152,15 @@ struct Queue : public ANativeWindow {
     void postLocked(Image* i, std::unique_lock<std::mutex>& g) {
         queued.push_back(i);
         jobject weak = weakReader;
-        if (weak == nullptr) return;
+        if (weak == nullptr) {
+            g.unlock();
+            {
+                std::lock_guard<std::mutex> l(listenerLock);
+                if (listener != nullptr) listener(listenerContext);
+            }
+            g.lock();
+            return;
+        }
         JNIEnv* env = andruna_camera::threadEnv();
         if (env == nullptr) return;
         jobject local = env->NewLocalRef(weak);
@@ -383,6 +395,40 @@ void Queue::postEvent(JNIEnv* env, jobject weak) {
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
+// Takes the oldest queued image for the consumer (an ImageReader result).
+int acquireImage(Queue* q, Image** out) {
+    {
+        std::lock_guard<std::mutex> g(q->lock);
+        if (q->acquired >= q->maxImages) return ACQUIRE_MAX_IMAGES;
+        if (q->queued.empty()) return ACQUIRE_NO_BUFS;
+        *out = q->queued.front();
+        q->queued.pop_front();
+        q->acquired++;
+    }
+    q->ref();
+    return ACQUIRE_SUCCESS;
+}
+
+void releaseAcquired(Image* i) {
+    Queue* q = i->queue;
+    {
+        std::lock_guard<std::mutex> g(q->lock);
+        q->acquired--;
+        q->free.push_back(i);
+    }
+    q->unref();  // the acquired image's reference
+}
+
+void closeQueue(Queue* q) {
+    {
+        std::lock_guard<std::mutex> g(q->lock);
+        q->closed = true;
+        for (Image* i : q->queued) q->free.push_back(i);
+        q->queued.clear();
+    }
+    q->unref();
+}
+
 Queue* queueOf(ANativeWindow* w) {
     if (w == nullptr || w->common.magic != ANDROID_NATIVE_WINDOW_MAGIC ||
         w->common.incRef != incRef) {
@@ -441,13 +487,106 @@ int postBytes(Queue* q, const uint8_t* bytes, size_t size, int64_t timestampNs) 
 
 }  // namespace andruna_image
 
+// ---------------------------------------------------------------------
+// The queues for native code (image_queue.h)
+
+ANativeWindow* andruna_image_queue_create(int32_t width, int32_t height, int32_t hal_format,
+                                          int32_t dataspace, uint64_t usage, int32_t max_images) {
+    auto* q = new andruna_image::Queue();
+    q->w = width;
+    q->h = height;
+    q->format = hal_format;
+    q->space = dataspace;
+    q->usage = usage;
+    q->maxImages = max_images;
+    return q;
+}
+
+void andruna_image_queue_close(ANativeWindow* queue) {
+    andruna_image_queue_listen(queue, nullptr, nullptr);
+    andruna_image::closeQueue(andruna_image::queueOf(queue));
+}
+
+void andruna_image_queue_listen(ANativeWindow* queue, void (*fn)(void*), void* context) {
+    andruna_image::Queue* q = andruna_image::queueOf(queue);
+    std::lock_guard<std::mutex> g(q->listenerLock);
+    q->listener = fn;
+    q->listenerContext = context;
+}
+
+void andruna_image_queue_set(ANativeWindow* queue, int32_t width, int32_t height,
+                             int32_t hal_format, int32_t max_images) {
+    andruna_image::Queue* q = andruna_image::queueOf(queue);
+    std::lock_guard<std::mutex> g(q->lock);
+    if (width > 0) q->w = width;
+    if (height > 0) q->h = height;
+    if (hal_format > 0) q->format = hal_format;
+    if (max_images > 0) q->maxImages = max_images;
+}
+
+int32_t andruna_image_queue_acquire(ANativeWindow* queue, void** image, andruna_image_info* info) {
+    andruna_image::Queue* q = andruna_image::queueOf(queue);
+    andruna_image::Image* i = nullptr;
+    const int r = andruna_image::acquireImage(q, &i);
+    if (r != andruna_image::ACQUIRE_SUCCESS) return r;
+    *image = i;
+    info->width = i->width;
+    info->height = i->height;
+    info->stride = i->stride;
+    info->format = q->format;
+    info->dataspace = q->space;
+    info->timestamp = i->timestamp;
+    info->data = i->data.data();
+    info->bytes = i->used;
+    return 0;
+}
+
+void andruna_image_queue_release(void* image) {
+    andruna_image::releaseAcquired(static_cast<andruna_image::Image*>(image));
+}
+
+int32_t andruna_image_queue_post_frame(ANativeWindow* window, const uint8_t* nv12, uint64_t bytes,
+                                       int32_t stride, int32_t slice_height, int32_t x, int32_t y,
+                                       int32_t w, int32_t h, int64_t timestamp_ns) {
+    using namespace andruna_image;
+    Queue* q = queueOf(window);
+    if (q == nullptr || (q->format != kYcbcr420 && q->format != kPrivate)) return -EINVAL;
+    // NV12 has one chroma sample for two pixels each way.
+    x &= ~1;
+    y &= ~1;
+    w &= ~1;
+    h &= ~1;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > stride || y + h > slice_height ||
+        bytes < static_cast<uint64_t>(stride) * (slice_height + (y + h) / 2 - 1) + x + w) {
+        return -EINVAL;
+    }
+    std::unique_lock<std::mutex> g(q->lock);
+    if (q->closed) return -ENODEV;
+    Image* i = q->takeLocked();
+    if (i == nullptr) return -ENOBUFS;
+    i->width = w;
+    i->height = h;
+    i->stride = w;
+    i->used = static_cast<size_t>(w) * h * 3 / 2;
+    i->data.resize(i->used);
+    uint8_t* d = i->data.data();
+    for (int32_t r = 0; r < h; ++r, d += w) {
+        memcpy(d, nv12 + static_cast<size_t>(stride) * (y + r) + x, w);
+    }
+    const uint8_t* c = nv12 + static_cast<size_t>(stride) * slice_height;
+    for (int32_t r = 0; r < h / 2; ++r, d += w) {
+        memcpy(d, c + static_cast<size_t>(stride) * (y / 2 + r) + x, w);
+    }
+    i->timestamp = timestamp_ns;
+    q->postLocked(i, g);
+    return 0;
+}
+
 namespace {
 
 using andruna_image::Image;
 using andruna_image::Queue;
 using andruna_image::gFields;
-using andruna_image::ACQUIRE_MAX_IMAGES;
-using andruna_image::ACQUIRE_NO_BUFS;
 using andruna_image::ACQUIRE_SUCCESS;
 
 Queue* readerQueue(JNIEnv* env, jobject thiz) {
@@ -513,24 +652,16 @@ void close(JNIEnv* env, jobject thiz) {
         q->closed = true;
         weak = q->weakReader;
         q->weakReader = nullptr;
-        for (Image* i : q->queued) q->free.push_back(i);
-        q->queued.clear();
     }
     if (weak != nullptr) env->DeleteGlobalRef(weak);
-    q->unref();
+    andruna_image::closeQueue(q);
 }
 
 void releaseImage(JNIEnv* env, jobject, jobject image) {
     Image* i = imageOf(env, image);
     if (i == nullptr) return;
     env->SetLongField(image, gFields.buffer, 0);
-    Queue* q = i->queue;
-    {
-        std::lock_guard<std::mutex> g(q->lock);
-        q->acquired--;
-        q->free.push_back(i);
-    }
-    q->unref();  // the acquired image's reference
+    andruna_image::releaseAcquired(i);
 }
 
 jint imageSetup(JNIEnv* env, jobject thiz, jobject image) {
@@ -539,16 +670,9 @@ jint imageSetup(JNIEnv* env, jobject thiz, jobject image) {
         jniThrowException(env, "java/lang/IllegalStateException", "ImageReader is not initialized or was already closed");
         return -1;
     }
-    Image* i;
-    {
-        std::lock_guard<std::mutex> g(q->lock);
-        if (q->acquired >= q->maxImages) return ACQUIRE_MAX_IMAGES;
-        if (q->queued.empty()) return ACQUIRE_NO_BUFS;
-        i = q->queued.front();
-        q->queued.pop_front();
-        q->acquired++;
-    }
-    q->ref();
+    Image* i = nullptr;
+    const int r = andruna_image::acquireImage(q, &i);
+    if (r != ACQUIRE_SUCCESS) return r;
     env->SetLongField(image, gFields.buffer, reinterpret_cast<jlong>(i));
     env->SetLongField(image, gFields.timestamp, static_cast<jlong>(i->timestamp));
     env->SetIntField(image, gFields.dataSpace, q->space);

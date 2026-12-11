@@ -1,13 +1,7 @@
 package org.andruna.server;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -47,44 +41,55 @@ public final class AndroidIds {
     private static final Pattern KEY = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern ID = Pattern.compile("[0-9a-f]{16}");
 
-    private final File mFile;
+    private final StateFile mFile;
     private final Map<String, String> mIds = new HashMap<>();
     /** The user's key in hex; null until it is first needed. */
     private String mKey;
+    /** The key is on disk. */
+    private boolean mKeyKept;
 
     /** Values kept in {@code file} (null: in memory only), read from it now. */
     public AndroidIds(File file) {
-        mFile = file;
+        mFile = new StateFile(file);
         load();
     }
 
     /**
      * The value for {@code pkg}, signed with {@code signers} (SHA-256
      * digests of its certificates). Without a known signer the value is
-     * the package's own. Throws when a new value cannot be stored: it
-     * would be another one after the next start.
+     * the package's own.
+     *
+     * <p>Returns once the key is on disk and throws when it cannot be
+     * stored: the app keeps the value, and another key would give another
+     * one after the next start. The package's own line may follow later: a
+     * lost one is made again from the key.
      */
-    public synchronized String get(String pkg, Collection<String> signers) throws IOException {
-        String id = mIds.get(pkg);
-        if (id != null) {
-            return id;
+    public String get(String pkg, Collection<String> signers) throws IOException {
+        String id;
+        synchronized (this) {
+            if (mKey == null) {
+                byte[] b = new byte[32];
+                new SecureRandom().nextBytes(b);
+                mKey = hex(b, b.length);
+            }
+            id = mIds.get(pkg);
+            boolean added = id == null;
+            if (added) {
+                id = derive(mKey, pkg, signers);
+                mIds.put(pkg, id);
+            }
+            if (added || !mKeyKept) {
+                mFile.write(this::bytes);
+            }
+            if (mKeyKept) {
+                return id;
+            }
         }
-        String key = mKey;
-        if (key == null) {
-            byte[] b = new byte[32];
-            new SecureRandom().nextBytes(b);
-            key = hex(b, b.length);
-        }
-        id = derive(key, pkg, signers);
-        String oldKey = mKey;
-        mKey = key;
-        mIds.put(pkg, id);
-        try {
-            save();
-        } catch (IOException e) {
-            mKey = oldKey;
-            mIds.remove(pkg);
-            throw e;
+        // Without the lock: the writer takes it, and an uninstall on the
+        // control thread does not wait.
+        mFile.sync();
+        synchronized (this) {
+            mKeyKept = true;
         }
         return id;
     }
@@ -94,12 +99,7 @@ public final class AndroidIds {
         if (mIds.remove(pkg) == null) {
             return false;
         }
-        try {
-            save();
-        } catch (IOException e) {
-            // The file keeps the line until the next change: a reinstall
-            // signed with another key would see the old value until then.
-        }
+        mFile.write(this::bytes);
         return true;
     }
 
@@ -141,58 +141,35 @@ public final class AndroidIds {
     }
 
     private void load() {
-        if (mFile == null || !mFile.isFile()) {
+        String[] lines = mFile.readLines();
+        if (lines == null || !HEADER.equals(lines[0])) {
             return;
         }
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(
-                new FileInputStream(mFile), StandardCharsets.UTF_8))) {
-            if (!HEADER.equals(r.readLine())) {
-                return;
+        for (String line : lines) {
+            String[] f = line.trim().split(" ");
+            if (f.length != 2) {
+                continue;
             }
-            String line;
-            while ((line = r.readLine()) != null) {
-                String[] f = line.trim().split(" ");
-                if (f.length != 2) {
-                    continue;
+            if (f[0].equals("key")) {
+                if (KEY.matcher(f[1]).matches()) {
+                    mKey = f[1];
                 }
-                if (f[0].equals("key")) {
-                    if (KEY.matcher(f[1]).matches()) {
-                        mKey = f[1];
-                    }
-                } else if (ID.matcher(f[1]).matches()) {
-                    mIds.put(f[0], f[1]);
-                }
+            } else if (ID.matcher(f[1]).matches()) {
+                mIds.put(f[0], f[1]);
             }
-        } catch (IOException e) {
-            mIds.clear();
-            mKey = null;
         }
+        mKeyKept = mKey != null;
     }
 
-    private void save() throws IOException {
-        if (mFile == null) {
-            return;
+    private synchronized byte[] bytes() {
+        StringBuilder s = new StringBuilder();
+        s.append(HEADER + "\n");
+        if (mKey != null) {
+            s.append("key " + mKey + "\n");
         }
-        File dir = mFile.getParentFile();
-        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
-            throw new IOException("cannot create " + dir);
+        for (Map.Entry<String, String> e : new TreeMap<>(mIds).entrySet()) {
+            s.append(e.getKey() + " " + e.getValue() + "\n");
         }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp),
-                StandardCharsets.UTF_8)) {
-            w.write(HEADER + "\n");
-            if (mKey != null) {
-                w.write("key " + mKey + "\n");
-            }
-            for (Map.Entry<String, String> e : new TreeMap<>(mIds).entrySet()) {
-                w.write(e.getKey() + " " + e.getValue() + "\n");
-            }
-        }
-        if (!tmp.renameTo(mFile)) {
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return s.toString().getBytes(StandardCharsets.UTF_8);
     }
 }

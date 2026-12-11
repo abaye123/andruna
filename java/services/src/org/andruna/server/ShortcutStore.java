@@ -1,11 +1,10 @@
 package org.andruna.server;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -16,8 +15,7 @@ import java.util.Map;
  * Apps' dynamic shortcuts kept across system server starts in the system
  * server's data, as Android's ShortcutService keeps them per user: for
  * each package its uid and its shortcuts in order, each as the parcel of a
- * ShortcutInfo (opaque here). The file is written whole to a temporary
- * file and renamed. Plain Java, so the host tests run it.
+ * ShortcutInfo (opaque here). The file is a {@link StateFile}. Plain Java, so the host tests run it.
  */
 public final class ShortcutStore {
     static final int VERSION = 1;
@@ -37,30 +35,21 @@ public final class ShortcutStore {
         }
     }
 
-    private final File mFile;
+    private final StateFile mFile;
 
     /** The store in {@code file}; null keeps nothing. */
     public ShortcutStore(File file) {
-        mFile = file;
+        mFile = new StateFile(file);
     }
 
     /** The kept shortcuts by package; none when the file is missing or unreadable. */
     public Map<String, Entry> load() {
         Map<String, Entry> out = new LinkedHashMap<>();
-        if (mFile == null) {
+        byte[] kept = mFile.read();
+        if (kept == null) {
             return out;
         }
-        File file = mFile;
-        if (!file.isFile()) {
-            // save() ended between removing the old file and renaming the
-            // new one (Windows-backed directories): the new one is whole,
-            // since it was synced before.
-            file = new File(mFile.getPath() + ".new");
-            if (!file.isFile()) {
-                return out;
-            }
-        }
-        try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(kept))) {
             if (in.readInt() != MAGIC || in.readInt() != VERSION) {
                 return out;
             }
@@ -92,10 +81,11 @@ public final class ShortcutStore {
     }
 
     /** Writes {@code entries} (every package's shortcuts) in place of the file's. */
-    public void save(Map<String, Entry> entries) throws IOException {
-        if (mFile == null) {
-            return;
-        }
+    public void save(Map<String, Entry> entries) {
+        mFile.write(() -> bytes(entries));
+    }
+
+    private static byte[] bytes(Map<String, Entry> entries) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
             out.writeInt(MAGIC);
@@ -121,21 +111,6 @@ public final class ShortcutStore {
                 }
             }
         }
-        File dir = mFile.getParentFile();
-        if (dir != null) {
-            dir.mkdirs();
-        }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (FileOutputStream f = new FileOutputStream(tmp)) {
-            f.write(bytes.toByteArray());
-            f.getFD().sync();
-        }
-        if (!tmp.renameTo(mFile)) {
-            // Windows-backed directories refuse a rename over a file.
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return bytes.toByteArray();
     }
 }

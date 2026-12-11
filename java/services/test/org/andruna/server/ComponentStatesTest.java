@@ -20,6 +20,11 @@ public final class ComponentStatesTest {
         }
     }
 
+    /** Has the writer bring the files up to date. */
+    private static void written() {
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+    }
+
     public static void main(String[] args) throws Exception {
         // The directory the build gives (in its output), else a new temporary one.
         File dir = args.length > 0 ? new File(args[0])
@@ -46,6 +51,7 @@ public final class ComponentStatesTest {
         }
         check(threw, "DISABLED_USER is not a component state");
 
+        written();
         ComponentStates again = new ComponentStates(file);
         check(again.get(0, "a.b", "a.b.Main") == ComponentStates.DISABLED, "read back disabled");
         check(again.get(0, "a.b", "a.b.Alias") == ComponentStates.ENABLED, "read back enabled");
@@ -56,8 +62,24 @@ public final class ComponentStatesTest {
         check(again.forgetPackage("a.b") == 2, "uninstall drops both users' states of a.b");
         check(again.get(0, "a.bc", "a.bc.Main") == ComponentStates.DISABLED,
                 "a package whose name starts the same stays");
+        written();
         ComponentStates third = new ComponentStates(file);
         check(third.get(0, "a.b", "a.b.Alias") == ComponentStates.DEFAULT, "forgotten on disk");
+
+        // sysd reads the file when it hears of a change.
+        third.set(0, "a.b", "a.b.Told", ComponentStates.ENABLED);
+        java.util.concurrent.CompletableFuture<String> told =
+                new java.util.concurrent.CompletableFuture<>();
+        third.whenKept(() -> {
+            try {
+                told.complete(Files.readString(file.toPath()));
+            } catch (java.io.IOException e) {
+                told.completeExceptionally(e);
+            }
+        });
+        check(told.get(30, java.util.concurrent.TimeUnit.SECONDS).contains("a.b.Told"),
+                "told once the file has it");
+        third.set(0, "a.b", "a.b.Told", ComponentStates.DEFAULT);
 
         // Several at once, with the package's own state.
         ComponentStates.Change whole =
@@ -82,6 +104,7 @@ public final class ComponentStatesTest {
         }
         check(threw && third.getPackage(0, "a.b") == ComponentStates.DISABLED_USER,
                 "nothing is set when one state is wrong");
+        written();
         ComponentStates fourth = new ComponentStates(file);
         check(fourth.getPackage(0, "a.b") == ComponentStates.DISABLED_USER,
                 "package state read back");
@@ -89,13 +112,17 @@ public final class ComponentStatesTest {
                 new ComponentStates.Change("a.b", null, ComponentStates.DISABLED)));
         check(fourth.classes(0, "a.b", ComponentStates.DISABLED).isEmpty(),
                 "a disabled package is not a disabled class");
-        check(fourth.forgetPackage("a.b") == 2
-                && new ComponentStates(file).getPackage(0, "a.b") == ComponentStates.DEFAULT,
+        check(fourth.forgetPackage("a.b") == 2, "both states of the package");
+        written();
+        check(new ComponentStates(file).getPackage(0, "a.b") == ComponentStates.DEFAULT,
                 "uninstall forgets the package's state");
         check(third.get(0, "a.bc", "a.bc.Main") == ComponentStates.DISABLED, "kept on disk");
+        written();
         check(!new File(file.getPath() + ".new").exists(), "no temporary file left");
 
+        written();
         Files.writeString(file.toPath(), "something else\n0 x y 2\n");
+        written();
         check(new ComponentStates(file).get(0, "x", "y") == ComponentStates.DEFAULT,
                 "a file without the header is ignored");
         if (sFailures > 0) {

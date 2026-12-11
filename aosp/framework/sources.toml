@@ -604,6 +604,17 @@ aidl_files = [
 ]
 
 [[source]]
+project = "frameworks/av"
+commit = "475269ec44acec82792be6b01fb8e16357d4d2c8"
+purpose = "the NDK's media library (libmediandk.so): its headers, symbol list and formats, the codec capabilities of libmedia and the messages of libstagefright_foundation, built by the guest stage framework (aosp/guest/mediandk.cmake, ADR 0198)"
+jar = "framework"
+native = ["include/media", "media/libmedia", "media/libstagefright/include", "media/module/foundation", "media/ndk"]
+skip = [
+  "media/libmedia/aidl", "media/libmedia/docs", "media/libmedia/omx", "media/libmedia/tests", "media/libmedia/xsd",
+  "media/module/foundation/tests", "media/ndk/fuzzer", "media/ndk/tests",
+]
+
+[[source]]
 project = "external/tagsoup"
 commit = "2f796dab146419542a7d44da9035bb3853fd6361"
 purpose = "tagsoup (org.ccil.cowan.tagsoup), which Html.fromHtml parses with. On Android it is in ext.jar on the boot class path; here it is compiled into framework.jar"

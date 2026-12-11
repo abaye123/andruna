@@ -36,9 +36,11 @@ public final class NotificationStoreTest {
         a.shown.add(new NotificationStore.Shown("תג", 8, null, true));
         apps.put("com.example.chat", a);
         apps.put("com.example.empty", new NotificationStore.App());
-        s.save(apps);
+        s.save(() -> apps);
+        check(StateWriter.SYSTEM.flush(30_000), "written");
         // Over an older file, as at every later change.
-        s.save(apps);
+        s.save(() -> apps);
+        check(StateWriter.SYSTEM.flush(30_000), "written");
         Map<String, NotificationStore.App> back =
                 new NotificationStore(file.toFile()).load();
         check(back.keySet().equals(java.util.Set.of("com.example.chat")), "an empty one is left out");

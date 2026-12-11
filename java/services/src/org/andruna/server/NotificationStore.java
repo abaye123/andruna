@@ -1,16 +1,16 @@
 package org.andruna.server;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * What the notification service keeps of each package across system server
@@ -18,7 +18,7 @@ import java.util.Map;
  * notification_policy.xml: its channels and groups with the user's choices
  * (each as the XML Android writes, opaque here), the package it lets post
  * for it, and which of its notifications Windows still shows. The file is
- * written whole to a temporary file and renamed. Plain Java, so the host
+ * a {@link StateFile}. Plain Java, so the host
  * test runs it.
  */
 final class NotificationStore {
@@ -57,30 +57,21 @@ final class NotificationStore {
         }
     }
 
-    private final File mFile;
+    private final StateFile mFile;
 
     /** The store in {@code file}; null keeps nothing. */
     NotificationStore(File file) {
-        mFile = file;
+        mFile = new StateFile(file);
     }
 
     /** What was kept, by package; nothing when the file is missing or unreadable. */
     Map<String, App> load() {
         Map<String, App> out = new LinkedHashMap<>();
-        if (mFile == null) {
+        byte[] kept = mFile.read();
+        if (kept == null) {
             return out;
         }
-        File file = mFile;
-        if (!file.isFile()) {
-            // save() ended between removing the old file and renaming the
-            // new one (Windows-backed directories): the new one is whole,
-            // since it was synced before.
-            file = new File(mFile.getPath() + ".new");
-            if (!file.isFile()) {
-                return out;
-            }
-        }
-        try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(kept))) {
             if (in.readInt() != MAGIC || in.readInt() != VERSION) {
                 return out;
             }
@@ -129,11 +120,12 @@ final class NotificationStore {
         }
     }
 
-    /** Writes {@code apps} in place of what was kept. */
-    void save(Map<String, App> apps) throws IOException {
-        if (mFile == null) {
-            return;
-        }
+    /** What {@code apps} answers when the file is written replaces what was kept. */
+    void save(Supplier<Map<String, App>> apps) {
+        mFile.write(() -> bytes(apps.get()));
+    }
+
+    private static byte[] bytes(Map<String, App> apps) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
             out.writeInt(MAGIC);
@@ -157,22 +149,7 @@ final class NotificationStore {
                 }
             }
         }
-        File dir = mFile.getParentFile();
-        if (dir != null) {
-            dir.mkdirs();
-        }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (FileOutputStream f = new FileOutputStream(tmp)) {
-            f.write(bytes.toByteArray());
-            f.getFD().sync();
-        }
-        if (!tmp.renameTo(mFile)) {
-            // Windows-backed directories refuse a rename over a file.
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return bytes.toByteArray();
     }
 
     private static void write(DataOutputStream out, String s) throws IOException {

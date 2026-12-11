@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND,
+    LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Globalization::{
     GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
@@ -646,6 +647,104 @@ pub fn create_control_window() -> io::Result<WindowRef> {
         .map_err(to_io)?;
         Ok(WindowRef(hwnd.0 as isize))
     }
+}
+
+/// A top-level window that is never shown, with a thread of its own that
+/// runs its messages: what Windows asks of a process for features tied to
+/// a window. Destroyed when dropped.
+pub struct HiddenWindow {
+    hwnd: isize,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HiddenWindow {
+    pub fn new(class: &str, title: &str) -> io::Result<Self> {
+        let (class, title) = (wide(class), wide(title));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("hidden-window".into())
+            .spawn(move || {
+                let registered = match register_class(&class, Some(hidden_wnd_proc)) {
+                    // Registered by an earlier window, with this procedure.
+                    Err(e) if e.raw_os_error() == Some(ERROR_CLASS_ALREADY_EXISTS.0 as i32) => {
+                        Ok(())
+                    }
+                    r => r,
+                };
+                let made = registered.and_then(|()| {
+                    // SAFETY: the class was registered above; the buffers
+                    // live through the call.
+                    unsafe {
+                        CreateWindowExW(
+                            WINDOW_EX_STYLE(0),
+                            PCWSTR(class.as_ptr()),
+                            PCWSTR(title.as_ptr()),
+                            WS_OVERLAPPED,
+                            0,
+                            0,
+                            0,
+                            0,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                    }
+                    .map(|h| h.0 as isize)
+                    .map_err(to_io)
+                });
+                let ok = made.is_ok();
+                if tx.send(made).is_ok() && ok {
+                    run_message_loop();
+                }
+            })?;
+        let hwnd = rx
+            .recv()
+            .map_err(|_| io::Error::other("the window's thread ended"))??;
+        Ok(Self {
+            hwnd,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn handle(&self) -> isize {
+        self.hwnd
+    }
+}
+
+impl Drop for HiddenWindow {
+    fn drop(&mut self) {
+        // SAFETY: closing a window of this process by its handle; its
+        // thread destroys it and ends.
+        let sent = unsafe {
+            PostMessageW(
+                Some(HWND(self.hwnd as *mut c_void)),
+                WM_CLOSE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+        if sent.is_ok()
+            && let Some(t) = self.thread.take()
+        {
+            let _ = t.join();
+        }
+    }
+}
+
+unsafe extern "system" fn hidden_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_DESTROY {
+        // SAFETY: no preconditions.
+        unsafe { PostQuitMessage(0) };
+        return LRESULT(0);
+    }
+    // SAFETY: default handling with the arguments Windows passed.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 /// Runs the thread's message loop until `WM_QUIT`.

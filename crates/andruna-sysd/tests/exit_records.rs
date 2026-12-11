@@ -249,6 +249,18 @@ impl Sysd {
         (shown, logged)
     }
 
+    /// The process `pid`, once nobody needs it, ends for low memory.
+    fn end_cached(&self, pid: u32) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !self.supervisor.is_cached(EXITS) {
+            assert!(Instant::now() < end, "the app is not cached");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.supervisor.set_low_memory(true, 0);
+        self.ended(pid);
+        self.supervisor.set_low_memory(false, 0);
+    }
+
     fn ended(&self, pid: u32) -> ExitReport {
         self.supervisor
             .wait_exit(EXITS, pid, Duration::from_secs(60))
@@ -289,7 +301,18 @@ fn faults(s: &Sysd, apk: &Path) {
     );
     assert!(details.contains("\nguest abort (signal 6) on thread "));
     assert!(details.contains("(_ZL11fdsan_errorPKcz+"), "{details}");
-    for (op, by) in [("closed", "close"), ("opened", "open")] {
+    // PixelCopy.ERROR_SOURCE_NO_DATA, with descriptor 0 still open after it
+    // (issue 81: the failed copy closed it).
+    assert_eq!(s.reports("faults: copy "), ["3 input /dev/null"]);
+    // Descriptor 0 is /dev/null, and its number went neither to the file nor
+    // to the socket opened after it was closed (issue 81, ADR 0201).
+    assert_eq!(
+        s.reports("faults: input "),
+        ["/dev/null read 0 file true socket true"]
+    );
+    let log = std::fs::read_to_string(&s.log).unwrap_or_default();
+    assert!(log.contains("standard descriptor 0 ("), "no closer told");
+    for (op, by) in [("closed", "close"), ("opened", "dup")] {
         let at = details
             .rfind(&format!("\ndescriptor 0: {op} "))
             .unwrap_or_else(|| panic!("no {op}: {details}"));
@@ -433,14 +456,7 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
         .and_then(|w| wm.native_window(w))
         .expect("the app has a window");
     win::post(win::Hwnd(hwnd), 0x0010 /* WM_CLOSE */);
-    let end = Instant::now() + Duration::from_secs(20);
-    while !s.supervisor.is_cached(EXITS) {
-        assert!(Instant::now() < end, "the closed app is not cached");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    s.supervisor.set_low_memory(true, 0);
-    s.ended(pid);
-    s.supervisor.set_low_memory(false, 0);
+    s.end_cached(pid);
     let (next, r) = s.run_waiting(7);
     check(&r, pid, LOW_MEMORY, 0, "low memory");
     // and clearing its data, which keeps the records.
@@ -468,18 +484,17 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
     drop(s);
     let s = Sysd::start(&root, 2).unwrap();
 
-    // A process without a window, for the watcher's broadcast: it ends when
-    // idle.
+    // A process without a window, for the watcher's broadcast: it is kept
+    // until memory is low.
     let skip = s.reports("exits: ").len();
     s.supervisor.start(WATCHER).expect("start");
     s.wait("exits: ", skip, "wake", |l| l == "wake received");
     let idle = s.supervisor.host_pid(EXITS).expect("the app runs");
     assert!(s.supervisor.runs_in_background(EXITS));
-    s.ended(idle);
+    s.end_cached(idle);
     let skip = s.reports("exits: ").len();
     let (pid, r) = s.run(10);
-    let want = format!("record 0 reason={OTHER} status=0 pid={idle} ");
-    assert!(r.starts_with(&want) && r.ends_with(" empty for 30s"), "{r}");
+    check(&r, idle, LOW_MEMORY, 0, "low memory");
     let run: Vec<_> = s.reports("exits: ").into_iter().skip(skip).collect();
     check(
         &run[1].replacen("record 1 ", "record 0 ", 1),

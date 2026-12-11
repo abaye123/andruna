@@ -69,6 +69,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
 
     /** Loads the kept shortcuts of packages still installed with the same uid. */
     private void restore() {
+        mPackages.awaitKnown();
         int n = 0;
         for (Map.Entry<String, ShortcutStore.Entry> e : mStore.load().entrySet()) {
             String pkg = e.getKey();
@@ -97,7 +98,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
     }
 
     /**
-     * Writes every package's shortcuts to the store. Their icons are not
+     * Gives the store every package's shortcuts to write. Their icons are not
      * kept (a bitmap icon cannot be written as a parcel's bytes); resource
      * icons are. Locked.
      */
@@ -123,11 +124,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
             }
             out.put(e.getKey(), new ShortcutStore.Entry(mPackages.uid(e.getKey()), list));
         }
-        try {
-            mStore.save(out);
-        } catch (java.io.IOException ex) {
-            Slog.w(TAG, "cannot write the kept shortcuts", ex);
-        }
+        mStore.save(out);
     }
 
     /** {@code package-reset}: the package's dynamic shortcuts go. */

@@ -1,13 +1,6 @@
 package org.andruna.server;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.HashMap;
@@ -51,14 +44,14 @@ public final class InstallerSources {
             Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
 
-    private final File mFile;
+    private final StateFile mFile;
     private final Map<String, Integer> mChoices = new HashMap<>();
     /** Package to the certificate digests the list names for it. */
     private final Map<String, Set<String>> mList = new HashMap<>();
 
     /** Choices kept in {@code file} (null: in memory only), read from it now. */
     public InstallerSources(File file) {
-        mFile = file;
+        mFile = new StateFile(file);
         load();
     }
 
@@ -109,15 +102,18 @@ public final class InstallerSources {
         return mList.containsKey(pkg);
     }
 
-    /** Adds the list entries of {@code other} to this one's. */
-    public void copyListFrom(InstallerSources other) {
+    /** Takes the list entries and the user's choices of {@code other} over this one's. */
+    public void copyFrom(InstallerSources other) {
         Map<String, Set<String>> copy = new HashMap<>();
+        Map<String, Integer> choices;
         synchronized (other) {
             other.mList.forEach((k, v) -> copy.put(k, new HashSet<>(v)));
+            choices = new HashMap<>(other.mChoices);
         }
         synchronized (this) {
             copy.forEach((k, v) -> mList.computeIfAbsent(k, x -> new HashSet<>()).addAll(v));
         }
+        choices.forEach(this::set);
     }
 
     /** The user's choice for {@code pkg}: {@link #FOLLOW_LIST}, {@link #ON} or {@link #OFF}. */
@@ -143,9 +139,9 @@ public final class InstallerSources {
 
     /**
      * Sets the user's choice; {@link #FOLLOW_LIST} removes it. True when it
-     * changed (then it is written to the file).
+     * changed (then the file follows).
      */
-    public boolean set(String pkg, int choice) throws IOException {
+    public boolean set(String pkg, int choice) {
         if (choice != FOLLOW_LIST && choice != ON && choice != OFF) {
             throw new IllegalArgumentException("not an installer choice: " + choice);
         }
@@ -161,7 +157,7 @@ public final class InstallerSources {
             } else {
                 mChoices.put(pkg, choice);
             }
-            save();
+            mFile.write(this::bytes);
             return true;
         }
     }
@@ -172,63 +168,35 @@ public final class InstallerSources {
             if (mChoices.remove(pkg) == null) {
                 return false;
             }
-            try {
-                save();
-            } catch (IOException e) {
-                // The file keeps the old line until the next change; the
-                // package is not installed, so nothing reads it.
-            }
+            mFile.write(this::bytes);
             return true;
         }
     }
 
     private void load() {
-        if (mFile == null || !mFile.isFile()) {
+        String[] lines = mFile.readLines();
+        if (lines == null || !HEADER.equals(lines[0])) {
             return;
         }
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(
-                new FileInputStream(mFile), StandardCharsets.UTF_8))) {
-            String line = r.readLine();
-            if (!HEADER.equals(line)) {
-                return;
+        for (String line : lines) {
+            String[] f = line.trim().split(" ");
+            if (f.length != 2 || !validPackage(f[0])) {
+                continue;
             }
-            while ((line = r.readLine()) != null) {
-                String[] f = line.trim().split(" ");
-                if (f.length != 2 || !validPackage(f[0])) {
-                    continue;
-                }
-                if (f[1].equals("on")) {
-                    mChoices.put(f[0], ON);
-                } else if (f[1].equals("off")) {
-                    mChoices.put(f[0], OFF);
-                }
+            if (f[1].equals("on")) {
+                mChoices.put(f[0], ON);
+            } else if (f[1].equals("off")) {
+                mChoices.put(f[0], OFF);
             }
-        } catch (IOException e) {
-            mChoices.clear();
         }
     }
 
-    private void save() throws IOException {
-        if (mFile == null) {
-            return;
+    private synchronized byte[] bytes() {
+        StringBuilder s = new StringBuilder();
+        s.append(HEADER + "\n");
+        for (Map.Entry<String, Integer> e : new TreeMap<>(mChoices).entrySet()) {
+            s.append(e.getKey() + (e.getValue() == ON ? " on\n" : " off\n"));
         }
-        File dir = mFile.getParentFile();
-        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
-            throw new IOException("cannot create " + dir);
-        }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp),
-                StandardCharsets.UTF_8)) {
-            w.write(HEADER + "\n");
-            for (Map.Entry<String, Integer> e : new TreeMap<>(mChoices).entrySet()) {
-                w.write(e.getKey() + (e.getValue() == ON ? " on\n" : " off\n"));
-            }
-        }
-        if (!tmp.renameTo(mFile)) {
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return s.toString().getBytes(StandardCharsets.UTF_8);
     }
 }

@@ -22,7 +22,8 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use andruna_ipc::{
-    ErrorCode, EventKind, MissingFunction, is_valid_activity_name, is_valid_package_name,
+    ErrorCode, EventKind, MissingFunction, RunState, RunningApp, is_valid_activity_name,
+    is_valid_package_name,
 };
 
 use crate::activity::Activity;
@@ -62,9 +63,12 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(3);
 /// How long a running process may take to open the window it was given.
 const WINDOW_OPEN_LIMIT: Duration = Duration::from_secs(10);
 
-/// How long [`Supervisor::shutdown`] waits for the apps it killed, and then
-/// for the system server to write their exit records, each.
+/// How long [`Supervisor::shutdown`] waits for the apps it killed.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
+/// How long it then waits for the system server, which writes what its
+/// services keep (ADR 0204) and gives up by itself before (Control.END_MS).
+/// It is done in milliseconds unless the disk is busy.
+const SERVER_WAIT: Duration = Duration::from_secs(5);
 
 /// How long the system server may take to find a link's activity and give
 /// the link to it.
@@ -96,6 +100,8 @@ pub struct Supervisor {
     config: HostConfig,
     layout: Layout,
     store: Box<dyn PackageStore>,
+    /// Resets the system server does not have on disk yet.
+    resets: PendingResets,
     job: Job,
     /// Running hosts by package name.
     hosts: Mutex<HashMap<String, Arc<HostProcess>>>,
@@ -327,6 +333,7 @@ impl Supervisor {
         }
         Ok(Self {
             config,
+            resets: PendingResets::new(&layout_root.join("system")),
             layout,
             store,
             job: Job::new()?,
@@ -527,14 +534,16 @@ impl Supervisor {
     /// Tells the system server, when it runs, to forget `package`'s
     /// notifications, alarms, jobs, shortcuts, pending intents and
     /// receivers: its data was cleared, or it was uninstalled (`removed`).
-    /// The next system server is told when none runs.
+    /// The next system server is told when none runs, and again when this
+    /// one ends before its services have it on disk.
     pub fn reset_package_in_framework(&self, package: &str, removed: bool) {
-        let told = match self.system_server() {
-            Some(s) => s.reset_package(package, removed),
-            // What the services keep across runs goes at their next start.
-            None => PendingResets::new(&self.layout.root.join("system")).add(package, removed),
-        };
-        if let Err(e) = told {
+        let server = self.system_server();
+        if let Err(e) = self.resets.add(package, removed, server.is_some()) {
+            warn!("package_reset_not_noted", package = package, error = e);
+        }
+        if let Some(s) = server
+            && let Err(e) = s.reset_package(package, removed)
+        {
             warn!("package_reset_failed", package = package, error = e);
         }
         if removed {
@@ -655,21 +664,12 @@ impl Supervisor {
         .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
         server.set_notification_handler(Box::new(move |change| notifications.apply(change)));
         // The packages' media sessions on Windows' media transport
-        // controls of their task windows; Windows' buttons go back to the
-        // session as media keys (ADR 0133).
+        // controls; Windows' buttons go back to the session as media keys
+        // (ADR 0133).
         let me = Arc::downgrade(self);
         server.set_media_handler(Box::new(move |update| {
             if let Some(sup) = me.upgrade() {
-                let package = match &update {
-                    crate::framework::MediaUpdate::Session { package, .. }
-                    | crate::framework::MediaUpdate::Art { package, .. }
-                    | crate::framework::MediaUpdate::End { package } => package.clone(),
-                };
-                let window = sup
-                    .windows
-                    .window_of(&package)
-                    .and_then(|w| sup.windows.native_window(w));
-                sup.media().update(update, window);
+                sup.media().update(update);
             }
         }));
         // Text toasts: the bubble over the app's window (ADR 0096).
@@ -803,19 +803,12 @@ impl Supervisor {
             warn!("installer_list_failed", error = e);
         }
         let system = self.layout.root.join("system");
+        // First the resets: a package may be installed again, with choices.
+        for (package, removed) in self.resets.resend() {
+            let _ = server.reset_package(&package, removed);
+        }
         for (package, choice) in crate::installer_source::InstallerSources::new(&system).all() {
             let _ = server.set_installer_source(&package, choice);
-        }
-        // Before the packages: one may be installed again.
-        let resets = PendingResets::new(&system);
-        let waiting = resets.all();
-        if !waiting.is_empty() {
-            for (package, removed) in &waiting {
-                let _ = server.reset_package(package, *removed);
-            }
-            if let Err(e) = resets.done(&waiting) {
-                warn!("pending_resets_failed", error = e);
-            }
         }
         for name in self.store.names() {
             if let Ok(Some(p)) = self.store.get(&name)
@@ -831,6 +824,7 @@ impl Supervisor {
                 let _ = server.announce_signers(&p.name, &self.store.signers(&p.name));
             }
         }
+        let _ = server.packages_known();
         if let Err(e) = self.connect_broker(&server) {
             // The services that need sysd (clipboard, documents) answer as
             // with an empty clipboard and no picker; the rest run.
@@ -1345,6 +1339,12 @@ impl Supervisor {
                             focused = done == Some(true)
                         );
                     }
+                    framework::Request::PackageKept { package } => {
+                        if let Err(e) = sup.resets.kept(&package) {
+                            // Reset once more at the next start.
+                            warn!("pending_resets_failed", package = package, error = e);
+                        }
+                    }
                     framework::Request::TaskToBack { package } => {
                         let done = sup.windows.minimize_package(&package);
                         info!("task_to_back", package = package, minimized = done);
@@ -1569,6 +1569,51 @@ impl Supervisor {
         &self.uri_handoff
     }
 
+    /// Andruna's own answers to settings intents (ADR 0202).
+    fn settings_screens(self: &Arc<Self>) -> crate::uri::Screens {
+        let (a, b, c) = (
+            Arc::downgrade(self),
+            Arc::downgrade(self),
+            Arc::downgrade(self),
+        );
+        crate::uri::Screens {
+            can_add_account: Box::new(move || {
+                a.upgrade().is_some_and(|s| s.google().can_sign_in())
+            }),
+            add_account: Box::new(move |package| {
+                use andruna_ipc::proto::SignInOutcome;
+                let Some(s) = b.upgrade() else {
+                    return false;
+                };
+                // One Google account at a time.
+                if s.google().has_account() {
+                    s.settings_notice(package, "settings_account_exists");
+                    return false;
+                }
+                match s.google().sign_in_and_wait() {
+                    SignInOutcome::SignedIn => true,
+                    SignInOutcome::Cancelled => false,
+                    _ => {
+                        s.settings_notice(package, "settings_account_failed");
+                        false
+                    }
+                }
+            }),
+            notice: Box::new(move |package, key| {
+                if let Some(s) = c.upgrade() {
+                    s.settings_notice(package, key);
+                }
+            }),
+        }
+    }
+
+    /// A text of sysd's over the window of `package`, long enough to read.
+    fn settings_notice(&self, package: &str, key: &str) {
+        let text = crate::l10n::text(crate::l10n::Lang::current(), key, &[]);
+        self.windows
+            .show_toast(package, text, Duration::from_secs(6));
+    }
+
     /// The Google account, its tokens and the tier (ADR 0181, ADR 0182).
     pub fn google(self: &Arc<Self>) -> &Arc<crate::gms::GoogleServices> {
         self.google.get_or_init(|| {
@@ -1776,6 +1821,8 @@ impl Supervisor {
     /// The services of the broker channel to the system server.
     pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
         let me = Arc::downgrade(self);
+        self.uri_handoff
+            .set_default_screens(self.settings_screens());
         Arc::new(
             Broker::new(self.clipboard().clone(), self.documents.clone())
                 .with_keystore(self.keystore.clone())
@@ -2907,18 +2954,10 @@ impl Supervisor {
         }
         self.close_done(&r.package, r.pid);
         let shutting_down = self.stopping.load(Ordering::SeqCst);
-        // "Only this time" ends with the process (ADR 0134).
-        if !replaced && crate::permissions::end_once(&*self.store, &r.package) {
-            info!("permissions_once_ended", package = r.package);
-            self.announce_package(&r.package);
-        }
-        // The app's window goes with it.
+        // Asked before its window goes.
         let shown_since = self.windows.shown_since(&r.package, r.pid);
-        self.windows.close_package(&r.package, Some(r.pid));
-        if !replaced {
-            // Its windows are no longer watched (app-owned windows).
-            self.windows.app_exited(&r.package);
-        }
+        // Told before anything that waits for the disk: the window's place
+        // and the permissions are files.
         info!(
             "host_exited",
             package = r.package,
@@ -2929,8 +2968,15 @@ impl Supervisor {
             cause = r.stop.map_or("-", StopCause::word),
             killed = r.killed,
             crashed = r.crash.is_some(),
-            run_ms = r.run_time.as_millis()
+            run_ms = r.run_time.as_millis(),
+            told_ms = r.ended.elapsed().as_millis()
         );
+        // The app's window goes with it.
+        self.windows.close_package(&r.package, Some(r.pid));
+        if !replaced {
+            // Its windows are no longer watched (app-owned windows).
+            self.windows.app_exited(&r.package);
+        }
         let end = End::of(&r);
         if r.killed {
             // Ended from outside sysd (TerminateProcess, the Task Manager):
@@ -3004,7 +3050,13 @@ impl Supervisor {
             && let Some(fw) = self.framework()
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
-            server.app_ended(&r.package, &end.describe());
+            server.app_ended(&r.package, r.start_seq, &end.describe());
+        }
+        // "Only this time" ends with the process (ADR 0134): a write, so
+        // what waits for the end of a launch is told before it.
+        if !replaced && crate::permissions::end_once(&*self.store, &r.package) {
+            info!("permissions_once_ended", package = r.package);
+            self.announce_package(&r.package);
         }
         self.exits
             .lock()
@@ -3114,8 +3166,8 @@ impl Supervisor {
 
     /// Lets the system server `h` end by itself after the last of `apps`,
     /// which were killed: it reads what sysd told it about them until its
-    /// control channel closes, keeps their exit records and exits. Waits
-    /// [`SHUTDOWN_WAIT`] at most for either.
+    /// control channel closes, writes what its services keep and exits. Waits
+    /// [`SHUTDOWN_WAIT`] at most for the apps and [`SERVER_WAIT`] for it.
     fn end_system_server(&self, h: &HostProcess, apps: &[Arc<HostProcess>]) {
         let until = Instant::now() + SHUTDOWN_WAIT;
         while apps
@@ -3130,7 +3182,7 @@ impl Supervisor {
             .and_then(|fw| fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone());
         if let Some(s) = server {
             s.closed();
-            if !h.wait_ended(SHUTDOWN_WAIT) {
+            if !h.wait_ended(SERVER_WAIT) {
                 warn!("system_server_not_ended", pid = h.pid);
             }
         }
@@ -3157,7 +3209,7 @@ impl Supervisor {
     }
 
     /// Ends every host process: the apps first, then the system server once
-    /// it has written their exit records.
+    /// it has written what its services keep.
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         let (system, apps): (Vec<_>, Vec<_>) = self
@@ -3170,7 +3222,7 @@ impl Supervisor {
         for h in &apps {
             h.kill(StopCause::Shutdown);
         }
-        if let (Some(h), false) = (system.first(), apps.is_empty()) {
+        if let Some(h) = system.first() {
             self.end_system_server(h, &apps);
         }
         for h in &system {

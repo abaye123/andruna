@@ -142,6 +142,8 @@ fn processes_are_kept_and_ended(owner: &str) {
     assert_eq!(importance, FOREGROUND_SERVICE);
     assert_eq!(state(&env, PLAYER), Some(RunState::Background));
     assert_eq!(state(&env, CLIENT), Some(RunState::Window));
+    let shown = s.media().shown(PLAYER).expect("in the media controls");
+    assert_eq!((shown.title.as_str(), shown.state), ("Counting", 3));
     let from = env.reports().len();
     s.set_low_memory(true, 0);
     env.wait_for(from, "player trim 10", STEP);
@@ -166,6 +168,9 @@ fn processes_are_kept_and_ended(owner: &str) {
     env.wait_for(from, "player focus true", STEP);
     env.key(window, keycode::X);
     env.wait_for(from, "player stop ", STEP);
+    until("the media controls end with the service", || {
+        s.media().shown(PLAYER).is_none()
+    });
     close(&env, window);
     until("the closed player is cached", || s.is_cached(PLAYER));
     assert_eq!(s.host_pid(PLAYER), Some(again));
@@ -181,10 +186,10 @@ fn processes_are_kept_and_ended(owner: &str) {
 
     // Four are kept; the fifth ends the one closed first.
     let mut kept = vec![(PLAYER, third)];
-    let private = |kept: &[(&str, u32)]| -> u64 {
+    let private = |kept: &[(&str, u32)]| -> usize {
         kept.iter()
             .filter_map(|(p, _)| Some(s.host_memory(p)?.ok()?.private_commit))
-            .sum::<u64>()
+            .sum::<usize>()
             >> 20
     };
     for (package, _) in OTHERS {

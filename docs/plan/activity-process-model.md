@@ -290,7 +290,7 @@ Android's desktop windowing keeps visible tasks resumed too.
 ### Closing
 
 The user closes the window; sysd sends `close-request`. The system server
-removes the window's tasks (pause, stop, destroy, at most 2 s in all) and
+removes the window's tasks (pause, stop, destroy, until sysd's limit) and
 answers `task-empty`. sysd closes the window. The window hides at once, so
 a slow app does not look stuck. Without an answer in 3 s sysd closes the
 window and stops the process as today; it always closes when the system
@@ -927,7 +927,10 @@ Findings and corrections:
 - **Closing a window keeps the process**, whatever the system server ranks
   it: it is cached unless something runs in it. The exit record of a closed
   app therefore comes later, with the reason for which the cache ended it.
-  An app that does not answer the close is still ended.
+  An app that does not answer the close is still ended: the system server
+  used to report its window as empty after 2 s all the same, which kept a
+  hung process for the next start. Now it says nothing, and sysd ends the
+  process after its 3 s.
 - **Low memory.** Windows' own signal comes only with some 64 MB left, far
   too late. sysd looks at the free memory every few seconds too: low below a
   sixteenth of the PC's memory, normal again above a twelfth
@@ -943,7 +946,12 @@ Findings and corrections:
   without a window, in the library and on the app's page, with a Stop button
   there (`ListRunningApps`, `StopApp`). Cached ones are not shown: they do
   nothing and end by themselves.
-- @@MEASURED@@
+- **Measured** on the development PC (debug build, small test apps): a kept
+  app opens again in 0.19 s, a new process takes 1.0 to 2.4 s to the first
+  frame. A kept process holds about 195 MiB of private commit: 395 MiB for
+  two, 790 MiB for four. Four and ten minutes stay as planned, as low
+  memory ends them earlier. With `window_owner=sysd` a kept process is
+  replaced, and the app opens in 1.0 s.
 
 ### Stage 9: Several task windows per package
 

@@ -31,7 +31,8 @@ struct State {
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
-    idle: Condvar,
+    /// A placement is written, or the thread ends.
+    changed: Condvar,
 }
 
 impl Shared {
@@ -72,7 +73,7 @@ impl Placements {
             .spawn(move || run(&shared));
         if let Err(e) = spawned {
             self.0.state().running = false;
-            self.0.idle.notify_all();
+            self.0.changed.notify_all();
             warn!("window_placement_failed", package = package, error = e);
         }
     }
@@ -89,6 +90,16 @@ impl Placements {
             .map(|(_, p)| *p)
     }
 
+    /// Drops the placement of `package` that waits, and returns when none
+    /// is being written: its file can be deleted for good.
+    pub fn forget(&self, package: &str) {
+        let mut g = self.0.state();
+        g.waiting.remove(package);
+        while g.writing.as_ref().is_some_and(|(p, _)| p == package) {
+            g = self.0.changed.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
     /// Waits until everything is written; false after `limit`.
     pub fn flush(&self, limit: Duration) -> bool {
         let end = Instant::now() + limit;
@@ -100,7 +111,7 @@ impl Placements {
             }
             g = self
                 .0
-                .idle
+                .changed
                 .wait_timeout(g, left)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
@@ -114,10 +125,10 @@ fn run(shared: &Shared) {
         let (package, p, write) = {
             let mut g = shared.state();
             g.writing = None;
+            shared.changed.notify_all();
             let next = g.waiting.keys().next().cloned();
             let Some((package, (p, write))) = next.and_then(|k| g.waiting.remove_entry(&k)) else {
                 g.running = false;
-                shared.idle.notify_all();
                 return;
             };
             g.writing = Some((package.clone(), p));
@@ -193,5 +204,57 @@ mod tests {
         assert!(p.flush(STEP));
         assert_eq!(*written.lock().unwrap(), [1, 5]);
         assert_eq!(p.unwritten("org.a"), None);
+    }
+
+    /// After `forget` nothing of the package is written any more: what
+    /// waited is dropped, and the write under way has ended.
+    #[test]
+    fn a_forgotten_package_is_not_written_again() {
+        let p = Arc::new(Placements::default());
+        let (started, has_started) = mpsc::channel();
+        let (go_on, may_go_on) = mpsc::channel::<()>();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let log = written.clone();
+        p.save_with(
+            "org.a",
+            at(1),
+            Box::new(move || {
+                started.send(()).unwrap();
+                may_go_on.recv_timeout(STEP).unwrap();
+                log.lock().unwrap().push("org.a 1");
+                Ok(true)
+            }),
+        );
+        has_started.recv_timeout(STEP).unwrap();
+        for (package, what) in [("org.a", "org.a 2"), ("org.b", "org.b")] {
+            let log = written.clone();
+            p.save_with(
+                package,
+                at(2),
+                Box::new(move || {
+                    log.lock().unwrap().push(what);
+                    Ok(true)
+                }),
+            );
+        }
+        let (forgot, has_forgotten) = mpsc::channel();
+        let (me, log) = (p.clone(), written.clone());
+        let t = std::thread::spawn(move || {
+            me.forget("org.a");
+            forgot
+                .send(log.lock().unwrap().contains(&"org.a 1"))
+                .unwrap();
+        });
+        // Not while the first one is being written.
+        assert!(
+            has_forgotten
+                .recv_timeout(Duration::from_millis(100))
+                .is_err()
+        );
+        go_on.send(()).unwrap();
+        assert!(has_forgotten.recv_timeout(STEP).unwrap());
+        t.join().unwrap();
+        assert!(p.flush(STEP));
+        assert_eq!(*written.lock().unwrap(), ["org.a 1", "org.b"]);
     }
 }

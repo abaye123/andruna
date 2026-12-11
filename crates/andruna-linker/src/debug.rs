@@ -305,6 +305,7 @@ pub fn install_handler() {
             let s = stack::walk(stack::Regs::here());
             s[guest_start(&s)..].iter().take(12).copied().collect()
         });
+        andruna_lx::fd_history::set_standard_closed_hook(standard_closed);
         andruna_xlate::set_no_memory_hook(|size| no_memory(size as usize));
         host_abort::install();
     });
@@ -509,6 +510,24 @@ fn abort_report(sig: i32) {
     let fd = FDSAN_FD.load(std::sync::atomic::Ordering::Relaxed);
     if fd >= 0 {
         write_fd_history(&mut e, fd);
+    }
+}
+
+/// Tells who closed a standard descriptor of an app (issue 81: the app's
+/// next socket got number 0, and fdsan ended it without naming the closer).
+fn standard_closed(r: &andruna_lx::fd_history::Record) {
+    static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 4 {
+        return;
+    }
+    let mut e = std::io::stderr().lock();
+    let _ = writeln!(
+        e,
+        "[andruna-linker] standard descriptor {} ({}) was closed by thread {}",
+        r.fd, r.kind, r.tid
+    );
+    for pc in &r.stack {
+        let _ = writeln!(e, "[andruna-linker]   at {}", describe_frame(*pc));
     }
 }
 
