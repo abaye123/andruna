@@ -133,6 +133,12 @@ public sealed class WindowsFileDialogTests : IDisposable
         dialog.Start();
         var hwnd = await dialog.Shown.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.NotEqual(IntPtr.Zero, hwnd);
+        // The window is there before Windows has given it its texts.
+        for (var i = 0; i < 100 && Win.Text(hwnd) != prompt.Title; i++)
+        {
+            await Task.Delay(50);
+        }
+
         Assert.Equal(prompt.Title, Win.Text(hwnd));
         Assert.Equal("פתיחה", Win.Text(Win.Child(hwnd, 1, "Button")));
         Win.Choose(hwnd, file);
