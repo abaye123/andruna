@@ -41,6 +41,8 @@ public sealed class PasswordWindowTests
         var queue = new Queue<SysdDialog>();
         var shown = new List<ulong>();
         var answers = new List<(ulong, ushort)>();
+        var granted = new List<bool>();
+        var managerId = 0;
         await using var sysd = new FakeSysd((id, req) =>
         {
             switch (req.Kind)
@@ -49,7 +51,13 @@ public sealed class PasswordWindowTests
                     Thread.Sleep(50);
                     lock (gate)
                     {
-                        queue.TryDequeue(out var d);
+                        if (queue.TryDequeue(out var d))
+                        {
+                            // As sysd does with the app's right to the
+                            // foreground (server.rs, wait_dialog).
+                            granted.Add(Native.AllowSetForegroundWindow(Volatile.Read(ref managerId)));
+                        }
+
                         return TestWire.Encode(new SysdResponse.Dialogs(new DialogBatch([], d)), id);
                     }
 
@@ -104,6 +112,7 @@ public sealed class PasswordWindowTests
         info.Environment["ANDRUNA_MANAGER_ROOT"] = work;
         info.Environment["ANDRUNA_MANAGER_SETTINGS"] = settings;
         using var manager = Process.Start(info)!;
+        Volatile.Write(ref managerId, manager.Id);
         try
         {
             using var trace = new Trace(manager.Id);
@@ -131,7 +140,7 @@ public sealed class PasswordWindowTests
             Queue(2, new DialogBody.SavePassword("first@example.org", false));
             await Until(() => Shown(2), "the question was not shown");
             await Until(() => Native.ProcessOf(Native.WindowAt(1000 - 16 - 180, 100 + 48 + 60)) == (uint)manager.Id,
-                () => "the question is not in front; " + trace + Native.Windows(manager.Id));
+                () => $"the question is not in front; the right given: {string.Join(", ", granted)}; " + trace + Native.Windows(manager.Id));
             var question = Native.WindowAt(1000 - 16 - 180, 100 + 48 + 60);
             await StaysOnTop(question, manager.Id);
             Assert.Equal(app.Handle, Native.GetForegroundWindow());
@@ -331,6 +340,9 @@ public sealed class PasswordWindowTests
 
         [DllImport("user32.dll")]
         public static extern nint GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool AllowSetForegroundWindow(int pid);
 
         [DllImport("user32.dll")]
         public static extern uint GetDpiForWindow(nint hwnd);

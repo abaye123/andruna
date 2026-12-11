@@ -11,7 +11,6 @@ internal static class NativeWindow
 {
     private const int GwlExStyle = -20;
     private const long WsExLayoutRtl = 0x00400000;
-    private const long WsExTopmost = 0x00000008;
     private const long WsExToolWindow = 0x00000080;
     private const long WsExNoActivate = 0x08000000;
     private const uint AnyProcess = 0xFFFFFFFF;
@@ -65,49 +64,6 @@ internal static class NativeWindow
         MakeToolWindow(Handle(window));
         window.AppWindow.Show(activateWindow: false);
         RaiseInactive(window);
-
-        // Something in the first moments of a window may take it off the
-        // top again; behind the app nobody sees it. Not for ever.
-        var hwnd = Handle(window);
-        var left = 20;
-        window.AppWindow.Changed += (_, e) =>
-        {
-            if (e.DidZOrderChange && !IsTopmost(hwnd) && left-- > 0)
-            {
-                window.DispatcherQueue.TryEnqueue(() => SetTopmost(hwnd));
-            }
-        };
-    }
-
-    private static bool IsTopmost(nint hwnd) => ((long)GetWindowLongPtrW(hwnd, GwlExStyle) & WsExTopmost) != 0;
-
-    // HWND_TOPMOST; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
-    private static void SetTopmost(nint hwnd)
-    {
-        var before = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
-        var ok = SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
-        var plain = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
-        Diagnose($"{hwnd:x} before={before:x} set={ok} after={plain:x}");
-        if ((plain & WsExTopmost) != 0)
-        {
-            return;
-        }
-
-        // As the list has it, only while it is raised.
-        SetWindowLongPtrW(hwnd, GwlExStyle, (nint)(plain | WsExNoActivate));
-        ok = SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
-        var raised = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
-        SetWindowLongPtrW(hwnd, GwlExStyle, (nint)(raised & ~WsExNoActivate));
-        Diagnose($"{hwnd:x} not activated: set={ok} after={raised:x} restored={GetWindowLongPtrW(hwnd, GwlExStyle):x}");
-    }
-
-    // Temporary: what Windows answers on the CI desktop.
-    private static void Diagnose(string line)
-    {
-        if (System.Environment.GetEnvironmentVariable("ANDRUNA_RAISE_LOG") is { Length: > 0 } path)
-        {
-            System.IO.File.AppendAllText(path, $"{System.Environment.TickCount64} {line}\n");
-        }
     }
 
     private static void MakeToolWindow(nint hwnd)
@@ -121,15 +77,17 @@ internal static class NativeWindow
 
     /// <summary>
     /// Puts a window that is shown above all others, without activating it.
-    /// What the presenter was told before the first show does not reach the
-    /// window reliably, so it is set on the window itself, after the show
-    /// and again with the first frame.
+    /// Windows ignores this, and reports success, while the user works in
+    /// another program's window, unless this process has the right to the
+    /// foreground: sysd gives it with the dialog (server.rs, wait_dialog).
     /// </summary>
     public static void RaiseInactive(Window window)
     {
         var hwnd = Handle(window);
         MakeToolWindow(hwnd);
-        SetTopmost(hwnd);
+
+        // HWND_TOPMOST; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
+        SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
     }
 
     /// <summary>
