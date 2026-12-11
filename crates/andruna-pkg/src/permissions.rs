@@ -6,8 +6,9 @@
 //! permission group joins by adding its rows (the microphone; the camera,
 //! ADR 0151; nearby
 //! devices for Bluetooth, ADR 0135; location, ADR 0135 and ADR 0136).
-//! Every other permission an app requests is granted at install, as
-//! before, except the special app accesses ([`SPECIAL`], all files
+//! Every other permission an app requests is granted at install when its
+//! protection level allows it ([`crate::protection`], ADR 0196), except
+//! the special app accesses ([`SPECIAL`], all files
 //! access): never held as permissions, their app ops follow the user's
 //! answer (ADR 0146, amendment of 2026-12-03). An app targeting an API level below 23 holds its
 //! runtime permissions from install, as on Android; sysd still asks the
@@ -23,6 +24,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::db::PackageRecord;
+use crate::protection::Registry;
 
 /// The first API level with runtime permissions (Android 6.0).
 pub const RUNTIME_PERMISSIONS_SDK: u32 = 23;
@@ -120,17 +122,6 @@ pub const SPECIAL: &[SpecialAccess] = &[SpecialAccess {
     permission: MANAGE_EXTERNAL_STORAGE,
     op: "android:manage_external_storage",
 }];
-
-/// Permissions microG's packages declare with the protection level
-/// `signature`: its settings, with the Android ID and the security token of
-/// its check-in. Only packages of the same certificate hold them, which are
-/// the system packages Andruna installs (ADR 0178).
-const MICROG_SIGNATURE: &[&str] = &[
-    "com.google.android.gms.permission.READ_SETTINGS",
-    "com.google.android.gms.permission.WRITE_SETTINGS",
-    "com.android.vending.permission.READ_SETTINGS",
-    "com.android.vending.permission.WRITE_SETTINGS",
-];
 
 /// The special app access of permission `name`, if it is one.
 pub fn special(name: &str) -> Option<&'static SpecialAccess> {
@@ -254,14 +245,14 @@ pub fn asks_at_runtime(rec: &PackageRecord) -> bool {
 }
 
 /// Whether the package holds `name`: it requests it, it is not a special
-/// app access (never held, see [`SpecialAccess`]) and not microG's own
-/// ([`MICROG_SIGNATURE`]), and for a runtime permission of an app targeting
-/// API 23 or later, the user allowed it.
-pub fn holds(rec: &PackageRecord, name: &str) -> bool {
-    if !rec.permissions.iter().any(|p| p == name) || special(name).is_some() {
-        return false;
-    }
-    if MICROG_SIGNATURE.contains(&name) && !rec.system {
+/// app access (never held, see [`SpecialAccess`]), its protection level
+/// allows it ([`Registry::allows`]), and for a runtime permission of an app
+/// targeting API 23 or later, the user allowed it.
+pub fn holds(rec: &PackageRecord, declared: &Registry, name: &str) -> bool {
+    if !rec.permissions.iter().any(|p| p == name)
+        || special(name).is_some()
+        || !declared.allows(rec, name)
+    {
         return false;
     }
     if runtime(name).is_none() || !asks_at_runtime(rec) {
@@ -271,10 +262,10 @@ pub fn holds(rec: &PackageRecord, name: &str) -> bool {
 }
 
 /// The permissions the package holds (see [`holds`]), in request order.
-pub fn granted(rec: &PackageRecord) -> Vec<String> {
+pub fn granted(rec: &PackageRecord, declared: &Registry) -> Vec<String> {
     rec.permissions
         .iter()
-        .filter(|p| holds(rec, p))
+        .filter(|p| holds(rec, declared, p))
         .cloned()
         .collect()
 }
@@ -293,6 +284,14 @@ pub fn allowed_ops(rec: &PackageRecord) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn holds(r: &PackageRecord, name: &str) -> bool {
+        super::holds(r, &Registry::default(), name)
+    }
+
+    fn granted(r: &PackageRecord) -> Vec<String> {
+        super::granted(r, &Registry::default())
+    }
 
     const MIC: &str = "android.permission.RECORD_AUDIO";
     const NET: &str = "android.permission.INTERNET";
@@ -315,14 +314,6 @@ mod tests {
         let mut other = rec(34, &[NET]);
         other.runtime.grant(MIC, false);
         assert!(!holds(&other, MIC));
-    }
-
-    #[test]
-    fn microgs_settings_are_its_own_packages_only() {
-        let mut r = rec(34, &[NET, MICROG_SIGNATURE[0], MICROG_SIGNATURE[1]]);
-        assert_eq!(granted(&r), vec![NET]);
-        r.system = true;
-        assert_eq!(granted(&r), r.permissions);
     }
 
     #[test]

@@ -377,21 +377,27 @@ void release(JNIEnv* env, jobject thiz) {
     delete c;
 }
 
+// Back to the uninitialized state: a new instance of the same codec (the
+// host's is configured once), which configure() may set up again.
+void renew(Codec* c) {
+    uint64_t h = 0;
+    if (c->h) andruna_codec_close(c->h);
+    c->h = 0;
+    if (andruna_codec_create(c->name.c_str(), ANDRUNA_CODEC_BY_NAME, &h) == 0) c->h = h;
+    c->configured = c->started = c->paused = c->errorPosted = false;
+    c->formatPending = c->buffersChanged = c->buffersExposed = false;
+    c->surface.reset();
+    c->in.clear();
+    c->out.clear();
+}
+
 void reset(JNIEnv* env, jobject thiz) {
     Codec* c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     stopPump(c, g);
-    // A new instance of the same codec, unconfigured.
-    uint64_t h = 0;
-    if (c->h) andruna_codec_close(c->h);
-    c->h = 0;
-    if (andruna_codec_create(c->name.c_str(), ANDRUNA_CODEC_BY_NAME, &h) == 0) c->h = h;
-    c->configured = c->started = c->async = c->paused = c->errorPosted = false;
-    c->formatPending = c->buffersChanged = c->buffersExposed = false;
-    c->surface.reset();
-    c->in.clear();
-    c->out.clear();
+    renew(c);
+    c->async = false;
 }
 
 void setCallback(JNIEnv* env, jobject thiz, jobject cb) {
@@ -501,12 +507,8 @@ void stop(JNIEnv* env, jobject thiz) {
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     stopPump(c, g);
-    if (c->h) andruna_codec_flush(c->h);
-    c->started = false;
-    c->paused = false;
-    c->errorPosted = false;
-    for (Slot& s : c->in) s.client = false;
-    for (Slot& s : c->out) s.client = false;
+    // The callback stays set, as on Android.
+    renew(c);
 }
 
 void flush(JNIEnv* env, jobject thiz) {
@@ -649,7 +651,7 @@ void releaseOutput(JNIEnv* env, jobject thiz, jint index, jboolean render, jbool
     }
     Slot& s = c->out[size_t(index)];
     // Rendered at once (quality debt: no scheduling at the time given).
-    if (render && c->surface && s.size > 0) c->surface->render(s.mem.data(), s.size);
+    if (render && c->surface && s.size > 0) c->surface->render(s.mem.data(), s.size, s.timeUs * 1000);
     s.client = false;
     if (s.mem.size() < c->outCapacity) s.mem.resize(c->outCapacity);
     c->cv.notify_all();

@@ -137,6 +137,20 @@ public class FrameworkBasics {
         long total = android.os.Process.getTotalMemory();
         check("Process.getTotalMemory", total > 0, total);
 
+        // ClassLoaderFactory gives a class loader its linker namespace when
+        // it makes it, not on its first library (ADR 0112): a second one
+        // for the same class loader is refused.
+        ClassLoader app = com.android.internal.os.ClassLoaderFactory.createClassLoader("",
+                "/data/local/tmp/lib", "/data/local/tmp", ClassLoader.getSystemClassLoader(), 36,
+                false, null);
+        java.lang.reflect.Method ns = com.android.internal.os.ClassLoaderFactory.class
+                .getDeclaredMethod("createClassloaderNamespace", ClassLoader.class, int.class,
+                        String.class, String.class, boolean.class, String.class, String.class);
+        ns.setAccessible(true);
+        Object again = ns.invoke(null, app, 36, "", "", false, "", "");
+        check("ClassLoaderFactory namespace", again instanceof String
+                && ((String) again).startsWith("There is already a namespace"), again);
+
         // ApplicationSharedMemory: a memfd mapped read-write, then read-only
         // through a second descriptor.
         try {

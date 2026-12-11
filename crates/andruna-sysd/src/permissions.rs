@@ -140,7 +140,10 @@ fn record(store: &dyn PackageStore, package: &str, names: &[String], answer: Ans
 /// Whether the package holds `name` now (no question). A special app
 /// access is never held as a permission (see [`allowed`]).
 fn holds(info: &RuntimeInfo, name: &str) -> bool {
-    if !info.requested.iter().any(|p| p == name) || rt::special(name).is_some() {
+    if !info.requested.iter().any(|p| p == name)
+        || info.refused.iter().any(|p| p == name)
+        || rt::special(name).is_some()
+    {
         return false;
     }
     if rt::runtime(name).is_none() || !info.asks_at_runtime {
@@ -417,6 +420,7 @@ mod tests {
             Self {
                 info: Mutex::new(RuntimeInfo {
                     requested: requested.iter().map(|s| s.to_string()).collect(),
+                    refused: Vec::new(),
                     asks_at_runtime: asks,
                     state: RuntimeState::default(),
                 }),
@@ -487,6 +491,17 @@ mod tests {
             &no_note,
             Duration::from_secs(5),
         )
+    }
+
+    /// A signature permission of another signer is requested, not held.
+    #[test]
+    fn a_refused_signature_permission_is_not_held() {
+        const PRIVATE: &str = "org.example.owner.PRIVATE";
+        let s = Fake::new(true, &[NET, PRIVATE]);
+        let held = |name: &str| holds(&s.runtime("org.example.a").unwrap(), name);
+        assert!(held(NET) && held(PRIVATE));
+        s.info.lock().unwrap().refused = vec![PRIVATE.into()];
+        assert!(held(NET) && !held(PRIVATE));
     }
 
     const ALL_FILES: &str = rt::MANAGE_EXTERNAL_STORAGE;

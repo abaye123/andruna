@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Code, Error, Result};
+use crate::protection::{DeclaredPermission, Registry};
 use crate::sig::SigningDetails;
 
 /// The format version this crate reads and writes.
@@ -58,6 +59,11 @@ pub struct PackageRecord {
     pub has_code: bool,
     pub launchers: Vec<Launcher>,
     pub permissions: Vec<String>,
+    /// The permissions the package declares (ADR 0196). `None` in a record
+    /// written before they were kept, until [`crate::store::Store::open`]
+    /// reads them from the installed APK.
+    #[serde(default)]
+    pub declared: Option<Vec<DeclaredPermission>>,
     pub installed_ms: u64,
     pub updated_ms: u64,
     /// Bytes of APKs, libraries and compiled code.
@@ -78,6 +84,11 @@ pub struct PackageRecord {
     /// keeps it a system package.
     #[serde(default)]
     pub system: bool,
+    /// The activities a browser may open and their URI schemes (ADR 0199);
+    /// `None` for a package installed before they were recorded
+    /// ([`crate::store::Store::write_missing_links`]).
+    #[serde(default)]
+    pub links: Option<Vec<crate::links::LinkActivity>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -92,6 +103,8 @@ struct Document {
 pub struct Database {
     path: PathBuf,
     doc: Document,
+    /// Who declares which permission, of `doc`.
+    registry: Registry,
 }
 
 impl Database {
@@ -127,12 +140,18 @@ impl Database {
         };
         Ok(Self {
             path: path.to_path_buf(),
+            registry: Registry::new(doc.packages.values()),
             doc,
         })
     }
 
     pub fn get(&self, package: &str) -> Option<&PackageRecord> {
         self.doc.packages.get(package)
+    }
+
+    /// The permissions the installed packages declare.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// All packages, sorted by name.
@@ -149,12 +168,24 @@ impl Database {
 
     /// Inserts or replaces a record and writes the database.
     pub fn put(&mut self, rec: PackageRecord) -> Result<()> {
+        self.put_all(vec![rec])
+    }
+
+    /// [`Database::put`] of several records in one write.
+    pub fn put_all(&mut self, recs: Vec<PackageRecord>) -> Result<()> {
         let mut doc = self.doc.clone();
-        if rec.uid >= doc.next_uid {
-            doc.next_uid = rec.uid + 1;
+        for rec in recs {
+            if rec.uid >= doc.next_uid {
+                doc.next_uid = rec.uid + 1;
+            }
+            doc.packages.insert(rec.package.clone(), rec);
         }
-        doc.packages.insert(rec.package.clone(), rec);
+        self.commit(doc)
+    }
+
+    fn commit(&mut self, doc: Document) -> Result<()> {
         self.write(&doc)?;
+        self.registry = Registry::new(doc.packages.values());
         self.doc = doc;
         Ok(())
     }
@@ -164,8 +195,7 @@ impl Database {
         let mut doc = self.doc.clone();
         let old = doc.packages.remove(package);
         if old.is_some() {
-            self.write(&doc)?;
-            self.doc = doc;
+            self.commit(doc)?;
         }
         Ok(old)
     }
@@ -216,6 +246,7 @@ pub(crate) mod tests {
             has_code: true,
             launchers: vec![],
             permissions: vec![],
+            declared: None,
             installed_ms: 1,
             updated_ms: 1,
             size_bytes: 1,
@@ -224,6 +255,7 @@ pub(crate) mod tests {
             uninstall_key: None,
             runtime: Default::default(),
             system: false,
+            links: None,
         }
     }
 

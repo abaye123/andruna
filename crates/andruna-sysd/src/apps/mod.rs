@@ -165,6 +165,9 @@ pub struct ExitReport {
     pub killed: bool,
     /// From start to end.
     pub run_time: Duration,
+    /// When Windows told of the end: what is told of it later than that
+    /// waited in sysd.
+    pub ended: Instant,
     pub times: StartTimes,
 }
 
@@ -882,6 +885,7 @@ pub fn start_host(
                     }
                 }
             };
+            let ended = Instant::now();
             // The readers end with the process's pipe ends; their last
             // lines are in the tail then.
             for t in [channel, out, err].into_iter().flatten() {
@@ -892,7 +896,7 @@ pub fn start_host(
                 p.closed = true;
                 waiter.changed.notify_all();
             }
-            let report = exit_report(&waiter, code);
+            let report = exit_report(&waiter, code, ended);
             on_exit(&waiter, report);
         })
         .map_err(|e| {
@@ -904,7 +908,7 @@ pub fn start_host(
     Ok(h)
 }
 
-fn exit_report(h: &HostProcess, code: u32) -> ExitReport {
+fn exit_report(h: &HostProcess, code: u32, ended: Instant) -> ExitReport {
     let (status, host_crash, refused) = {
         let p = h.progress.lock().unwrap_or_else(|e| e.into_inner());
         let (s, c) = p
@@ -948,7 +952,8 @@ fn exit_report(h: &HostProcess, code: u32) -> ExitReport {
             .or(refused.then_some(StopCause::StartFailed)),
         stopped,
         killed,
-        run_time: h.start.elapsed(),
+        run_time: ended - h.start,
+        ended,
         times: h.times(),
     }
 }
@@ -1064,6 +1069,12 @@ fn spawn_channel(
         .ok()
 }
 
+/// Longest output line of an app.
+const MAX_OUTPUT_LINE: u64 = 64 * 1024;
+/// Longest line of the system server, whose replies can carry a picture
+/// (crate::notifications).
+const MAX_CONTROL_LINE: u64 = 1024 * 1024;
+
 fn spawn_output(
     h: Arc<HostProcess>,
     stream: &'static str,
@@ -1080,8 +1091,13 @@ fn spawn_output(
             let mut dropped = 0usize;
             loop {
                 line.clear();
-                // A line longer than 64 KiB is cut.
-                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line) {
+                // A longer line is cut.
+                let max = if on_line.is_some() {
+                    MAX_CONTROL_LINE
+                } else {
+                    MAX_OUTPUT_LINE
+                };
+                match (&mut reader).take(max).read_until(b'\n', &mut line) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}
                 }
@@ -1094,8 +1110,15 @@ fn spawn_output(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .push(text);
-                // View dumps of the test automation are data, not log lines.
-                let bulk = text.starts_with("@andruna views ");
+                // View dumps of the test automation are data, not log lines;
+                // what notifications and toasts say is private, and the log
+                // goes into problem reports.
+                let bulk = on_line.is_some()
+                    && ["views", "notify", "unnotify", "toast"].iter().any(|k| {
+                        text.strip_prefix(crate::framework::REPLY_PREFIX)
+                            .and_then(|l| l.strip_prefix(k))
+                            .is_some_and(|l| l.starts_with(' '))
+                    });
                 if bulk {
                     // Not logged.
                 } else if report || logged < max_logged_lines() {

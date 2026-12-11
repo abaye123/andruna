@@ -1276,17 +1276,20 @@ fn caption_follows_the_status_bar_color(
         "window_caption.apk",
         PACKAGE_CAPTION,
         root,
-        |shot| near(rgb(shot, shot.width / 2, 2), STATUS_DARK, 8),
+        // The status bar color, and white text on it: the title may be
+        // drawn a frame after the color.
+        |shot| {
+            near(rgb(shot, shot.width / 2, 2), STATUS_DARK, 8)
+                && (0..caption).any(|y| {
+                    (0..shot.width / 2).any(|x| near(rgb(shot, x, y), (0xFF, 0xFF, 0xFF), 48))
+                })
+        },
     );
     write_png(&root.join("caption_dark.png"), &shot);
     println!(
         "window activity caption: start to the status bar color in the title bar {:.1} ms",
         ms(t.elapsed())
     );
-    // White text on the dark color.
-    let white = (0..caption)
-        .any(|y| (0..shot.width / 2).any(|x| near(rgb(&shot, x, y), (0xFF, 0xFF, 0xFF), 48)));
-    assert!(white, "no white title on the dark caption");
 
     let wait = |what: &str, ok: &dyn Fn(&Image) -> bool| -> Image {
         let end = Instant::now() + Duration::from_secs(20);

@@ -11,7 +11,7 @@
 //! (`docs/spec/03-components.md`).
 
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::errno::{Errno, SysResult};
@@ -290,12 +290,16 @@ pub struct FdTable {
     slots: RwLock<Vec<Option<Entry>>>,
     /// Whether [`crate::fd_history`] keeps its operations.
     recorded: bool,
+    /// Numbers below this are not given to what the process opens
+    /// ([`Self::keep_standard`]).
+    first: AtomicUsize,
 }
 
 /// The process's descriptor table.
 pub static FDS: FdTable = FdTable {
     slots: RwLock::new(Vec::new()),
     recorded: true,
+    first: AtomicUsize::new(0),
 };
 
 fn index(fd: i32) -> SysResult<usize> {
@@ -320,12 +324,27 @@ impl FdTable {
         Self {
             slots: RwLock::new(Vec::new()),
             recorded: false,
+            first: AtomicUsize::new(0),
         }
+    }
+
+    /// Keeps the numbers 0 to 2 for the standard streams from here on: an
+    /// `open`, `socket` or `dup` gets 3 or higher, also after one of them
+    /// was closed; only `dup2` and `dup3` to the number itself fill it
+    /// again. An Android app always has all three (zygote opens them), and
+    /// code that takes 0 for "no descriptor" depends on it (ADR 0201).
+    pub fn keep_standard(&self) {
+        self.first.store(3, Ordering::Relaxed);
+    }
+
+    /// Whether [`Self::keep_standard`] was called.
+    pub fn keeps_standard(&self) -> bool {
+        self.first.load(Ordering::Relaxed) != 0
     }
 
     fn record(&self, fd: i32, op: Op, file: &OpenFile) {
         if self.recorded {
-            crate::fd_history::record(fd, op, file.ops().kind_name());
+            crate::fd_history::record(fd, op, file.ops().kind_name(), self.keeps_standard());
         }
     }
 
@@ -339,8 +358,10 @@ impl FdTable {
             .ok_or(Errno::EBADF)
     }
 
-    /// Installs `file` at the lowest free descriptor not below `min`.
+    /// Installs `file` at the lowest free descriptor not below `min`, nor
+    /// below 3 once [`Self::keep_standard`] was called.
     pub fn insert(&self, file: Arc<OpenFile>, cloexec: bool, min: usize) -> SysResult<i32> {
+        let min = min.max(self.first.load(Ordering::Relaxed));
         let mut slots = util::write(&self.slots);
         let i = (min..NOFILE_LIMIT.load(Ordering::Relaxed))
             .find(|&i| slots.get(i).is_none_or(Option::is_none))
@@ -565,6 +586,26 @@ mod tests {
         assert_eq!(t.insert(file(0), false, 0), Ok(1));
         assert_eq!(t.insert(file(0), false, 10), Ok(10));
         assert_eq!(t.insert(file(0), false, 0), Ok(3));
+    }
+
+    #[test]
+    fn kept_standard_descriptors_are_not_given_out() {
+        let t = FdTable::new();
+        for fd in 0..3 {
+            assert_eq!(t.insert(file(0), false, 0), Ok(fd));
+        }
+        assert!(!t.keeps_standard());
+        t.keep_standard();
+        assert!(t.keeps_standard());
+        t.close(0).unwrap();
+        t.close(2).unwrap();
+        assert_eq!(t.insert(file(0), false, 0), Ok(3));
+        assert_eq!(t.dup_min(1, 0, false), Ok(4));
+        assert_eq!(t.get(0).unwrap_err(), Errno::EBADF);
+        // The number itself is what dup2 asks for.
+        assert_eq!(t.dup2(3, 0), Ok(0));
+        assert_eq!(t.dup3(3, 2, O_CLOEXEC), Ok(2));
+        assert_eq!(t.open_fds(), [0, 1, 2, 3, 4]);
     }
 
     #[test]

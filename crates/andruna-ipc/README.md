@@ -57,6 +57,7 @@ stays open.
 | ListPackageInfo | 0x0009 | `str` locale | PackageInfos (0x8009): `u32` count, PackageInfo each, sorted by package |
 | StartActivity | 0x000A | `str` package, `str` activity | Started (0x8003), as StartPackage |
 | ClearPackageData | 0x000B | `str` package, `bool` cache only | DataCleared (0x800B): `u64` bytes deleted. Cache only: the contents of `cache` and `code_cache` (credential and device protected) and the external cache; the app may run. Otherwise the app is stopped and its data directory emptied, its keystore keys and URI grants deleted, and the system server drops its notifications, alarms, jobs, shortcuts, pending intents and receivers (as on uninstall) |
+| ClickNotification | 0x00A0 | `str` package, `i32` notification id, `str` tag | Started (0x8003), as StartPackage; pid 0 when the package is yet to start (ADR 0187) |
 | WaitEvents | 0x0010 | `u64` epoch, `u64` after, `u32` timeout ms | Events (0x8010): `u64` epoch, `u64` next, `bool` missed, `u32` count, events |
 | GetMissingFunctions | 0x0011 | `str` package | MissingFunctions (0x8011): `u64` updated ms, `u32` count, (`str` name, `u64` calls) each, most-called first |
 | ReportMissingFunctions | 0x0012 | `u32` count, (`str` name, `u64` calls) each | Reported (0x8012) |
@@ -72,6 +73,9 @@ stays open.
 | CancelInstall | 0x0062 | `u64` install | InstallCancelNoted (0x8062): `bool` cancelling (false: it registers the package or has ended) |
 | GetInstallerSource | 0x0070 | `str` package | InstallerSource (0x8070): `u8` choice (0 the curated list decides, 1 on, 2 off), `bool` the curated list names the package with its signing certificate, `u64` version code, `str` signing certificate SHA-256 digests, comma-separated (ADR 0174) |
 | SetInstallerSource | 0x0071 | `str` package, `u8` choice | InstallerSource (0x8070), after the choice is kept and given to a running system server |
+| GetAppLinks | 0x0090 | `str` package | AppLinks (0x8090): `u8` choice (0 the user was not asked, 1 on, 2 off), `u32` count, (`str` URI scheme, `u8` state: 0 not registered, 1 registered, 2 another program's) each (ADR 0199) |
+| SetAppLinks | 0x0091 | `str` package, `u8` choice (1 or 2) | AppLinks (0x8090), after the choice is kept and the schemes are registered or removed; not from app processes |
+| OpenLink | 0x0092 | `str` package (empty: any), `str` URI | LinkOpened (0x8092): `str` package that got it; or empty, `u32` count, (`str` package, `str` label) each for the user to choose from. The URI is never logged; not from app processes |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag
@@ -81,7 +85,7 @@ such as `he-IL` or `en`; empty means sysd's UI language.
   `str` label, `u32` min SDK, `u32` target SDK, `str` signer SHA-256 (hex),
   `u8` signature scheme (1, 2, 3, 31), `strs` permissions, `strs` native
   ABIs, `str` selected ABI, `u64` installed version code (0 if none), `str`
-  icon PNG path.
+  icon PNG path, `strs` URI schemes of links that can open the app (ADR 0199).
 - Installed: `str` package, `u64` version code, `str` version name, `bool`
   updated, `u8` compile status (0 compiled, 1 no code, 2 compiler
   unavailable, 3 compile failed; the package is installed in all cases),
@@ -97,7 +101,7 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 12 InvalidSignature, 13 SignerMismatch, 14 IncompatibleAbi, 15 SdkTooNew,
 16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 19 EncryptedBundle,
 20 MixedPackages, 21 MixedSigners, 22 MissingBase, 23 Cancelled,
-24 UnknownInstall, 25 MissingSplits, 32 NotPermitted, 33 SystemPackage,
+24 UnknownInstall, 25 MissingSplits, 26 DuplicatePermission, 32 NotPermitted, 33 SystemPackage,
 48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
 Clients treat unknown codes as failures.
 
@@ -133,6 +137,7 @@ To keep parallel work from colliding:
 | 0x0040..=0x004F | location settings |
 | 0x0050..=0x005F | the launcher's starting window |
 | 0x0060..=0x006F | installs with progress and cancel |
+| 0x00A0..=0x00AF | what the user clicked in the shell (notifications) |
 
 Responses use the same number with the high bit set. Error codes 11..=31
 belong to the package manager, 32..=47 to the 0x0010 range, 48..=63 to
@@ -155,7 +160,7 @@ Each event: `u64` seq, `u64` time (ms since the Unix epoch), `u16` type,
 
 | Type | Event | Body |
 | --- | --- | --- |
-| 1 | NotificationPosted | `str` package, `i32` id, `str` tag, `str` channel, `str` title, `str` text |
+| 1 | NotificationPosted | `str` package, `i32` id, `str` tag, `str` channel, `str` title, `str` text, `u8` importance, `str` activity, `bytes` logo, `str` sub text, `bytes` picture, `u16` progress (thousandths; 0xFFFE busy, 0xFFFF none), `u8` alert once |
 | 2 | NotificationRemoved | `str` package, `i32` id, `str` tag |
 | 3 | AppCrashed | `str` package, `u32` pid, `u32` exit code, `str` reason |
 | 4 | MicrophoneInUse | `str` package, `u8` active (1: the app's first capture started, 0: its last one stopped) |

@@ -81,7 +81,6 @@ fn choreographer_frames_follow_the_monitor() {
         eprintln!("skipped: the compositor clock does not tick (no display)");
         return;
     };
-    drop(vs);
     let period_ns = ticks[0].period_ns;
 
     let (c, _events) = Compositor::start().expect("compositor");
@@ -150,6 +149,10 @@ fn choreographer_frames_follow_the_monitor() {
     let out_t = drain(Box::new(child.stdout.take().unwrap()));
     let err_t = drain(Box::new(child.stderr.take().unwrap()));
 
+    // The clock again while the app draws: it may tick slower then.
+    let during = vs.subscribe();
+    let during = std::thread::spawn(move || andruna_compositor::vsync::measure(&during, 240));
+
     // Content that changes every refresh while the app runs.
     let (_sid, handle) = c.create_surface(w, 0, Rect::new(0, 0, 640, 480)).unwrap();
     let device = create_device().expect("device");
@@ -172,6 +175,7 @@ fn choreographer_frames_follow_the_monitor() {
         std::thread::sleep(Duration::from_millis(4));
     };
     let total = t0.elapsed();
+    let clock = during.join().unwrap().map_or(clock, |(c, _)| c.max(clock));
     let out = out_t.join().unwrap();
     let err = err_t.join().unwrap();
     eprintln!("--- stdout\n{out}--- stderr\n{err}");

@@ -390,6 +390,30 @@ impl GoogleServices {
         self.state()
     }
 
+    /// Whether [`Self::begin_sign_in`] has a page to open.
+    pub fn can_sign_in(&self) -> bool {
+        self.driver
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+            && (self.hooks.identity)(&self.authenticator.package).is_some()
+    }
+
+    /// Whether a Google account is signed in.
+    pub fn has_account(&self) -> bool {
+        self.google_account().is_some()
+    }
+
+    /// [`Self::begin_sign_in`], or the sign-in that runs already, until it
+    /// ended (for an app that opened Android's "add an account" page).
+    pub fn sign_in_and_wait(&self) -> SignInOutcome {
+        let mut s = self.begin_sign_in();
+        while s.sign_in == SignInState::Running {
+            s = self.wait(s.seq, Duration::from_secs(60));
+        }
+        s.outcome
+    }
+
     /// Closes a running sign-in: it ends as cancelled.
     pub fn cancel_sign_in(&self) -> GoogleAccountState {
         let running =

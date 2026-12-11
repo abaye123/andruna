@@ -209,6 +209,7 @@ internal static class TestWire
                 Str(d.SelectedAbi);
                 U64(d.InstalledVersionCode);
                 Str(d.IconPngPath);
+                Strs(d.Links);
                 break;
             case SysdResponse.Installed { Value: var o }:
                 kind = SysdWire.Kind.Installed;
@@ -272,6 +273,14 @@ internal static class TestWire
                             var icon = n.Icon?.Bytes ?? [];
                             U32((uint)icon.Length);
                             body.AddRange(icon);
+                            Str(n.SubText);
+                            var picture = n.Picture?.Bytes ?? [];
+                            U32((uint)picture.Length);
+                            body.AddRange(picture);
+                            var progress = n.Progress is null ? 0xFFFF : n.Progress.Value is { } part ? (int)Math.Round(part * 1000) : 0xFFFE;
+                            body.Add((byte)progress);
+                            body.Add((byte)(progress >> 8));
+                            body.Add(n.AlertOnce ? (byte)1 : (byte)0);
                             break;
                         case SysdEvent.NotificationRemoved r:
                             type = SysdWire.EventType.NotificationRemoved;
@@ -407,6 +416,17 @@ internal static class TestWire
                 body.Add(src.Listed ? (byte)1 : (byte)0);
                 U64(src.VersionCode);
                 Str(src.Signers);
+                break;
+            case SysdResponse.AppLinks { Value: var links }:
+                kind = SysdWire.Kind.AppLinks;
+                body.Add((byte)links.Choice);
+                U32((uint)links.Links.Count);
+                foreach (var l in links.Links)
+                {
+                    Str(l.Scheme);
+                    body.Add((byte)l.State);
+                }
+
                 break;
             case SysdResponse.GoogleAccount { Value: var g }:
                 kind = SysdWire.Kind.GoogleAccount;
@@ -598,6 +618,8 @@ internal static class TestWire
             SysdWire.Kind.SetGoogleTier => new SysdRequest(kind) { Tier = (GoogleTier)payload[at++] },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
+            SysdWire.Kind.GetAppLinks => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetAppLinks => new SysdRequest(kind, Str()) { LinkChoice = (LinkChoice)payload[at++] },
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },
             SysdWire.Kind.ClearPackageData => new SysdRequest(kind, Str()) { CacheOnly = payload[at++] == 1 },
             SysdWire.Kind.ListPackageInfo => new SysdRequest(kind) { Locale = Str() },

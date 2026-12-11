@@ -118,6 +118,21 @@ pub fn host_symbol_names() -> Vec<&'static str> {
     }
 }
 
+/// Functions of library `soname` the translator overrides though they are
+/// not in the global scope: the loader passes their addresses with
+/// [`set_host_symbols`] when it loads the library.
+pub fn library_symbol_names(soname: &str) -> Vec<&'static str> {
+    #[cfg(xlate_jit)]
+    {
+        overrides::library_names(soname)
+    }
+    #[cfg(not(xlate_jit))]
+    {
+        let _ = soname;
+        Vec::new()
+    }
+}
+
 /// The addresses of host symbols (see [`host_symbol_names`]).
 pub fn set_host_symbols(symbols: &[(&str, u64)]) {
     #[cfg(xlate_jit)]

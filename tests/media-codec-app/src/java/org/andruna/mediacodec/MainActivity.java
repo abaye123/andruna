@@ -192,6 +192,11 @@ public class MainActivity extends Activity {
             }
         }
         c.stop();
+        // A stopped codec is configured and started again.
+        c.configure(format, null, null, 0);
+        c.start();
+        report("codec again " + (c.dequeueInputBuffer(1000000) >= 0));
+        c.stop();
         c.release();
         ex.release();
         report("video frames " + frames + " first " + first + " last " + last + " times "

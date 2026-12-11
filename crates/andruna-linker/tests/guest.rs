@@ -330,3 +330,48 @@ fn namespaces_on_bionic() {
         "exit {code}\nstdout:\n{so}\nstderr:\n{se}"
     );
 }
+
+/// The options of `android_dlopen_ext` (ADR 0198): a library by descriptor
+/// and offset from an archive and from memory, at an address its caller
+/// reserved, and its RELRO pages shared through a file.
+#[test]
+fn dlopen_ext_options_on_bionic() {
+    let Some(exe) = object(arch(), "dlext_test") else {
+        return;
+    };
+    let built = exe.parent().unwrap().to_path_buf();
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dlext");
+    let _ = std::fs::remove_dir_all(&root);
+    let lib = root.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    for n in ["libdlext.so", "libnsdep.so"] {
+        std::fs::copy(built.join(n), lib.join(n)).unwrap();
+    }
+    let data = std::fs::read(built.join("libdlext.so")).unwrap();
+    let zip = stored_zip(&[("pad.txt", vec![b'x'; 5000]), ("lib/libdlext.so", data)]);
+    let offset = (4096..zip.len())
+        .step_by(4096)
+        .find(|&i| zip[i..].starts_with(b"\x7fELF"))
+        .unwrap();
+    std::fs::write(root.join("app.apk"), zip).unwrap();
+    let g = guest_dir(arch());
+    let out = Command::new(env!("CARGO_BIN_EXE_andruna-elf"))
+        .args(["run", "--root"])
+        .arg(&root)
+        .arg(&exe)
+        .args(["/lib/libdlext.so", "/app.apk"])
+        .arg(offset.to_string())
+        .arg("/tmp/relro")
+        .env("ANDRUNA_LIB_PATH", lib_dirs(&g))
+        .output()
+        .expect("spawn andruna-elf");
+    let (so, se) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.status.code() == Some(0) && so.contains("dlext_test passed"),
+        "exit {:?}\nstdout:\n{so}\nstderr:\n{se}",
+        out.status.code()
+    );
+}

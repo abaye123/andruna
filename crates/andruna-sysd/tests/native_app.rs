@@ -282,9 +282,31 @@ fn native_libraries_jni_and_native_activity() {
         isa: "arm64",
         set,
     });
+    // The same mapped from the APK or its ABI split: how a browser's
+    // libraries come.
+    let arm64_mapped = [
+        (
+            Set::Whole,
+            "/data/app/org.andruna.nativeapp.arm64.mapped/base.apk!/lib/arm64-v8a/libnativetest.so",
+        ),
+        (
+            Set::Split,
+            "/data/app/org.andruna.nativeapp.arm64.mapped/split_config.arm64_v8a.apk!/lib/arm64-v8a/libnativetest.so",
+        ),
+    ]
+    .map(|(set, path)| Case {
+        apk: "native-arm64-mapped.apk",
+        package: "org.andruna.nativeapp.arm64.mapped",
+        path,
+        extracted: false,
+        abi: "arm64-v8a",
+        isa: "arm64",
+        set,
+    });
+    let arm64 = arm64.iter().chain(&arm64_mapped);
     let cases: Vec<&Case> = cases
         .iter()
-        .chain(arm64.iter().filter(|_| cfg!(target_arch = "x86_64")))
+        .chain(arm64.filter(|_| cfg!(target_arch = "x86_64")))
         .filter(|c| std::env::var("ANDRUNA_NATIVE_APP_ONLY").map_or(true, |only| only == c.name()))
         .collect();
     // One log for the process (the logger is set up once); each case has
@@ -423,6 +445,10 @@ fn run_case(
     let t = Instant::now();
     let from = log_len(log_file);
     supervisor.start(case.package).expect("start");
+    let descriptor = format!(
+        "native-app: ndk dlopen_ext descriptor in apk {} value 7",
+        i32::from(!case.extracted)
+    );
     let want_exact = [
         "native-app: JNI_OnLoad",
         "native-app: loaded",
@@ -442,6 +468,29 @@ fn run_case(
         // check stays a NullPointerException.
         "native-app: segv handler installed 0",
         "native-app: null check threw NullPointerException",
+        // The NDK's media library (libmediandk.so, ADR 0198): the clip's 30
+        // frames into memory and into an AImageReader, its tone in callback
+        // mode, and Android's errors for what is not there.
+        "native-app: ndk formats ok",
+        "native-app: ndk extractor 0 tracks 2",
+        "native-app: ndk video frames 30 right 30 size 160x120 end 1",
+        "native-app: ndk images frames 30 right 30 size 160x120 end 1",
+        "native-app: ndk images announced 30",
+        "native-app: ndk audio callbacks 0 done 1 errors 0 formats 1 samples ok",
+        "native-app: ndk data source closed 1",
+        "native-app: ndk codec info 0 video/avc sizes ok",
+        "native-app: ndk unavailable muxer 1 encoder 0 drm 0 session 1 crypto 0",
+        // libandroid's shared memory, and its functions on services this
+        // system does not have; libsync and libamidi.
+        "native-app: ndk shared memory size 8192 prot 0 write 0 read 42 java 4096 file 0",
+        "native-app: ndk thermal 0 listener 0 1 told 0 headroom unknown",
+        "native-app: ndk hints manager 1 session 0 rate -1 cpu headroom 1",
+        "native-app: ndk network bound 0 0 any 0 wrong -1 1 absent -1 1",
+        "native-app: ndk obb 0 sync 0 midi 1",
+        // android_dlopen_ext: from the library's file or the APK by
+        // descriptor and offset, and into a reserved address range.
+        descriptor.as_str(),
+        "native-app: ndk dlopen_ext value 7 inside 1 relro 1",
         "native-app: checks done",
         "native-activity: asset hello from the assets (22 bytes)",
         "native-activity: onStart",

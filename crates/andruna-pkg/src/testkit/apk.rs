@@ -8,7 +8,9 @@ use super::arscw::{TableBuilder, Val};
 use super::axmlw::{XmlAttr, XmlElement, XmlValue, write_xml};
 use super::sign::{SignConfig, sign};
 use super::zipw::ZipEntry;
-use crate::manifest::{ACTION_MAIN, CATEGORY_LAUNCHER, attr};
+use crate::manifest::{
+    ACTION_MAIN, ACTION_VIEW, CATEGORY_BROWSABLE, CATEGORY_DEFAULT, CATEGORY_LAUNCHER, attr,
+};
 
 /// The launcher icon of a test APK.
 #[derive(Clone, Debug)]
@@ -31,6 +33,8 @@ pub struct ActivitySpec {
     pub name: String,
     pub launcher: bool,
     pub enabled: bool,
+    /// URI schemes of a BROWSABLE VIEW filter; with any, it is exported.
+    pub schemes: Vec<String>,
 }
 
 impl ActivitySpec {
@@ -39,6 +43,14 @@ impl ActivitySpec {
             name: name.into(),
             launcher: true,
             enabled: true,
+            schemes: Vec::new(),
+        }
+    }
+    /// An exported activity a browser may open with links of `schemes`.
+    pub fn links(name: &str, schemes: &[&str]) -> Self {
+        Self {
+            schemes: schemes.iter().map(|s| s.to_string()).collect(),
+            ..Self::plain(name)
         }
     }
     pub fn plain(name: &str) -> Self {
@@ -46,6 +58,7 @@ impl ActivitySpec {
             name: name.into(),
             launcher: false,
             enabled: true,
+            schemes: Vec::new(),
         }
     }
 }
@@ -62,6 +75,9 @@ pub struct ApkSpec {
     pub icon: IconSpec,
     pub activities: Vec<ActivitySpec>,
     pub permissions: Vec<String>,
+    /// `<permission>` elements: name, protection level, and the digests of
+    /// `android:knownCerts` (a string array resource; none: no attribute).
+    pub declared: Vec<(String, u32, Vec<String>)>,
     /// `lib/<abi>/libtest.so` for each ABI.
     pub native_abis: Vec<String>,
     pub extract_native_libs: bool,
@@ -100,6 +116,7 @@ impl ApkSpec {
             },
             activities: vec![ActivitySpec::launcher(".MainActivity")],
             permissions: vec!["android.permission.INTERNET".into()],
+            declared: Vec::new(),
             native_abis: Vec::new(),
             extract_native_libs: true,
             dex: None,
@@ -123,10 +140,11 @@ impl ApkSpec {
         s.icon = IconSpec::None;
         s.activities = Vec::new();
         s.permissions = Vec::new();
+        s.declared = Vec::new();
         s
     }
 
-    fn manifest(&self, label: Option<u32>, icon: Option<u32>) -> Vec<u8> {
+    fn manifest(&self, label: Option<u32>, icon: Option<u32>, certs: &[Option<u32>]) -> Vec<u8> {
         let mut m = XmlElement::new("manifest")
             .attr(XmlAttr::plain_str("package", &self.package))
             .attr(XmlAttr::android_int(
@@ -178,6 +196,19 @@ impl ApkSpec {
                 )),
             );
         }
+        for ((name, level, _), certs) in self.declared.iter().zip(certs) {
+            let mut p = XmlElement::new("permission")
+                .attr(XmlAttr::android_str("name", attr::NAME, name))
+                .attr(XmlAttr::android_int(
+                    "protectionLevel",
+                    attr::PROTECTION_LEVEL,
+                    *level,
+                ));
+            if let Some(id) = certs {
+                p = p.attr(XmlAttr::android_ref("knownCerts", attr::KNOWN_CERTS, *id));
+            }
+            m = m.child(p);
+        }
         let mut app = XmlElement::new("application")
             .attr(XmlAttr::android_bool(
                 "hasCode",
@@ -219,7 +250,7 @@ impl ApkSpec {
                 .attr(XmlAttr::android_bool(
                     "exported",
                     attr::EXPORTED,
-                    a.launcher,
+                    a.launcher || !a.schemes.is_empty(),
                 ))
                 .attr(XmlAttr::android(
                     "enabled",
@@ -240,6 +271,23 @@ impl ApkSpec {
                             CATEGORY_LAUNCHER,
                         ))),
                 );
+            }
+            if !a.schemes.is_empty() {
+                let named = |tag: &str, v: &str| {
+                    XmlElement::new(tag).attr(XmlAttr::android_str("name", attr::NAME, v))
+                };
+                let mut f = XmlElement::new("intent-filter")
+                    .child(named("action", ACTION_VIEW))
+                    .child(named("category", CATEGORY_DEFAULT))
+                    .child(named("category", CATEGORY_BROWSABLE));
+                for s in &a.schemes {
+                    f = f.child(XmlElement::new("data").attr(XmlAttr::android_str(
+                        "scheme",
+                        attr::SCHEME,
+                        s,
+                    )));
+                }
+                el = el.child(f);
             }
             app = app.child(el);
         }
@@ -358,14 +406,27 @@ impl ApkSpec {
                 ))
             }
         };
+        let certs: Vec<Option<u32>> = self
+            .declared
+            .iter()
+            .enumerate()
+            .map(|(i, (_, _, certs))| {
+                let items: Vec<(u32, Val)> = (0x0200_0000u32..)
+                    .zip(certs)
+                    .map(|(n, c)| (n, Val::Str(c.clone())))
+                    .collect();
+                (!items.is_empty())
+                    .then(|| t.add_bag("array", &format!("certs{i}"), &[("", 0, &items)]))
+            })
+            .collect();
         let mut out = vec![ZipEntry::deflated(
             "AndroidManifest.xml",
-            self.manifest(label, icon),
+            self.manifest(label, icon, &certs),
         )];
         if let Some(dex) = &self.dex {
             out.push(ZipEntry::deflated("classes.dex", dex.clone()));
         }
-        if label.is_some() || icon.is_some() {
+        if label.is_some() || icon.is_some() || certs.iter().any(Option::is_some) {
             let arsc = ZipEntry::stored("resources.arsc", t.build()).align(4);
             out.push(if self.compress_resources {
                 ZipEntry::deflated("resources.arsc", arsc.data)

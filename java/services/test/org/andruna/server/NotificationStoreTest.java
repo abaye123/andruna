@@ -1,0 +1,93 @@
+package org.andruna.server;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Host test of {@link NotificationStore} and {@link NotificationText}; its
+ * files go to the directory given. Exits 1 on a failure.
+ */
+public final class NotificationStoreTest {
+    private static int sFailures;
+
+    private static void check(boolean ok, String what) {
+        if (!ok) {
+            sFailures++;
+            System.out.println("FAIL " + what);
+        }
+    }
+
+    private static void store(Path dir) throws Exception {
+        Path file = dir.resolve("notifications.bin");
+        Files.createDirectories(dir);
+        Files.deleteIfExists(file);
+        NotificationStore s = new NotificationStore(file.toFile());
+        check(s.load().isEmpty(), "nothing kept yet");
+        Map<String, NotificationStore.App> apps = new LinkedHashMap<>();
+        NotificationStore.App a = new NotificationStore.App();
+        a.delegate = "com.example.push";
+        a.channels.add(new byte[] {1, 2, 3});
+        a.channels.add(new byte[0]);
+        a.groups.add(new byte[] {4});
+        a.shown.add(new NotificationStore.Shown(null, -7, "messages", false));
+        a.shown.add(new NotificationStore.Shown("תג", 8, null, true));
+        apps.put("com.example.chat", a);
+        apps.put("com.example.empty", new NotificationStore.App());
+        s.save(() -> apps);
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+        // Over an older file, as at every later change.
+        s.save(() -> apps);
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+        Map<String, NotificationStore.App> back =
+                new NotificationStore(file.toFile()).load();
+        check(back.keySet().equals(java.util.Set.of("com.example.chat")), "an empty one is left out");
+        NotificationStore.App b = back.get("com.example.chat");
+        check("com.example.push".equals(b.delegate), "delegate");
+        check(b.channels.size() == 2 && Arrays.equals(b.channels.get(0), new byte[] {1, 2, 3})
+                && b.channels.get(1).length == 0, "channels");
+        check(b.groups.size() == 1, "groups");
+        NotificationStore.Shown first = b.shown.get(0);
+        NotificationStore.Shown second = b.shown.get(1);
+        check(first.tag == null && first.id == -7 && "messages".equals(first.channel)
+                && !first.ongoing, "a shown notification without a tag");
+        check("תג".equals(second.tag) && second.channel == null && second.ongoing, "an ongoing one");
+        byte[] bytes = Files.readAllBytes(file);
+        // The new file alone, as after a save cut between its two steps.
+        Files.move(file, dir.resolve("notifications.bin.new"));
+        check(s.load().size() == 1, "the new file stands in");
+        Files.delete(dir.resolve("notifications.bin.new"));
+        for (int cut : new int[] {0, 6, bytes.length - 1}) {
+            Files.write(file, Arrays.copyOf(bytes, cut));
+            check(s.load().isEmpty(), "cut at " + cut);
+        }
+    }
+
+    private static void text() {
+        check(NotificationText.body("short", "the whole text", null, null).equals("the whole text"),
+                "big text");
+        check(NotificationText.body("2 new", null, new CharSequence[] {"a", null, "", "b"}, null)
+                .equals("a\nb"), "inbox lines");
+        check(NotificationText.body("text", "", new CharSequence[0], "ticker").equals("text"), "text");
+        check(NotificationText.body(null, null, null, "ticker").equals("ticker"), "ticker");
+        check(NotificationText.body(null, null, null, null).isEmpty(), "nothing");
+        check(NotificationText.progress(0, 0, false) == null, "no progress");
+        check("busy".equals(NotificationText.progress(0, 0, true)), "indeterminate");
+        check("425".equals(NotificationText.progress(17, 40, false)), "17 of 40");
+        check("1000".equals(NotificationText.progress(90, 40, false)), "past the end");
+        check("0".equals(NotificationText.progress(-1, 40, false)), "before the start");
+        check("999".equals(NotificationText.progress(Integer.MAX_VALUE - 1, Integer.MAX_VALUE, false)),
+                "no overflow, and not done before it is");
+    }
+
+    public static void main(String[] args) throws Exception {
+        store(Path.of(args[0]));
+        text();
+        System.out.println("notification store and text, " + sFailures + " failures");
+        if (sFailures != 0) {
+            System.exit(1);
+        }
+    }
+}

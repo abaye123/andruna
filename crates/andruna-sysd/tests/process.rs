@@ -98,7 +98,8 @@ fn second_instance_exits_and_first_keeps_serving() {
 fn exits_when_idle() {
     let inst = Instance::new("idle");
     let mut sysd = inst.spawn(300);
-    {
+    // Read before the client disconnects: the idle time starts no earlier.
+    let t = {
         // A connected client keeps it alive past the idle timeout.
         let mut c = Client::connect(&inst.endpoint(), Duration::from_secs(10)).unwrap();
         std::thread::sleep(Duration::from_millis(700));
@@ -107,8 +108,8 @@ fn exits_when_idle() {
             Response::Pong { .. }
         ));
         assert!(sysd.try_wait().unwrap().is_none());
-    }
-    let t = Instant::now();
+        Instant::now()
+    };
     assert_eq!(
         wait_exit(&mut sysd, Duration::from_secs(10)),
         Some(andruna_sysd::EXIT_OK)

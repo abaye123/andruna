@@ -22,8 +22,11 @@ window, through `ISystemMediaTransportControlsInterop::GetForWindow`.
   - the title, artist and album;
   - the artwork, as a PNG of at most 128 px (`media-session`,
     `media-art` and `media-session-end` lines).
-- **What Windows shows.** sysd shows this on the SMTC of the package's task
-  window:
+- **What Windows shows.** sysd shows this on the SMTC of a window of its own
+  that is never shown, one per package, with the package's AppUserModelID
+  (amended 2026-12-11: it was the task window, which belongs to the app's
+  process since ADR 0172, and Windows gives a process controls only for its
+  own windows):
   - **Playback status.** Playing (also fast forwarding and rewinding),
     paused, stopped or changing.
   - **Buttons.** Enabled from the actions: play and pause (also from
@@ -51,5 +54,5 @@ window, through `ISystemMediaTransportControlsInterop::GetForWindow`.
   playback goes on. Windows advances it from the playing status.
 - **Not handled yet.** Seeking from Windows' timeline, shuffle and repeat,
   and the queue.
-- **Without a task window.** A session of a package with no task window
-  (a background service) is kept and shown once the package has a window.
+- **Without a task window.** A session of a package that plays in the
+  background is shown as any other.

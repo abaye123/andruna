@@ -94,6 +94,7 @@ pub mod app_input;
 pub mod app_surface;
 pub mod broker;
 mod hardened;
+mod placements;
 pub mod settings;
 mod starting;
 pub mod window_state;
@@ -104,6 +105,12 @@ use andruna_ipc::window::{self as proto, FromApp, ToApp};
 use broker::{APP_MAIN_SURFACE, AppLink, Broker, Effect, Win32, to_proto};
 pub use settings::{WindowOpening, WindowOwner, WindowSettings, WindowSizeChoices};
 pub use window_state::TaskWindowState;
+
+/// How long forgetting an app's window settings waits for its window.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long sysd's end waits for placements on their way to disk.
+const PLACEMENTS_WAIT: Duration = Duration::from_secs(5);
 
 /// What a task window shows.
 #[derive(Clone, Debug, Default)]
@@ -357,6 +364,7 @@ pub struct WindowManager {
     /// Window size settings (`None`: the compositor's defaults, nothing
     /// remembered).
     window_settings: Mutex<Option<WindowSettings>>,
+    placements: placements::Placements,
     on_location_choice: Mutex<Option<Arc<LocationChoiceHandler>>>,
     /// Starting windows offered by launchers for the next task window of
     /// a package (ADR 0165).
@@ -430,6 +438,7 @@ impl WindowManager {
             toasts: Mutex::new(None),
             toast_monitors: Mutex::new(HashMap::new()),
             window_settings: Mutex::new(None),
+            placements: Default::default(),
             on_location_choice: Mutex::new(None),
             starting: Mutex::new(HashMap::new()),
             title_bar: Mutex::new(TitleBarSetting {
@@ -586,6 +595,41 @@ impl WindowManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Forgets `package`'s window settings ([`WindowSettings::forget`]): it
+    /// was uninstalled with its data. Its process has ended, but perhaps not
+    /// its window yet, which saves its placement when it closes.
+    pub fn forget_settings(&self, package: &str) -> io::Result<()> {
+        let Some(s) = self.window_settings() else {
+            return Ok(());
+        };
+        let windows = self.windows_of(package);
+        self.close_package(package, None);
+        for w in windows {
+            if !self.wait_closed(w, CLOSE_WAIT) {
+                warn!("window_not_closed", package = package, window = w.0);
+            }
+        }
+        self.placements.forget(package);
+        s.forget(package)
+    }
+
+    /// How `package`'s next window opens.
+    fn opening(&self, package: &str) -> WindowOpening {
+        let Some(s) = self.window_settings() else {
+            return WindowOpening {
+                preset: Default::default(),
+                placement: None,
+            };
+        };
+        // Asked first: what is written meanwhile is on disk then.
+        let unwritten = self.placements.unwritten(package);
+        let mut o = s.opening(package);
+        if unwritten.is_some() && s.choices().remember {
+            o.placement = unwritten;
+        }
+        o
     }
 
     /// Who hears about layout changes and closed windows of tasks whose
@@ -801,13 +845,7 @@ impl WindowManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&spec.package);
-        let opening = self
-            .window_settings()
-            .map(|s| s.opening(&spec.package))
-            .unwrap_or(WindowOpening {
-                preset: Default::default(),
-                placement: None,
-            });
+        let opening = self.opening(&spec.package);
         // The theme's color until the app reports its own (ADR 0166).
         let app_color = if andruna_compositor::sys::win::apps_use_dark_theme() {
             spec.caption_dark
@@ -1329,6 +1367,14 @@ impl WindowManager {
         }
     }
 
+    /// Takes the toasts of `package` away before their time.
+    pub fn cancel_toast(&self, package: &str) {
+        let g = self.toasts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = g.as_ref() {
+            p.remove_package(package);
+        }
+    }
+
     /// Where a toast of `package` goes now.
     fn toast_anchor(&self, package: &str) -> Anchor {
         let hwnd = self.window_of(package).and_then(|w| self.native_window(w));
@@ -1436,6 +1482,9 @@ impl WindowManager {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         drop(c);
+        if !self.placements.flush(PLACEMENTS_WAIT) {
+            warn!("window_placements_not_written");
+        }
     }
 
     fn handle(&self, e: Event) {
@@ -1531,18 +1580,7 @@ impl WindowManager {
             Event::Placement { window, placement } => {
                 let package = self.state().tasks.get(&window).map(|t| t.package.clone());
                 if let (Some(package), Some(s)) = (package, self.window_settings()) {
-                    match s.remember(&package, &placement) {
-                        Ok(true) => info!(
-                            "window_placement_saved",
-                            package = package,
-                            left = placement.left,
-                            top = placement.top,
-                            width_dip = placement.width_dip,
-                            height_dip = placement.height_dip
-                        ),
-                        Ok(false) => {}
-                        Err(e) => warn!("window_placement_failed", package = package, error = e),
-                    }
+                    self.placements.save(s, &package, placement);
                 }
             }
             Event::LocationIndicator { window } => {
@@ -1746,13 +1784,7 @@ impl WindowManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&spec.package);
-        let opening = self
-            .window_settings()
-            .map(|s| s.opening(&spec.package))
-            .unwrap_or(WindowOpening {
-                preset: Default::default(),
-                placement: None,
-            });
+        let opening = self.opening(&spec.package);
         let app_color = if andruna_compositor::sys::win::apps_use_dark_theme() {
             spec.caption_dark
         } else {
@@ -1974,6 +2006,14 @@ impl WindowManager {
     /// window was cut off: the wiring ends its channel.
     pub fn app_message(&self, window: WindowId, m: FromApp) -> bool {
         let created = matches!(m, FromApp::Created { .. });
+        loop {
+            let pace = self.state().broker.pace(window, Instant::now());
+            match pace {
+                broker::Pace::Now => break,
+                // This thread reads nothing else of the window meanwhile.
+                broker::Pace::After(d) => std::thread::sleep(d),
+            }
+        }
         let o = self
             .state()
             .broker
@@ -2087,20 +2127,7 @@ impl WindowManager {
                 }
                 Effect::SavePlacement(p) => {
                     if let Some(s) = self.window_settings() {
-                        match s.remember(&package, &p) {
-                            Ok(true) => info!(
-                                "window_placement_saved",
-                                package = package,
-                                left = p.left,
-                                top = p.top,
-                                width_dip = p.width_dip,
-                                height_dip = p.height_dip
-                            ),
-                            Ok(false) => {}
-                            Err(e) => {
-                                warn!("window_placement_failed", package = package, error = e)
-                            }
-                        }
+                        self.placements.save(s, &package, p);
                     }
                 }
                 Effect::Gone { pid, announced } => {
@@ -2482,6 +2509,7 @@ mod tests {
                 height_dip: 915
             })
         ));
+        assert!(wm.placements.flush(Duration::from_secs(10)));
         let s = WindowSettings::new(dir.clone());
         assert_eq!(s.saved("org.example.notes").map(|p| p.left), Some(10));
 
@@ -2517,6 +2545,56 @@ mod tests {
         assert!(link2.take().is_empty());
         wm.close_package("org.example.evil", None);
         assert_eq!(wm.count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app is uninstalled while its window still closes: the placement
+    /// the window saves then does not bring the file back.
+    #[test]
+    fn forgotten_settings_stay_forgotten() {
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("andruna-wm-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("window-settings.txt"),
+            "window_owner=app\napp.org.example.notes=large\n",
+        )
+        .unwrap();
+        let s = WindowSettings::new(dir.clone());
+        let wm = WindowManager::new();
+        wm.set_window_settings(Some(s.clone()));
+        let w = wm
+            .open_task(&TaskSpec {
+                package: "org.example.notes".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .window;
+        wm.connect(w, Arc::new(ScriptedLink::default())).unwrap();
+        let own = crate::sys::TestWindow::new().unwrap();
+        assert!(wm.app_message(w, FromApp::Created { hwnd: own.0 as u64 }));
+        wm.attach_app_process(w, std::process::id()).unwrap();
+        assert!(wm.app_message(w, b::configuration(0)));
+        // The first is saved at once, the second when the window closes.
+        for left in [10, 20] {
+            assert!(wm.app_message(
+                w,
+                FromApp::Placement(proto::Placement {
+                    left,
+                    top: 20,
+                    width_dip: 412,
+                    height_dip: 915
+                })
+            ));
+        }
+        wm.forget_settings("org.example.notes").unwrap();
+        assert_eq!(wm.window_of("org.example.notes"), None);
+        assert!(wm.placements.flush(Duration::from_secs(10)));
+        assert_eq!(s.saved("org.example.notes"), None);
+        assert!(s.choices().apps.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

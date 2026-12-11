@@ -79,6 +79,9 @@ pub struct SigningDetails {
 
 /// Capability flag: the newer signer may take over the installed data.
 pub const CAP_INSTALLED_DATA: u32 = 1;
+/// Capability flag: the older signer still gets the newer one's
+/// `signature` permissions.
+pub const CAP_PERMISSION: u32 = 4;
 
 impl SigningDetails {
     /// Whether a package signed as `self` may update one installed with
@@ -97,6 +100,54 @@ impl SigningDetails {
         self.lineage
             .iter()
             .any(|e| e.cert_sha256 == old.signers[0] && e.flags & CAP_INSTALLED_DATA != 0)
+    }
+
+    /// The certificates before the current one.
+    fn past(&self) -> &[LineageEntry] {
+        self.lineage.split_last().map_or(&[], |(_, past)| past)
+    }
+
+    /// Whether `other`'s current signer is this package's, or an older one
+    /// it gave the capability `flag` (Android's
+    /// `SigningDetails.checkCapability`).
+    pub fn check_capability(&self, other: &SigningDetails, flag: u32) -> bool {
+        if self.signers.len() != 1 || other.signers.len() != 1 {
+            return !self.signers.is_empty() && self.signers == other.signers;
+        }
+        self.signers == other.signers
+            || self
+                .past()
+                .iter()
+                .any(|e| e.cert_sha256 == other.signers[0] && e.flags & flag != 0)
+    }
+
+    /// Whether `other` is signed by this package's certificate now or was
+    /// before it rotated, or shares an older certificate this package gave
+    /// the capability `flag` (Android's
+    /// `SigningDetails.hasCommonSignerWithCapability`).
+    pub fn has_common_signer(&self, other: &SigningDetails, flag: u32) -> bool {
+        if self.signers.len() != 1 || other.signers.len() != 1 {
+            return !self.signers.is_empty() && self.signers == other.signers;
+        }
+        let theirs = |cert: &str| {
+            other.signers[0] == cert || other.past().iter().any(|e| e.cert_sha256 == cert)
+        };
+        theirs(&self.signers[0])
+            || self
+                .past()
+                .iter()
+                .any(|e| e.flags & flag != 0 && theirs(&e.cert_sha256))
+    }
+
+    /// Whether the package is signed by certificates of `known` (SHA-256,
+    /// lowercase hex): every signer, or for a single signer an older one
+    /// too (Android's `SigningDetails.hasAncestorOrSelfWithDigest`).
+    pub fn is_signed_by_known(&self, known: &[String]) -> bool {
+        if self.signers.is_empty() || known.is_empty() {
+            return false;
+        }
+        self.signers.iter().all(|s| known.contains(s))
+            || self.signers.len() == 1 && self.past().iter().any(|e| known.contains(&e.cert_sha256))
     }
 }
 

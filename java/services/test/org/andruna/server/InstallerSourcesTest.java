@@ -23,6 +23,11 @@ public final class InstallerSourcesTest {
         }
     }
 
+    /** Has the writer bring the files up to date. */
+    private static void written() {
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+    }
+
     public static void main(String[] args) throws Exception {
         File dir = args.length > 0 ? new File(args[0])
                 : Files.createTempDirectory("installer-sources").toFile();
@@ -36,6 +41,7 @@ public final class InstallerSourcesTest {
         check(s.applies("com.example.bank", List.of(CERT)), "on applies");
         check(s.applies("com.example.bank", List.of()), "the user's on needs no certificate");
 
+        written();
         InstallerSources again = new InstallerSources(file);
         check(again.applies("com.example.bank", List.of(CERT)), "survives a restart");
 
@@ -52,6 +58,7 @@ public final class InstallerSourcesTest {
         // The user can turn it off, also for an app on the list.
         check(again.set("com.example.shop", InstallerSources.OFF), "off over the list");
         check(!again.applies("com.example.shop", List.of(CERT)), "the user's off wins");
+        written();
         InstallerSources third = new InstallerSources(file);
         third.addListEntry("com.example.shop", CERT);
         check(!third.applies("com.example.shop", List.of(CERT)), "off survives a restart");
@@ -61,8 +68,10 @@ public final class InstallerSourcesTest {
         // Uninstall forgets the choice.
         check(third.forgetPackage("com.example.bank"), "uninstall forgets");
         check(!third.forgetPackage("com.example.bank"), "nothing left to forget");
+        written();
         check(!new InstallerSources(file).applies("com.example.bank", List.of(CERT)),
                 "forgotten on disk");
+        written();
         check(!new File(file.getPath() + ".new").exists(), "no temporary file left");
 
         boolean threw = false;
@@ -73,11 +82,15 @@ public final class InstallerSourcesTest {
         }
         check(threw, "an unknown choice is refused");
 
+        written();
         Files.writeString(file.toPath(), "something else\ncom.example.x on\n");
+        written();
         check(!new InstallerSources(file).applies("com.example.x", List.of()),
                 "a file without the header is ignored");
+        written();
         Files.writeString(file.toPath(),
                 "andruna-installer-sources 1\nbad on\ncom.example.y maybe\ncom.example.z on\n");
+        written();
         InstallerSources damaged = new InstallerSources(file);
         check(damaged.applies("com.example.z", List.of()), "good lines are kept");
         check(damaged.choice("com.example.y") == InstallerSources.FOLLOW_LIST,

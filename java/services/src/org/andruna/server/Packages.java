@@ -275,6 +275,11 @@ public final class Packages {
         mUnsigned.remove(name);
     }
 
+    /** Waits until every installed package is known; before, {@link #uid} has some missing. */
+    void awaitKnown() {
+        mControl.awaitPackages();
+    }
+
     /**
      * Identifies the state of {@code name}'s APKs (their names, sizes and
      * times); null when there are none.
@@ -523,6 +528,39 @@ public final class Packages {
             }
         }
         return null;
+    }
+
+    /**
+     * The activity of {@code pkg} a link from outside Android may start
+     * (ADR 0199), or null: enabled, exported, without a permission, with a
+     * filter for {@code ACTION_VIEW} of {@code uri} that has
+     * {@code CATEGORY_BROWSABLE} and {@code CATEGORY_DEFAULT}. Of several
+     * the one whose filter says most about the URI, then the first in the
+     * manifest. An alias starts its target; the alias's attributes decide.
+     */
+    ActivityInfo linkActivity(String pkg, android.net.Uri uri) {
+        PackageParser.Package p = get(pkg);
+        if (p == null) {
+            return null;
+        }
+        java.util.Set<String> categories = java.util.Set.of(Intent.CATEGORY_BROWSABLE,
+                Intent.CATEGORY_DEFAULT);
+        String best = null;
+        int bestMatch = -1;
+        for (PackageParser.Activity a : p.activities) {
+            if (!a.info.exported || a.info.permission != null || !enabled(pkg, a.info, 0)) {
+                continue;
+            }
+            for (PackageParser.ActivityIntentInfo f : a.intents) {
+                int match = f.match(Intent.ACTION_VIEW, null, uri.getScheme(), uri, categories,
+                        TAG);
+                if (match > bestMatch) {
+                    best = a.info.name;
+                    bestMatch = match;
+                }
+            }
+        }
+        return best != null ? target(activityInfo(new ComponentName(pkg, best), 0)) : null;
     }
 
     /** The activity an alias names, or {@code info} itself. */

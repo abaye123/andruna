@@ -25,8 +25,17 @@ use std::sync::Mutex;
 
 use crate::object::Object;
 
-/// Registered tables by image base, for `RtlDeleteFunctionTable`.
-static TABLES: Mutex<Option<HashMap<u64, usize>>> = Mutex::new(None);
+/// A registered table, for `RtlDeleteFunctionTable`.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+struct Table {
+    at: usize,
+    /// The mapping that holds it, when it is not part of the image's own
+    /// reservation.
+    own: Option<(usize, usize)>,
+}
+
+/// Registered tables by image base.
+static TABLES: Mutex<Option<HashMap<u64, Table>>> = Mutex::new(None);
 
 #[cfg(not(target_arch = "x86_64"))]
 pub fn register(_o: &Object) -> Result<usize, String> {
@@ -50,7 +59,10 @@ pub fn unregister(o: &Object) {
             IMAGE_RUNTIME_FUNCTION_ENTRY, RtlDeleteFunctionTable,
         };
         // SAFETY: a table registered by `register` that is still mapped.
-        let _ = unsafe { RtlDeleteFunctionTable(t as *const IMAGE_RUNTIME_FUNCTION_ENTRY) };
+        let _ = unsafe { RtlDeleteFunctionTable(t.at as *const IMAGE_RUNTIME_FUNCTION_ENTRY) };
+        if let Some((a, len)) = t.own {
+            let _ = andruna_lx::mem::munmap(a, len);
+        }
     }
     #[cfg(not(target_arch = "x86_64"))]
     let _ = t;
@@ -491,21 +503,14 @@ mod x64 {
         // reserved UNWIND_SPACE after the image for it.
         let total: usize = infos.iter().map(|i| i.len() + 4).sum::<usize>() + entries.len() * 12;
         let total = (total + 4095) & !4095;
-        if total as u64 > UNWIND_SPACE {
+        let own = o.image.mapped_by_caller;
+        let at = if own {
+            map_above(base, size, total)
+        } else if total as u64 > UNWIND_SPACE {
             return Err("unwind data larger than the reserved space".into());
-        }
-        let at = andruna_lx::mem::mmap(
-            (base + size) as usize,
-            total,
-            andruna_lx::linux::mman::PROT_READ | andruna_lx::linux::mman::PROT_WRITE,
-            andruna_lx::linux::mman::MAP_PRIVATE
-                | andruna_lx::linux::mman::MAP_ANONYMOUS
-                | andruna_lx::linux::mman::MAP_FIXED,
-            -1,
-            0,
-        )
-        .map(|a| a as u64)
-        .ok();
+        } else {
+            map_data(base + size, total, andruna_lx::linux::mman::MAP_FIXED)
+        };
         let at = at.ok_or("no room for unwind data near the object")?;
         let mut cur = at;
         for (e, info) in entries.iter_mut().zip(&infos) {
@@ -532,7 +537,47 @@ mod x64 {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(HashMap::new)
-            .insert(base, table as usize);
+            .insert(
+                base,
+                Table {
+                    at: table as usize,
+                    own: own.then_some((at as usize, total)),
+                },
+            );
         Ok(entries.len())
+    }
+
+    fn map_data(addr: u64, len: usize, flags: u32) -> Option<u64> {
+        use andruna_lx::linux::mman::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+        andruna_lx::mem::mmap(
+            addr as usize,
+            len,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS | flags,
+            -1,
+            0,
+        )
+        .map(|a| a as u64)
+        .ok()
+    }
+
+    /// Maps `len` bytes within 4 GiB above `base` for an image of `size`
+    /// bytes in its caller's reservation, whose pages are not ours to use:
+    /// the first free place at growing distances.
+    fn map_above(base: u64, size: u64, len: usize) -> Option<u64> {
+        const BLOCK: u64 = 0x1_0000;
+        let start = (base + size + BLOCK - 1) & !(BLOCK - 1);
+        let last = base + u64::from(u32::MAX) - len as u64;
+        let mut step = 0;
+        while start + step <= last {
+            let hint = start + step;
+            let at = map_data(hint, len, 0)?;
+            if at > base && at <= last {
+                return Some(at);
+            }
+            let _ = andruna_lx::mem::munmap(at as usize, len);
+            step = if step == 0 { BLOCK } else { step * 2 };
+        }
+        None
     }
 }

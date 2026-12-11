@@ -406,7 +406,7 @@ bool drainVideo(JNIEnv* env, Player* p) {
             bool show = p->preroll || !p->playing ? p->preroll : p->frameUs <= clockUs(p) + kEarlyUs;
             if (!show) return progress;
             bool late = !p->preroll && p->firstShown && p->frameUs < clockUs(p) - kLateUs;
-            if (!late && p->surface) p->surface->render(p->frame.data(), p->frameBytes);
+            if (!late && p->surface) p->surface->render(p->frame.data(), p->frameBytes, p->frameUs * 1000);
             p->held = false;
             progress = true;
             if (p->preroll) p->preroll = false;

@@ -103,8 +103,12 @@ std::vector<Entry> parseFormat(const uint8_t* d, size_t len) {
 
 void putInt(Bytes& out, const char* key, int32_t v) { put(out, ANDRUNA_FORMAT_INT, key, &v, 4); }
 void putLong(Bytes& out, const char* key, int64_t v) { put(out, ANDRUNA_FORMAT_LONG, key, &v, 8); }
+void putFloat(Bytes& out, const char* key, float v) { put(out, ANDRUNA_FORMAT_FLOAT, key, &v, 4); }
 void putString(Bytes& out, const char* key, const std::string& v) {
     put(out, ANDRUNA_FORMAT_STRING, key, v.data(), uint32_t(v.size()));
+}
+void putBytes(Bytes& out, const char* key, const uint8_t* v, size_t len) {
+    put(out, ANDRUNA_FORMAT_BYTES, key, v, uint32_t(len));
 }
 
 int64_t formatInt(const Bytes& format, const char* key, int64_t fallback) {
@@ -618,10 +622,14 @@ struct WindowBuffer {  // ANativeWindow_Buffer
 
 struct WindowApi {
     void* (*fromSurface)(JNIEnv*, jobject) = nullptr;
+    void (*acquire)(void*) = nullptr;
     void (*release)(void*) = nullptr;
     int32_t (*lock)(void*, WindowBuffer*, void*) = nullptr;
     int32_t (*unlockAndPost)(void*) = nullptr;
     int32_t (*setGeometry)(void*, int32_t, int32_t, int32_t) = nullptr;
+    // image_queue.h; null in a process without the Java runtime.
+    int32_t (*postFrame)(void*, const uint8_t*, uint64_t, int32_t, int32_t, int32_t, int32_t,
+                         int32_t, int32_t, int64_t) = nullptr;
     bool ok = false;
 };
 
@@ -631,12 +639,17 @@ const WindowApi& windowApi() {
         void* lib = dlopen("libandroid.so", RTLD_NOW);
         if (lib == nullptr) return a;
         a.fromSurface = reinterpret_cast<void* (*)(JNIEnv*, jobject)>(dlsym(lib, "ANativeWindow_fromSurface"));
+        a.acquire = reinterpret_cast<void (*)(void*)>(dlsym(lib, "ANativeWindow_acquire"));
         a.release = reinterpret_cast<void (*)(void*)>(dlsym(lib, "ANativeWindow_release"));
         a.lock = reinterpret_cast<int32_t (*)(void*, WindowBuffer*, void*)>(dlsym(lib, "ANativeWindow_lock"));
         a.unlockAndPost = reinterpret_cast<int32_t (*)(void*)>(dlsym(lib, "ANativeWindow_unlockAndPost"));
         a.setGeometry = reinterpret_cast<int32_t (*)(void*, int32_t, int32_t, int32_t)>(
                 dlsym(lib, "ANativeWindow_setBuffersGeometry"));
-        a.ok = a.fromSurface && a.release && a.lock && a.unlockAndPost;
+        if (void* runtime = dlopen("libandroid_runtime.so", RTLD_NOW | RTLD_NOLOAD)) {
+            a.postFrame = reinterpret_cast<decltype(a.postFrame)>(
+                    dlsym(runtime, "andruna_image_queue_post_frame"));
+        }
+        a.ok = a.fromSurface && a.acquire && a.release && a.lock && a.unlockAndPost;
         return a;
     }();
     return api;
@@ -656,6 +669,15 @@ std::unique_ptr<VideoOut> VideoOut::fromSurface(JNIEnv* env, jobject surface) {
     if (w == nullptr) return nullptr;
     auto v = std::unique_ptr<VideoOut>(new VideoOut());
     v->window_ = w;
+    return v;
+}
+
+std::unique_ptr<VideoOut> VideoOut::fromWindow(void* window) {
+    const WindowApi& api = windowApi();
+    if (window == nullptr || !api.ok) return nullptr;
+    api.acquire(window);
+    auto v = std::unique_ptr<VideoOut>(new VideoOut());
+    v->window_ = window;
     return v;
 }
 
@@ -684,9 +706,15 @@ void VideoOut::setFormat(const Bytes& f) {
     }
 }
 
-bool VideoOut::render(const uint8_t* data, size_t len) {
+bool VideoOut::render(const uint8_t* data, size_t len, int64_t timeNs) {
     if (!window_ || cropW_ <= 0 || cropH_ <= 0 || !andruna_media_nv12_to_rgba) return false;
     const WindowApi& api = windowApi();
+    if (api.postFrame) {
+        const int32_t r = api.postFrame(window_, data, len, int32_t(layout_.stride),
+                                        int32_t(layout_.slice_height), cropX_, cropY_, cropW_,
+                                        cropH_, timeNs);
+        if (r != -EINVAL) return r == 0;
+    }
     WindowBuffer b{};
     if (api.lock(window_, &b, nullptr) != 0 || b.bits == nullptr) return false;
     if (b.format != kRgba8888 && b.format != kRgbx8888) {

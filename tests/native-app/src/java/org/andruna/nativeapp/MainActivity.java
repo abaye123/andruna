@@ -13,7 +13,8 @@ import android.util.Log;
  * from the system, then checks JNI_OnLoad and RegisterNatives, a native
  * method found by name, the library's path, a public system library and a
  * private one from the library's namespace, and a missing library. Then it
- * starts the NativeActivity (libnativeactivity.so).
+ * starts the NativeActivity (libnativeactivity.so). Before that the NDK's
+ * media library and android_dlopen_ext (libnativendk.so, ADR 0198).
  *
  * Each event is logged as a warning ("native-app: ..."), which sysd's log
  * keeps; crates/andruna-sysd/tests/native_app.rs reads it.
@@ -37,6 +38,20 @@ public class MainActivity extends Activity {
 
     static void event(String s) {
         Log.w(TAG, "native-app: " + s);
+    }
+
+    /** The checks of libnativendk.so, which links to libmediandk.so. */
+    private void ndk() {
+        try (android.content.res.AssetFileDescriptor clip = getAssets().openFd("clip.mp4")) {
+            System.loadLibrary("nativendk");
+            String lines = Native.ndk(clip.getParcelFileDescriptor().getFd(),
+                    clip.getStartOffset(), clip.getLength());
+            for (String line : lines.split("\n")) {
+                event(line);
+            }
+        } catch (java.io.IOException | UnsatisfiedLinkError e) {
+            event("ndk failed " + e);
+        }
     }
 
     @Override
@@ -107,6 +122,7 @@ public class MainActivity extends Activity {
                         android.content.pm.PackageManager.FEATURE_BLUETOOTH)
                 + " le " + pkm.hasSystemFeature(
                         android.content.pm.PackageManager.FEATURE_BLUETOOTH_LE));
+        ndk();
         // A crash reporter's SIGSEGV handler does not take ART's implicit
         // null checks: the null access below is a NullPointerException.
         event("segv handler installed " + Native.installSegvHandler());
