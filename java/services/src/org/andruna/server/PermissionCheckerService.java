@@ -19,8 +19,8 @@ import org.andruna.server.gen.UnsupportedIPermissionChecker;
  * is not refused ({@link AppOpsService}). For a special app access (an op
  * whose default is {@code MODE_DEFAULT}, as all files access) the op the
  * user allowed is enough. As on Android a missing permission is a hard
- * denial, an ignored op a soft one. Uses are not recorded, as in
- * {@link AppOpsService}, so there is nothing to finish.
+ * denial, an ignored op a soft one. The op is only checked, not noted or
+ * started, so there is nothing to finish.
  *
  * <p>Implemented: every method.
  */
@@ -126,6 +126,6 @@ public final class PermissionCheckerService extends UnsupportedIPermissionChecke
     @Override
     public void finishDataDelivery(int op, AttributionSourceState source,
             boolean fromDatasource) {
-        // Uses are not recorded.
+        // Nothing was started.
     }
 }
