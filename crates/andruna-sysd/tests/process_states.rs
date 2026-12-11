@@ -34,13 +34,14 @@ const PLAYER: &str = "org.andruna.procplayer";
 const FOREGROUND: &str = "importance 100";
 const FOREGROUND_SERVICE: &str = "importance 125";
 
-/// Apps with a window to fill the list of kept processes with.
+/// Apps with a window to fill the list of kept processes with. None of
+/// them may finish its activity by itself, on any PC.
 const OTHERS: [(&str, &str); 4] = [
     (
         "org.andruna.procservice",
         r"process-app\process-service.apk",
     ),
-    ("org.andruna.hello", r"hello-app\hello.apk"),
+    ("org.andruna.toast", r"toast-app\toast.apk"),
     ("org.andruna.tasks", r"tasks-app\tasks.apk"),
     ("org.andruna.locales", r"locales-app\locales.apk"),
 ];

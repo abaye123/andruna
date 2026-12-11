@@ -225,7 +225,10 @@ impl Env {
             .expect("the activity resumed");
         s.windows()
             .first_frame(window, Duration::from_secs(60))
-            .expect("the first frame");
+            .unwrap_or_else(|| {
+                let there = s.windows().window_of(package) == Some(window);
+                panic!("{package}: no first frame; its window is still there: {there}")
+            });
         (window, pid)
     }
 
