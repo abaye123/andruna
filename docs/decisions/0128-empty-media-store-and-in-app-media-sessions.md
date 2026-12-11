@@ -117,7 +117,9 @@ died with the system server, though the files stayed.
   when it is read and has many replaced lines. A line cut short by the end
   of the process is ignored.
 - An id is never given again, so a kept address never means another item.
-- An item whose file the app deleted itself goes when it is next asked for.
+- An item whose file the app deleted itself goes when its address is
+  queried, or with the first query after a restart. A list does not look at
+  every file: each look is a call to sysd.
 - Removing an app or clearing its data forgets its items, whose files go
   with the same data.
 - `GENERATION_ADDED` and `GENERATION_MODIFIED` are the item's own.

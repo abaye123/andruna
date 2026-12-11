@@ -52,8 +52,9 @@ import org.andruna.server.MediaIndex.Row;
  * items. A file the app wrote itself is added with {@code scan_file}
  * (MediaScannerConnection). An app sees only its own items, as no other
  * app's files are in its storage. The items are kept across restarts
- * ({@link MediaIndex}); one whose file the app deleted itself goes when it
- * is asked for next. Other calls answer as a device with no other media.
+ * ({@link MediaIndex}); one whose file the app deleted itself goes when its
+ * address is queried, or with the first query after a restart. Other calls
+ * answer as a device with no other media.
  */
 public final class MediaStoreProvider extends ContentProviderNative implements SystemProvider {
     private static final String TAG = "AndrunaMediaStore";
@@ -594,6 +595,13 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         List<Row> rows = rows(uidFor(uri, t, Intent.FLAG_GRANT_READ_URI_PERMISSION), t, where,
                 a.getInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_DEFAULT),
                 a.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_DEFAULT));
+        if (t.id >= 0) {
+            // Asked for by its address: the app may have deleted or written
+            // the file itself. A list does not look at every file.
+            synchronized (mRows) {
+                rows.forEach(r -> r.dirty = true);
+            }
+        }
         if (rows.stream().anyMatch(r -> r.dirty)) {
             BrokerCodec.Caller c = mGrants.via(caller(as), uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION);

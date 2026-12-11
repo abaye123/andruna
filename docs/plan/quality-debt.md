@@ -932,7 +932,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `.pending-`); no thumbnails are made (`openTypedAssetFile` gives the item
   itself); selections are the simple `AND`ed forms (anything else matches
   nothing, counted as missing); `applyBatch` passes no selection; a file
-  the app wrote itself is an item only after `scan_file`. Proper: an index
+  the app wrote itself is an item only after `scan_file`, and one it
+  deleted stays in lists until its address is queried or the system server
+  restarts. Proper: an index
   over the files themselves (per user folder with D-19) with
   MediaProvider's SQL. (MediaStoreProvider, MediaIndex, andruna-sysd
   `documents::shared`)
