@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.grantowner">
+    <queries>
+        <package android:name="org.andruna.grantclient" />
+    </queries>
+    <permission android:name="org.andruna.grantowner.PRIVATE"
+        android:protectionLevel="signature" />
+    <application android:label="Grant owner" android:hasCode="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- As androidx's FileProvider is declared. -->
+        <provider android:name=".FilesProvider"
+            android:authorities="org.andruna.grantowner.files"
+            android:exported="false" android:grantUriPermissions="true" />
+        <!-- Only below /open may be granted. -->
+        <provider android:name=".FilesProvider$Patterns"
+            android:authorities="org.andruna.grantowner.patterns"
+            android:exported="false">
+            <grant-uri-permission android:pathPrefix="/open/" />
+        </provider>
+        <!-- Exported, for holders of a signature permission. -->
+        <provider android:name=".FilesProvider$Guarded"
+            android:authorities="org.andruna.grantowner.guarded"
+            android:exported="true" android:permission="org.andruna.grantowner.PRIVATE"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>
