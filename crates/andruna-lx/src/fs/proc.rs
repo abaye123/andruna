@@ -5,16 +5,21 @@
 //!
 //! Present: `/proc/self` and `/proc/<pid>` (this process only),
 //! `/proc/thread-self`, `/proc/<tid>` for each thread (not listed, as on
-//! Linux), and in them `exe`, `cmdline`, `stat`, `status`, `maps`,
-//! `mounts`, `mountinfo` ([`super::mounts`]), `fd/`
+//! Linux), and in them `exe`, `cmdline`, `comm`, `cwd`, `stat`, `statm`,
+//! `status`, `maps`, `mounts`, `mountinfo` ([`super::mounts`]), `fd/`
 //! (links to the open files), `task/` (one directory per thread with
 //! `comm`, `stat` and `status`); `/proc/version`, `/proc/loadavg`,
+//! `/proc/meminfo`, `/proc/cpuinfo` ([`crate::cpuinfo`]),
 //! `/proc/mounts`, `/proc/sys/kernel/{pid_max,osrelease,ostype,version,
 //! hostname}` and `/proc/sys/kernel/random/{boot_id,uuid}` (the boot id
 //! is derived from Windows' boot time, [`crate::sysinfo::boot_id`]; `uuid`
-//! is random on every read). Everything else under `/proc` is `ENOENT`.
+//! is random on every read). The system-wide statistics Android's SELinux
+//! policy keeps from apps (`/proc/stat`, `uptime`, `vmstat` and the others
+//! of [`REFUSED`]) are `EACCES`, as on a phone; everything else under
+//! `/proc` is `ENOENT`.
 //! The processor lists `/sys/devices/system/cpu/{online,possible,present}`
-//! are served the same way.
+//! and that directory, with a `cpu<n>` for each processor, are served the
+//! same way.
 //!
 //! The state in `stat` is the Windows scheduler's: a thread waiting in the
 //! kernel (a futex, a sleep, blocking I/O) is `S`, one waiting for paging
@@ -31,8 +36,12 @@
 //!   `prctl(PR_SET_VMA_ANON_NAME)` or the file a mapping was read from);
 //!   memory that Windows code owns (heaps, DLL images, Windows thread
 //!   stacks) is not listed.
-//! - `status` has the identity and thread fields; memory and signal fields
-//!   are omitted rather than estimated.
+//! - `status` has the identity, group and thread fields, and the sizes
+//!   Windows counts for the process (`VmPeak`, `VmSize`, `VmHWM`, `VmRSS`);
+//!   the other memory fields and the signal fields are omitted rather than
+//!   estimated. The sizes are the whole Windows process's: its virtual
+//!   size includes what Windows and the runtime reserve. `statm` gives the
+//!   same two sizes and 0 for the rest.
 //! - Opening `fd/N` opens the file's path again, as Linux does for
 //!   regular files; descriptors without a path give `ENXIO`.
 
@@ -68,22 +77,52 @@ pub fn is_proc(p: &LinuxPath) -> bool {
         || is_props(p)
         || super::dev::Device::at(p).is_some()
         || super::dev::Device::link_at(p).is_some()
-        || cpu_list_file(p)
+        || cpu_path(p).is_some()
 }
 
-/// Whether `p` is one of the processor lists in `/sys/devices/system/cpu`
-/// (`online`, `possible`, `present`), which bionic's `get_nprocs` reads.
-fn cpu_list_file(p: &LinuxPath) -> bool {
+/// The files under `/proc` that Android's policy for apps refuses
+/// (neverallow rules for untrusted apps), and that Andruna does not have.
+const REFUSED: [&[u8]; 8] = [
+    b"stat",
+    b"uptime",
+    b"vmstat",
+    b"swaps",
+    b"slabinfo",
+    b"pagetypeinfo",
+    b"vmallocinfo",
+    b"kmsg",
+];
+
+/// What `p` names below `/sys/devices/system/cpu` (nothing for the
+/// directory itself), or `None` for other paths.
+fn cpu_path(p: &LinuxPath) -> Option<&[Vec<u8>]> {
     let c = &p.components;
-    c.len() == 5
-        && c[..4]
-            == [
-                b"sys".to_vec(),
-                b"devices".to_vec(),
-                b"system".to_vec(),
-                b"cpu".to_vec(),
-            ]
-        && matches!(c[4].as_slice(), b"online" | b"possible" | b"present")
+    let dir: [&[u8]; 4] = [b"sys", b"devices", b"system", b"cpu"];
+    (c.len() >= dir.len() && c.iter().zip(dir).all(|(a, b)| a == b)).then(|| &c[dir.len()..])
+}
+
+/// Looks up a node below `/sys/devices/system/cpu`: the processor lists
+/// (bionic's `get_nprocs` reads them) and a directory for each processor,
+/// which libraries count. The directories are empty: Windows gives no
+/// frequency limits or topology in Linux's terms.
+fn cpu_node(rest: &[Vec<u8>]) -> SysResult<Node> {
+    let count = crate::sys::thread::processor_count();
+    match rest {
+        [] => {
+            let mut v = vec![entry(".", DT_DIR), entry("..", DT_DIR)];
+            v.extend((0..count).map(|n| entry(&format!("cpu{n}"), DT_DIR)));
+            v.extend(["online", "possible", "present"].map(|n| entry(n, DT_REG)));
+            Ok(Node::Dir(v))
+        }
+        [f] if matches!(f.as_slice(), b"online" | b"possible" | b"present") => Ok(Node::File {
+            content: cpu_list(),
+            comm_of: None,
+        }),
+        [f] if (0..count).any(|n| f.as_slice() == format!("cpu{n}").as_bytes()) => {
+            Ok(Node::Dir(vec![entry(".", DT_DIR), entry("..", DT_DIR)]))
+        }
+        _ => Err(Errno::ENOENT),
+    }
 }
 
 /// The processor list: `0-<n-1>`.
@@ -124,11 +163,8 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
     if let Some(t) = super::dev::Device::link_at(p) {
         return Ok(Node::Link(t.to_vec()));
     }
-    if cpu_list_file(p) {
-        return Ok(Node::File {
-            content: cpu_list(),
-            comm_of: None,
-        });
+    if let Some(rest) = cpu_path(p) {
+        return cpu_node(rest);
     }
     let pid = crate::process::getpid() as u32;
     let me = crate::process::gettid() as u32;
@@ -141,6 +177,8 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
             entry("thread-self", DT_LNK),
             entry("version", DT_REG),
             entry("loadavg", DT_REG),
+            entry("meminfo", DT_REG),
+            entry("cpuinfo", DT_REG),
             entry("mounts", DT_LNK),
             entry("sys", DT_DIR),
             entry(&pid.to_string(), DT_DIR),
@@ -155,6 +193,9 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
     match (first, rest) {
         (b"version", []) => return file(crate::sysinfo::proc_version()),
         (b"loadavg", []) => return file(crate::sysinfo::proc_loadavg()),
+        (b"meminfo", []) => return file(crate::sysinfo::proc_meminfo()),
+        (b"cpuinfo", []) => return file(crate::cpuinfo::proc_cpuinfo()),
+        (n, []) if REFUSED.contains(&n) => return Err(Errno::EACCES),
         (b"mounts", []) => return Ok(Node::Link(b"self/mounts".to_vec())),
         (b"sys", []) => {
             return Ok(Node::Dir(vec![
@@ -244,8 +285,11 @@ fn process_node(pid: u32, tid: u32, rest: &[&[u8]]) -> SysResult<Node> {
                 ".",
                 "..",
                 "exe",
+                "cwd",
                 "cmdline",
+                "comm",
                 "stat",
+                "statm",
                 "status",
                 "maps",
                 "mounts",
@@ -256,8 +300,9 @@ fn process_node(pid: u32, tid: u32, rest: &[&[u8]]) -> SysResult<Node> {
             .iter()
             .map(|n| {
                 let k = match *n {
-                    "exe" => DT_LNK,
-                    "cmdline" | "stat" | "status" | "maps" | "mounts" | "mountinfo" => DT_REG,
+                    "exe" | "cwd" => DT_LNK,
+                    "cmdline" | "comm" | "stat" | "statm" | "status" | "maps" | "mounts"
+                    | "mountinfo" => DT_REG,
                     _ => DT_DIR,
                 };
                 entry(n, k)
@@ -273,7 +318,21 @@ fn process_node(pid: u32, tid: u32, rest: &[&[u8]]) -> SysResult<Node> {
         (b"exe", []) => crate::process::exe_path()
             .map(Node::Link)
             .ok_or(Errno::ENOENT),
+        (b"cwd", []) => Ok(Node::Link(super::getcwd())),
         (b"cmdline", []) => Ok(file(crate::process::cmdline())),
+        (b"comm", []) => thread_node(tid, &[b"comm"]),
+        (b"statm", []) => {
+            let m = procinfo::memory()?;
+            let pages = |v: u64| v.div_ceil(4096);
+            Ok(file(
+                format!(
+                    "{} {} 0 0 0 0 0\n",
+                    pages(m.virtual_size),
+                    pages(m.working_set)
+                )
+                .into_bytes(),
+            ))
+        }
         (b"status", []) => Ok(file(status(pid, (tid != pid).then_some(tid)))),
         (b"stat", []) => Ok(file(stat_line(pid, tid)?)),
         (b"maps", []) => Ok(file(crate::mem::maps())),
@@ -366,10 +425,26 @@ fn status(pid: u32, tid: Option<u32>) -> Vec<u8> {
     });
     let (uid, gid) = (crate::process::uid(), crate::process::gid());
     let threads = crate::sys::thread::threads().len();
+    let groups: String = crate::process::supplementary_groups()
+        .iter()
+        .map(|g| format!("{g} "))
+        .collect();
+    let memory = match procinfo::memory() {
+        Ok(m) => [
+            ("VmPeak", m.peak_virtual_size),
+            ("VmSize", m.virtual_size),
+            ("VmHWM", m.peak_working_set),
+            ("VmRSS", m.working_set),
+        ]
+        .iter()
+        .map(|(n, v)| format!("{n}:\t{:8} kB\n", v / 1024))
+        .collect(),
+        Err(_) => String::new(),
+    };
     format!(
         "Name:\t{}\nUmask:\t{:04o}\nState:\tR (running)\nTgid:\t{pid}\nNgid:\t0\nPid:\t{tid}\n\
          PPid:\t0\nTracerPid:\t0\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n\
-         FDSize:\t{}\nGroups:\t\nThreads:\t{threads}\n",
+         FDSize:\t{}\nGroups:\t{groups}\n{memory}Threads:\t{threads}\n",
         String::from_utf8_lossy(&name),
         super::modes::current_umask(),
         crate::fd::NOFILE_MAX,

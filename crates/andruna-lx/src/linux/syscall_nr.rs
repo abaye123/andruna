@@ -166,6 +166,20 @@ pub enum Sysno {
     InotifyAddWatch,
     InotifyRmWatch,
     MemfdCreate,
+    Getgroups,
+    // Extended attributes.
+    Setxattr,
+    Lsetxattr,
+    Fsetxattr,
+    Getxattr,
+    Lgetxattr,
+    Fgetxattr,
+    Listxattr,
+    Llistxattr,
+    Flistxattr,
+    Removexattr,
+    Lremovexattr,
+    Fremovexattr,
 }
 
 /// One architecture's numbering.
@@ -336,6 +350,19 @@ pub const X86_64: Table = Table(&[
     (254, Sysno::InotifyAddWatch),
     (255, Sysno::InotifyRmWatch),
     (319, Sysno::MemfdCreate),
+    (115, Sysno::Getgroups),
+    (188, Sysno::Setxattr),
+    (189, Sysno::Lsetxattr),
+    (190, Sysno::Fsetxattr),
+    (191, Sysno::Getxattr),
+    (192, Sysno::Lgetxattr),
+    (193, Sysno::Fgetxattr),
+    (194, Sysno::Listxattr),
+    (195, Sysno::Llistxattr),
+    (196, Sysno::Flistxattr),
+    (197, Sysno::Removexattr),
+    (198, Sysno::Lremovexattr),
+    (199, Sysno::Fremovexattr),
 ]);
 
 pub const AARCH64: Table = Table(&[
@@ -469,6 +496,19 @@ pub const AARCH64: Table = Table(&[
     (27, Sysno::InotifyAddWatch),
     (28, Sysno::InotifyRmWatch),
     (279, Sysno::MemfdCreate),
+    (158, Sysno::Getgroups),
+    (5, Sysno::Setxattr),
+    (6, Sysno::Lsetxattr),
+    (7, Sysno::Fsetxattr),
+    (8, Sysno::Getxattr),
+    (9, Sysno::Lgetxattr),
+    (10, Sysno::Fgetxattr),
+    (11, Sysno::Listxattr),
+    (12, Sysno::Llistxattr),
+    (13, Sysno::Flistxattr),
+    (14, Sysno::Removexattr),
+    (15, Sysno::Lremovexattr),
+    (16, Sysno::Fremovexattr),
 ]);
 
 #[cfg(target_arch = "x86_64")]
@@ -500,6 +540,8 @@ mod tests {
         assert_eq!(AARCH64.number(Sysno::Futex), Some(98));
         assert_eq!(X86_64.number(Sysno::Gettid), Some(186));
         assert_eq!(AARCH64.number(Sysno::Gettid), Some(178));
+        assert_eq!(X86_64.number(Sysno::Fremovexattr), Some(199));
+        assert_eq!(AARCH64.number(Sysno::Fremovexattr), Some(16));
         assert_eq!(AARCH64.lookup(2), None);
     }
 }

@@ -26,6 +26,7 @@ pub mod proc;
 pub mod statfs;
 pub mod stream;
 pub mod times;
+pub mod xattr;
 
 pub use modes::{fchmod, fchmodat, fchown, fchownat, umask};
 pub use names::*;
@@ -1264,6 +1265,104 @@ pub(crate) mod tests {
         let b = read_all(fd);
         close(fd)?;
         Ok(b)
+    }
+
+    /// The files apps, crash reporters and game engines read, and the
+    /// ones Android refuses them.
+    #[test]
+    fn proc_files_apps_read() {
+        test_dir("procfs-apps");
+        let text = |p: &str| String::from_utf8(read_path(p).unwrap()).unwrap();
+        assert!(text("/proc/meminfo").contains("\nMemAvailable:"));
+        assert!(text("/proc/cpuinfo").starts_with("processor\t: 0\n"));
+        let status = text("/proc/self/status");
+        let kb = |n: &str| -> u64 {
+            let l = status.lines().find(|l| l.starts_with(n)).unwrap();
+            l.split_whitespace().nth(1).unwrap().parse().unwrap()
+        };
+        assert!(kb("VmRSS:") > 0 && kb("VmRSS:") <= kb("VmHWM:"), "{status}");
+        assert!(kb("VmSize:") > kb("VmRSS:"), "{status}");
+        let statm = text("/proc/self/statm");
+        let pages: Vec<u64> = statm
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        assert_eq!(pages.len(), 7);
+        assert!(pages[0] > pages[1] && pages[1] > 0);
+        assert!(!text("/proc/self/comm").is_empty());
+        assert_eq!(readlinkat(AT_FDCWD, b"/proc/self/cwd", 4096), Ok(getcwd()));
+        for refused in ["stat", "uptime", "vmstat", "kmsg"] {
+            let p = format!("/proc/{refused}");
+            assert_eq!(read_path(&p), Err(Errno::EACCES), "{p}");
+            assert_eq!(
+                fstatat(AT_FDCWD, p.as_bytes(), 0).map(|s| s.mode),
+                Err(Errno::EACCES)
+            );
+        }
+        // A processor's directory for each processor.
+        let dfd = open("/sys/devices/system/cpu", O_RDONLY | O_DIRECTORY).unwrap();
+        let listed = names(&getdents64(dfd, 65536).unwrap());
+        close(dfd).unwrap();
+        let cpus = listed
+            .iter()
+            .filter(|(n, _)| {
+                n.strip_prefix("cpu")
+                    .is_some_and(|d| d.parse::<u32>().is_ok())
+            })
+            .count();
+        assert_eq!(cpus, crate::sys::thread::processor_count());
+        assert_eq!(
+            read_path("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"),
+            Err(Errno::ENOENT)
+        );
+    }
+
+    /// `chown` to a group of the process, as the framework does for an
+    /// app's cache directories, is kept and shown; to another it is
+    /// refused. The ids are the process's, so the test runs alone.
+    #[test]
+    fn chown_to_a_group_of_the_app() {
+        const CHILD: &str = "ANDRUNA_LX_TEST_CHOWN";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "fs::tests::chown_to_a_group_of_the_app",
+                    "--exact",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        crate::process::set_ids(10_123, 10_123);
+        let d = test_dir("chown");
+        let gid = |p: &str| fstatat(AT_FDCWD, p.as_bytes(), 0).unwrap().gid;
+        let chown = |p: &str, uid: u32, gid: u32| fchownat(AT_FDCWD, p.as_bytes(), uid, gid, 0);
+        assert_eq!(gid(&d), 10_123);
+        let mode = fstatat(AT_FDCWD, d.as_bytes(), 0).unwrap().mode;
+        // UserHandle.getCacheAppGid of the app.
+        assert_eq!(chown(&d, u32::MAX, 20_123), Ok(()));
+        assert_eq!(gid(&d), 20_123);
+        assert_eq!(fstatat(AT_FDCWD, d.as_bytes(), 0).unwrap().mode, mode);
+        fchmodat(AT_FDCWD, d.as_bytes(), 0o2771, 0).unwrap();
+        assert_eq!(gid(&d), 20_123);
+        assert_eq!(chown(&d, 10_123, 10_123), Ok(()));
+        assert_eq!(gid(&d), 10_123);
+        assert_eq!(chown(&d, 0, u32::MAX), Err(Errno::EPERM));
+        assert_eq!(chown(&d, u32::MAX, 20_124), Err(Errno::EPERM));
+        let p = format!("{d}/f");
+        let fd = open(&p, O_CREAT | O_RDWR).unwrap();
+        assert_eq!(fchown(fd, u32::MAX, 50_123), Ok(()));
+        assert_eq!(gid(&p), 50_123);
+        close(fd).unwrap();
+        let status = String::from_utf8(read_path("/proc/self/status").unwrap()).unwrap();
+        assert!(
+            status.contains("\nGroups:\t9997 20123 50123 \n"),
+            "{status}"
+        );
     }
 
     #[test]
