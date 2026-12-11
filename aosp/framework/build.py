@@ -868,7 +868,10 @@ def fetch_sources(entries):
                 + [r["dir"] for r in e.get("resources", [])]
                 + e.get("native", [])
                 + e.get("aconfig", []) + e.get("implicit", []) + e.get("sysprop", [])
-                + e.get("nano", []) + [x["dir"] for x in e.get("xsd", [])]
+                + e.get("nano", []) + e.get("java_base", []) + e.get("hidl_include", [])
+                + [x["dir"] for x in e.get("hidl", [])]
+                + ([e["annotation_processor"]["dir"]] if e.get("annotation_processor") else [])
+                + [x["dir"] for x in e.get("xsd", [])]
                 + [v["dir"] for v in e.get("aidl_versioned", [])]
                 + [x["dir"] for x in e.get("aidl_files", [])]
                 + [x["dir"] for x in e.get("java_files", [])]
@@ -931,28 +934,88 @@ def apply_rewrites(e):
 
 
 def renamed_root(e, root):
-    """A copy of a Java source root with a package prefix renamed, the
-    source-level equivalent of the jarjar rule Soong applies to the library
-    (every occurrence of the package name, and the directory layout)."""
-    frm, to = e["rename"]["from"], e["rename"]["to"]
+    """A copy of a Java source root with package prefixes renamed (`rename`,
+    one rule or a list), the source-level equivalent of the jarjar rules
+    Soong applies to the library (every occurrence of the package name, and
+    the directory layout)."""
+    rules = e["rename"] if isinstance(e["rename"], list) else [e["rename"]]
     out = OUT / "renamed" / e["project"] / root.relative_to(dep_dir(e, ""))
     stamp = out / ".done"
-    key = f"{frm}={to}"
+    key = " ".join([e.get("commit", "")] + [f"{r['from']}={r['to']}" for r in rules]).strip()
     if stamp.is_file() and stamp.read_text() == key:
         return out
     if out.is_dir():
         shutil.rmtree(out)
-    pat = re.compile(r"\b" + re.escape(frm) + r"\b")
-    frm_dir, to_dir = frm.replace(".", "/"), to.replace(".", "/")
+    rules = [(re.compile(r"(?<![\w.])" + re.escape(r["from"]) + r"\b"), r["to"],
+              r["from"].replace(".", "/") + "/", r["to"].replace(".", "/") + "/") for r in rules]
     for f in root.rglob("*.java"):
         r = f.relative_to(root).as_posix()
-        if r.startswith(frm_dir + "/"):
-            r = to_dir + r[len(frm_dir):]
+        text = f.read_text(encoding="utf-8")
+        for pat, to, frm_dir, to_dir in rules:
+            text = pat.sub(to, text)
+        for _, _, frm_dir, to_dir in rules:
+            if r.startswith(frm_dir):
+                r = to_dir + r[len(frm_dir):]
+                break
         dest = out / r
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(pat.sub(to, f.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
+        dest.write_text(text, encoding="utf-8", newline="\n")
     stamp.write_text(key, encoding="utf-8")
     return out
+
+
+def java_base_classes(sources):
+    """Classes of java.base's packages that build_boot.py leaves out of the
+    core libraries since they wrap OkHttp, which is built after them
+    (libcore.net.http.HttpURLConnectionFactory, which Network.openConnection
+    uses): compiled into java.base, against okhttp.jar, and added to
+    boot_module() for javac. They are packaged in framework.jar: the boot
+    class path is one class loader. Returns [(entry, bytes)]."""
+    files = [f for e in sources for d in e.get("java_base", [])
+             for f in sorted(dep_dir(e, d).rglob("*.java"))]
+    mod = boot_module()
+    have = {n for j in BOOT_JARS for n in api_class_names(j)}
+    files = [f for f in files if source_key(f)[:-len(".java")] not in have]
+    if not files:
+        return []
+    out = OUT / "java-base"
+    if out.is_dir():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    # The patched module's sources: only the files that are not built.
+    src = OUT / "java-base-src"
+    if src.is_dir():
+        shutil.rmtree(src)
+    copies = []
+    for f in files:
+        dest = src / source_key(f)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dest)
+        copies.append(dest)
+    args = ["-encoding", "UTF-8", "-source", JAVA_VERSION, "-target", JAVA_VERSION,
+            "--system=none", "--module-path", mod, "--add-modules", "java.base",
+            "--patch-module", f"java.base={src}", "--add-reads", "java.base=ALL-UNNAMED",
+            "-XDstringConcat=inline", "-g", "-nowarn", "-Xlint:none", "-proc:none",
+            "-classpath", os.pathsep.join(
+                [str(j) for j in PROVIDER_CLASSES] + [str(BOOT_CLASSES)]),
+            "-d", out] + copies
+    write_argfile(OUT / "java-base.args", args)
+    run(["javac", f"@{OUT / 'java-base.args'}"])
+    entries = []
+    for c in sorted(out.rglob("*.class")):
+        name = c.relative_to(out).as_posix()
+        dest = mod / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(c, dest)
+        entries.append((name, c.read_bytes()))
+    log(f"java.base: {len(entries)} classes added to framework.jar")
+    return entries
+
+
+def api_class_names(jar):
+    """The binary names of the classes of a jar."""
+    import api_check
+    return api_check.jar_classes(jar)
 
 
 def gen_nano(gen, sources):
@@ -1011,8 +1074,81 @@ def gen_xsd(gen, sources):
     out.mkdir(parents=True)
     for e in sources:
         for x in e.get("xsd", []):
-            run([sys.executable, "-I", HERE / "gen_xsd.py", out, x["package"],
-                 dep_dir(e, x["dir"]) / x["file"]])
+            run([sys.executable, "-I", HERE / "gen_xsd.py"]
+                + (["--enums"] if x.get("enums_only") else [])
+                + [out, x["package"], dep_dir(e, x["dir"]) / x["file"]])
+    return out
+
+
+def gen_hidl(gen, sources):
+    """Java declarations of the HIDL packages the framework names
+    (gen_hidl.py)."""
+    out = gen / "hidl"
+    if out.is_dir():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    for e in sources:
+        if not e.get("hidl"):
+            continue
+        run([sys.executable, "-I", HERE / "gen_hidl.py", "-I", dep_dir(e, ""), out]
+            + [f"{dep_dir(e, x['dir']) / x.get('file', '')}={x['emit']}" for x in e["hidl"]])
+    return out
+
+
+def gen_annotation_processors(gen, sources, sourcepath):
+    """The sources that a module's annotation processor writes (AppSearch's
+    SafeParcelProcessor: the *Creator classes), from the processor itself:
+    compiled with the JDK, with the classes of processor/ in place of the
+    build-time libraries it uses, then run by javac over the module's
+    sources. The types it looks up come in through the source path."""
+    out = gen / "processed"
+    if out.is_dir():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    for e in sources:
+        x = e.get("annotation_processor")
+        if not x:
+            continue
+        root = dep_dir(e, x["dir"])
+        tool = OUT / "processor" / e["project"]
+        if tool.is_dir():
+            shutil.rmtree(tool)
+        tool.mkdir(parents=True)
+        run(["javac", "-nowarn", "-proc:none", "-encoding", "UTF-8", "-d", tool, "-sourcepath",
+             os.pathsep.join(str(p) for p in (root / "src", HERE / "processor", HERE / "stubs"))]
+            + sorted((root / "src").rglob("*.java")))
+        shutil.copytree(root / "resources", tool, dirs_exist_ok=True)
+        files = sorted({f for d in x["sources"] for f in dep_dir(e, d).rglob("*.java")})
+        # The module's own package roots come first on the source path.
+        path = [dep_dir(e, d) for d in x["sources"]] + sourcepath
+        args = ["-encoding", "UTF-8", "-source", JAVA_VERSION, "-target", JAVA_VERSION,
+                "--system=none", "--module-path", boot_module(), "--add-modules", "java.base",
+                "--add-reads", "java.base=ALL-UNNAMED"]
+        args += boot_exports() + [
+            "-nowarn", "-Xlint:none", "-Xmaxerrs", "100000", "-proc:only",
+            # The processor runs in spite of errors in what the sources name.
+            "-XDshould-stop.ifError=FLOW",
+            "-processorpath", tool, "-processor", x["class"], "-s", out,
+            "-sourcepath", os.pathsep.join(str(d) for d in path)]
+        # A module's sources, each once: the external root is below the other.
+        write_argfile(OUT / "processor.args", args + files)
+        r = subprocess.run(["javac", "-J-Xmx2g", f"@{OUT / 'processor.args'}"],
+                           capture_output=True, text=True)
+        (OUT / "processor.log").write_text(r.stdout + r.stderr, encoding="utf-8")
+        # Types that are not built are errors of this pass, which only runs
+        # the processor; the real compilation reports them. Every class the
+        # processor is for must have its output.
+        want = set()
+        for f in files:
+            text = f.read_text(encoding="utf-8")
+            pkg = package_of(f)
+            want |= {f"{pkg}.{c}" for c in re.findall(
+                r"^\s*@SafeParcelable\.Class\(\s*creator\s*=\s*\"(\w+)\"", text, re.M)}
+        have = {f.relative_to(out).as_posix()[:-5].replace("/", ".") for f in out.rglob("*.java")}
+        if not want or want - have:
+            raise SystemExit(f"{x['class']}: not written: {sorted(want - have)[:10]} "
+                             f"(see {OUT / 'processor.log'})")
+        log(f"{x['class']}: {len(have)} classes")
     return out
 
 
@@ -1105,6 +1241,8 @@ def javac(explicit, sourcepath, classes_jar):
         "--system=none",
         "--module-path", boot_module(),
         "--add-modules", "java.base",
+        # libcore.net.http.Dns extends okhttp.jar's (java_base_classes).
+        "--add-reads", "java.base=ALL-UNNAMED",
     ] + boot_exports() + [
         "-XDstringConcat=inline",
         "-g",
@@ -1257,6 +1395,27 @@ def check_api(jars, report):
                          f"aosp/framework/api-absent.txt with the reason")
 
 
+def check_members(class_jars, report):
+    """api_members.py on the classes just built: every member of the public
+    API is built, or listed in api-stubbed.txt with the reason. The list of
+    all methods that are not built, public or not, is stubbed.json."""
+    out = OUT / "stubbed.json"
+    core = [S1 / "java" / "classes" / f"{j}-classes.jar" for j in ("core-oj", "core-libart", "core-icu4j")]
+    r = subprocess.run([sys.executable, "-I", HERE / "api_members.py", "--report", out]
+                       + [a for j in class_jars + core + PROVIDER_CLASSES for a in ("--jar", j)],
+                       stdout=subprocess.PIPE, text=True)
+    print(r.stdout, end="", flush=True)
+    if not out.is_file():
+        raise SystemExit("api_members.py failed")
+    res = json.loads(out.read_text(encoding="utf-8"))
+    report["stubbed_methods"] = len(res["stubbed"])
+    report["stubbed_public"] = len(res["public"])
+    if r.returncode != 0:
+        raise SystemExit(f"public API members are not built ({out}): add what they need "
+                         f"(sources.toml), or list them in aosp/framework/api-stubbed.txt "
+                         f"with the reason")
+
+
 REPAIRED = OUT / "repaired"
 REPAIRED_SP = OUT / "repaired-sourcepath"
 
@@ -1379,6 +1538,7 @@ def main():
 
     sources = load_sources()
     fetch_sources(sources)
+    base_classes = java_base_classes(sources)
     ACONFIG_PROJECTS.extend(dep_dir(e, d) for e in sources for d in e.get("aconfig", []))
 
     java, aidl, missing, generated, tree = universe()
@@ -1407,7 +1567,9 @@ def main():
             root = dep_dir(e, v["dir"])
             h = root / ".hash"
             hashes = h.read_text(encoding="utf-8").split() if h.is_file() else []
-            extra = ["--structured", f"--version={v['version']}"]
+            # As Soong for platform code; some types (ParcelableHolder) need
+            # a newer version than aidl's default.
+            extra = ["--structured", f"--version={v['version']}", "--min_sdk_version=current"]
             if e.get("stability"):
                 extra.append(f"--stability={e['stability']}")
             if hashes:
@@ -1419,10 +1581,10 @@ def main():
     # Types Soong declares to every AIDL file of the module through the
     # preprocessed framework.aidl (`-p`): files that use them without an
     # import compile only so.
-    for e in sources:
+    for i, e in enumerate(sources):
         if not e.get("aidl_preprocessed"):
             continue
-        pre = gen / f"preprocessed-{e['project'].replace('/', '_')}.aidl"
+        pre = gen / f"preprocessed-{i}-{e['project'].replace('/', '_')}.aidl"
         pre.write_text("".join(f"parcelable {t};\n" for t in e["aidl_preprocessed"]),
                        encoding="utf-8")
         for d in e.get("aidl", []):
@@ -1446,7 +1608,7 @@ def main():
     gen_dirs = [gen_messagequeue(gen), aidl_out, gen_aconfig(gen), gen_logtags(gen), r_java,
                 gen_javastream(gen, tree, report), gen_statslog(gen, tree, generated, report, sources),
                 gen_sysprop(gen, sources), gen_nano(gen, sources), gen_xsd(gen, sources),
-                gen_device_protos(gen, sources), gen_expresslog(gen),
+                gen_device_protos(gen, sources), gen_expresslog(gen), gen_hidl(gen, sources),
                 gen_systemfeatures(gen, java), gen_cachedproperty(gen, java)]
     gen_java = [f for d in gen_dirs if d.name != "aconfig" for f in d.rglob("*.java")]
 
@@ -1483,7 +1645,13 @@ def main():
                 for f in sorted(root.glob(pattern)):
                     dep_java[f] = e["jar"]
     stub_java = [f for r in stub_roots for f in r.rglob('*.java')]
-    gen_dirs.append(gen_aconfig_from_uses(gen, java + gen_java + list(dep_java) + stub_java, report))
+    implicit_java = [f for r, _ in implicit_roots for f in r.rglob("*.java")]
+    gen_dirs.append(gen_aconfig_from_uses(
+        gen, java + gen_java + list(dep_java) + implicit_java + stub_java, report))
+    gen_dirs.append(gen_annotation_processors(
+        gen, sources, [FW / "core" / "java", FW / "graphics" / "java", MODULES_UTILS / "java"]
+        + gen_dirs + [r for r, _ in implicit_roots] + stub_roots))
+    gen_java += sorted(gen_dirs[-1].rglob("*.java"))
 
     # Which jar each source belongs to, by 'package/File.java'. Compile-only
     # sources map to None; framework sources win over a stub of the same class.
@@ -1559,6 +1727,7 @@ def main():
     report["javac_rounds"] = rnd + 1
     saved.write_text(json.dumps([str(f) for f in explicit]), encoding="utf-8")
     jars = split_classes(classes, origin)
+    jars.setdefault("framework", []).extend(base_classes)
     log(f"javac: {sum(len(v) for v in jars.values())} classes in {secs:.0f} s")
     built = {}
     cjars = {}
@@ -1584,6 +1753,7 @@ def main():
     })
     (OUT / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     check_api([OUT / f"{name}.jar" for name in built], report)
+    check_members(list(cjars.values()), report)
     (OUT / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     for name, b in built.items():
         log(f"wrote {OUT / (name + '.jar')}: {b['classes']} classes, {b['bytes']} bytes")
