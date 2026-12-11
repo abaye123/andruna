@@ -466,7 +466,7 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     // The task window shows the header and, below it, the page. The app
     // goes on to other pages by itself, so this looks until it shows.
     let end = Instant::now() + Duration::from_secs(15);
-    loop {
+    let (w, h) = loop {
         let img = supervisor.windows().screenshot(window).expect("screenshot");
         let (w, h) = (img.width, img.height);
         let page_px = rgb(&img, w / 2, h * 3 / 4);
@@ -479,10 +479,10 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
                 shown,
                 "the page's color below the header: {page_px:?}, the header found: {header_found}"
             );
-            break;
+            break (w, h);
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
 
     // A link the page follows is offered to shouldOverrideUrlLoading.
     assert_eq!(r.wait("override ", t), "file:///android_asset/second.html");
