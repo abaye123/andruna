@@ -19,6 +19,11 @@ public final class AppLocalesTest {
         }
     }
 
+    /** Has the writer bring the files up to date. */
+    private static void written() {
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+    }
+
     public static void main(String[] args) throws Exception {
         File dir = args.length > 0 ? new File(args[0])
                 : Files.createTempDirectory("app-locales").toFile();
@@ -39,6 +44,7 @@ public final class AppLocalesTest {
         }
         check(threw, "a name with a space is refused");
 
+        written();
         AppLocales again = new AppLocales(file);
         check(again.get("a.b").equals("he-IL"), "read back a.b");
         check(again.get("a.bc").equals("fr-FR,en-US"), "read back a list in order");
@@ -46,6 +52,7 @@ public final class AppLocalesTest {
         check(again.get("a.b").isEmpty(), "none after clearing");
         check(again.forgetPackage("a.bc") == 1, "forgotten");
         check(again.forgetPackage("a.bc") == 0, "nothing left to forget");
+        written();
         check(new AppLocales(file).get("a.bc").isEmpty(), "forgotten on disk");
 
         // The app's own first, then the system's without repeats.

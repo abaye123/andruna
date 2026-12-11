@@ -334,6 +334,9 @@ pub(crate) fn unhex_str(w: &str) -> Option<String> {
 /// What the system server asks sysd for (handled outside its reader).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
+    /// The services' files are without `package` after one `package-reset`
+    /// (ADR 0201).
+    PackageKept { package: String },
     /// The task window's `InputChannel` for `package`, answered with
     /// [`SystemServer::input_channel_reply`].
     InputChannel { token: u64, package: String },
@@ -548,6 +551,9 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             let dropped = w.collect::<Vec<_>>().join(" ");
             return Some(Reply::PackageReset { package, dropped });
         }
+        "package-kept" => Reply::Window(Request::PackageKept {
+            package: w.next()?.to_string(),
+        }),
         "surface" => {
             let token = w.next()?.parse().ok()?;
             let package = w.next()?.to_string();
@@ -1759,6 +1765,12 @@ impl SystemServer {
         self.send(&package_reset_line(package, removed))
     }
 
+    /// Every installed package was announced: the services take up what
+    /// they kept for the packages that are still there.
+    pub fn packages_known(&self) -> io::Result<()> {
+        self.send("packages-known\n")
+    }
+
     /// Tells the services that `package` was installed or updated.
     pub fn package_changed(&self, package: &str) -> io::Result<()> {
         self.send(&package_changed_line(package))
@@ -2352,6 +2364,12 @@ mod tests {
                 package: "a.b".into(),
                 dropped: String::new()
             })
+        );
+        assert_eq!(
+            parse_reply("@andruna package-kept a.b"),
+            Some(Reply::Window(Request::PackageKept {
+                package: "a.b".into()
+            }))
         );
         let w = WindowInfo {
             surface: 5,

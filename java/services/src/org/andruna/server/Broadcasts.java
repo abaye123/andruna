@@ -20,7 +20,6 @@ import android.os.RemoteException;
 import android.util.Slog;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -576,7 +575,7 @@ public final class Broadcasts {
                 manifestTargets(p, intent, resolvedType, required, senderUid, true,
                         maxManifestSdk, out);
             }
-            mThread.execute(() -> saveIndex(index));
+            index.save();
         }
         return out;
     }
@@ -650,14 +649,6 @@ public final class Broadcasts {
             }
         }
         return false;
-    }
-
-    private static void saveIndex(ReceiverIndex index) {
-        try {
-            index.save();
-        } catch (IOException e) {
-            Slog.w(TAG, "the index of receivers is not kept", e);
-        }
     }
 
     /** What the queues ask for, on the broadcast thread. */

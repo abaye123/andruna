@@ -47,7 +47,6 @@ public final class SystemServer {
         // forgotten when the package is uninstalled (not on clear data).
         control.setInstallerSources(new InstallerSources(new java.io.File(
                 android.os.Environment.getDataSystemDirectory(), "installer-sources.txt")));
-        control.addRemovalListener(control::forgetInstaller);
         ActivityTaskManagerService atm = new ActivityTaskManagerService(control);
         Map<String, Binder> s = new LinkedHashMap<>();
         PackageManagerService pm = new PackageManagerService(packages, control);
@@ -290,7 +289,7 @@ public final class SystemServer {
         // keep it alive with no services. sysd sees the exit.
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
             Slog.e(TAG, "fatal exception in thread " + t.getName(), e);
-            System.exit(10);
+            Control.end(10);
         });
         long t0 = SystemClock.elapsedRealtime();
         applySystemLocales();
@@ -301,6 +300,7 @@ public final class SystemServer {
         Permissions.init(control);
         SystemFeatures.init(control);
         Map<String, Binder> services = createServices(control);
+        control.servicesCreated();
         int registered = 0;
         for (Map.Entry<String, Binder> e : services.entrySet()) {
             // input and input_method belong to andruna_inputd when sysd

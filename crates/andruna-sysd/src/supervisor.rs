@@ -59,9 +59,12 @@ pub const STOP_GRACE: Duration = Duration::from_secs(2);
 /// the rest is for the process. After this it is killed.
 const CLOSE_LIMIT: Duration = Duration::from_secs(3);
 
-/// How long [`Supervisor::shutdown`] waits for the apps it killed, and then
-/// for the system server to write their exit records, each.
+/// How long [`Supervisor::shutdown`] waits for the apps it killed.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
+/// How long it then waits for the system server, which writes what its
+/// services keep (ADR 0201) and gives up by itself before (Control.END_MS).
+/// It is done in milliseconds unless the disk is busy.
+const SERVER_WAIT: Duration = Duration::from_secs(5);
 
 /// A failed supervision request: the protocol error code and a message.
 #[derive(Debug, PartialEq, Eq)]
@@ -89,6 +92,8 @@ pub struct Supervisor {
     config: HostConfig,
     layout: Layout,
     store: Box<dyn PackageStore>,
+    /// Resets the system server does not have on disk yet.
+    resets: PendingResets,
     job: Job,
     /// Running hosts by package name.
     hosts: Mutex<HashMap<String, Arc<HostProcess>>>,
@@ -301,6 +306,7 @@ impl Supervisor {
         }
         Ok(Self {
             config,
+            resets: PendingResets::new(&layout_root.join("system")),
             layout,
             store,
             job: Job::new()?,
@@ -497,14 +503,16 @@ impl Supervisor {
     /// Tells the system server, when it runs, to forget `package`'s
     /// notifications, alarms, jobs, shortcuts, pending intents and
     /// receivers: its data was cleared, or it was uninstalled (`removed`).
-    /// The next system server is told when none runs.
+    /// The next system server is told when none runs, and again when this
+    /// one ends before its services have it on disk.
     pub fn reset_package_in_framework(&self, package: &str, removed: bool) {
-        let told = match self.system_server() {
-            Some(s) => s.reset_package(package, removed),
-            // What the services keep across runs goes at their next start.
-            None => PendingResets::new(&self.layout.root.join("system")).add(package, removed),
-        };
-        if let Err(e) = told {
+        let server = self.system_server();
+        if let Err(e) = self.resets.add(package, removed, server.is_some()) {
+            warn!("package_reset_not_noted", package = package, error = e);
+        }
+        if let Some(s) = server
+            && let Err(e) = s.reset_package(package, removed)
+        {
             warn!("package_reset_failed", package = package, error = e);
         }
     }
@@ -740,19 +748,12 @@ impl Supervisor {
             warn!("installer_list_failed", error = e);
         }
         let system = self.layout.root.join("system");
+        // First the resets: a package may be installed again, with choices.
+        for (package, removed) in self.resets.resend() {
+            let _ = server.reset_package(&package, removed);
+        }
         for (package, choice) in crate::installer_source::InstallerSources::new(&system).all() {
             let _ = server.set_installer_source(&package, choice);
-        }
-        // Before the packages: one may be installed again.
-        let resets = PendingResets::new(&system);
-        let waiting = resets.all();
-        if !waiting.is_empty() {
-            for (package, removed) in &waiting {
-                let _ = server.reset_package(package, *removed);
-            }
-            if let Err(e) = resets.done(&waiting) {
-                warn!("pending_resets_failed", error = e);
-            }
         }
         for name in self.store.names() {
             if let Ok(Some(p)) = self.store.get(&name)
@@ -768,6 +769,7 @@ impl Supervisor {
                 let _ = server.announce_signers(&p.name, &self.store.signers(&p.name));
             }
         }
+        let _ = server.packages_known();
         if let Err(e) = self.connect_broker(&server) {
             // The services that need sysd (clipboard, documents) answer as
             // with an empty clipboard and no picker; the rest run.
@@ -1180,6 +1182,12 @@ impl Supervisor {
                     framework::Request::ChildInputHide { package, id } => {
                         if let Some(w) = sup.windows.window_of(&package) {
                             let _ = sup.windows.unplace_child_input(w, id);
+                        }
+                    }
+                    framework::Request::PackageKept { package } => {
+                        if let Err(e) = sup.resets.kept(&package) {
+                            // Reset once more at the next start.
+                            warn!("pending_resets_failed", package = package, error = e);
                         }
                     }
                     framework::Request::TaskToBack { package } => {
@@ -2736,8 +2744,8 @@ impl Supervisor {
 
     /// Lets the system server `h` end by itself after the last of `apps`,
     /// which were killed: it reads what sysd told it about them until its
-    /// control channel closes, keeps their exit records and exits. Waits
-    /// [`SHUTDOWN_WAIT`] at most for either.
+    /// control channel closes, writes what its services keep and exits. Waits
+    /// [`SHUTDOWN_WAIT`] at most for the apps and [`SERVER_WAIT`] for it.
     fn end_system_server(&self, h: &HostProcess, apps: &[Arc<HostProcess>]) {
         let until = Instant::now() + SHUTDOWN_WAIT;
         while apps
@@ -2752,7 +2760,7 @@ impl Supervisor {
             .and_then(|fw| fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone());
         if let Some(s) = server {
             s.closed();
-            if !h.wait_ended(SHUTDOWN_WAIT) {
+            if !h.wait_ended(SERVER_WAIT) {
                 warn!("system_server_not_ended", pid = h.pid);
             }
         }
@@ -2779,7 +2787,7 @@ impl Supervisor {
     }
 
     /// Ends every host process: the apps first, then the system server once
-    /// it has written their exit records.
+    /// it has written what its services keep.
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         let (system, apps): (Vec<_>, Vec<_>) = self
@@ -2792,7 +2800,7 @@ impl Supervisor {
         for h in &apps {
             h.kill(StopCause::Shutdown);
         }
-        if let (Some(h), false) = (system.first(), apps.is_empty()) {
+        if let Some(h) = system.first() {
             self.end_system_server(h, &apps);
         }
         for h in &system {

@@ -172,6 +172,8 @@ def sourcepath_from(javac_args):
     return out
 
 
+# What a class that keeps a file is compiled with.
+STATE = ["org/andruna/server/StateFile.java", "org/andruna/server/StateWriter.java"]
 HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/BrokerCodec.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt"),
               ("org.andruna.server.ObserverMatchTest", ["org/andruna/server/ObserverMatch.java"], ""),
@@ -183,8 +185,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ROOT / "crates" / "andruna-sysd" / "tests" / "golden" / "v1-notify.txt"),
               # Its files go to a directory of the host test output.
               ("org.andruna.server.NotificationStoreTest",
-               ["org/andruna/server/NotificationStore.java",
+               [*STATE, "org/andruna/server/NotificationStore.java",
                 "org/andruna/server/NotificationText.java"], "notifications"),
+              ("org.andruna.server.StateWriterTest", STATE, "state-writer"),
               ("org.andruna.server.ToastQueueTest", ["org/andruna/server/ToastQueue.java"], None),
               ("org.andruna.server.AlarmQueueTest",
                ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
@@ -199,9 +202,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                None),
               # Its files go to a directory of the host test output.
               ("org.andruna.server.ComponentStatesTest",
-               ["org/andruna/server/ComponentStates.java"], "component-states"),
+               [*STATE, "org/andruna/server/ComponentStates.java"], "component-states"),
               ("org.andruna.server.AppLocalesTest",
-               ["org/andruna/server/AppLocales.java"], "app-locales"),
+               [*STATE, "org/andruna/server/AppLocales.java"], "app-locales"),
               ("org.andruna.server.WebViewVersionTest", ["org/andruna/server/WebViewVersion.java"],
                None),
               ("org.andruna.server.CaptionColorsTest", ["org/andruna/server/CaptionColors.java"],
@@ -213,21 +216,24 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.BroadcastQueuesTest",
                ["org/andruna/server/BroadcastQueues.java"], None),
               ("org.andruna.server.ReceiverIndexTest",
-               ["org/andruna/server/ReceiverIndex.java"], "receivers"),
+               [*STATE, "org/andruna/server/ReceiverIndex.java"], "receivers"),
               ("org.andruna.server.ServiceRestartTest",
                ["org/andruna/server/ServiceRestart.java"], None),
               ("org.andruna.server.ServiceRulesTest", ["org/andruna/server/ServiceRules.java"],
                None),
               ("org.andruna.server.JobsTest", ["org/andruna/server/JobConstraints.java",
-                                               "org/andruna/server/JobStore.java"], "jobs"),
-              ("org.andruna.server.ExitRecordsTest", ["org/andruna/server/ExitRecords.java"],
+                                               "org/andruna/server/JobStore.java", *STATE],
+               "jobs"),
+              ("org.andruna.server.ExitRecordsTest",
+               [*STATE, "org/andruna/server/ExitRecords.java"],
                "exit-records"),
               ("org.andruna.server.PackageChangesTest",
                ["org/andruna/server/PackageChanges.java"], None),
-              ("org.andruna.server.ShortcutStoreTest", ["org/andruna/server/ShortcutStore.java"],
+              ("org.andruna.server.ShortcutStoreTest",
+               [*STATE, "org/andruna/server/ShortcutStore.java"],
                "shortcuts"),
               ("org.andruna.server.InstallerSourcesTest",
-               ["org/andruna/server/InstallerSources.java",
+               [*STATE, "org/andruna/server/InstallerSources.java",
                 "org/andruna/server/InstallerAllowlist.java"], "installer-sources"),
               ("org.andruna.server.ActivityLifeTest", ["org/andruna/server/ActivityLife.java"],
                None),
@@ -237,7 +243,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.AppStoragePathsTest",
                ["org/andruna/server/AppStoragePaths.java"], None),
               ("org.andruna.server.TasksTest", ["org/andruna/server/Tasks.java"], None),
-              ("org.andruna.server.AndroidIdsTest", ["org/andruna/server/AndroidIds.java"],
+              ("org.andruna.server.AndroidIdsTest",
+               [*STATE, "org/andruna/server/AndroidIds.java"],
                "android-ids"),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
@@ -262,6 +269,7 @@ def host_tests(out):
         run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", out, test,
              *[HERE / "src" / s for s in srcs]])
         if arg in ("component-states", "app-locales", "jobs", "shortcuts", "installer-sources",
+                   "state-writer",
                    "android-ids", "exit-records", "receivers", "notifications"):
             arg = out / arg
         extra = []

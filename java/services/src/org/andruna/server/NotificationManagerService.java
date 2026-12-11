@@ -30,7 +30,6 @@ import android.util.Slog;
 
 import org.andruna.server.gen.UnsupportedINotificationManager;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -79,12 +78,9 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     private final IntentSenders mIntentSenders;
     private final Coverage mCoverage;
 
-    /** How long changes are collected before they are written. */
-    private static final long SAVE_DELAY_MS = 200;
 
     private final Map<String, NotificationState.App> mApps = new HashMap<>();
     private NotificationStore mStore = new NotificationStore(null);
-    private boolean mSaving;
 
     /**
      * Writes the lines to sysd in the order of the calls, off the Binder
@@ -92,12 +88,6 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
      * later.
      */
     private final ScheduledExecutorService mWork = thread("AndrunaNotifications");
-    /**
-     * Writes the kept state. A thread of its own: a busy disk can hold a
-     * synced write for many seconds, and neither a notification nor the
-     * control channel waits for that.
-     */
-    private final ScheduledExecutorService mSaver = thread("AndrunaNotificationStore");
     private final ToastQueue mToasts =
             new ToastQueue((ms, task) -> mWork.schedule(task, ms, TimeUnit.MILLISECONDS));
     private NotificationImages mImages = new NotificationImages(authority -> null);
@@ -144,12 +134,13 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         });
     }
 
-    /** The kept state changed: it is written soon. Called with the lock held. */
+    /** The kept state changed: it is written soon. */
     private void changed() {
-        if (!mSaving) {
-            mSaving = true;
-            mSaver.schedule(this::save, SAVE_DELAY_MS, TimeUnit.MILLISECONDS);
-        }
+        mStore.save(this::kept);
+    }
+
+    private synchronized Map<String, NotificationStore.App> kept() {
+        return NotificationState.keep(mApps);
     }
 
     private static ScheduledExecutorService thread(String name) {
@@ -158,20 +149,6 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
             t.setDaemon(true);
             return t;
         });
-    }
-
-    /** On {@link #mSaver}. */
-    private void save() {
-        Map<String, NotificationStore.App> now;
-        synchronized (this) {
-            mSaving = false;
-            now = NotificationState.keep(mApps);
-        }
-        try {
-            mStore.save(now);
-        } catch (IOException e) {
-            Slog.e(TAG, "the notification channels are not kept", e);
-        }
     }
 
     /** Windows shows the notification no more. */
@@ -337,7 +314,7 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
             shown = app.cancelAll(null);
             remove(pkg, shown);
         }
-        mSaver.execute(this::save);
+        changed();
         return Map.of("notifications", shown.size(), "channels", channels);
     }
 
@@ -350,7 +327,7 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
                 }
             }
         }
-        mSaver.execute(this::save);
+        changed();
         return Map.of();
     }
 

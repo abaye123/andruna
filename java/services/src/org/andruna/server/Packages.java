@@ -275,6 +275,11 @@ public final class Packages {
         mUnsigned.remove(name);
     }
 
+    /** Waits until every installed package is known; before, {@link #uid} has some missing. */
+    void awaitKnown() {
+        mControl.awaitPackages();
+    }
+
     /**
      * Identifies the state of {@code name}'s APKs (their names, sizes and
      * times); null when there are none.
