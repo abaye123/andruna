@@ -257,8 +257,14 @@ fn an_app_decodes_and_plays_audio_and_video() {
     let seek = find("player seek closest ");
     assert!(seek.starts_with("player seek closest completed "), "{seek}");
     assert!((450..=550).contains(&num(&seek, "position")), "{seek}");
-    assert!((600..=800).contains(&num(&seek, "ms")), "{seek}");
-    assert!((300..=800).contains(&num(&seek, "after")), "{seek}");
+    let after = num(&seek, "after");
+    assert!((300..=800).contains(&after), "{seek}");
+    // The position 200 ms after the seek. A busy PC starts the remaining
+    // 500 ms late, by what the end came later; until then it stays at 500.
+    let late = (after - 500).max(0);
+    let expected = 500 + (200 - late).max(0);
+    let ms = num(&seek, "ms");
+    assert!((expected - 100..=expected + 100).contains(&ms), "{seek}");
     let sync = find("player seek sync ");
     assert!(sync.starts_with("player seek sync completed "), "{sync}");
     assert!((100..=300).contains(&num(&sync, "ms")), "{sync}");
