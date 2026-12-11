@@ -515,14 +515,19 @@ internal static class TestWire
                 b.AddRange(BitConverter.GetBytes(c.Pid));
                 b.AddRange(BitConverter.GetBytes(c.ExitCode));
                 Str(c.Reason);
-                if (c.Closed || c.Details.Length > 0)
+                if (c.Closed || c.NotOpened || c.Details.Length > 0)
                 {
                     b.Add(c.Closed ? (byte)1 : (byte)0);
                 }
 
-                if (c.Details.Length > 0)
+                if (c.NotOpened || c.Details.Length > 0)
                 {
                     Str(c.Details);
+                }
+
+                if (c.NotOpened)
+                {
+                    b.Add(1);
                 }
 
                 break;
@@ -627,7 +632,7 @@ internal static class TestWire
             DialogBody d = type switch
             {
                 SysdWire.DialogType.Permission => new DialogBody.Permission(Str(), Strs(), payload[at++] == 1, (WindowsLocation)payload[at++]),
-                SysdWire.DialogType.Crash => new DialogBody.Crash(U32(), U32(), Str(), at < end && payload[at++] == 1, at < end ? Str() : string.Empty),
+                SysdWire.DialogType.Crash => new DialogBody.Crash(U32(), U32(), Str(), at < end && payload[at++] == 1, at < end ? Str() : string.Empty, at < end && payload[at++] == 1),
                 SysdWire.DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)payload[at++], Strs(), Strs(), payload[at++] == 1, Str(), Str()),
                 SysdWire.DialogType.CameraSource => new DialogBody.CameraSource(Str()),
                 SysdWire.DialogType.Chooser => Chooser(),

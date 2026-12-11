@@ -8,7 +8,9 @@
 //! recorded. There, `tests/exit-app/watcher` has the app's process started
 //! for a broadcast, which ends when idle, and hears
 //! `ACTION_PACKAGE_CHANGED` when the app changes its components and
-//! disables itself, which ends it. Uninstalling it drops its records.
+//! disables itself, which ends it. The system server refuses to start the
+//! disabled app: its process and window go, and the user is told when there
+//! was a window. Uninstalling it drops its records.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs and a desktop (the
 //! apps have windows); skipped without it unless `ANDRUNA_REQUIRE_GUEST=1` /
@@ -19,10 +21,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use andruna_compositor::sys::win;
-use andruna_ipc::{DialogBody, EventKind, Response};
+use andruna_ipc::{CrashDialog, DialogBody, EventKind, Response};
 use andruna_sysd::apps::ExitReport;
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
+use andruna_sysd::exits::StopCause;
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
 use andruna_sysd::supervisor::FrameworkRuntime;
 use andruna_sysd::{Activity, Context, Layout, Supervisor};
@@ -247,6 +250,19 @@ impl Sysd {
             .any(|e| matches!(&e.kind, EventKind::AppCrashed { pid: p, .. } if *p == pid));
         assert_eq!(logged, published, "the log and the events agree");
         (shown, logged)
+    }
+
+    /// The next thing the user is told about an app's end, if it comes
+    /// within `wait`.
+    fn told_next(&self, wait: Duration) -> Option<CrashDialog> {
+        let me = std::process::id();
+        let dialogs = self.supervisor.dialogs();
+        let d = dialogs.wait(me, wait).1?;
+        dialogs.finish(me, d.id, 1).expect("the dialog closes");
+        match d.body {
+            DialogBody::Crash(c) => Some(c),
+            b => panic!("{b:?}"),
+        }
     }
 
     /// The process `pid`, once nobody needs it, ends for low memory.
@@ -547,9 +563,40 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
         ]
     );
     let skip = s.reports("exits: ").len();
-    let r = s.supervisor.start(EXITS);
-    println!("start of the disabled app: {r:?}");
-    std::thread::sleep(Duration::from_secs(5));
+    // The ends before were told of already.
+    while s.told_next(Duration::ZERO).is_some() {}
+    // The system server refuses it: its window closes, its process ends and
+    // the user is told.
+    let (pid, _) = s.supervisor.start(EXITS).expect("the process starts");
+    let end = s.ended(pid);
+    println!("start of the disabled app: ended after {:?}", end.run_time);
+    assert_eq!(end.stop, Some(StopCause::StartFailed));
+    let told = s.told_next(Duration::from_secs(10));
+    println!("{told:?}");
+    let told = told.expect("the user is told that it did not open");
+    assert!(told.not_opened && told.closed && told.pid == pid);
+    assert_eq!(told.reason, "the app was not started: the app is disabled");
+    assert!(told.details.starts_with("Version: "), "{}", told.details);
+    let windows = || s.supervisor.windows().windows_of(EXITS).len();
+    assert_eq!(windows(), 0);
+    // A process for background work runs, and nobody is told of anything.
+    // Opened, it gets a window, which closes when no activity can show
+    // there; the user is told and the process goes on.
+    let (pid, _) = s
+        .supervisor
+        .start_background(EXITS, "broadcast")
+        .expect("the process starts");
+    assert_eq!(s.told_next(Duration::from_secs(5)), None);
+    assert_eq!(s.supervisor.start(EXITS), Ok((pid, false)));
+    let told = s.told_next(Duration::from_secs(10));
+    println!("{told:?}");
+    assert!(told.is_some_and(|t| t.not_opened));
+    let end = Instant::now() + Duration::from_secs(10);
+    while windows() > 0 {
+        assert!(Instant::now() < end, "the empty window stays open");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(s.supervisor.host_pid(EXITS), Some(pid));
     assert_eq!(
         s.reports("exits: ").len(),
         skip,

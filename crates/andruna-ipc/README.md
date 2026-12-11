@@ -208,7 +208,7 @@ u16 type, u32 body length, body
 | Type | Dialog | Body | Choices |
 | --- | --- | --- | --- |
 | 1 | Permission | `str` group, `strs` permissions, `bool` one-time offered | 0 dismissed, 1 allow (or "while using the app"), 2 only this time (one-time only), 3 don't allow |
-| 2 | Crash | `u32` pid, `u32` exit code, `str` reason | 0 dismissed, 1 close, 2 open again, 3 report a problem |
+| 2 | Crash | `u32` pid, `u32` exit code, `str` reason; when set, `u8` closed itself, `str` details for a report, `u8` not started (each with those before it) | 0 dismissed, 1 close, 2 open again, 3 report a problem |
 | 3 | File picker | `u8` mode (1 open, 2 create, 3 folder), `strs` MIME types, `strs` patterns (empty: all files), `bool` multiple, `str` suggested name, `str` initial folder | 0 dismissed (FinishDialog), 1 picked (only through FinishPicker with the paths: one, or more when multiple) |
 | 4 | Camera source ([ADR 0175](../../docs/decisions/0175-an-image-chosen-in-place-of-a-camera.md)) | `str` the camera's name | 0 dismissed (Cancel), 1 use the camera, 2 choose an image (sysd then queues a file picker) |
 | 5 | Chooser ([ADR 0187](../../docs/decisions/0187-one-activity-service-and-process-model.md)) | `str` the app's title, `bool` "Always" offered, `u32` count of targets, each `str` package (empty: Windows' handler), activity, label, the activity's own label, icon PNG | 0 dismissed, n the target n (from 1), plus 0x8000 for "Always" |
