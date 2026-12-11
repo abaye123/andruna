@@ -3,7 +3,7 @@
 **Status:** proposed, 2026-12-11
 
 ## Context
-Nine stores of the system server wrote their files where the state changed:
+Ten stores of the system server wrote their files where the state changed:
 on the control thread (`installer-source`, `package-reset`), on Binder threads
 under a service's lock, or on a thread of their own. A write waits for the
 disk. Every line of sysd waits behind the control thread, so a launch, a
@@ -22,16 +22,31 @@ scanner and an NVMe disk:
   signed with our self-signed certificate), and again 12 to 20 s when the same
   file was started once more. The wait starts with the rename, not with the
   process: a first rename 30 s after the start took 20.04 s.
+- What waits is a rename over a file that exists. Of one new program, run in
+  one process per way at the same time, two processes that replaced a file
+  waited together, 5.9 s each; the ones that renamed to a new name or used
+  `ReplaceFileW` did not (22 ms at most). sysd has the same: in one process
+  four placements of windows were saved to new files at once, and the first
+  one that replaced its file took about 18 s.
+- It comes and goes: minutes later 16 processes in a row, of these and of
+  other new programs, replaced files and none waited more than 1.5 s.
 - A long installed, widely known program (the Python interpreter) with the
   same Windows calls never waited so: 2.5 ms in the median and 1.6 s at most
   in 1900 renames, whatever the flags of `FILE_RENAME_INFO`.
 
-So the wait is put in front of the first rename of a process whose program is
-not known, from outside the process; the round 20 s look like a time limit.
+So the wait is put in front of the first replacing rename of a process whose
+program is not known, from outside the process; the round 20 s look like a
+time limit.
 The virus scanner is the likely cause, but it was not turned off to prove it.
 It is not a retry of ours (there is none), not a handle we hold and not a
 flag. `andruna-lx` stays as it is, and no thread that others wait for may
-write a file.
+write a file. `ReplaceFileW` in place of the rename is not taken: it was only
+tried in a small program, it is not one step as `rename(2)` is, and a way
+around a check of the user's scanner is a decision of its own.
+
+`package_reset.rs` failed for this: at the commit before, 6 of 10 runs failed
+on the same PC, each time since the system server did not answer
+`package-reset` in time.
 
 ## Decision
 - `StateWriter` is one daemon thread. Each `StateFile` has at most one write
@@ -70,8 +85,8 @@ write a file.
   system server, and takes it off on `package-kept <package>`, which the
   system server sends once no file has the package's state and none has a
   failed write. What is left in the file is sent to the next system server,
-  which applies it once its services are created, before it starts an app. So a system server that is killed between the two brings nothing
-  back.
+  which applies it once its services are created, before it starts an app. So
+  a system server that is killed between the two brings nothing back.
 - A late write cannot either: it writes the state as it is then.
 
 ### What survives a kill between a change and its write
@@ -88,6 +103,7 @@ The change is lost and the file has the state before it, whole. For each file:
 | `notifications.bin` | the last channel change; a notification posted at that moment stays in Windows and the app cannot cancel it |
 | `exits.bin` | the records of the last process ends |
 | `receivers.txt` | nothing: packages are read again |
+| `uri-grants.txt` | the last address an app took or released for good (Android writes it later, too) |
 
 A kill is the end of sysd's job object (sysd crashed or was ended by force)
 or a crash in native code. The time is the writer's: milliseconds, and up to
@@ -100,6 +116,11 @@ the first change.
   applies them again, also to a package that was installed again.
 - New stores use `StateFile`; another file write in the services is a review
   finding.
+- The control lines are read by `ControlLines`, which the host tests run with
+  a writer that is held up (`SlowDiskTest`): the launch behind an
+  `installer-source` line reaches its process.
+- sysd tells of the end of a process (`host_exited`) before it writes what
+  ends with it, and logs how long that took in sysd (`told_ms`).
 - The index of manifest receivers still reads APKs under a lock that the
   control thread takes when a package changes.
 - Tests: `StateWriterTest` (order, coalescing, failures, flush, locks), the
