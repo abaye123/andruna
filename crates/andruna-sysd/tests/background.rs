@@ -170,6 +170,9 @@ fn broadcasts_and_services_start_another_apps_process() {
         "bindService true",
         "connected org.andruna.bgtarget.EchoService true",
         "stopService true",
+        "by action org.andruna.bgtarget.EchoService",
+        "by action stopped true",
+        "no match null false",
         "private refused",
         "done",
     ];
