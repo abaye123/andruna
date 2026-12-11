@@ -1,13 +1,26 @@
 package org.andruna.server;
 
+import android.Manifest;
 import android.app.AppOpsManager;
 import android.app.SyncNotedAppOp;
+import android.content.AttributionSource;
+import android.content.AttributionSourceState;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Binder;
+import android.os.IBinder;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.RemoteException;
+import android.util.Slog;
 
 import com.android.internal.app.IAppOpsService;
 
 import org.andruna.server.gen.UnsupportedIAppOpsService;
+
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * {@code appops}: every operation has Android's default mode
@@ -15,19 +28,48 @@ import org.andruna.server.gen.UnsupportedIAppOpsService;
  * the user allowed for a package (all files access, ADR 0146; drawing over
  * other apps and changing system settings, ADR 0203): sysd
  * announces their app ops with the package, and they are
- * {@code MODE_ALLOWED}. Other per-app modes are not stored yet. Notes are
- * not recorded.
+ * {@code MODE_ALLOWED}. Other per-app modes are not stored yet.
+ *
+ * <p>Started ops are kept as on Android ({@link StartedOps}): the client's
+ * token, op, uid, package, attribution tag and number of starts, until they
+ * are finished or the token's process dies. Who may note, start and finish
+ * an op for whom is Android's rule: a process for its own uid; for another
+ * uid only with {@code UPDATE_APP_OPS_STATS} (else SecurityException), or
+ * as that app's proxy: the op must be allowed for the proxied app, then
+ * starts for the proxy, then for the proxied app.
+ *
+ * <p>Not recorded: notes, refused ops, and when an op ran and how long;
+ * so there is no usage history ({@code getOpsForPackage},
+ * {@code getPackagesForOps}, {@code getHistoricalOps} tell nothing). Not
+ * told: the watchers of active, started and noted ops and of modes, and the
+ * {@code OnOpNotedCallback} of an app another process noted an op for.
+ * Attribution tags are not checked against the manifests. There are no
+ * virtual devices (ops on one are ignored) and no attribution sources
+ * registered as trusted.
  *
  * <p>Implemented: checkOperation, checkOperationForDevice, checkOperationRaw,
  * checkOperationRawForDevice, checkAudioOperation, noteOperation,
- * noteOperationForDevice, checkPackage. Every check must be implemented: an
- * unsupported int method answers 0, which is MODE_ALLOWED. Other methods:
+ * noteOperationForDevice, noteProxyOperation, noteProxyOperationWithState,
+ * startOperation, startOperationForDevice, startProxyOperation,
+ * startProxyOperationWithState, finishOperation, finishOperationForDevice,
+ * finishProxyOperation, finishProxyOperationWithState, isOperationActive,
+ * isProxying, permissionToOpCode, checkPackage. Every check must be
+ * implemented: an unsupported int method answers 0, which is MODE_ALLOWED
+ * (and the op COARSE_LOCATION). So must every note and start: their callers
+ * read the mode of the answer without looking for null. Other methods:
  * Android's unsupported path.
  */
 public final class AppOpsService extends UnsupportedIAppOpsService {
     public static final String NAME = "appops";
+    private static final String TAG = "AndrunaAppOps";
+
     private final Packages mPackages;
     private final Coverage mCoverage;
+    private final StartedOps<IBinder> mStarted = new StartedOps<>();
+    /** The death links of the tokens with started ops; also guards starts and finishes. */
+    private final Map<IBinder, IBinder.DeathRecipient> mClients = new IdentityHashMap<>();
+    /** Set while this thread answers a call of another process. */
+    private final ThreadLocal<Boolean> mRemote = new ThreadLocal<>();
 
     public AppOpsService(Packages packages) {
         super(Permissions.Enforcer.INSTANCE);
@@ -45,8 +87,59 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
         if (mCoverage.unsupported(code)) {
             return false;
         }
-        return super.onTransact(code, data, reply, flags);
+        mRemote.set(true);
+        try {
+            return super.onTransact(code, data, reply, flags);
+        } finally {
+            mRemote.remove();
+        }
     }
+
+    // --- who asks --------------------------------------------------------------
+
+    /**
+     * The uid that asks: the calling process's, or the system's when the
+     * system server calls this object itself (Binder may still name the app
+     * it is answering then).
+     */
+    private int callingUid() {
+        return mRemote.get() != null ? Binder.getCallingUid() : Process.SYSTEM_UID;
+    }
+
+    private static boolean holds(String permission, int uid) {
+        return Permissions.check(permission, uid) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Whether the caller may note, start and finish ops for other uids. */
+    private boolean trustedCaller() {
+        return holds(Manifest.permission.UPDATE_APP_OPS_STATS, callingUid());
+    }
+
+    /** Android's verifyIncomingUid and, for the uid of a proxy, verifyIncomingProxyUid. */
+    private void verifyUid(int uid) {
+        if (uid != callingUid() && !trustedCaller()) {
+            throw new SecurityException("uid " + callingUid() + " does not have "
+                    + Manifest.permission.UPDATE_APP_OPS_STATS + ".");
+        }
+    }
+
+    /** Android's verifyIncomingOp. */
+    private void verifyOp(int code) {
+        if (code < 0 || code >= AppOpsManager._NUM_OP) {
+            throw new IllegalArgumentException("Bad operation #" + code);
+        }
+        int caller = callingUid();
+        if (AppOpsManager.opRestrictsRead(code)
+                && !holds(Manifest.permission.MANAGE_APPOPS, caller)
+                && !holds(Manifest.permission.GET_APP_OPS_STATS, caller)
+                && !holds(Manifest.permission.MANAGE_APP_OPS_MODES, caller)) {
+            throw new SecurityException("verifyIncomingOp: uid " + caller
+                    + " does not have any of {MANAGE_APPOPS, GET_APP_OPS_STATS, "
+                    + "MANAGE_APP_OPS_MODES}");
+        }
+    }
+
+    // --- modes -----------------------------------------------------------------
 
     private int mode(int code, int uid, String packageName) {
         if (packageName != null && mPackages.uid(packageName) != uid) {
@@ -95,25 +188,318 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
         return mode(code, uid, packageName);
     }
 
+    /** {@code OP_NONE} for a permission without an op: 0 would be COARSE_LOCATION. */
     @Override
-    public SyncNotedAppOp noteOperationForDevice(int code, int uid, String packageName,
-            String attributionTag, int virtualDeviceId, boolean shouldCollectAsyncNotedOp,
-            String message, boolean shouldCollectMessage) {
-        return new SyncNotedAppOp(mode(code, uid, packageName), code, attributionTag,
-                packageName);
-    }
-
-    @Override
-    public SyncNotedAppOp noteOperation(int code, int uid, String packageName,
-            String attributionTag, boolean shouldCollectAsyncNotedOp, String message,
-            boolean shouldCollectMessage) {
-        return new SyncNotedAppOp(mode(code, uid, packageName), code, attributionTag,
-                packageName);
+    public int permissionToOpCode(String permission) {
+        return permission == null ? AppOpsManager.OP_NONE
+                : AppOpsManager.permissionToOpCode(permission);
     }
 
     @Override
     public int checkPackage(int uid, String packageName) {
         return mPackages.uid(packageName) == uid ? AppOpsManager.MODE_ALLOWED
                 : AppOpsManager.MODE_ERRORED;
+    }
+
+    // --- notes -----------------------------------------------------------------
+
+    private static SyncNotedAppOp answer(int mode, int code, String packageName, String tag) {
+        return new SyncNotedAppOp(mode, code, tag, packageName);
+    }
+
+    /**
+     * The mode of {@code code} for a note or a start: ignored on a virtual
+     * device and for a uid without a package name, refused for a package
+     * that is not the uid's.
+     */
+    private int modeToUse(int code, int uid, String packageName, int deviceId) {
+        String pkg = AppOpsManager.resolvePackageName(uid, packageName);
+        if (deviceId != Context.DEVICE_ID_DEFAULT || pkg == null) {
+            return AppOpsManager.MODE_IGNORED;
+        }
+        return mode(code, uid, pkg);
+    }
+
+    private SyncNotedAppOp note(int code, int uid, String packageName, String tag, int deviceId) {
+        verifyUid(uid);
+        verifyOp(code);
+        return answer(modeToUse(code, uid, packageName, deviceId), code, packageName, tag);
+    }
+
+    @Override
+    public SyncNotedAppOp noteOperationForDevice(int code, int uid, String packageName,
+            String attributionTag, int virtualDeviceId, boolean shouldCollectAsyncNotedOp,
+            String message, boolean shouldCollectMessage) {
+        return note(code, uid, packageName, attributionTag, virtualDeviceId);
+    }
+
+    @Override
+    public SyncNotedAppOp noteOperation(int code, int uid, String packageName,
+            String attributionTag, boolean shouldCollectAsyncNotedOp, String message,
+            boolean shouldCollectMessage) {
+        return note(code, uid, packageName, attributionTag, Context.DEVICE_ID_DEFAULT);
+    }
+
+    /** The proxy's own op first, unless a trusted caller leaves it out; then the app's. */
+    private SyncNotedAppOp noteProxy(int code, AttributionSource source, boolean skipProxy) {
+        verifyUid(source.getUid());
+        verifyOp(code);
+        String pkg = source.getNextPackageName();
+        String tag = source.getNextAttributionTag();
+        if (!(skipProxy && trustedCaller())) {
+            int proxyMode = modeToUse(code, source.getUid(), source.getPackageName(),
+                    source.getDeviceId());
+            if (proxyMode != AppOpsManager.MODE_ALLOWED) {
+                return answer(proxyMode, code, pkg, tag);
+            }
+        }
+        return answer(modeToUse(code, source.getNextUid(), pkg, source.getNextDeviceId()), code,
+                pkg, tag);
+    }
+
+    @Override
+    public SyncNotedAppOp noteProxyOperation(int code, AttributionSource attributionSource,
+            boolean shouldCollectAsyncNotedOp, String message, boolean shouldCollectMessage,
+            boolean skipProxyOperation) {
+        return noteProxy(code, attributionSource, skipProxyOperation);
+    }
+
+    @Override
+    public SyncNotedAppOp noteProxyOperationWithState(int code,
+            AttributionSourceState attributionSourceState, boolean shouldCollectAsyncNotedOp,
+            String message, boolean shouldCollectMessage, boolean skipProxyOperation) {
+        return noteProxy(code, new AttributionSource(attributionSourceState), skipProxyOperation);
+    }
+
+    // --- started ops -----------------------------------------------------------
+
+    /** Android's shouldStartForMode. */
+    private static boolean starts(int mode, boolean startIfModeDefault) {
+        return mode == AppOpsManager.MODE_ALLOWED
+                || (mode == AppOpsManager.MODE_DEFAULT && startIfModeDefault);
+    }
+
+    private StartedOps.Key<IBinder> key(IBinder token, int code, int uid, String packageName,
+            String tag) {
+        return new StartedOps.Key<>(callingUid(), token, code, uid,
+                AppOpsManager.resolvePackageName(uid, packageName), tag);
+    }
+
+    /** Records a start; the death of its client ends it. */
+    private void record(StartedOps.Key<IBinder> key, StartedOps.Proxy proxy) {
+        IBinder token = key.token;
+        synchronized (mClients) {
+            if (!mClients.containsKey(token)) {
+                IBinder.DeathRecipient d = () -> clientDied(token);
+                try {
+                    token.linkToDeath(d, 0);
+                } catch (RemoteException e) {
+                    // Nobody is left to finish the op.
+                    throw new IllegalStateException("the client of the op is dead", e);
+                }
+                mClients.put(token, d);
+            }
+            mStarted.start(key, trustedCaller(), proxy);
+        }
+    }
+
+    private void clientDied(IBinder token) {
+        int n;
+        synchronized (mClients) {
+            mClients.remove(token);
+            n = mStarted.clientDied(token);
+        }
+        if (n > 0) {
+            Slog.i(TAG, "a client died with " + n + " op(s) in progress: finished");
+        }
+    }
+
+    /** Drops the death link of a token that has nothing left in progress. */
+    private void release(IBinder token) {
+        if (!mStarted.uses(token)) {
+            IBinder.DeathRecipient d = mClients.remove(token);
+            if (d != null) {
+                token.unlinkToDeath(d, 0);
+            }
+        }
+    }
+
+    private void finish(StartedOps.Key<IBinder> key) {
+        synchronized (mClients) {
+            if (mStarted.finish(key)) {
+                release(key.token);
+                return;
+            }
+        }
+        Slog.w(TAG, "Operation not started: uid=" + key.uid + " pkg=" + key.packageName
+                + "(" + key.tag + ") op=" + AppOpsManager.opToName(key.op));
+    }
+
+    /** {@code package-reset}: what is in progress for the package ends. */
+    public Map<String, Integer> forgetPackage(String packageName) {
+        synchronized (mClients) {
+            List<IBinder> tokens = mStarted.forgetPackage(packageName);
+            tokens.forEach(this::release);
+            return tokens.isEmpty() ? Map.of() : Map.of("started ops", tokens.size());
+        }
+    }
+
+    private SyncNotedAppOp start(IBinder token, int code, int uid, String packageName, String tag,
+            int deviceId, boolean startIfModeDefault) {
+        verifyUid(uid);
+        verifyOp(code);
+        // Ops that only say how the data is used: the data's own op decides.
+        int data = switch (code) {
+            case AppOpsManager.OP_RECORD_AUDIO_HOTWORD,
+                    AppOpsManager.OP_RECEIVE_AMBIENT_TRIGGER_AUDIO,
+                    AppOpsManager.OP_RECORD_AUDIO_SANDBOXED -> AppOpsManager.OP_RECORD_AUDIO;
+            case AppOpsManager.OP_CAMERA_SANDBOXED -> AppOpsManager.OP_CAMERA;
+            default -> code;
+        };
+        if (data != code) {
+            int dataMode = modeToUse(data, uid, packageName, deviceId);
+            if (dataMode != AppOpsManager.MODE_ALLOWED) {
+                return answer(dataMode, code, packageName, tag);
+            }
+        }
+        int mode = modeToUse(code, uid, packageName, deviceId);
+        if (!starts(mode, startIfModeDefault)) {
+            return answer(mode, code, packageName, tag);
+        }
+        record(key(token, code, uid, packageName, tag), null);
+        return answer(AppOpsManager.MODE_ALLOWED, code, packageName, tag);
+    }
+
+    @Override
+    public SyncNotedAppOp startOperation(IBinder clientId, int code, int uid, String packageName,
+            String attributionTag, boolean startIfModeDefault, boolean shouldCollectAsyncNotedOp,
+            String message, boolean shouldCollectMessage, int attributionFlags,
+            int attributionChainId) {
+        return start(clientId, code, uid, packageName, attributionTag, Context.DEVICE_ID_DEFAULT,
+                startIfModeDefault);
+    }
+
+    @Override
+    public SyncNotedAppOp startOperationForDevice(IBinder clientId, int code, int uid,
+            String packageName, String attributionTag, int virtualDeviceId,
+            boolean startIfModeDefault, boolean shouldCollectAsyncNotedOp, String message,
+            boolean shouldCollectMessage, int attributionFlags, int attributionChainId) {
+        return start(clientId, code, uid, packageName, attributionTag, virtualDeviceId,
+                startIfModeDefault);
+    }
+
+    /**
+     * Whether the proxied app may is asked first, so that nothing starts for
+     * the proxy when it may not; then the op starts for the proxy (unless a
+     * trusted caller leaves it out), then for the proxied app.
+     */
+    private SyncNotedAppOp startProxy(IBinder token, int code, AttributionSource source,
+            boolean startIfModeDefault, boolean skipProxy) {
+        verifyUid(source.getUid());
+        verifyOp(code);
+        String proxy = source.getPackageName();
+        String proxyTag = source.getAttributionTag();
+        String pkg = source.getNextPackageName();
+        String tag = source.getNextAttributionTag();
+        int mode = modeToUse(code, source.getNextUid(), pkg, source.getNextDeviceId());
+        if (!starts(mode, startIfModeDefault)) {
+            return answer(mode, code, pkg, tag);
+        }
+        if (!(skipProxy && trustedCaller())) {
+            int proxyMode = modeToUse(code, source.getUid(), proxy, source.getDeviceId());
+            if (!starts(proxyMode, startIfModeDefault)) {
+                return answer(proxyMode, code, proxy, proxyTag);
+            }
+            record(key(token, code, source.getUid(), proxy, proxyTag), null);
+        }
+        record(key(token, code, source.getNextUid(), pkg, tag),
+                new StartedOps.Proxy(source.getUid(), proxy, proxyTag));
+        return answer(AppOpsManager.MODE_ALLOWED, code, pkg, tag);
+    }
+
+    @Override
+    public SyncNotedAppOp startProxyOperation(IBinder clientId, int code,
+            AttributionSource attributionSource, boolean startIfModeDefault,
+            boolean shouldCollectAsyncNotedOp, String message, boolean shouldCollectMessage,
+            boolean skipProxyOperation, int proxyAttributionFlags, int proxiedAttributionFlags,
+            int attributionChainId) {
+        return startProxy(clientId, code, attributionSource, startIfModeDefault,
+                skipProxyOperation);
+    }
+
+    @Override
+    public SyncNotedAppOp startProxyOperationWithState(IBinder clientId, int code,
+            AttributionSourceState attributionSourceState, boolean startIfModeDefault,
+            boolean shouldCollectAsyncNotedOp, String message, boolean shouldCollectMessage,
+            boolean skipProxyOperation, int proxyAttributionFlags, int proxiedAttributionFlags,
+            int attributionChainId) {
+        return startProxy(clientId, code, new AttributionSource(attributionSourceState),
+                startIfModeDefault, skipProxyOperation);
+    }
+
+    /** Finishes the op of a package; nothing without a package or on a virtual device. */
+    private void finish(IBinder token, int code, int uid, String packageName, String tag,
+            int deviceId) {
+        if (deviceId == Context.DEVICE_ID_DEFAULT
+                && AppOpsManager.resolvePackageName(uid, packageName) != null) {
+            finish(key(token, code, uid, packageName, tag));
+        }
+    }
+
+    @Override
+    public void finishOperationForDevice(IBinder clientId, int code, int uid, String packageName,
+            String attributionTag, int virtualDeviceId) {
+        verifyUid(uid);
+        verifyOp(code);
+        finish(clientId, code, uid, packageName, attributionTag, virtualDeviceId);
+    }
+
+    @Override
+    public void finishOperation(IBinder clientId, int code, int uid, String packageName,
+            String attributionTag) {
+        finishOperationForDevice(clientId, code, uid, packageName, attributionTag,
+                Context.DEVICE_ID_DEFAULT);
+    }
+
+    @Override
+    public void finishProxyOperation(IBinder clientId, int code,
+            AttributionSource attributionSource, boolean skipProxyOperation) {
+        AttributionSource s = attributionSource;
+        verifyUid(s.getUid());
+        verifyOp(code);
+        if (!(skipProxyOperation && trustedCaller())) {
+            finish(clientId, code, s.getUid(), s.getPackageName(), s.getAttributionTag(),
+                    s.getDeviceId());
+        }
+        finish(clientId, code, s.getNextUid(), s.getNextPackageName(), s.getNextAttributionTag(),
+                s.getNextDeviceId());
+    }
+
+    @Override
+    public void finishProxyOperationWithState(IBinder clientId, int code,
+            AttributionSourceState attributionSourceState, boolean skipProxyOperation) {
+        finishProxyOperation(clientId, code, new AttributionSource(attributionSourceState),
+                skipProxyOperation);
+    }
+
+    /** For another uid only with {@code WATCH_APPOPS}, as on Android. */
+    @Override
+    public boolean isOperationActive(int code, int uid, String packageName) {
+        if (callingUid() != uid && !holds(Manifest.permission.WATCH_APPOPS, callingUid())) {
+            return false;
+        }
+        verifyOp(code);
+        String pkg = AppOpsManager.resolvePackageName(uid, packageName);
+        return pkg != null && mStarted.active(code, uid, pkg);
+    }
+
+    @Override
+    public boolean isProxying(int op, String proxyPackageName, String proxyAttributionTag,
+            int proxiedUid, String proxiedPackageName) {
+        if (proxyPackageName == null || proxiedPackageName == null) {
+            throw new NullPointerException("a package name is null");
+        }
+        return mStarted.proxying(op, new StartedOps.Proxy(callingUid(), proxyPackageName,
+                proxyAttributionTag), proxiedUid, proxiedPackageName);
     }
 }

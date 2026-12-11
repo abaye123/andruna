@@ -56,6 +56,7 @@ public final class SystemServer {
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
         AppOpsService ops = new AppOpsService(packages);
         s.put(AppOpsService.NAME, ops);
+        control.addPackageListener(ops::forgetPackage);
         s.put(PermissionCheckerService.NAME, new PermissionCheckerService(ops));
         s.put(UserManagerService.NAME, new UserManagerService());
         ContentService content = new ContentService();

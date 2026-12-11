@@ -21,10 +21,12 @@ stored, so install order, updates and removal need no repair:
   has no such packages. `internal` is nobody's.
 - The platform owns its names. Their levels are a table made from the
   pinned framework, which a test compares with the staged one. Platform
-  signature permissions are nobody's, also not microG's or Andruna's own
-  packages': no service of the system server needs them to have one.
-- The one exception is `SCHEDULE_EXACT_ALARM`, still granted at install: its
-  user setting does not exist yet (ADR 0105).
+  signature permissions are nobody's, also not Andruna's own packages'.
+- Two exceptions. `SCHEDULE_EXACT_ALARM` is still granted at install: its
+  user setting does not exist yet (ADR 0105). `UPDATE_APP_OPS_STATS` goes to
+  the genuine microG (its package name, signed by its certificate alone, as
+  in ADR 0179), as to a privileged app on Android: it starts app ops for the
+  apps it serves.
 - An undeclared permission is nobody's until its declarer is installed;
   sysd then announces the packages it changed.
 - A package that declares another signer's permission is refused
