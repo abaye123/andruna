@@ -2095,7 +2095,15 @@ impl Supervisor {
             ));
         }
         self.wait_startup(package)?;
-        let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        // An app that is being installed, updated or uninstalled starts when
+        // that ended; other apps start meanwhile.
+        let _starting = loop {
+            self.store.wait_settled(package);
+            let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.store.is_changing(package) {
+                break g;
+            }
+        };
         if let Some(h) = self.host(package)
             && (h.was_stopped() || self.is_closing(package, h.pid))
             && self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none()

@@ -5,11 +5,17 @@
 //! the old file in one rename. A reader sees the old or the new database,
 //! never a mix. A database of a newer format version is not touched (the
 //! error says so), so a downgrade of Andruna cannot damage it.
+//!
+//! Whoever changes the database waits for the disk, one change after
+//! another; whoever reads it does not (ADR 0206): the packages in memory are
+//! replaced, in one step, once the file has the change. So readers see what
+//! the file has, and a change that cannot be written changes nothing.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
@@ -98,13 +104,54 @@ struct Document {
     packages: BTreeMap<String, PackageRecord>,
 }
 
+/// The installed packages at one moment.
+#[derive(Debug)]
+pub struct Packages {
+    doc: Document,
+    /// Who declares which permission, of `doc`.
+    registry: Registry,
+}
+
+impl Packages {
+    fn new(doc: Document) -> Self {
+        Self {
+            registry: Registry::new(doc.packages.values()),
+            doc,
+        }
+    }
+
+    pub fn get(&self, package: &str) -> Option<&PackageRecord> {
+        self.doc.packages.get(package)
+    }
+
+    /// The permissions the installed packages declare.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// All packages, sorted by name.
+    pub fn iter(&self) -> impl Iterator<Item = &PackageRecord> {
+        self.doc.packages.values()
+    }
+
+    /// A new uid, or the existing one of an installed package.
+    pub fn uid_for(&self, package: &str) -> u32 {
+        self.get(package)
+            .map(|r| r.uid)
+            .unwrap_or(self.doc.next_uid)
+    }
+}
+
 /// The database in memory, tied to its file.
 #[derive(Debug)]
 pub struct Database {
     path: PathBuf,
-    doc: Document,
-    /// Who declares which permission, of `doc`.
-    registry: Registry,
+    /// Held from reading the packages for a change until the file and
+    /// `current` have it: an older state never follows a newer one.
+    changing: Mutex<()>,
+    /// What the file has. Held only to take or replace the pointer, never
+    /// while the disk is asked for anything.
+    current: Mutex<Arc<Packages>>,
 }
 
 impl Database {
@@ -140,64 +187,87 @@ impl Database {
         };
         Ok(Self {
             path: path.to_path_buf(),
-            registry: Registry::new(doc.packages.values()),
-            doc,
+            changing: Mutex::new(()),
+            current: Mutex::new(Arc::new(Packages::new(doc))),
         })
     }
 
-    pub fn get(&self, package: &str) -> Option<&PackageRecord> {
-        self.doc.packages.get(package)
+    fn current(&self) -> MutexGuard<'_, Arc<Packages>> {
+        self.current.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The permissions the installed packages declare.
-    pub fn registry(&self) -> &Registry {
-        &self.registry
+    /// The packages as the file has them now; never waits for a write.
+    pub fn packages(&self) -> Arc<Packages> {
+        self.current().clone()
     }
 
-    /// All packages, sorted by name.
-    pub fn packages(&self) -> impl Iterator<Item = &PackageRecord> {
-        self.doc.packages.values()
+    pub fn get(&self, package: &str) -> Option<PackageRecord> {
+        self.packages().get(package).cloned()
     }
 
-    /// A new uid, or the existing one of an installed package.
-    pub fn uid_for(&self, package: &str) -> u32 {
-        self.get(package)
-            .map(|r| r.uid)
-            .unwrap_or(self.doc.next_uid)
-    }
-
-    /// Inserts or replaces a record and writes the database.
-    pub fn put(&mut self, rec: PackageRecord) -> Result<()> {
-        self.put_all(vec![rec])
-    }
-
-    /// [`Database::put`] of several records in one write.
-    pub fn put_all(&mut self, recs: Vec<PackageRecord>) -> Result<()> {
-        let mut doc = self.doc.clone();
-        for rec in recs {
-            if rec.uid >= doc.next_uid {
-                doc.next_uid = rec.uid + 1;
-            }
-            doc.packages.insert(rec.package.clone(), rec);
+    /// Runs `f` on the packages and, when it returns true with its answer,
+    /// writes them and waits until they are on the disk.
+    fn change<T>(&self, f: impl FnOnce(&mut Document) -> (T, bool)) -> Result<T> {
+        let _one = self.changing.lock().unwrap_or_else(|p| p.into_inner());
+        let mut doc = self.packages().doc.clone();
+        let (out, changed) = f(&mut doc);
+        if changed {
+            self.write(&doc)?;
+            let next = Arc::new(Packages::new(doc));
+            *self.current() = next;
         }
-        self.commit(doc)
+        Ok(out)
     }
 
-    fn commit(&mut self, doc: Document) -> Result<()> {
-        self.write(&doc)?;
-        self.registry = Registry::new(doc.packages.values());
-        self.doc = doc;
-        Ok(())
+    /// Inserts the record of an installed or updated package and returns
+    /// it: the user's answers given since the install began are kept.
+    pub fn put(&self, mut rec: PackageRecord) -> Result<PackageRecord> {
+        self.change(|doc| {
+            if let Some(now) = doc.packages.get(&rec.package) {
+                rec.runtime = now.runtime.clone();
+                rec.runtime.retain_requested(&rec.permissions);
+            }
+            doc.next_uid = doc.next_uid.max(rec.uid + 1);
+            doc.packages.insert(rec.package.clone(), rec.clone());
+            (rec, true)
+        })
+    }
+
+    /// Changes the record of `package` as it is now; `f` returns whether it
+    /// changed anything (nothing is written otherwise). Returns the record,
+    /// `None` when the package is not installed.
+    pub fn update(
+        &self,
+        package: &str,
+        f: impl FnOnce(&mut PackageRecord) -> bool,
+    ) -> Result<Option<PackageRecord>> {
+        self.change(|doc| match doc.packages.get_mut(package) {
+            None => (None, false),
+            Some(r) => {
+                let changed = f(r);
+                (Some(r.clone()), changed)
+            }
+        })
+    }
+
+    /// [`Database::update`] of every package in one write.
+    pub fn update_all(&self, mut f: impl FnMut(&mut PackageRecord) -> bool) -> Result<()> {
+        self.change(|doc| {
+            let mut changed = false;
+            for r in doc.packages.values_mut() {
+                changed |= f(r);
+            }
+            ((), changed)
+        })
     }
 
     /// Removes a record and writes the database.
-    pub fn remove(&mut self, package: &str) -> Result<Option<PackageRecord>> {
-        let mut doc = self.doc.clone();
-        let old = doc.packages.remove(package);
-        if old.is_some() {
-            self.commit(doc)?;
-        }
-        Ok(old)
+    pub fn remove(&self, package: &str) -> Result<Option<PackageRecord>> {
+        self.change(|doc| {
+            let old = doc.packages.remove(package);
+            let removed = old.is_some();
+            (old, removed)
+        })
     }
 
     fn write(&self, doc: &Document) -> Result<()> {
@@ -222,8 +292,11 @@ impl Database {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
     use crate::sig::Scheme;
+    use crate::testkit::disk::HeldFile;
 
     pub(crate) fn rec(p: &str, uid: u32) -> PackageRecord {
         PackageRecord {
@@ -264,26 +337,113 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("andruna-pkg-db-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("system").join("packages.json");
-        let mut db = Database::open(&path).unwrap();
-        assert_eq!(db.uid_for("a.b"), FIRST_APP_UID);
-        db.put(rec("a.b", db.uid_for("a.b"))).unwrap();
-        let uid = db.uid_for("c.d");
+        let db = Database::open(&path).unwrap();
+        let uid_for = |db: &Database, p: &str| db.packages().uid_for(p);
+        assert_eq!(uid_for(&db, "a.b"), FIRST_APP_UID);
+        db.put(rec("a.b", uid_for(&db, "a.b"))).unwrap();
+        let uid = uid_for(&db, "c.d");
         assert_eq!(uid, FIRST_APP_UID + 1);
         db.put(rec("c.d", uid)).unwrap();
         let again = Database::open(&path).unwrap();
         assert_eq!(again.get("a.b"), db.get("a.b"));
-        assert_eq!(again.packages().count(), 2);
-        assert_eq!(again.uid_for("a.b"), FIRST_APP_UID);
-        let mut again = again;
+        assert_eq!(again.packages().iter().count(), 2);
+        assert_eq!(uid_for(&again, "a.b"), FIRST_APP_UID);
         assert!(again.remove("a.b").unwrap().is_some());
         // uids are not reused.
-        assert_eq!(again.uid_for("e.f"), FIRST_APP_UID + 2);
+        assert_eq!(uid_for(&again, "e.f"), FIRST_APP_UID + 2);
         assert!(!dir.join("system").join("packages.json.tmp").exists());
 
         fs::write(&path, br#"{"version": 2, "next_uid": 1, "packages": {}}"#).unwrap();
         assert_eq!(Database::open(&path).unwrap_err().code, Code::Database);
         fs::write(&path, b"{ not json").unwrap();
         assert_eq!(Database::open(&path).unwrap_err().code, Code::Database);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("andruna-pkg-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn readers_do_not_wait_for_the_disk_and_changes_keep_their_order() {
+        let dir = temp("dbslow");
+        let path = dir.join("packages.json");
+        let db = Database::open(&path).unwrap();
+        db.put(rec("a.b", FIRST_APP_UID)).unwrap();
+        let code = |db: &Database| db.get("a.b").unwrap().version_code;
+        let set = |v: u64| {
+            db.update("a.b", |r| {
+                // It starts from the change before it.
+                assert_eq!(r.version_code, v - 1);
+                r.version_code = v;
+                true
+            })
+            .unwrap()
+        };
+        let held = HeldFile::hold(&path).unwrap();
+        std::thread::scope(|s| {
+            let first = s.spawn(|| set(2));
+            assert!(held.wait_asked(Duration::from_secs(30)));
+            let second = s.spawn(|| set(3));
+            std::thread::sleep(Duration::from_millis(100));
+            // The disk does not answer; the packages are read all the same.
+            let t = Instant::now();
+            assert_eq!(code(&db), 1);
+            assert!(t.elapsed() < Duration::from_secs(2));
+            assert!(!first.is_finished() && !second.is_finished());
+            drop(held);
+        });
+        assert_eq!(code(&db), 3);
+        assert_eq!(code(&Database::open(&path).unwrap()), 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_written_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp("dbfail");
+        let path = dir.join("packages.json");
+        let db = Database::open(&path).unwrap();
+        db.put(rec("a.b", FIRST_APP_UID)).unwrap();
+        // Shared for reading only: nobody can replace it.
+        const FILE_SHARE_READ: u32 = 1;
+        let open = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        assert!(db.put(rec("c.d", FIRST_APP_UID + 1)).is_err());
+        assert!(db.remove("a.b").is_err());
+        assert!(db.get("a.b").is_some() && db.get("c.d").is_none());
+        drop(open);
+        assert!(db.remove("a.b").unwrap().is_some());
+        assert_eq!(Database::open(&path).unwrap().packages().iter().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_update_keeps_the_answers_given_while_it_ran() {
+        let dir = temp("dbkeep");
+        let db = Database::open(&dir.join("packages.json")).unwrap();
+        let camera = "android.permission.CAMERA";
+        let mut new = rec("a.b", FIRST_APP_UID);
+        new.permissions = vec![camera.into()];
+        db.put(new.clone()).unwrap();
+        let answered = db.update("a.b", |r| {
+            r.runtime.grant(camera, false);
+            true
+        });
+        assert!(answered.unwrap().unwrap().runtime.is_granted(camera));
+        new.version_code = 2;
+        assert!(!new.runtime.is_granted(camera));
+        assert!(db.put(new.clone()).unwrap().runtime.is_granted(camera));
+        let now = db.get("a.b").unwrap();
+        assert!(now.version_code == 2 && now.runtime.is_granted(camera));
+        // The next version does not ask for it any more.
+        new.permissions = vec![];
+        assert!(!db.put(new).unwrap().runtime.is_granted(camera));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
