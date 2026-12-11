@@ -312,6 +312,18 @@ impl HostProcess {
         self.stopped.get().is_some()
     }
 
+    /// Whether the process is gone or on its way out: its end of the
+    /// control channel closed, which it keeps open for as long as it runs.
+    /// Windows takes its handles before it counts as ended, on a busy PC a
+    /// second or more.
+    pub fn is_ending(&self) -> bool {
+        self.progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed
+            || self.wait_ended(Duration::ZERO)
+    }
+
     /// Whether the process ended, waiting up to `timeout` for it.
     pub fn wait_ended(&self, timeout: Duration) -> bool {
         matches!(self.process.wait(timeout), Ok(Some(_)))

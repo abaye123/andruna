@@ -1982,11 +1982,12 @@ impl Supervisor {
         self.wait_startup(package)?;
         let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = self.host(package)
-            && (h.was_stopped() || self.is_closing(package, h.pid))
+            && (h.was_stopped() || self.is_closing(package, h.pid) || h.is_ending())
             && self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none()
         {
-            // Its window was just closed, or the system server ends it: the
-            // new process comes after it.
+            // Its window was just closed, the system server ends it, or it
+            // ends by itself (the system server saw that first and asks for
+            // a new one): the new process comes after it.
             return Err(Failure::new(
                 ErrorCode::HostStartFailed,
                 format!("{package}'s last process did not end"),
