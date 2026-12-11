@@ -7,6 +7,13 @@ public interface IAppLauncher
 {
     /// <summary>Starts <paramref name="package"/> (or one of its activities). Returns false with the reason when andruna-launch could not be run.</summary>
     bool TryOpen(string package, string? activity, out string? error);
+
+    /// <summary>
+    /// Passes on the click on a notification of <paramref name="package"/>;
+    /// <paramref name="notification"/> is its id, and its tag in hex after a
+    /// colon. Returns as <see cref="TryOpen"/>.
+    /// </summary>
+    bool TryClick(string package, string notification, out string? error);
 }
 
 /// <summary>
@@ -60,7 +67,17 @@ public sealed class LaunchExecutable(string directory, IReadOnlyList<string>? in
         return s.Append('\\', slashes * 2).Append('"').ToString();
     }
 
-    public bool TryOpen(string package, string? activity, out string? error)
+    public bool TryOpen(string package, string? activity, out string? error) =>
+        TryRun([Target(package, activity)], out error);
+
+    public bool TryClick(string package, string notification, out string? error) =>
+        TryRun(ClickTarget(package, notification), out error);
+
+    /// <summary>The arguments andruna-launch takes for a click on a notification.</summary>
+    public static IReadOnlyList<string> ClickTarget(string package, string notification) =>
+        ["--notification", notification, package];
+
+    private bool TryRun(IReadOnlyList<string> target, out string? error)
     {
         if (!File.Exists(ExecutablePath))
         {
@@ -71,12 +88,11 @@ public sealed class LaunchExecutable(string directory, IReadOnlyList<string>? in
         try
         {
             var info = new ProcessStartInfo(ExecutablePath) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(ExecutablePath) };
-            foreach (var a in InstanceArguments)
+            foreach (var a in InstanceArguments.Concat(target))
             {
                 info.ArgumentList.Add(a);
             }
 
-            info.ArgumentList.Add(Target(package, activity));
             using var process = Process.Start(info);
             error = process is null ? "the process did not start" : null;
             return process is not null;

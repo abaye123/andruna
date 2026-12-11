@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Andruna.Manager.Core.Localization;
@@ -85,7 +86,7 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
                     string.IsNullOrWhiteSpace(n.Title) ? label : n.Title,
                     n.Text,
                     label,
-                    OpenArguments(n.Package, n.Activity),
+                    ClickArguments(n.Package, n.Id, n.Tag),
                     n.Icon,
                     Silent: n.Importance <= LowImportance));
                 break;
@@ -125,17 +126,35 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
     /// <summary>IMPORTANCE_LOW: shown without sound.</summary>
     public const byte LowImportance = 2;
 
-    /// <summary>The arguments a notification click carries.</summary>
+    /// <summary>The arguments of a click that opens the app.</summary>
     public static string OpenArguments(string package) => $"action=open;package={package}";
 
-    /// <summary>The arguments a notification click carries, with the activity its content intent starts.</summary>
-    public static string OpenArguments(string package, string? activity) =>
-        string.IsNullOrEmpty(activity) || !ActivityNames.IsValid(activity)
-            ? OpenArguments(package)
-            : $"action=open;package={package};activity={activity}";
+    /// <summary>
+    /// The arguments of a click on an Android notification: the notification
+    /// itself, whose content intent the system server sends (ADR 0187). A
+    /// toast's arguments are limited, so one with a very long tag only opens
+    /// its app.
+    /// </summary>
+    public static string ClickArguments(string package, int id, string tag)
+    {
+        var hex = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(tag));
+        var notification = string.Create(CultureInfo.InvariantCulture, $"{OpenArguments(package)};id={id}");
+        return hex.Length switch
+        {
+            0 => notification,
+            <= MaxTagHex => $"{notification};tag={hex}",
+            _ => OpenArguments(package),
+        };
+    }
 
-    /// <summary>The package and activity (null: the launcher activity) a click asks to open, or null.</summary>
-    public static (string Package, string? Activity)? TargetToOpen(string arguments)
+    private const int MaxTagHex = 2048;
+
+    /// <summary>
+    /// The package a click asks to open, or null; with the notification
+    /// that was clicked as andruna-launch takes it (its id, and its tag in
+    /// hex after a colon), null when the click only opens the app.
+    /// </summary>
+    public static (string Package, string? Notification)? TargetToOpen(string arguments)
     {
         var package = PackageToOpen(arguments);
         if (package is null)
@@ -143,8 +162,12 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             return null;
         }
 
-        var activity = Arguments(arguments).GetValueOrDefault("activity");
-        return (package, activity is not null && ActivityNames.IsValid(activity) ? activity : null);
+        var values = Arguments(arguments);
+        var tag = values.GetValueOrDefault("tag", string.Empty);
+        return int.TryParse(values.GetValueOrDefault("id"), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id)
+            && tag.Length % 2 == 0 && tag.All(char.IsAsciiHexDigit)
+            ? (package, string.Create(CultureInfo.InvariantCulture, $"{id}{(tag.Length > 0 ? ":" : string.Empty)}{tag}"))
+            : (package, null);
     }
 
     private static Dictionary<string, string> Arguments(string arguments) =>
@@ -241,14 +264,6 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
 }
 
 /// <summary>Android package names (the rule of crates/andruna-ipc is_valid_package_name).</summary>
-/// <summary>A fully qualified activity class name, as the system server sends it.</summary>
-public static class ActivityNames
-{
-    public static bool IsValid(string name) =>
-        name.Length is > 0 and <= 255 && name.Split('.').All(s =>
-            s.Length > 0 && (char.IsAsciiLetter(s[0]) || s[0] is '_' or '$') && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '$'));
-}
-
 public static class PackageNames
 {
     public static bool IsValid(string name)
