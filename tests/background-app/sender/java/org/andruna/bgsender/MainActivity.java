@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
                 report("connected " + name.getClassName() + " " + (service != null));
                 mApp.unbindService(this);
                 report("stopService " + mApp.stopService(echo));
+                byAction();
                 refused();
             }
 
@@ -90,6 +91,16 @@ public class MainActivity extends Activity {
             }
         };
         report("bindService " + mApp.bindService(echo, conn, Context.BIND_AUTO_CREATE));
+    }
+
+    /** A package and an action name a service; no match is no error. */
+    private void byAction() {
+        Intent echo = new Intent("org.andruna.bgtarget.ECHO").setPackage(TARGET);
+        ComponentName started = mApp.startService(echo);
+        report("by action " + (started != null ? started.getClassName() : "null"));
+        report("by action stopped " + mApp.stopService(echo));
+        Intent none = new Intent("org.andruna.bgtarget.NONE").setPackage(TARGET);
+        report("no match " + mApp.startService(none) + " " + mApp.stopService(none));
     }
 
     private void refused() {
