@@ -132,7 +132,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             return true;
         }
         synchronized (mProcs) {
-            for (Broadcasts.Proc p : mProcs.values()) {
+            for (ProcessRecord p : mProcs.values()) {
                 if (p.pid == pid) {
                     return mBackground.busy(p.packageName) != 0;
                 }
