@@ -155,7 +155,7 @@ Each event: `u64` seq, `u64` time (ms since the Unix epoch), `u16` type,
 
 | Type | Event | Body |
 | --- | --- | --- |
-| 1 | NotificationPosted | `str` package, `i32` id, `str` tag, `str` channel, `str` title, `str` text |
+| 1 | NotificationPosted | `str` package, `i32` id, `str` tag, `str` channel, `str` title, `str` text, `u8` importance, `str` activity, `bytes` logo, `str` sub text, `bytes` picture, `u16` progress (thousandths; 0xFFFE busy, 0xFFFF none), `u8` alert once |
 | 2 | NotificationRemoved | `str` package, `i32` id, `str` tag |
 | 3 | AppCrashed | `str` package, `u32` pid, `u32` exit code, `str` reason |
 | 4 | MicrophoneInUse | `str` package, `u8` active (1: the app's first capture started, 0: its last one stopped) |

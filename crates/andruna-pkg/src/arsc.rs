@@ -545,6 +545,21 @@ impl ResTable {
         None
     }
 
+    /// One step of [`resolve`](Self::resolve): the value of `id`, which may
+    /// be a reference to a resource of another table (a split's, the
+    /// framework's), and how well its density fits, to choose between
+    /// tables.
+    pub(crate) fn step(&self, id: u32, prefs: &Preferences) -> Option<(Value, i64)> {
+        let e = self.best(self.lookup(id)?, prefs)?;
+        let EntryValue::Simple(ty, data) = e.value else {
+            return None;
+        };
+        Some((
+            Value::decode(ty, data, &self.strings),
+            density_score(self.configs[e.config].density, prefs.density.max(1) as i32),
+        ))
+    }
+
     /// Whether the table has the package with this ID (0x7f for an app,
     /// 0x01 for the framework).
     pub fn has_package(&self, package_id: u8) -> bool {

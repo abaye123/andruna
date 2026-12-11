@@ -485,9 +485,12 @@ public static class SysdWire
         }
     }
 
+    /// <summary>A notification's progress of unknown length; 0xFFFF is none, others are thousandths.</summary>
+    private const ushort ProgressBusy = 0xFFFE;
+
     /// <summary>
     /// A NotificationPosted body: six fields, then importance, activity and
-    /// icon when the encoder wrote them (ADR 0096).
+    /// icon, then what ADR 0200 added, when the encoder wrote them.
     /// </summary>
     private static SysdEvent.NotificationPosted ReadNotification(ref Reader body, ulong seq, ulong time)
     {
@@ -500,7 +503,27 @@ public static class SysdWire
         var importance = body.U8();
         var activity = body.Str();
         var icon = body.Bytes();
-        return n with { Importance = importance, Activity = activity, Icon = icon.Length > 0 ? new PngImage(icon) : null };
+        n = n with { Importance = importance, Activity = activity, Icon = icon.Length > 0 ? new PngImage(icon) : null };
+        if (body.AtEnd)
+        {
+            return n;
+        }
+
+        var subText = body.Str();
+        var picture = body.Bytes();
+        var progress = body.U16();
+        return n with
+        {
+            SubText = subText,
+            Picture = picture.Length > 0 ? new PictureImage(picture) : null,
+            Progress = progress switch
+            {
+                ProgressBusy => new NotificationProgress(null),
+                <= 1000 => new NotificationProgress(progress / 1000.0),
+                _ => null,
+            },
+            AlertOnce = body.U8() != 0,
+        };
     }
 
     private ref struct Reader(ReadOnlySpan<byte> bytes)

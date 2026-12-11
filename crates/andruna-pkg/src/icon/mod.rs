@@ -18,6 +18,7 @@
 //! [`render`] returns a 256 px PNG and an `.ico` with PNG-compressed
 //! images at the sizes the Windows shell uses (16 to 256 px).
 
+pub mod notification;
 pub mod path;
 
 use std::io::Cursor;
@@ -88,10 +89,19 @@ fn attr<'e>(el: &'e Element, name: &str) -> Option<&'e Value> {
         .map(|a| &a.value)
 }
 
-struct Loader<'a, 'd> {
+/// An APK and its resource table: an app's base, one of its splits, or the
+/// framework's `framework-res.apk`.
+struct Source<'a, 'd> {
     apk: &'a Archive<'d>,
     table: Option<&'a ResTable>,
+}
+
+struct Loader<'a, 'd> {
+    sources: Vec<Source<'a, 'd>>,
     prefs: Preferences,
+    /// The color a theme attribute (`?attr`) counts as; `None` draws
+    /// nothing for it.
+    attribute_color: Option<u32>,
 }
 
 const MAX_DEPTH: u32 = 12;
@@ -146,11 +156,36 @@ fn fraction(v: &Value) -> Option<f32> {
 impl Loader<'_, '_> {
     /// Resolves references to a final value.
     fn value(&self, v: &Value) -> Option<Value> {
-        match v {
-            Value::Reference(id) => Some(self.table?.resolve(*id, &self.prefs)?.value),
-            Value::Attribute(_) => None,
-            v => Some(v.clone()),
+        self.located(v).map(|(v, _)| v)
+    }
+
+    /// Resolves references to a final value and the source whose files it
+    /// names. Each step takes the best entry of every source: an app's
+    /// densities are in its splits.
+    fn located(&self, v: &Value) -> Option<(Value, usize)> {
+        let mut id = match v {
+            Value::Reference(id) => *id,
+            Value::Attribute(_) => return self.attribute_color.map(|c| (Value::Color(c), 0)),
+            v => return Some((v.clone(), 0)),
+        };
+        for _ in 0..16 {
+            let (_, value, at) = self
+                .sources
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let (value, rank) = s.table?.step(id, &self.prefs)?;
+                    Some((rank, value, i))
+                })
+                // The first of equals: the base before its splits.
+                .reduce(|a, b| if b.0 > a.0 { b } else { a })?;
+            match value {
+                Value::Reference(next) => id = next,
+                Value::Attribute(_) => return self.attribute_color.map(|c| (Value::Color(c), at)),
+                value => return Some((value, at)),
+            }
         }
+        None
     }
 
     fn float(&self, el: &Element, name: &str) -> Option<f32> {
@@ -167,15 +202,15 @@ impl Loader<'_, '_> {
         if depth > MAX_DEPTH {
             return None;
         }
-        match self.value(v)? {
-            Value::Color(c) => Some(Drawable::Color(c)),
-            Value::String(path) => self.file(&path, depth + 1),
+        match self.located(v)? {
+            (Value::Color(c), _) => Some(Drawable::Color(c)),
+            (Value::String(path), source) => self.file(&path, source, depth + 1),
             _ => None,
         }
     }
 
-    fn file(&self, path: &str, depth: u32) -> Option<Drawable> {
-        let data = self.apk.read_name(path).ok()??;
+    fn file(&self, path: &str, source: usize, depth: u32) -> Option<Drawable> {
+        let data = self.sources[source].apk.read_name(path).ok()??;
         if path.to_ascii_lowercase().ends_with(".xml") {
             let el = axml::parse(&data).ok()?;
             self.element(&el, depth)
@@ -234,7 +269,10 @@ impl Loader<'_, '_> {
                     .filter_map(|i| self.attr_or_child(i, "drawable", depth + 1))
                     .collect(),
             )),
-            "selector" | "level-list" => el
+            "animated-vector" | "rotate" | "scale" | "clip" => {
+                self.attr_or_child(el, "drawable", depth + 1)
+            }
+            "selector" | "level-list" | "animation-list" => el
                 .children_named("item")
                 .next()
                 .and_then(|i| self.attr_or_child(i, "drawable", depth + 1)),
@@ -256,10 +294,10 @@ impl Loader<'_, '_> {
     /// A fill or stroke shader: a color, or a gradient from a complex color
     /// resource.
     fn shader(&self, v: &Value, alpha: f32, tf: Transform) -> Option<Shader<'static>> {
-        match self.value(v)? {
-            Value::Color(c) => Some(Shader::SolidColor(color(c, alpha))),
-            Value::String(path) if path.ends_with(".xml") => {
-                let data = self.apk.read_name(&path).ok()??;
+        match self.located(v)? {
+            (Value::Color(c), _) => Some(Shader::SolidColor(color(c, alpha))),
+            (Value::String(path), source) if path.ends_with(".xml") => {
+                let data = self.sources[source].apk.read_name(&path).ok()??;
                 let el = axml::parse(&data).ok()?;
                 let g = if el.name == "gradient" {
                     el
@@ -585,12 +623,12 @@ pub fn encode_ico(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
 /// is no icon (missing resource, unsupported drawable).
 pub fn render(apk: &Archive<'_>, table: Option<&ResTable>, icon: u32) -> Result<Icon, String> {
     let loader = Loader {
-        apk,
-        table,
+        sources: vec![Source { apk, table }],
         prefs: Preferences {
             density: 640,
             ..Preferences::default()
         },
+        attribute_color: None,
     };
     let d = loader
         .drawable_value(&Value::Reference(icon), 0)

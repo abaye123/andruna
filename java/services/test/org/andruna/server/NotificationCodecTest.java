@@ -34,17 +34,38 @@ public final class NotificationCodecTest {
 
     static Map<String, String> cases() {
         Map<String, String> m = new LinkedHashMap<>();
-        m.put("notify.full", NotificationCodec.notifyLine(new NotificationCodec.Posted(
+        NotificationCodec.Posted full = new NotificationCodec.Posted(
                 "com.example.chat", 7, "", "messages", 3, "com.example.chat.MainActivity",
-                "שלום", "hi there", PNG)));
-        m.put("notify.bare", NotificationCodec.notifyLine(new NotificationCodec.Posted(
-                "org.example.app", -5, "t 1", "", 9, "not a class", "", "", new byte[] {1, 2})));
+                "שלום", "hi there");
+        full.smallIcon = NotificationCodec.resourceIcon("com.example.chat", 0x7f080012);
+        full.largeIcon = NotificationCodec.imageIcon(PNG, true);
+        full.color = 0xff00aa55;
+        full.subText = "dana@example.com";
+        full.picture = PNG;
+        full.progress = "425";
+        full.alertOnce = true;
+        m.put("notify.full", NotificationCodec.notifyLine(full));
+        NotificationCodec.Posted bare = new NotificationCodec.Posted(
+                "org.example.app", -5, "t 1", "", 9, "not a class", "", "");
+        // What cannot be sent is left out.
+        bare.smallIcon = NotificationCodec.resourceIcon("not a package", 0x7f080012);
+        bare.largeIcon = NotificationCodec.imageIcon(
+                new byte[NotificationCodec.MAX_ICON + 1], false);
+        bare.picture = new byte[NotificationCodec.MAX_PICTURE + 1];
+        bare.subText = "";
+        m.put("notify.bare", NotificationCodec.notifyLine(bare));
+        NotificationCodec.Posted busy = new NotificationCodec.Posted(
+                "org.example.app", 2, "", "c", 2, null, "Copying", "");
+        busy.smallIcon = NotificationCodec.resourceIcon("android", 0x01080081);
+        busy.largeIcon = NotificationCodec.imageIcon(PNG, false);
+        busy.progress = "busy";
+        m.put("notify.busy", NotificationCodec.notifyLine(busy));
         m.put("notify.cut", NotificationCodec.notifyLine(new NotificationCodec.Posted(
-                "org.example.app", 1, null, "c", 0, null, "x".repeat(1023) + "é",
-                "y", null)));
+                "org.example.app", 1, null, "c", 0, null, "x".repeat(1023) + "é", "y")));
         m.put("unnotify.plain", NotificationCodec.unnotifyLine("com.example.chat", 7, ""));
         m.put("unnotify.tag", NotificationCodec.unnotifyLine("org.example.app", -5, "t 1"));
         m.put("toast.text", NotificationCodec.toastLine("com.example.chat", "Saved \u2713", 2000));
+        m.put("toast.cancel", NotificationCodec.toastCancelLine("com.example.chat"));
         return m;
     }
 
