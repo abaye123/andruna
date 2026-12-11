@@ -1204,16 +1204,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   older target it is counted as missing). Proper: a top-level window for
   such a toast, like the text bubble's.
   (java/services/src/org/andruna/server/NotificationManagerService.java)
-- **Notification actions and inline reply** (ADR 0200) - the buttons and
-  the reply field of a notification are not shown, because a press could
-  not reach the app: the click transport of ADR 0187 carries the content
-  intent only. Proper: the actions' titles and reply labels in the
-  notification's line and event, Windows buttons and a text box in the
-  manager, and the pressed action's index and text back on the click's
-  path, sent as the action's PendingIntent with
-  `RemoteInput.addResultsToIntent`.
-  (java/services/src/org/andruna/server/NotificationLine.java,
-  ui/src/Andruna.Manager/Notifications/ToastPresenter.cs)
 - **A dismissed notification stays active for the app** (ADR 0200) - when
   the user dismisses a notification in Windows, the app's `deleteIntent`
   is not sent and `getActiveNotifications` still lists it. Windows reports
@@ -1237,19 +1227,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   background; not measured. Proper: measure it in an app, sign
   with a certificate scanners trust, and report the program to their vendors.
   (crates/andruna-lx/src/sys/file.rs, `rename`)
-- **Two writer threads in sysd** - window placements have a thread of their
-  own beside the one of the other stores (ADR 0206): the code of the
-  placements was being changed elsewhere. Proper: save them with
-  `file_writer.rs`, which then also needs to drop what waits for a package
-  that is uninstalled. (crates/andruna-sysd/src/wm, `remember`)
+- **Window placements have a writer of their own** - beside the writer of the
+  other stores (ADR 0206), as the code of the placements was being changed
+  elsewhere. It replaces the file itself, so where the first replacing rename
+  waits 20 s, an Andruna that is closed before that loses the last places of
+  its windows, as the other stores did before ADR 0204 kept their states
+  beside the files. Proper: save them with `FileWriter::keep`, which then also
+  needs to drop what waits for a package that is uninstalled.
+  (crates/andruna-sysd/src/wm/placements.rs)
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).
 - **A click on a notification from before a restart** - the active
   notifications live in memory: a click on a Windows notification from
   before the system server restarted opens the app, without the content
-  intent. Proper: keep what a click needs with the notification, as far as
-  its PendingIntent can be made again. (ADR 0187 stage 3)
+  intent. A press on one of its buttons does the same, and a typed reply is
+  lost (ADR 0207). Proper: keep what a click needs with the notification, as
+  far as its PendingIntent can be made again. (ADR 0187 stage 3)
 - **Pipes between apps** - a pipe or socket pair lives inside one process,
   and Binder refuses to pass one (ADR 0025), so a provider that answers
   with a pipe (`ContentProvider.openPipeHelper`,

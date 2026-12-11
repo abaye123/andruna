@@ -34,7 +34,7 @@ public class MainActivity extends Activity {
         0x45, 0x4e, 0x44, (byte) 0xae, 0x42, 0x60, (byte) 0x82,
     };
 
-    private static void step(String line) {
+    static void step(String line) {
         Log.w(TAG, "notify: " + line);
     }
 

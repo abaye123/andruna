@@ -12,6 +12,10 @@
         </activity>
         <activity android:name=".ThreadActivity" android:exported="false"
             android:theme="@android:style/Theme.NoDisplay" />
+        <activity android:name=".ActionsActivity" android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay" />
+        <receiver android:name=".ActionReceiver" android:exported="false" />
+        <service android:name=".ActionService" android:exported="false" />
         <provider android:name=".IconProvider" android:exported="false"
             android:authorities="org.andruna.notify.icons" />
     </application>

@@ -537,7 +537,8 @@ public static class SysdWire
 
     /// <summary>
     /// A NotificationPosted body: six fields, then importance, activity and
-    /// icon, then what ADR 0200 added, when the encoder wrote them.
+    /// icon, then what ADR 0200 added, then the buttons (ADR 0207), when
+    /// the encoder wrote them.
     /// </summary>
     private static SysdEvent.NotificationPosted ReadNotification(ref Reader body, ulong seq, ulong time)
     {
@@ -559,7 +560,7 @@ public static class SysdWire
         var subText = body.Str();
         var picture = body.Bytes();
         var progress = body.U16();
-        return n with
+        n = n with
         {
             SubText = subText,
             Picture = picture.Length > 0 ? new PictureImage(picture) : null,
@@ -571,6 +572,20 @@ public static class SysdWire
             },
             AlertOnce = body.U8() != 0,
         };
+        if (body.AtEnd)
+        {
+            return n;
+        }
+
+        var actions = new NotificationAction[body.U8()];
+        for (var i = 0; i < actions.Length; i++)
+        {
+            var (index, key, title) = (body.U8(), body.U32(), body.Str());
+            var (typed, label) = (body.Bool(), body.Str());
+            actions[i] = new NotificationAction(index, key, title, typed ? label : null);
+        }
+
+        return n with { Actions = new(actions) };
     }
 
     private ref struct Reader(ReadOnlySpan<byte> bytes)

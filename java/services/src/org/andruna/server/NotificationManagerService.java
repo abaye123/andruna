@@ -44,7 +44,7 @@ import java.util.function.Function;
  * notifications (ADR 0096). Each posted notification is written on sysd's
  * control channel ({@link NotificationCodec}); sysd publishes it to its event
  * stream and the manager shows it (ADR 0033). A click sends its content
- * intent ({@link #clicked}).
+ * intent ({@link #clicked}), a button its action's ({@link #pressed}).
  *
  * <p>Implemented: enqueueNotificationWithTag, cancelNotificationWithTag,
  * cancelAllNotifications, getAppActiveNotifications, getActiveNotifications
@@ -69,7 +69,8 @@ import java.util.function.Function;
  * restart of a device, those are not the app's active notifications any
  * more, and ongoing ones are taken away: what they told of ended.
  */
-public final class NotificationManagerService extends UnsupportedINotificationManager {
+public final class NotificationManagerService extends UnsupportedINotificationManager
+        implements Control.ClickListener {
     public static final String NAME = "notification";
     private static final String TAG = "AndrunaNotifications";
 
@@ -226,7 +227,8 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
      * {@code FLAG_AUTO_CANCEL} it goes. One without a content intent, or
      * posted before this system server started, opens its app.
      */
-    void clicked(String pkg, int id, String tag) {
+    @Override
+    public void clicked(String pkg, int id, String tag) {
         StatusBarNotification sbn;
         synchronized (this) {
             NotificationState.App app = app(pkg);
@@ -237,21 +239,67 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
                 changed();
             }
         }
-        Apps apps = mOpener;
         PendingIntent pi = sbn != null ? sbn.getNotification().contentIntent : null;
-        IntentSenders.Sender s = pi != null ? IntentSenders.of(pi.getTarget()) : null;
-        int r = android.app.ActivityManager.START_CANCELED;
-        if (s != null) {
-            apps.touched(sbn.getUid());
-            IntentSenders.Caller user = new IntentSenders.Caller(android.os.Process.SYSTEM_UID);
-            user.user = true;
-            r = s.dispatch(0, null, null, null, null, user);
-        }
-        Slog.i(TAG, pkg + ": click on notification " + id + (s != null ? ": sent (" + r + ")"
+        int r = pi != null ? send(sbn, pi, null) : android.app.ActivityManager.START_CANCELED;
+        Slog.i(TAG, pkg + ": click on notification " + id + (pi != null ? ": sent (" + r + ")"
                 : sbn != null ? " without an intent" : ", which is not known"));
         if (r < 0) {
-            apps.open(pkg);
+            mOpener.open(pkg);
         }
+    }
+
+    /**
+     * The user pressed the button of the action {@code index}: its intent
+     * is sent for the user, with {@code text} as its input's result. The
+     * notification stays until the app changes it, as on Android. When it is
+     * not known any more, or the app changed the action since it was shown,
+     * the app is opened: it can show what became of it.
+     */
+    @Override
+    public void pressed(String pkg, int id, String tag, int index, int key, String text,
+            boolean locked) {
+        StatusBarNotification sbn;
+        synchronized (this) {
+            sbn = app(pkg).active.get(NotificationState.key(tag, id));
+        }
+        Notification.Action a = sbn != null
+                ? NotificationActions.find(sbn.getNotification(), index, key) : null;
+        String what = pkg + ": action " + index + " of notification " + id;
+        if (a == null) {
+            Slog.i(TAG, what + (sbn == null ? ", which is not known" : " changed") + ": opened");
+            mOpener.open(pkg);
+            return;
+        }
+        if (locked && a.isAuthenticationRequired()) {
+            Slog.i(TAG, what + " needs an unlocked session: not sent");
+            return;
+        }
+        if (text == null && NotificationActions.textInput(a) != null) {
+            Slog.i(TAG, what + " without its text: not sent");
+            return;
+        }
+        Slog.i(TAG, what + ": sent ("
+                + send(sbn, a.actionIntent, NotificationActions.fillIn(a, text)) + ")");
+    }
+
+    /**
+     * Sends an intent of {@code sbn} for the user. A receiver or service it
+     * names may start activities then only if the app targets less than
+     * Android 12: for later ones Android blocks a start the user did not ask
+     * for directly (a "notification trampoline"), unless the app is visible.
+     */
+    private int send(StatusBarNotification sbn, PendingIntent pi, android.content.Intent fillIn) {
+        IntentSenders.Sender s = IntentSenders.of(pi.getTarget());
+        if (s == null) {
+            return android.app.ActivityManager.START_CANCELED;
+        }
+        if (s.type == android.app.ActivityManager.INTENT_SENDER_ACTIVITY
+                || targetSdk(sbn.getPackageName()) < android.os.Build.VERSION_CODES.S) {
+            mOpener.touched(sbn.getUid());
+        }
+        IntentSenders.Caller user = new IntentSenders.Caller(android.os.Process.SYSTEM_UID);
+        user.user = true;
+        return s.dispatch(0, fillIn, null, null, null, user);
     }
 
     // --- posting -----------------------------------------------------------------

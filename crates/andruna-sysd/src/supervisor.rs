@@ -2226,6 +2226,46 @@ impl Supervisor {
         tag: &str,
         client_pid: Option<u32>,
     ) -> Result<(u32, bool), Failure> {
+        self.tell_notification(package, id, client_pid, "ClickNotification", |server| {
+            server.notification_clicked(package, id, tag)
+        })
+    }
+
+    /// The user pressed a button of a notification of `package`: the system
+    /// server sends the action's intent (ADR 0207). Otherwise as
+    /// [`Supervisor::click_notification`].
+    pub fn press_notification_action(
+        self: &Arc<Self>,
+        package: &str,
+        press: &framework::ActionPress<'_>,
+        client_pid: Option<u32>,
+    ) -> Result<(u32, bool), Failure> {
+        if press.text.len() > andruna_ipc::MAX_REPLY {
+            return Err(Failure::new(
+                ErrorCode::Malformed,
+                "the text is longer than a notification's reply may be".to_string(),
+            ));
+        }
+        let locked = crate::sys::session_locked();
+        self.tell_notification(
+            package,
+            press.id,
+            client_pid,
+            "PressNotificationAction",
+            |server| server.notification_action(package, press, locked),
+        )
+    }
+
+    /// Passes what the user did with the notification `id` of `package` to
+    /// the system server with `tell`, or opens the package without one.
+    fn tell_notification(
+        self: &Arc<Self>,
+        package: &str,
+        id: i32,
+        client_pid: Option<u32>,
+        request: &str,
+        tell: impl FnOnce(&framework::SystemServer) -> std::io::Result<()>,
+    ) -> Result<(u32, bool), Failure> {
         if !is_valid_package_name(package) {
             return Err(Failure::new(
                 ErrorCode::InvalidPackageName,
@@ -2233,19 +2273,20 @@ impl Supervisor {
             ));
         }
         if let Some(server) = self.system_server() {
-            match server.notification_clicked(package, id, tag) {
+            match tell(&server) {
                 Ok(()) => {
-                    info!("notification_click", package = package, id = id);
+                    info!(
+                        "notification_click",
+                        package = package,
+                        id = id,
+                        request = request
+                    );
                     return Ok((self.host_pid(package).unwrap_or(0), true));
                 }
                 Err(e) => warn!("notification_click_failed", package = package, error = e),
             }
         }
-        self.start_from(
-            package,
-            None,
-            &StartOrigin::client("ClickNotification", client_pid),
-        )
+        self.start_from(package, None, &StartOrigin::client(request, client_pid))
     }
 
     /// Starts `package`'s process without a task window, for background

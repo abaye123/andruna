@@ -58,6 +58,7 @@ stays open.
 | StartActivity | 0x000A | `str` package, `str` activity | Started (0x8003), as StartPackage |
 | ClearPackageData | 0x000B | `str` package, `bool` cache only | DataCleared (0x800B): `u64` bytes deleted. Cache only: the contents of `cache` and `code_cache` (credential and device protected) and the external cache; the app may run. Otherwise the app is stopped and its data directory emptied, its keystore keys and URI grants deleted, and the system server drops its notifications, alarms, jobs, shortcuts, pending intents and receivers (as on uninstall) |
 | ClickNotification | 0x00A0 | `str` package, `i32` notification id, `str` tag | Started (0x8003), as StartPackage; pid 0 when the package is yet to start (ADR 0187) |
+| PressNotificationAction | 0x00A1 | `str` package, `i32` notification id, `str` tag, `u8` action index, `u32` action key (both from its event), `str` typed text (at most 32 KiB, empty for none) | Started (0x8003), as ClickNotification (ADR 0207) |
 | WaitEvents | 0x0010 | `u64` epoch, `u64` after, `u32` timeout ms | Events (0x8010): `u64` epoch, `u64` next, `bool` missed, `u32` count, events |
 | GetMissingFunctions | 0x0011 | `str` package | MissingFunctions (0x8011): `u64` updated ms, `u32` count, (`str` name, `u64` calls) each, most-called first |
 | ReportMissingFunctions | 0x0012 | `u32` count, (`str` name, `u64` calls) each | Reported (0x8012) |
@@ -164,7 +165,7 @@ Each event: `u64` seq, `u64` time (ms since the Unix epoch), `u16` type,
 
 | Type | Event | Body |
 | --- | --- | --- |
-| 1 | NotificationPosted | `str` package, `i32` id, `str` tag, `str` channel, `str` title, `str` text, `u8` importance, `str` activity, `bytes` logo, `str` sub text, `bytes` picture, `u16` progress (thousandths; 0xFFFE busy, 0xFFFF none), `u8` alert once |
+| 1 | NotificationPosted | `str` package, `i32` id, `str` tag, `str` channel, `str` title, `str` text, `u8` importance, `str` activity, `bytes` logo, `str` sub text, `bytes` picture, `u16` progress (thousandths; 0xFFFE busy, 0xFFFF none), `u8` alert once, `u8` number of actions (at most 5), for each: `u8` index, `u32` key, `str` title, `bool` takes text, `str` label of the text |
 | 2 | NotificationRemoved | `str` package, `i32` id, `str` tag |
 | 3 | AppCrashed | `str` package, `u32` pid, `u32` exit code, `str` reason |
 | 4 | MicrophoneInUse | `str` package, `u8` active (1: the app's first capture started, 0: its last one stopped) |

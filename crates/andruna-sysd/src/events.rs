@@ -220,6 +220,7 @@ mod tests {
             picture: vec![1; picture],
             progress: None,
             alert_once: false,
+            actions: Vec::new(),
         })
     }
 

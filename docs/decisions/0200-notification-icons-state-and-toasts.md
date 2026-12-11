@@ -77,8 +77,8 @@ pictures and the sub text did not reach Windows.
   SecurityException for an app without policy access.
 
 ## Consequences
-- Action buttons and inline reply are not shown: a press has no way back to
-  the app yet (quality-debt.md).
+- Action buttons and inline reply came later
+  ([ADR 0207](0207-notification-actions.md)).
 - An icon whose drawable type the renderer does not know falls back to the
   app's icon.
 - Tests: the line format is the golden file shared by the Java and Rust tests,

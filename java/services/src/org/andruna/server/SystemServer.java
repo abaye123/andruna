@@ -303,7 +303,7 @@ public final class SystemServer {
                 atm.openApp(packageName, null, false);
             }
         });
-        control.setClickListener(nms::clicked);
+        control.setClickListener(nms);
         control.addPackageListener(nms::forgetPackage);
         control.addRemovalListener(nms::packageRemoved);
         s.put(NotificationManagerService.NAME, nms);

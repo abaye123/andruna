@@ -22,7 +22,7 @@ public final class ComponentStatesTest {
 
     /** Has the writer bring the files up to date. */
     private static void written() {
-        check(StateWriter.SYSTEM.flush(30_000), "written");
+        check(StateWriter.SYSTEM.flushFiles(30_000), "written");
     }
 
     public static void main(String[] args) throws Exception {
@@ -66,19 +66,14 @@ public final class ComponentStatesTest {
         ComponentStates third = new ComponentStates(file);
         check(third.get(0, "a.b", "a.b.Alias") == ComponentStates.DEFAULT, "forgotten on disk");
 
-        // sysd reads the file when it hears of a change.
+        // sysd reads the newest state when it hears of a change.
         third.set(0, "a.b", "a.b.Told", ComponentStates.ENABLED);
         java.util.concurrent.CompletableFuture<String> told =
                 new java.util.concurrent.CompletableFuture<>();
-        third.whenKept(() -> {
-            try {
-                told.complete(Files.readString(file.toPath()));
-            } catch (java.io.IOException e) {
-                told.completeExceptionally(e);
-            }
-        });
+        third.whenKept(() -> told.complete(
+                String.join("\n", new StateFile(file).readLines())));
         check(told.get(30, java.util.concurrent.TimeUnit.SECONDS).contains("a.b.Told"),
-                "told once the file has it");
+                "told once it is kept");
         third.set(0, "a.b", "a.b.Told", ComponentStates.DEFAULT);
 
         // Several at once, with the package's own state.

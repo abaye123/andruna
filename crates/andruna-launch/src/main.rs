@@ -69,6 +69,13 @@ struct Args {
     /// `--notification <id>[:<tag in hex>]`: the user clicked that
     /// notification of the package (ADR 0187).
     notification: Option<(i32, String)>,
+    /// `--action <index>:<key in hex>` with `--notification`: they pressed
+    /// the button of that action (ADR 0207).
+    action: Option<(u8, u32)>,
+    /// `--reply-stdin` with `--action`: the text they typed for it is the
+    /// standard input. Not an argument: other programs can read a command
+    /// line, and some record them.
+    reply: bool,
     /// `--no-starting-window`: start the app without the starting window
     /// (sysd's task window shows its splash itself).
     no_starting_window: bool,
@@ -108,6 +115,8 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
     let mut keep_data = false;
     let mut quiet = false;
     let mut notification = None;
+    let mut action = None;
+    let mut reply = false;
     let mut no_starting_window = false;
     let mut view = None;
     // Not `std::env::args`, which panics on invalid Unicode.
@@ -136,6 +145,15 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
                         .ok_or_else(usage)?,
                 )
             }
+            "--action" => {
+                action = Some(
+                    it.next()
+                        .and_then(Result::ok)
+                        .and_then(|a| parse_action(&a))
+                        .ok_or_else(usage)?,
+                )
+            }
+            "--reply-stdin" => reply = true,
             "--instance" => instance = it.next().and_then(Result::ok).ok_or_else(usage)?,
             "--root" => {
                 root = Some(PathBuf::from(
@@ -155,6 +173,9 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
     } else {
         split_target(&package.ok_or_else(usage)?)
     };
+    if (action.is_some() && notification.is_none()) || (reply && action.is_none()) {
+        return Err(usage());
+    }
     if uninstall && (activity.is_some() || notification.is_some()) {
         return Err(usage());
     }
@@ -167,9 +188,30 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
         keep_data,
         quiet,
         notification,
+        action,
+        reply,
         no_starting_window,
         view,
     })
+}
+
+/// Splits `<index>:<key in hex>`.
+fn parse_action(s: &str) -> Option<(u8, u32)> {
+    let (index, key) = s.split_once(':')?;
+    Some((index.parse().ok()?, u32::from_str_radix(key, 16).ok()?))
+}
+
+/// The text typed for an action, from the standard input until its end.
+fn read_reply() -> Result<String, Failure> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(andruna_ipc::MAX_REPLY as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()
+        .filter(|n| *n <= andruna_ipc::MAX_REPLY)
+        .and_then(|_| String::from_utf8(bytes).ok())
+        .ok_or_else(|| Failure::new("usage", 1))
 }
 
 /// Splits `<id>[:<tag in hex>]`.
@@ -325,6 +367,11 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
     // With a starting window no sysd ran, so the notification's intent is
     // gone and the app is opened.
     let mut notification = args.notification.as_ref().filter(|_| !with_window);
+    let text = if args.reply {
+        read_reply()?
+    } else {
+        String::new()
+    };
     let (resp, mut client) = loop {
         attempt += 1;
         let mut client = connect(args, &endpoint)?;
@@ -340,6 +387,17 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
         sys::allow_foreground(client.server_pid());
         let window = handoff.filter(|_| with_window);
         let request = match (notification, &args.activity, window) {
+            (Some((id, tag)), _, _) if args.action.is_some() => {
+                let (index, key) = args.action.unwrap_or_default();
+                Request::PressNotificationAction {
+                    package: args.package.clone(),
+                    id: *id,
+                    tag: tag.clone(),
+                    index,
+                    key,
+                    text: text.clone(),
+                }
+            }
             (Some((id, tag)), _, _) => Request::ClickNotification {
                 package: args.package.clone(),
                 id: *id,
@@ -691,6 +749,9 @@ fn main() {
         }
         if let Some((id, _)) = &args.notification {
             fields.push(("notification", id.to_string()));
+        }
+        if let Some((index, _)) = args.action {
+            fields.push(("notification_action", index.to_string()));
         }
         if args.instance != DEFAULT_INSTANCE {
             fields.push(("instance", args.instance.clone()));

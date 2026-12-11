@@ -55,6 +55,13 @@ internal sealed class RecordingLauncher(bool ok = true) : IAppLauncher
         error = ok ? null : "andruna-launch.exe is missing";
         return ok;
     }
+
+    public bool TryPress(NotificationPress press, out string? error)
+    {
+        Opened.Add(LaunchExecutable.CommandLine(LaunchExecutable.PressTarget(press)));
+        error = ok ? null : "andruna-launch.exe is missing";
+        return ok;
+    }
 }
 
 internal sealed class RecordingToasts : IToastPresenter
@@ -150,6 +157,104 @@ public class NotificationBridgeTests
         var toast = Assert.Single(toasts.Shown);
         Assert.Equal(new ToastRequest("3:dm", "com.example.chat", "Dana", "Hi there", "Chat", "action=open;package=com.example.chat;id=3;tag=646d"), toast);
         Assert.Equal("com.example.chat", NotificationBridge.PackageToOpen(toast.Arguments));
+    }
+
+    private static readonly NotificationAction Reply = new(0, 0xAB, "Reply", "Message Dana");
+
+    private static readonly NotificationAction Read = new(2, 7, "Mark read");
+
+    [Fact]
+    public void Actions_BecomeButtons_AndAPressComesBackWithItsText()
+    {
+        var (bridge, toasts, _) = Create();
+        bridge.OnEvent(new SysdEvent.NotificationPosted(1, 0, "com.example.chat", 3, "dm", "c", "Dana", "Hi") { Actions = new(Reply, Read) });
+
+        var toast = Assert.Single(toasts.Shown);
+        Assert.Equal(
+            [
+                new ToastAction("Reply", "action=press;package=com.example.chat;id=3;tag=646d;index=0;key=000000ab;text=1", "reply0", "Message Dana"),
+                new ToastAction("Mark read", "action=press;package=com.example.chat;id=3;tag=646d;index=2;key=00000007"),
+            ],
+            toast.Actions);
+        Assert.Null(NotificationBridge.TargetToOpen(toast.Actions[0].Arguments));
+
+        var typed = new Dictionary<string, string> { ["reply0"] = "On my way; 5=6", ["other"] = "x" };
+        var press = NotificationBridge.PressedAction(toast.Actions[0].Arguments, typed)!;
+        Assert.Equal(new NotificationPress("com.example.chat", 3, "646d", "0:000000ab", "On my way; 5=6"), press);
+        Assert.True(press.Complete);
+        // The typed text is not on the command line.
+        Assert.Equal(["--notification", "3:646d", "--action", "0:000000ab", "--reply-stdin", "com.example.chat"], LaunchExecutable.PressTarget(press));
+
+        var read = NotificationBridge.PressedAction(toast.Actions[1].Arguments, typed)!;
+        Assert.Null(read.Text);
+        Assert.True(read.Complete);
+        Assert.Equal(["--notification", "3:646d", "--action", "2:00000007", "com.example.chat"], LaunchExecutable.PressTarget(read));
+
+        // Nothing typed is nothing to send.
+        Assert.False(NotificationBridge.PressedAction(toast.Actions[0].Arguments, new Dictionary<string, string>())!.Complete);
+
+        // Windows took the toast away; it is back until the app cancels it.
+        bridge.Restore(press);
+        Assert.Equal(toast with { Quiet = true }, toasts.Shown[^1]);
+        bridge.OnEvent(new SysdEvent.NotificationRemoved(2, 0, "com.example.chat", 3, "dm"));
+        bridge.Restore(press);
+        Assert.Equal(2, toasts.Shown.Count);
+    }
+
+    [Theory]
+    [InlineData("action=press;package=../x;id=3;index=0;key=1")]
+    [InlineData("action=press;package=com.example.a;index=0;key=1")]
+    [InlineData("action=press;package=com.example.a;id=3;index=256;key=1")]
+    [InlineData("action=press;package=com.example.a;id=3;index=0;key=x")]
+    [InlineData("action=press;package=com.example.a;id=3;tag=zz;index=0;key=1")]
+    [InlineData("action=open;package=com.example.a;id=3;index=0;key=1")]
+    [InlineData("")]
+    public void PressArguments_AreValidated(string arguments) =>
+        Assert.Null(NotificationBridge.PressedAction(arguments, new Dictionary<string, string>()));
+
+    [Fact]
+    public void AppText_FitsAToast_WhateverItHolds()
+    {
+        var (bridge, toasts, _) = Create();
+        var markup = string.Concat(Enumerable.Repeat("\"/><action content='x'\u0001\uD800", 200));
+        bridge.OnEvent(new SysdEvent.NotificationPosted(1, 0, "com.example.chat", 1, new string('t', 200), "c", markup, markup, SubText: markup)
+        {
+            Actions = new([.. Enumerable.Range(0, 9).Select(i => new NotificationAction((byte)i, 1, markup + "\r\n", markup))]),
+        });
+        // A tag of the longest kind leaves no room for a button.
+        bridge.OnEvent(new SysdEvent.NotificationPosted(2, 0, "com.example.chat", 2, new string('t', 1024), "c", "t", "x") { Actions = new(Reply, Read) });
+
+        var toast = toasts.Shown[0];
+        Assert.InRange(toast.Actions.Count, 1, NotificationBridge.MaxActions);
+        var texts = toast.Actions.SelectMany(a => new[] { a.Title, a.Arguments, a.Placeholder })
+            .Concat([toast.Title, toast.Text, toast.Attribution, toast.Arguments]).ToList();
+        Assert.InRange(texts.Sum(ToastText.Cost), 1, ToastText.Budget);
+        Assert.All(texts, t => Assert.True(t.All(c => System.Xml.XmlConvert.IsXmlChar(c))));
+        Assert.All(toast.Actions, a => Assert.DoesNotContain('\n', a.Title));
+        Assert.EndsWith("\u2026", toast.Text);
+        Assert.Empty(toasts.Shown[1].Actions);
+    }
+
+    [Fact]
+    public void ToastText_KeepsWhatIsFine()
+    {
+        Assert.Equal("a\n\uD83D\uDE00 b", ToastText.Clean("a\r\n\uD83D\uDE00\u0007b", 10));
+        Assert.Equal("ab\u2026", ToastText.Clean("ab\uD83D\uDE00cd", 4));
+        Assert.Equal("a b", ToastText.Line(" a\r\n b\t", 10));
+    }
+
+    [Fact]
+    public void ProgressWithOtherButtons_IsShownAgain()
+    {
+        var (bridge, toasts, _) = Create();
+        SysdEvent.NotificationPosted At(double value, params NotificationAction[] actions) =>
+            new(1, 0, "com.example.chat", 5, string.Empty, "c", "Download", "x", Importance: 2, Progress: new NotificationProgress(value)) { Actions = new(actions) };
+        bridge.OnEvent(At(0.1, Read));
+        bridge.OnEvent(At(0.2, Read));
+        bridge.OnEvent(At(0.3, Reply));
+        Assert.Single(toasts.Updated);
+        Assert.Equal(2, toasts.Shown.Count);
+        Assert.Equal("Reply", toasts.Shown[^1].Actions[0].Title);
     }
 
     [Fact]

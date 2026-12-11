@@ -1,3 +1,4 @@
+using System.Security;
 using Andruna.Manager.Core.Events;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
@@ -29,7 +30,7 @@ internal sealed class ToastPresenter : IToastPresenter
         }
 
         var manager = AppNotificationManager.Default;
-        manager.NotificationInvoked += (_, args) => Invoked?.Invoke(this, args.Argument);
+        manager.NotificationInvoked += (_, args) => Invoked?.Invoke(this, args);
         try
         {
             manager.Register("Andruna", new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "Andruna.ico")));
@@ -42,8 +43,11 @@ internal sealed class ToastPresenter : IToastPresenter
         _ = Task.Run(() => _images.DeleteOld(DateTime.UtcNow));
     }
 
-    /// <summary>A notification was clicked; its arguments (<see cref="NotificationBridge.TargetToOpen"/>).</summary>
-    public event EventHandler<string>? Invoked;
+    /// <summary>
+    /// A notification was clicked (<see cref="NotificationBridge.TargetToOpen"/>)
+    /// or one of its buttons pressed (<see cref="NotificationBridge.PressedAction"/>).
+    /// </summary>
+    public event EventHandler<AppNotificationActivatedEventArgs>? Invoked;
 
     /// <summary>Removes the registration (the uninstaller runs <c>--unregister</c>).</summary>
     public static void Unregister()
@@ -67,9 +71,22 @@ internal sealed class ToastPresenter : IToastPresenter
             return;
         }
 
+        var notification = Build(toast, _language, _images.FileOf);
+        if (toast.Progress is not null)
+        {
+            notification.Progress = Progress(toast);
+        }
+
+        notification.SuppressDisplay = toast.Quiet;
+        AppNotificationManager.Default.Show(notification);
+    }
+
+    /// <summary>The Windows notification of <paramref name="toast"/>; <paramref name="fileOf"/> gives an image's file.</summary>
+    internal static AppNotification Build(ToastRequest toast, string language, Func<byte[], string?> fileOf)
+    {
         var builder = new AppNotificationBuilder()
             .AddText(toast.Title, new AppNotificationTextProperties().SetMaxLines(2))
-            .SetAttributionText(toast.Attribution, _language)
+            .SetAttributionText(toast.Attribution, language)
             .SetTag(toast.Tag)
             .SetGroup(toast.Group);
         if (toast.Progress is not null)
@@ -82,9 +99,30 @@ internal sealed class ToastPresenter : IToastPresenter
             builder.AddText(toast.Text);
         }
 
-        foreach (var part in toast.Arguments.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(p => p.Split('=', 2)).Where(p => p.Length == 2))
+        foreach (var (key, value) in Arguments(toast.Arguments))
         {
-            builder.AddArgument(part[0], part[1]);
+            builder.AddArgument(key, value);
+        }
+
+        foreach (var action in toast.Actions)
+        {
+            // The title is the one text the builder puts in the XML as it is
+            // (Windows App SDK 1.8): a quote in it would end the attribute
+            // and let the app write the button's arguments.
+            var button = new AppNotificationButton(SecurityElement.Escape(action.Title));
+            foreach (var (key, value) in Arguments(action.Arguments))
+            {
+                button.AddArgument(key, value);
+            }
+
+            if (action.InputId is { } input)
+            {
+                // Windows puts the button beside the box it belongs to.
+                builder.AddTextBox(input, action.Placeholder, string.Empty);
+                button.SetInputId(input);
+            }
+
+            builder.AddButton(button);
         }
 
         if (toast.Silent)
@@ -92,35 +130,35 @@ internal sealed class ToastPresenter : IToastPresenter
             builder.MuteAudio();
         }
 
-        if (toast.Icon is { } icon && _images.FileOf(icon.Bytes) is { } file)
+        if (toast.Icon is { } icon && fileOf(icon.Bytes) is { } file)
         {
             builder.SetAppLogoOverride(new Uri(file), AppNotificationImageCrop.Default);
         }
 
-        if (toast.Picture is { } picture && _images.FileOf(picture.Bytes) is { } pictureFile)
+        if (toast.Picture is { } picture && fileOf(picture.Bytes) is { } pictureFile)
         {
             builder.SetInlineImage(new Uri(pictureFile));
         }
 
         var notification = builder.BuildNotification();
-        if (toast.Progress is { } progress)
+        if (toast.Progress is { Value: null })
         {
-            if (progress.Value is null)
+            // The builder knows no bar of unknown length; Windows does.
+            notification = new AppNotification(notification.Payload.Replace("{progressValue}", "indeterminate", StringComparison.Ordinal))
             {
-                // The builder knows no bar of unknown length; Windows does.
-                notification = new AppNotification(notification.Payload.Replace("{progressValue}", "indeterminate", StringComparison.Ordinal))
-                {
-                    Tag = toast.Tag,
-                    Group = toast.Group,
-                };
-            }
-
-            notification.Progress = Progress(toast);
+                Tag = toast.Tag,
+                Group = toast.Group,
+            };
         }
 
-        notification.SuppressDisplay = toast.Quiet;
-        AppNotificationManager.Default.Show(notification);
+        return notification;
     }
+
+    private static IEnumerable<(string Key, string Value)> Arguments(string arguments) =>
+        arguments.Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Split('=', 2))
+            .Where(p => p.Length == 2)
+            .Select(p => (p[0], p[1]));
 
     private AppNotificationProgressData Progress(ToastRequest toast) => new(Interlocked.Increment(ref _sequence))
     {

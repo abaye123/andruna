@@ -90,7 +90,10 @@ public class ProductGoldenTests
             "response.events", new SysdResponse.Events(new SysdEventBatch(0x0102030405060708, 44, true, [
                 new SysdEvent.NotificationPosted(42, 1_795_000_000_000, "com.example.chat", 3, string.Empty, "messages", "דנה", "Hello",
                     4, "com.example.chat.MainActivity", new PngImage([0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a]),
-                    "dana@example.com", new PictureImage([0xFF, 0xD8, 0xFF, 0xE0]), new NotificationProgress(0.425), AlertOnce: true),
+                    "dana@example.com", new PictureImage([0xFF, 0xD8, 0xFF, 0xE0]), new NotificationProgress(0.425), AlertOnce: true)
+                {
+                    Actions = new(new NotificationAction(0, 0xFFFF0001, "Reply", "Message דנה"), new NotificationAction(2, 7, "Mark read")),
+                },
                 new SysdEvent.NotificationRemoved(43, 1_795_000_000_500, "com.example.chat", -1, "t"),
                 new SysdEvent.AppCrashed(44, 1_795_000_001_000, "com.example.app", 4242, 0xC0000005, "java.lang.IllegalStateException: boom"),
             ]))

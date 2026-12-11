@@ -531,8 +531,12 @@ public sealed class SettingsTests : IDisposable
             Interlocked.Increment(ref late);
             return FakeSysd.Answer(id, req, []);
         };
+        // One that was on its way when the page was left may still arrive.
         await Task.Delay(300);
-        Assert.Equal(0, Volatile.Read(ref late));
+        var onItsWay = Volatile.Read(ref late);
+        Assert.InRange(onItsWay, 0, 1);
+        await Task.Delay(300);
+        Assert.Equal(onItsWay, Volatile.Read(ref late));
         Assert.Equal(0, host.StartCalls);
     }
 
