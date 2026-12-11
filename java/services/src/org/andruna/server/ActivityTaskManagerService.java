@@ -149,6 +149,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         int requestCode = -1;
         /** Results for this activity, delivered when it resumes. */
         final List<ResultInfo> results = new ArrayList<>();
+        /** The addresses its intent and its results grant it, given with their delivery. */
+        final List<UriGrants.Needed> grants = new ArrayList<>();
         /** The orientation the activity asked for (setRequestedOrientation), else its manifest's. */
         int requestedOrientation;
         /** The task description the activity set (title, icon, colors), or null. */
@@ -209,6 +211,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private UriGrants mUriGrants;
     private PermissionRequests mPermissionRequests;
     private ConfirmCredential mConfirmCredential;
     private Packages mPackages;
@@ -263,6 +266,24 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Keeps the processes whose last activity finished (the activity manager). */
     void setEmptyProcesses(EmptyProcesses processes) {
         mEmptyProcesses = processes;
+    }
+
+    /** Keeps the addresses intents grant to the activities they start (ADR 0196). */
+    void setUriGrants(UriGrants grants) {
+        mUriGrants = grants;
+    }
+
+    /**
+     * {@code r} gets the addresses its intent, sent by {@code uid}, grants
+     * when it is launched; a SecurityException when the sender may not
+     * grant one.
+     */
+    private ActivityRecord granted(ActivityRecord r, int uid) {
+        UriGrants.Needed n = mUriGrants.needed(uid, r.component.getPackageName(), r.intent);
+        if (n != null) {
+            r.grants.add(n);
+        }
+        return r;
     }
 
     /** Answers the pickers' intents with sysd's file dialog. */
@@ -339,6 +360,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             if (windowless(source.pid)) {
                 return mOtherApps.start(callingPackage, r.intent);
             }
+            granted(r, uid);
             r.resultTo = result;
             r.resultWho = resultWho;
             r.requestCode = requestCode;
@@ -488,7 +510,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             List<ActivityRecord> stack = new ArrayList<>();
             for (int i = 0; i < intents.length; i++) {
-                stack.add(record(targets[i], intents[i], source));
+                stack.add(granted(record(targets[i], intents[i], source), uid));
             }
             synchronized (this) {
                 ActivityRecord top = clear ? mTasks.top(source.component.getPackageName(),
@@ -646,10 +668,19 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     false /* dontReport */, false /* autoEnteringPip */);
         }
 
+        /** What {@code r} is about to be sent comes with these addresses. */
+        private void giveGrants(ActivityRecord r) {
+            for (UriGrants.Needed n : r.grants) {
+                mUriGrants.give(n, r.token, r.pid);
+            }
+            r.grants.clear();
+        }
+
         private List<ResultInfo> takeResults(ActivityRecord r) {
             if (r.results.isEmpty()) {
                 return null;
             }
+            giveGrants(r);
             List<ResultInfo> l = List.copyOf(r.results);
             r.results.clear();
             return l;
@@ -729,6 +760,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.global = global;
             r.override = override;
             mProcessConfig.put(r.app.asBinder(), global);
+            giveGrants(r);
             LaunchActivityItem launch = new LaunchActivityItem(r.token, r.intent,
                     System.identityHashCode(r), r.info, global, override,
                     0 /* deviceId */, null /* referrer */, null /* voiceInteractor */,
@@ -873,11 +905,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * closes.
      */
     void finish(ActivityRecord r, int resultCode, Intent resultData) {
+        UriGrants.Needed grants = r.resultTo == null ? null
+                : mUriGrants.needed(r.uid, r.resultTo.component.getPackageName(), resultData);
         synchronized (this) {
             mTasks.finish(r);
             if (r.resultTo != null && r.requestCode >= 0 && r.life.alive()) {
                 r.resultTo.results.add(new ResultInfo(r.resultWho, r.requestCode, resultCode,
                         resultData));
+                if (grants != null) {
+                    r.resultTo.grants.add(grants);
+                }
             }
             finishAll(List.of(r));
         }
@@ -1108,6 +1145,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.life.destroyed();
             mActivities.remove(r.token);
             mProcessConfig.remove(r.app.asBinder());
+            mUriGrants.end(r.token);
         }
         mEmptied.remove(pid);
         mClosing.remove(pid);
@@ -1217,6 +1255,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         r.life.destroyed();
         mActivities.remove(r.token);
         mTasks.remove(r);
+        // Only now: a stopped activity, and one whose instance was released,
+        // keeps its addresses.
+        mUriGrants.end(r.token);
     }
 
     /**
@@ -1377,18 +1418,23 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * Starts {@code info} with a pending intent's {@code intent} (ADR 0104)
      * in its package's attached process, as the own-package startActivity
      * does: the activity on top of the process's task, if any, pauses and
-     * is resumed again when the new one finishes. False when the process
+     * is resumed again when the new one finishes. {@code grants} are the
+     * addresses the intent gives it, or null. False when the process
      * cannot show it: the user closed its window.
      */
-    public boolean startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
-            Intent intent) {
+    boolean startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
+            Intent intent, UriGrants.Needed grants) {
         if (closing(pid)) {
             return false;
         }
         Intent launched = new Intent(intent)
                 .setComponent(new ComponentName(info.packageName, info.name))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        start(List.of(new ActivityRecord(info, launched, pid, uid, app)), false);
+        ActivityRecord r = new ActivityRecord(info, launched, pid, uid, app);
+        if (grants != null) {
+            r.grants.add(grants);
+        }
+        start(List.of(r), false);
         return true;
     }
 

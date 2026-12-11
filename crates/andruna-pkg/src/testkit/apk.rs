@@ -62,6 +62,9 @@ pub struct ApkSpec {
     pub icon: IconSpec,
     pub activities: Vec<ActivitySpec>,
     pub permissions: Vec<String>,
+    /// `<permission>` elements: name, protection level, and the digests of
+    /// `android:knownCerts` (a string array resource; none: no attribute).
+    pub declared: Vec<(String, u32, Vec<String>)>,
     /// `lib/<abi>/libtest.so` for each ABI.
     pub native_abis: Vec<String>,
     pub extract_native_libs: bool,
@@ -100,6 +103,7 @@ impl ApkSpec {
             },
             activities: vec![ActivitySpec::launcher(".MainActivity")],
             permissions: vec!["android.permission.INTERNET".into()],
+            declared: Vec::new(),
             native_abis: Vec::new(),
             extract_native_libs: true,
             dex: None,
@@ -123,10 +127,11 @@ impl ApkSpec {
         s.icon = IconSpec::None;
         s.activities = Vec::new();
         s.permissions = Vec::new();
+        s.declared = Vec::new();
         s
     }
 
-    fn manifest(&self, label: Option<u32>, icon: Option<u32>) -> Vec<u8> {
+    fn manifest(&self, label: Option<u32>, icon: Option<u32>, certs: &[Option<u32>]) -> Vec<u8> {
         let mut m = XmlElement::new("manifest")
             .attr(XmlAttr::plain_str("package", &self.package))
             .attr(XmlAttr::android_int(
@@ -177,6 +182,19 @@ impl ApkSpec {
                     p,
                 )),
             );
+        }
+        for ((name, level, _), certs) in self.declared.iter().zip(certs) {
+            let mut p = XmlElement::new("permission")
+                .attr(XmlAttr::android_str("name", attr::NAME, name))
+                .attr(XmlAttr::android_int(
+                    "protectionLevel",
+                    attr::PROTECTION_LEVEL,
+                    *level,
+                ));
+            if let Some(id) = certs {
+                p = p.attr(XmlAttr::android_ref("knownCerts", attr::KNOWN_CERTS, *id));
+            }
+            m = m.child(p);
         }
         let mut app = XmlElement::new("application")
             .attr(XmlAttr::android_bool(
@@ -358,14 +376,27 @@ impl ApkSpec {
                 ))
             }
         };
+        let certs: Vec<Option<u32>> = self
+            .declared
+            .iter()
+            .enumerate()
+            .map(|(i, (_, _, certs))| {
+                let items: Vec<(u32, Val)> = (0x0200_0000u32..)
+                    .zip(certs)
+                    .map(|(n, c)| (n, Val::Str(c.clone())))
+                    .collect();
+                (!items.is_empty())
+                    .then(|| t.add_bag("array", &format!("certs{i}"), &[("", 0, &items)]))
+            })
+            .collect();
         let mut out = vec![ZipEntry::deflated(
             "AndroidManifest.xml",
-            self.manifest(label, icon),
+            self.manifest(label, icon, &certs),
         )];
         if let Some(dex) = &self.dex {
             out.push(ZipEntry::deflated("classes.dex", dex.clone()));
         }
-        if label.is_some() || icon.is_some() {
+        if label.is_some() || icon.is_some() || certs.iter().any(Option::is_some) {
             let arsc = ZipEntry::stored("resources.arsc", t.build()).align(4);
             out.push(if self.compress_resources {
                 ZipEntry::deflated("resources.arsc", arsc.data)

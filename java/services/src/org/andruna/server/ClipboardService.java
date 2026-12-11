@@ -38,7 +38,9 @@ import java.util.Map;
  * notice yet). Other methods: Android's unsupported path.
  *
  * <p>An item whose URI names an image of another app is sent as its URI
- * (and its text); reading the image as the app is not done yet.
+ * (and its text); reading the image as the app is not done yet. The app
+ * that reads a clip is granted its addresses until the next one ({@link
+ * UriGrants#clipRead}, ADR 0196).
  */
 public final class ClipboardService extends UnsupportedIClipboard {
     public static final String NAME = "clipboard";
@@ -47,15 +49,17 @@ public final class ClipboardService extends UnsupportedIClipboard {
     private static final long CONNECT_WAIT_MS = 5_000;
 
     private final Control mControl;
+    private final UriGrants mUriGrants;
     private final Coverage mCoverage;
     /** Change listeners by package (sysd names the packages to call). */
     private final Map<String, RemoteCallbackList<IOnPrimaryClipChangedListener>> mListeners =
             new HashMap<>();
     private Broker mNoticeSource;
 
-    public ClipboardService(Control control) {
+    public ClipboardService(Control control, UriGrants uriGrants) {
         super(Permissions.Enforcer.INSTANCE);
         mControl = control;
+        mUriGrants = uriGrants;
         mCoverage = new Coverage(NAME, getClass(), IClipboard.Stub.class);
     }
 
@@ -183,6 +187,7 @@ public final class ClipboardService extends UnsupportedIClipboard {
         BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.CLIP_SET,
                 Broker.caller(mControl, callingPackage));
         m.clip = toBroker(clip);
+        mUriGrants.clipSet(android.os.Binder.getCallingUid(), clip);
         ask(m);
     }
 
@@ -198,16 +203,19 @@ public final class ClipboardService extends UnsupportedIClipboard {
     public void clearPrimaryClip(String callingPackage, String attributionTag, int userId,
             int deviceId) {
         ask(BrokerCodec.call(BrokerCodec.CLIP_CLEAR, Broker.caller(mControl, callingPackage)));
+        mUriGrants.clipSet(android.os.Binder.getCallingUid(), null);
     }
 
     @Override
     public ClipData getPrimaryClip(String pkg, String attributionTag, int userId, int deviceId) {
-        BrokerCodec.Message r = ask(BrokerCodec.call(BrokerCodec.CLIP_GET,
-                Broker.caller(mControl, pkg)));
+        BrokerCodec.Caller caller = Broker.caller(mControl, pkg);
+        BrokerCodec.Message r = ask(BrokerCodec.call(BrokerCodec.CLIP_GET, caller));
         if (r == null || r.kind != BrokerCodec.CLIP || r.clip == null) {
             return null;
         }
-        return fromBroker(r.clip, true);
+        ClipData clip = fromBroker(r.clip, true);
+        mUriGrants.clipRead(caller.uid, caller.packageName, clip);
+        return clip;
     }
 
     @Override

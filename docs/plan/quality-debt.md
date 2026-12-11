@@ -1383,33 +1383,41 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   wait without an end, and uses microG's common WebView profile. Proper: sysd treats every start of microG's sign-in
   activity as a sign-in (its own profile, the limits, the message in a
   dialog). (crates/andruna-sysd/src/gms/signin.rs)
-- **A content provider does not start its app's process** -
-  `ActivityManagerService.getContentProvider` gives only providers that a
-  running process published. A query of an app that does not run (an app's
-  first look at microG's `com.google.android.gms.chimera`, for example)
-  gets null, where Android starts the process and waits for it. Proper:
-  start the provider's process as for a bound service and wait for
-  `publishContentProviders`.
-  (java/services/src/org/andruna/server/ActivityManagerService.java)
-- **Signature permissions are granted to every app that requests them** -
-  an install grants every permission that is not a runtime permission or a
-  special app access; the protection level a package declares is not read.
-  Only microG's settings permissions are kept to its own packages, by name
-  (`MICROG_SIGNATURE`). Proper: keep the permissions each package declares
-  with their level in its record, and grant a `signature` one only to
-  packages of the declaring package's certificate.
-  (crates/andruna-pkg/src/permissions.rs)
-- **Grants of single content addresses are not recorded** -
-  `FLAG_GRANT_READ_URI_PERMISSION`, `FLAG_GRANT_WRITE_URI_PERMISSION` and
-  `Context.grantUriPermission` are not tracked between apps.
-  `ActivityManagerService.checkUriPermission` refuses a caller without the
-  permission of an exported provider, also one its owner granted the
-  address, and allows every caller of a provider that is not exported, also
-  one its owner granted nothing. Proper: record the grants of intents
-  (data, clip data), results and `grantUriPermission` per uid and address,
-  end them with the receiving activity, and answer from them alone.
-  (java/services/src/org/andruna/server/ActivityManagerService.java,
-  UriGrantsManagerService.java)
+- **An app's own dangerous permissions are granted without asking** - a
+  permission that another package declares as `dangerous` is granted at
+  install to every app that requests it, as the platform's dangerous
+  permissions without a dialog of ours are. Proper: the user is asked in
+  sysd's dialog with the declared label and group. (ADR 0196)
+  (crates/andruna-pkg/src/protection.rs)
+- **A job does not keep the addresses of its clip data** -
+  `JobInfo.Builder.setClipData` with grant flags gives nothing of its own:
+  the job reads such an address only while the app still holds the grant it
+  got it with. Proper: give it when the job is scheduled, with the job as
+  the owner, and end it when the job is done. (ADR 0196)
+  (java/services/src/org/andruna/server/JobSchedulerService.java)
+- **Clients of a content provider do not hold its process** - a process
+  that was started for its provider (or has no other work) ends after 30
+  seconds without broadcasts, services and jobs, also when another app
+  still uses the provider, which then gets Android's dead provider and, on
+  its next call, a new process. Providers of a second process of an app
+  (`android:process`) are never published. Proper: count provider
+  connections (`refContentProvider`, `removeContentProvider`) as work of
+  the process. (ADR 0196)
+  (java/services/src/org/andruna/server/Providers.java)
+- **No page to allow drawing over other apps or changing system settings** -
+  an app that requests `SYSTEM_ALERT_WINDOW` or `WRITE_SETTINGS` does not
+  hold it: `Settings.canDrawOverlays` and `Settings.System.canWrite` are
+  false, and `ACTION_MANAGE_OVERLAY_PERMISSION` and
+  `ACTION_MANAGE_WRITE_SETTINGS` fail with `ActivityNotFoundException`, as
+  nothing in Andruna can allow either. An app that insists on one before it
+  goes on stays at that step, or ends when it does not catch the exception;
+  until ADR 0196 both counted as granted. Behind both is nothing to allow
+  yet: an overlay shows only in the app's own window, and written settings
+  are dropped. Proper: overlay windows of their own and a store for
+  `Settings.System`, then both as special app accesses with sysd's dialog,
+  as all files access. (crates/andruna-pkg/src/permissions.rs `SPECIAL`,
+  java/services/src/org/andruna/server/PermissionRequests.java,
+  WindowSession.java, SettingsProvider.java)
 - **Memory of an app's process from the system** -
   `ActivityManager.getProcessMemoryInfo` answers one record for each
   process asked for, with 0 in every figure: the system server is another

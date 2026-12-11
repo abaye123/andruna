@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.grantclient">
+    <queries>
+        <package android:name="org.andruna.grantowner" />
+    </queries>
+    <!-- Signed by another certificate than the owner: not granted. -->
+    <uses-permission android:name="org.andruna.grantowner.PRIVATE" />
+    <application android:label="Grant client" android:hasCode="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ShowActivity" android:exported="true" />
+        <activity android:name=".SecondActivity" android:exported="false" />
+        <activity android:name=".ResultActivity" android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay" />
+        <activity android:name=".LastActivity" android:exported="false" />
+        <service android:name=".CheckService" android:exported="true" />
+    </application>
+</manifest>

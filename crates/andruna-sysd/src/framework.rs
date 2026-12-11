@@ -898,7 +898,7 @@ pub fn package_signers_line(package: &str, signers: &[String]) -> String {
 
 /// Why the system server may start a process without a window
 /// (`start-process`).
-pub const BACKGROUND_REASONS: [&str; 3] = ["broadcast", "service", "job"];
+pub const BACKGROUND_REASONS: [&str; 4] = ["broadcast", "service", "job", "provider"];
 
 /// Why the system server may end a process (`kill-process`): its background
 /// work is done, or its package was enabled or disabled, in whole or in
@@ -906,7 +906,8 @@ pub const BACKGROUND_REASONS: [&str; 3] = ["broadcast", "service", "job"];
 pub const KILL_REASONS: [&str; 2] = ["idle", "package-changed"];
 
 /// The control line announcing a launch. A background launch (a process
-/// for a broadcast, a service or a job) has no activity and no window.
+/// for a broadcast, a service, a job or a content provider) has no activity
+/// and no window.
 pub fn launch_line(
     seq: u64,
     package: &str,
@@ -1123,6 +1124,8 @@ struct State {
     views: HashMap<u64, Vec<Option<Vec<u8>>>>,
     /// The last `package-reset` answer per package.
     reset: HashMap<String, String>,
+    /// The granted permissions last sent per package.
+    granted: HashMap<String, Vec<String>>,
 }
 
 /// At most this many bytes of control lines wait for the system server
@@ -1728,7 +1731,23 @@ impl SystemServer {
         rationale: &[String],
         ops: &[String],
     ) -> io::Result<()> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .granted
+            .insert(package.to_string(), granted.to_vec());
         self.send(&package_line(package, uid, granted, rationale, ops))
+    }
+
+    /// Whether the system server was told other granted permissions of
+    /// `package` than `granted`; false for a package it does not know.
+    pub fn grants_changed(&self, package: &str, granted: &[String]) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .granted
+            .get(package)
+            .is_some_and(|told| told != granted)
     }
 
     /// Sends the curated installer list (ADR 0174).
@@ -1756,6 +1775,13 @@ impl SystemServer {
             .unwrap_or_else(|e| e.into_inner())
             .reset
             .remove(package);
+        if removed {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .granted
+                .remove(package);
+        }
         self.send(&package_reset_line(package, removed))
     }
 

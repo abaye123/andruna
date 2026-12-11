@@ -97,7 +97,7 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 12 InvalidSignature, 13 SignerMismatch, 14 IncompatibleAbi, 15 SdkTooNew,
 16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 19 EncryptedBundle,
 20 MixedPackages, 21 MixedSigners, 22 MissingBase, 23 Cancelled,
-24 UnknownInstall, 25 MissingSplits, 32 NotPermitted, 33 SystemPackage,
+24 UnknownInstall, 25 MissingSplits, 26 DuplicatePermission, 32 NotPermitted, 33 SystemPackage,
 48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
 Clients treat unknown codes as failures.
 
