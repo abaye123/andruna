@@ -31,6 +31,7 @@
 #   libaaudio.so            the NDK's AAudio on the host's WASAPI streams
 #   libOpenSLES.so          and its OpenSL ES (media/aaudio.cpp,
 #                           media/opensles.cpp, ADR 0114)
+#   libmediandk.so          the NDK's media library (mediandk.cmake, ADR 0198)
 #   libpdfclient.so         PdfRenderer's natives on PDFium (ADR 0168)
 
 set(ANDRUNA_ART_ROOT "" CACHE PATH "The ART root of the art stage (out/guest/<arch>/art-root)")
@@ -318,6 +319,8 @@ guest_shared(pdfclient libpdfclient.so)
 target_link_options(pdfclient PRIVATE -Wl,--no-undefined -Wl,--icf=all
   "-Wl,--version-script,${_pdfc}/jni.lds")
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/mediandk.cmake")
+
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")
 # Only the headers of the static libraries: their code is in the .so files.
 foreach(lib libandroid_runtime_jni libutils_framework)
@@ -352,7 +355,7 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
     $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
-    $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> ${_fw_ndk} "${FW_OUT}"
+    $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> $<TARGET_FILE:mediandk> ${_fw_ndk} "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni
-    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client pdfclient ${_fw_ndk_target}
+    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client pdfclient mediandk ${_fw_ndk_target}
   VERBATIM)

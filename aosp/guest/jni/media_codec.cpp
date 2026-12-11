@@ -649,7 +649,7 @@ void releaseOutput(JNIEnv* env, jobject thiz, jint index, jboolean render, jbool
     }
     Slot& s = c->out[size_t(index)];
     // Rendered at once (quality debt: no scheduling at the time given).
-    if (render && c->surface && s.size > 0) c->surface->render(s.mem.data(), s.size);
+    if (render && c->surface && s.size > 0) c->surface->render(s.mem.data(), s.size, s.timeUs * 1000);
     s.client = false;
     if (s.mem.size() < c->outCapacity) s.mem.resize(c->outCapacity);
     c->cv.notify_all();
