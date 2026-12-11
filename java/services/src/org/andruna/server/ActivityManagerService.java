@@ -579,14 +579,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void attachApplication(IApplicationThread app, long startSeq) throws RemoteException {
         int uid = Binder.getCallingUid();
         int pid = Binder.getCallingPid();
-        Control.Launch l = mControl.takeLaunch(startSeq);
-        if (l == null || l.uid != uid) {
+        Control.Launch l = mControl.takeLaunch(startSeq, uid);
+        if (l == null) {
             // Not a process sysd started for a launch: Android kills such a
             // process; here it is refused and sysd is told.
             Slog.w(TAG, "attachApplication from pid " + pid + " uid " + uid
                     + " with unknown start sequence " + startSeq);
-            Control.reply("failed " + (l != null ? l.packageName : "android")
-                    + " attach without a matching launch (seq " + startSeq + ")");
+            Control.reply("failed android attach without a matching launch (seq " + startSeq
+                    + ")");
             throw new SecurityException("unknown start sequence " + startSeq);
         }
         long ident = Binder.clearCallingIdentity();
