@@ -288,8 +288,11 @@ jobs:
         timeout-minutes: 20
         run: |
           $env:ANDRUNA_TEST_DESKTOP_INPUT = "1"
+          $env:ANDRUNA_RAISE_LOG = "$PWD\out\raise.txt"
           dotnet test ui/tests/Andruna.Manager.Tests -nologo --filter "FullyQualifiedName~PasswordWindowTests"
           $code = $LASTEXITCODE
+          Get-Content $env:ANDRUNA_RAISE_LOG | ForEach-Object { "raise: $_" }
+          $env:ANDRUNA_RAISE_LOG = ""
           $env:ANDRUNA_SCREENSHOTS = "$PWD\out\manager-e2e\shots"
           $env:ANDRUNA_SCREENSHOTS_ONLY = "passwords,sign-in-offer,save-password"
           dotnet test ui/tests/Andruna.Manager.Tests -nologo --filter "FullyQualifiedName~Tests.Screenshots.RenderAllPages"

@@ -82,7 +82,33 @@ internal static class NativeWindow
     private static bool IsTopmost(nint hwnd) => ((long)GetWindowLongPtrW(hwnd, GwlExStyle) & WsExTopmost) != 0;
 
     // HWND_TOPMOST; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
-    private static void SetTopmost(nint hwnd) => SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
+    private static void SetTopmost(nint hwnd)
+    {
+        var before = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
+        var ok = SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
+        var plain = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
+        Diagnose($"{hwnd:x} before={before:x} set={ok} after={plain:x}");
+        if ((plain & WsExTopmost) != 0)
+        {
+            return;
+        }
+
+        // As the list has it, only while it is raised.
+        SetWindowLongPtrW(hwnd, GwlExStyle, (nint)(plain | WsExNoActivate));
+        ok = SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
+        var raised = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
+        SetWindowLongPtrW(hwnd, GwlExStyle, (nint)(raised & ~WsExNoActivate));
+        Diagnose($"{hwnd:x} not activated: set={ok} after={raised:x} restored={GetWindowLongPtrW(hwnd, GwlExStyle):x}");
+    }
+
+    // Temporary: what Windows answers on the CI desktop.
+    private static void Diagnose(string line)
+    {
+        if (System.Environment.GetEnvironmentVariable("ANDRUNA_RAISE_LOG") is { Length: > 0 } path)
+        {
+            System.IO.File.AppendAllText(path, $"{System.Environment.TickCount64} {line}\n");
+        }
+    }
 
     private static void MakeToolWindow(nint hwnd)
     {
