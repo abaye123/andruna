@@ -97,8 +97,12 @@ impl Env {
             format!("window_owner={owner}\n"),
         )
         .unwrap();
-        let _ = andruna_sysd::log::init(&root, "sysd");
-        let log = SYSD_LOG.get_or_init(|| root.join("sysd.log")).clone();
+        let log = SYSD_LOG
+            .get_or_init(|| {
+                let _ = andruna_sysd::log::init(&root, "sysd");
+                root.join("sysd.log")
+            })
+            .clone();
         eprintln!("log: {}", log.display());
         let layout = Layout::new(root.clone());
         let config = crate::common::host_config(&root, &art, true)?;

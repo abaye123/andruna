@@ -10,7 +10,9 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.util.Slog;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -30,7 +32,7 @@ public final class SystemServer {
     private SystemServer() {}
 
     /** The services, by servicemanager name, in registration order. */
-    static Map<String, Binder> createServices(Control control) {
+    static Map<String, Binder> createServices(Control control, List<Runnable> whenRegistered) {
         Control.DisplaySpec display = control.display();
         if (display == null) {
             throw new IllegalStateException("sysd sent no display line");
@@ -237,8 +239,10 @@ public final class SystemServer {
             connectivity.proxyChanged();
             am.proxyChanged(ConnectivityService.proxyInfo(control.proxy()));
         });
-        // CONNECTIVITY_ACTION on network changes (ADR 0188).
-        connectivity.setBroadcaster(am::sendConnectivityBroadcast);
+        // CONNECTIVITY_ACTION on network changes (ADR 0188). The networks
+        // are known by now, and a broadcast parses the packages to find its
+        // receivers, which asks the registered permission manager.
+        whenRegistered.add(() -> connectivity.setBroadcaster(am::sendConnectivityBroadcast));
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
         // Windows' languages changed: running apps follow (ADR 0139).
@@ -331,7 +335,8 @@ public final class SystemServer {
         Missing.start(control);
         Permissions.init(control);
         SystemFeatures.init(control);
-        Map<String, Binder> services = createServices(control);
+        List<Runnable> whenRegistered = new ArrayList<>();
+        Map<String, Binder> services = createServices(control, whenRegistered);
         int registered = 0;
         for (Map.Entry<String, Binder> e : services.entrySet()) {
             // input and input_method belong to andruna_inputd when sysd
@@ -347,6 +352,7 @@ public final class SystemServer {
             ServiceManager.addService(e.getKey(), (IBinder) e.getValue());
             registered++;
         }
+        whenRegistered.forEach(Runnable::run);
         Slog.i(TAG, registered + " services registered in "
                 + (SystemClock.elapsedRealtime() - t0) + " ms (pid " + Process.myPid() + ")");
         Control.reply("ready");
