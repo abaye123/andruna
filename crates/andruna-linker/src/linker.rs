@@ -1051,8 +1051,28 @@ impl Linker {
         }
         let syms = std::mem::take(&mut self.obj_mut(id).local_symbols);
         crate::debug::register(self.obj(id), syms);
+        self.pass_library_symbols(id);
         self.obj_mut(id).linked = true;
         Ok(())
+    }
+
+    /// Passes the translator the functions it overrides in a library that is
+    /// not in the global scope (`register_translated` passes the others).
+    fn pass_library_symbols(&self, id: ObjectId) {
+        let o = self.obj(id);
+        let Some(soname) = o.soname.as_deref() else {
+            return;
+        };
+        if self.is_translated(o.machine) {
+            return;
+        }
+        let syms: Vec<(&str, u64)> = andruna_xlate::library_symbol_names(soname)
+            .into_iter()
+            .filter_map(|n| self.dlsym_in(&[id], n, None, false).map(|a| (n, a)))
+            .collect();
+        if !syms.is_empty() {
+            andruna_xlate::set_host_symbols(&syms);
+        }
     }
 
     /// The executable ranges of a translated object.
