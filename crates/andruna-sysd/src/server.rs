@@ -478,11 +478,19 @@ impl Context {
             // window is sysd's: let the manager take the foreground.
             crate::sys::allow_foreground(pid);
             let (label, icon_png) = pkg::label_and_icon(&self.store, &c.package, locale);
+            let mut body = c.body;
+            if let andruna_ipc::DialogBody::Chooser(d) = &mut body {
+                crate::chooser::describe(
+                    d,
+                    |package| pkg::label_and_icon(&self.store, package, locale),
+                    |package, activity| pkg::activity_label(&self.store, package, activity, locale),
+                );
+            }
             info!(
                 "dialog_claimed",
                 id = c.id,
                 package = c.package,
-                kind = dialog_kind(&c.body),
+                kind = dialog_kind(&body),
                 manager_pid = pid
             );
             andruna_ipc::Dialog {
@@ -490,7 +498,7 @@ impl Context {
                 package: c.package,
                 label,
                 icon_png,
-                body: c.body,
+                body,
             }
         });
         Response::Dialogs { cancelled, dialog }
@@ -719,6 +727,7 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::Crash(_) => "crash",
         andruna_ipc::DialogBody::FilePicker(_) => "file_picker",
         andruna_ipc::DialogBody::CameraSource(_) => "camera_source",
+        andruna_ipc::DialogBody::Chooser(_) => "chooser",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

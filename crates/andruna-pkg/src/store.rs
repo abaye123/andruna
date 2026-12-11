@@ -448,6 +448,25 @@ impl Store {
         self.app_root().join(package)
     }
 
+    /// What an installed package calls its activity (or alias), read from
+    /// its APK; `None` when the activity has no label of its own.
+    pub fn activity_label(&self, package: &str, activity: &str, locale: &str) -> Option<String> {
+        let map = MappedFile::open(&self.app_dir(package).join("base.apk")).ok()?;
+        let a = Archive::parse(&map).ok()?;
+        let m = manifest::parse(&a.read(a.find("AndroidManifest.xml")?).ok()?).ok()?;
+        let label = m
+            .activities
+            .iter()
+            .find(|x| x.name == activity)?
+            .label
+            .as_ref()?;
+        let table = match a.find("resources.arsc") {
+            Some(e) => ResTable::parse(&a.read(e).ok()?).ok(),
+            None => None,
+        };
+        apk::label_for(&apk::labels(table.as_ref(), Some(label)), locale)
+    }
+
     pub fn data_dir(&self, package: &str) -> PathBuf {
         self.cfg.root.join("data").join(package)
     }

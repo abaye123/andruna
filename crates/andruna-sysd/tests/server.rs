@@ -804,6 +804,76 @@ fn permission_dialog_through_the_pipe() {
     );
 }
 
+/// A chooser through the pipe: its apps get names in the manager's locale
+/// (a package that is not installed keeps its own), Windows' handler keeps
+/// its name, and only an app that was offered is an answer.
+#[test]
+fn chooser_through_the_pipe() {
+    use andruna_ipc::{ChooserDialog, ChooserTarget, DialogBody, choice};
+    let f = Fixture::new("chooser");
+    let target = |package: &str, label: &str| ChooserTarget {
+        package: package.into(),
+        activity: "Share".into(),
+        label: label.into(),
+        ..Default::default()
+    };
+    let asked = |mail: &str| {
+        DialogBody::Chooser(ChooserDialog {
+            title: "Share".into(),
+            targets: vec![target("com.example.mail", mail), target("", "Outlook")],
+            offer_always: true,
+        })
+    };
+    let (endpoint, body) = (f.endpoint.clone(), asked(""));
+    let requester = std::thread::spawn(move || {
+        Client::connect(&endpoint, Duration::from_secs(5))
+            .unwrap()
+            .request(&Request::RequestDialog {
+                package: "com.example.notes".into(),
+                body,
+                timeout_ms: 20_000,
+            })
+            .unwrap()
+    });
+    let mut manager = f.client();
+    let wait = Request::WaitDialog {
+        locale: "he-IL".into(),
+        timeout_ms: 10_000,
+    };
+    let id = match manager.request(&wait).unwrap() {
+        Response::Dialogs {
+            dialog: Some(d), ..
+        } => {
+            assert_eq!(d.body, asked("com.example.mail"));
+            d.id
+        }
+        r => panic!("{r:?}"),
+    };
+    let mut finish = |choice| {
+        manager
+            .request(&Request::FinishDialog { id, choice })
+            .unwrap()
+    };
+    for wrong in [3, choice::CHOOSER_ALWAYS, choice::CHOOSER_ALWAYS | 2] {
+        assert!(
+            matches!(
+                finish(wrong),
+                Response::Error {
+                    code: ErrorCode::InvalidChoice,
+                    ..
+                }
+            ),
+            "{wrong:#x}"
+        );
+    }
+    let first = choice::chooser_target(0) | choice::CHOOSER_ALWAYS;
+    assert_eq!(finish(first), Response::DialogFinished);
+    match requester.join().unwrap() {
+        Response::DialogResult { choice, .. } => assert_eq!(choice, first),
+        r => panic!("{r:?}"),
+    }
+}
+
 /// The requester gives up: the manager learns that its dialog was
 /// cancelled; without a manager the request fails with NoDialogHost.
 #[test]

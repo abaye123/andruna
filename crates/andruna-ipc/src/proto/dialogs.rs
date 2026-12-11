@@ -31,6 +31,9 @@
 //! A camera source question (type 4, ADR 0175) asks whether an app that
 //! opens one of the PC's cameras gets the camera or an image file the
 //! user chooses; sysd shows a file picker after "Choose an image".
+//!
+//! A chooser (type 5, ADR 0187) asks which app takes what an app opens or
+//! shares.
 
 use super::location::WindowsLocation;
 use super::{DecodeError, Reader, Writer};
@@ -40,6 +43,7 @@ mod dialog_type {
     pub const CRASH: u16 = 2;
     pub const FILE_PICKER: u16 = 3;
     pub const CAMERA_SOURCE: u16 = 4;
+    pub const CHOOSER: u16 = 5;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -69,6 +73,13 @@ pub mod choice {
     pub const CAMERA_USE: u16 = 1;
     /// Camera source: "Choose an image"; sysd then shows a file picker.
     pub const CAMERA_CHOOSE_IMAGE: u16 = 2;
+    /// Chooser: added to the target's number for "Always".
+    pub const CHOOSER_ALWAYS: u16 = 0x8000;
+
+    /// Chooser: the target `index` (its number is one more).
+    pub fn chooser_target(index: u16) -> u16 {
+        index + 1
+    }
 }
 
 /// What a file picker asks for (Android's Storage Access Framework
@@ -186,6 +197,45 @@ pub struct CameraSourceDialog {
     pub camera: String,
 }
 
+/// One app a [`ChooserDialog`] offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChooserTarget {
+    /// Empty for Windows' own handler.
+    pub package: String,
+    pub activity: String,
+    /// The app's label in the requested locale, or the name of Windows'
+    /// handler.
+    pub label: String,
+    /// What the app calls this activity; empty when it is the label.
+    pub detail: String,
+    /// The app's icon (a PNG); empty when it has none.
+    pub icon_png: String,
+}
+
+/// Which app takes what the app opens or shares (type 5, ADR 0187).
+/// Answered with [`choice::chooser_target`], with
+/// [`choice::CHOOSER_ALWAYS`] added to keep the answer, or
+/// [`choice::DISMISSED`]. Without targets the dialog says that no app can
+/// do it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChooserDialog {
+    /// The app's own title; empty: the manager's.
+    pub title: String,
+    pub targets: Vec<ChooserTarget>,
+    /// Offer "Always" (not for Windows' handler).
+    pub offer_always: bool,
+}
+
+impl ChooserDialog {
+    /// The target `c` names, and whether it is to be kept.
+    pub fn chosen(&self, c: u16) -> Option<(usize, bool)> {
+        let always = c & choice::CHOOSER_ALWAYS != 0;
+        let i = usize::from(c & !choice::CHOOSER_ALWAYS).checked_sub(1)?;
+        let t = self.targets.get(i)?;
+        (!always || (self.offer_always && !t.package.is_empty())).then_some((i, always))
+    }
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -197,6 +247,8 @@ pub enum DialogBody {
     FilePicker(FilePickerDialog),
     /// Type 4.
     CameraSource(CameraSourceDialog),
+    /// Type 5.
+    Chooser(ChooserDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -216,6 +268,7 @@ impl DialogBody {
                 c,
                 choice::DISMISSED | choice::CAMERA_USE | choice::CAMERA_CHOOSE_IMAGE
             ),
+            Self::Chooser(d) => c == choice::DISMISSED || d.chosen(c).is_some(),
             Self::Unknown(_) => c == choice::DISMISSED,
         }
     }
@@ -270,6 +323,17 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.str(&c.camera);
             dialog_type::CAMERA_SOURCE
         }
+        DialogBody::Chooser(c) => {
+            body.str(&c.title);
+            body.u8(u8::from(c.offer_always));
+            body.u32(c.targets.len() as u32);
+            for t in &c.targets {
+                for s in [&t.package, &t.activity, &t.label, &t.detail, &t.icon_png] {
+                    body.str(s);
+                }
+            }
+            dialog_type::CHOOSER
+        }
         // Never produced by a server; written with an empty body.
         DialogBody::Unknown(t) => *t,
     };
@@ -310,6 +374,26 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
         }),
         dialog_type::CAMERA_SOURCE => {
             DialogBody::CameraSource(CameraSourceDialog { camera: b.str()? })
+        }
+        dialog_type::CHOOSER => {
+            let title = b.str()?;
+            let offer_always = b.bool()?;
+            let n = b.count(10)?;
+            let mut targets = Vec::with_capacity(n);
+            for _ in 0..n {
+                targets.push(ChooserTarget {
+                    package: b.str()?,
+                    activity: b.str()?,
+                    label: b.str()?,
+                    detail: b.str()?,
+                    icon_png: b.str()?,
+                });
+            }
+            DialogBody::Chooser(ChooserDialog {
+                title,
+                targets,
+                offer_always,
+            })
         }
         t => {
             b.0 = &[];
@@ -552,6 +636,36 @@ mod tests {
         let mut r = Reader(&w.0);
         assert_eq!(read_body(&mut r).unwrap(), source);
         r.end().unwrap();
+    }
+
+    #[test]
+    fn a_chooser_is_answered_with_one_of_its_targets() {
+        let target = |package: &str| ChooserTarget {
+            package: package.into(),
+            activity: "a".into(),
+            ..Default::default()
+        };
+        let mut d = ChooserDialog {
+            title: String::new(),
+            targets: vec![target("com.example.mail"), target("")],
+            offer_always: true,
+        };
+        let always = choice::CHOOSER_ALWAYS;
+        assert_eq!(d.chosen(choice::chooser_target(1)), Some((1, false)));
+        assert_eq!(
+            d.chosen(choice::chooser_target(0) | always),
+            Some((0, true))
+        );
+        // Windows' handler is not kept: no app's page could clear it.
+        assert_eq!(d.chosen(choice::chooser_target(1) | always), None);
+        assert_eq!(d.chosen(always), None);
+        assert_eq!(d.chosen(choice::chooser_target(2)), None);
+        d.offer_always = false;
+        assert_eq!(d.chosen(choice::chooser_target(0) | always), None);
+        let b = DialogBody::Chooser(d);
+        assert!(b.accepts(choice::DISMISSED));
+        assert!(b.accepts(2));
+        assert!(!b.accepts(3));
     }
 
     #[test]
