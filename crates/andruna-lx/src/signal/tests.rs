@@ -474,8 +474,10 @@ fn process_signal_interrupts_one_sleeping_thread() {
 
 /// ART's implicit check: every frame probes `GAP` bytes below its stack
 /// pointer; the protected region at the stack bottom makes the probe fault.
+/// The values are ART's build settings (`ART_STACK_OVERFLOW_GAP_*` in
+/// aosp/modules/libartbase.cmake; ADR 0205 for x86_64).
 #[cfg(target_arch = "x86_64")]
-const GAP: u64 = 8 << 10;
+const GAP: u64 = 20 << 10;
 /// ART's arm64 gap must be raised for Windows (S1: dispatch uses 7.1 KiB).
 #[cfg(target_arch = "aarch64")]
 const GAP: u64 = 16 << 10;
@@ -510,9 +512,8 @@ handler!(overflow, |_sig, info, uc| {
     FAULT_CONTEXT.store(context, Ordering::SeqCst);
     // SAFETY: the dispatcher places a CONTEXT_EX right after the CONTEXT;
     // its last word is the length of the XState chunk.
-    let xstate = unsafe {
-        ((context as usize + size_of::<CONTEXT>() + 20) as *const u32).read_unaligned()
-    };
+    let xstate =
+        unsafe { ((context as usize + size_of::<CONTEXT>() + 20) as *const u32).read_unaligned() };
     FAULT_XSTATE.store(u64::from(xstate), Ordering::SeqCst);
     STOP.store(true, Ordering::SeqCst);
     crate::mem::mprotect(
@@ -796,7 +797,10 @@ fn stack_overflow_is_delivered_on_the_alternate_stack() {
     // Then with ART's gap, as in an app.
     let (status, text) = run(GAP);
     assert!(status.success(), "{report}\n{status}\n{text}");
-    assert!(used + MARGIN <= GAP, "less than {MARGIN} bytes left: {report}");
+    assert!(
+        used + MARGIN <= GAP,
+        "less than {MARGIN} bytes left: {report}"
+    );
 }
 
 static TRANSIENT_SEGVS: AtomicU64 = AtomicU64::new(0);
