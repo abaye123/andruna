@@ -178,6 +178,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         int requestCode = -1;
         /** Results for this activity, delivered when it resumes. */
         final List<ResultInfo> results = new ArrayList<>();
+        /** The addresses its intents and results grant it, given with their delivery. */
+        final List<UriGrants.Needed> grants = new ArrayList<>();
         /** The orientation the activity asked for (setRequestedOrientation), else its manifest's. */
         int requestedOrientation;
         /** The task description the activity set (title, icon, colors), or null. */
@@ -260,6 +262,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private UriGrants mUriGrants;
     private PermissionRequests mPermissionRequests;
     private ConfirmCredential mConfirmCredential;
     private Packages mPackages;
@@ -303,6 +306,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Keeps the processes whose last activity finished (the activity manager). */
     void setEmptyProcesses(EmptyProcesses processes) {
         mEmptyProcesses = processes;
+    }
+
+    /** Keeps the addresses intents grant to the activities they start (ADR 0196). */
+    void setUriGrants(UriGrants grants) {
+        mUriGrants = grants;
     }
 
     /** Answers the pickers' intents with sysd's file dialog. */
@@ -525,6 +533,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         /** What it resolved to: an activity, or Windows' handler of a URI. */
         ActivityInfo info;
         UriHandoff.Choice handler;
+        /** The addresses the intent grants the activity, or null. */
+        UriGrants.Needed grants;
         /** Its window is in front already, or comes there with its process. */
         boolean shown;
 
@@ -571,7 +581,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 cancelResult(last);
                 return ActivityManager.START_ABORTED;
             }
-            return last.handler != null ? handOff(last) : place(all);
+            if (last.handler != null) {
+                return handOff(last);
+            }
+            for (Start s : all) {
+                if (!grant(s)) {
+                    cancelResult(last);
+                    return ActivityManager.START_PERMISSION_DENIED;
+                }
+            }
+            return place(all);
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -647,6 +666,26 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             found = a;
         }
         return found;
+    }
+
+    /**
+     * Finds the addresses the intent of {@code s} grants its activity (ADR
+     * 0196): of the app whose start it is, for a pending intent its
+     * creator. When that app may not give one, a SecurityException to a
+     * calling app, else false. Not with the lock held: sysd may be asked.
+     */
+    private boolean grant(Start s) {
+        try {
+            s.grants = mUriGrants.needed(s.uid, s.info.packageName, s.intent);
+            return true;
+        } catch (SecurityException e) {
+            if (s.origin == Origin.APP) {
+                throw e;
+            }
+            Slog.w(TAG, "start of " + s.info.packageName + "/" + s.info.name + " by "
+                    + s.packageName + ": it may not grant an address of the intent");
+            return false;
+        }
     }
 
     /** Whether {@code s} may start anything now ({@link ActivityStarts#allowed}). */
@@ -748,9 +787,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         } else if (out.newIntent) {
             r.newIntents.add(new ReferrerIntent(intent, s.packageName));
         }
+        if (s.grants != null && (created || out.newIntent)) {
+            // Given when the activity gets the intent.
+            r.grants.add(s.grants);
+        }
         if (s.result != null && (out.resultCanceled || !created)) {
             addResult(s.result, s.resultWho, s.requestCode, Activity.RESULT_CANCELED, null,
-                    changed);
+                    null, changed);
         }
         finishAll(out.finished, changed);
         mSeen.put(r.uid, SystemClock.uptimeMillis());
@@ -791,6 +834,19 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (mControl.windowState(packageName) != Lifecycle.Window.FOCUSED) {
             Control.reply("focus " + packageName + " " + WINDOW_TASK);
         }
+    }
+
+    /** The process of {@code packageName} that was asked for does not come. */
+    void startFailed(String packageName) {
+        List<ActivityRecord> waiting = new ArrayList<>();
+        synchronized (this) {
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.app == null && r.component.getPackageName().equals(packageName)) {
+                    waiting.add(r);
+                }
+            }
+        }
+        notStarted(packageName, waiting);
     }
 
     /** The process for {@code waiting} did not come: the callers get RESULT_CANCELED. */
@@ -1061,6 +1117,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     false /* dontReport */, false /* autoEnteringPip */);
         }
 
+        /** What {@code r} is about to be sent comes with these addresses. */
+        private void giveGrants(ActivityRecord r) {
+            for (UriGrants.Needed n : r.grants) {
+                mUriGrants.give(n, r.token, r.pid);
+            }
+            r.grants.clear();
+        }
+
         private static <T> List<T> take(List<T> waiting) {
             if (waiting.isEmpty()) {
                 return null;
@@ -1073,6 +1137,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         /** What waits for {@code r}, which is to be resumed after it: results, then intents. */
         private List<ClientTransactionItem> waiting(ActivityRecord r) {
             List<ClientTransactionItem> items = new ArrayList<>();
+            giveGrants(r);
             List<ResultInfo> results = take(r.results);
             if (results != null) {
                 items.add(new ActivityResultItem(r.token, results));
@@ -1158,6 +1223,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.global = global;
             r.override = override;
             mProcessConfig.put(r.app.asBinder(), global);
+            giveGrants(r);
             LaunchActivityItem launch = new LaunchActivityItem(r.token, r.intent,
                     System.identityHashCode(r), r.info, global, override,
                     0 /* deviceId */, r.launchedFromPackage /* referrer */,
@@ -1256,6 +1322,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 // An activity that shows keeps its window until the new
                 // instance draws.
                 boolean preserve = r.life.state() != ActivityLife.State.STOPPED;
+                if (resume) {
+                    giveGrants(r);
+                }
                 sent = send(r, new ActivityRelaunchItem(r.token,
                         resume ? take(r.results) : null, resume ? take(r.newIntents) : null,
                         changes,
@@ -1295,11 +1364,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * closes.
      */
     void finish(ActivityRecord r, int resultCode, Intent resultData) {
+        String to;
+        synchronized (this) {
+            to = r.resultTo != null ? r.resultTo.component.getPackageName() : null;
+        }
+        // A SecurityException to the app when it may not grant an address of
+        // the result, as on Android. Not with the lock held: sysd may be asked.
+        UriGrants.Needed grants = to != null ? mUriGrants.needed(r.uid, to, resultData) : null;
         finish(r, () -> {
             boolean first = !mTasks.isFinishing(r);
             mTasks.finish(r);
             return first ? List.of(r) : List.of();
-        }, resultCode, resultData);
+        }, resultCode, resultData, grants);
     }
 
     // --- an app's own tasks (AppTasks) ---------------------------------------------
@@ -1464,20 +1540,22 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /** {@code r}'s whole task finishes (finishAndRemoveTask). */
     void finishTask(ActivityRecord r) {
-        finish(r, () -> mTasks.finishTask(r), Activity.RESULT_CANCELED, null);
+        finish(r, () -> mTasks.finishTask(r), Activity.RESULT_CANCELED, null,
+                null);
     }
 
     /** {@code r} and those of its affinity below it finish. */
     void finishAffinity(ActivityRecord r) {
-        finish(r, () -> mTasks.finishAffinity(r), Activity.RESULT_CANCELED, null);
+        finish(r, () -> mTasks.finishAffinity(r), Activity.RESULT_CANCELED, null, null);
     }
 
     /**
      * {@code which} finishes activities of {@code r}'s task and returns
-     * them; the result of {@code r} is given, that of the others canceled.
+     * them; the result of {@code r} is given with the addresses
+     * {@code grants}, that of the others canceled.
      */
     private void finish(ActivityRecord r, Supplier<List<ActivityRecord>> which, int resultCode,
-            Intent resultData) {
+            Intent resultData, UriGrants.Needed grants) {
         Set<ActivityRecord> changed = new HashSet<>();
         changed.add(r);
         synchronized (this) {
@@ -1486,7 +1564,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             if (finished.contains(r) && r.resultTo != null) {
                 ActivityRecord to = r.resultTo;
                 r.resultTo = null;
-                addResult(to, r.resultWho, r.requestCode, resultCode, resultData, changed);
+                addResult(to, r.resultWho, r.requestCode, resultCode, resultData, grants,
+                        changed);
             }
             finishAll(finished, changed);
             comeBack(finished);
@@ -1511,7 +1590,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 ActivityRecord to = r.resultTo;
                 r.resultTo = null;
                 addResult(to, r.resultWho, r.requestCode, Activity.RESULT_CANCELED, null,
-                        changed);
+                        null, changed);
             }
             changed.add(r);
             mSeen.put(r.uid, SystemClock.uptimeMillis());
@@ -1550,11 +1629,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
-    /** {@code to} gets a result, unless it finishes; with the lock held. */
+    /**
+     * {@code to} gets a result and the addresses it grants (or null), unless
+     * it finishes; with the lock held.
+     */
     private static void addResult(ActivityRecord to, String who, int requestCode,
-            int resultCode, Intent data, Set<ActivityRecord> changed) {
+            int resultCode, Intent data, UriGrants.Needed grants, Set<ActivityRecord> changed) {
         if (to.life.alive()) {
             to.results.add(new ResultInfo(who, requestCode, resultCode, data));
+            if (grants != null) {
+                to.grants.add(grants);
+            }
             changed.add(to);
         }
     }
@@ -1755,11 +1840,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 r.life.destroyed();
                 mActivities.remove(r.token);
                 mProcessConfig.remove(r.app.asBinder());
+                mUriGrants.end(r.token);
             }
             for (ActivityRecord r : gone) {
                 if (r.resultTo != null) {
                     addResult(r.resultTo, r.resultWho, r.requestCode, Activity.RESULT_CANCELED,
-                            null, changed);
+                            null, null, changed);
                     r.resultTo = null;
                 }
             }
@@ -1880,6 +1966,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         r.life.destroyed();
         mActivities.remove(r.token);
         mTasks.remove(r);
+        // Only now: a stopped activity, and one whose instance was released,
+        // keeps its addresses.
+        mUriGrants.end(r.token);
     }
 
     /**

@@ -11,16 +11,24 @@ namespace Andruna.Manager.Core.Events;
 /// tag and group to 64 characters, so they are derived from the Android
 /// identity (package, id, tag) and hashed when longer.
 /// </summary>
-/// <remarks><paramref name="Icon"/> is the app's small icon (shown as the
-/// logo), <paramref name="Silent"/> a notification of a low-importance
-/// channel (no sound, as Android plays none).</remarks>
+/// <remarks><paramref name="Icon"/> is drawn from the notification's icons
+/// (shown as the logo), <paramref name="Silent"/> a notification of a
+/// low-importance channel (no sound, as Android plays none).
+/// <paramref name="Quiet"/> goes to the notification center without popping
+/// up: an update the app does not want to alert again.</remarks>
 public sealed record ToastRequest(string Tag, string Group, string Title, string Text, string Attribution, string Arguments,
-    PngImage? Icon = null, bool Silent = false);
+    PngImage? Icon = null, bool Silent = false, PictureImage? Picture = null, NotificationProgress? Progress = null, bool Quiet = false);
 
 /// <summary>Shows and removes Windows app notifications (the Windows App SDK in the app, a recorder in tests).</summary>
 public interface IToastPresenter
 {
     void Show(ToastRequest toast);
+
+    /// <summary>
+    /// Changes the progress and the text of the notification with the same
+    /// tag and group in place, whose other parts are the same.
+    /// </summary>
+    void UpdateProgress(ToastRequest toast);
 
     void Remove(string tag, string group);
 }
@@ -51,7 +59,16 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
     /// <summary>Most toasts shown per app and minute; Android apps can post far more than Windows should show.</summary>
     public const int MaxToastsPerMinute = 20;
 
+    /// <summary>Most updates per app and minute that do not pop up.</summary>
+    public const int MaxQuietPerMinute = 120;
+
+    /// <summary>Notifications remembered to tell an update from a new one.</summary>
+    private const int MaxRemembered = 64;
+
     private readonly Dictionary<string, Queue<DateTime>> _recent = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Queue<DateTime>> _recentQuiet = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Tag, string Group), ToastRequest> _shown = [];
+    private readonly Queue<(string Tag, string Group)> _shownOrder = new();
 
     /// <summary>Notifications not shown because an app posted too many.</summary>
     public int Throttled { get; private set; }
@@ -67,12 +84,6 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
         switch (e)
         {
             case SysdEvent.NotificationPosted n:
-                if (!Allow(n.Package))
-                {
-                    Throttled++;
-                    return;
-                }
-
                 // IMPORTANCE_NONE: the channel is blocked; Android shows nothing.
                 if (n.Importance == 0)
                 {
@@ -80,17 +91,20 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
                 }
 
                 var label = labelOf(n.Package) ?? n.Package;
-                toasts.Show(new ToastRequest(
+                Post(n, new ToastRequest(
                     TagFor(n.Id, n.Tag),
                     GroupFor(n.Package),
                     string.IsNullOrWhiteSpace(n.Title) ? label : n.Title,
                     n.Text,
-                    label,
+                    string.IsNullOrWhiteSpace(n.SubText) ? label : $"{label} \u00B7 {n.SubText}",
                     ClickArguments(n.Package, n.Id, n.Tag),
                     n.Icon,
-                    Silent: n.Importance <= LowImportance));
+                    Silent: n.Importance <= LowImportance,
+                    n.Picture,
+                    n.Progress));
                 break;
             case SysdEvent.NotificationRemoved r:
+                _shown.Remove((TagFor(r.Id, r.Tag), GroupFor(r.Package)));
                 toasts.Remove(TagFor(r.Id, r.Tag), GroupFor(r.Package));
                 break;
             case SysdEvent.AppCrashed c when CrashesFromEvents:
@@ -228,13 +242,50 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             details);
     }
 
-    private bool Allow(string package)
+    /// <summary>
+    /// Shows a notification, or updates the one that is there: a progress
+    /// bar moves in place, and an update the app wants quiet, or of a
+    /// channel without sound, does not pop up again.
+    /// </summary>
+    private void Post(SysdEvent.NotificationPosted n, ToastRequest toast)
+    {
+        var key = (toast.Tag, toast.Group);
+        var update = _shown.TryGetValue(key, out var before);
+        if (update && before!.Progress?.Value is not null && toast.Progress?.Value is not null
+            && before with { Progress = toast.Progress, Text = toast.Text } == toast)
+        {
+            _shown[key] = toast;
+            toasts.UpdateProgress(toast);
+            return;
+        }
+
+        var quiet = update && (n.AlertOnce || toast.Silent);
+        if (!(quiet ? Allow(_recentQuiet, n.Package, MaxQuietPerMinute) : Allow(_recent, n.Package, MaxToastsPerMinute)))
+        {
+            Throttled++;
+            return;
+        }
+
+        if (!update)
+        {
+            _shownOrder.Enqueue(key);
+            while (_shownOrder.Count > MaxRemembered)
+            {
+                _shown.Remove(_shownOrder.Dequeue());
+            }
+        }
+
+        _shown[key] = toast;
+        toasts.Show(toast with { Quiet = quiet });
+    }
+
+    private static bool Allow(Dictionary<string, Queue<DateTime>> recent, string package, int most)
     {
         var now = DateTime.UtcNow;
-        if (!_recent.TryGetValue(package, out var times))
+        if (!recent.TryGetValue(package, out var times))
         {
             times = new Queue<DateTime>();
-            _recent[package] = times;
+            recent[package] = times;
         }
 
         while (times.Count > 0 && now - times.Peek() > TimeSpan.FromMinutes(1))
@@ -242,7 +293,7 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             times.Dequeue();
         }
 
-        if (times.Count >= MaxToastsPerMinute)
+        if (times.Count >= most)
         {
             return false;
         }

@@ -1,5 +1,4 @@
 using Andruna.Manager.Core.Events;
-using Andruna.Manager.Core.Sysd;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
 
@@ -16,6 +15,9 @@ internal sealed class ToastPresenter : IToastPresenter
 {
     private readonly bool _supported;
     private readonly string _language;
+    private readonly NotificationImages _images = new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Andruna", "notification-icons"));
+    private uint _sequence;
 
     public ToastPresenter(string language)
     {
@@ -36,6 +38,8 @@ internal sealed class ToastPresenter : IToastPresenter
         {
             _supported = false;
         }
+
+        _ = Task.Run(() => _images.DeleteOld(DateTime.UtcNow));
     }
 
     /// <summary>A notification was clicked; its arguments (<see cref="NotificationBridge.TargetToOpen"/>).</summary>
@@ -68,7 +72,12 @@ internal sealed class ToastPresenter : IToastPresenter
             .SetAttributionText(toast.Attribution, _language)
             .SetTag(toast.Tag)
             .SetGroup(toast.Group);
-        if (!string.IsNullOrWhiteSpace(toast.Text))
+        if (toast.Progress is not null)
+        {
+            // The text is the bar's status line, so that both change in place.
+            builder.AddProgressBar(new AppNotificationProgressBar().BindValue().BindStatus());
+        }
+        else if (!string.IsNullOrWhiteSpace(toast.Text))
         {
             builder.AddText(toast.Text);
         }
@@ -83,38 +92,63 @@ internal sealed class ToastPresenter : IToastPresenter
             builder.MuteAudio();
         }
 
-        if (toast.Icon is { } icon && IconFile(icon) is { } file)
+        if (toast.Icon is { } icon && _images.FileOf(icon.Bytes) is { } file)
         {
             builder.SetAppLogoOverride(new Uri(file), AppNotificationImageCrop.Default);
         }
 
-        AppNotificationManager.Default.Show(builder.BuildNotification());
-    }
-
-    /// <summary>
-    /// The icon as a file Windows can read (app notifications take images by
-    /// URI): %LOCALAPPDATA%\Andruna\notification-icons\&lt;SHA-256&gt;.png,
-    /// written once per distinct icon. Null when it cannot be written.
-    /// </summary>
-    private static string? IconFile(PngImage icon)
-    {
-        try
+        if (toast.Picture is { } picture && _images.FileOf(picture.Bytes) is { } pictureFile)
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Andruna", "notification-icons");
-            var path = Path.Combine(dir, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(icon.Bytes)) + ".png");
-            if (!File.Exists(path))
+            builder.SetInlineImage(new Uri(pictureFile));
+        }
+
+        var notification = builder.BuildNotification();
+        if (toast.Progress is { } progress)
+        {
+            if (progress.Value is null)
             {
-                Directory.CreateDirectory(dir);
-                var tmp = path + ".tmp";
-                File.WriteAllBytes(tmp, icon.Bytes);
-                File.Move(tmp, path, overwrite: true);
+                // The builder knows no bar of unknown length; Windows does.
+                notification = new AppNotification(notification.Payload.Replace("{progressValue}", "indeterminate", StringComparison.Ordinal))
+                {
+                    Tag = toast.Tag,
+                    Group = toast.Group,
+                };
             }
 
-            return path;
+            notification.Progress = Progress(toast);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+
+        notification.SuppressDisplay = toast.Quiet;
+        AppNotificationManager.Default.Show(notification);
+    }
+
+    private AppNotificationProgressData Progress(ToastRequest toast) => new(Interlocked.Increment(ref _sequence))
+    {
+        Value = toast.Progress?.Value ?? 0,
+        Status = toast.Text,
+    };
+
+    public async void UpdateProgress(ToastRequest toast)
+    {
+        if (!_supported)
         {
-            return null;
+            return;
+        }
+
+        try
+        {
+            var result = await AppNotificationManager.Default.UpdateAsync(Progress(toast), toast.Tag, toast.Group);
+            if (result == AppNotificationProgressResult.AppNotificationNotFound)
+            {
+                // The user dismissed it; as on Android, the update brings
+                // it back, here without popping up.
+                Show(toast with { Quiet = true });
+            }
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            // Windows' notification platform does not answer; the next
+            // update is tried again.
         }
     }
 

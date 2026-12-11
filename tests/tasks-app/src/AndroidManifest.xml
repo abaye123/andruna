@@ -18,5 +18,7 @@
         <activity android:name=".SlowActivity" />
         <activity android:name=".ThreadActivity" android:launchMode="singleTop" />
         <service android:name=".TickService" />
+        <provider android:name=".NotesProvider" android:authorities="org.andruna.tasks.notes"
+            android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

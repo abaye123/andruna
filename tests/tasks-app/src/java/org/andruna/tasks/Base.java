@@ -145,6 +145,9 @@ abstract class Base extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         report("result " + request + " " + result + " "
                 + (data != null ? data.getStringExtra("from") : "-"));
+        if (data != null && data.getData() != null) {
+            report("reads " + NotesProvider.read(this, data.getData()));
+        }
     }
 
     @Override
@@ -203,6 +206,23 @@ abstract class Base extends Activity {
             case KeyEvent.KEYCODE_E:
                 startActivityForResult(other("AnswerActivity").putExtra("word", "question"), 6);
                 return true;
+            case KeyEvent.KEYCODE_V: {
+                // An address without its grant, and later, to the screen
+                // that is open then, the same one with it.
+                Intent reader = other("ReaderActivity").setData(NotesProvider.note("lunch"));
+                startActivityForResult(reader, 7);
+                getWindow().getDecorView().postDelayed(() -> startActivity(new Intent(reader)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                | Intent.FLAG_GRANT_READ_URI_PERMISSION)), 4_000);
+                return true;
+            }
+            case KeyEvent.KEYCODE_U: {
+                Uri secret = Uri.parse("content://org.andruna.other.notes/secret");
+                report("type " + getContentResolver().getType(secret));
+                startActivity(other("ReaderActivity").setData(secret)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                return true;
+            }
             case KeyEvent.KEYCODE_X:
                 try {
                     startActivity(other("PrivateActivity"));

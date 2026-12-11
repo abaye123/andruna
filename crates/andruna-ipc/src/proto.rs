@@ -34,7 +34,7 @@ pub use dialogs::{
     PickedDocument, PickerMode, choice,
 };
 pub use events::{
-    Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification,
+    Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification, Progress,
     is_valid_activity_name,
 };
 pub use google::{GoogleAccountState, SignInOutcome, SignInState};
@@ -717,6 +717,9 @@ pub enum ErrorCode {
     /// The base APK cannot run without splits the files given lack: only
     /// part of the app was given.
     MissingSplits,
+    /// The package declares a permission that another signer's installed
+    /// package owns.
+    DuplicatePermission,
     /// No manager took the dialog in time (none runs, or it cannot be
     /// started).
     NoDialogHost,
@@ -764,6 +767,7 @@ impl ErrorCode {
             Self::MixedSigners => 21,
             Self::MissingBase => 22,
             Self::MissingSplits => 25,
+            Self::DuplicatePermission => 26,
             Self::NoDialogHost => 48,
             Self::UnknownDialog => 49,
             Self::InvalidChoice => 50,
@@ -801,6 +805,7 @@ impl ErrorCode {
             21 => Self::MixedSigners,
             22 => Self::MissingBase,
             25 => Self::MissingSplits,
+            26 => Self::DuplicatePermission,
             48 => Self::NoDialogHost,
             49 => Self::UnknownDialog,
             50 => Self::InvalidChoice,

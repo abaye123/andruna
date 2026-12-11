@@ -101,7 +101,7 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 12 InvalidSignature, 13 SignerMismatch, 14 IncompatibleAbi, 15 SdkTooNew,
 16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 19 EncryptedBundle,
 20 MixedPackages, 21 MixedSigners, 22 MissingBase, 23 Cancelled,
-24 UnknownInstall, 25 MissingSplits, 32 NotPermitted, 33 SystemPackage,
+24 UnknownInstall, 25 MissingSplits, 26 DuplicatePermission, 32 NotPermitted, 33 SystemPackage,
 48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
 Clients treat unknown codes as failures.
 
@@ -160,7 +160,7 @@ Each event: `u64` seq, `u64` time (ms since the Unix epoch), `u16` type,
 
 | Type | Event | Body |
 | --- | --- | --- |
-| 1 | NotificationPosted | `str` package, `i32` id, `str` tag, `str` channel, `str` title, `str` text |
+| 1 | NotificationPosted | `str` package, `i32` id, `str` tag, `str` channel, `str` title, `str` text, `u8` importance, `str` activity, `bytes` logo, `str` sub text, `bytes` picture, `u16` progress (thousandths; 0xFFFE busy, 0xFFFF none), `u8` alert once |
 | 2 | NotificationRemoved | `str` package, `i32` id, `str` tag |
 | 3 | AppCrashed | `str` package, `u32` pid, `u32` exit code, `str` reason |
 | 4 | MicrophoneInUse | `str` package, `u8` active (1: the app's first capture started, 0: its last one stopped) |

@@ -27,6 +27,8 @@ pub mod attr {
     pub const ROUND_ICON: u32 = 0x0101_052c;
     pub const VERSION_CODE_MAJOR: u32 = 0x0101_0576;
     pub const THEME: u32 = 0x0101_0000;
+    pub const PROTECTION_LEVEL: u32 = 0x0101_0009;
+    pub const KNOWN_CERTS: u32 = 0x0101_062a;
     pub const VALUE: u32 = 0x0101_0024;
     pub const SCHEME: u32 = 0x0101_0027;
     pub const IS_SPLIT_REQUIRED: u32 = 0x0101_0591;
@@ -102,6 +104,17 @@ pub struct Permission {
     pub max_sdk: Option<u32>,
 }
 
+/// A permission the package declares.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionDeclaration {
+    pub name: String,
+    /// `android:protectionLevel` (default `normal`, 0).
+    pub level: u32,
+    /// `android:knownCerts`: one digest, or a string (array) resource
+    /// ([`crate::apk::declared_permissions`] reads it).
+    pub known_certs: Option<ResString>,
+}
+
 /// The parts of the manifest an installer uses.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -137,6 +150,9 @@ pub struct Manifest {
     pub extract_native_libs: bool,
     pub activities: Vec<Activity>,
     pub permissions: Vec<Permission>,
+    /// The `<permission>` elements.
+    #[serde(default)]
+    pub declared: Vec<PermissionDeclaration>,
     /// The `<uses-library>` names of `<application>`, required or not
     /// (`android:required="false"`), in manifest order.
     pub uses_libraries: Vec<String>,
@@ -304,6 +320,7 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
         extract_native_libs: true,
         activities: Vec::new(),
         permissions: Vec::new(),
+        declared: Vec::new(),
         uses_libraries: Vec::new(),
     };
     let mut target = None;
@@ -322,6 +339,15 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
                     if !m.permissions.iter().any(|p| p.name == name) {
                         m.permissions.push(Permission { name, max_sdk });
                     }
+                }
+            }
+            "permission" => {
+                if let Some(name) = str_attr(c, attr::NAME, "name") {
+                    m.declared.push(PermissionDeclaration {
+                        name,
+                        level: int_attr(c, attr::PROTECTION_LEVEL, "protectionLevel").unwrap_or(0),
+                        known_certs: res_string(c, attr::KNOWN_CERTS, "knownCerts"),
+                    });
                 }
             }
             "application" => {

@@ -1,163 +1,32 @@
-//! An app posts a notification through the real guest (ADR 0096): the
-//! test APK (tests/notification-app) creates a channel and posts a
-//! notification with a PNG icon and a content intent; the system server's
-//! `notification` service writes it on the control channel and sysd
-//! publishes NotificationPosted with the notification's fields.
+//! An app posts notifications through the real guest (ADR 0096, 0200): the
+//! test APK (tests/notification-app) creates channels and posts
+//! notifications with icons of each kind, a picture and progress; the
+//! system server's `notification` service writes them on the control
+//! channel and sysd publishes NotificationPosted with the drawn logo. Then
+//! the system server starts again: the channels are there, and the app can
+//! cancel a notification from before.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs (the ART root
 //! with the framework and andruna-services.jar, the system root, andruna-app);
 //! skipped without them unless `ANDRUNA_REQUIRE_GUEST=1` /
 //! `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use andruna_ipc::{EventKind, Notification, Response};
-use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
-use andruna_sysd::binder::{Binder, ServiceManagerConfig};
-use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
-use andruna_sysd::supervisor::FrameworkRuntime;
-use andruna_sysd::{Activity, Layout, Supervisor};
+use andruna_ipc::{EventKind, Notification, Progress, Response};
+use andruna_sysd::events::Events;
 
 mod common;
+use common::app_world::{World, png_pixel};
 
 const PACKAGE: &str = "org.andruna.notify";
 
-/// The app's icon (tests/notification-app MainActivity.PNG).
-const PNG: &[u8] = &[
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
-    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
-    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
-    0x44, 0xae, 0x42, 0x60, 0x82,
-];
-
-fn framework_missing(what: &str) {
-    if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
-        panic!("{what}");
-    }
-    eprintln!("skipped: {what}");
-}
-
-fn system_root() -> PathBuf {
-    std::env::var_os("ANDRUNA_SYSTEM_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| common::repo().join(r"out\guest\x64\system-root"))
-}
-
-struct KillOnDrop(std::process::Child);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-#[test]
-fn app_notification_is_published() {
-    let Some((art, _)) = common::guest() else {
-        return;
-    };
-    let system = system_root();
-    if let Err(e) = andruna_sysd::framework_files(&art) {
-        framework_missing(&format!("the framework is not staged: {e}"));
-        return;
-    }
-    let Some(app) = common::app_exe_quiet() else {
-        common::missing("andruna-app.exe");
-        return;
-    };
-    let sm_cfg = match std::env::var_os("ANDRUNA_SERVICEMANAGER") {
-        Some(_) => ServiceManagerConfig::locate(app.parent().unwrap()),
-        None => ServiceManagerConfig::in_system_root(
-            std::env::var_os("ANDRUNA_ELF")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| app.with_file_name("andruna-elf.exe")),
-            &system,
-        ),
-    };
-    let Some(sm_cfg) = sm_cfg.filter(|c| c.elf_runner.is_file()) else {
-        framework_missing("servicemanager or andruna-elf is not built");
-        return;
-    };
-    // Inside the build tree, never outside the repository.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("andruna-sysd-notify-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let _ = andruna_sysd::log::init(&root, "sysd");
-    eprintln!("log: {}", root.join("sysd.log").display());
-    let layout = Layout::new(root.clone());
-    let Some(config) = common::host_config(&root, &art, true) else {
-        return;
-    };
-    common::stage_graphics(&system, &config.exe);
-
-    let binder = Binder::start(&format!(
-        r"\\.\pipe\Andruna.binder.notify.{}",
-        std::process::id()
-    ))
-    .unwrap();
-    let sm = KillOnDrop(
-        binder
-            .start_servicemanager(&sm_cfg, &root.join("servicemanager-root"))
-            .expect("servicemanager starts"),
-    );
-    assert!(binder.servicemanager_ready());
-    let _inputd = InputConfig::beside(&sm_cfg).map(|cfg| {
-        InputServices::start(
-            &binder,
-            &cfg,
-            &root.join("inputd-root"),
-            &InputSetup::current(),
-        )
-        .expect("andruna_inputd starts")
-    });
-    let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
-    let supervisor = Arc::new(
-        Supervisor::with(
-            config,
-            layout.clone(),
-            Box::new(DatabaseStore::new(
-                store.clone(),
-                RecordStore::new(layout.clone()),
-            )),
-            Arc::new(Activity::new(Duration::from_secs(3600))),
-        )
-        .unwrap(),
-    );
-    supervisor.enable_framework(FrameworkRuntime::new(
-        binder.server().clone(),
-        system
-            .join("lib64")
-            .is_dir()
-            .then(|| std::path::absolute(&system).unwrap()),
-        vec!["servicemanager.ready=true".into()],
-    ));
-
-    let apk =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\notification-app\notify.apk");
-    let report = store.install(&[apk]).expect("install");
-    assert_eq!(report.record.package, PACKAGE);
-    assert!(
-        report
-            .record
-            .permissions
-            .iter()
-            .any(|p| p == "android.permission.POST_NOTIFICATIONS"),
-        "the app requests POST_NOTIFICATIONS"
-    );
-
-    let events = supervisor.events().clone();
-    let t = Instant::now();
-    supervisor.start(PACKAGE).expect("start");
-
-    // The posted notification, from the event stream.
+/// Reads events until `done` says so for what came so far.
+fn events_until(events: &Events, mut done: impl FnMut(&EventKind) -> bool) {
+    let end = Instant::now() + Duration::from_secs(180);
     let mut after = 0;
-    let mut posted: Option<Notification> = None;
-    while posted.is_none() && t.elapsed() < Duration::from_secs(180) {
+    while Instant::now() < end {
         let Response::Events {
             next, events: got, ..
         } = events.wait(events.epoch(), after, Duration::from_secs(5))
@@ -166,40 +35,130 @@ fn app_notification_is_published() {
         };
         after = next;
         for e in got {
-            match e.kind {
-                EventKind::NotificationPosted(n) if n.package == PACKAGE => posted = Some(n),
-                EventKind::AppCrashed {
-                    package, reason, ..
-                } if package == PACKAGE => {
-                    panic!("the app crashed: {reason}")
-                }
-                _ => {}
+            if let EventKind::AppCrashed {
+                package, reason, ..
+            } = &e.kind
+                && package == PACKAGE
+            {
+                panic!("the app crashed: {reason}");
+            }
+            if done(&e.kind) {
+                return;
             }
         }
     }
-    let n = posted.expect("no NotificationPosted within 180 s");
-    println!(
-        "notification: start to NotificationPosted {:.1} ms",
-        t.elapsed().as_secs_f64() * 1000.0
-    );
+    panic!("the events did not come within 180 s");
+}
+
+#[test]
+fn app_notifications_are_published_and_outlive_the_system_server() {
+    let Some(world) = World::new("notify") else {
+        return;
+    };
+    assert_eq!(world.install("notification-app/notify.apk"), PACKAGE);
+
+    let supervisor = world.supervisor();
+    let t = Instant::now();
+    supervisor.start(PACKAGE).expect("start");
+    let mut posted: HashMap<i32, Notification> = HashMap::new();
+    events_until(supervisor.events(), |e| {
+        if let EventKind::NotificationPosted(n) = e
+            && n.package == PACKAGE
+        {
+            if posted.is_empty() {
+                println!(
+                    "notification: start to NotificationPosted {:.1} ms",
+                    t.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            posted.insert(n.id, n.clone());
+        }
+        posted.len() == 4
+    });
+
+    let first = &posted[&42];
     assert_eq!(
-        n,
+        *first,
         Notification {
             package: PACKAGE.into(),
             id: 42,
             tag: "chat".into(),
             channel: "messages".into(),
             title: "Hello".into(),
-            text: "From Andruna".into(),
+            text: "From Andruna, all of it".into(),
             // NotificationManager.IMPORTANCE_HIGH, the channel's.
             importance: 4,
             activity: "org.andruna.notify.ThreadActivity".into(),
-            icon_png: PNG.to_vec(),
+            icon_png: first.icon_png.clone(),
+            sub_text: String::new(),
+            picture: Vec::new(),
+            progress: None,
+            alert_once: false,
         }
     );
+    // The PNG is one red pixel: an icon with colors is shown as it is.
+    let ([r, g, b, a], size) = png_pixel(&first.icon_png, 500, 500);
+    assert_eq!(size, (96, 96));
+    assert!(r > 200 && g < 60 && b < 60 && a == 255, "{r} {g} {b} {a}");
+
+    let copying = &posted[&2];
+    assert_eq!(copying.progress, Some(Progress::PerMille(425)));
+    assert_eq!(copying.sub_text, "Files");
+    assert_eq!(copying.text, "3 of 7");
+    assert!(copying.alert_once);
+    assert_eq!(copying.importance, 2);
+    // The white vector from the app's resources on the color it set.
+    assert_eq!(png_pixel(&copying.icon_png, 500, 500).0, [255; 4]);
+    assert_eq!(
+        png_pixel(&copying.icon_png, 500, 80).0,
+        [0x00, 0x55, 0xaa, 255]
+    );
+
+    let photo = &posted[&3];
+    // The large icon its provider gives.
+    let ([r, g, b, _], _) = png_pixel(&photo.icon_png, 300, 300);
+    assert!(r < 60 && g > 200 && b < 60, "{r} {g} {b}");
+    assert!(
+        photo.picture.starts_with(&[0xff, 0xd8, 0xff]) || photo.picture.starts_with(b"\x89PNG"),
+        "no picture: {} bytes",
+        photo.picture.len()
+    );
+    assert_eq!(posted[&5].progress, Some(Progress::Busy));
+
+    let r = world.wait_ready(PACKAGE, "notify", 0);
+    println!("first run: {r:?}");
+    assert!(r.contains(&"delegate null".to_string()), "{r:?}");
+    assert!(r.contains(&format!("delegate {PACKAGE}")), "{r:?}");
+    // The service collects changes before it writes them.
+    std::thread::sleep(Duration::from_secs(2));
+    supervisor.shutdown();
+    drop(supervisor);
+
+    // A new system server over the same data.
+    let supervisor = world.supervisor();
+    supervisor.start(PACKAGE).expect("start again");
+    let mut removed = Vec::new();
+    events_until(supervisor.events(), |e| {
+        if let EventKind::NotificationRemoved { package, id, tag } = e
+            && package == PACKAGE
+        {
+            removed.push((*id, tag.clone()));
+        }
+        removed.len() == 2
+    });
+    // The ongoing one ended with the process that posted it, then the app
+    // cancels the one it names.
+    assert_eq!(removed, [(5, String::new()), (42, "chat".into())]);
+    let again = world.wait_ready(PACKAGE, "notify", r.len());
+    println!("second run: {again:?}");
+    assert_eq!(
+        again[0],
+        format!("again: channels 2, messages Messages 4, active 0, delegate {PACKAGE}")
+    );
+    assert_eq!(again[1], "again: now Chat 3");
 
     supervisor.shutdown();
-    drop(_inputd);
-    drop(sm);
+    let root = world.root.clone();
+    drop(world);
     let _ = std::fs::remove_dir_all(&root);
 }

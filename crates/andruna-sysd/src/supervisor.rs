@@ -35,6 +35,7 @@ use crate::broker::Broker;
 use crate::clipboard::Clipboard;
 use crate::dialogs::Dialogs;
 use crate::documents::Documents;
+use crate::pending_resets::PendingResets;
 
 use crate::events::Events;
 use crate::exits::{self, End, StopCause};
@@ -499,10 +500,6 @@ impl Supervisor {
         self.host_pid(framework::SYSTEM_PACKAGE).map(|_| s)
     }
 
-    /// Tells the system server, when it runs, to forget `package`'s
-    /// notifications, alarms, jobs, shortcuts, pending intents and
-    /// receivers: its data was cleared, or it was uninstalled (`removed`).
-    /// Without a system server there is nothing to forget.
     /// Gives a running system server the user's installer choice for
     /// `package` (ADR 0174); one started later reads every choice at its
     /// start.
@@ -514,11 +511,39 @@ impl Supervisor {
         }
     }
 
+    /// Tells the system server, when it runs, to forget `package`'s
+    /// notifications, alarms, jobs, shortcuts, pending intents and
+    /// receivers: its data was cleared, or it was uninstalled (`removed`).
+    /// The next system server is told when none runs.
     pub fn reset_package_in_framework(&self, package: &str, removed: bool) {
-        if let Some(s) = self.system_server()
-            && let Err(e) = s.reset_package(package, removed)
-        {
+        let told = match self.system_server() {
+            Some(s) => s.reset_package(package, removed),
+            // What the services keep across runs goes at their next start.
+            None => PendingResets::new(&self.layout.root.join("system")).add(package, removed),
+        };
+        if let Err(e) = told {
             warn!("package_reset_failed", package = package, error = e);
+        }
+        if removed {
+            self.announce_changed_grants();
+        }
+    }
+
+    /// Tells the running system server about the packages whose granted
+    /// permissions changed with another package: one that declares a
+    /// permission they request was installed, updated or removed (ADR
+    /// 0196).
+    fn announce_changed_grants(&self) {
+        let Some(server) = self.system_server() else {
+            return;
+        };
+        for name in self.store.names() {
+            if let Ok(Some(p)) = self.store.get(&name)
+                && server.grants_changed(&name, &p.permissions)
+            {
+                info!("grants_changed", package = name);
+                self.announce_package(&name);
+            }
         }
     }
 
@@ -602,11 +627,20 @@ impl Supervisor {
         // The system server's notifications go to the event stream, which
         // the manager shows as Windows notifications (ADR 0033, 0096).
         let me = Arc::downgrade(self);
-        server.set_notification_handler(Box::new(move |kind| {
-            if let Some(sup) = me.upgrade() {
-                sup.events.publish(kind);
-            }
-        }));
+        let notifications = crate::notifications::Presenter::start(
+            self.layout.app_dir(),
+            self.config
+                .art_root
+                .join("framework")
+                .join("framework-res.apk"),
+            move |event| {
+                if let Some(sup) = me.upgrade() {
+                    sup.events.publish(event);
+                }
+            },
+        )
+        .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
+        server.set_notification_handler(Box::new(move |change| notifications.apply(change)));
         // The packages' media sessions on Windows' media transport
         // controls of their task windows; Windows' buttons go back to the
         // session as media keys (ADR 0133).
@@ -629,8 +663,13 @@ impl Supervisor {
         let me = Arc::downgrade(self);
         server.set_toast_handler(Box::new(move |package, text, ms| {
             if let Some(sup) = me.upgrade() {
-                sup.windows
-                    .show_toast(package, text, Duration::from_millis(ms as u64));
+                match text {
+                    Some(text) => {
+                        sup.windows
+                            .show_toast(package, text, Duration::from_millis(ms as u64))
+                    }
+                    None => sup.windows.cancel_toast(package),
+                }
             }
         }));
         // Pending intents that start an activity of a package whose
@@ -655,6 +694,7 @@ impl Supervisor {
                             package = package,
                             error = e.message
                         );
+                        sup.tell_start_failed(&package, &e);
                     }
                 });
         }));
@@ -687,6 +727,7 @@ impl Supervisor {
                                     reason = reason,
                                     error = e.message
                                 );
+                                sup.tell_start_failed(&package, &e);
                             }
                         }
                         framework::ProcessRequest::Kill { .. } => {
@@ -739,6 +780,17 @@ impl Supervisor {
         let system = self.layout.root.join("system");
         for (package, choice) in crate::installer_source::InstallerSources::new(&system).all() {
             let _ = server.set_installer_source(&package, choice);
+        }
+        // Before the packages: one may be installed again.
+        let resets = PendingResets::new(&system);
+        let waiting = resets.all();
+        if !waiting.is_empty() {
+            for (package, removed) in &waiting {
+                let _ = server.reset_package(package, *removed);
+            }
+            if let Err(e) = resets.done(&waiting) {
+                warn!("pending_resets_failed", error = e);
+            }
         }
         for name in self.store.names() {
             if let Ok(Some(p)) = self.store.get(&name)
@@ -1500,13 +1552,15 @@ impl Supervisor {
         let Some(server) = self.system_server() else {
             return false;
         };
-        server
+        let announced = server
             .package_changed(package)
             .and_then(|_| self.announce_new_package(&server, package))
             .unwrap_or_else(|e| {
                 warn!("announce_failed", package = package, error = e);
                 false
-            })
+            });
+        self.announce_changed_grants();
+        announced
     }
 
     /// Tells `server` about `package` as at its start: its code directory
@@ -1963,6 +2017,18 @@ impl Supervisor {
             true,
         );
         self.start_with(package, None, true)
+    }
+
+    /// Tells the system server that a process it asked for does not come,
+    /// so that what waits for it goes on.
+    fn tell_start_failed(&self, package: &str, e: &Failure) {
+        let Some(fw) = self.framework() else { return };
+        let server = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(s) = server
+            && let Err(err) = s.start_failed(package, &e.message)
+        {
+            warn!("start_failed_not_told", package = package, error = err);
+        }
     }
 
     /// The process `pid` of `package`, which the system server wants ended,

@@ -3,8 +3,9 @@
 //! java/services/test/org/andruna/server/NotificationCodecTest.java with
 //! the same cases), parsed by sysd's control channel reader.
 
-use andruna_ipc::Notification;
+use andruna_ipc::{Notification, Progress};
 use andruna_sysd::framework::{REPLY_PREFIX, Reply, parse_reply};
+use andruna_sysd::notifications::{IconSource, Posted};
 
 const PNG: &[u8] = &[
     0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42,
@@ -35,10 +36,12 @@ fn golden_lines() {
         [
             "notify.full",
             "notify.bare",
+            "notify.busy",
             "notify.cut",
             "unnotify.plain",
             "unnotify.tag",
-            "toast.text"
+            "toast.text",
+            "toast.cancel"
         ]
     );
     for (name, line) in &cases {
@@ -46,34 +49,77 @@ fn golden_lines() {
         match name.as_str() {
             "notify.full" => assert_eq!(
                 r,
-                Reply::Notify(Notification {
-                    package: "com.example.chat".into(),
-                    id: 7,
-                    tag: String::new(),
-                    channel: "messages".into(),
-                    title: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}".into(),
-                    text: "hi there".into(),
-                    importance: 3,
-                    activity: "com.example.chat.MainActivity".into(),
-                    icon_png: PNG.to_vec(),
-                })
+                Reply::Notify(Box::new(Posted {
+                    notification: Notification {
+                        package: "com.example.chat".into(),
+                        id: 7,
+                        tag: String::new(),
+                        channel: "messages".into(),
+                        title: "\u{5e9}\u{5dc}\u{5d5}\u{5dd}".into(),
+                        text: "hi there".into(),
+                        importance: 3,
+                        activity: "com.example.chat.MainActivity".into(),
+                        icon_png: Vec::new(),
+                        sub_text: "dana@example.com".into(),
+                        picture: PNG.to_vec(),
+                        progress: Some(Progress::PerMille(425)),
+                        alert_once: true,
+                    },
+                    small: Some(IconSource::Resource {
+                        package: "com.example.chat".into(),
+                        id: 0x7f08_0012,
+                    }),
+                    large: Some(IconSource::Image {
+                        bytes: PNG.to_vec(),
+                        adaptive: true,
+                    }),
+                    color: 0xff00_aa55,
+                }))
             ),
             "notify.bare" => assert_eq!(
                 r,
-                Reply::Notify(Notification {
-                    package: "org.example.app".into(),
-                    id: -5,
-                    tag: "t 1".into(),
-                    channel: String::new(),
-                    title: String::new(),
-                    text: String::new(),
-                    importance: 5,
-                    activity: String::new(),
-                    icon_png: Vec::new(),
-                })
+                Reply::Notify(Box::new(Posted {
+                    notification: Notification {
+                        package: "org.example.app".into(),
+                        id: -5,
+                        tag: "t 1".into(),
+                        channel: String::new(),
+                        title: String::new(),
+                        text: String::new(),
+                        importance: 5,
+                        activity: String::new(),
+                        icon_png: Vec::new(),
+                        sub_text: String::new(),
+                        picture: Vec::new(),
+                        progress: None,
+                        alert_once: false,
+                    },
+                    small: None,
+                    large: None,
+                    color: 0,
+                }))
             ),
+            "notify.busy" => {
+                let Reply::Notify(p) = r else { panic!("{r:?}") };
+                assert_eq!(p.notification.progress, Some(Progress::Busy));
+                assert_eq!(
+                    p.small,
+                    Some(IconSource::Resource {
+                        package: "android".into(),
+                        id: 0x0108_0081
+                    })
+                );
+                assert_eq!(
+                    p.large,
+                    Some(IconSource::Image {
+                        bytes: PNG.to_vec(),
+                        adaptive: false
+                    })
+                );
+            }
             "notify.cut" => {
-                let Reply::Notify(n) = r else { panic!("{r:?}") };
+                let Reply::Notify(p) = r else { panic!("{r:?}") };
+                let n = p.notification;
                 assert_eq!(n.title, "x".repeat(1023));
                 assert_eq!(n.text, "y");
                 assert_eq!(n.channel, "c");
@@ -103,6 +149,12 @@ fn golden_lines() {
                     duration_ms: 2000
                 }
             ),
+            "toast.cancel" => assert_eq!(
+                r,
+                Reply::ToastCancel {
+                    package: "com.example.chat".into()
+                }
+            ),
             other => panic!("unknown case {other}"),
         }
     }
@@ -112,21 +164,21 @@ fn golden_lines() {
 fn malformed_lines_are_ignored() {
     for line in [
         // A package name that is not one.
-        "notify com..x 1 - - 3 - - - -",
+        "notify com..x 1 - - 3 - - -",
         // Importance out of range.
-        "notify a.b 1 - - 6 - - - -",
+        "notify a.b 1 - - 6 - - -",
         // Odd hex, invalid UTF-8.
-        "notify a.b 1 abc - 3 - - - -",
-        "notify a.b 1 ff - 3 - - - -",
-        // An icon that is not a PNG.
-        "notify a.b 1 - - 3 - - - 0102",
+        "notify a.b 1 abc - 3 - - -",
+        "notify a.b 1 ff - 3 - - -",
         // A relative activity name (the Java side sends full names).
-        "notify a.b 1 - - 3 .Main - - -",
+        "notify a.b 1 - - 3 .Main - -",
         // Missing and extra words.
-        "notify a.b 1 - - 3 - - -",
-        "notify a.b 1 - - 3 - - - - x",
+        "notify a.b 1 - - 3 - -",
+        "notify a.b 1 - - 3 - - - x",
         "unnotify a.b x -",
         "unnotify a.b 1 - extra",
+        "toast-cancel a.b extra",
+        "toast-cancel ..",
     ] {
         assert_eq!(
             parse_reply(&format!("{REPLY_PREFIX}{line}")),

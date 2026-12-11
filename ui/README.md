@@ -159,8 +159,12 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   is shown as an error, not as an empty text.
 - **Notifications** (D-14): Android notifications from sysd become Windows
   app notifications, source "Andruna", the app's label as attribution, at
-  most 20 per app and minute; a click opens the app through andruna-launch.
-  A cancelled notification is removed.
+  most 20 per app and minute (120 for updates that do not pop up); a click
+  opens the app through andruna-launch. A cancelled notification is removed.
+  The logo, the picture and the progress bar are sysd's
+  ([ADR 0200](../docs/decisions/0200-notification-icons-state-and-toasts.md));
+  the images are files in `%LOCALAPPDATA%\Andruna\notification-icons`,
+  deleted four days after their last use.
 - **Crash dialog** (P-23): when an app process ends abnormally, a small
   window says which app stopped and why (the runtime's reason, or the exit
   code explained), with "Open again", "Send report" (Diagnostics for

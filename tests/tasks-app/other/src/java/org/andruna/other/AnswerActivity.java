@@ -17,14 +17,15 @@ public class AnswerActivity extends Activity {
 
     private String mName;
 
-    private void report(String what) {
+    void report(String what) {
         Log.w("AndrunaTasks", "tasks: " + mName + " " + what);
     }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        mName = "answer#" + (++sCreated);
+        mName = getClass().getSimpleName().replace("Activity", "").toLowerCase() + "#"
+                + (++sCreated);
         TextView v = new TextView(this);
         v.setText(mName);
         v.setTextSize(32);
@@ -49,10 +50,14 @@ public class AnswerActivity extends Activity {
         super.onDestroy();
     }
 
+    Intent answer() {
+        return new Intent().putExtra("from", "other");
+    }
+
     @Override
     public boolean onKeyDown(int code, KeyEvent event) {
         if (code == KeyEvent.KEYCODE_F) {
-            setResult(9, new Intent().putExtra("from", "other"));
+            setResult(9, answer());
             finish();
             return true;
         }

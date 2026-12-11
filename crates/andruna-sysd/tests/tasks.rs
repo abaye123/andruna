@@ -693,6 +693,35 @@ fn one_start_path(owner: &str) {
     assert_eq!(t.wait("home", "result 6 0 -"), home);
     t.focus(w);
 
+    // Back to the other app with one of its own addresses: there is nothing
+    // to grant, and what the address is the app learns from the system (it
+    // may not open the provider).
+    assert!(t.supervisor.windows().wait_closed(other, CLOSE_LIMIT));
+    t.key(w, keycode::U);
+    t.wait("home", "type text/plain");
+    t.wait("reader", "reads secret of other");
+    t.wait("reader", "resume");
+    let other = t.window(OTHER);
+    t.focus(other);
+    t.last_key(other, keycode::F);
+    t.wait("home", "resume");
+    t.focus(w);
+
+    // An address the other app may read only with a grant (ADR 0196). Here
+    // the grant comes with a second intent for the open screen
+    // (onNewIntent). The answer grants one of the other app's.
+    assert!(t.supervisor.windows().wait_closed(other, CLOSE_LIMIT));
+    t.key(w, keycode::V);
+    let reader = t.wait("reader", "reads denied");
+    t.wait("reader", "resume");
+    let other = t.window(OTHER);
+    assert_eq!(t.wait("reader", "new reads lunch of tasks"), reader);
+    t.focus(other);
+    t.last_key(other, keycode::F);
+    assert_eq!(t.wait("home", "result 7 9 other"), home);
+    assert_eq!(t.wait("home", "reads reply of other"), home);
+    t.focus(w);
+
     // A screen that is not exported.
     t.key(w, keycode::X);
     t.wait("home", "private refused");

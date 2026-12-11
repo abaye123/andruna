@@ -707,13 +707,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   by Android's LRU and memory rules. A process whose last activity
   finished loses its window and is treated the same way. Opening the app while such a
   process runs stops it and starts a new one with the window (the window
-  channel is passed at process start), so what ran in it ends. The
-  broadcast thread waits up to 30 s for the process, holding later
-  broadcasts back (Android queues them per process). The first implicit
-  broadcast parses every installed APK. Broadcast delivery groups and
-  options are not kept. Proper: a cached process state with memory
-  pressure from sysd, a task window given to a running process, per
-  process queues. (Broadcasts, BackgroundProcesses,
+  channel is passed at process start), so what ran in it ends. Of the
+  broadcast options only "replace pending" and "most recent" are used, not
+  the merged policy or the foreground queue. Proper: a cached process state
+  with memory pressure from sysd, a task window given to a running process.
+  (Broadcasts, BackgroundProcesses,
   crates/andruna-sysd/src/supervisor.rs)
 - **Alarms only while the system server runs** - no wakeup of a sleeping
   PC, no persistence across a sysd restart (sysd also stops 45 s after
@@ -913,12 +911,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `BIND_AUTO_CREATE` have no effect (no process priorities); a
   foreground service is an ordinary started one; Android's background
   start restrictions (`startService` from an app in the background,
-  API 26) are not applied; a client is not told when a service it
-  waits for is dropped because its process did not start; a service
-  whose process ends is not restarted for its `BIND_AUTO_CREATE`
-  clients (their connections are dropped; the client only sees its
-  binder die), and a start sysd refuses is only seen when the 30 s wait
-  ends. Proper:
+  API 26) are not applied. Proper:
   process states from the services' clients, isolated service
   processes, the background start rules. (AppServices,
   p6-services-missing-calls)
@@ -1150,15 +1143,62 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   zip64, but each APK in it keeps Android's rule (no zip64), and a bundle
   is mapped whole to be read, so it needs that much address space, not
   memory. No change planned: Android installs no such APK either.
-- **Toasts** - custom-view toasts (and text toasts from apps targeting
-  Android 10 or older) are not shown; early `cancelToast` is not
-  forwarded. (ADR 0096)
-- **Notification icons** - resource icons are not converted, so most apps
-  show the Andruna logo; actions and inline reply are not mapped.
-- **Notification state** - channels and active notifications live in
-  memory and are lost when the system server restarts: a click on a
-  Windows notification from before then opens the app, without the
-  content intent.
+- **Toasts with a view need the app's window** (ADR 0200) - a custom-view
+  toast, and every toast of an app that targets Android 10 or older, is a
+  window inside the app's task window. With no task window it is not shown
+  (Android 11 and later refuse it for apps in the background too; for an
+  older target it is counted as missing). Proper: a top-level window for
+  such a toast, like the text bubble's.
+  (java/services/src/org/andruna/server/NotificationManagerService.java)
+- **Notification actions and inline reply** (ADR 0200) - the buttons and
+  the reply field of a notification are not shown, because a press could
+  not reach the app: the click transport of ADR 0187 carries the content
+  intent only. Proper: the actions' titles and reply labels in the
+  notification's line and event, Windows buttons and a text box in the
+  manager, and the pressed action's index and text back on the click's
+  path, sent as the action's PendingIntent with
+  `RemoteInput.addResultsToIntent`.
+  (java/services/src/org/andruna/server/NotificationLine.java,
+  ui/src/Andruna.Manager/Notifications/ToastPresenter.cs)
+- **A dismissed notification stays active for the app** (ADR 0200) - when
+  the user dismisses a notification in Windows, the app's `deleteIntent`
+  is not sent and `getActiveNotifications` still lists it. Windows reports
+  no dismissal to an unpackaged app's notifications. Proper: compare
+  `AppNotificationManager.GetAllAsync` with the active ones now and then,
+  and tell the system server what is gone.
+  (ui/src/Andruna.Manager/Notifications/ToastPresenter.cs)
+- **Notification images from Andruna's own providers** (ADR 0200) - an
+  icon or picture behind a content address is read only from the app's own
+  provider or one exported to it. Addresses of providers the system server
+  itself answers (the media store) give no image, nor does a big picture
+  that names a resource; the notification shows without it.
+  (java/services/src/org/andruna/server/NotificationImages.java)
+- **Services write synced files on the control thread** - clearing or
+  uninstalling a package saves the jobs, the shortcuts and the other kept
+  state with `fsync` on the system server's control thread. Every
+  line of sysd waits for it (launches, window changes). In 3 of 11 runs of
+  `package_reset.rs` the answer to an uninstall did not come within 10 s: the
+  stores' new files were written and not yet renamed. The likely cause is a
+  busy disk (in the same minutes sysd's own deletes took 7 to 20 s, 60 ms
+  otherwise; with a quiet disk 6 of 6 runs passed), but no slow `fsync` was
+  measured directly. Proper: one writer thread for
+  all stores, as the notification service has its own.
+  (java/services/src/org/andruna/server/Control.java, `resetPackage`)
+- **No screen for an app's notification channels** (ADR 0200) - channels
+  are kept, but the user can change none of them: there is only the
+  app-wide switch. Proper: the channels in the manager's app page (D-14).
+- **A click on a notification from before a restart** - the active
+  notifications live in memory: a click on a Windows notification from
+  before the system server restarted opens the app, without the content
+  intent. Proper: keep what a click needs with the notification, as far as
+  its PendingIntent can be made again. (ADR 0187 stage 3)
+- **Pipes between apps** - a pipe or socket pair lives inside one process,
+  and Binder refuses to pass one (ADR 0025), so a provider that answers
+  with a pipe (`ContentProvider.openPipeHelper`,
+  `ParcelFileDescriptor.createPipe`) gives another app's reader a
+  FileNotFoundException; one that answers with a file works. Proper: a pipe
+  on a host object both processes have, made when an end is first passed.
+  (crates/andruna-lx/src/pipe.rs, crates/andruna-binder-device)
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read
@@ -1352,33 +1392,41 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   wait without an end, and uses microG's common WebView profile. Proper: sysd treats every start of microG's sign-in
   activity as a sign-in (its own profile, the limits, the message in a
   dialog). (crates/andruna-sysd/src/gms/signin.rs)
-- **A content provider does not start its app's process** -
-  `ActivityManagerService.getContentProvider` gives only providers that a
-  running process published. A query of an app that does not run (an app's
-  first look at microG's `com.google.android.gms.chimera`, for example)
-  gets null, where Android starts the process and waits for it. Proper:
-  start the provider's process as for a bound service and wait for
-  `publishContentProviders`.
-  (java/services/src/org/andruna/server/ActivityManagerService.java)
-- **Signature permissions are granted to every app that requests them** -
-  an install grants every permission that is not a runtime permission or a
-  special app access; the protection level a package declares is not read.
-  Only microG's settings permissions are kept to its own packages, by name
-  (`MICROG_SIGNATURE`). Proper: keep the permissions each package declares
-  with their level in its record, and grant a `signature` one only to
-  packages of the declaring package's certificate.
-  (crates/andruna-pkg/src/permissions.rs)
-- **Grants of single content addresses are not recorded** -
-  `FLAG_GRANT_READ_URI_PERMISSION`, `FLAG_GRANT_WRITE_URI_PERMISSION` and
-  `Context.grantUriPermission` are not tracked between apps.
-  `ActivityManagerService.checkUriPermission` refuses a caller without the
-  permission of an exported provider, also one its owner granted the
-  address, and allows every caller of a provider that is not exported, also
-  one its owner granted nothing. Proper: record the grants of intents
-  (data, clip data), results and `grantUriPermission` per uid and address,
-  end them with the receiving activity, and answer from them alone.
-  (java/services/src/org/andruna/server/ActivityManagerService.java,
-  UriGrantsManagerService.java)
+- **An app's own dangerous permissions are granted without asking** - a
+  permission that another package declares as `dangerous` is granted at
+  install to every app that requests it, as the platform's dangerous
+  permissions without a dialog of ours are. Proper: the user is asked in
+  sysd's dialog with the declared label and group. (ADR 0196)
+  (crates/andruna-pkg/src/protection.rs)
+- **A job does not keep the addresses of its clip data** -
+  `JobInfo.Builder.setClipData` with grant flags gives nothing of its own:
+  the job reads such an address only while the app still holds the grant it
+  got it with. Proper: give it when the job is scheduled, with the job as
+  the owner, and end it when the job is done. (ADR 0196)
+  (java/services/src/org/andruna/server/JobSchedulerService.java)
+- **Clients of a content provider do not hold its process** - a process
+  that was started for its provider (or has no other work) ends after 30
+  seconds without broadcasts, services and jobs, also when another app
+  still uses the provider, which then gets Android's dead provider and, on
+  its next call, a new process. Providers of a second process of an app
+  (`android:process`) are never published. Proper: count provider
+  connections (`refContentProvider`, `removeContentProvider`) as work of
+  the process. (ADR 0196)
+  (java/services/src/org/andruna/server/Providers.java)
+- **No page to allow drawing over other apps or changing system settings** -
+  an app that requests `SYSTEM_ALERT_WINDOW` or `WRITE_SETTINGS` does not
+  hold it: `Settings.canDrawOverlays` and `Settings.System.canWrite` are
+  false, and `ACTION_MANAGE_OVERLAY_PERMISSION` and
+  `ACTION_MANAGE_WRITE_SETTINGS` fail with `ActivityNotFoundException`, as
+  nothing in Andruna can allow either. An app that insists on one before it
+  goes on stays at that step, or ends when it does not catch the exception;
+  until ADR 0196 both counted as granted. Behind both is nothing to allow
+  yet: an overlay shows only in the app's own window, and written settings
+  are dropped. Proper: overlay windows of their own and a store for
+  `Settings.System`, then both as special app accesses with sysd's dialog,
+  as all files access. (crates/andruna-pkg/src/permissions.rs `SPECIAL`,
+  java/services/src/org/andruna/server/PermissionRequests.java,
+  WindowSession.java, SettingsProvider.java)
 - **Memory of an app's process from the system** -
   `ActivityManager.getProcessMemoryInfo` answers one record for each
   process asked for, with 0 in every figure: the system server is another

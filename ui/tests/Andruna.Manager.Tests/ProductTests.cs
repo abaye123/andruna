@@ -63,7 +63,11 @@ internal sealed class RecordingToasts : IToastPresenter
 
     public List<(string Tag, string Group)> Removed { get; } = [];
 
+    public List<ToastRequest> Updated { get; } = [];
+
     public void Show(ToastRequest toast) => Shown.Add(toast);
+
+    public void UpdateProgress(ToastRequest toast) => Updated.Add(toast);
 
     public void Remove(string tag, string group) => Removed.Add((tag, group));
 }
@@ -193,6 +197,83 @@ public class NotificationBridgeTests
         Assert.Equal("action=open;package=com.example.a;id=-5;tag=613b623dd790", NotificationBridge.ClickArguments("com.example.a", -5, "a;b=א"));
         Assert.Equal("action=open;package=com.example.a", NotificationBridge.ClickArguments("com.example.a", 1, new string('x', 1025)));
         Assert.Equal(["--notification", "-5:613b", "com.example.a"], LaunchExecutable.ClickTarget("com.example.a", "-5:613b"));
+    }
+
+    [Fact]
+    public void Progress_MovesInPlace_AndItsEndIsShown()
+    {
+        var (bridge, toasts, _) = Create();
+        SysdEvent.NotificationPosted At(double? value, string text, string title = "Download") =>
+            new(1, 0, "com.example.chat", 5, string.Empty, "c", title, text, Importance: 2, Progress: new NotificationProgress(value));
+
+        bridge.OnEvent(At(null, "Starting"));
+        for (var i = 0; i <= 100; i++)
+        {
+            bridge.OnEvent(At(i / 100.0, $"{i}%"));
+        }
+
+        bridge.OnEvent(At(1, "100%") with { Progress = null, Text = "Done" });
+
+        // The bar of unknown length, the one with a value, the end: only the
+        // first pops up. The steps between go to the same notification.
+        Assert.Equal([false, true, true], toasts.Shown.Select(t => t.Quiet));
+        Assert.Equal(["Starting", "0%", "Done"], toasts.Shown.Select(t => t.Text));
+        Assert.Equal(100, toasts.Updated.Count);
+        Assert.Equal(new NotificationProgress(1), toasts.Updated[^1].Progress);
+        Assert.Equal(0, bridge.Throttled);
+    }
+
+    [Fact]
+    public void Updates_AlertAgain_UnlessTheAppAsksForOnce()
+    {
+        var (bridge, toasts, _) = Create();
+        var posted = new SysdEvent.NotificationPosted(1, 0, "com.example.chat", 5, string.Empty, "c", "Dana", "Hi");
+
+        bridge.OnEvent(posted);
+        bridge.OnEvent(posted with { Text = "Hi again" });
+        bridge.OnEvent(posted with { Text = "Still here", AlertOnce = true });
+        bridge.OnEvent(new SysdEvent.NotificationRemoved(2, 0, "com.example.chat", 5, string.Empty));
+        bridge.OnEvent(posted with { AlertOnce = true });
+
+        Assert.Equal([false, false, true, false], toasts.Shown.Select(t => t.Quiet));
+    }
+
+    [Fact]
+    public void PictureAndSubText_AreShown()
+    {
+        var (bridge, toasts, _) = Create();
+        var picture = new PictureImage([0xFF, 0xD8, 0xFF, 0xE0]);
+
+        bridge.OnEvent(new SysdEvent.NotificationPosted(1, 0, "com.example.chat", 5, string.Empty, "c", "Dana", "Photo", SubText: "dana@example.com", Picture: picture));
+
+        var toast = Assert.Single(toasts.Shown);
+        Assert.Equal("Chat \u00B7 dana@example.com", toast.Attribution);
+        Assert.Equal(picture, toast.Picture);
+    }
+
+    [Fact]
+    public void Images_AreFiles_DeletedWhenOld()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "andruna-images-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var images = new NotificationImages(dir);
+            Assert.Equal(0, images.DeleteOld(DateTime.UtcNow));
+            var jpeg = images.FileOf([0xFF, 0xD8, 0xFF, 0xE0]);
+            var png = images.FileOf([0x89, (byte)'P', (byte)'N', (byte)'G']);
+            Assert.Equal(".jpg", Path.GetExtension(jpeg));
+            Assert.Equal(".png", Path.GetExtension(png));
+            Assert.Equal(png, images.FileOf([0x89, (byte)'P', (byte)'N', (byte)'G']));
+
+            File.SetLastWriteTimeUtc(jpeg!, DateTime.UtcNow - NotificationImages.Kept - TimeSpan.FromHours(1));
+            Assert.Equal(1, images.DeleteOld(DateTime.UtcNow));
+            Assert.False(File.Exists(jpeg));
+            Assert.True(File.Exists(png));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     [Fact]
@@ -489,6 +570,7 @@ public class InstallViewModelTests
     [InlineData(SysdErrorCode.MixedSigners, "SysdErrorMixedSigners")]
     [InlineData(SysdErrorCode.MissingBase, "SysdErrorMissingBase")]
     [InlineData(SysdErrorCode.MissingSplits, "SysdErrorMissingSplits")]
+    [InlineData(SysdErrorCode.DuplicatePermission, "SysdErrorDuplicatePermission")]
     [InlineData(SysdErrorCode.SystemPackage, "SysdErrorSystemPackage")]
     public async Task Refusals_AreExplained(SysdErrorCode code, string message)
     {

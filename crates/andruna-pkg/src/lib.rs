@@ -38,6 +38,7 @@ pub mod links;
 pub mod manifest;
 pub mod permissions;
 pub mod progress;
+pub mod protection;
 pub mod proto;
 pub mod sig;
 pub mod store;

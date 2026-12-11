@@ -214,10 +214,11 @@ fn the_app_uses_the_pcs_bluetooth_after_asking() {
     assert_eq!(
         find(&seen, "hardware "),
         format!(
-            "hardware pc=true touchscreen={} faketouch=true microphone={} gps={} camera=false",
+            "hardware pc=true touchscreen={} faketouch=true microphone={} gps={} camera={}",
             hw.touch_points > 0,
             hw.microphone,
-            hw.gnss
+            hw.gnss,
+            hw.camera_back || hw.camera_front || hw.camera_external
         )
     );
     let Some(radio) = radio else {

@@ -359,6 +359,9 @@ fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presen
     })
 }
 
+/// The app's icon as a 256 px PNG, in its directory.
+pub const ICON_PNG: &str = "icon.png";
+
 /// The framework's resource table (`framework-res.apk` of the ART root),
 /// for themes that inherit from the platform's.
 fn framework_table(art_root: Option<PathBuf>) -> Option<ResTable> {
@@ -416,6 +419,7 @@ impl Store {
             framework: std::sync::OnceLock::new(),
         };
         store.clean_leftovers();
+        store.read_missing_declarations()?;
         Ok(store)
     }
 
@@ -620,6 +624,48 @@ impl Store {
         written
     }
 
+    /// Reads the permissions that packages installed before they were kept
+    /// declare (ADR 0196); everything else in the records, the user's
+    /// answers included, stays. A package whose APK cannot be read is tried
+    /// again at the next start, and declares nothing until then.
+    fn read_missing_declarations(&self) -> Result<()> {
+        let mut db = self.lock();
+        let read: Vec<PackageRecord> = db
+            .packages()
+            .filter(|r| r.declared.is_none())
+            .filter_map(|r| {
+                let base = self.app_dir(&r.package).join("base.apk");
+                let mut r = r.clone();
+                r.declared = Some(apk::declared_permissions(&base).ok()?);
+                Some(r)
+            })
+            .collect();
+        if read.is_empty() {
+            return Ok(());
+        }
+        db.put_all(read)
+    }
+
+    /// The permissions `package` holds ([`crate::permissions::granted`]).
+    pub fn granted(&self, package: &str) -> Vec<String> {
+        let db = self.lock();
+        db.get(package)
+            .map(|r| crate::permissions::granted(r, db.registry()))
+            .unwrap_or_default()
+    }
+
+    /// The permissions `package` requests and its signature does not give
+    /// it ([`crate::protection::Registry::allows`]).
+    pub fn refused(&self, package: &str) -> Vec<String> {
+        let db = self.lock();
+        db.get(package)
+            .map(|r| {
+                let refused = |p: &&String| !db.registry().allows(r, p);
+                r.permissions.iter().filter(refused).cloned().collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Records the link activities (ADR 0199) of every package installed
     /// before they were recorded; returns how many. A package whose APK
     /// cannot be read is tried again at the next start.
@@ -705,7 +751,7 @@ impl Store {
             let pres = presentation(&set.base, None)?;
             let icon_png = match &pres.icon {
                 Ok(i) => {
-                    let p = dir.join("icon.png");
+                    let p = dir.join(ICON_PNG);
                     std::fs::write(&p, &i.png256).map_err(io_err(&p))?;
                     Some(p)
                 }
@@ -877,6 +923,22 @@ impl Store {
                 ));
             }
         }
+        let mut declared = apk::declared_permissions(&set.base.path)?;
+        if let Some(known) = old.as_ref().and_then(|o| o.declared.as_ref()) {
+            crate::protection::keep_levels(known, &mut declared);
+        }
+        // A system package is the owner of what it declares, whoever
+        // declared it before.
+        let duplicate = db
+            .registry()
+            .duplicate(&package, &set.base.signing, &declared)
+            .filter(|_| !system);
+        if let Some((name, owner)) = duplicate {
+            return Err(Error::new(
+                Code::DuplicatePermission,
+                format!("{package} declares the permission {name}, which {owner} owns"),
+            ));
+        }
         // Final file names.
         let base_path = staging.join("base.apk");
         tree::rename_file(&set.base.path, &base_path).map_err(io_err(&base_path))?;
@@ -907,7 +969,7 @@ impl Store {
         let has_icon = match &pres.icon {
             Ok(i) => {
                 std::fs::write(staging.join("icon.ico"), &i.ico).map_err(io_err(staging))?;
-                std::fs::write(staging.join("icon.png"), &i.png256).map_err(io_err(staging))?;
+                std::fs::write(staging.join(ICON_PNG), &i.png256).map_err(io_err(staging))?;
                 true
             }
             Err(e) => {
@@ -999,6 +1061,7 @@ impl Store {
             has_code: m.has_code,
             launchers,
             permissions: m.permissions.iter().map(|p| p.name.clone()).collect(),
+            declared: Some(declared),
             installed_ms: old.as_ref().map(|o| o.installed_ms).unwrap_or(now),
             updated_ms: now,
             size_bytes: dir_size(staging),

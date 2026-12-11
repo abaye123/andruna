@@ -80,10 +80,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final FileDescriptor mSharedMemoryFd;
     /** Bound applications by start sequence, until finishAttachApplication. */
     private final ArrayMap<Long, String> mBinding = new ArrayMap<>();
-    /** Providers app processes published, by authority. */
-    private final ArrayMap<String, ContentProviderHolder> mPublished = new ArrayMap<>();
-    /** The process of each published provider, by authority; with mPublished held. */
-    private final ArrayMap<String, Integer> mPublishers = new ArrayMap<>();
+    /** The providers of app processes, and who gets them (ADR 0196). */
+    private final Providers mProviders;
+    private final UriGrants mUriGrants;
     private final IntentSenders mIntentSenders = new IntentSenders();
     /** The attached app processes, by package (one process per package). */
     private final Map<String, Broadcasts.Proc> mProcs = new HashMap<>();
@@ -95,7 +94,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final Map<String, Broadcasts.Proc> mBound = new HashMap<>();
     /** Packages whose process sysd was asked to start without a window. */
     private final java.util.Set<String> mStarting = new java.util.HashSet<>();
-    /** Waits for the processes of services that are brought up. */
+    /** How many starts of each package's process failed; with mBound held. */
+    private final Map<String, Integer> mStartFailures = new HashMap<>();
+    /** Waits for the processes of services that are brought up, and of providers. */
     private final java.util.concurrent.ExecutorService mServiceStarts =
             java.util.concurrent.Executors.newCachedThreadPool(r -> {
                 Thread t = new Thread(r, "service-starts");
@@ -126,7 +127,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private volatile android.app.INotificationManager mNotifications;
 
     public ActivityManagerService(Control control, Packages packages,
-            ActivityTaskManagerService atm, SettingsProvider settings) {
+            ActivityTaskManagerService atm, SettingsProvider settings, UriGrants uriGrants) {
         super(Permissions.Enforcer.INSTANCE);
         mControl = control;
         mPackages = packages;
@@ -135,6 +136,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         // when it has none, and a start of the app replaces it.
         atm.setEmptyProcesses(mBackground::started);
         mSettings = settings;
+        mUriGrants = uriGrants;
+        mProviders = new Providers(packages, uriGrants, (pkg, timeoutMs) ->
+                startProcess(pkg, "provider", timeoutMs) != null);
         mBroadcasts = new Broadcasts(packages, new Broadcasts.Processes() {
             @Override
             public Broadcasts.Proc running(String packageName) {
@@ -147,6 +151,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             public java.util.List<Broadcasts.Proc> all() {
                 synchronized (mProcs) {
                     return new java.util.ArrayList<>(mProcs.values());
+                }
+            }
+
+            @Override
+            public Broadcasts.Proc bound(String packageName) {
+                synchronized (mBound) {
+                    return mBound.get(packageName);
                 }
             }
 
@@ -225,6 +236,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /** Serves {@code p} for its authority. */
     public void addProvider(SystemProvider p) {
         mBrokerProviders.put(p.authority(), p);
+        mUriGrants.addSystemProvider(p);
     }
 
     /** The pending intents (ADR 0097). */
@@ -305,7 +317,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * The process of {@code pkg}, bound and ready for receivers and
      * services: the running one, else one sysd starts without a window for
      * {@code reason} ({@code start-process}, ADR 0104), waiting at most
-     * {@code timeoutMs} for it to attach. Null when it did not come.
+     * {@code timeoutMs} for it to attach. Null when it did not come; at once
+     * when sysd refuses the start or the process ends before it attaches
+     * ({@link #startFailed}).
      */
     Broadcasts.Proc startProcess(String pkg, String reason, long timeoutMs) {
         long end = System.currentTimeMillis() + timeoutMs;
@@ -314,12 +328,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             if (p != null) {
                 return p;
             }
+            int failures = mStartFailures.getOrDefault(pkg, 0);
             if (mStarting.add(pkg)) {
                 Slog.i(TAG, "starting the process of " + pkg + " for a " + reason);
                 Control.reply("start-process " + pkg + " " + reason);
             }
             try {
                 while ((p = mBound.get(pkg)) == null) {
+                    if (mStartFailures.getOrDefault(pkg, 0) != failures) {
+                        return null;
+                    }
                     long left = end - System.currentTimeMillis();
                     if (left <= 0) {
                         Slog.w(TAG, "the process of " + pkg + " did not start in " + timeoutMs
@@ -337,6 +355,38 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             } finally {
                 mStarting.remove(pkg);
             }
+        }
+    }
+
+    /**
+     * The process of {@code pkg} that was asked for does not come:
+     * {@code start-failed} from sysd, or it ended before it attached. Who
+     * waits for it goes on now, and the activities that waited for it are
+     * gone ({@link ActivityTaskManagerService#startFailed}).
+     */
+    void startFailed(String pkg, String reason) {
+        Slog.w(TAG, "the process of " + pkg + " did not start: " + reason);
+        mAtm.startFailed(pkg);
+        synchronized (mBound) {
+            mStartFailures.merge(pkg, 1, Integer::sum);
+            mBound.notifyAll();
+        }
+    }
+
+    /**
+     * sysd's {@code process-exit}: what {@code cause} means for the
+     * services of the process; {@code attached} is false for one that ended
+     * before it attached.
+     */
+    void processExited(String pkg, int pid, String cause, boolean attached) {
+        if (!attached) {
+            if (cause.equals("replaced")) {
+                // One with a window is started in its place.
+                return;
+            }
+            startFailed(pkg, "it ended before it attached (" + cause + ")");
+        } else if (mAppServices != null) {
+            mAppServices.exited(pkg, pid, cause);
         }
     }
 
@@ -406,7 +456,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void sendConnectivityBroadcast(Intent intent) {
         mBroadcasts.addSticky(intent);
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
-                android.os.Process.SYSTEM_UID, "android", null, android.os.Build.VERSION_CODES.M);
+                android.os.Process.SYSTEM_UID, "android", null, android.os.Build.VERSION_CODES.M,
+                null);
     }
 
     public void sendSystemBroadcast(Intent intent) {
@@ -477,7 +528,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         long ident = Binder.clearCallingIdentity();
         try {
             return mBroadcasts.send(intent, resolvedType, resultTo, resultCode, resultData, map,
-                    requiredPermissions, serialized, uid, sender);
+                    requiredPermissions, serialized, uid, sender, null, Integer.MAX_VALUE,
+                    android.app.BroadcastOptions.fromBundleNullable(options));
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -565,6 +617,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                         : l.activity == null ? "it has no launcher activity"
                         : "it has no activity " + l.activity;
                 Control.reply("failed " + l.packageName + " " + why);
+                startFailed(l.packageName, why);
                 return;
             }
             Control.reply("attached " + l.packageName + " " + pid + " " + startSeq);
@@ -638,14 +691,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
         mBackground.died(proc.packageName, proc.pid);
         mAtm.processDied(proc.pid);
-        synchronized (mPublished) {
-            for (int i = mPublishers.size() - 1; i >= 0; i--) {
-                if (mPublishers.valueAt(i) == proc.pid) {
-                    mPublished.remove(mPublishers.keyAt(i));
-                    mPublishers.removeAt(i);
-                }
-            }
-        }
+        mProviders.processDied(proc.pid);
+        mUriGrants.processDied(proc.pid);
         java.util.function.IntConsumer deaths = mProcessDeaths;
         if (deaths != null) {
             deaths.accept(proc.pid);
@@ -914,6 +961,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     public void setAppServices(AppServices services) {
         mAppServices = services;
+        services.setProcessStarter(pkg -> ensureServiceProcess(pkg, "service"));
     }
 
     @Override
@@ -961,7 +1009,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             return null;
         }
         checkServiceAccess(info, callerUid);
-        ComponentName r = mAppServices.start(cn, service);
+        ComponentName r = mAppServices.start(cn, service,
+                mUriGrants.needed(callerUid, cn.getPackageName(), service));
         ensureServiceProcess(cn.getPackageName(), reason);
         return r;
     }
@@ -1137,7 +1186,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     @Override
     public void serviceDoneExecuting(IBinder token, int type, int startId, int res) {
-        // The app finished a service callback; there is no ANR timer to stop.
+        // There is no ANR timer to stop; what onStartCommand returned says
+        // whether the service comes back after its process ended.
+        if (type == android.app.ActivityThread.SERVICE_DONE_EXECUTING_START
+                && mAppServices != null) {
+            mAppServices.startDone(token, startId, res);
+        }
     }
 
     @Override
@@ -1171,31 +1225,46 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (p != null) {
             return p.holder();
         }
-        // A provider an app process published (its own process asks its
-        // local copy first; another package gets the published binder).
-        synchronized (mPublished) {
-            return mPublished.get(name);
+        int uid = Binder.getCallingUid();
+        int pid = Binder.getCallingPid();
+        long ident = Binder.clearCallingIdentity();
+        try {
+            return mProviders.get(name, uid, pid, callingPackage);
+        } finally {
+            Binder.restoreCallingIdentity(ident);
         }
+    }
+
+    /**
+     * The MIME type of an address for an app that may not open its provider
+     * (ContentResolver.getType, which startActivity calls for an intent
+     * with such an address and no type): the provider is asked what it
+     * tells anybody ({@code ContentProvider.getTypeAnonymous}). The caller's
+     * thread waits for the answer, so there always is one.
+     */
+    @Override
+    public void getMimeTypeFilterAsync(android.net.Uri uri, int userId,
+            android.os.RemoteCallback resultCallback) {
+        android.net.Uri address = android.content.ContentProvider.getUriWithoutUserId(uri);
+        mServiceStarts.execute(() -> {
+            try {
+                ContentProviderHolder h = getContentProvider(null, Packages.FRAMEWORK,
+                        address.getAuthority(), userId, false);
+                if (h != null && h.provider != null) {
+                    h.provider.getTypeAnonymousAsync(address, resultCallback);
+                    return;
+                }
+            } catch (RemoteException | RuntimeException e) {
+                Slog.w(TAG, "the type of " + address.toSafeString() + " is not known: " + e);
+            }
+            resultCallback.sendResult(Bundle.EMPTY);
+        });
     }
 
     @Override
     public void publishContentProviders(IApplicationThread caller,
             List<ContentProviderHolder> providers) {
-        if (providers == null) {
-            return;
-        }
-        int pid = Binder.getCallingPid();
-        synchronized (mPublished) {
-            for (ContentProviderHolder h : providers) {
-                if (h == null || h.info == null || h.info.authority == null) {
-                    continue;
-                }
-                for (String a : h.info.authority.split(";")) {
-                    mPublished.put(a, h);
-                    mPublishers.put(a, pid);
-                }
-            }
-        }
+        mProviders.publish(providers, Binder.getCallingUid(), Binder.getCallingPid());
     }
 
     @Override
@@ -1214,35 +1283,47 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         return Permissions.check(permission, uid);
     }
 
+    private static int result(boolean granted) {
+        return granted ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED;
+    }
+
     /**
-     * What a provider asks about a caller that does not hold its
-     * permission: whether the caller was granted this address. Grants are
-     * not recorded (quality debt), so a provider that is exported under a
-     * permission is the permission's holders' only. For one that is not
-     * exported the answer stays yes: the apps that reach it got an address
-     * from its owner.
+     * Whether the address was granted to {@code uid} (ADR 0196); a provider
+     * asks it about a caller its permissions do not let in.
      */
     @Override
     public int checkUriPermission(android.net.Uri uri, int pid, int uid, int mode, int userId,
             IBinder callerToken) {
-        ContentProviderHolder h;
-        synchronized (mPublished) {
-            h = uri != null ? mPublished.get(uri.getAuthority()) : null;
+        return result(mUriGrants.check(uri, uid, mode));
+    }
+
+    @Override
+    public int[] checkUriPermissions(List<android.net.Uri> uris, int pid, int uid, int mode,
+            int userId, IBinder callerToken) {
+        int[] r = new int[uris.size()];
+        for (int i = 0; i < r.length; i++) {
+            r[i] = result(mUriGrants.check(
+                    android.content.ContentProvider.getUriWithoutUserId(uris.get(i)), uid, mode));
         }
-        if (h == null || !h.info.exported) {
-            return android.content.pm.PackageManager.PERMISSION_GRANTED;
-        }
-        if ((mode & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0
-                && h.info.readPermission != null
-                && Permissions.check(h.info.readPermission, uid)
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            return android.content.pm.PackageManager.PERMISSION_DENIED;
-        }
-        if ((mode & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0
-                && h.info.writePermission != null) {
-            return Permissions.check(h.info.writePermission, uid);
-        }
-        return android.content.pm.PackageManager.PERMISSION_GRANTED;
+        return r;
+    }
+
+    @Override
+    public int checkContentUriPermissionFull(android.net.Uri uri, int pid, int uid, int mode,
+            int userId) {
+        return result(mUriGrants.checkFull(uri, uid, mode));
+    }
+
+    @Override
+    public void grantUriPermission(IApplicationThread caller, String targetPkg,
+            android.net.Uri uri, int mode, int userId) {
+        mUriGrants.grant(Binder.getCallingUid(), targetPkg, uri, mode);
+    }
+
+    @Override
+    public void revokeUriPermission(IApplicationThread caller, String targetPkg,
+            android.net.Uri uri, int mode, int userId) {
+        mUriGrants.revoke(Binder.getCallingUid(), targetPkg, uri, mode);
     }
 
     @Override

@@ -63,6 +63,7 @@ public static class ServiceMessages
         SysdErrorCode.MixedSigners => strings.Get("SysdErrorMixedSigners"),
         SysdErrorCode.MissingBase => strings.Get("SysdErrorMissingBase"),
         SysdErrorCode.MissingSplits => strings.Get("SysdErrorMissingSplits"),
+        SysdErrorCode.DuplicatePermission => strings.Get("SysdErrorDuplicatePermission"),
         SysdErrorCode.NotPermitted => strings.Get("SysdErrorNotPermitted"),
         SysdErrorCode.SystemPackage => strings.Get("SysdErrorSystemPackage"),
         SysdErrorCode.NoDialogHost => strings.Get("SysdErrorNoDialogHost"),

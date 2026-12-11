@@ -10,5 +10,8 @@
             </intent-filter>
         </activity>
         <activity android:name=".PrivateActivity" android:exported="false" />
+        <activity android:name=".ReaderActivity" android:exported="true" />
+        <provider android:name=".NotesProvider" android:authorities="org.andruna.other.notes"
+            android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

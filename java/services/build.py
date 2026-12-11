@@ -129,6 +129,9 @@ def javac_options(framework_out):
     args = framework_out / "javac.args"
     opts = ["-encoding", "UTF-8", "-source", "21", "-target", "21", "--system=none",
             "--module-path", framework_out / "boot-module", "--add-modules", "java.base"]
+    # The XML parser and serializer types (NotificationState), also without
+    # the framework build's arguments (the farm's framework-java outputs).
+    opts += ["--add-exports", "java.base/org.xmlpull.v1=ALL-UNNAMED"]
     if args.is_file():
         words = [w.strip().strip('"') for w in args.read_text(encoding="utf-8").split("\n")]
         for i, w in enumerate(words):
@@ -178,6 +181,11 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.NotificationCodecTest",
                ["org/andruna/server/NotificationCodec.java"],
                ROOT / "crates" / "andruna-sysd" / "tests" / "golden" / "v1-notify.txt"),
+              # Its files go to a directory of the host test output.
+              ("org.andruna.server.NotificationStoreTest",
+               ["org/andruna/server/NotificationStore.java",
+                "org/andruna/server/NotificationText.java"], "notifications"),
+              ("org.andruna.server.ToastQueueTest", ["org/andruna/server/ToastQueue.java"], None),
               ("org.andruna.server.AlarmQueueTest",
                ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
                None),
@@ -202,6 +210,12 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                None),
               ("org.andruna.server.BackgroundProcessesTest",
                ["org/andruna/server/BackgroundProcesses.java"], None),
+              ("org.andruna.server.BroadcastQueuesTest",
+               ["org/andruna/server/BroadcastQueues.java"], None),
+              ("org.andruna.server.ReceiverIndexTest",
+               ["org/andruna/server/ReceiverIndex.java"], "receivers"),
+              ("org.andruna.server.ServiceRestartTest",
+               ["org/andruna/server/ServiceRestart.java"], None),
               ("org.andruna.server.ServiceRulesTest", ["org/andruna/server/ServiceRules.java"],
                None),
               ("org.andruna.server.JobsTest", ["org/andruna/server/JobConstraints.java",
@@ -226,6 +240,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.LaunchesTest", ["org/andruna/server/Launches.java"], None),
               ("org.andruna.server.AppStoragePathsTest",
                ["org/andruna/server/AppStoragePaths.java"], None),
+              ("org.andruna.server.UriGrantTableTest", ["org/andruna/server/UriGrantTable.java"],
+               "uri-grants"),
               ("org.andruna.server.AndroidIdsTest", ["org/andruna/server/AndroidIds.java"],
                "android-ids"),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
@@ -251,7 +267,8 @@ def host_tests(out):
         run(["javac", "-encoding", "UTF-8", "--release", "21", "-d", out, test,
              *[HERE / "src" / s for s in srcs]])
         if arg in ("component-states", "app-locales", "jobs", "shortcuts", "installer-sources",
-                   "android-ids", "exit-records"):
+                   "android-ids", "exit-records", "receivers", "notifications",
+                   "uri-grants"):
             arg = out / arg
         extra = []
         if cls == "org.andruna.server.InstallerSourcesTest":

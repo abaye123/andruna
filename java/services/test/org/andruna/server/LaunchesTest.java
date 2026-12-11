@@ -43,7 +43,8 @@ public final class LaunchesTest {
         same("kept for its uid", l.await(2, OTHER, LONG_MS), "b");
 
         l.add(4, UID, "d");
-        l.drop(4);
+        same("ended before it attached", l.drop(4), true);
+        same("attached before it ended", l.drop(3), false);
         same("ended", l.await(4, UID, 20), null);
         l.add(5, UID, "e");
         l.add(6, UID, "f");

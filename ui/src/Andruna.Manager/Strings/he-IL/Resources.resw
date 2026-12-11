@@ -1116,6 +1116,9 @@
   <data name="SysdErrorMissingSplits" xml:space="preserve">
     <value>זה רק חלק מהאפליקציה. התקינו את הקובץ המלא, &#x2066;.apks&#x2069; או &#x2066;.xapk&#x2069;.</value>
   </data>
+  <data name="SysdErrorDuplicatePermission" xml:space="preserve">
+    <value>אפליקציה אחרת במחשב, של מפתח אחר, כבר מגדירה הרשאה שהאפליקציה הזו מגדירה. הסירו קודם את האפליקציה האחרת, או הורידו את שתיהן מאותו מקור.</value>
+  </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>לא ניתן היה לשמור את האפליקציה במחשב. בדקו שיש מקום פנוי בדיסק ונסו שוב.</value>
   </data>
