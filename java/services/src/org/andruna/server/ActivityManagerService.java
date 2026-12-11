@@ -120,11 +120,6 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 }
             }, BackgroundProcesses.IDLE_STOP_MS);
     private final Broadcasts mBroadcasts;
-    /**
-     * Activity intents of pending intents waiting for their package's
-     * process, which sysd starts (ADR 0104), by package.
-     */
-    private final Map<String, Intent> mPendingStarts = new HashMap<>();
     private AppServices mAppServices;
     /** Why app processes ended; in memory only until {@link #setExitRecords}. */
     private volatile ExitRecords mExits = new ExitRecords(null, this::importanceOf);
@@ -179,8 +174,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             }
 
             @Override
-            public int startActivity(IntentSenders.Sender s, Intent intent) {
-                return startPendingActivity(s.packageName, intent);
+            public int startActivities(IntentSenders.Sender s, Intent[] intents,
+                    String resolvedType, IntentSenders.Caller by) {
+                return mAtm.startPendingIntent(s, intents, resolvedType, by);
             }
 
             @Override
@@ -295,45 +291,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // Another process's token: not one of ours (none exist).
             return ActivityManager.START_CANCELED;
         }
+        IntentSenders.Caller by = new IntentSenders.Caller(Binder.getCallingUid());
         long ident = Binder.clearCallingIdentity();
         try {
-            return s.dispatch(code, intent, resolvedType, finishedReceiver, requiredPermission);
+            return s.dispatch(code, intent, resolvedType, finishedReceiver, requiredPermission,
+                    by);
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
-    }
-
-    /**
-     * Starts the activity of a pending intent: in its package's running
-     * process, or through sysd's start path, which starts the process; the
-     * activity then gets this intent when the process attaches (ADR 0104).
-     */
-    int startPendingActivity(String creator, Intent intent) {
-        String pkg = intent.getComponent() != null ? intent.getComponent().getPackageName()
-                : intent.getPackage() != null ? intent.getPackage() : creator;
-        ActivityInfo info = mPackages.resolveActivity(pkg, intent);
-        ComponentName cn = info != null ? new ComponentName(info.packageName, info.name) : null;
-        if (info == null) {
-            Slog.w(TAG, "pending intent " + intent + " of " + creator + ": no activity");
-            return ActivityManager.START_INTENT_NOT_RESOLVED;
-        }
-        Broadcasts.Proc p;
-        synchronized (mProcs) {
-            p = mProcs.get(pkg);
-        }
-        if (p != null && mBackground.isBackground(pkg)) {
-            // A process sysd started without a window cannot show an
-            // activity: sysd starts the package again with its window.
-            p = null;
-        }
-        if (p != null && mAtm.startPending(p.app, info, p.pid, p.uid, intent)) {
-            return ActivityManager.START_SUCCESS;
-        }
-        synchronized (mPendingStarts) {
-            mPendingStarts.put(pkg, new Intent(intent).setComponent(cn));
-        }
-        Control.reply("start " + pkg + " " + cn.getClassName());
-        return ActivityManager.START_SUCCESS;
     }
 
     /**
@@ -616,13 +581,6 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 mExits.died(startSeq, pid);
                 processDied(proc);
             }, 0);
-            Intent started;
-            synchronized (mPendingStarts) {
-                started = l.background ? null : mPendingStarts.remove(l.packageName);
-            }
-            if (started != null && !started.getComponent().equals(cn)) {
-                started = null;
-            }
             if (l.background) {
                 // Idle until a receiver, a service or a job runs in it.
                 mBackground.started(l.packageName, pid);
@@ -655,10 +613,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 // No activity: a broadcast, a service or a job waits for it.
                 Slog.i(TAG, "process " + pid + " of " + l.packageName
                         + " attached for background work");
-            } else if (started != null) {
-                mAtm.startPending(app, target, pid, uid, started);
             } else {
-                mAtm.launch(app, target, pid, uid);
+                // The activity sysd started it for, or those that wait for it.
+                mAtm.attached(l.packageName, app, pid, uid, target, l.activity == null);
             }
             if (mAppServices != null) {
                 mAppServices.attached(l.packageName, uid, pid, app);

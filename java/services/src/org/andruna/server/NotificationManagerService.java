@@ -43,8 +43,8 @@ import java.util.TimerTask;
  * {@code notification}: an app's notifications become Windows
  * notifications (ADR 0096). Each posted notification is written on sysd's
  * control channel ({@link NotificationCodec}); sysd publishes it to its event
- * stream and the manager shows it (ADR 0033). A click opens the app at the
- * activity its content intent starts ({@link IntentSenders}).
+ * stream and the manager shows it (ADR 0033). A click sends its content
+ * intent ({@link #clicked}).
  *
  * <p>Implemented: enqueueNotificationWithTag, cancelNotificationWithTag,
  * cancelAllNotifications, getAppActiveNotifications, getActiveNotifications
@@ -131,6 +131,58 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     private static boolean granted(int uid) {
         return Permissions.check(Manifest.permission.POST_NOTIFICATIONS, uid)
                 == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Opens an app whose notification does not say what to start. */
+    interface Apps {
+        /** The user clicked a notification of the app {@code uid}. */
+        void touched(int uid);
+
+        void open(String packageName);
+    }
+
+    private volatile Apps mOpener;
+
+    void setApps(Apps apps) {
+        mOpener = apps;
+    }
+
+    /**
+     * The user clicked the notification {@code id} with {@code tag}: its
+     * content intent is sent for the user, and with
+     * {@code FLAG_AUTO_CANCEL} it goes. One without a content intent, or
+     * posted before this system server started, opens its app.
+     */
+    void clicked(String pkg, int id, String tag) {
+        StatusBarNotification sbn;
+        boolean cancel;
+        synchronized (this) {
+            AppState app = app(pkg);
+            sbn = app.active.get(key(tag, id));
+            cancel = sbn != null && (sbn.getNotification().flags
+                    & Notification.FLAG_AUTO_CANCEL) != 0;
+            if (cancel) {
+                app.active.remove(key(tag, id));
+            }
+        }
+        if (cancel) {
+            Control.reply(NotificationCodec.unnotifyLine(pkg, id, tag != null ? tag : ""));
+        }
+        Apps apps = mOpener;
+        PendingIntent pi = sbn != null ? sbn.getNotification().contentIntent : null;
+        IntentSenders.Sender s = pi != null ? IntentSenders.of(pi.getTarget()) : null;
+        int r = android.app.ActivityManager.START_CANCELED;
+        if (s != null) {
+            apps.touched(sbn.getUid());
+            IntentSenders.Caller user = new IntentSenders.Caller(android.os.Process.SYSTEM_UID);
+            user.user = true;
+            r = s.dispatch(0, null, null, null, null, user);
+        }
+        Slog.i(TAG, pkg + ": click on notification " + id + (s != null ? ": sent (" + r + ")"
+                : sbn != null ? " without an intent" : ", which is not known"));
+        if (r < 0) {
+            apps.open(pkg);
+        }
     }
 
     // --- posting -----------------------------------------------------------------

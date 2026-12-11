@@ -5,6 +5,7 @@ import android.app.ActivityManager;
 import android.app.HandoffActivityData;
 import android.app.IActivityClientController;
 import android.app.IRequestFinishCallback;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
@@ -13,6 +14,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.PersistableBundle;
+import android.os.Process;
 import android.os.RemoteException;
 import android.util.Slog;
 import android.view.Display;
@@ -32,6 +34,8 @@ import org.andruna.server.gen.UnsupportedIActivityClientController;
  * ({@link Lifecycle}),
  * finishActivity, finishActivityAffinity, onBackPressed,
  * moveActivityTaskToBack, getTaskForActivity, isTopOfTask ({@link Tasks}),
+ * getCallingActivity, getCallingPackage (who gets the result),
+ * getLaunchedFromUid, getLaunchedFromPackage (told only to the same app),
  * reportSizeConfigurations, getDisplayId, setTaskDescription (kept; its
  * colors color the Windows title bar, ADR 0166), setRequestedOrientation and
  * getRequestedOrientation (the window letterboxes the activity).
@@ -247,6 +251,36 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         }
         mAtm.toBack(r);
         return true;
+    }
+
+    /** The activity that gets this one's result; null without one. */
+    @Override
+    public ComponentName getCallingActivity(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        ActivityTaskManagerService.ActivityRecord to = r != null ? r.resultTo : null;
+        return to != null ? to.component : null;
+    }
+
+    @Override
+    public String getCallingPackage(IBinder token) {
+        ComponentName c = getCallingActivity(token);
+        return c != null ? c.getPackageName() : null;
+    }
+
+    /**
+     * Who started the activity. As on Android, another app is named only
+     * when it shares its identity, which Andruna does not carry.
+     */
+    @Override
+    public int getLaunchedFromUid(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        return r != null && r.launchedFromUid == r.uid ? r.launchedFromUid : Process.INVALID_UID;
+    }
+
+    @Override
+    public String getLaunchedFromPackage(IBinder token) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        return r != null && r.launchedFromUid == r.uid ? r.launchedFromPackage : null;
     }
 
     @Override

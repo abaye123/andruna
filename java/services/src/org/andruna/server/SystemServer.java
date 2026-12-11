@@ -192,7 +192,6 @@ public final class SystemServer {
         s.put(ActivityManagerService.NAME, am);
         // Implicit intents no app handles go to Windows' handlers (ADR 0160).
         UriHandoff.setControl(control);
-        atm.setOtherApps(am::startPendingActivity);
         // Windows' proxy changes reach running apps (ADR 0148).
         Control.setProxyListener(() -> {
             connectivity.proxyChanged();
@@ -234,6 +233,19 @@ public final class SystemServer {
         NotificationManagerService nms =
                 new NotificationManagerService(control, packages, am.intentSenders());
         am.setNotifications(nms);
+        // A click on a notification sends its content intent.
+        nms.setApps(new NotificationManagerService.Apps() {
+            @Override
+            public void touched(int uid) {
+                atm.touched(uid);
+            }
+
+            @Override
+            public void open(String packageName) {
+                atm.openApp(packageName, null, false);
+            }
+        });
+        control.setClickListener(nms::clicked);
         control.addPackageListener(nms::forgetPackage);
         s.put(NotificationManagerService.NAME, nms);
         AlarmManagerService alarms = new AlarmManagerService(control, packages);

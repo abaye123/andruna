@@ -24,12 +24,26 @@ public final class TasksTest {
         check(Objects.equals(got, want), what + ": " + got + ", not " + want);
     }
 
+    private static Tasks.Spec spec(String packageName, String a, String affinity,
+            boolean launcher) {
+        return new Tasks.Spec(packageName, a, affinity, ActivityStarts.STANDARD, a, launcher);
+    }
+
+    /** {@code a} on the process's front task, or on a new one; returns what was on top. */
+    private static String push(Tasks<String> t, String packageName, int pid, String a,
+            String affinity, boolean launcher) {
+        String top = t.top(packageName, pid);
+        Tasks.Spec s = spec(packageName, a, affinity, launcher);
+        t.add(top != null ? t.taskOf(top) : t.create(s, null), a, s, pid);
+        return top;
+    }
+
     private static String push(Tasks<String> t, String a) {
-        return t.push(P, 7, a, a, P, false);
+        return push(t, P, 7, a, P, false);
     }
 
     private static String launch(Tasks<String> t, String a) {
-        return t.push(P, 7, a, a, P, true);
+        return push(t, P, 7, a, P, true);
     }
 
     public static void main(String[] args) {
@@ -39,6 +53,8 @@ public final class TasksTest {
         finishThenStart();
         severalAtOnce();
         processes();
+        otherPackages();
+        severalTasks();
         if (sFailures > 0) {
             System.out.println(sFailures + " failures");
             System.exit(1);
@@ -119,7 +135,7 @@ public final class TasksTest {
 
         Tasks<String> u = new Tasks<>();
         launch(u, "a");
-        u.push(P, 7, "x", "x", "other", false);
+        push(u, P, 7, "x", "other", false);
         push(u, "b");
         push(u, "c");
         push(u, "d");
@@ -133,11 +149,67 @@ public final class TasksTest {
         launch(t, "old");
         push(t, "old2");
         // The next process starts before the death of the last is known.
-        same(t.push(P, 8, "new", "new", P, true), null, "nothing of the dead process is paused");
+        same(push(t, P, 8, "new", P, true), null, "nothing of the dead process is paused");
         check(t.isRoot("new"), "a task of its own");
-        t.push("org.example.other", 9, "other", "other", null, true);
+        push(t, "org.example.other", 9, "other", null, true);
         same(t.processDied(7), List.of("old", "old2"), "its activities");
         check(!t.running(P, 7) && t.running(P, 8), "only that process");
         same(t.top("org.example.other", 9), "other", "other packages stay");
+    }
+
+    private static final String Q = "org.example.picker";
+
+    private static void otherPackages() {
+        Tasks<String> t = new Tasks<>();
+        launch(t, "home");
+        Tasks.Spec pick = spec(Q, "pick", Q, false);
+        t.add(t.taskOf("home"), "pick", pick, Tasks.NO_PROCESS);
+        check(t.underAnotherPackage("home"), "home is paused below the other package's");
+        check(!t.underAnotherPackage("pick"), "nothing is above that one");
+        same(t.stack(P, 7), List.of("home"), "its window has its own activities only");
+        same(t.stack(Q, 9), List.of(), "not attached yet");
+        t.attached("pick", 9);
+        same(t.stack(Q, 9), List.of("pick"), "the other window");
+        same(t.back("pick"), Tasks.Back.FINISH, "Back there finishes it");
+        same(t.finish("pick"), "home", "and goes back to the caller");
+        check(!t.underAnotherPackage("home"), "home is not covered any more");
+        t.remove("pick");
+
+        // The caller's window closes: what it asked for closes with it.
+        t.add(t.taskOf("home"), "pick2", pick, 9);
+        launch(t, "home2");
+        same(t.finishWindow(7), List.of("home2", "pick2", "home"), "the whole task");
+
+        // The other window closes: only its part.
+        Tasks<String> u = new Tasks<>();
+        launch(u, "home");
+        u.add(u.taskOf("home"), "pick", pick, 9);
+        same(u.finishWindow(9), List.of("pick"), "the caller stays");
+        same(u.top(P, 7), "home", "and is on top");
+
+        // The caller's process dies: the other's activity stays alone.
+        u.add(u.taskOf("home"), "pick3", pick, 9);
+        same(u.processDied(7), List.of("home"), "only that process's");
+        check(u.isRoot("pick3"), "now the root: the one being destroyed does not count");
+    }
+
+    private static void severalTasks() {
+        Tasks<String> t = new Tasks<>();
+        launch(t, "home");
+        Tasks.Spec doc = spec(P, "doc", "docs", false);
+        Tasks.Task<String> second = t.create(doc, null);
+        t.add(second, "doc", doc, 7);
+        same(t.top(P, 7), "doc", "the new task is in front");
+        same(t.stack(P, 7), List.of("home", "doc"), "one window, the front task on top");
+        check(t.isRoot("home") && t.isRoot("doc"), "two roots");
+        check(t.toFront(t.taskOf("home")), "moved");
+        check(!t.toFront(t.taskOf("home")), "there already");
+        same(t.top(P, 7), "home", "now home is in front");
+        same(t.find(spec(P, "x", "docs", false), null), second, "by affinity");
+        same(t.find(spec(P, "x", null, false), null), null, "none for no affinity");
+        same(t.find(spec(Q, "x", "docs", false), null), null, "affinities stay in a package");
+        same(t.find(spec(P, "doc", "docs", false), "data"), null, "a document has its own");
+        same(t.finish("home"), null, "the last of its task");
+        same(t.top(P, 7), "doc", "the other task shows again");
     }
 }
