@@ -2105,9 +2105,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * The process state of the app process {@code pid} from its activities,
      * as OomAdjuster ranks them: a resumed activity is the top app, a paused
      * one is visible (a finishing one too: it pauses first), stopped ones
-     * leave a cached process; -1 without activities.
+     * leave a cached process; -1 without activities. One that is still not
+     * destroyed when its window closed without it ({@link #closeIfEmpty},
+     * late) counts no more: nobody sees it, and the app may never get there.
      */
     synchronized int activityProcessState(int pid) {
+        if (mEmptied.contains(pid)) {
+            return -1;
+        }
         int best = -1;
         for (ActivityRecord a : mActivities.values()) {
             int st = a.pid == pid ? processStateOf(a) : -1;

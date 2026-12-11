@@ -722,6 +722,10 @@ fn back_and_finish(owner: &str) {
     let (w, pid, _) = t.open(Some(HOME), "home");
     t.key(w, keycode::R);
     t.wait("home", "root true task true");
+    // Its window does not wait for an activity that is slow to be destroyed,
+    // and the process does not count as used for it either.
+    t.key(w, keycode::NUM_1);
+    t.wait("home", "slow to destroy");
     t.last_key(w, keycode::F);
     t.closes(w, "home");
 
