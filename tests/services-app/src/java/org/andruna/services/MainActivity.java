@@ -375,6 +375,7 @@ public class MainActivity extends Activity {
         netstats();
         uriHandoff();
         platformValues();
+        new FrameworkApis(this).run();
         // Last: the user's answer on all files access (ADR 0146). The
         // test allows it in sysd's dialog.
         runOnUiThread(() -> {

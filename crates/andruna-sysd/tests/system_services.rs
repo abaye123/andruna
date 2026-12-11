@@ -415,6 +415,32 @@ fn with_inputd(r: &[String]) {
         interfaces.starts_with("interfaces lo=true named=true others="),
         "{interfaces:?}"
     );
+    // Public APIs made of generated or library sources (FrameworkApis.java):
+    // what a device without the hardware or the service answers, and the
+    // parts that need neither work.
+    for want in [
+        "api_open_connection 200 hello",
+        "api_battery_constants [2, 5, 2, 7]",
+        "api_stats_log true/true/true",
+        "api_media_parser android.media.mediaparser.WavParser audio/raw@8000 bytes=16000",
+        "api_media_cas supported=false plugins=0",
+        "api_media_cas_new threw android.media.MediaCasException$UnsupportedCasException: Unsupported casSystemId 63192",
+        "api_media_descrambler_new threw android.media.MediaCasException$UnsupportedCasException: Unsupported CA_system_id 63192",
+        "api_appsearch_parcel ns [a, b]",
+        "api_mediastore_open threw java.io.FileNotFoundException: no media item content://media/external/file/2147483000",
+        "api_fingerprint null",
+        "api_identity_credential null",
+        "api_secure_element called=false connected=false",
+        "api_profiling null",
+        "api_temperatures null",
+        "api_sip null",
+    ] {
+        assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
+    }
+    assert!(
+        !r.iter().any(|l| l.contains("Andruna: not built")),
+        "a method that is not built was called: {r:?}"
+    );
     for want in [
         "stdin open=true",
         "android_id valid=true stable=true",
@@ -431,8 +457,8 @@ fn with_inputd(r: &[String]) {
         // PHONE_TYPE_NONE, SIM_STATE_ABSENT.
         "phone type=0 sim=1 operator=[] country=[]",
         "captioning enabled=false scale=1.0",
-        // Its AIDL is not in the framework sources: the manager stays null
-        // (quality debt), which media libraries check for.
+        // No media.metrics service: the manager stays null, which media
+        // libraries check for.
         "media_metrics null",
         // STATUS_FAILED, ERROR_UNKNOWN.
         "download enqueued=true status=16/1000",
