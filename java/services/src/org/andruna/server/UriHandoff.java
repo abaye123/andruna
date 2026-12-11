@@ -345,17 +345,17 @@ final class UriHandoff {
     }
 
     /**
-     * Opens the Google sign-in when {@code choice} is "add an account", as
+     * Opens the Google sign-in when {@code uri} is "add an account", as
      * Android's settings page does it: the activity stays paused until the
      * sign-in ended and gets RESULT_OK when an account was added, else
      * RESULT_CANCELED. {@code source} is null for a start from no activity.
-     * Returns false for every other choice.
+     * Returns false for every other address.
      */
-    static boolean addAccount(ActivityTaskManagerService atm, Choice choice,
+    static boolean addAccount(ActivityTaskManagerService atm, String uri,
             BrokerCodec.Caller caller, ActivityTaskManagerService.ActivityRecord source,
             ActivityTaskManagerService.ActivityRecord result, String resultWho,
             int requestCode) {
-        if (!ADD_ACCOUNT.equals(choice.uri)) {
+        if (!ADD_ACCOUNT.equals(uri)) {
             return false;
         }
         if (source != null && !atm.hold(source)) {
@@ -366,7 +366,7 @@ final class UriHandoff {
             int code = Activity.RESULT_CANCELED;
             try {
                 // sysd answers when the sign-in ended.
-                open(caller, choice.uri, 0);
+                open(caller, uri, 0);
                 code = Activity.RESULT_OK;
             } catch (IOException | RuntimeException e) {
                 Slog.i(TAG, "no account added for " + caller.packageName + ": "

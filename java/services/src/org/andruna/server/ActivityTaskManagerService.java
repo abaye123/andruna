@@ -990,8 +990,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     private int handOff(Start s) {
         BrokerCodec.Caller caller = new BrokerCodec.Caller(s.uid, s.packageName);
-        if (UriHandoff.addAccount(this, s.handler, caller, s.source, s.result, s.resultWho,
-                s.requestCode)) {
+        if (UriHandoff.addAccount(this, s.handler.uri, caller, s.source, s.result,
+                s.resultWho, s.requestCode)) {
             return ActivityManager.START_SUCCESS;
         }
         String what = "startActivity " + s.intent.getAction() + " from " + s.packageName;
