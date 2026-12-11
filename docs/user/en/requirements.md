@@ -16,7 +16,8 @@
 | Languages | English and Hebrew. Andruna follows the Windows display language, or the language you choose in Settings. |
 
 Nothing of Andruna runs until you open Andruna or an app. After you close
-the last Android app and the Andruna app, Andruna's service and Android's
+the last Android app and the Andruna app, and no app works in the background
+(for example playing music), Andruna's service and Android's
 system services keep running for 45 seconds, so an app you open again
 starts fast, and then stop by themselves. While they are stopped, alarms
 that apps set do not go off.

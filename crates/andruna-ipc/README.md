@@ -77,6 +77,10 @@ stays open.
 | GetAppLinks | 0x0090 | `str` package | AppLinks (0x8090): `u8` choice (0 the user was not asked, 1 on, 2 off), `u32` count, (`str` URI scheme, `u8` state: 0 not registered, 1 registered, 2 another program's) each (ADR 0199) |
 | SetAppLinks | 0x0091 | `str` package, `u8` choice (1 or 2) | AppLinks (0x8090), after the choice is kept and the schemes are registered or removed; not from app processes |
 | OpenLink | 0x0092 | `str` package (empty: any), `str` URI | LinkOpened (0x8092): `str` package that got it; or empty, `u32` count, (`str` package, `str` label) each for the user to choose from. The URI is never logged; not from app processes |
+| GetPermissions | 0x00B0 | `str` package | Permissions (0x80B0): `u32` count, (`str` permission group or special access, `u8` state) each (ADR 0203, src/proto/permissions.rs) |
+| SetPermission | 0x00B1 | `str` package, `str` name, `bool` allowed | Permissions (0x80B0), after the change; not from app processes |
+| ListRunningApps | 0x00C0 | | RunningApps (0x80C0): `u32` count, (`str` package, `u8` state: 1 has a window, 2 works without one, 3 kept without a use) each (ADR 0187); not from app processes |
+| StopApp | 0x00C1 | `str` package | RunningApps (0x80C0), after its process ended; not from app processes |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag

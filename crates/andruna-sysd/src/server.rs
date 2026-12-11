@@ -440,6 +440,9 @@ impl Context {
             Request::GetAppLinks { .. }
             | Request::SetAppLinks { .. }
             | Request::OpenLink { .. } => crate::links::handle(self, req, peer_pid),
+            Request::ListRunningApps | Request::StopApp { .. } => {
+                crate::running::handle(self, req, peer_pid)
+            }
             Request::GetPermissions { package } => {
                 crate::permissions::handle(self, &package, None, peer_pid)
             }
@@ -517,8 +520,10 @@ impl Context {
         let timeout = Duration::from_millis(u64::from(timeout_ms.min(proto::MAX_WAIT_MS)));
         let (cancelled, claimed) = self.supervisor.dialogs().wait(pid, timeout);
         let dialog = claimed.map(|c| {
-            // The dialog appears over the app the user works in, whose
-            // window is sysd's: let the manager take the foreground.
+            // The dialog appears over the app the user works in. Its window
+            // is the app's own, so the app gives sysd the right to the
+            // foreground first (ADR 0172), and sysd gives it to the manager.
+            self.supervisor.windows().take_foreground();
             crate::sys::allow_foreground(pid);
             let (label, icon_png) = pkg::label_and_icon(&self.store, &c.package, locale);
             let mut body = c.body;

@@ -60,6 +60,12 @@ public interface ISysdClient
     /// <summary>Allows one of them or takes it back (SetPermission, 0x00B1); all of them after the change.</summary>
     Task<SysdResult<IReadOnlyList<PermissionSetting>>> SetPermissionAsync(string package, string name, bool allowed, CancellationToken ct = default);
 
+    /// <summary>The apps that run, with or without a window (ListRunningApps, 0x00C0, ADR 0187).</summary>
+    Task<SysdResult<IReadOnlyList<RunningApp>>> ListRunningAppsAsync(CancellationToken ct = default);
+
+    /// <summary>Ends an app's process (StopApp, 0x00C1); the apps that run then.</summary>
+    Task<SysdResult<IReadOnlyList<RunningApp>>> StopAppAsync(string package, CancellationToken ct = default);
+
     /// <summary>Removes a package (UninstallPackage, 0x0008).</summary>
     Task<SysdResult<bool>> UninstallPackageAsync(string package, bool keepData, CancellationToken ct = default);
 
@@ -256,6 +262,20 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
     {
         var r = await RequestAsync(SysdRequest.SetAppLinks(package, choice), ct).ConfigureAwait(false);
         return r.Value is SysdResponse.AppLinks s ? SysdResult<AppLinksInfo>.Ok(s.Value) : Unexpected<AppLinksInfo>(r);
+    }
+
+    public Task<SysdResult<IReadOnlyList<RunningApp>>> ListRunningAppsAsync(CancellationToken ct = default) =>
+        RunningAsync(SysdRequest.ListRunningApps(), ct);
+
+    public Task<SysdResult<IReadOnlyList<RunningApp>>> StopAppAsync(string package, CancellationToken ct = default) =>
+        RunningAsync(SysdRequest.StopApp(package), ct);
+
+    private async Task<SysdResult<IReadOnlyList<RunningApp>>> RunningAsync(SysdRequest request, CancellationToken ct)
+    {
+        var r = await RequestAsync(request, ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.RunningApps s
+            ? SysdResult<IReadOnlyList<RunningApp>>.Ok(s.Apps)
+            : Unexpected<IReadOnlyList<RunningApp>>(r);
     }
 
     public async Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default)

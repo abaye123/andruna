@@ -90,6 +90,7 @@ use andruna_compositor::toast::{Anchor, Toast};
 use crate::framework::ActivityApplied;
 use crate::{info, warn};
 
+pub mod above_manager;
 pub mod app_input;
 pub mod app_surface;
 pub mod broker;
@@ -1291,10 +1292,14 @@ impl WindowManager {
             // While the app's window waits to replace sysd's splash, the
             // splash comes forward (ADR 0172, [`starting`]).
             self.focus_splash(w);
-            return Some(self.send(w, ToApp::Focus));
+            let sent = self.send(w, ToApp::Focus);
+            self.keep_above_manager(w);
+            return Some(sent);
         }
         let c = self.running()?;
-        Some(c.focus(w).unwrap_or(false))
+        let focused = c.focus(w).unwrap_or(false);
+        self.keep_above_manager(w);
+        Some(focused)
     }
 
     /// Whether process `pid` of `package` has a task window, and since when
@@ -1736,6 +1741,8 @@ impl WindowManager {
                         ms = format!("{:.1}", t.opened.elapsed().as_secs_f64() * 1000.0)
                     );
                 }
+                drop(g);
+                self.keep_above_manager(window);
                 self.changed.notify_all();
             }
             Event::Destroyed { window } => {

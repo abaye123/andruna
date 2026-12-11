@@ -6,8 +6,8 @@
 //! a task window, and the receiver's result reaches the sender. The sender
 //! then starts and binds the target's exported service in that process,
 //! unbinds and stops it, and is refused its service that is not exported.
-//! Once the target's process has been idle for 30 s the system server has
-//! sysd end it (`kill-process`). Last, the sender's persisted job, due
+//! The target's process is cached then, and while memory is low the system
+//! server has sysd end it (`kill-process`, ADR 0187, stage 8). Last, the sender's persisted job, due
 //! after the test has stopped the sender, makes the job scheduler start the
 //! sender's process again without a window (`start-process <package> job`).
 //! The target's content provider asks for Choreographer while its
@@ -170,6 +170,9 @@ fn broadcasts_and_services_start_another_apps_process() {
         "bindService true",
         "connected org.andruna.bgtarget.EchoService true",
         "stopService true",
+        "by action org.andruna.bgtarget.EchoService",
+        "by action stopped true",
+        "no match null false",
         "private refused",
         "done",
     ];
@@ -264,24 +267,34 @@ fn broadcasts_and_services_start_another_apps_process() {
     let target_pid = supervisor.host_pid(TARGET).expect("the target runs");
     assert!(supervisor.runs_in_background(TARGET));
 
-    // Idle (no receiver, its service stopped and unbound): the system
-    // server has sysd stop it after 30 s.
-    let idle = Instant::now();
+    // No receiver, its service stopped and unbound: it is cached, and ends
+    // when the PC needs the memory.
+    let cached = Instant::now();
+    while !supervisor.is_cached(TARGET) {
+        assert!(
+            cached.elapsed() < Duration::from_secs(20),
+            "a process with nothing to do is not cached"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    supervisor.set_low_memory(true, 0);
+    let low = Instant::now();
     while supervisor.host_pid(TARGET) == Some(target_pid) {
         assert!(
-            idle.elapsed() < Duration::from_secs(90),
-            "the idle background process was not stopped"
+            low.elapsed() < Duration::from_secs(20),
+            "low memory did not end a cached process"
         );
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(50));
     }
+    supervisor.set_low_memory(false, 0);
     let log = std::fs::read_to_string(&log_file).unwrap_or_default();
     assert!(
         log.contains(&format!(
-            "event=kill_process package={TARGET} pid={target_pid} reason=idle"
+            "event=kill_process package={TARGET} pid={target_pid} reason=memory"
         )),
         "no kill_process for {TARGET}"
     );
-    println!("idle background process stopped after {:?}", idle.elapsed());
+    println!("the cached process ended after {:?}", low.elapsed());
 
     // The job ran in a process sysd started for it, without a window.
     let job = Instant::now();

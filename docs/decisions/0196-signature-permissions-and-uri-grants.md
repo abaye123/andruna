@@ -74,6 +74,8 @@ address and mode, with Android's lifetimes:
   cannot both be installed, as on Android.
 - A process whose provider another process with work uses is not idle
   (`ProviderConnections`), so an app does not lose a provider it reads
-  from; it ends once nobody uses it, as Android's cached processes do.
+  from: each use ranks it as a binding to a service does (ADR 0187,
+  `ProcessRanking`). Once nobody uses it, it is a cached process and ends
+  as those do.
 - `uri_grants.rs` and `signature_permissions.rs` test both on the
   production path. What is left is in the quality debt.

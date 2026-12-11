@@ -482,4 +482,19 @@ fn camera_is_asked_for_and_captured_through_sysd() {
     assert_eq!(log.matches("event=camera_not_started").count(), 2);
     assert_eq!(log.matches("event=camera_closed").count(), 7);
     assert_eq!(log.matches("event=camera_started").count(), 0);
+
+    // Each run was stopped while it closed and opened again at once: the
+    // system server says nothing more of a process that has ended.
+    let log = std::fs::read_to_string(&log_file).unwrap();
+    for (at, _) in log.match_indices("event=host_exited package=org.andruna.camera ") {
+        let pid = log[at..]
+            .split(' ')
+            .find_map(|w| w.strip_prefix("pid="))
+            .unwrap();
+        let late = format!("event=task_empty package=org.andruna.camera pid={pid}");
+        assert!(
+            !log[at..].lines().any(|l| l.ends_with(&late)),
+            "{pid} ended before: {late}"
+        );
+    }
 }

@@ -56,7 +56,9 @@ internal sealed class FakeSysd : IAsyncDisposable
         _ => TestWire.Encode(new SysdResponse.Error(SysdErrorCode.UnknownRequest, "unknown request"), id),
     };
 
-    public SysdClient Client() => new(PipeName, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+    // Long limits: the waits of a fake hold pool threads, and a busy build
+    // machine can take seconds to find another one for an answer.
+    public SysdClient Client() => new(PipeName, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(20));
 
     public async ValueTask DisposeAsync()
     {
@@ -438,6 +440,16 @@ internal static class TestWire
                 }
 
                 break;
+            case SysdResponse.RunningApps { Apps: var apps }:
+                kind = SysdWire.Kind.RunningApps;
+                U32((uint)apps.Count);
+                foreach (var a in apps)
+                {
+                    Str(a.Package);
+                    body.Add((byte)a.State);
+                }
+
+                break;
             case SysdResponse.Permissions { Value: var settings }:
                 kind = SysdWire.Kind.Permissions;
                 U32((uint)settings.Count);
@@ -666,7 +678,7 @@ internal static class TestWire
             SysdWire.Kind.SetGoogleTier => new SysdRequest(kind) { Tier = (GoogleTier)payload[at++] },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
-            SysdWire.Kind.GetAppLinks => new SysdRequest(kind, Str()),
+            SysdWire.Kind.GetAppLinks or SysdWire.Kind.StopApp => new SysdRequest(kind, Str()),
             SysdWire.Kind.GetPermissions => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetPermission => new SysdRequest(kind, Str()) { Permission = Str(), Allowed = payload[at++] == 1 },
             SysdWire.Kind.SetAppLinks => new SysdRequest(kind, Str()) { LinkChoice = (LinkChoice)payload[at++] },

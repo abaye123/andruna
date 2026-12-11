@@ -59,6 +59,7 @@ pub mod locales;
 pub mod location;
 pub mod log;
 pub mod media;
+pub mod memory;
 pub mod microg;
 pub mod network;
 pub mod notifications;
@@ -71,6 +72,7 @@ pub mod power;
 pub mod protection;
 pub mod proxy;
 pub mod regwatch;
+pub mod running;
 pub mod runtime;
 pub mod serial;
 pub mod server;
@@ -953,6 +955,9 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         (_, Err(missing)) => info!("framework_unavailable", reason = missing),
     }
     startup.done();
+    if let Err(e) = memory::watch(&supervisor) {
+        warn!("memory_not_watched", error = e);
+    }
 
     let idle = activity.clone();
     std::thread::Builder::new()

@@ -1,9 +1,10 @@
 //! What keeps sysd alive, and the idle shutdown.
 //!
 //! sysd runs while a client is connected (the launcher for the length of
-//! its request, the manager while it is open) or a host process runs. When
-//! neither has been the case for the idle timeout, sysd exits, so nothing
-//! runs when no app and no manager is open
+//! its request, the manager while it is open) or a host process runs that
+//! is more than cached (it has a window, or runs something). When neither
+//! has been the case for the idle timeout, sysd exits and takes the cached
+//! processes along, so nothing runs when no app and no manager is open
 //! ([architecture](../../docs/spec/02-architecture.md#processes)).
 
 use std::sync::{Condvar, Mutex};
@@ -13,9 +14,18 @@ use std::time::{Duration, Instant};
 struct State {
     connections: u32,
     hosts: u32,
-    /// When the last connection or host ended (or sysd started).
+    /// How many of the hosts nobody needs (ADR 0187, stage 8).
+    cached: u32,
+    /// When the last connection or host ended or became cached (or sysd
+    /// started).
     idle_since: Instant,
     stopped: bool,
+}
+
+impl State {
+    fn busy(&self) -> bool {
+        self.connections > 0 || self.hosts > self.cached
+    }
 }
 
 #[derive(Debug)]
@@ -31,6 +41,7 @@ impl Activity {
             state: Mutex::new(State {
                 connections: 0,
                 hosts: 0,
+                cached: 0,
                 idle_since: Instant::now(),
                 stopped: false,
             }),
@@ -45,9 +56,9 @@ impl Activity {
 
     fn update(&self, f: impl FnOnce(&mut State)) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let was_busy = s.connections + s.hosts > 0;
+        let was_busy = s.busy();
         f(&mut s);
-        if was_busy && s.connections + s.hosts == 0 {
+        if was_busy && !s.busy() {
             s.idle_since = Instant::now();
         }
         self.changed.notify_all();
@@ -76,6 +87,17 @@ impl Activity {
         self.update(|s| s.hosts = s.hosts.saturating_sub(1));
     }
 
+    /// A host became cached: it does not keep sysd running.
+    pub fn host_cached(&self) {
+        self.update(|s| s.cached += 1);
+    }
+
+    /// A cached host is in use again, or ended ([`Activity::host_exited`]
+    /// follows).
+    pub fn host_not_cached(&self) {
+        self.update(|s| s.cached = s.cached.saturating_sub(1));
+    }
+
     /// (connections, hosts)
     pub fn counts(&self) -> (u32, u32) {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -95,7 +117,7 @@ impl Activity {
             if s.stopped {
                 return false;
             }
-            if s.connections + s.hosts > 0 {
+            if s.busy() {
                 s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
                 continue;
             }
@@ -126,6 +148,29 @@ mod tests {
         let a = Activity::new(Duration::from_millis(50));
         assert!(a.wait_idle());
         assert!(t.elapsed() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn a_cached_host_does_not_keep_sysd() {
+        let a = Activity::new(Duration::from_millis(60));
+        a.host_started();
+        a.host_started();
+        a.host_cached();
+        let t = Instant::now();
+        std::thread::scope(|s| {
+            let w = s.spawn(|| a.wait_idle().then(Instant::now));
+            std::thread::sleep(Duration::from_millis(150));
+            // One is still in use; it becomes cached too.
+            a.host_cached();
+            let cached = Instant::now();
+            let idle = w.join().unwrap().expect("idle");
+            assert!(idle - t >= Duration::from_millis(150), "{:?}", idle - t);
+            assert!(idle - cached >= Duration::from_millis(50));
+        });
+        assert_eq!(a.counts(), (0, 2));
+        a.host_not_cached();
+        a.host_exited();
+        assert_eq!(a.counts(), (0, 1));
     }
 
     #[test]

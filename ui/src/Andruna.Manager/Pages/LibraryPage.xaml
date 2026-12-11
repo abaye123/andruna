@@ -100,7 +100,7 @@
                                        Style="{StaticResource BodyStrongTextBlockStyle}" TextReadingOrder="DetectFromContent" />
                             <TextBlock Text="{x:Bind VersionText}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"
                                        Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock Text="{x:Bind SizeText}" HorizontalAlignment="Center"
+                            <TextBlock Text="{x:Bind SizeOrStateText}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"
                                        Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                             <Button Content="{l:Str Key=AppOpenButton}" Command="{x:Bind OpenCommand}" HorizontalAlignment="Center" MinWidth="96" Margin="0,4,0,0"
                                     AutomationProperties.Name="{x:Bind OpenName}" ToolTipService.ToolTip="{x:Bind OpenName}" />

@@ -483,6 +483,21 @@ jobs:
             Where-Object FullName -like "*sysd-processes*" | Copy-Item -Destination out/tasks/processes
           if ($code -ne 0) { throw "app processes test failed" }
 
+      # Which processes are kept, and which end (ADR 0187).
+      - name: Process states
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force out/tasks/states | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test process_states -- --nocapture --test-threads 1 *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/tasks/states/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -like "*process-states*" | Copy-Item -Destination out/tasks/states
+          if ($code -ne 0) { throw "process states test failed" }
+
       # The camera permission and synthetic cameras (ADR 0151, 0175); the app
       # is stopped and opened again at once.
       - name: Camera app
@@ -498,6 +513,22 @@ jobs:
           Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
             Where-Object FullName -like "*sysd-camera*" | Copy-Item -Destination out/tasks/camera
           if ($code -ne 0) { throw "camera app test failed" }
+
+      # Broadcasts, services and jobs that start another app's process
+      # (ADR 0104), also a service named by its package and an action.
+      - name: Background app
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force out/tasks/background | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test background -- --nocapture *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/tasks/background/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -like "*sysd-background*" | Copy-Item -Destination out/tasks/background
+          if ($code -ne 0) { throw "background app test failed" }
 
       # The system server's first start with every test APK installed: its
       # control lines about them are larger than the control pipe's buffer.

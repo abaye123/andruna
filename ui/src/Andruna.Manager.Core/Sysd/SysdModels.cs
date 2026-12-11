@@ -28,6 +28,22 @@ public sealed record InstallerSourceInfo(InstallerChoice Choice, bool Listed, ul
     public string FirstSigner => Signers.Split(',', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
 }
 
+/// <summary>How an app's process runs (proto/running.rs, ADR 0187).</summary>
+public enum RunState : byte
+{
+    /// <summary>It has a window.</summary>
+    Window = 1,
+
+    /// <summary>It has none and works on: it plays, downloads or answers another app.</summary>
+    Background = 2,
+
+    /// <summary>Nobody needs it; it is kept for a while so that the app opens fast.</summary>
+    Cached = 3,
+}
+
+/// <summary>One app that runs.</summary>
+public sealed record RunningApp(string Package, RunState State);
+
 /// <summary>Whether links in the browser may open an app (proto/links.rs, ADR 0199).</summary>
 public enum LinkChoice : byte
 {

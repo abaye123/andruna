@@ -36,6 +36,7 @@ const WATCHER: &str = "org.andruna.exitwatch";
 // ApplicationExitInfo's reasons.
 const EXIT_SELF: u32 = 1;
 const SIGNALED: u32 = 2;
+const LOW_MEMORY: u32 = 3;
 const CRASH: u32 = 4;
 const CRASH_NATIVE: u32 = 5;
 const USER_REQUESTED: u32 = 10;
@@ -248,6 +249,18 @@ impl Sysd {
         (shown, logged)
     }
 
+    /// The process `pid`, once nobody needs it, ends for low memory.
+    fn end_cached(&self, pid: u32) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !self.supervisor.is_cached(EXITS) {
+            assert!(Instant::now() < end, "the app is not cached");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.supervisor.set_low_memory(true, 0);
+        self.ended(pid);
+        self.supervisor.set_low_memory(false, 0);
+    }
+
     fn ended(&self, pid: u32) -> ExitReport {
         self.supervisor
             .wait_exit(EXITS, pid, Duration::from_secs(60))
@@ -322,9 +335,9 @@ fn faults(s: &Sysd, apk: &Path) {
 /// Checks the newest record a run reported; `text` ends its description (the
 /// subreason comes before it).
 fn check(record: &str, pid: u32, reason: u32, status: i32, text: &str) {
-    // A closed window's activities are destroyed before the process ends,
-    // which is an empty one by then; the other ends come while one shows.
-    let importance = if text == "remove task" { 400 } else { 100 };
+    // After its window closed the process is an empty one; the other ends
+    // come while an activity shows.
+    let importance = if text == "low memory" { 400 } else { 100 };
     let want =
         format!("record 0 reason={reason} status={status} pid={pid} importance={importance} ");
     assert!(record.starts_with(&want), "{record}, not {want}");
@@ -436,7 +449,7 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
     s.ended(pid);
     let (next, r) = s.run_waiting(6);
     check(&r, pid, USER_REQUESTED, 0, "stop org.andruna.exits");
-    // its window's close button,
+    // the end of its process for memory after its window's close button,
     let pid = next;
     let wm = s.supervisor.windows();
     let hwnd = wm
@@ -444,9 +457,9 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
         .and_then(|w| wm.native_window(w))
         .expect("the app has a window");
     win::post(win::Hwnd(hwnd), 0x0010 /* WM_CLOSE */);
-    s.ended(pid);
+    s.end_cached(pid);
     let (next, r) = s.run_waiting(7);
-    check(&r, pid, USER_REQUESTED, 0, "remove task");
+    check(&r, pid, LOW_MEMORY, 0, "low memory");
     // and clearing its data, which keeps the records.
     let pid = next;
     assert!(matches!(
@@ -472,18 +485,17 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
     drop(s);
     let s = Sysd::start(&root, 2).unwrap();
 
-    // A process without a window, for the watcher's broadcast: it ends when
-    // idle.
+    // A process without a window, for the watcher's broadcast: it is kept
+    // until memory is low.
     let skip = s.reports("exits: ").len();
     s.supervisor.start(WATCHER).expect("start");
     s.wait("exits: ", skip, "wake", |l| l == "wake received");
     let idle = s.supervisor.host_pid(EXITS).expect("the app runs");
     assert!(s.supervisor.runs_in_background(EXITS));
-    s.ended(idle);
+    s.end_cached(idle);
     let skip = s.reports("exits: ").len();
     let (pid, r) = s.run(10);
-    let want = format!("record 0 reason={OTHER} status=0 pid={idle} ");
-    assert!(r.starts_with(&want) && r.ends_with(" empty for 30s"), "{r}");
+    check(&r, idle, LOW_MEMORY, 0, "low memory");
     let run: Vec<_> = s.reports("exits: ").into_iter().skip(skip).collect();
     check(
         &run[1].replacen("record 1 ", "record 0 ", 1),
