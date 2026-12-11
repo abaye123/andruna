@@ -203,7 +203,7 @@ pub fn stage_graphics(system: &Path, app_exe: &Path) {
         std::fs::create_dir_all(&dst).unwrap();
         for e in std::fs::read_dir(&gles).unwrap().flatten() {
             if e.path().extension().is_some_and(|x| x == "so") {
-                std::fs::copy(e.path(), dst.join(e.file_name())).unwrap();
+                copy_if_changed(&e.path(), &dst.join(e.file_name()));
             }
         }
     }
@@ -217,7 +217,7 @@ pub fn stage_graphics(system: &Path, app_exe: &Path) {
         std::fs::create_dir_all(&dst).unwrap();
         for e in std::fs::read_dir(&angle).unwrap().flatten() {
             if e.path().extension().is_some_and(|x| x == "dll") {
-                std::fs::copy(e.path(), dst.join(e.file_name())).unwrap();
+                copy_if_changed(&e.path(), &dst.join(e.file_name()));
             }
         }
     }

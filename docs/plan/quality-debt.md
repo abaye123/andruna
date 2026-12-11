@@ -1185,9 +1185,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (java/services/src/org/andruna/server/NotificationImages.java)
 - **Services write synced files on the control thread** - clearing or
   uninstalling a package saves the jobs, the shortcuts and the other kept
-  state with `fsync` on the system server's control thread. On a busy disk
-  one such write was seen to take more than 10 s, and every line of sysd
-  waits for it (launches, window changes). Proper: one writer thread for
+  state with `fsync` on the system server's control thread. Every
+  line of sysd waits for it (launches, window changes). In 3 of 12 runs of
+  `package_reset.rs` the answer to an uninstall did not come within 10 s: the
+  stores' new files were written and not yet renamed. The likely cause is a
+  busy disk (in the same minutes sysd's own deletes took 7 to 20 s, 60 ms
+  otherwise; with a quiet disk 6 of 6 runs passed), but no slow `fsync` was
+  measured directly. Proper: one writer thread for
   all stores, as the notification service has its own.
   (java/services/src/org/andruna/server/Control.java, `resetPackage`)
 - **No screen for an app's notification channels** (ADR 0200) - channels
