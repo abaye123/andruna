@@ -50,6 +50,29 @@ fn request_response_over_a_pipe() {
 }
 
 #[test]
+fn a_client_gone_before_the_accept_does_not_block_the_next() {
+    let ep = endpoint("gone");
+    let mut listener = PipeListener::bind(&ep, &PipeSecurity::current_user_only(&ep)).unwrap();
+    // The instance exists, nothing accepts yet.
+    drop(Client::connect(&ep, Duration::from_secs(5)).unwrap());
+    let mut gone = listener.accept().unwrap();
+    assert!(gone.read_frame().unwrap().is_none());
+
+    let server = thread::spawn(move || {
+        let mut conn = listener.accept().unwrap();
+        let (id, _) = Request::decode(&conn.read_frame().unwrap().unwrap()).unwrap();
+        conn.write_frame(&Response::Pong { protocol: 1 }.encode(id))
+            .unwrap();
+    });
+    let mut c = Client::connect(&ep, Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        c.request(&Request::Ping).unwrap(),
+        Response::Pong { protocol: 1 }
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn second_listener_on_the_same_name_fails() {
     let ep = endpoint("dup");
     let sec = PipeSecurity::current_user_only(&ep);

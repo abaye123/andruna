@@ -2783,7 +2783,7 @@ impl Supervisor {
             && let Some(fw) = self.framework()
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
-            server.app_ended(&r.package, &end.describe());
+            server.app_ended(&r.package, r.start_seq, &end.describe());
         }
         self.exits
             .lock()
