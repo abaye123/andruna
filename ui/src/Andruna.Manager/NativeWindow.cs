@@ -62,7 +62,26 @@ internal static class NativeWindow
         KeepOnTop(window);
         window.AppWindow.IsShownInSwitchers = false;
         window.AppWindow.Show(activateWindow: false);
-        window.AppWindow.MoveInZOrderAtTop();
+        RaiseInactive(window);
+    }
+
+    /// <summary>
+    /// Puts a window that is shown above all others, without activating it.
+    /// What the presenter was told before the first show does not reach the
+    /// window reliably, so it is set on the window itself, after the show
+    /// and again with the first frame.
+    /// </summary>
+    public static void RaiseInactive(Window window)
+    {
+        var hwnd = Handle(window);
+        var style = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
+        if ((style & WsExToolWindow) == 0)
+        {
+            SetWindowLongPtrW(hwnd, GwlExStyle, (nint)(style | WsExToolWindow));
+        }
+
+        // HWND_TOPMOST; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
+        SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
     }
 
     /// <summary>
@@ -152,6 +171,9 @@ internal static class NativeWindow
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool SetForegroundWindow(nint hwnd);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool AllowSetForegroundWindow(uint processId);

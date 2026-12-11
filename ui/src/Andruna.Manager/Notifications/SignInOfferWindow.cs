@@ -138,6 +138,15 @@ internal sealed class SignInOfferWindow : Window
 
         _rendered = true;
         CompositionTarget.Rendering -= OnRendering;
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, _session.ReportShown);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            // Closed already: there is no window to raise.
+            if (!_session.IsFinished)
+            {
+                NativeWindow.RaiseInactive(this);
+            }
+
+            _session.ReportShown();
+        });
     }
 }

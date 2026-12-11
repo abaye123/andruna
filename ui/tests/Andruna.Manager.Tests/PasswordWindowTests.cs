@@ -111,6 +111,7 @@ public sealed class PasswordWindowTests
             await Until(() => Native.ProcessOf(Native.WindowAt(400, 300)) == (uint)manager.Id,
                 () => "the list is not in front; " + Native.Windows(manager.Id));
             var list = Native.WindowAt(400, 300);
+            await StaysOnTop(list, manager.Id);
             Assert.Equal((200, 220, 420, 188), Native.RectOf(list));
             Assert.NotEqual(0, Native.GetPropW(list, "Andruna.SignInList"));
             Assert.Equal(app.Handle, Native.GetForegroundWindow());
@@ -131,6 +132,7 @@ public sealed class PasswordWindowTests
             await Until(() => Native.ProcessOf(Native.WindowAt(1000 - 16 - 180, 100 + 48 + 60)) == (uint)manager.Id,
                 () => "the question is not in front; " + Native.Windows(manager.Id));
             var question = Native.WindowAt(1000 - 16 - 180, 100 + 48 + 60);
+            await StaysOnTop(question, manager.Id);
             Assert.Equal(app.Handle, Native.GetForegroundWindow());
             Native.PostMessageW(question, 0x0010, 0, 0);
             await Until(() => Answered(2, DialogChoice.Dismissed), "closing the question is not \"not now\"");
@@ -145,6 +147,13 @@ public sealed class PasswordWindowTests
 
             Directory.Delete(work, recursive: true);
         }
+    }
+
+    /// <summary>Above the others by its own style (WS_EX_TOPMOST), not by chance, and still after a second.</summary>
+    private static async Task StaysOnTop(nint window, int manager)
+    {
+        await Task.Delay(1000);
+        Assert.True(Native.IsTopmost(window), "not kept on top; " + Native.Windows(manager));
     }
 
     private static Task Until(Func<bool> condition, string what) => Until(condition, () => what);
@@ -342,6 +351,8 @@ public sealed class PasswordWindowTests
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(nint hwnd, uint attribute, out uint value, uint size);
+
+        public static bool IsTopmost(nint hwnd) => (GetWindowLongPtrW(hwnd, -20) & 8) != 0;
 
         /// <summary>The visible windows from the front to the back, those of <paramref name="pid"/> also when hidden.</summary>
         public static string Windows(int pid)
