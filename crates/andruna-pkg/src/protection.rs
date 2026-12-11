@@ -8,9 +8,10 @@
 //! (`knownSigner`). The other flags name kinds of packages Andruna does not
 //! have (`privileged`, `role`, `installer`, `verifier`, ...) or a user's
 //! decision made elsewhere (`appop`, `development`), so they grant nothing.
-//! The one exception is `pre23`, which Android grants at install to apps
-//! that target an API level below 23. A permission nobody declares is held
-//! by nobody.
+//! The exceptions are `pre23`, which Android grants at install to apps
+//! that target an API level below 23, and the few permissions of
+//! `GRANTED_WITHOUT_SETTING` and `GRANTED_TO_MICROG`. A permission nobody
+//! declares is held by nobody.
 //!
 //! The owner of a name is the platform, then a system package Andruna
 //! ships (as on Android, where the system's packages are there first), then
@@ -48,6 +49,25 @@ const FLAG_KNOWN_SIGNER: u32 = 0x0800_0000;
 ///   clocks and calendars that target API 34 or later could not ring on
 ///   time, and the user could not allow it (ADR 0105).
 const GRANTED_WITHOUT_SETTING: &[&str] = &["android.permission.SCHEDULE_EXACT_ALARM"];
+
+/// microG's GmsCore, and the SHA-256 of its signing certificate as
+/// `microg.json` pins it (a test of andruna-sysd compares the two).
+pub const MICROG_PACKAGE: &str = "com.google.android.gms";
+pub const MICROG_SIGNER: &str = "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165";
+
+/// Platform signature permissions microG holds because it requests them, as
+/// a privileged app of a device's system image does. Only the genuine one
+/// ([`is_microg`]). Nothing else belongs here without a decision.
+///
+/// - `UPDATE_APP_OPS_STATS`: noting and starting app ops for the apps it
+///   serves, which are the ones that use the location.
+const GRANTED_TO_MICROG: &[&str] = &["android.permission.UPDATE_APP_OPS_STATS"];
+
+/// Whether `rec` is microG: its name, signed by its certificate alone (the
+/// check that Google's certificate is presented by, ADR 0179).
+fn is_microg(rec: &PackageRecord) -> bool {
+    rec.package == MICROG_PACKAGE && rec.signing.signers == [MICROG_SIGNER]
+}
 
 /// The platform's permissions (`name level` lines).
 const PLATFORM: &str = include_str!("platform_permissions.txt");
@@ -132,6 +152,7 @@ impl Registry {
                 _ => {
                     level & FLAG_PRE23 != 0 && rec.target_sdk < RUNTIME_PERMISSIONS_SDK
                         || GRANTED_WITHOUT_SETTING.contains(&name)
+                        || GRANTED_TO_MICROG.contains(&name) && is_microg(rec)
                 }
             };
         }
@@ -366,6 +387,39 @@ mod tests {
         // Nor does being one of Andruna's system packages.
         r.system = true;
         assert!(!holds(&r, &none, "android.permission.DUMP"));
+    }
+
+    #[test]
+    fn only_the_genuine_microg_updates_app_ops() {
+        const OPS: &str = "android.permission.UPDATE_APP_OPS_STATS";
+        let none = Registry::default();
+        let gms = rec(
+            MICROG_PACKAGE,
+            MICROG_SIGNER,
+            &[OPS, "android.permission.DUMP"],
+        );
+        assert_eq!(granted(&gms, &none), [OPS]);
+        // Not requested: not held.
+        assert!(!holds(&rec(MICROG_PACKAGE, MICROG_SIGNER, &[]), &none, OPS));
+        // Its name with another signature, or with a second signer.
+        assert!(!holds(&rec(MICROG_PACKAGE, "aa", &[OPS]), &none, OPS));
+        let mut two = gms.clone();
+        two.signing.signers.push("aa".into());
+        assert!(!holds(&two, &none, OPS));
+        // Its certificate under another name, and any other app, also as a
+        // system package.
+        assert!(!holds(
+            &rec("org.example.app", MICROG_SIGNER, &[OPS]),
+            &none,
+            OPS
+        ));
+        let mut app = rec("org.example.app", "aa", &[OPS]);
+        assert!(!holds(&app, &none, OPS));
+        app.system = true;
+        assert!(!holds(&app, &none, OPS));
+        // A key that rotated from microG's is not microG's.
+        let after = rotated(rec(MICROG_PACKAGE, "aa", &[OPS]), MICROG_SIGNER, 0x17);
+        assert!(!holds(&after, &none, OPS));
     }
 
     #[test]

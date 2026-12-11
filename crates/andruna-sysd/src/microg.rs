@@ -314,6 +314,9 @@ mod tests {
     fn the_pin_is_complete() {
         let p = pin();
         assert!(is_hex(&p.signer, 64), "{}", p.signer);
+        // The permissions microG alone holds go by the same identity.
+        assert_eq!(p.signer, andruna_pkg::protection::MICROG_SIGNER);
+        assert_eq!(GMS, andruna_pkg::protection::MICROG_PACKAGE);
         assert!(
             p.release
                 .starts_with("https://github.com/microg/GmsCore/releases/download/")
