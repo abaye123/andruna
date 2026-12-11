@@ -233,6 +233,10 @@ pub struct StartOrigin<'a> {
     pub client_pid: Option<u32>,
 }
 
+/// The [`StartOrigin`] source of a start the system server asked for: it
+/// has the activity already.
+const PENDING_INTENT: &str = "pending_intent";
+
 impl<'a> StartOrigin<'a> {
     pub fn new(source: &'a str) -> Self {
         Self {
@@ -626,12 +630,12 @@ impl Supervisor {
             let _ = std::thread::Builder::new()
                 .name("pending-start".into())
                 .spawn(move || {
-                    if let Some(sup) = me.upgrade()
-                        && let Err(e) = sup.start_from(
-                            &package,
-                            Some(&activity),
-                            &StartOrigin::new("pending_intent"),
-                        )
+                    let Some(sup) = me.upgrade() else {
+                        return;
+                    };
+                    sup.windows.take_foreground();
+                    if let Err(e) =
+                        sup.start_from(&package, Some(&activity), &StartOrigin::new(PENDING_INTENT))
                     {
                         warn!(
                             "pending_intent_start_failed",
@@ -1150,6 +1154,15 @@ impl Supervisor {
                         if let Some(w) = sup.windows.window_of(&package) {
                             let _ = sup.windows.unplace_child_input(w, id);
                         }
+                    }
+                    framework::Request::Focus { package } => {
+                        sup.windows.take_foreground();
+                        let done = sup.windows.focus_package(&package);
+                        info!(
+                            "focus_task",
+                            package = package,
+                            focused = done == Some(true)
+                        );
                     }
                     framework::Request::TaskToBack { package } => {
                         let done = sup.windows.minimize_package(&package);
@@ -1784,9 +1797,8 @@ impl Supervisor {
             .map(|(name, _)| name.clone())
     }
 
-    /// Starts one activity of `package`. When the package already runs, its
-    /// window is focused; delivering the activity to a running app needs the
-    /// activity manager, which does not exist yet.
+    /// Starts one activity of `package`, also when the package already runs
+    /// (its window is then focused).
     pub fn start_activity(
         self: &Arc<Self>,
         package: &str,
@@ -1795,8 +1807,9 @@ impl Supervisor {
         self.start_from(package, Some(activity), &StartOrigin::new("api"))
     }
 
-    /// Starts `package`, or focuses it when it already runs. Returns the
-    /// host's process id and whether it was already running.
+    /// Starts `package`, or brings its task forward as it is when it already
+    /// runs. Returns the host's process id and whether it was already
+    /// running.
     pub fn start(self: &Arc<Self>, package: &str) -> Result<(u32, bool), Failure> {
         self.start_from(package, None, &StartOrigin::new("api"))
     }
@@ -1819,7 +1832,50 @@ impl Supervisor {
                 format!("`{a}` is not a valid activity name"),
             ));
         }
-        self.start_with(package, activity, false)
+        let (pid, already_running) = self.start_with(package, activity, false)?;
+        if already_running
+            && origin.source != PENDING_INTENT
+            && let Some(server) = self.system_server()
+            && let Err(e) = server.open_activity(package, activity)
+        {
+            warn!("open_activity_failed", package = package, error = e);
+        }
+        Ok((pid, already_running))
+    }
+
+    /// The user clicked the notification `id` with `tag` of `package`: the
+    /// system server sends its content intent, which starts the package or
+    /// brings it forward (ADR 0187). Without a system server the
+    /// notification's intent is gone with it and the package is opened.
+    /// Returns as [`Supervisor::start`]; the process id is 0 while the
+    /// package does not run yet.
+    pub fn click_notification(
+        self: &Arc<Self>,
+        package: &str,
+        id: i32,
+        tag: &str,
+        client_pid: Option<u32>,
+    ) -> Result<(u32, bool), Failure> {
+        if !is_valid_package_name(package) {
+            return Err(Failure::new(
+                ErrorCode::InvalidPackageName,
+                format!("`{package}` is not a valid package name"),
+            ));
+        }
+        if let Some(server) = self.system_server() {
+            match server.notification_clicked(package, id, tag) {
+                Ok(()) => {
+                    info!("notification_click", package = package, id = id);
+                    return Ok((self.host_pid(package).unwrap_or(0), true));
+                }
+                Err(e) => warn!("notification_click_failed", package = package, error = e),
+            }
+        }
+        self.start_from(
+            package,
+            None,
+            &StartOrigin::client("ClickNotification", client_pid),
+        )
     }
 
     /// Starts `package`'s process without a task window, for background

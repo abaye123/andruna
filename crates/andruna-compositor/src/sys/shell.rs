@@ -16,9 +16,9 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTa
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetIconInfo, GetWindowTextLengthW, GetWindowTextW, HICON, ICON_BIG, ICON_SMALL,
-    ICONINFO, IMAGE_ICON, IsIconic, LR_LOADFROMFILE, LoadImageW, SW_RESTORE, SendMessageW,
-    SetForegroundWindow, ShowWindow, WM_SETICON,
+    AllowSetForegroundWindow, DestroyIcon, GetIconInfo, GetWindowTextLengthW, GetWindowTextW,
+    HICON, ICON_BIG, ICON_SMALL, ICONINFO, IMAGE_ICON, IsIconic, LR_LOADFROMFILE, LoadImageW,
+    SW_RESTORE, SendMessageW, SetForegroundWindow, ShowWindow, WM_SETICON,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -165,6 +165,13 @@ pub fn focus(h: Hwnd) -> bool {
         }
         SetForegroundWindow(h.raw()).as_bool()
     }
+}
+
+/// Lets process `pid` take the foreground. False when this process may not
+/// take it itself.
+pub fn allow_foreground(pid: u32) -> bool {
+    // SAFETY: no memory preconditions.
+    unsafe { AllowSetForegroundWindow(pid) }.is_ok()
 }
 
 /// An icon handle, destroyed on drop.

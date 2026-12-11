@@ -59,6 +59,9 @@ struct Args {
     /// `--keep-data` with `--quiet --uninstall`.
     keep_data: bool,
     quiet: bool,
+    /// `--notification <id>[:<tag in hex>]`: the user clicked that
+    /// notification of the package (ADR 0187).
+    notification: Option<(i32, String)>,
     /// `--no-starting-window`: start the app without the starting window
     /// (sysd's task window shows its splash itself).
     no_starting_window: bool,
@@ -93,6 +96,7 @@ fn parse_args() -> Result<Args, Failure> {
     let mut uninstall = false;
     let mut keep_data = false;
     let mut quiet = false;
+    let mut notification = None;
     let mut no_starting_window = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -101,6 +105,13 @@ fn parse_args() -> Result<Args, Failure> {
             "--no-starting-window" => no_starting_window = true,
             "--uninstall" => uninstall = true,
             "--keep-data" => keep_data = true,
+            "--notification" => {
+                notification = Some(
+                    it.next()
+                        .and_then(|n| parse_notification(&n))
+                        .ok_or_else(|| Failure::new("usage", 1))?,
+                )
+            }
             "--instance" => instance = it.next().ok_or_else(|| Failure::new("usage", 1))?,
             "--root" => {
                 root = Some(PathBuf::from(
@@ -114,7 +125,7 @@ fn parse_args() -> Result<Args, Failure> {
     }
     let target: String = package.ok_or_else(|| Failure::new("usage", 1))?;
     let (package, activity) = split_target(&target);
-    if uninstall && activity.is_some() {
+    if uninstall && (activity.is_some() || notification.is_some()) {
         return Err(Failure::new("usage", 1));
     }
     Ok(Args {
@@ -125,8 +136,22 @@ fn parse_args() -> Result<Args, Failure> {
         uninstall,
         keep_data,
         quiet,
+        notification,
         no_starting_window,
     })
+}
+
+/// Splits `<id>[:<tag in hex>]`.
+fn parse_notification(s: &str) -> Option<(i32, String)> {
+    let (id, tag) = s.split_once(':').unwrap_or((s, ""));
+    if !tag.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = (0..tag.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(tag.get(i..i + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    Some((id.parse().ok()?, String::from_utf8(bytes).ok()?))
 }
 
 /// Splits `<package>[/<activity>]` (Android's component name form). An
@@ -266,6 +291,9 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
     // One retry covers a sysd that was exiting on idle while we connected.
     let mut attempt = 0;
     let mut with_window = handoff.is_some();
+    // With a starting window no sysd ran, so the notification's intent is
+    // gone and the app is opened.
+    let mut notification = args.notification.as_ref().filter(|_| !with_window);
     let (resp, mut client) = loop {
         attempt += 1;
         let mut client = connect(args, &endpoint)?;
@@ -280,6 +308,11 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
         }
         sys::allow_foreground(client.server_pid());
         let request = match (&args.activity, handoff.filter(|_| with_window)) {
+            _ if let Some((id, tag)) = notification => Request::ClickNotification {
+                package: args.package.clone(),
+                id: *id,
+                tag: tag.clone(),
+            },
             (activity, Some(h)) => Request::StartWithWindow {
                 package: args.package.clone(),
                 activity: activity.clone().unwrap_or_default(),
@@ -294,6 +327,14 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
             },
         };
         match client.request(&request) {
+            // A sysd older than notification clicks opens the app.
+            Ok(Response::Error {
+                code: ErrorCode::UnknownRequest,
+                ..
+            }) if notification.is_some() => {
+                notification = None;
+                attempt = 0;
+            }
             // A sysd older than the starting window (ADR 0165): its own
             // task window shows the splash.
             Ok(Response::Error {
@@ -546,6 +587,9 @@ fn main() {
         ];
         if let Some(a) = &args.activity {
             fields.push(("activity", a.clone()));
+        }
+        if let Some((id, _)) = &args.notification {
+            fields.push(("notification", id.to_string()));
         }
         if args.instance != DEFAULT_INSTANCE {
             fields.push(("instance", args.instance.clone()));

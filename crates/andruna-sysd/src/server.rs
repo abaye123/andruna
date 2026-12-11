@@ -333,6 +333,27 @@ impl Context {
                     }
                 }
             }
+            Request::ClickNotification { package, id, tag } => {
+                match self
+                    .supervisor
+                    .click_notification(&package, id, &tag, peer_pid)
+                {
+                    Ok((pid, already_running)) => Response::Started {
+                        pid,
+                        already_running,
+                    },
+                    Err(f) => {
+                        info!(
+                            "click_notification_refused",
+                            package = package,
+                            id = id,
+                            code = format!("{:?}", f.code),
+                            reason = f.message
+                        );
+                        Response::error(f.code, f.message)
+                    }
+                }
+            }
             Request::WaitTaskWindow {
                 package,
                 timeout_ms,
