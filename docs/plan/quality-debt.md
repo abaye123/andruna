@@ -998,19 +998,28 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: per-process counts from an ETW network trace in sysd, mapped to
   app uids, and a stored history for NetworkStatsManager.
   (java/services NetworkStatsService, p6-netstats)
-- **Windows to Android URIs** (ADR 0160, part B; spec D-17) - an app's
-  custom schemes (OAuth redirects, `whatsapp:`) are not registered with
-  Windows, so a sign-in that returns through a redirect URI opens in the
-  browser and never comes back. Proper: the HKCU registration with an
-  ownership value, andruna-launch delivering `ACTION_VIEW`, the user's
-  consent at install and per-scheme switches on the app page, removal on
-  uninstall. (crates/andruna-sysd, ui/manager, crates/andruna-launch,
-  p6-view-intent-browser)
+- **Links from Windows** (ADR 0199; spec D-17) - verified `https` App Links
+  do not return to their app: Windows sends a browser's `https` link only
+  to a packaged app that declares the host and that the site names. File
+  types of intent filters are not registered with Windows either (the other
+  half of D-17). A scheme another program gives up is noticed only at
+  sysd's next start or package change. Proper: file types with the same
+  consent; a watch on the registry keys of taken schemes; for `https`
+  nothing is known that does not see all of the user's browsing.
+  (crates/andruna-sysd/src/links.rs)
+- **Launch modes in one task** (ADR 0199, ADR 0088) - `onNewIntent` follows
+  the launch mode, `SINGLE_TOP` and `CLEAR_TOP`; `startActivity` ignores
+  `FLAG_ACTIVITY_CLEAR_TASK`, `REORDER_TO_FRONT` and `NO_HISTORY`, a
+  `NEW_TASK` start of what is the task's root creates it again, and
+  `singleInstance` and other task affinities have no task of their own.
+  Proper: with the task model of docs/plan/activity-process-model.md.
+  (java/services Tasks.java, ActivityTaskManagerService.java)
 - **Handoff details** (ADR 0160, part A) - other apps' `https` filters
   never win, as there is no domain verification (assetlinks.json);
   the calling activity is not paused while Windows' handler opens, so it
-  sees no onPause/onResume around a browser trip (AppAuth-style flows
-  that wait for onResume do not notice the return); a pending intent of a
+  sees no onPause/onResume around a browser trip (a sign-in the user gives
+  up in the browser is not noticed; one that returns with a link is, ADR
+  0199); a pending intent of a
   URI (a notification's content intent) is not handed off; the denylist
   is a fixed list. Proper: domain verification through sysd, pausing the
   activity while its window is in the background, the handoff in

@@ -1,7 +1,8 @@
 # 0160 - URI handoff between Android apps and Windows' handlers
 
 **Status:** proposed, 2026-12-03 (direction A implemented; direction B
-designed, not implemented)
+carried out by [ADR 0199](0199-links-from-windows-open-the-app.md), which
+has what changed)
 
 ## Context
 On a phone, a browser takes `ACTION_VIEW` of `http` and `https`, a mail
@@ -94,7 +95,7 @@ Windows' registered handler for its URI's scheme.
   the app in Windows' Default apps.
 - Removed on uninstall, and when the user turns the switch off; only
   keys with Andruna's ownership value for that package are removed.
-- Not implemented in this change (docs/plan/quality-debt.md).
+- Implemented later, with changes: ADR 0199.
 
 ## Consequences
 - Links, mail, `market:` and other schemes work in every app; apps that
@@ -102,6 +103,4 @@ Windows' registered handler for its URI's scheme.
 - An Andruna app can open any non-denied Windows handler the user has.
   The denylist is the boundary; handlers that misuse their arguments are
   the user's installed programs, as on Windows itself.
-- Until B ships, OAuth flows that return to the app through a custom
-  scheme redirect open in the browser but do not come back.
 - No domain verification: another app's `https` filter never wins.

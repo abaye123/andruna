@@ -83,6 +83,7 @@ as an ADR and listed here.
 | An app's process state (`getMyMemoryState`) is ranked from its activities and services as Android ranks them; exit reasons are the exits the system server saw since it started, `REASON_CRASH` after a reported crash, else `REASON_UNKNOWN` | Proposed ([ADR 0142](../decisions/0142-process-state-and-exit-reasons.md)) |
 | The primary shared storage volume is mounted at `/sdcard` with Android's standard directories, in each app's own data (not shared with other apps or Windows until D-19); all files access is Android's: `MANAGE_EXTERNAL_STORAGE` is not granted at install, and the app op is `MODE_ALLOWED` only after the user allows it in sysd's dialog, opened by the app's settings intent and kept per package | Proposed ([ADR 0146](../decisions/0146-shared-storage-in-the-app-data.md)) |
 | The user may set any app as installed from Google Play; a curated list sets some apps for every user; changes are reported automatically as disclosed in the terms | Decided by the maintainer, 2026-12-05 ([ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)) |
+| Links of an app's own URI schemes in a Windows browser open the app after the user agrees (a box at install that is on, a switch per app); only exported `BROWSABLE` activities, the URI alone; never a scheme of Windows or another program; verified `https` links stay in the browser | Proposed ([ADR 0199](../decisions/0199-links-from-windows-open-the-app.md)) |
 
 ### Installer of record set by the user
 
