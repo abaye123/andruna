@@ -106,10 +106,11 @@ public sealed class PasswordWindowTests
         using var manager = Process.Start(info)!;
         try
         {
+            using var trace = new Trace(manager.Id);
             Queue(1, new DialogBody.SignInOffer(200, 220, 420, 188, false, ["first@example.org", "second", "third"]));
             await Until(() => Shown(1), "the list was not shown");
             await Until(() => Native.ProcessOf(Native.WindowAt(400, 300)) == (uint)manager.Id,
-                () => "the list is not in front; " + Native.Windows(manager.Id));
+                () => "the list is not in front; " + trace + Native.Windows(manager.Id));
             var list = Native.WindowAt(400, 300);
             await StaysOnTop(list, manager.Id);
             Assert.Equal((200, 220, 420, 188), Native.RectOf(list));
@@ -130,7 +131,7 @@ public sealed class PasswordWindowTests
             Queue(2, new DialogBody.SavePassword("first@example.org", false));
             await Until(() => Shown(2), "the question was not shown");
             await Until(() => Native.ProcessOf(Native.WindowAt(1000 - 16 - 180, 100 + 48 + 60)) == (uint)manager.Id,
-                () => "the question is not in front; " + Native.Windows(manager.Id));
+                () => "the question is not in front; " + trace + Native.Windows(manager.Id));
             var question = Native.WindowAt(1000 - 16 - 180, 100 + 48 + 60);
             await StaysOnTop(question, manager.Id);
             Assert.Equal(app.Handle, Native.GetForegroundWindow());
@@ -169,6 +170,54 @@ public sealed class PasswordWindowTests
             }
 
             await Task.Delay(50);
+        }
+    }
+
+    /// <summary>What the manager's windows were, whenever it changed: said when the test fails.</summary>
+    private sealed class Trace : IDisposable
+    {
+        private readonly CancellationTokenSource _stop = new();
+        private readonly StringBuilder _said = new();
+        private readonly Thread _thread;
+
+        public Trace(int manager)
+        {
+            _thread = new Thread(() =>
+            {
+                var clock = Stopwatch.StartNew();
+                var last = string.Empty;
+                while (!_stop.IsCancellationRequested)
+                {
+                    var now = Native.StatesOf(manager);
+                    if (now != last)
+                    {
+                        last = now;
+                        lock (_said)
+                        {
+                            _said.Append($"\n  {clock.ElapsedMilliseconds} ms: {now}");
+                        }
+                    }
+
+                    Thread.Sleep(5);
+                }
+            })
+            { IsBackground = true };
+            _thread.Start();
+        }
+
+        public override string ToString()
+        {
+            lock (_said)
+            {
+                return $"history:{_said}\nwindows:";
+            }
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            _thread.Join();
+            _stop.Dispose();
         }
     }
 
@@ -351,6 +400,24 @@ public sealed class PasswordWindowTests
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmGetWindowAttribute(nint hwnd, uint attribute, out uint value, uint size);
+
+        /// <summary>The visible windows of a process: handle, extended style, place.</summary>
+        public static string StatesOf(int pid)
+        {
+            var s = new StringBuilder();
+            EnumWindows(
+                (h, _) =>
+                {
+                    if (ProcessOf(h) == (uint)pid && IsWindowVisible(h))
+                    {
+                        s.Append($"{h:x} ex={GetWindowLongPtrW(h, -20):x} {RectOf(h)}; ");
+                    }
+
+                    return true;
+                },
+                0);
+            return s.ToString();
+        }
 
         public static bool IsTopmost(nint hwnd) => (GetWindowLongPtrW(hwnd, -20) & 8) != 0;
 

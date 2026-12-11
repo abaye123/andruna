@@ -11,6 +11,7 @@ internal static class NativeWindow
 {
     private const int GwlExStyle = -20;
     private const long WsExLayoutRtl = 0x00400000;
+    private const long WsExTopmost = 0x00000008;
     private const long WsExToolWindow = 0x00000080;
     private const long WsExNoActivate = 0x08000000;
     private const uint AnyProcess = 0xFFFFFFFF;
@@ -61,8 +62,35 @@ internal static class NativeWindow
     {
         KeepOnTop(window);
         window.AppWindow.IsShownInSwitchers = false;
+        MakeToolWindow(Handle(window));
         window.AppWindow.Show(activateWindow: false);
         RaiseInactive(window);
+
+        // Something in the first moments of a window may take it off the
+        // top again; behind the app nobody sees it. Not for ever.
+        var hwnd = Handle(window);
+        var left = 20;
+        window.AppWindow.Changed += (_, e) =>
+        {
+            if (e.DidZOrderChange && !IsTopmost(hwnd) && left-- > 0)
+            {
+                window.DispatcherQueue.TryEnqueue(() => SetTopmost(hwnd));
+            }
+        };
+    }
+
+    private static bool IsTopmost(nint hwnd) => ((long)GetWindowLongPtrW(hwnd, GwlExStyle) & WsExTopmost) != 0;
+
+    // HWND_TOPMOST; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
+    private static void SetTopmost(nint hwnd) => SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
+
+    private static void MakeToolWindow(nint hwnd)
+    {
+        var style = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
+        if ((style & WsExToolWindow) == 0)
+        {
+            SetWindowLongPtrW(hwnd, GwlExStyle, (nint)(style | WsExToolWindow));
+        }
     }
 
     /// <summary>
@@ -74,14 +102,8 @@ internal static class NativeWindow
     public static void RaiseInactive(Window window)
     {
         var hwnd = Handle(window);
-        var style = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
-        if ((style & WsExToolWindow) == 0)
-        {
-            SetWindowLongPtrW(hwnd, GwlExStyle, (nint)(style | WsExToolWindow));
-        }
-
-        // HWND_TOPMOST; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
-        SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
+        MakeToolWindow(hwnd);
+        SetTopmost(hwnd);
     }
 
     /// <summary>
