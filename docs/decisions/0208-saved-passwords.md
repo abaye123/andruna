@@ -1,6 +1,6 @@
 # 0208 - Saved passwords
 
-**Status:** proposed, 2026-12-11
+**Status:** accepted, 2026-12-11 (stage 1 now; stages 2 and 3 are decided after it)
 
 ## Context
 Apps that do not keep the user signed in ask for the name and password each
