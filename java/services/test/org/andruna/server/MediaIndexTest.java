@@ -26,9 +26,14 @@ public final class MediaIndexTest {
         return r;
     }
 
-    /** Has the writer bring the file up to date. */
+    /** Has the file itself brought up to date: the test reads and changes it. */
     private static void written() {
-        check(StateWriter.SYSTEM.flush(30_000), "written");
+        try {
+            check(StateWriter.SYSTEM.flush(30_000)
+                    && StateWriter.SYSTEM.settler().await(60_000), "written");
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
     }
 
     public static void main(String[] args) throws IOException {
