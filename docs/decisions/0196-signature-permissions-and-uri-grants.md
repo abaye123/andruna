@@ -72,5 +72,8 @@ address and mode, with Android's lifetimes:
   question for the first two.
 - Two apps that declare the same permission with different certificates
   cannot both be installed, as on Android.
+- A process whose provider another process with work uses is not idle
+  (`ProviderConnections`), so an app does not lose a provider it reads
+  from; it ends once nobody uses it, as Android's cached processes do.
 - `uri_grants.rs` and `signature_permissions.rs` test both on the
   production path. What is left is in the quality debt.

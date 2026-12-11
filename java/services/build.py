@@ -237,6 +237,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.AppStoragePathsTest",
                ["org/andruna/server/AppStoragePaths.java"], None),
               ("org.andruna.server.TasksTest", ["org/andruna/server/Tasks.java"], None),
+              ("org.andruna.server.ProviderConnectionsTest",
+               ["org/andruna/server/ProviderConnections.java"], None),
               ("org.andruna.server.UriGrantTableTest", ["org/andruna/server/UriGrantTable.java"],
                "uri-grants"),
               ("org.andruna.server.AndroidIdsTest", ["org/andruna/server/AndroidIds.java"],

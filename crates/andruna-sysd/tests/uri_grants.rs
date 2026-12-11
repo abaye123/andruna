@@ -240,6 +240,21 @@ fn apps_reach_only_the_addresses_they_are_granted() {
         )),
         "{OWNER} was not started for its provider"
     );
+    // The client uses the provider for longer than an idle process lives:
+    // that is work of the owner's process. Once released, it ends.
+    let pid = supervisor.host_pid(OWNER).expect("the owner runs");
+    wait_for(
+        &log,
+        "grant-client: ",
+        &["later still list.txt", "later released"],
+    );
+    assert_eq!(supervisor.host_pid(OWNER), Some(pid));
+    assert!(
+        supervisor
+            .wait_exit(OWNER, pid, Duration::from_secs(75))
+            .is_some(),
+        "{OWNER} did not end once nobody used its provider"
+    );
 
     supervisor.shutdown();
     drop(_inputd);

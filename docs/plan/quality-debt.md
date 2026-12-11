@@ -1402,14 +1402,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   got it with. Proper: give it when the job is scheduled, with the job as
   the owner, and end it when the job is done. (ADR 0196)
   (java/services/src/org/andruna/server/JobSchedulerService.java)
-- **Clients of a content provider do not hold its process** - a process
-  that was started for its provider (or has no other work) ends after 30
-  seconds without broadcasts, services and jobs, also when another app
-  still uses the provider, which then gets Android's dead provider and, on
-  its next call, a new process. Providers of a second process of an app
-  (`android:process`) are never published. Proper: count provider
-  connections (`refContentProvider`, `removeContentProvider`) as work of
-  the process. (ADR 0196)
+- **Providers of a second process are not published** - an app has one
+  process here, so a provider declared for another one (`android:process`)
+  is not found by other apps. Proper: processes by name. (ADR 0196)
   (java/services/src/org/andruna/server/Providers.java)
 - **Overlay windows stay in the app's window, and nothing follows
   Settings.System** - a `TYPE_APPLICATION_OVERLAY` window shows only inside
