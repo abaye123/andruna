@@ -8,12 +8,14 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use andruna_ipc::broker::{MIME_DIR, PickAction, doc_flags};
 use andruna_ipc::{DialogBody, PickerMode, choice};
+use andruna_pkg::testkit::disk::HeldFile;
 use andruna_sysd::dialogs::Dialogs;
 use andruna_sysd::documents::{DocError, Documents};
+use andruna_sysd::file_writer::writer;
 
 const APP: &str = "com.example.notes";
 const OTHER: &str = "com.example.other";
@@ -30,6 +32,11 @@ fn service(root: &Path) -> (Arc<Dialogs>, Documents) {
     let d = Arc::new(Dialogs::new(Box::new(|_| true)));
     let docs = Documents::new(root.join("state"), d.clone());
     (d, docs)
+}
+
+/// Waits until the grants are in their file, as sysd does when it ends.
+fn written() {
+    assert!(writer().flush(Duration::from_secs(60)).is_empty());
 }
 
 /// Acts as the manager: takes the next dialog, checks it is a picker of
@@ -158,10 +165,12 @@ fn persisted_grants_survive_and_go_with_the_package() {
     assert!(p[0].read && p[0].write && p[0].persisted_ms > 0);
 
     // A new sysd keeps the persisted grant, and only it.
+    written();
     let (_, again) = service(&root);
     assert_eq!(again.persisted(APP), p);
     assert_eq!(read(&again, APP, &uri).unwrap(), "%PDF");
-    let state = fs::read_to_string(root.join("state").join("grants.tsv")).unwrap();
+    let file = root.join("state").join("grants.tsv");
+    let state = fs::read_to_string(&file).unwrap();
     assert!(state.contains(APP));
 
     again.persist(APP, &uri, false).unwrap();
@@ -169,8 +178,24 @@ fn persisted_grants_survive_and_go_with_the_package() {
     again.persist(APP, &uri, true).unwrap();
     again.forget_package(APP);
     assert!(matches!(read(&again, APP, &uri), Err(DocError::Denied)));
+    written();
     let (_, third) = service(&root);
     assert!(third.persisted(APP).is_empty());
+
+    // While the disk does not answer, apps persist, release and read grants.
+    let held = HeldFile::hold(&file).unwrap();
+    docs.persist(APP, &uri, false).unwrap();
+    assert!(held.wait_asked(Duration::from_secs(60)));
+    let t = Instant::now();
+    docs.persist(APP, &uri, true).unwrap();
+    assert_eq!(docs.persisted(APP).len(), 1);
+    assert_eq!(read(&docs, APP, &uri).unwrap(), "%PDF");
+    assert!(t.elapsed() < Duration::from_secs(5));
+    drop(held);
+    // The last change is the one that is kept.
+    written();
+    let (_, fourth) = service(&root);
+    assert_eq!(fourth.persisted(APP), docs.persisted(APP));
 }
 
 #[test]

@@ -82,10 +82,7 @@ fn switch_layout(typist: &Typist, inputd: Option<&InputServices>, hkl: isize) {
     if typist.driven {
         use andruna_compositor::input::kcm::{self, Mods};
         let kcm = kcm::generate(|scan, mods: Mods| ime::key_output(hkl, scan, mods));
-        inputd
-            .expect("andruna_inputd")
-            .set_layout(&kcm)
-            .expect("the layout's key character map");
+        inputd.expect("andruna_inputd").set_layout(&kcm);
     }
     // The input services load the new map on their own thread.
     std::thread::sleep(Duration::from_millis(500));

@@ -73,7 +73,7 @@ fn preset_size(h: win::Hwnd, preset: SizePreset) -> Size {
 }
 
 fn wait_file(path: &Path, want: &str) -> String {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(30);
     loop {
         let got = std::fs::read_to_string(path).unwrap_or_default();
         if got == want || Instant::now() > end {

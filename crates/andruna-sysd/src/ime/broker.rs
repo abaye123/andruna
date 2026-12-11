@@ -118,8 +118,8 @@ pub enum Outcome {
     /// `FromApp::ImeCommit` is still answered with `ToApp::ImeCommitted`,
     /// so the app's keys do not wait for it.
     Dropped(Refusal),
-    /// The layout is a loaded one and its key character map is the
-    /// current one now.
+    /// The layout is a loaded one and its key character map is the current
+    /// one now (or as soon as its file is written, ADR 0206).
     LayoutApplied,
     /// As [`Outcome::LayoutApplied`], and the map was the current one
     /// already.
@@ -569,7 +569,7 @@ impl ImeBroker {
     pub fn set_input_services(&self, services: Option<Arc<crate::input::InputServices>>) {
         self.set_backend(services.map(|s| Backend {
             channel: s.ime_channel().clone(),
-            set_layout: Arc::new(move |overlay: &str| s.set_layout(overlay)),
+            set_layout: Arc::new(move |overlay: &str| Ok(s.set_layout(overlay))),
         }));
     }
 
