@@ -42,7 +42,6 @@ static SYSD_LOG: OnceLock<PathBuf> = OnceLock::new();
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 pub struct Env {
-    pub root: PathBuf,
     log: PathBuf,
     base: usize,
     /// What starts an app's report in its log ("proc: ").
@@ -156,7 +155,6 @@ impl Env {
             .lines()
             .count();
         Some(Env {
-            root,
             log,
             base,
             prefix,
