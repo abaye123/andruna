@@ -87,16 +87,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final ArrayMap<String, Integer> mPublishers = new ArrayMap<>();
     private final IntentSenders mIntentSenders = new IntentSenders();
     /** The attached app processes, by package (one process per package). */
-    private final Map<String, Broadcasts.Proc> mProcs = new HashMap<>();
-    /**
-     * The attached processes that were sent bindApplication, by package:
-     * calls for receivers and services may follow (one-way calls to the
-     * same thread are delivered in order).
-     */
-    private final Map<String, Broadcasts.Proc> mBound = new HashMap<>();
-    /** Packages whose process sysd was asked to start without a window. */
+    private final Map<String, ProcessRecord> mProcs = new HashMap<>();
+    /** Packages whose process sysd was asked to start without a window; with mProcs held. */
     private final java.util.Set<String> mStarting = new java.util.HashSet<>();
-    /** How many starts of each package's process failed; with mBound held. */
+    /** How many starts of each package's process failed; with mProcs held. */
     private final Map<String, Integer> mStartFailures = new HashMap<>();
     /** Waits for the processes of services that are brought up. */
     private final java.util.concurrent.ExecutorService mServiceStarts =
@@ -150,28 +144,28 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mSettings = settings;
         mBroadcasts = new Broadcasts(packages, new Broadcasts.Processes() {
             @Override
-            public Broadcasts.Proc running(String packageName) {
+            public ProcessRecord running(String packageName) {
                 synchronized (mProcs) {
                     return mProcs.get(packageName);
                 }
             }
 
             @Override
-            public java.util.List<Broadcasts.Proc> all() {
+            public java.util.List<ProcessRecord> all() {
                 synchronized (mProcs) {
                     return new java.util.ArrayList<>(mProcs.values());
                 }
             }
 
             @Override
-            public Broadcasts.Proc bound(String packageName) {
-                synchronized (mBound) {
-                    return mBound.get(packageName);
+            public ProcessRecord bound(String packageName) {
+                synchronized (mProcs) {
+                    return boundProcess(packageName);
                 }
             }
 
             @Override
-            public Broadcasts.Proc start(String packageName, String reason, long timeoutMs) {
+            public ProcessRecord start(String packageName, String reason, long timeoutMs) {
                 return startProcess(packageName, reason, timeoutMs);
             }
 
@@ -332,7 +326,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             Slog.w(TAG, "pending intent " + intent + " of " + creator + ": no activity");
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
-        Broadcasts.Proc p;
+        ProcessRecord p;
         synchronized (mProcs) {
             p = mProcs.get(pkg);
         }
@@ -341,7 +335,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // one (windowOpened), or starts the package again with one.
             p = null;
         }
-        if (p != null && mAtm.startPending(p.app, info, p.pid, p.uid, intent)) {
+        if (p != null && mAtm.startPending(p.thread, info, p.pid, p.uid, intent)) {
             return ActivityManager.START_SUCCESS;
         }
         synchronized (mPendingStarts) {
@@ -359,10 +353,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * when sysd refuses the start or the process ends before it attaches
      * ({@link #startFailed}).
      */
-    Broadcasts.Proc startProcess(String pkg, String reason, long timeoutMs) {
+    ProcessRecord startProcess(String pkg, String reason, long timeoutMs) {
         long end = System.currentTimeMillis() + timeoutMs;
-        synchronized (mBound) {
-            Broadcasts.Proc p = mBound.get(pkg);
+        synchronized (mProcs) {
+            ProcessRecord p = boundProcess(pkg);
             if (p != null) {
                 return p;
             }
@@ -372,7 +366,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 Control.reply("start-process " + pkg + " " + reason);
             }
             try {
-                while ((p = mBound.get(pkg)) == null) {
+                while ((p = boundProcess(pkg)) == null) {
                     if (mStartFailures.getOrDefault(pkg, 0) != failures) {
                         return null;
                     }
@@ -384,7 +378,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                                 NAME + ".startProcess.timeout");
                         return null;
                     }
-                    mBound.wait(left);
+                    mProcs.wait(left);
                 }
                 return p;
             } catch (InterruptedException e) {
@@ -407,10 +401,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         synchronized (mPendingStarts) {
             mPendingStarts.remove(pkg);
         }
-        synchronized (mBound) {
+        synchronized (mProcs) {
             mStartFailures.merge(pkg, 1, Integer::sum);
-            mBound.notifyAll();
+            mProcs.notifyAll();
         }
+    }
+
+    /** The process of {@code pkg} that may get calls for receivers and services. Locked. */
+    private ProcessRecord boundProcess(String pkg) {
+        ProcessRecord p = mProcs.get(pkg);
+        return p != null && p.bound ? p : null;
     }
 
     /**
@@ -450,8 +450,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void proxyChanged(android.net.ProxyInfo info) {
         java.util.List<IApplicationThread> apps = new java.util.ArrayList<>();
         synchronized (mProcs) {
-            for (Broadcasts.Proc p : mProcs.values()) {
-                apps.add(p.app);
+            for (ProcessRecord p : mProcs.values()) {
+                apps.add(p.thread);
             }
         }
         for (IApplicationThread app : apps) {
@@ -474,12 +474,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * ActivityTaskManagerService.updateGlobalConfigurationLocked does.
      */
     public void systemLocalesChanged() {
-        java.util.List<Broadcasts.Proc> procs;
+        java.util.List<ProcessRecord> procs;
         synchronized (mProcs) {
             procs = new java.util.ArrayList<>(mProcs.values());
         }
-        for (Broadcasts.Proc p : procs) {
-            mAtm.updateProcessConfiguration(p.app, LocaleManagerService.globalConfiguration(
+        for (ProcessRecord p : procs) {
+            mAtm.updateProcessConfiguration(p.thread, LocaleManagerService.globalConfiguration(
                     mControl.displayFor(p.packageName), p.packageName));
             mAtm.onAppLocalesChanged(p.packageName);
         }
@@ -505,10 +505,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 android.os.Process.SYSTEM_UID, "android");
     }
 
-    private Broadcasts.Proc procOf(IApplicationThread caller, String callerPackage, int uid) {
+    private ProcessRecord procOf(IApplicationThread caller, String callerPackage, int uid) {
         synchronized (mProcs) {
-            for (Broadcasts.Proc p : mProcs.values()) {
-                if (caller != null && p.app.asBinder() == caller.asBinder()) {
+            for (ProcessRecord p : mProcs.values()) {
+                if (caller != null && p.thread.asBinder() == caller.asBinder()) {
                     return p;
                 }
             }
@@ -608,8 +608,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private String senderPackage(IApplicationThread caller, int uid) {
         if (caller != null) {
             synchronized (mProcs) {
-                for (Broadcasts.Proc p : mProcs.values()) {
-                    if (p.app.asBinder() == caller.asBinder()) {
+                for (ProcessRecord p : mProcs.values()) {
+                    if (p.thread.asBinder() == caller.asBinder()) {
                         return p.packageName;
                     }
                 }
@@ -664,7 +664,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             synchronized (mBinding) {
                 mBinding.put(startSeq, l.packageName);
             }
-            Broadcasts.Proc proc = new Broadcasts.Proc(l.packageName, app, pid, uid);
+            ProcessRecord proc = new ProcessRecord(l.packageName, ai.processName,
+                    uid, pid, app);
             Optional<String> opened;
             synchronized (mProcs) {
                 mProcs.put(l.packageName, proc);
@@ -724,11 +725,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 mAtm.launch(app, target, pid, uid);
             }
             if (mAppServices != null) {
-                mAppServices.attached(l.packageName, uid, pid, app);
+                mAppServices.attached(proc);
             }
-            synchronized (mBound) {
-                mBound.put(l.packageName, proc);
-                mBound.notifyAll();
+            synchronized (mProcs) {
+                proc.bound = true;
+                mProcs.notifyAll();
             }
         } finally {
             Binder.restoreCallingIdentity(ident);
@@ -741,7 +742,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * it is launched there, once the process attached.
      */
     void windowOpened(String pkg, int pid, String activity) {
-        Broadcasts.Proc p;
+        ProcessRecord p;
         synchronized (mProcs) {
             p = mProcs.get(pkg);
             if (p == null || p.pid != pid) {
@@ -759,7 +760,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
-    private void showIn(Broadcasts.Proc p, String activity) {
+    private void showIn(ProcessRecord p, String activity) {
         String pkg = p.packageName;
         ComponentName cn = mPackages.resolve(pkg, activity);
         ActivityInfo info = cn != null ? mPackages.activityInfo(cn, 0) : null;
@@ -778,19 +779,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         Slog.i(TAG, "process " + p.pid + " of " + pkg + " has a window for "
                 + cn.flattenToShortString());
         if (started != null && started.getComponent().equals(cn)) {
-            mAtm.startPending(p.app, info, p.pid, p.uid, started);
+            mAtm.startPending(p.thread, info, p.pid, p.uid, started);
         } else {
-            mAtm.launch(p.app, info, p.pid, p.uid);
+            mAtm.launch(p.thread, info, p.pid, p.uid);
         }
     }
 
-    private void processDied(Broadcasts.Proc proc) {
+    private void processDied(ProcessRecord proc) {
         synchronized (mProcs) {
             mProcs.remove(proc.packageName, proc);
             mOpened.remove(proc.pid);
-        }
-        synchronized (mBound) {
-            mBound.remove(proc.packageName, proc);
         }
         mBackground.died(proc.packageName, proc.pid);
         mAtm.processDied(proc.pid);
@@ -832,7 +830,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * waits for a new process.
      */
     void endPackage(String packageName) {
-        Broadcasts.Proc p = process(packageName);
+        ProcessRecord p = process(packageName);
         if (p != null) {
             killProcess(packageName, p.pid, "package-changed",
                     ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
@@ -860,7 +858,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     /** The importance of the app process {@code pid}, as its own target SDK sees it. */
     int importanceOf(int pid) {
-        Broadcasts.Proc proc = procOf(pid);
+        ProcessRecord proc = procOf(pid);
         ApplicationInfo ai = proc != null ? mPackages.applicationInfo(proc.packageName, 0) : null;
         return importanceOf(pid, ai != null ? ai.targetSdkVersion : 0);
     }
@@ -870,9 +868,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 processState(pid), targetSdk);
     }
 
-    private Broadcasts.Proc procOf(int pid) {
+    private ProcessRecord procOf(int pid) {
         synchronized (mProcs) {
-            for (Broadcasts.Proc p : mProcs.values()) {
+            for (ProcessRecord p : mProcs.values()) {
                 if (p.pid == pid) {
                     return p;
                 }
@@ -894,7 +892,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             throw new IllegalArgumentException("outState is null");
         }
         int pid = Binder.getCallingPid();
-        Broadcasts.Proc proc = procOf(pid);
+        ProcessRecord proc = procOf(pid);
         if (proc == null) {
             return;
         }
@@ -925,7 +923,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public List<ActivityManager.RunningAppProcessInfo> getRunningAppProcesses() {
         int pid = Binder.getCallingPid();
-        Broadcasts.Proc proc = procOf(pid);
+        ProcessRecord proc = procOf(pid);
         List<ActivityManager.RunningAppProcessInfo> list = new java.util.ArrayList<>();
         if (proc == null) {
             return list;
@@ -1054,7 +1052,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     /** The attached process of {@code packageName}, or null. */
-    public Broadcasts.Proc process(String packageName) {
+    public ProcessRecord process(String packageName) {
         synchronized (mProcs) {
             return mProcs.get(packageName);
         }

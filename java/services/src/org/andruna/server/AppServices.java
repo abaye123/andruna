@@ -1,7 +1,6 @@
 package org.andruna.server;
 
 import android.app.ActivityManager;
-import android.app.IApplicationThread;
 import android.app.IServiceConnection;
 import android.content.ComponentName;
 import android.content.Context;
@@ -55,33 +54,15 @@ import java.util.function.Consumer;
 public final class AppServices {
     private static final String TAG = "AndrunaAppServices";
 
-    /** An attached app process. */
-    public static final class Process {
-        public final String packageName;
-        public final int uid;
-        public final int pid;
-        public final IApplicationThread thread;
-        /** Why it ended, when sysd said so before its binder died. */
-        private String cause;
-        private boolean dead;
-
-        Process(String packageName, int uid, int pid, IApplicationThread thread) {
-            this.packageName = packageName;
-            this.uid = uid;
-            this.pid = pid;
-            this.thread = thread;
-        }
-    }
-
     /** One binding of a service by the system: its record token, the bind token, the intent. */
     public static final class Binding {
         public final IBinder token = new Binder();
         public final IBinder bindToken = new Binder();
         public final Intent intent;
-        public final Process process;
+        public final ProcessRecord process;
         final Consumer<IBinder> onBound;
 
-        Binding(Intent intent, Process process, Consumer<IBinder> onBound) {
+        Binding(Intent intent, ProcessRecord process, Consumer<IBinder> onBound) {
             this.intent = intent;
             this.process = process;
             this.onBound = onBound;
@@ -94,16 +75,16 @@ public final class AppServices {
         final ComponentName component;
         final ServiceInfo info;
         /** Its process; null while the process is being started (pending). */
-        Process process;
+        ProcessRecord process;
         /** The process it ran in last, while it waits for its restart. */
-        Process ended;
+        ProcessRecord ended;
         boolean created;
         /** Its starts, and whether it comes back when its process ends. */
         final ServiceRestart<Intent> starts = new ServiceRestart<>();
         /** The bound intents, by filter equality (IntentBindRecord). */
         final Map<Intent.FilterComparison, IntentBind> binds = new HashMap<>();
 
-        Instance(ComponentName component, ServiceInfo info, Process process) {
+        Instance(ComponentName component, ServiceInfo info, ProcessRecord process) {
             this.component = component;
             this.info = info;
             this.process = process;
@@ -172,17 +153,17 @@ public final class AppServices {
     }
 
     private final Packages mPackages;
-    private final Map<String, Process> mProcesses = new HashMap<>();
+    private final Map<String, ProcessRecord> mProcesses = new HashMap<>();
     private final Map<IBinder, Binding> mBindings = new HashMap<>();
     private final Map<ComponentName, Instance> mInstances = new HashMap<>();
     /** The app connections, by the connection's binder. */
     private final Map<IBinder, List<Connection>> mConnections = new HashMap<>();
-    private final java.util.List<Consumer<Process>> mAttachListeners =
+    private final java.util.List<Consumer<ProcessRecord>> mAttachListeners =
             new java.util.ArrayList<>();
     private long mBindSeq;
     private final ServiceRestart.Crashes mCrashes = new ServiceRestart.Crashes();
     /** Ended processes whose services wait for a restart: sysd has not said why they ended. */
-    private final List<Process> mUnexplained = new ArrayList<>();
+    private final List<ProcessRecord> mUnexplained = new ArrayList<>();
     private static final int MAX_UNEXPLAINED = 16;
     /** Has the process of a package started for its pending services. */
     private volatile Consumer<String> mStarter = pkg -> {};
@@ -203,7 +184,7 @@ public final class AppServices {
     }
 
     /** Called when {@code r} attaches or one of its processes ends. */
-    public synchronized void addAttachListener(Consumer<Process> listener) {
+    public synchronized void addAttachListener(Consumer<ProcessRecord> listener) {
         mAttachListeners.add(listener);
     }
 
@@ -211,11 +192,11 @@ public final class AppServices {
      * An app process attached (ActivityManagerService.attachApplication,
      * after bindApplication): its pending services are brought up.
      */
-    public void attached(String packageName, int uid, int pid, IApplicationThread thread) {
-        Process p = new Process(packageName, uid, pid, thread);
-        java.util.List<Consumer<Process>> listeners;
+    public void attached(ProcessRecord p) {
+        String packageName = p.packageName;
+        java.util.List<Consumer<ProcessRecord>> listeners;
         List<Call> calls = new ArrayList<>();
-        Process old = process(packageName);
+        ProcessRecord old = process(packageName);
         if (old != null) {
             // Its binder's death was not told yet.
             died(old);
@@ -235,18 +216,18 @@ public final class AppServices {
             }
         }
         try {
-            thread.asBinder().linkToDeath(() -> died(p), 0);
+            p.thread.asBinder().linkToDeath(() -> died(p), 0);
         } catch (RemoteException e) {
             died(p);
             return;
         }
         call(null, calls);
-        for (Consumer<Process> l : listeners) {
+        for (Consumer<ProcessRecord> l : listeners) {
             l.accept(p);
         }
     }
 
-    private void died(Process p) {
+    private void died(ProcessRecord p) {
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
             if (p.dead) {
@@ -286,7 +267,7 @@ public final class AppServices {
     }
 
     /** What sysd's {@code word} means for the services of {@code p}; counts crashes. Locked. */
-    private ServiceRestart.Cause causeOf(Process p, String word) {
+    private ServiceRestart.Cause causeOf(ProcessRecord p, String word) {
         ServiceRestart.Cause c = ServiceRestart.Cause.of(word);
         if (c == ServiceRestart.Cause.CRASHED
                 && mCrashes.again(p.packageName, SystemClock.uptimeMillis())) {
@@ -300,7 +281,7 @@ public final class AppServices {
      * {@code inst}'s process {@code p} ended for {@code cause}: it is
      * pending until its restart, or dropped (false). Locked.
      */
-    private boolean restartLocked(Instance inst, Process p, ServiceRestart.Cause cause,
+    private boolean restartLocked(Instance inst, ProcessRecord p, ServiceRestart.Cause cause,
             List<Call> calls) {
         inst.process = null;
         if (!inst.created) {
@@ -328,7 +309,7 @@ public final class AppServices {
     }
 
     /** {@code inst}'s restart after the end of {@code p} is due. */
-    private void restart(Instance inst, Process p) {
+    private void restart(Instance inst, ProcessRecord p) {
         synchronized (this) {
             if (mInstances.get(inst.component) != inst || inst.process != null
                     || inst.ended != p) {
@@ -346,13 +327,13 @@ public final class AppServices {
     void exited(String packageName, int pid, String word) {
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
-            Process p = mProcesses.get(packageName);
+            ProcessRecord p = mProcesses.get(packageName);
             if (p != null && p.pid == pid) {
                 p.cause = word;
                 return;
             }
             p = null;
-            for (Process u : mUnexplained) {
+            for (ProcessRecord u : mUnexplained) {
                 if (u.pid == pid && u.packageName.equals(packageName)) {
                     p = u;
                 }
@@ -404,7 +385,7 @@ public final class AppServices {
     }
 
     /** The running process of {@code packageName}, or null. */
-    public synchronized Process process(String packageName) {
+    public synchronized ProcessRecord process(String packageName) {
         return mProcesses.get(packageName);
     }
 
@@ -416,7 +397,7 @@ public final class AppServices {
      */
     public Binding bind(ComponentName component, Intent intent, Consumer<IBinder> onBound)
             throws RemoteException {
-        Process p = process(component.getPackageName());
+        ProcessRecord p = process(component.getPackageName());
         ServiceInfo info = mPackages.serviceInfo(component, 0);
         if (p == null || info == null) {
             return null;
@@ -464,7 +445,7 @@ public final class AppServices {
      * The instance of {@code component}, made when there is none: in
      * {@code p}, or pending when {@code p} is null. Locked.
      */
-    private Instance instanceFor(ComponentName component, ServiceInfo info, Process p) {
+    private Instance instanceFor(ComponentName component, ServiceInfo info, ProcessRecord p) {
         Instance inst = mInstances.get(component);
         if (inst == null || (inst.process != null && inst.process != p)) {
             inst = new Instance(component, info, p);
@@ -501,7 +482,7 @@ public final class AppServices {
      * Locked; the calls go to {@code out}. Nothing while it is pending.
      */
     private void bringUp(Instance inst, List<Call> out) {
-        Process p = inst.process;
+        ProcessRecord p = inst.process;
         if (p == null) {
             return;
         }
@@ -523,7 +504,7 @@ public final class AppServices {
 
     /** Delivers the starts that wait (scheduleServiceArgs). Locked. */
     private static void deliverStarts(Instance inst, List<Call> out) {
-        Process p = inst.process;
+        ProcessRecord p = inst.process;
         for (ServiceRestart.Start<Intent> s : inst.starts.deliver()) {
             int flags = s.flags();
             out.add(() -> p.thread.scheduleServiceArgs(inst.token,
@@ -548,7 +529,7 @@ public final class AppServices {
 
     /** Asks the service to bind {@code b} (requestServiceBindingLocked). Locked. */
     private void requestBind(Instance inst, IntentBind b, boolean rebind, List<Call> out) {
-        Process p = inst.process;
+        ProcessRecord p = inst.process;
         if (p == null || !inst.created || b.connections.isEmpty() || (b.requested && !rebind)) {
             return;
         }
@@ -573,7 +554,7 @@ public final class AppServices {
             return;
         }
         mInstances.remove(inst.component);
-        Process p = inst.process;
+        ProcessRecord p = inst.process;
         for (IntentBind b : inst.binds.values()) {
             for (Connection c : b.connections) {
                 forgetConnection(c);
@@ -719,7 +700,7 @@ public final class AppServices {
      * the process that ended (or null), whose services get no call and are
      * looked after by {@link #died}. Locked.
      */
-    private void unbindLocked(List<Connection> l, Process dead, List<Call> calls) {
+    private void unbindLocked(List<Connection> l, ProcessRecord dead, List<Call> calls) {
         if (l == null) {
             return;
         }
@@ -733,7 +714,7 @@ public final class AppServices {
             if (b.connections.isEmpty() && b.hasBound && inst.created) {
                 b.hasBound = false;
                 b.doRebind = false;
-                Process p = inst.process;
+                ProcessRecord p = inst.process;
                 calls.add(() -> p.thread.scheduleUnbindService(inst.token, b.bindToken,
                         b.intent));
             }
