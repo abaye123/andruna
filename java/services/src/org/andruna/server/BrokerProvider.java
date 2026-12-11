@@ -310,7 +310,9 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
 
     @Override
     public ICancellationSignal createCancellationSignal() {
-        return null;
+        // Never null: ContentProviderNative sends its binder. Queries here
+        // are short, so a cancelled one just finishes.
+        return android.os.CancellationSignal.createTransport();
     }
 
     @Override

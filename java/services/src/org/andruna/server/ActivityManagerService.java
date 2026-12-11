@@ -832,6 +832,22 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     /**
+     * One record for each of {@code pids}, as Android always answers. The
+     * figures are 0, what Android gives for a process it does not report:
+     * Windows does not let this process read the memory of an app's
+     * (docs/plan/quality-debt.md). An app reads its own with
+     * {@code Debug.getMemoryInfo} or {@code /proc/self/status}.
+     */
+    @Override
+    public android.os.Debug.MemoryInfo[] getProcessMemoryInfo(int[] pids) {
+        android.os.Debug.MemoryInfo[] infos = new android.os.Debug.MemoryInfo[pids.length];
+        for (int i = 0; i < infos.length; i++) {
+            infos[i] = new android.os.Debug.MemoryInfo();
+        }
+        return infos;
+    }
+
+    /**
      * The PC's memory, as ActivityManager.MemoryInfo describes a device's:
      * total and available physical memory from the kernel's sysinfo
      * (andruna-lx answers it from Windows' GlobalMemoryStatusEx). Android's

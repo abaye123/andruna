@@ -60,6 +60,7 @@ public final class SystemServer {
         ContentService content = new ContentService();
         s.put(ContentService.NAME, content);
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
+        s.put(StorageStatsService.NAME, new StorageStatsService());
         ConnectivityService connectivity = new ConnectivityService(control);
         s.put(ConnectivityService.NAME, connectivity);
         // Windows' PAC resolution for PacProxySelector (ADR 0148).
