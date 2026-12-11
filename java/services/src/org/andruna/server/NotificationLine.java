@@ -48,6 +48,7 @@ final class NotificationLine {
                 extras.getInt(Notification.EXTRA_PROGRESS_MAX),
                 extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE));
         p.alertOnce = (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0;
+        p.actions.addAll(NotificationActions.offered(n));
         return NotificationCodec.notifyLine(p);
     }
 }

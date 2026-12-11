@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use andruna_ipc::{Client, Endpoint, Request, Response};
@@ -410,7 +410,54 @@ fn rejects_bad_command_lines_without_starting_sysd() {
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "{bad}: {}", stderr(&out));
     }
+    for bad in [
+        &["--action", "1:a"][..],
+        &["--notification", "1", "--action", "1"],
+        &["--notification", "1", "--action", "256:a"],
+        &["--notification", "1", "--action", "1:x"],
+        &["--notification", "1", "--reply-stdin"],
+    ] {
+        let out = env.command("com.example.demo").args(bad).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{bad:?}: {}", stderr(&out));
+    }
     assert!(env.client().is_none());
+}
+
+/// A press on a button without a system server that knows its notification
+/// opens the app too, and the typed text is in no log.
+#[test]
+fn a_press_on_an_old_notification_opens_the_app() {
+    let mut env = Env::new("press");
+    if !env.install_app("com.example.demo", &["wait"]) {
+        return;
+    }
+    let press = |text: &[u8]| {
+        use std::io::Write;
+        let mut child = env
+            .command("com.example.demo")
+            .args(["--notification", "7", "--action", "0:ab", "--reply-stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A launcher that refuses may be gone before it read all.
+        let _ = child.stdin.take().unwrap().write_all(text);
+        child.wait_with_output().unwrap()
+    };
+    for _ in 0..2 {
+        let out = press("typed-secret \u{5d0}".as_bytes());
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(env.status().hosts, 1);
+    }
+    for bad in [&b"\xff"[..], &vec![b'x'; andruna_ipc::MAX_REPLY + 1]] {
+        assert_eq!(press(bad).status.code(), Some(1));
+    }
+    let read = |f: &str| fs::read_to_string(env.root.join("logs").join(f)).unwrap_or_default();
+    let (sysd, launch) = (read("sysd.log"), read("launch.log"));
+    assert!(sysd.contains("source=PressNotificationAction"), "{sysd}");
+    assert!(launch.contains("notification_action=0"), "{launch}");
+    assert!(!sysd.contains("secret") && !launch.contains("secret"));
 }
 
 /// A click on a notification without a system server that knows it opens

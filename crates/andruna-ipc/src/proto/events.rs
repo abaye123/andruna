@@ -75,6 +75,27 @@ pub struct Notification {
     /// An update of this notification does not alert again
     /// (`FLAG_ONLY_ALERT_ONCE`).
     pub alert_once: bool,
+    /// Its buttons, in the order to show them (ADR 0207); at most
+    /// [`MAX_NOTIFICATION_ACTIONS`].
+    pub actions: Vec<NotificationAction>,
+}
+
+/// Most buttons a notification has: Windows shows no more.
+pub const MAX_NOTIFICATION_ACTIONS: usize = 5;
+
+/// A button of a notification. A press on it goes back with
+/// [`Request::PressNotificationAction`](super::Request::PressNotificationAction).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationAction {
+    /// Its place in the app's list of actions.
+    pub index: u8,
+    /// Tells it from another action an update of the notification puts at
+    /// the same place.
+    pub key: u32,
+    pub title: String,
+    /// The label of the text the user types for it, which may be empty;
+    /// `None` for an action that takes none.
+    pub reply: Option<String>,
 }
 
 /// A notification's progress bar.
@@ -197,6 +218,15 @@ pub(super) fn write_event(w: &mut Writer, e: &Event) {
                 Some(Progress::PerMille(p)) => p.min(1000),
             });
             body.u8(u8::from(n.alert_once));
+            let actions = &n.actions[..n.actions.len().min(MAX_NOTIFICATION_ACTIONS)];
+            body.u8(actions.len() as u8);
+            for a in actions {
+                body.u8(a.index);
+                body.u32(a.key);
+                body.str(&a.title);
+                body.u8(u8::from(a.reply.is_some()));
+                body.str(a.reply.as_deref().unwrap_or_default());
+            }
             event_type::NOTIFICATION_POSTED
         }
         EventKind::NotificationRemoved { package, id, tag } => {
@@ -261,6 +291,7 @@ pub(super) fn read_events(r: &mut Reader<'_>) -> Result<Vec<Event>, DecodeError>
                     picture: Vec::new(),
                     progress: None,
                     alert_once: false,
+                    actions: Vec::new(),
                 };
                 if !b.0.is_empty() {
                     n.importance = b.u8()?;
@@ -276,6 +307,18 @@ pub(super) fn read_events(r: &mut Reader<'_>) -> Result<Vec<Event>, DecodeError>
                         _ => None,
                     };
                     n.alert_once = b.bool()?;
+                }
+                if !b.0.is_empty() {
+                    for _ in 0..b.u8()? {
+                        let (index, key, title) = (b.u8()?, b.u32()?, b.str()?);
+                        let (typed, label) = (b.bool()?, b.str()?);
+                        n.actions.push(NotificationAction {
+                            index,
+                            key,
+                            title,
+                            reply: typed.then_some(label),
+                        });
+                    }
                 }
                 EventKind::NotificationPosted(n)
             }
@@ -335,6 +378,7 @@ mod tests {
         assert_eq!(n.importance, DEFAULT_IMPORTANCE);
         assert!(n.activity.is_empty() && n.icon_png.is_empty());
         assert!(n.picture.is_empty() && n.progress.is_none() && !n.alert_once);
+        assert!(n.actions.is_empty());
         assert_eq!(n.title, "title");
     }
 
@@ -357,6 +401,20 @@ mod tests {
                     picture: vec![0xFF, 0xD8, 0xFF],
                     progress: Some(Progress::Busy),
                     alert_once: true,
+                    actions: vec![
+                        NotificationAction {
+                            index: 0,
+                            key: 0xFFFF_0001,
+                            title: "Reply".into(),
+                            reply: Some(String::new()),
+                        },
+                        NotificationAction {
+                            index: 4,
+                            key: 2,
+                            title: "Mark read".into(),
+                            reply: None,
+                        },
+                    ],
                 }),
             },
             Event {

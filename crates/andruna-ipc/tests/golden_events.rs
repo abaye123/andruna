@@ -6,7 +6,8 @@
 //! golden_events` rewrites it after an intended change.
 
 use andruna_ipc::{
-    ErrorCode, Event, EventKind, MissingFunction, Notification, Progress, Request, Response,
+    ErrorCode, Event, EventKind, MissingFunction, Notification, NotificationAction, Progress,
+    Request, Response,
 };
 
 fn requests() -> Vec<(&'static str, u32, Request)> {
@@ -92,6 +93,20 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                             picture: vec![0xFF, 0xD8, 0xFF, 0xE0],
                             progress: Some(Progress::PerMille(425)),
                             alert_once: true,
+                            actions: vec![
+                                NotificationAction {
+                                    index: 0,
+                                    key: 0xFFFF_0001,
+                                    title: "Reply".into(),
+                                    reply: Some("Message \u{5d3}\u{5e0}\u{5d4}".into()),
+                                },
+                                NotificationAction {
+                                    index: 2,
+                                    key: 7,
+                                    title: "Mark read".into(),
+                                    reply: None,
+                                },
+                            ],
                         }),
                     },
                     Event {

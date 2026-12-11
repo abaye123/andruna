@@ -3,7 +3,7 @@
 The tiny executable behind Start menu shortcuts and notification clicks:
 
 ```
-andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] [--notification <id>[:<tag hex>]] <package>[/<activity>]
+andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] [--notification <id>[:<tag hex>] [--action <index>:<key hex> [--reply-stdin]]] <package>[/<activity>]
 ```
 
 - `<package>` starts the package's launcher activity, or brings its window
@@ -16,6 +16,10 @@ andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] [--notification 
 - `--notification` says the user clicked that notification of the package
   (`ClickNotification`): its content intent is sent. When no sysd runs, the
   notification's intent is gone and the app is opened.
+- `--action` with it says the user pressed that button of it
+  (`PressNotificationAction`, ADR 0207). With `--reply-stdin` the text they
+  typed is the standard input, UTF-8, at most 32 KiB: a command line can be
+  read by other programs.
 
 Steps:
 

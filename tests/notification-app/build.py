@@ -1,6 +1,7 @@
 """Builds notify.apk from src/ with tests/headless-activity/build.py's steps
 (aapt2, javac, d8, zipalign, apksigner with a key made for the run). The
-APK is committed so crates/andruna-sysd/tests/notification.rs needs no SDK;
+APK is committed so the tests notification.rs and
+notification_actions.rs of crates/andruna-sysd need no SDK;
 rerun this script only to change the app.
 
 usage: python tests/notification-app/build.py

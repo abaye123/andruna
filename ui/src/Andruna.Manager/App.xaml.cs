@@ -35,6 +35,7 @@ public partial class App : Application
     private volatile bool _bridgeRunning;
     private volatile bool _dialogsRunning;
     private ToastPresenter? _toasts;
+    private volatile NotificationBridge? _bridge;
     private static volatile bool _windowOpen;
 
     public App(AppActivationArguments activation)
@@ -147,7 +148,7 @@ public partial class App : Application
         _runningMutex = new Mutex(false, $@"Local\Andruna.Manager.{SysdEndpoint.CurrentUserSid().Value}{DebugOverrides.InstanceSuffix}");
 
         _toasts = new ToastPresenter(Language);
-        _toasts.Invoked += (_, arguments) => _dispatcher.TryEnqueue(() => OpenFromNotification(arguments));
+        _toasts.Invoked += (_, n) => _dispatcher.TryEnqueue(() => OpenFromNotification(n));
         AppInstance.GetCurrent().Activated += (_, a) => _dispatcher.TryEnqueue(() => HandleActivation(a, redirected: true));
 
         // Before the window: its pages show the updater's state.
@@ -213,7 +214,7 @@ public partial class App : Application
         switch (activation.Kind)
         {
             case ExtendedActivationKind.AppNotification when activation.Data is AppNotificationActivatedEventArgs n:
-                OpenFromNotification(n.Argument);
+                OpenFromNotification(n);
                 EnsureBridge();
                 ExitIfIdle();
                 break;
@@ -278,8 +279,20 @@ public partial class App : Application
     }
 
     /// <summary>A notification click: the notification's content intent, or the app (ADR 0187).</summary>
-    private void OpenFromNotification(string arguments)
+    private void OpenFromNotification(AppNotificationActivatedEventArgs activation)
     {
+        var arguments = activation.Argument;
+        if (NotificationBridge.PressedAction(arguments, new Dictionary<string, string>(activation.UserInput)) is { } press)
+        {
+            _bridge?.Restore(press);
+            if (press.Complete && !Launcher.TryPress(press, out _))
+            {
+                Show(new LaunchRequest("app", press.Package));
+            }
+
+            return;
+        }
+
         if (NotificationBridge.TargetToOpen(arguments) is var (package, notification)
             && !(notification is null
                 ? Launcher.TryOpen(package, null, out _)
@@ -308,6 +321,7 @@ public partial class App : Application
         var labels = new LabelCache(PipeName, Language);
         var crashes = new CrashPresenter(_dispatcher);
         var sink = new NotificationBridge(_toasts!, crashes, labels.LabelOf, Loc.Strings);
+        _bridge = sink;
 
         var waiter = NewEventsClient();
         var reporter = NewEventsClient();
@@ -348,6 +362,7 @@ public partial class App : Application
             finally
             {
                 client.Dispose();
+                _bridge = null;
                 _bridgeRunning = false;
                 _dispatcher.TryEnqueue(ExitIfIdle);
             }

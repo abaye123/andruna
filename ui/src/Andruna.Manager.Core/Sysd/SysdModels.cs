@@ -208,6 +208,34 @@ public sealed record PictureImage(byte[] Bytes)
 /// <summary>A notification's progress bar: the part done (0 to 1), or null for work of unknown length.</summary>
 public sealed record NotificationProgress(double? Value);
 
+/// <summary>
+/// A button of a notification (ADR 0207): its <paramref name="Index"/> in
+/// the app's list and the <paramref name="Key"/> that tells it from another
+/// action there, which a press names; <paramref name="Reply"/> is the label
+/// of the text the user types for it, null for none.
+/// </summary>
+public sealed record NotificationAction(byte Index, uint Key, string Title, string? Reply = null);
+
+/// <summary>A list compared by content, for records.</summary>
+public sealed class ValueList<T>(params T[] items) : IReadOnlyList<T>, IEquatable<ValueList<T>>
+{
+    public static ValueList<T> Empty { get; } = new();
+
+    public int Count => items.Length;
+
+    public T this[int index] => items[index];
+
+    public bool Equals(ValueList<T>? other) => other is not null && this.SequenceEqual(other);
+
+    public override bool Equals(object? obj) => Equals(obj as ValueList<T>);
+
+    public override int GetHashCode() => items.Length;
+
+    public IEnumerator<T> GetEnumerator() => ((IEnumerable<T>)items).GetEnumerator();
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
 /// <summary>An event from the sysd event stream (0x8010).</summary>
 public abstract record SysdEvent(ulong Seq, ulong TimeMs)
 {
@@ -218,7 +246,7 @@ public abstract record SysdEvent(ulong Seq, ulong TimeMs)
     /// launcher activity), <paramref name="Icon"/> the logo drawn from its icons,
     /// <paramref name="SubText"/> what the app shows beside its name, and
     /// <paramref name="AlertOnce"/> whether an update stays quiet (ADR 0096,
-    /// 0200).
+    /// 0200). <see cref="Actions"/> are its buttons.
     /// </summary>
     public sealed record NotificationPosted(ulong Seq, ulong TimeMs, string Package, int Id, string Tag, string Channel, string Title, string Text,
         byte Importance = NotificationPosted.DefaultImportance, string Activity = "", PngImage? Icon = null,
@@ -226,6 +254,8 @@ public abstract record SysdEvent(ulong Seq, ulong TimeMs)
         : SysdEvent(Seq, TimeMs)
     {
         public const byte DefaultImportance = 3;
+
+        public ValueList<NotificationAction> Actions { get; init; } = ValueList<NotificationAction>.Empty;
     }
 
     /// <summary>An app cancelled a notification (type 2).</summary>

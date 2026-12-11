@@ -94,6 +94,7 @@ fn app_notifications_are_published_and_outlive_the_system_server() {
             picture: Vec::new(),
             progress: None,
             alert_once: false,
+            actions: Vec::new(),
         }
     );
     // The PNG is one red pixel: an icon with colors is shown as it is.

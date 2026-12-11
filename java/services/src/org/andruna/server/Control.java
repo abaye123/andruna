@@ -31,6 +31,7 @@ import java.util.Map;
  * close-request &lt;package&gt; &lt;task&gt;
  * start-activity &lt;package&gt; &lt;activity|-&gt; user
  * notification-click &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt;
+ * notification-action &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt; &lt;index&gt; &lt;key&gt; locked|unlocked &lt;text in hex|-&gt;
  * packages-known   every installed package was told (at the start)
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
@@ -41,7 +42,9 @@ import java.util.Map;
  *
  * <p>{@code start-activity}: the user started a package that runs, whose
  * window sysd brought forward. {@code notification-click}: the user clicked
- * a notification; its content intent says what starts. The system server
+ * a notification; its content intent says what starts.
+ * {@code notification-action}: the user pressed one of its buttons, with
+ * the text typed for it (ADR 0207). The system server
  * asks for windows with {@code focus <package> <task>} (bring it forward)
  * and {@code start <package> <activity>} (start the process, for
  * activities that wait for it).
@@ -843,12 +846,22 @@ public final class Control {
         if (w.length > 0 && w[0].equals("notification-click")) {
             return applyNotificationClick(w);
         }
+        if (w.length > 0 && w[0].equals("notification-action")) {
+            return applyNotificationAction(w);
+        }
         return applyLocked(w);
     }
 
-    /** Hears which notification the user clicked. */
+    /** Hears what the user did with a notification. */
     interface ClickListener {
         void clicked(String packageName, int id, String tag);
+
+        /**
+         * The button of the action {@code index}, shown under {@code key},
+         * was pressed; {@code text} is what the user typed for it, or null.
+         */
+        void pressed(String packageName, int id, String tag, int index, int key, String text,
+                boolean locked);
     }
 
     private volatile ClickListener mClicks;
@@ -866,14 +879,44 @@ public final class Control {
         String tag;
         try {
             id = Integer.parseInt(w[2]);
-            tag = w[3].equals("-") ? null : new String(
-                    java.util.HexFormat.of().parseHex(w[3]), StandardCharsets.UTF_8);
+            tag = unhex(w[3]);
         } catch (IllegalArgumentException e) {
             return false;
         }
         // Not on this thread: what starts may ask sysd, whose lines it reads.
         new Thread(() -> l.clicked(w[1], id, tag), "andruna-notification-click").start();
         return true;
+    }
+
+    private boolean applyNotificationAction(String[] w) {
+        ClickListener l = mClicks;
+        if (w.length != 8 || l == null
+                || !(w[6].equals("locked") || w[6].equals("unlocked"))) {
+            return false;
+        }
+        int id;
+        int index;
+        int key;
+        String tag;
+        String text;
+        try {
+            id = Integer.parseInt(w[2]);
+            tag = unhex(w[3]);
+            index = Integer.parseInt(w[4]);
+            key = Integer.parseUnsignedInt(w[5], 16);
+            text = unhex(w[7]);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        new Thread(() -> l.pressed(w[1], id, tag, index, key, text, w[6].equals("locked")),
+                "andruna-notification-action").start();
+        return true;
+    }
+
+    /** A free-text word of a line: UTF-8 in hex, null for "-". */
+    private static String unhex(String word) {
+        return word.equals("-") ? null : new String(
+                java.util.HexFormat.of().parseHex(word), StandardCharsets.UTF_8);
     }
 
     private boolean applyWindowState(String[] w) {

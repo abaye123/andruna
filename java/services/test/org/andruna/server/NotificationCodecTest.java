@@ -60,6 +60,15 @@ public final class NotificationCodecTest {
         busy.largeIcon = NotificationCodec.imageIcon(PNG, false);
         busy.progress = "busy";
         m.put("notify.busy", NotificationCodec.notifyLine(busy));
+        NotificationCodec.Posted actions = new NotificationCodec.Posted(
+                "com.example.chat", 8, "", "messages", 3, null, "Dana", "hi");
+        actions.actions.add(new NotificationCodec.Action(0, "Reply", "Message Dana"));
+        actions.actions.add(new NotificationCodec.Action(2, "סמן כנקרא", null));
+        actions.actions.add(new NotificationCodec.Action(255, "Note", ""));
+        actions.actions.add(new NotificationCodec.Action(3, "a".repeat(255) + "é", null));
+        actions.actions.add(new NotificationCodec.Action(4, "<&\">;=", null));
+        actions.actions.add(new NotificationCodec.Action(5, "Beyond Windows' five", null));
+        m.put("notify.actions", NotificationCodec.notifyLine(actions));
         m.put("notify.cut", NotificationCodec.notifyLine(new NotificationCodec.Posted(
                 "org.example.app", 1, null, "c", 0, null, "x".repeat(1023) + "é", "y")));
         m.put("unnotify.plain", NotificationCodec.unnotifyLine("com.example.chat", 7, ""));
@@ -100,6 +109,11 @@ public final class NotificationCodecTest {
         // The cut title ends before the two-byte character at the limit.
         String cut = cases.get("notify.cut").split(" ")[7];
         check(cut.length() == 2 * 1023, "title cut at a character boundary");
+        // An update that puts another action at the same place changes its key.
+        int key = new NotificationCodec.Action(0, "Reply", "").key;
+        check(key == new NotificationCodec.Action(1, "Reply", "").key, "the key is the action's");
+        check(key != new NotificationCodec.Action(0, "Reply", null).key, "with and without text");
+        check(key != new NotificationCodec.Action(0, "Delete", "").key, "another title");
         check(NotificationCodec.isPackageName("com.example.chat"), "package name");
         check(!NotificationCodec.isPackageName("com..x"), "empty segment");
         check(!NotificationCodec.isPackageName("com.ex ample"), "space");

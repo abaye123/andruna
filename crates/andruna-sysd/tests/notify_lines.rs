@@ -3,7 +3,7 @@
 //! java/services/test/org/andruna/server/NotificationCodecTest.java with
 //! the same cases), parsed by sysd's control channel reader.
 
-use andruna_ipc::{Notification, Progress};
+use andruna_ipc::{Notification, NotificationAction, Progress};
 use andruna_sysd::framework::{REPLY_PREFIX, Reply, parse_reply};
 use andruna_sysd::notifications::{IconSource, Posted};
 
@@ -37,6 +37,7 @@ fn golden_lines() {
             "notify.full",
             "notify.bare",
             "notify.busy",
+            "notify.actions",
             "notify.cut",
             "unnotify.plain",
             "unnotify.tag",
@@ -64,6 +65,7 @@ fn golden_lines() {
                         picture: PNG.to_vec(),
                         progress: Some(Progress::PerMille(425)),
                         alert_once: true,
+                        actions: Vec::new(),
                     },
                     small: Some(IconSource::Resource {
                         package: "com.example.chat".into(),
@@ -93,6 +95,7 @@ fn golden_lines() {
                         picture: Vec::new(),
                         progress: None,
                         alert_once: false,
+                        actions: Vec::new(),
                     },
                     small: None,
                     large: None,
@@ -115,6 +118,41 @@ fn golden_lines() {
                         bytes: PNG.to_vec(),
                         adaptive: false
                     })
+                );
+            }
+            "notify.actions" => {
+                let Reply::Notify(p) = r else { panic!("{r:?}") };
+                let got: Vec<(u8, &str, Option<&str>)> = p
+                    .notification
+                    .actions
+                    .iter()
+                    .map(|a| (a.index, a.title.as_str(), a.reply.as_deref()))
+                    .collect();
+                let long = "a".repeat(255);
+                assert_eq!(
+                    got,
+                    [
+                        (0, "Reply", Some("Message Dana")),
+                        (
+                            2,
+                            "\u{5e1}\u{5de}\u{5df} \u{5db}\u{5e0}\u{5e7}\u{5e8}\u{5d0}",
+                            None
+                        ),
+                        (255, "Note", Some("")),
+                        (3, long.as_str(), None),
+                        (4, "<&\">;=", None),
+                    ]
+                );
+                // Java's hash of the title: the key only has to come back
+                // as it went.
+                assert_eq!(
+                    p.notification.actions[4],
+                    NotificationAction {
+                        index: 4,
+                        key: p.notification.actions[4].key,
+                        title: "<&\">;=".into(),
+                        reply: None,
+                    }
                 );
             }
             "notify.cut" => {
