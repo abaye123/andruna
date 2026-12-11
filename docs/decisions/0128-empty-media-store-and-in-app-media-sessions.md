@@ -113,10 +113,10 @@ The addresses of items are what apps store in their own databases. They
 died with the system server, though the files stayed.
 
 - The items are in `media-index.txt` in the system server's data
-  (`MediaIndex`): each change appends a line, and the file is written anew
-  when it is read and has many replaced lines. A line cut short by the end
-  of the process is ignored.
-- An id is never given again, so a kept address never means another item.
+  (`MediaIndex`), written by the services' writer (ADR 0204).
+- An id is never given again, so a kept address never means another item:
+  each run begins 1000 ids after the last one on disk, for the ids given
+  before a kill whose items were not written yet.
 - An item whose file the app deleted itself goes when its address is
   queried, or with the first query after a restart. A list does not look at
   every file: each look is a call to sysd.

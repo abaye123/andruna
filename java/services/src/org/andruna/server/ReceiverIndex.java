@@ -1,10 +1,7 @@
 package org.andruna.server;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -46,7 +43,7 @@ final class ReceiverIndex {
         }
     }
 
-    private final File mFile;
+    private final StateFile mFile;
     private final Source mSource;
     private final Map<String, Entry> mEntries;
     /** The packages whose stamp was compared since the start or their last change. */
@@ -55,9 +52,9 @@ final class ReceiverIndex {
 
     /** The index kept in {@code file}; null keeps it in memory only. */
     ReceiverIndex(File file, Source source) {
-        mFile = file;
+        mFile = new StateFile(file);
         mSource = source;
-        mEntries = load(file);
+        mEntries = load(mFile);
     }
 
     /**
@@ -95,12 +92,15 @@ final class ReceiverIndex {
         }
     }
 
-    /** Writes the file when something changed since the last time. */
-    synchronized void save() throws IOException {
-        if (mFile == null || !mDirty) {
-            return;
+    /** Has the file written when something changed since the last time. */
+    synchronized void save() {
+        if (mDirty) {
+            mDirty = false;
+            mFile.write(this::bytes);
         }
-        mDirty = false;
+    }
+
+    private synchronized byte[] bytes() {
         StringBuilder b = new StringBuilder(HEADER).append('\n');
         new TreeMap<>(mEntries).forEach((name, e) -> {
             b.append(name).append('\t').append(e.stamp);
@@ -112,49 +112,27 @@ final class ReceiverIndex {
             b.append('\n');
         });
         b.append(END).append('\n');
-        File dir = mFile.getParentFile();
-        if (dir != null) {
-            dir.mkdirs();
-        }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (FileOutputStream f = new FileOutputStream(tmp)) {
-            f.write(b.toString().getBytes(StandardCharsets.UTF_8));
-            f.getFD().sync();
-        }
-        if (!tmp.renameTo(mFile)) {
-            // Windows-backed directories refuse a rename over a file. A
-            // missing file only costs reading the packages again.
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return b.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private static Map<String, Entry> load(File file) {
+    private static Map<String, Entry> load(StateFile file) {
         Map<String, Entry> out = new HashMap<>();
-        if (file == null || !file.isFile()) {
+        String[] lines = file.readLines();
+        // The end line has its line break.
+        int end = lines != null ? lines.length - 2 : 0;
+        if (end < 1 || !lines[0].equals(HEADER) || !lines[end].equals(END)) {
             return out;
         }
-        try {
-            String[] lines = new String(Files.readAllBytes(file.toPath()),
-                    StandardCharsets.UTF_8).split("\n");
-            if (!lines[0].equals(HEADER) || !lines[lines.length - 1].equals(END)) {
-                return out;
+        for (int i = 1; i < end; i++) {
+            String[] w = lines[i].split("\t");
+            if (w.length < 2) {
+                return new HashMap<>();
             }
-            for (int i = 1; i < lines.length - 1; i++) {
-                String[] w = lines[i].split("\t");
-                if (w.length < 2) {
-                    return new HashMap<>();
-                }
-                Set<String> actions = new HashSet<>();
-                for (int a = 2; a < w.length; a++) {
-                    actions.add(w[a]);
-                }
-                out.put(w[0], new Entry(w[1], actions));
+            Set<String> actions = new HashSet<>();
+            for (int a = 2; a < w.length; a++) {
+                actions.add(w[a]);
             }
-        } catch (IOException e) {
-            return new HashMap<>();
+            out.put(w[0], new Entry(w[1], actions));
         }
         return out;
     }

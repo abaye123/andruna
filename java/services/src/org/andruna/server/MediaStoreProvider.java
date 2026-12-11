@@ -369,14 +369,14 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
                 r.dirty = false;
                 if (r.size != size) {
                     r.size = size;
-                    keep(r);
+                    mRows.put(r);
                 }
             }
             return true;
         } catch (FileNotFoundException e) {
             synchronized (mRows) {
                 if (!r.pending) {
-                    drop(r);
+                    mRows.remove(r.id);
                     return false;
                 }
             }
@@ -387,39 +387,10 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         }
     }
 
-    /** Keeps the item as it is now. */
-    private void keep(Row r) {
-        synchronized (mRows) {
-            try {
-                mRows.put(r);
-            } catch (IOException e) {
-                // It is there until the system server ends.
-                android.util.Log.w(TAG, "cannot keep item " + r.id + ": " + e);
-            }
-        }
-    }
-
-    private void drop(Row r) {
-        synchronized (mRows) {
-            try {
-                mRows.remove(r.id);
-            } catch (IOException e) {
-                android.util.Log.w(TAG, "cannot remove item " + r.id + ": " + e);
-            }
-        }
-    }
-
     /** A package listener: {@code pkg} was removed or its data cleared, its files with it. */
     Map<String, Integer> forgetPackage(String pkg) {
-        synchronized (mRows) {
-            int n = 0;
-            try {
-                n = mRows.forget(pkg);
-            } catch (IOException e) {
-                android.util.Log.w(TAG, "cannot forget the items of " + pkg + ": " + e);
-            }
-            return n > 0 ? Map.of("media-items", n) : Map.of();
-        }
+        int n = mRows.forget(pkg);
+        return n > 0 ? Map.of("media-items", n) : Map.of();
     }
 
     private static void deleteFile(BrokerCodec.Caller c, String path) {
@@ -749,7 +720,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             row.size = size;
             row.dirty = false;
             row.dateModified = now();
-            keep(row);
+            mRows.put(row);
         }
         Uri item = uriOf(MediaStore.VOLUME_EXTERNAL_PRIMARY, coll, row.id);
         notify(item);
@@ -838,7 +809,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             for (String k : v.keySet()) {
                 extra(row, k, v);
             }
-            keep(row);
+            mRows.put(row);
         }
         // The file exists from the insert, as on Android.
         long size = legacy != null ? sizeOf(c, row.path()) : -1;
@@ -846,7 +817,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             try (ParcelFileDescriptor pfd = open(c, row.path(), legacy != null ? "rw" : "w")) {
                 size = 0;
             } catch (IOException | RuntimeException e) {
-                drop(row);
+                mRows.remove(row.id);
                 throw new IllegalStateException("Failed to create " + row.path() + ": "
                         + e.getMessage(), e);
             }
@@ -854,7 +825,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         synchronized (mRows) {
             if (row.size != size) {
                 row.size = size;
-                keep(row);
+                mRows.put(row);
             }
         }
         Uri item = uriOf(t.volume, t.collection, row.id);
@@ -915,7 +886,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         }
         BrokerCodec.Caller c = caller(as);
         for (Row r : rows) {
-            drop(r);
+            mRows.remove(r.id);
             deleteFile(c, r.path());
         }
         notify(uri);
@@ -965,7 +936,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
                     }
                 }
                 r.dateModified = now();
-                keep(r);
+                mRows.put(r);
             }
             if (wasPending && !r.pending) {
                 // Published: the file is final, as MediaProvider rescans it.

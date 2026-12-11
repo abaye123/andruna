@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.andruna.tasks">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:label="Tasks" android:hasCode="true"
         android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
         <activity android:name=".SplashActivity" android:exported="true">
@@ -15,6 +16,9 @@
         <activity android:name=".OverlayActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".SlowActivity" />
+        <activity android:name=".ThreadActivity" android:launchMode="singleTop" />
         <service android:name=".TickService" />
+        <provider android:name=".NotesProvider" android:authorities="org.andruna.tasks.notes"
+            android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

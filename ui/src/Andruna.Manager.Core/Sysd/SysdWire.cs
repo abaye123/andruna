@@ -71,8 +71,8 @@ public static class SysdWire
         public const ushort SetInstallerSource = 0x0071;
         public const ushort GetAppLinks = 0x0090;
         public const ushort SetAppLinks = 0x0091;
-        public const ushort GetPermissions = 0x00A0;
-        public const ushort SetPermission = 0x00A1;
+        public const ushort GetPermissions = 0x00B0;
+        public const ushort SetPermission = 0x00B1;
 
         // 0x0080..=0x008F: the Google account and the Google services tier (ADR 0181).
         public const ushort GetGoogleAccount = 0x0080;
@@ -107,7 +107,7 @@ public static class SysdWire
         public const ushort InstallCancelNoted = 0x8062;
         public const ushort InstallerSource = 0x8070;
         public const ushort AppLinks = 0x8090;
-        public const ushort Permissions = 0x80A0;
+        public const ushort Permissions = 0x80B0;
         public const ushort GoogleAccount = 0x8080;
         public const ushort Error = 0x80FF;
     }
@@ -1033,7 +1033,7 @@ public abstract record SysdResponse
     /// <summary>GetAppLinks's and SetAppLinks's answer (0x8090).</summary>
     public sealed record AppLinks(AppLinksInfo Value) : SysdResponse;
 
-    /// <summary>GetPermissions's and SetPermission's answer (0x80A0).</summary>
+    /// <summary>GetPermissions's and SetPermission's answer (0x80B0).</summary>
     public sealed record Permissions(IReadOnlyList<PermissionSetting> Value) : SysdResponse
     {
         public bool Equals(Permissions? other) => other is not null && Value.SequenceEqual(other.Value);

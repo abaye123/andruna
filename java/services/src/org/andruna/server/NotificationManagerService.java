@@ -30,7 +30,6 @@ import android.util.Slog;
 
 import org.andruna.server.gen.UnsupportedINotificationManager;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -44,8 +43,8 @@ import java.util.function.Function;
  * {@code notification}: an app's notifications become Windows
  * notifications (ADR 0096). Each posted notification is written on sysd's
  * control channel ({@link NotificationCodec}); sysd publishes it to its event
- * stream and the manager shows it (ADR 0033). A click opens the app at the
- * activity its content intent starts ({@link IntentSenders}).
+ * stream and the manager shows it (ADR 0033). A click sends its content
+ * intent ({@link #clicked}).
  *
  * <p>Implemented: enqueueNotificationWithTag, cancelNotificationWithTag,
  * cancelAllNotifications, getAppActiveNotifications, getActiveNotifications
@@ -79,12 +78,9 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     private final IntentSenders mIntentSenders;
     private final Coverage mCoverage;
 
-    /** How long changes are collected before they are written. */
-    private static final long SAVE_DELAY_MS = 200;
 
     private final Map<String, NotificationState.App> mApps = new HashMap<>();
     private NotificationStore mStore = new NotificationStore(null);
-    private boolean mSaving;
 
     /**
      * Writes the lines to sysd in the order of the calls, off the Binder
@@ -92,12 +88,6 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
      * later.
      */
     private final ScheduledExecutorService mWork = thread("AndrunaNotifications");
-    /**
-     * Writes the kept state. A thread of its own: a busy disk can hold a
-     * synced write for many seconds, and neither a notification nor the
-     * control channel waits for that.
-     */
-    private final ScheduledExecutorService mSaver = thread("AndrunaNotificationStore");
     private final ToastQueue mToasts =
             new ToastQueue((ms, task) -> mWork.schedule(task, ms, TimeUnit.MILLISECONDS));
     private NotificationImages mImages = new NotificationImages(authority -> null);
@@ -144,12 +134,13 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         });
     }
 
-    /** The kept state changed: it is written soon. Called with the lock held. */
+    /** The kept state changed: it is written soon. */
     private void changed() {
-        if (!mSaving) {
-            mSaving = true;
-            mSaver.schedule(this::save, SAVE_DELAY_MS, TimeUnit.MILLISECONDS);
-        }
+        mStore.save(this::kept);
+    }
+
+    private synchronized Map<String, NotificationStore.App> kept() {
+        return NotificationState.keep(mApps);
     }
 
     private static ScheduledExecutorService thread(String name) {
@@ -158,20 +149,6 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
             t.setDaemon(true);
             return t;
         });
-    }
-
-    /** On {@link #mSaver}. */
-    private void save() {
-        Map<String, NotificationStore.App> now;
-        synchronized (this) {
-            mSaving = false;
-            now = NotificationState.keep(mApps);
-        }
-        try {
-            mStore.save(now);
-        } catch (IOException e) {
-            Slog.e(TAG, "the notification channels are not kept", e);
-        }
     }
 
     /** Windows shows the notification no more. */
@@ -227,6 +204,54 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     private static boolean granted(int uid) {
         return Permissions.check(Manifest.permission.POST_NOTIFICATIONS, uid)
                 == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Opens an app whose notification does not say what to start. */
+    interface Apps {
+        /** The user clicked a notification of the app {@code uid}. */
+        void touched(int uid);
+
+        void open(String packageName);
+    }
+
+    private volatile Apps mOpener;
+
+    void setApps(Apps apps) {
+        mOpener = apps;
+    }
+
+    /**
+     * The user clicked the notification {@code id} with {@code tag}: its
+     * content intent is sent for the user, and with
+     * {@code FLAG_AUTO_CANCEL} it goes. One without a content intent, or
+     * posted before this system server started, opens its app.
+     */
+    void clicked(String pkg, int id, String tag) {
+        StatusBarNotification sbn;
+        synchronized (this) {
+            NotificationState.App app = app(pkg);
+            sbn = app.active.get(NotificationState.key(tag, id));
+            if (sbn != null && (sbn.getNotification().flags & Notification.FLAG_AUTO_CANCEL) != 0
+                    && app.cancel(tag, id)) {
+                remove(pkg, tag, id);
+                changed();
+            }
+        }
+        Apps apps = mOpener;
+        PendingIntent pi = sbn != null ? sbn.getNotification().contentIntent : null;
+        IntentSenders.Sender s = pi != null ? IntentSenders.of(pi.getTarget()) : null;
+        int r = android.app.ActivityManager.START_CANCELED;
+        if (s != null) {
+            apps.touched(sbn.getUid());
+            IntentSenders.Caller user = new IntentSenders.Caller(android.os.Process.SYSTEM_UID);
+            user.user = true;
+            r = s.dispatch(0, null, null, null, null, user);
+        }
+        Slog.i(TAG, pkg + ": click on notification " + id + (s != null ? ": sent (" + r + ")"
+                : sbn != null ? " without an intent" : ", which is not known"));
+        if (r < 0) {
+            apps.open(pkg);
+        }
     }
 
     // --- posting -----------------------------------------------------------------
@@ -337,7 +362,7 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
             shown = app.cancelAll(null);
             remove(pkg, shown);
         }
-        mSaver.execute(this::save);
+        changed();
         return Map.of("notifications", shown.size(), "channels", channels);
     }
 
@@ -350,7 +375,7 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
                 }
             }
         }
-        mSaver.execute(this::save);
+        changed();
         return Map.of();
     }
 

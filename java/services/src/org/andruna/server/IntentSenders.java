@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.Process;
 import android.os.RemoteException;
 import android.util.Slog;
 
@@ -43,8 +44,8 @@ public final class IntentSenders {
         int broadcast(Sender s, Intent intent, String resolvedType, IIntentReceiver resultTo,
                 String requiredPermission);
 
-        /** Starts the activity {@code intent} names, in the creator's package. */
-        int startActivity(Sender s, Intent intent);
+        /** Starts the activities {@code intents}, the last one on top, as the creator. */
+        int startActivities(Sender s, Intent[] intents, String resolvedType, Caller by);
 
         /**
          * Starts the service {@code intent} names, as the pending intent's
@@ -55,6 +56,24 @@ public final class IntentSenders {
 
     public void setTargets(Targets t) {
         mTargets = t;
+    }
+
+    /** Who sends a pending intent, and what it wants of the activity. */
+    public static final class Caller {
+        /** Its uid. */
+        final int uid;
+        /** The user did, with a click on a notification. */
+        boolean user;
+        /** {@code startIntentSenderForResult}: the activity, and the flags to change. */
+        IBinder resultTo;
+        String resultWho;
+        int requestCode = -1;
+        int flagsMask;
+        int flagsValues;
+
+        Caller(int uid) {
+            this.uid = uid;
+        }
     }
 
     /** One pending intent. */
@@ -77,9 +96,17 @@ public final class IntentSenders {
             mIntents = intents;
         }
 
-        /** The last intent (the one the pending intent starts). */
+        /** The last intent (the one on top of those the pending intent starts). */
         public synchronized Intent intent() {
             return mIntents.length > 0 ? new Intent(mIntents[mIntents.length - 1]) : null;
+        }
+
+        private synchronized Intent[] intents() {
+            Intent[] out = new Intent[mIntents.length];
+            for (int i = 0; i < out.length; i++) {
+                out[i] = new Intent(mIntents[i]);
+            }
+            return out;
         }
 
         public synchronized boolean canceled() {
@@ -105,16 +132,25 @@ public final class IntentSenders {
         @Override
         public void send(int code, Intent intent, String resolvedType, IBinder whitelistToken,
                 IIntentReceiver finishedReceiver, String requiredPermission, Bundle options) {
-            dispatch(code, intent, resolvedType, finishedReceiver, requiredPermission);
+            dispatch(code, intent, resolvedType, finishedReceiver, requiredPermission,
+                    new Caller(Binder.getCallingUid()));
+        }
+
+        /** Sends it for a service of the system (an alarm, a location). */
+        public int dispatch(int code, Intent fillIn, String resolvedType,
+                IIntentReceiver finishedReceiver, String requiredPermission) {
+            return dispatch(code, fillIn, resolvedType, finishedReceiver, requiredPermission,
+                    new Caller(Process.SYSTEM_UID));
         }
 
         /**
-         * Sends this pending intent with the fill-in {@code fillIn}; returns
-         * what PendingIntent.send turns into its exception
-         * ({@link ActivityManager#START_CANCELED} for a cancelled one).
+         * {@code by} sends this pending intent with the fill-in
+         * {@code fillIn}; returns what PendingIntent.send turns into its
+         * exception ({@link ActivityManager#START_CANCELED} for a cancelled
+         * one).
          */
-        public int dispatch(int code, Intent fillIn, String resolvedType,
-                IIntentReceiver finishedReceiver, String requiredPermission) {
+        int dispatch(int code, Intent fillIn, String resolvedType,
+                IIntentReceiver finishedReceiver, String requiredPermission, Caller by) {
             Intent finalIntent;
             synchronized (this) {
                 if (mCanceled) {
@@ -126,6 +162,10 @@ public final class IntentSenders {
                 }
                 if (fillIn != null && (flags & PendingIntent.FLAG_IMMUTABLE) == 0) {
                     finalIntent.fillIn(fillIn, flags);
+                    // What an app may grant is for its own intents to say.
+                    int mask = by.flagsMask & ~Intent.IMMUTABLE_FLAGS;
+                    finalIntent.setFlags(finalIntent.getFlags() & ~mask
+                            | by.flagsValues & mask);
                 } else {
                     // Android uses the sender's resolved type only with its fill-in.
                     resolvedType = null;
@@ -148,7 +188,9 @@ public final class IntentSenders {
                     return t.broadcast(this, finalIntent, resolvedType, finishedReceiver,
                             requiredPermission);
                 case ActivityManager.INTENT_SENDER_ACTIVITY:
-                    r = t.startActivity(this, finalIntent);
+                    Intent[] all = intents();
+                    all[all.length - 1] = finalIntent;
+                    r = t.startActivities(this, all, resolvedType, by);
                     break;
                 case ActivityManager.INTENT_SENDER_SERVICE:
                 case ActivityManager.INTENT_SENDER_FOREGROUND_SERVICE:

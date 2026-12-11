@@ -3,7 +3,7 @@
 The tiny executable behind Start menu shortcuts and notification clicks:
 
 ```
-andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] <package>[/<activity>]
+andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] [--notification <id>[:<tag hex>]] <package>[/<activity>]
 ```
 
 - `<package>` starts the package's launcher activity, or brings its window
@@ -12,6 +12,10 @@ andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] <package>[/<acti
   Android's component name form: `com.example.app/.SettingsActivity` or
   `com.example.app/com.example.app.SettingsActivity`. Packages with several
   launcher activities get one shortcut per activity.
+
+- `--notification` says the user clicked that notification of the package
+  (`ClickNotification`): its content intent is sent. When no sysd runs, the
+  notification's intent is gone and the app is opened.
 
 Steps:
 

@@ -8,3 +8,12 @@ chrome_back = חזרה
 chrome_back_tip = חזרה (Alt+חץ שמאלה)
 chrome_location = נעשה שימוש במיקום
 chrome_location_tip = {app} משתמשת במיקום שלך. לחצו כדי לבחור מיקום באופן ידני.
+# An app opened a settings page every Android device has, for access that
+# Andruna does not give (ADR 0202).
+settings_unknown_sources = האפליקציה מבקשת להתקין אפליקציות אחרות. ב-Andruna אפליקציה לא יכולה להתקין: שמרו את קובץ ה-APK ופתחו אותו ב-Windows.
+settings_battery = Andruna לא מגבילה אפליקציות כדי לחסוך בסוללה, ולכן אין מה לאשר.
+settings_usage_access = האפליקציה מבקשת לראות באילו אפליקציות אתם משתמשים. Andruna לא תומכת בזה.
+settings_notification_access = האפליקציה מבקשת גישה להתראות של אפליקציות אחרות. Andruna לא תומכת בזה.
+settings_exact_alarm = האפליקציה מבקשת להגדיר התראות בשעה מדויקת. Andruna עדיין לא יכולה לאשר את זה.
+settings_account_exists = כבר מחובר חשבון Google. כדי להשתמש בחשבון אחר, התנתקו קודם ב-Andruna.
+settings_account_failed = ההתחברות ל-Google לא הצליחה. הסיבה מופיעה בדף Google של Andruna.

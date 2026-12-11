@@ -40,6 +40,11 @@ public final class JobsTest {
         check(!JobConstraints.storageNotLow(gib, 0), "unknown volume");
     }
 
+    /** Has the writer bring the files up to date. */
+    private static void written() {
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+    }
+
     private static void store(File dir) throws Exception {
         dir.mkdirs();
         File f = new File(dir, "jobs.bin");
@@ -52,6 +57,7 @@ public final class JobsTest {
         s.save(List.of(
                 new JobStore.Record("org.example.a", 10_001, null, 1000L, Long.MAX_VALUE, 0, a),
                 new JobStore.Record("org.example.b", 10_002, "sync", 2000L, 9000L, 3, b)));
+        written();
         List<JobStore.Record> r = new JobStore(f).load();
         check(r.size() == 2, "two records: " + r.size());
         check(r.get(0).packageName.equals("org.example.a") && r.get(0).uid == 10_001
@@ -63,9 +69,11 @@ public final class JobsTest {
         check(!new File(dir, "jobs.bin.new").exists(), "no temporary file left");
         // Saving fewer replaces the file.
         s.save(List.of());
+        written();
         check(s.load().isEmpty(), "emptied");
         // A cut or foreign file is not trusted.
         s.save(List.of(new JobStore.Record("org.example.a", 1, null, 1, 2, 0, a)));
+        written();
         byte[] whole = java.nio.file.Files.readAllBytes(f.toPath());
         try (FileOutputStream out = new FileOutputStream(f)) {
             out.write(whole, 0, whole.length - 2);
@@ -88,6 +96,7 @@ public final class JobsTest {
         File cut = new File(dir, "cut.bin");
         new JobStore(cut).save(List.of(new JobStore.Record("org.example.c", 10_003, null, 5,
                 6, 0, a)));
+        written();
         check(cut.renameTo(new File(dir, "cut.bin.new")), "rename to .new");
         List<JobStore.Record> rc = new JobStore(cut).load();
         check(rc.size() == 1 && rc.get(0).packageName.equals("org.example.c"),

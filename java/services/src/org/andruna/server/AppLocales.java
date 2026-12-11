@@ -1,13 +1,6 @@
 package org.andruna.server;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -33,13 +26,13 @@ import java.util.TreeMap;
 public final class AppLocales {
     private static final String HEADER = "andruna-app-locales 1";
 
-    private final File mFile;
+    private final StateFile mFile;
     /** Package to its language tags, comma separated. */
     private final Map<String, String> mTags = new HashMap<>();
 
     /** Locales kept in {@code file} (null: in memory only), read from it now. */
     public AppLocales(File file) {
-        mFile = file;
+        mFile = new StateFile(file);
         load();
     }
 
@@ -51,9 +44,9 @@ public final class AppLocales {
 
     /**
      * Sets the package's own locales (empty: the system's). True when they
-     * changed (then they are written to the file).
+     * changed (then the file follows).
      */
-    public boolean set(String pkg, String tags) throws IOException {
+    public boolean set(String pkg, String tags) {
         if (pkg.isEmpty() || pkg.indexOf(' ') >= 0) {
             throw new IllegalArgumentException("not a package name: " + pkg);
         }
@@ -67,7 +60,7 @@ public final class AppLocales {
             } else {
                 mTags.put(pkg, t);
             }
-            save();
+            mFile.write(this::bytes);
             return true;
         }
     }
@@ -77,11 +70,7 @@ public final class AppLocales {
         if (mTags.remove(pkg) == null) {
             return 0;
         }
-        try {
-            save();
-        } catch (IOException e) {
-            System.err.println("cannot write " + mFile + ": " + e);
-        }
+        mFile.write(this::bytes);
         return 1;
     }
 
@@ -128,54 +117,33 @@ public final class AppLocales {
     }
 
     private void load() {
-        if (mFile == null || !mFile.isFile()) {
+        String[] lines = mFile.readLines();
+        if (lines == null) {
             return;
         }
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(
-                new FileInputStream(mFile), StandardCharsets.UTF_8))) {
-            String line = r.readLine();
-            if (!HEADER.equals(line)) {
-                System.err.println(mFile + ": not an app locales file; ignored");
-                return;
+        if (!HEADER.equals(lines[0])) {
+            System.err.println(mFile + ": not an app locales file; ignored");
+            return;
+        }
+        for (int i = 1; i < lines.length; i++) {
+            String[] w = lines[i].split(" ");
+            if (w.length != 2) {
+                // A damaged line: the package follows the system's locales.
+                continue;
             }
-            while ((line = r.readLine()) != null) {
-                String[] w = line.split(" ");
-                if (w.length != 2) {
-                    // A damaged line: the package follows the system's locales.
-                    continue;
-                }
-                String t = normalize(w[1]);
-                if (!t.isEmpty()) {
-                    mTags.put(w[0], t);
-                }
+            String t = normalize(w[1]);
+            if (!t.isEmpty()) {
+                mTags.put(w[0], t);
             }
-        } catch (IOException e) {
-            System.err.println("cannot read " + mFile + ": " + e);
         }
     }
 
-    /** Writes the locales: a new file renamed over the old one. */
-    private void save() throws IOException {
-        if (mFile == null) {
-            return;
+    private synchronized byte[] bytes() {
+        StringBuilder s = new StringBuilder();
+        s.append(HEADER + "\n");
+        for (Map.Entry<String, String> e : new TreeMap<>(mTags).entrySet()) {
+            s.append(e.getKey() + " " + e.getValue() + "\n");
         }
-        File parent = mFile.getParentFile();
-        if (parent != null) {
-            parent.mkdirs();
-        }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp),
-                StandardCharsets.UTF_8)) {
-            w.write(HEADER + "\n");
-            for (Map.Entry<String, String> e : new TreeMap<>(mTags).entrySet()) {
-                w.write(e.getKey() + " " + e.getValue() + "\n");
-            }
-        }
-        if (!tmp.renameTo(mFile)) {
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return s.toString().getBytes(StandardCharsets.UTF_8);
     }
 }

@@ -160,15 +160,9 @@ public final class SettingsProvider extends ContentProvider {
             return false;
         }
         List<Control.Pkg> pkgs = mControl.packagesForUid(Binder.getCallingUid());
-        try {
-            if (mSystem.put(pkgs.isEmpty() ? Packages.FRAMEWORK : pkgs.get(0).name, name,
-                    value)) {
-                mContent.notifyChange(new Uri[] {Settings.System.getUriFor(name)}, null, true, 0,
-                        UserHandle.USER_ALL, 0, PACKAGE);
-            }
-        } catch (IOException e) {
-            Slog.e(TAG, "cannot keep the setting " + name, e);
-            return false;
+        if (mSystem.put(pkgs.isEmpty() ? Packages.FRAMEWORK : pkgs.get(0).name, name, value)) {
+            mContent.notifyChange(new Uri[] {Settings.System.getUriFor(name)}, null, true, 0,
+                    UserHandle.USER_ALL, 0, PACKAGE);
         }
         return true;
     }

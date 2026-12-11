@@ -43,7 +43,7 @@
 //!    starting window was shown over it.
 //! 4. Any time: sysd sends [`ToApp::SetTitle`], [`ToApp::SetCaptionColor`],
 //!    [`ToApp::Settings`], [`ToApp::LocationUsed`], [`ToApp::Focus`],
-//!    [`ToApp::ImeCommitted`], [`ToApp::Activity`]; the app reports [`FromApp::Placement`],
+//!    [`ToApp::PassForeground`], [`ToApp::ImeCommitted`], [`ToApp::Activity`]; the app reports [`FromApp::Placement`],
 //!    [`FromApp::CloseRequested`], [`FromApp::LocationIndicator`], IME
 //!    events and keyboard layout changes.
 //! 5. Requests with an id that the app answers with the same id:
@@ -127,6 +127,7 @@ mod kind {
     pub const LAYOUT_SURFACE: u16 = 0x0213;
     pub const DIM_SURFACE: u16 = 0x0214;
     pub const REMOVE_SURFACE: u16 = 0x0215;
+    pub const PASS_FOREGROUND: u16 = 0x0220;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -439,6 +440,11 @@ pub enum ToApp {
     /// Bring the window forward and focus it; sysd already allowed the
     /// app's process to take the foreground.
     Focus,
+    /// Let process `pid` (sysd) take the foreground, which this app's
+    /// window has: the app opened a screen of another app (ADR 0187).
+    PassForeground {
+        pid: u32,
+    },
     Drive {
         id: u32,
         step: Step,
@@ -1017,6 +1023,11 @@ impl ToApp {
                 w.0
             }
             Self::Focus => W::new(kind::FOCUS).0,
+            Self::PassForeground { pid } => {
+                let mut w = W::new(kind::PASS_FOREGROUND);
+                w.u32(*pid);
+                w.0
+            }
             Self::Drive { id, step } => {
                 let mut w = W::new(kind::DRIVE);
                 w.u32(*id);
@@ -1186,6 +1197,7 @@ impl ToApp {
                 t => return Err(DecodeError::UnknownKind(u16::from(t))),
             }),
             kind::FOCUS => Self::Focus,
+            kind::PASS_FOREGROUND => Self::PassForeground { pid: r.u32()? },
             kind::DRIVE => Self::Drive {
                 id: r.u32()?,
                 step: read_step(&mut r)?,

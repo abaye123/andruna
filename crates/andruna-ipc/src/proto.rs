@@ -125,10 +125,14 @@ mod kind {
     pub const SET_APP_LINKS: u16 = 0x0091;
     pub const OPEN_LINK: u16 = 0x0092;
 
-    // 0x00A0..=0x00AF (responses 0x80A0..=0x80AF): what the user allowed
+    // 0x00A0..=0x00AF (responses 0x80A0..=0x80AF): what the user clicked
+    // in the shell (ADR 0187).
+    pub const CLICK_NOTIFICATION: u16 = 0x00A0;
+
+    // 0x00B0..=0x00BF (responses 0x80B0..=0x80BF): what the user allowed
     // an app (ADR 0203). See proto/permissions.rs.
-    pub const GET_PERMISSIONS: u16 = 0x00A0;
-    pub const SET_PERMISSION: u16 = 0x00A1;
+    pub const GET_PERMISSIONS: u16 = 0x00B0;
+    pub const SET_PERMISSION: u16 = 0x00B1;
 
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
@@ -160,7 +164,7 @@ mod kind {
     pub const GOOGLE_ACCOUNT: u16 = 0x8080;
     pub const APP_LINKS: u16 = 0x8090;
     pub const LINK_OPENED: u16 = 0x8092;
-    pub const PERMISSIONS: u16 = 0x80A0;
+    pub const PERMISSIONS: u16 = 0x80B0;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -395,6 +399,18 @@ pub enum Request {
         package: String,
         activity: String,
         starting_window: u64,
+    },
+    /// From the launcher: the user clicked the Windows notification of the
+    /// package's notification `id` with `tag`. Its content intent is sent,
+    /// which starts the package or brings it forward; when the notification
+    /// is not known any more, the package is opened as
+    /// [`Request::StartPackage`] does. Answered with
+    /// [`Response::Started`], with process id 0 when the package is yet to
+    /// start.
+    ClickNotification {
+        package: String,
+        id: i32,
+        tag: String,
     },
     /// From the launcher: wait up to `timeout_ms` (at most
     /// [`MAX_WAIT_MS`]) until the package's task window shows. Answered
@@ -1179,6 +1195,17 @@ impl Request {
                 w.u64(*starting_window);
                 w
             }
+            Self::ClickNotification {
+                package,
+                id: notification,
+                tag,
+            } => {
+                let mut w = Writer::new(kind::CLICK_NOTIFICATION, id);
+                w.str(package);
+                w.i32(*notification);
+                w.str(tag);
+                w
+            }
             Self::WaitTaskWindow {
                 package,
                 timeout_ms,
@@ -1342,6 +1369,11 @@ impl Request {
                 package: r.str()?,
                 activity: r.str()?,
                 starting_window: r.u64()?,
+            },
+            kind::CLICK_NOTIFICATION => Self::ClickNotification {
+                package: r.str()?,
+                id: r.i32()?,
+                tag: r.str()?,
             },
             kind::WAIT_TASK_WINDOW => Self::WaitTaskWindow {
                 package: r.str()?,
@@ -1898,6 +1930,11 @@ mod tests {
                 package: "a.b".into(),
                 activity: "".into(),
                 starting_window: 0x1234_5678_9abc,
+            },
+            Request::ClickNotification {
+                package: "a.b".into(),
+                id: -42,
+                tag: "chat \u{5d0};".into(),
             },
             Request::WaitTaskWindow {
                 package: "a.b".into(),

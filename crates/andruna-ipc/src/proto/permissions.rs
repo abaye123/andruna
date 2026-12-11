@@ -1,4 +1,4 @@
-//! Messages of the kinds 0x00A0..=0x00AF: what the user allowed an app, on
+//! Messages of the kinds 0x00B0..=0x00BF: what the user allowed an app, on
 //! the management app's page of the app (ADR 0203).
 //!
 //! ```text

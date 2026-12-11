@@ -8,8 +8,10 @@
 //!
 //! The standard descriptors (0 to 2) also keep the caller's stack and have
 //! their own list, which other descriptors cannot push out: the process
-//! starts with them, nothing has to close them, and once one is closed the
-//! next open gets its number. A stack costs too much for every descriptor.
+//! starts with them and nothing has to close them. Where their numbers are
+//! kept ([`crate::fd::FdTable::keep_standard`]), a close of one is told at
+//! once too, since no conflict follows that would name the closer. A stack
+//! costs too much for every descriptor.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock, TryLockError};
@@ -75,7 +77,15 @@ pub fn set_stack_hook(f: fn() -> Vec<u64>) {
     let _ = STACK.set(f);
 }
 
-pub(crate) fn record(fd: i32, op: Op, kind: &'static str) {
+static CLOSED: OnceLock<fn(&Record)> = OnceLock::new();
+
+/// Registers what hears that a standard descriptor was closed whose number
+/// is kept. The first registration stays.
+pub fn set_standard_closed_hook(f: fn(&Record)) {
+    let _ = CLOSED.set(f);
+}
+
+pub(crate) fn record(fd: i32, op: Op, kind: &'static str, kept: bool) {
     let standard = (0..3).contains(&fd);
     let stack = match STACK.get() {
         Some(f) if standard => f(),
@@ -89,6 +99,13 @@ pub(crate) fn record(fd: i32, op: Op, kind: &'static str) {
         at: Instant::now(),
         stack,
     };
+    if standard
+        && kept
+        && op == Op::Closed
+        && let Some(f) = CLOSED.get()
+    {
+        f(&r);
+    }
     let mut g = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     let (list, kept) = if standard {
         (&mut g.standard, KEPT_STANDARD)

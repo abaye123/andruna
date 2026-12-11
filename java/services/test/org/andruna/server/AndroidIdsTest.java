@@ -23,6 +23,11 @@ public final class AndroidIdsTest {
         }
     }
 
+    /** Has the writer bring the files up to date. */
+    private static void written() {
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+    }
+
     public static void main(String[] args) throws Exception {
         File dir = args.length > 0 ? new File(args[0])
                 : Files.createTempDirectory("android-ids").toFile();
@@ -41,6 +46,7 @@ public final class AndroidIdsTest {
         check(!ids.get("com.example.u1", List.of()).equals(ids.get("com.example.u2", List.of())),
                 "without a known signer, the package's own");
 
+        written();
         AndroidIds again = new AndroidIds(file);
         check(one.equals(again.get("com.example.one", List.of(CERT))), "survives a restart");
         check(one.equals(again.get("com.example.one", List.of(OTHER))),
@@ -48,15 +54,19 @@ public final class AndroidIdsTest {
 
         check(again.forgetPackage("com.example.one"), "uninstall forgets");
         check(!again.forgetPackage("com.example.one"), "nothing left to forget");
+        written();
         check(one.equals(new AndroidIds(file).get("com.example.one", List.of(CERT))),
                 "the same after a reinstall");
+        written();
         check(new AndroidIds(file).forgetPackage("com.example.one"), "stored again");
+        written();
         check(three.equals(new AndroidIds(file).get("com.example.one", List.of(OTHER))),
                 "a reinstall signed with another key gets that key's value");
 
         AndroidIds elsewhere = new AndroidIds(new File(dir, "other/android-ids.txt"));
         check(!one.equals(elsewhere.get("com.example.one", List.of(CERT))),
                 "another installation, another value");
+        written();
         check(!new File(file.getPath() + ".new").exists(), "no temporary file left");
 
         // A value that cannot be stored is not given: it would change.

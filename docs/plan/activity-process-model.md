@@ -695,6 +695,44 @@ Findings and corrections:
   is already out of date), "Starting activities" except the chooser, and
   from "Handoff details" the pending intent of a URI.
 
+**Built.** Findings and corrections:
+
+- **Every start goes through `ActivityTaskManagerService.start`**: the
+  calls of apps, pending intents, and what the user starts. It resolves
+  and checks, `ActivityStarts` picks the task, and the window comes
+  forward. All activities of `startActivities` are started by it, or none.
+- **A task can hold activities of several packages**, each shown in its
+  own package's window. One that another app's activity covers in the task
+  is paused even when its window can be seen beside the other one. When
+  the foreign activity finishes while its window has the focus, the
+  caller's window comes forward with the result. A process that dies or a
+  window that closes answers with `RESULT_CANCELED`, across processes too.
+- **An activity waits for its process in the task.** The record exists
+  from the start on; `attachApplication` gives it its process. A start
+  between sysd's `start` and the attach is no longer lost, and one whose
+  process does not come within 60 s is cancelled.
+- **sysd still starts a package without a process at once** (no round
+  trip). For one that runs it focuses the window and sends
+  `start-activity`; the system server does nothing when the user only
+  opens the app again.
+- **A click on a notification carries its id and tag** from the toast
+  through `andruna-launch --notification` and `ClickNotification` to the
+  notification service, which sends the content intent as the user and
+  honors `FLAG_AUTO_CANCEL`. A notification nobody knows any more opens
+  the app.
+- **From the background** an app starts nothing unless it was seen in the
+  last 10 s or the pending intent it sent belongs to a visible app. It may
+  add a screen to its own window, which stays where it is.
+- **Addresses an intent or a result grants** (ADR 0196) are checked
+  against the app whose start or result it is (for a pending intent its
+  creator) before anything starts, given when the activity gets the
+  intent, also through `onNewIntent`, and end with the activity.
+- Several foreign matches of an implicit intent stay unresolved until
+  stage 4; a single exported one starts.
+- `ActivityManager.getAppTasks`, `getRunningTasks`, `getRecentTasks`,
+  `moveTaskToFront` and `AppTask` answer from the same tasks, the
+  caller's own ones only.
+
 ### Stage 4: Chooser and shared content
 
 - Files: `UriGrantsManagerService.java`, new `Chooser.java`, `crates/andruna-sysd/src/dialogs.rs`,
@@ -856,14 +894,14 @@ Each stage edits the entries it closes in
 
 | Entry | Resolved by | Deferred |
 | --- | --- | --- |
-| Started services and activity stacks (now "Activity stacks started at once") | 1, 3 | Other tasks of a package share its window until 9 |
+| Started services and activity stacks (later "Activity stacks started at once"; closed) | 1, 3 | Other tasks of a package share its window until 9 |
 | Starting activities | 1, 3, 4 | |
 | Background processes | 6, 7, 8 | Broadcast options beyond the two named in 7 |
 | App services without process priorities | 7, 8 | Isolated instances, to 10 |
 | Process exit records (closed) | 5 | |
 | Component state changes without `DONT_KILL_APP` (closed) | 5 | Ending a running component disabled with the flag; enabling an app that disabled itself |
 | Requested orientation not applied (closed) | 2b | |
-| Handoff details: pausing the caller (closed) | 2 | Domain verification and the denylist are not part of this plan |
+| Handoff details: pausing the caller, pending intents of a URI (closed) | 2, 3 | Domain verification and the denylist are not part of this plan |
 
 ## 6. Questions for the maintainer
 

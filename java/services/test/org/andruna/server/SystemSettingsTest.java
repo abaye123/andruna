@@ -12,6 +12,11 @@ public final class SystemSettingsTest {
         }
     }
 
+    /** Has the writer bring the file up to date. */
+    private static void written() {
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+    }
+
     public static void main(String[] args) throws IOException {
         File dir = new File(args[0]);
         Files.createDirectories(dir.toPath());
@@ -26,11 +31,13 @@ public final class SystemSettingsTest {
         check(s.put("a.b", "ringtone", "content://x/1 2\nא%"), "any text");
         check(s.put("a.b", "empty", ""), "an empty value is a value");
 
+        written();
         s = new SystemSettings(file);
         check("5".equals(s.get("volume_ring")), "kept");
         check("content://x/1 2\nא%".equals(s.get("ringtone")), "kept as it was");
         check("".equals(s.get("empty")), "kept empty");
         check(s.put("a.b", "ringtone", null), "removed");
+        written();
         check(new SystemSettings(file).get("ringtone") == null, "stays removed");
 
         // One app cannot fill the table; another still can write.
@@ -46,16 +53,7 @@ public final class SystemSettingsTest {
         check(s.put("a.b", "big", big + "y"), "its own value is not counted twice");
         check(s.put("c.d", "more", "y".repeat(400)), "another package");
 
-        // A change that cannot be kept did not happen.
-        SystemSettings none = new SystemSettings(new File(dir, "no/such/dir/file"));
-        boolean failed = false;
-        try {
-            none.put("a.b", "volume_ring", "1");
-        } catch (IOException e) {
-            failed = true;
-        }
-        check(failed && none.get("volume_ring") == null, "a failed write");
-
+        written();
         Files.writeString(file.toPath(), "something else\nvolume_ring a.b 5\n");
         check(new SystemSettings(file).get("volume_ring") == null, "an unknown file");
 

@@ -48,18 +48,17 @@ pictures and the sub text did not reach Windows.
 - `system/notifications.bin` of the system server keeps, per package, the
   channels and groups (Android's own XML of them, so locked and user-changed
   fields survive), the delegate, and tag, id and channel of the notifications
-  Windows may still show; not their contents. It is written 200 ms after a
-  change, and at once when a package is reset, on a thread of its own: a
-  synced write can take seconds on a busy disk.
+  Windows may still show; not their contents. The writer of all
+  services writes it ([ADR 0204](0204-one-writer-for-the-services-files.md)).
 - After a restart an app has its channels and can cancel an earlier
   notification. As after a restart of a device, earlier ones are not in its
   active list, and ongoing ones are removed: what they told of has ended.
 - Channels follow Android's rules: a deleted channel comes back with its
   settings, and an app can lower an importance the user did not set, never
   raise it.
-- Clearing data and uninstalling remove it all. When no system server runs,
-  sysd notes the reset in `system\pending-resets.txt` and tells the next one
-  before it starts an app. This covers alarms, jobs and shortcuts too.
+- Clearing data and uninstalling remove it all. sysd
+  notes the reset in `system\pending-resets.txt` until the system server has
+  it on disk (ADR 0204), and tells the next one before it starts an app. This covers alarms, jobs and shortcuts too.
 
 ### Toasts
 - The queue is the system server's, as on Android: one toast at a time, five

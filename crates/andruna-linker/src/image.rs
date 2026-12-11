@@ -79,6 +79,12 @@ pub trait SegmentSource {
     fn file_offset(&self) -> u64 {
         0
     }
+
+    /// The identity (device, inode) of the file, if it has one: the same
+    /// file opened under two names is one object, as in bionic.
+    fn ident(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// A mapped object image.
@@ -94,6 +100,10 @@ pub struct Image {
     pub bias: u64,
     /// Segments mapped from the file by lx (otherwise copied).
     pub file_mapped: bool,
+    /// Mapped into a region the caller of `android_dlopen_ext` reserved:
+    /// unmapping gives the pages back to that reservation (`PROT_NONE`)
+    /// instead of freeing them, as bionic does.
+    pub mapped_by_caller: bool,
 }
 
 /// The class `c` (a multiple of the page size below 64 KiB) such that
@@ -139,6 +149,35 @@ fn prot_of(flags: u32) -> u32 {
 }
 
 impl Image {
+    /// Maps every `PT_LOAD` segment at `base` of a region the caller
+    /// reserved (`ANDROID_DLEXT_RESERVED_ADDRESS`). The object's first page
+    /// is exactly at `base`, as callers expect, whatever that means for the
+    /// 64 KiB alignment of its views ([`view_class`]). Nothing outside
+    /// `[base, base + span)` is touched.
+    pub fn map_at(h: &Headers, src: &mut dyn SegmentSource, what: &str, base: u64) -> Result<Self> {
+        if base == 0 || !base.is_multiple_of(PAGE) {
+            return Err(Error::new(format!(
+                "\"{what}\": the reserved address {base:#x} is not a page"
+            )));
+        }
+        let mut img = Image {
+            base,
+            size: h.span(),
+            extra: 0,
+            bias: base.wrapping_sub(h.min_vaddr),
+            file_mapped: false,
+            mapped_by_caller: true,
+        };
+        if let Err(e) = img
+            .map_segments(h, src, what)
+            .and_then(|()| img.protect_segments(h))
+        {
+            img.unmap();
+            return Err(e);
+        }
+        Ok(img)
+    }
+
     /// Reserves the span and maps every `PT_LOAD` segment read-write.
     pub fn map(h: &Headers, src: &mut dyn SegmentSource, what: &str) -> Result<Self> {
         let span = h.span();
@@ -184,6 +223,7 @@ impl Image {
             extra: UNWIND_SPACE,
             bias: base.wrapping_sub(h.min_vaddr),
             file_mapped: false,
+            mapped_by_caller: false,
         };
         if let Err(e) = img
             .map_segments(h, src, what)
@@ -330,6 +370,83 @@ impl Image {
         Ok(())
     }
 
+    /// Shares the relocated `PT_GNU_RELRO` pages through `fd`, after
+    /// [`Self::protect`], with bionic's file format: the pages of each
+    /// RELRO segment one after the other from `*offset`, which moves past
+    /// them.
+    ///
+    /// `write` (`ANDROID_DLEXT_WRITE_RELRO`): the pages are appended to the
+    /// file and then mapped from it. Otherwise (`ANDROID_DLEXT_USE_RELRO`)
+    /// the pages that equal the file's are replaced by private mappings of
+    /// the file; pages that differ (another load address, other
+    /// dependencies) and a file that is too short leave the object's own.
+    pub fn share_relro(&self, h: &Headers, fd: i32, offset: &mut u64, write: bool) -> Result<()> {
+        let what = if write {
+            "failed serializing GNU RELRO section"
+        } else {
+            "failed mapping GNU RELRO section"
+        };
+        let fail = |e: andruna_lx::errno::Errno| Error::new(format!("{what}: errno {}", e.0));
+        let map = |start: u64, end: u64, off: u64| {
+            andruna_lx::mem::mmap(
+                start as usize,
+                (end - start) as usize,
+                PROT_READ,
+                MAP_PRIVATE | MAP_FIXED,
+                fd,
+                off as i64,
+            )
+            .map(|_| ())
+            .map_err(fail)
+        };
+        for p in h.phdrs.iter().filter(|p| p.p_type == PT_GNU_RELRO) {
+            let start = page_down(self.bias + p.p_vaddr);
+            let size = page_up(self.bias + p.p_vaddr + p.p_memsz) - start;
+            // Only pages that are RELRO as a whole are read-only (see
+            // `protect`); the file holds the last one too, as bionic's.
+            let end = page_down(self.bias + p.p_vaddr + p.p_memsz).max(start);
+            if write {
+                // SAFETY: the RELRO pages are mapped and readable; the guest
+                // does not write to them while its `dlopen` runs.
+                let pages =
+                    unsafe { core::slice::from_raw_parts(start as *const u8, size as usize) };
+                crate::guestfs::write_all(fd, pages).map_err(fail)?;
+                if end > start {
+                    map(start, end, *offset)?;
+                }
+            } else {
+                let have = andruna_lx::fs::fstat(fd).map_err(fail)?.size.max(0) as u64;
+                if have.saturating_sub(*offset) < size {
+                    return Ok(());
+                }
+                let mut page = vec![0u8; PAGE as usize];
+                let mut run: Option<u64> = None;
+                let mut at = start;
+                while at <= end {
+                    let same = at < end && {
+                        crate::guestfs::read_exact_at(fd, &mut page, *offset + (at - start))
+                            .map_err(fail)?;
+                        // SAFETY: a mapped, readable RELRO page.
+                        page == unsafe {
+                            core::slice::from_raw_parts(at as *const u8, PAGE as usize)
+                        }
+                    };
+                    match (same, run) {
+                        (true, None) => run = Some(at),
+                        (false, Some(s)) => {
+                            map(s, at, *offset + (s - start))?;
+                            run = None;
+                        }
+                        _ => {}
+                    }
+                    at += PAGE;
+                }
+            }
+            *offset += size;
+        }
+        Ok(())
+    }
+
     /// Gives each segment its own protection (the union for a page two
     /// segments share), as bionic maps them: code is executable before
     /// relocation, because IFUNC resolvers run during relocation; nothing
@@ -368,7 +485,19 @@ impl Image {
     /// Makes the image writable again (for `dlclose` bookkeeping and tests).
     pub fn unmap(&mut self) {
         if self.size != 0 {
-            let _ = andruna_lx::mem::munmap(self.base as usize, (self.size + self.extra) as usize);
+            if self.mapped_by_caller {
+                let _ = andruna_lx::mem::mmap(
+                    self.base as usize,
+                    self.size as usize,
+                    PROT_NONE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+                    -1,
+                    0,
+                );
+            } else {
+                let _ =
+                    andruna_lx::mem::munmap(self.base as usize, (self.size + self.extra) as usize);
+            }
             self.size = 0;
         }
     }

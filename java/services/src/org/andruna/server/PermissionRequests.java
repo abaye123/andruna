@@ -110,17 +110,17 @@ public final class PermissionRequests {
 
     /**
      * Opens the page of {@code intent}'s special app access for the app of
-     * {@code source}, the activity the start comes from; {@code result} is the activity that gets the
-     * result ({@code requestCode} at least 0), or null. Another package's
-     * page is not opened ({@code START_INTENT_NOT_RESOLVED}).
+     * {@code source}, the activity the start comes from; {@code result} is
+     * the activity that gets the result ({@code requestCode} at least 0),
+     * or null. Another package's page is not opened
+     * ({@code START_INTENT_NOT_RESOLVED}).
      */
     int startAccess(Intent intent,
             ActivityTaskManagerService.ActivityRecord source,
             ActivityTaskManagerService.ActivityRecord result, String resultWho,
             int requestCode) {
         if (source == null) {
-            Slog.w(TAG, intent.getAction() + " without a calling activity of uid "
-                    + Binder.getCallingUid());
+            Slog.w(TAG, intent.getAction() + " from an app without an activity");
             return ActivityManager.START_CLASS_NOT_FOUND;
         }
         String own = source.component.getPackageName();
@@ -155,7 +155,7 @@ public final class PermissionRequests {
             }
             mPages.put(page, new ArrayList<>(Collections.singletonList(w)));
         }
-        BrokerCodec.Caller caller = Broker.caller(mControl, own);
+        BrokerCodec.Caller caller = new BrokerCodec.Caller(source.uid, own);
         Thread t = new Thread(() -> ask(access, page, caller), "andruna-access-" + own);
         t.setDaemon(true);
         t.start();

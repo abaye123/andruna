@@ -402,7 +402,38 @@ fn rejects_bad_command_lines_without_starting_sysd() {
     let out = Command::new(LAUNCH).arg("--quiet").output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("Usage"));
+    for bad in ["x", "1:7", "1:zz", "1:ff", ""] {
+        let out = env
+            .command("com.example.demo")
+            .args(["--notification", bad])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{bad}: {}", stderr(&out));
+    }
     assert!(env.client().is_none());
+}
+
+/// A click on a notification without a system server that knows it opens
+/// the app, whether sysd runs or not.
+#[test]
+fn a_click_on_an_old_notification_opens_the_app() {
+    let mut env = Env::new("click");
+    if !env.install_app("com.example.demo", &["wait"]) {
+        return;
+    }
+    let click = |env: &Env| {
+        let out = env
+            .command("com.example.demo")
+            .args(["--notification", "-5:742031"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(env.status().hosts, 1);
+    };
+    click(&env);
+    click(&env);
+    let log = fs::read_to_string(env.root.join("logs").join("sysd.log")).unwrap_or_default();
+    assert!(log.contains("source=ClickNotification"), "{log}");
 }
 
 #[test]

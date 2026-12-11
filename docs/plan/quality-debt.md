@@ -247,15 +247,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 - **Class loader namespaces** - libnativeloader's host variant with
   Andruna's namespaces (`nativeloader_andruna.cpp`): the class loader's
-  `uses-native-library` libraries (sonameList) are not linked, the public
+  `uses-native-library` libraries (sonameList) are not linked and the public
   library list is a constant (Android reads public.libraries.txt and the
-  partitions' lists), and ClassLoaderFactory still reports no namespace
-  (patch 0006 of frameworks/base), so the namespace is made on the first
-  library and is never "shared" for system class loaders. Proper: build
+  partitions' lists). No partition of Andruna's has public libraries of its
+  own, so there is nothing to link today. Proper: build
   the target variant's library_namespaces against an Andruna linker
-  configuration, link the uses-native-library libraries, and let
-  ClassLoaderFactory call CreateClassLoaderNamespace. (p5-native-libs,
-  ADR 0112)
+  configuration and link the uses-native-library libraries. (p5-native-libs,
+  ADR 0112; ClassLoaderFactory makes the namespace since ADR 0198)
 - **Code in splits is not compiled at install** - dex2oat compiles
   `base.apk` only. The dex files of feature splits, which the class loader
   takes since the system server parses splits, run in the interpreter and
@@ -271,20 +269,28 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   library the executable needs stays in the global group (Andruna's
   earlier behavior); bionic's global group is the executable, its
   `LD_PRELOAD` and `DF_1_GLOBAL` libraries. Application namespaces follow
-  bionic. Proper: bionic's rule in the default namespace too, after
-  checking the framework processes. (p5-native-libs, ADR 0112)
-- **libandroid coverage** - libandroid.so builds the native activity,
-  input, looper, asset, configuration and trace functions and Andruna's
-  window conversions; AChoreographer and ASurfaceTexture are
-  libnativedisplay's exports found through it (p5-native-graphics, ADR
-  0121); AStorageManager, AObb, AThermal, APerformanceHint,
-  ASharedMemory, AFont, AActivityManager and APermissionManager are absent
-  (an app that needs one fails to load). libandroid.so needs
-  libnativewindow.so and libnativedisplay.so through link-only
-  placeholders instead of holding them. Proper: build the rest of
-  libandroid on the hwui stage's libraries (one stage with the
-  framework's natives), libnativewindow and libnativedisplay folded in as
-  on Android. (p5-native-libs, ADR 0113)
+  bionic. Measured on a framework process (2026-12-11): under bionic's rule
+  libopenjdk.so and libraries opened after it would bind to the copies of
+  libbase and zlib that are linked statically into them and exported, which
+  Android's are not, and libbase's logger and aborter would exist twice.
+  Proper: hide the symbols of statically linked libraries in the art
+  stage's shared objects, then bionic's rule in the default namespace too.
+  (p5-native-libs, ADR 0112)
+- **libandroid coverage** - absent from libandroid.so (an app that needs one
+  fails to load): the system fonts (ASystemFontIterator, AFont,
+  AFontMatcher), AInputTransferToken and AInputReceiver, ADisplayLuts,
+  ANativeService, and the system's own AActivityManager,
+  APermissionManager and ADynamicInstrumentationManager. The resolver of a
+  given network (`android_res_*`) and socket tags answer ENOSYS.
+  AStorageManager needs a "mount" service with OBB support; without it
+  `AStorageManager_new` gives null. AChoreographer and ASurfaceTexture are
+  libnativedisplay's exports found through libandroid (p5-native-graphics,
+  ADR 0121), which needs libnativewindow.so and libnativedisplay.so through
+  link-only placeholders instead of holding them. Proper: the fonts on
+  libhwui's minikin, the rest of libandroid on the hwui stage's libraries
+  (one stage with the framework's natives), libnativewindow and
+  libnativedisplay folded in as on Android. (p5-native-libs, ADR 0113,
+  ADR 0198)
 - **ASurfaceControl and AImageDecoder in libandruna_view.so** - both are
   implemented in the hwui stage's libandruna_view.so (the stage with
   libgui's, HWUI's and Skia's headers) and libandroid.so and
@@ -320,21 +326,37 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: drop them from opengl_es1.cpp (keeping the *Bounds functions)
   with the next change of the hwui stage, which rebuilds it anyway.
   (fix-sweep-stale-runtime)
-- **Missing public libraries** - libmediandk, libvulkan, libsync and
-  libamidi are not shipped; an app that needs one fails to load with
-  "library not found". libjnigraphics.so is built in the framework stage
+- **Missing public libraries** - libvulkan, libcamera2ndk,
+  libneuralnetworks, libOpenMAXAL, libRS and libwebviewchromium_plat_support are
+  not shipped; an app that needs one fails to load with "library not
+  found". libamidi.so refuses every call, since there is no MIDI service.
+  libjnigraphics.so is built in the framework stage
   against libhwui.so by soname through a link-only placeholder, with
   AImageDecoder forwarded to libandruna_view.so (p5-native-graphics,
   p5-surface-control, ADR 0121). Proper: libjnigraphics in the hwui stage
-  (see the entry above); libmediandk on Media Foundation (phase 6); libvulkan as
+  (see the entry above); libcamera2ndk on the in-process camera service
+  (ADR 0156); MIDI on Windows' MIDI API; libvulkan as
   ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
-  ADR 0113)
-- **Activity stacks started at once** - `startActivities` starts only the
-  app's own activities, and of the flags only
-  `FLAG_ACTIVITY_CLEAR_TASK` on the first intent is honored. Proper: the
-  one start path of ADR 0187 (stage 3), with launch modes, `CLEAR_TOP`
-  and `REORDER_TO_FRONT`. (p3-app-scripts, ADR 0122)
+  ADR 0113, ADR 0198)
+- **libmediandk's limits** - the codec's state machine is written twice,
+  for Java (`aosp/guest/jni/media_codec.cpp`) and for the NDK
+  (`aosp/guest/media/mediandk_codec.cpp`). `releaseOutputBufferAtTime` draws
+  at once, `setParameters` is ignored, every seek mode goes to the sync sample
+  before, and the cached duration is unknown. AImageReader keeps images in
+  CPU memory: `AImage_getHardwareBuffer` is unsupported, and so are usages
+  that need a graphic buffer. No encoders, muxer, DRM or crypto. Proper: one
+  codec core for both, encoders and a muxer on Media Foundation, images on
+  graphic buffers. (ADR 0198)
+- **Libraries loaded at a reserved address are copied** - Windows maps files
+  at 64 KiB steps, so a library that android_dlopen_ext loads into a caller's
+  reservation is mostly read into private memory instead of mapped, and its
+  RELRO pages are shared with other processes only where they line up. The
+  cost for a large library was not measured. libart's forced loads of oat
+  files into its reservation are refused for this reason, and ART maps them
+  itself. Proper: reserve with placeholders the linker can split and map
+  into, as it does for its own loads. (crates/andruna-linker/src/ext.rs,
+  image.rs, dl.rs, ADR 0198)
 
 - **Synthetic input for test instances** - the app sweep's `InjectTouch`
   and `DumpViews` requests are answered only by a sysd started with
@@ -389,8 +411,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   - one session per package, not one per session;
   - no seeking from Windows' timeline, no shuffle, repeat or queue;
   - the position is sent on state changes only;
-  - a package without a task window (a background service) is shown only
-    once it has one;
   - no other app lists the sessions;
   - the media store holds only what each app adds to its own shared
     storage (ADR 0128 amendment), see "Shared storage in the app's own data".
@@ -420,15 +440,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change notifications for power and storage, Windows' idle state. The
   network constraint follows Windows' changes (ADR 0188).
   (JobSchedulerService, p3-app-sweep-headless)
-- **Starting activities** - `startActivity` starts activities of the
-  caller's own package (component or intent filter, first match),
-  in the same task window, on one back stack per process (Tasks, ADR
-  0187 stages 1 and 2). Activities of other packages
-  start only for the implicit intents of ADR 0160, in windows of their
-  own and without a result. Choosers, launch modes and task flags are not
-  implemented. Proper: stages 3 and 4 of
-  [the activity and process model](activity-process-model.md).
-  (p3-app-sweep-headless, ADR 0187)
+- **No chooser** - an implicit intent that activities of several other
+  apps handle is not resolved (`ActivityNotFoundException`), nor is
+  `ACTION_CHOOSER`. Proper: stage 4 of
+  [the activity and process model](activity-process-model.md). (ADR 0187)
+- **Details of starting activities** - `allowTaskReparenting` and the
+  clearing on `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`
+  (`clearTaskOnLaunch`, `finishOnTaskLaunch`) are not followed, the options a
+  start carries (`ActivityOptions`: animations, the sender's opt-in to a
+  background start) are ignored, and `getLaunchedFromUid` and
+  `getLaunchedFromPackage` answer only activities of the same app, not
+  one the caller shares its identity with
+  (`setShareIdentityEnabled`). Proper: carry the options through
+  `ActivityTaskManagerService.Start`. (ActivityStarts, ADR 0187 stage 3)
 - **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
   metrics are ever collected locally (privacy review first). (startup audit)
 - **android.os.Debug** - `dumpNativeHeap`, `dumpNativeMallocInfo`,
@@ -633,12 +657,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `createEncoderByType` fails with IllegalArgumentException; encoders and
   input surfaces fail as on a device without them. Proper: Media
   Foundation's H.264, HEVC and AAC encoders. (ADR 0150)
-- **MediaCodec without Image, block model or NDK** - `getInputImage` and
+- **MediaCodec without Image or block model** - `getInputImage` and
   `getOutputImage` answer null, the block model (LinearBlock,
   HardwareBuffer) and secure decoding are refused, frame-rendered
-  callbacks never come, the render time of `releaseOutputBuffer` is
-  ignored (drawn at once), and the NDK's AMediaCodec/AMediaExtractor
-  (libmediandk) are not there. Proper: as apps need them, the NDK first.
+  callbacks never come, and the render time of `releaseOutputBuffer` is
+  ignored (drawn at once). Proper: as apps need them.
   (aosp/guest/jni/media_codec.cpp, ADR 0150)
 - **Extractor seeking** - every MediaExtractor seek mode goes to the sync
   sample at or before the time; Ogg seeks restart the page walk from the
@@ -753,6 +776,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Direct3D 11 device per window, whatever the dirty rectangle. Proper:
   upload the dirty rectangle into a persistent texture and copy it into
   the back buffer, on a shared device. (p3-surfaceview, ADR 0120)
+- **A TextureView's only frame can stay away** - once in four local runs of
+  `window_activity` on a busy PC the TextureView that SurfacesActivity
+  clears a single time through EGL14 showed the background for a minute;
+  the window's other surfaces were right. Cause not known. Proper: find
+  where the frame or its onFrameAvailable is lost.
+  (crates/andruna-sysd/tests/window_activity.rs, `surfaces_shown`)
 - **TextureView frames** - a SurfaceTexture's buffers are gralloc
   textures in the app process; HWUI imports each frame as an EGL image.
   `setOnFrameAvailableListener` works (TextureView needs it); frame rate
@@ -883,8 +912,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `Activity.setTaskDescription` is kept by the activity task service per
   package; its colors reach the title bar (ADR 0166), but its label and
   icon do not: the window's caption and taskbar entry keep the app's label
-  and icon. Calls are counted as
-  `activity_task.client.setTaskDescription.window`.
+  and icon.
   Proper: a sysd control line for the task's label and icon (PNG),
   applied with the compositor's `set_title` and `WM_SETICON`.
   (java/services ActivityClientController, p6-services-missing-calls)
@@ -944,6 +972,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   screen timeout, rotation, font scale and clock format, and takes any
   value of the others (ADR 0203). Proper: a check for every public name.
   (SystemSettings, SettingsProvider)
+- **An app cannot copy its own window** - `PixelCopy` of a window ends with
+  `ERROR_SOURCE_NO_DATA`: the window draws into a swap chain of ANGLE that
+  hands out no buffers, so there is no last queued buffer to read (issue 81).
+  Screenshots an app makes of itself and session recorders get no picture.
+  A `SurfaceView` or `TextureView` on a buffer queue is not affected. Proper:
+  keep the last presented frame of the swap chain readable and answer
+  `NATIVE_WINDOW_GET_LAST_QUEUED_BUFFER2` with a hardware buffer of it.
+  (andruna-gles `native_window`)
+- **Access that Andruna only explains** (ADR 0202) - battery optimization,
+  usage access, notification listeners, Do Not Disturb access, exact alarms
+  and installs by apps have no switch: the user reads a sentence. Proper:
+  each as a special app access on the manager's page of the app, once there
+  is something behind it. (andruna-sysd `uri::settings_notice`)
 - **An app's details page is Windows' list of apps** (ADR 0186) -
   `APPLICATION_DETAILS_SETTINGS` opens Windows' installed apps and
   `APP_NOTIFICATION_SETTINGS` its notification page, neither at the app,
@@ -978,20 +1019,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   consent; a watch on the registry keys of taken schemes; for `https`
   nothing is known that does not see all of the user's browsing.
   (crates/andruna-sysd/src/links.rs)
-- **Launch modes in one task** (ADR 0199, ADR 0088) - `onNewIntent` follows
-  the launch mode, `SINGLE_TOP` and `CLEAR_TOP`; `startActivity` ignores
-  `FLAG_ACTIVITY_CLEAR_TASK`, `REORDER_TO_FRONT` and `NO_HISTORY`, a
-  `NEW_TASK` start of what is the task's root creates it again, and
-  `singleInstance` and other task affinities have no task of their own.
-  Proper: the one start path of ADR 0187 (stage 3), which takes over
-  `startOne` and `Tasks.reuse`. (java/services Tasks.java,
-  ActivityTaskManagerService.java)
 - **Handoff details** (ADR 0160, part A) - other apps' `https` filters
-  never win, as there is no domain verification (assetlinks.json); a
-  pending intent of a URI (a notification's content intent) is not handed
-  off; the denylist is a fixed list. Proper: domain verification through
-  sysd, the handoff in
-  `startPendingActivity`, and a denylist kept with Windows' own list of
+  never win, as there is no domain verification (assetlinks.json); the
+  denylist is a fixed list. Proper: domain verification through sysd, and
+  a denylist kept with Windows' own list of
   dangerous protocols. (java/services UriHandoff.java,
   crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
 
@@ -1183,20 +1214,30 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   itself answers (the media store) give no image, nor does a big picture
   that names a resource; the notification shows without it.
   (java/services/src/org/andruna/server/NotificationImages.java)
-- **Services write synced files on the control thread** - clearing or
-  uninstalling a package saves the jobs, the shortcuts and the other kept
-  state with `fsync` on the system server's control thread. Every
-  line of sysd waits for it (launches, window changes). In 3 of 11 runs of
-  `package_reset.rs` the answer to an uninstall did not come within 10 s: the
-  stores' new files were written and not yet renamed. The likely cause is a
-  busy disk (in the same minutes sysd's own deletes took 7 to 20 s, 60 ms
-  otherwise; with a quiet disk 6 of 6 runs passed), but no slow `fsync` was
-  measured directly. Proper: one writer thread for
-  all stores, as the notification service has its own.
-  (java/services/src/org/andruna/server/Control.java, `resetPackage`)
+- **An app's first replacing rename can wait 20 s** - on a PC with a
+  third-party virus scanner the first `rename` over an existing file in a
+  process of a program it does not know waits up to 20 s at times (measured in
+  the system server, in sysd and in an unrelated new program, ADR 0204).
+  The system server's services no longer wait for it. An app that saves its
+  preferences probably does, on its main thread when it goes to the
+  background; not measured. Proper: measure it in an app, sign
+  with a certificate scanners trust, and report the program to their vendors.
+  (crates/andruna-lx/src/sys/file.rs, `rename`)
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).
+- **A click on a notification from before a restart** - the active
+  notifications live in memory: a click on a Windows notification from
+  before the system server restarted opens the app, without the content
+  intent. Proper: keep what a click needs with the notification, as far as
+  its PendingIntent can be made again. (ADR 0187 stage 3)
+- **Pipes between apps** - a pipe or socket pair lives inside one process,
+  and Binder refuses to pass one (ADR 0025), so a provider that answers
+  with a pipe (`ContentProvider.openPipeHelper`,
+  `ParcelFileDescriptor.createPipe`) gives another app's reader a
+  FileNotFoundException; one that answers with a file works. Proper: a pipe
+  on a host object both processes have, made when an end is first passed.
+  (crates/andruna-lx/src/pipe.rs, crates/andruna-binder-device)
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read

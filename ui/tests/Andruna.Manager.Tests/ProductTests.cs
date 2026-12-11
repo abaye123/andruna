@@ -48,6 +48,13 @@ internal sealed class RecordingLauncher(bool ok = true) : IAppLauncher
         error = ok ? null : "andruna-launch.exe is missing";
         return ok;
     }
+
+    public bool TryClick(string package, string notification, out string? error)
+    {
+        Opened.Add(LaunchExecutable.CommandLine(LaunchExecutable.ClickTarget(package, notification)));
+        error = ok ? null : "andruna-launch.exe is missing";
+        return ok;
+    }
 }
 
 internal sealed class RecordingToasts : IToastPresenter
@@ -141,12 +148,12 @@ public class NotificationBridgeTests
         bridge.OnEvent(new SysdEvent.NotificationPosted(1, 0, "com.example.chat", 3, "dm", "messages", "Dana", "Hi there"));
 
         var toast = Assert.Single(toasts.Shown);
-        Assert.Equal(new ToastRequest("3:dm", "com.example.chat", "Dana", "Hi there", "Chat", "action=open;package=com.example.chat"), toast);
+        Assert.Equal(new ToastRequest("3:dm", "com.example.chat", "Dana", "Hi there", "Chat", "action=open;package=com.example.chat;id=3;tag=646d"), toast);
         Assert.Equal("com.example.chat", NotificationBridge.PackageToOpen(toast.Arguments));
     }
 
     [Fact]
-    public void Notification_OpensItsContentIntentsActivity_WithItsIcon()
+    public void NotificationClick_NamesTheNotification_WithItsIcon()
     {
         var (bridge, toasts, _) = Create();
         var icon = new PngImage([0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -154,8 +161,8 @@ public class NotificationBridgeTests
         bridge.OnEvent(new SysdEvent.NotificationPosted(1, 0, "com.example.chat", 3, string.Empty, "messages", "Dana", "Hi", 4, "com.example.chat.ThreadActivity", icon));
 
         var toast = Assert.Single(toasts.Shown);
-        Assert.Equal("action=open;package=com.example.chat;activity=com.example.chat.ThreadActivity", toast.Arguments);
-        Assert.Equal(("com.example.chat", "com.example.chat.ThreadActivity"), NotificationBridge.TargetToOpen(toast.Arguments));
+        Assert.Equal("action=open;package=com.example.chat;id=3", toast.Arguments);
+        Assert.Equal(("com.example.chat", "3"), NotificationBridge.TargetToOpen(toast.Arguments));
         Assert.Equal(icon, toast.Icon);
         Assert.False(toast.Silent);
     }
@@ -170,15 +177,27 @@ public class NotificationBridgeTests
 
         var toast = Assert.Single(toasts.Shown);
         Assert.True(toast.Silent);
-        Assert.Equal(("com.example.chat", (string?)null), NotificationBridge.TargetToOpen(toast.Arguments));
+        Assert.Equal(("com.example.chat", "2"), NotificationBridge.TargetToOpen(toast.Arguments));
     }
 
     [Theory]
-    [InlineData("action=open;package=com.example.a;activity=com.example.a.Main", "com.example.a.Main")]
-    [InlineData("action=open;package=com.example.a;activity=..\\evil", null)]
-    [InlineData("action=open;package=com.example.a;activity=a b", null)]
-    public void ClickActivity_IsValidated(string args, string? activity) =>
-        Assert.Equal(("com.example.a", activity), NotificationBridge.TargetToOpen(args));
+    [InlineData("action=open;package=com.example.a;id=-5;tag=742031", "-5:742031")]
+    [InlineData("action=open;package=com.example.a;id=7", "7")]
+    [InlineData("action=open;package=com.example.a", null)]
+    [InlineData("action=open;package=com.example.a;activity=com.example.a.Main", null)]
+    [InlineData("action=open;package=com.example.a;id=x;tag=74", null)]
+    [InlineData("action=open;package=com.example.a;id=1;tag=7", null)]
+    [InlineData("action=open;package=com.example.a;id=1;tag=--quiet ", null)]
+    public void ClickedNotification_IsValidated(string args, string? notification) =>
+        Assert.Equal(("com.example.a", notification), NotificationBridge.TargetToOpen(args));
+
+    [Fact]
+    public void ClickArguments_KeepAnyTag_AndOnlyOpenTheAppForAVeryLongOne()
+    {
+        Assert.Equal("action=open;package=com.example.a;id=-5;tag=613b623dd790", NotificationBridge.ClickArguments("com.example.a", -5, "a;b=א"));
+        Assert.Equal("action=open;package=com.example.a", NotificationBridge.ClickArguments("com.example.a", 1, new string('x', 1025)));
+        Assert.Equal(["--notification", "-5:613b", "com.example.a"], LaunchExecutable.ClickTarget("com.example.a", "-5:613b"));
+    }
 
     [Fact]
     public void Progress_MovesInPlace_AndItsEndIsShown()

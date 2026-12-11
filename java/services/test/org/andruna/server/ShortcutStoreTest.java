@@ -15,6 +15,11 @@ public final class ShortcutStoreTest {
         }
     }
 
+    /** Has the writer bring the files up to date. */
+    private static void written() {
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+    }
+
     public static void main(String[] args) throws Exception {
         File dir = new File(args[0]);
         dir.mkdirs();
@@ -31,6 +36,7 @@ public final class ShortcutStoreTest {
         m.put("org.example.empty", new ShortcutStore.Entry(10_003, List.of()));
         m.put("org.example.a", new ShortcutStore.Entry(10_001, List.of(a)));
         s.save(m);
+        written();
 
         Map<String, ShortcutStore.Entry> r = new ShortcutStore(f).load();
         check(r.size() == 2, "packages without shortcuts are not kept: " + r.keySet());
@@ -45,6 +51,7 @@ public final class ShortcutStoreTest {
 
         // Replaced whole.
         s.save(Map.of("org.example.a", new ShortcutStore.Entry(10_001, List.of(b))));
+        written();
         r = s.load();
         check(r.size() == 1 && Arrays.equals(r.get("org.example.a").shortcuts.get(0), b),
                 "replaced");
@@ -69,6 +76,7 @@ public final class ShortcutStoreTest {
         File cut = new File(dir, "cut.bin");
         new ShortcutStore(cut).save(Map.of("org.example.c",
                 new ShortcutStore.Entry(10_004, List.of(a))));
+        written();
         check(cut.renameTo(new File(dir, "cut.bin.new")), "rename to .new");
         Map<String, ShortcutStore.Entry> rc = new ShortcutStore(cut).load();
         check(rc.size() == 1 && rc.get("org.example.c").uid == 10_004,

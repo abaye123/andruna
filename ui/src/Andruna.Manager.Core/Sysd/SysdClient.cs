@@ -54,10 +54,10 @@ public interface ISysdClient
     /// <summary>Changes it (SetAppLinks, 0x0091); the state after the change.</summary>
     Task<SysdResult<AppLinksInfo>> SetAppLinksAsync(string package, LinkChoice choice, CancellationToken ct = default);
 
-    /// <summary>What the user allowed the app (GetPermissions, 0x00A0, ADR 0203).</summary>
+    /// <summary>What the user allowed the app (GetPermissions, 0x00B0, ADR 0203).</summary>
     Task<SysdResult<IReadOnlyList<PermissionSetting>>> GetPermissionsAsync(string package, CancellationToken ct = default);
 
-    /// <summary>Allows one of them or takes it back (SetPermission, 0x00A1); all of them after the change.</summary>
+    /// <summary>Allows one of them or takes it back (SetPermission, 0x00B1); all of them after the change.</summary>
     Task<SysdResult<IReadOnlyList<PermissionSetting>>> SetPermissionAsync(string package, string name, bool allowed, CancellationToken ct = default);
 
     /// <summary>Removes a package (UninstallPackage, 0x0008).</summary>

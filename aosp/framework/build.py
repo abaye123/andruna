@@ -1222,7 +1222,7 @@ def api_roots(implicit_roots, explicit, services_root, report):
     copy of module_services where it made one."""
     import api_check
     public = set()
-    for f in api_check.api_files():
+    for f in api_check.api_files(fetch_url):
         public.update(c.split("$", 1)[0] for c in api_check.api_classes(f))
     have = {source_key(f) for f in explicit}
     out = []

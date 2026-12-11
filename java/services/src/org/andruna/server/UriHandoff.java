@@ -1,5 +1,6 @@
 package org.andruna.server;
 
+import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -12,6 +13,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Process;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Slog;
 
 import java.io.IOException;
@@ -39,9 +41,11 @@ import java.util.Set;
  *
  * <p>Settings intents ({@code android.settings.*}, ADR 0186) go the same
  * way as {@code android.settings:<name>}: sysd knows which have a page in
- * Windows Settings and opens it. Apps cannot use that scheme in a URI. The
- * pages of special app accesses are Andruna's own question to the user
- * ({@link PermissionRequests}); here they only resolve.
+ * Windows Settings and opens it, and which Andruna answers itself (ADR
+ * 0202): the Google sign-in for "add an account", and a text for access
+ * Andruna does not give. Apps cannot use that scheme in a URI. The pages
+ * of special app accesses are Andruna's own question to the user
+ * ({@link PermissionRequests}, ADR 0203); here they only resolve.
  *
  * <p>The handler is a system activity, {@link #ACTIVITY} of the system
  * package {@link #PACKAGE}: resolveActivity and queryIntentActivities
@@ -73,15 +77,12 @@ final class UriHandoff {
     /** The actions of android.provider.Settings, and their scheme towards sysd. */
     private static final String SETTINGS_ACTION = "android.settings.";
     private static final String SETTINGS_SCHEME = "android.settings:";
+    /** Andruna's Google sign-in, for "add an account" (ADR 0202). */
+    private static final String ADD_ACCOUNT = settings(Settings.ACTION_ADD_ACCOUNT);
 
     private static final Map<String, Object[]> sHandlers = new HashMap<>();
-    private static Control sControl;
 
     private UriHandoff() {}
-
-    static void setControl(Control control) {
-        sControl = control;
-    }
 
     static ComponentName component() {
         return new ComponentName(PACKAGE, ACTIVITY);
@@ -114,7 +115,8 @@ final class UriHandoff {
         }
         if (intent.getAction().startsWith(SETTINGS_ACTION)) {
             // Data (the package of some pages) has no place in Windows' pages.
-            return settings(intent.getAction());
+            return Settings.ACTION_ADD_ACCOUNT.equals(intent.getAction()) && !allowsGoogle(intent)
+                    ? null : settings(intent.getAction());
         }
         Uri data = intent.getData();
         String scheme = data != null && data.getScheme() != null
@@ -155,6 +157,16 @@ final class UriHandoff {
             return null;
         }
         return uri;
+    }
+
+    /**
+     * Whether "add an account" may add a Google account, the only type
+     * there is: the intent names no types, or Google's among them.
+     */
+    private static boolean allowsGoogle(Intent intent) {
+        String[] types = intent.getStringArrayExtra(Settings.EXTRA_ACCOUNT_TYPES);
+        return types == null || types.length == 0
+                || java.util.Arrays.asList(types).contains(AccountManagerService.GOOGLE);
     }
 
     /** The URI sysd knows a settings action by; null for a malformed one. */
@@ -351,10 +363,10 @@ final class UriHandoff {
         String name = null;
         boolean answered = false;
         Broker b = Broker.get(1000);
-        if (b != null && sControl != null && callerPkg != null) {
+        if (b != null && callerPkg != null) {
             try {
                 BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.URI_HANDOFF,
-                        Broker.caller(sControl, callerPkg));
+                        new BrokerCodec.Caller(callingUid, callerPkg));
                 m.uri = asked;
                 m.flag = false;
                 BrokerCodec.Message r = b.call(m, Broker.CALL_TIMEOUT_MS);
@@ -375,8 +387,53 @@ final class UriHandoff {
         return name;
     }
 
+    /**
+     * Opens the Google sign-in when {@code choice} is "add an account", as
+     * Android's settings page does it: the activity stays paused until the
+     * sign-in ended and gets RESULT_OK when an account was added, else
+     * RESULT_CANCELED. {@code source} is null for a start from no activity.
+     * Returns false for every other choice.
+     */
+    static boolean addAccount(ActivityTaskManagerService atm, Choice choice,
+            BrokerCodec.Caller caller, ActivityTaskManagerService.ActivityRecord source,
+            ActivityTaskManagerService.ActivityRecord result, String resultWho,
+            int requestCode) {
+        if (!ADD_ACCOUNT.equals(choice.uri)) {
+            return false;
+        }
+        if (source != null && !atm.hold(source)) {
+            return true;
+        }
+        Slog.i(TAG, "add an account for " + caller.packageName);
+        Thread t = new Thread(() -> {
+            int code = Activity.RESULT_CANCELED;
+            try {
+                // sysd answers when the sign-in ended.
+                open(caller, choice.uri, 0);
+                code = Activity.RESULT_OK;
+            } catch (IOException | RuntimeException e) {
+                Slog.i(TAG, "no account added for " + caller.packageName + ": "
+                        + e.getMessage());
+            }
+            if (result != null) {
+                atm.deliverResult(result, resultWho, requestCode, code, null);
+            }
+            if (source != null) {
+                atm.release(source);
+            }
+        }, "andruna-add-account-" + caller.packageName);
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
     /** Asks sysd to open {@code uri} for the caller; throws as Broker.call does. */
     static void open(BrokerCodec.Caller caller, String uri) throws IOException {
+        open(caller, uri, Broker.CALL_TIMEOUT_MS);
+    }
+
+    private static void open(BrokerCodec.Caller caller, String uri, long timeoutMs)
+            throws IOException {
         Broker b = Broker.get(Broker.CALL_TIMEOUT_MS);
         if (b == null) {
             throw new IOException("sysd's broker channel is not connected");
@@ -384,7 +441,7 @@ final class UriHandoff {
         BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.URI_HANDOFF, caller);
         m.uri = uri;
         m.flag = true;
-        b.call(m, Broker.CALL_TIMEOUT_MS);
+        b.call(m, timeoutMs);
     }
 
     // --- the system package ----------------------------------------------------

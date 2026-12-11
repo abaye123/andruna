@@ -96,7 +96,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final java.util.Set<String> mStarting = new java.util.HashSet<>();
     /** How many starts of each package's process failed; with mBound held. */
     private final Map<String, Integer> mStartFailures = new HashMap<>();
-    /** Waits for the processes of services that are brought up. */
+    /** Waits for the processes of services that are brought up, and of providers. */
     private final java.util.concurrent.ExecutorService mServiceStarts =
             java.util.concurrent.Executors.newCachedThreadPool(r -> {
                 Thread t = new Thread(r, "service-starts");
@@ -141,11 +141,6 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         return false;
     }
 
-    /**
-     * Activity intents of pending intents waiting for their package's
-     * process, which sysd starts (ADR 0104), by package.
-     */
-    private final Map<String, PendingStart> mPendingStarts = new HashMap<>();
     private AppServices mAppServices;
     /** Why app processes ended; in memory only until {@link #setExitRecords}. */
     private volatile ExitRecords mExits = new ExitRecords(null, this::importanceOf);
@@ -210,8 +205,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             }
 
             @Override
-            public int startActivity(IntentSenders.Sender s, Intent intent) {
-                return startPendingActivity(s.packageName, intent);
+            public int startActivities(IntentSenders.Sender s, Intent[] intents,
+                    String resolvedType, IntentSenders.Caller by) {
+                return mAtm.startPendingIntent(s, intents, resolvedType, by);
             }
 
             @Override
@@ -327,117 +323,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // Another process's token: not one of ours (none exist).
             return ActivityManager.START_CANCELED;
         }
+        IntentSenders.Caller by = new IntentSenders.Caller(Binder.getCallingUid());
         long ident = Binder.clearCallingIdentity();
         try {
-            return s.dispatch(code, intent, resolvedType, finishedReceiver, requiredPermission);
+            return s.dispatch(code, intent, resolvedType, finishedReceiver, requiredPermission,
+                    by);
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
-    }
-
-    /**
-     * Starts the activity of a pending intent: in its package's running
-     * process, or through sysd's start path, which starts the process; the
-     * activity then gets this intent when the process attaches (ADR 0104).
-     */
-    int startPendingActivity(String creator, Intent intent) {
-        String pkg = intent.getComponent() != null ? intent.getComponent().getPackageName()
-                : intent.getPackage() != null ? intent.getPackage() : creator;
-        ActivityInfo info = mPackages.resolveActivity(pkg, intent);
-        ComponentName cn = info != null ? new ComponentName(info.packageName, info.name) : null;
-        if (info == null) {
-            Slog.w(TAG, "pending intent " + Links.describe(intent) + " of " + creator
-                    + ": no activity");
-            return ActivityManager.START_INTENT_NOT_RESOLVED;
-        }
-        UriGrants.Needed grants;
-        try {
-            grants = mUriGrants.needed(mPackages.uid(creator), info.packageName, intent);
-        } catch (SecurityException e) {
-            Slog.w(TAG, "start of " + cn.flattenToShortString() + " by " + creator + ": "
-                    + e.getMessage());
-            return ActivityManager.START_PERMISSION_DENIED;
-        }
-        if (!deliver(info, intent, grants)) {
-            Control.reply("start " + pkg + " " + cn.getClassName());
-        }
-        return ActivityManager.START_SUCCESS;
-    }
-
-    /** An intent for a package's process that has to start, and the addresses it is granted. */
-    private static final class PendingStart {
-        final Intent intent;
-        final UriGrants.Needed grants;
-        final long keptAt = SystemClock.elapsedRealtime();
-
-        PendingStart(Intent intent, UriGrants.Needed grants) {
-            this.intent = intent;
-            this.grants = grants;
-        }
-    }
-
-    /** After this long the start it was kept for failed. */
-    private static final long PENDING_START_MS = 60_000;
-    /** How long a process that attached may take until it is bound. */
-    private static final long BIND_WAIT_MS = 10_000;
-
-    /**
-     * Gives {@code intent} to the activity {@code info}: at once when its
-     * package's process runs with a window (true), else it is kept for the
-     * process that has to start (false), which gets it when it attaches.
-     * {@code grants} are the addresses the intent gives it, or null.
-     */
-    boolean deliver(ActivityInfo info, Intent intent, UriGrants.Needed grants) {
-        String pkg = info.packageName;
-        PendingStart kept = new PendingStart(
-                new Intent(intent).setComponent(new ComponentName(pkg, info.name)), grants);
-        Broadcasts.Proc p;
-        // attachApplication makes the process known before it takes what is
-        // kept, so one of the two sees the other.
-        synchronized (mPendingStarts) {
-            synchronized (mProcs) {
-                p = mProcs.get(pkg);
-            }
-            if (p != null && mBackground.isBackground(pkg)) {
-                // A process sysd started without a window cannot show an
-                // activity: sysd starts the package again with its window.
-                p = null;
-            }
-            if (p == null) {
-                mPendingStarts.put(pkg, kept);
-                return false;
-            }
-        }
-        if (bound(p) && mAtm.startPending(p.app, info, p.pid, p.uid, intent, grants)) {
-            return true;
-        }
-        Slog.i(TAG, "the process of " + pkg + " ends: its next one gets the intent");
-        synchronized (mPendingStarts) {
-            mPendingStarts.put(pkg, kept);
-        }
-        return false;
-    }
-
-    /** Waits until {@code p}, which attached, is bound; false when it is not. */
-    private boolean bound(Broadcasts.Proc p) {
-        long end = SystemClock.elapsedRealtime() + BIND_WAIT_MS;
-        synchronized (mBound) {
-            while (mBound.get(p.packageName) != p) {
-                long left = end - SystemClock.elapsedRealtime();
-                synchronized (mProcs) {
-                    if (left <= 0 || mProcs.get(p.packageName) != p) {
-                        return false;
-                    }
-                }
-                try {
-                    mBound.wait(Math.min(left, 100));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return false;
-                }
-            }
-        }
-        return true;
     }
 
     /**
@@ -488,14 +381,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /**
      * The process of {@code pkg} that was asked for does not come:
      * {@code start-failed} from sysd, or it ended before it attached. Who
-     * waits for it goes on now, and an activity that waited for it is
-     * forgotten.
+     * waits for it goes on now, and the activities that waited for it are
+     * gone ({@link ActivityTaskManagerService#startFailed}).
      */
     void startFailed(String pkg, String reason) {
         Slog.w(TAG, "the process of " + pkg + " did not start: " + reason);
-        synchronized (mPendingStarts) {
-            mPendingStarts.remove(pkg);
-        }
+        mAtm.startFailed(pkg);
         synchronized (mBound) {
             mStartFailures.merge(pkg, 1, Integer::sum);
             mBound.notifyAll();
@@ -763,13 +654,6 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 mExits.died(startSeq, pid);
                 processDied(proc);
             }, 0);
-            PendingStart kept;
-            synchronized (mPendingStarts) {
-                kept = l.background ? null : mPendingStarts.remove(l.packageName);
-            }
-            PendingStart started = kept != null
-                    && SystemClock.elapsedRealtime() - kept.keptAt < PENDING_START_MS
-                            ? kept : null;
             if (l.background) {
                 // Idle until a receiver, a service or a job runs in it.
                 mBackground.started(l.packageName, pid);
@@ -802,18 +686,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 // No activity: a broadcast, a service or a job waits for it.
                 Slog.i(TAG, "process " + pid + " of " + l.packageName
                         + " attached for background work");
-            } else if (started != null && started.intent.getComponent().equals(
-                    new ComponentName(target.packageName, target.name))) {
-                mAtm.startPending(app, target, pid, uid, started.intent,
-                        started.grants);
             } else {
-                mAtm.launch(app, target, pid, uid);
-                // The app was starting already when the intent came.
-                ActivityInfo over = started != null
-                        ? mPackages.activityInfo(started.intent.getComponent(), 0) : null;
-                if (over != null) {
-                    mAtm.startPending(app, over, pid, uid, started.intent, started.grants);
-                }
+                // The activity sysd started it for, or those that wait for it.
+                mAtm.attached(l.packageName, app, pid, uid, target, l.activity == null);
             }
             if (mAppServices != null) {
                 mAppServices.attached(l.packageName, uid, pid, app);
@@ -1378,6 +1253,32 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
+    }
+
+    /**
+     * The MIME type of an address for an app that may not open its provider
+     * (ContentResolver.getType, which startActivity calls for an intent
+     * with such an address and no type): the provider is asked what it
+     * tells anybody ({@code ContentProvider.getTypeAnonymous}). The caller's
+     * thread waits for the answer, so there always is one.
+     */
+    @Override
+    public void getMimeTypeFilterAsync(android.net.Uri uri, int userId,
+            android.os.RemoteCallback resultCallback) {
+        android.net.Uri address = android.content.ContentProvider.getUriWithoutUserId(uri);
+        mServiceStarts.execute(() -> {
+            try {
+                ContentProviderHolder h = getContentProvider(null, Packages.FRAMEWORK,
+                        address.getAuthority(), userId, false);
+                if (h != null && h.provider != null) {
+                    h.provider.getTypeAnonymousAsync(address, resultCallback);
+                    return;
+                }
+            } catch (RemoteException | RuntimeException e) {
+                Slog.w(TAG, "the type of " + address.toSafeString() + " is not known: " + e);
+            }
+            resultCallback.sendResult(Bundle.EMPTY);
+        });
     }
 
     @Override

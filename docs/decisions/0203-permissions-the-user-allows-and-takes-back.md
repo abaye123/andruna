@@ -32,8 +32,8 @@ and one denied twice could never be allowed again.
   `SecurityException`, as for every ordinary app; until now both were
   dropped while the app was told they succeeded.
 - **The manager's page of an app** has a switch for every runtime
-  permission group and special access the app requests (messages 0x00A0 and
-  0x00A1, not accepted from app processes). A change takes effect in the
+  permission group and special access the app requests (messages 0x00B0 and
+  0x00B1, not accepted from app processes). A change takes effect in the
   running app. Taking back a runtime permission or all files access ends its
   process with `REASON_PERMISSION_CHANGE`, as Android does, since files and
   streams may be open. A permission taken back counts as denied once, so the

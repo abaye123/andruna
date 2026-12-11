@@ -13,7 +13,7 @@ public final class MediaIndexTest {
         }
     }
 
-    private static MediaIndex.Row add(MediaIndex x, String pkg, String name) throws IOException {
+    private static MediaIndex.Row add(MediaIndex x, String pkg, String name) {
         MediaIndex.Row r = x.create(10_001, pkg);
         r.relativePath = "DCIM/My Camera/";
         r.displayName = name;
@@ -24,6 +24,11 @@ public final class MediaIndexTest {
         r.size = 5_000_000_000L;
         x.put(r);
         return r;
+    }
+
+    /** Has the writer bring the file up to date. */
+    private static void written() {
+        check(StateWriter.SYSTEM.flush(30_000), "written");
     }
 
     public static void main(String[] args) throws IOException {
@@ -45,6 +50,7 @@ public final class MediaIndexTest {
         long generation = x.generation();
         check(generation == 5, "a generation for each change");
 
+        written();
         x = new MediaIndex(file);
         check(x.generation() == generation, "the generation goes on");
         check(x.rows().size() == 2 && x.get(two.id) == null, "a removed item stays removed");
@@ -59,30 +65,35 @@ public final class MediaIndexTest {
         check(r.generationAdded == 1 && r.generationModified == 4, "its generations");
         check(r.dirty, "its file is looked at again");
 
-        // An id is not given again, also after the last item is gone and the
-        // file was written anew.
+        // An id is not given again, also after the last item is gone.
         MediaIndex.Row last = add(x, "a.b", "last.jpg");
         x.remove(last.id);
         check(x.forget("c.d") == 1 && x.forget("c.d") == 0, "a package is forgotten");
+        written();
+        byte[] kept = Files.readAllBytes(file.toPath());
         x = new MediaIndex(file);
         check(x.rows().size() == 1, "and stays forgotten");
         check(x.create(1, "a.b").id > last.id, "a new id");
 
-        // A line the end of the process cut short.
-        Files.writeString(file.toPath(), "row 99 10001 a.b 1 0 1 2 3 4 5 DCIM%2F na",
+        // The process ended before its last items were written: the next
+        // one gives other ids.
+        long lost = 0;
+        for (int i = 0; i < 100; i++) {
+            lost = add(x, "a.b", i + ".jpg").id;
+        }
+        written();
+        Files.write(file.toPath(), kept);
+        x = new MediaIndex(file);
+        check(x.rows().size() == 1, "the items before");
+        long next = x.create(1, "a.b").id;
+        check(next == last.id + MediaIndex.SPARE + 1 || next > last.id, "ids go on");
+        check(lost - last.id < 2 * MediaIndex.SPARE, "ids are not wasted");
+
+        // A line that is no item does not spoil the others.
+        Files.writeString(file.toPath(), "row 99 10001 a.b 1 0 1 2 3 4 5 DCIM%2F\n",
                 StandardOpenOption.APPEND);
         x = new MediaIndex(file);
-        check(x.rows().size() == 1 && x.get(99) == null, "a cut line is no item");
-        MediaIndex.Row after = add(x, "a.b", "after.jpg");
-        check(new MediaIndex(file).get(after.id) != null, "and does not spoil the next one");
-
-        // Many changes of one item do not stay in the file for ever.
-        for (int i = 0; i < 500; i++) {
-            x.put(after);
-        }
-        long size = file.length();
-        x = new MediaIndex(file);
-        check(file.length() < size / 10 && x.rows().size() == 2, "written anew");
+        check(x.rows().size() == 1 && x.get(99) == null, "a broken line is no item");
         System.out.println("MediaIndexTest: ok");
     }
 }

@@ -29,7 +29,9 @@ struct Entry {
 std::vector<Entry> parseFormat(const uint8_t* data, size_t len);
 void putInt(Bytes& out, const char* key, int32_t v);
 void putLong(Bytes& out, const char* key, int64_t v);
+void putFloat(Bytes& out, const char* key, float v);
 void putString(Bytes& out, const char* key, const std::string& v);
+void putBytes(Bytes& out, const char* key, const uint8_t* v, size_t len);
 // The int (or long, float) value of a key, or `fallback`.
 int64_t formatInt(const Bytes& format, const char* key, int64_t fallback);
 std::string formatString(const Bytes& format, const char* key);
@@ -76,15 +78,19 @@ std::unique_ptr<Source> uriSource(JNIEnv* env, const std::string& uri,
 int32_t extractorRun(uint64_t handle, uint32_t op, int64_t arg, Source* src);
 
 // Video output to a Surface: NV12 frames converted and posted through
-// ANativeWindow_lock (a copy; quality debt).
+// ANativeWindow_lock (a copy; quality debt), or posted as they are into an
+// image reader of a YUV or PRIVATE format.
 class VideoOut {
 public:
     static std::unique_ptr<VideoOut> fromSurface(JNIEnv* env, jobject surface);
+    // An ANativeWindow; takes a reference of its own.
+    static std::unique_ptr<VideoOut> fromWindow(void* window);
     ~VideoOut();
     // Sets the layout from a codec's output format.
     void setFormat(const Bytes& format);
-    // Draws one frame; false when the window refused it.
-    bool render(const uint8_t* data, size_t len);
+    // Draws one frame (its time is what an image reader reports); false
+    // when the window refused it.
+    bool render(const uint8_t* data, size_t len, int64_t timeNs);
     int32_t width() const { return cropW_; }
     int32_t height() const { return cropH_; }
 

@@ -1,13 +1,6 @@
 package org.andruna.server;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -85,12 +78,12 @@ public final class SystemSettings {
         }
     }
 
-    private final File mFile;
+    private final StateFile mFile;
     private final Map<String, Entry> mValues = new TreeMap<>();
 
     /** Values kept in {@code file} (null: in memory only), read from it now. */
     public SystemSettings(File file) {
-        mFile = file;
+        mFile = new StateFile(file);
         load();
     }
 
@@ -101,9 +94,9 @@ public final class SystemSettings {
 
     /**
      * {@code pkg} sets {@code name} to {@code value} (null: no value);
-     * whether that changed it. Throws when the change cannot be kept.
+     * whether that changed it.
      */
-    public synchronized boolean put(String pkg, String name, String value) throws IOException {
+    public synchronized boolean put(String pkg, String name, String value) {
         Entry before = mValues.get(name);
         if (before == null ? value == null : before.value.equals(value)) {
             return false;
@@ -124,60 +117,35 @@ public final class SystemSettings {
             }
             mValues.put(name, new Entry(pkg, value));
         }
-        try {
-            save();
-        } catch (IOException e) {
-            if (before == null) {
-                mValues.remove(name);
-            } else {
-                mValues.put(name, before);
-            }
-            throw e;
-        }
+        mFile.write(this::bytes);
         return true;
     }
 
     private void load() {
-        if (mFile == null || !mFile.isFile()) {
+        String[] lines = mFile.readLines();
+        if (lines == null || !HEADER.equals(lines[0])) {
             return;
         }
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(
-                new FileInputStream(mFile), StandardCharsets.UTF_8))) {
-            if (!HEADER.equals(r.readLine())) {
-                return;
+        for (String l : lines) {
+            String[] w = l.split(" ", -1);
+            if (w.length != 3) {
+                continue;
             }
-            for (String l = r.readLine(); l != null; l = r.readLine()) {
-                String[] w = l.split(" ", -1);
-                if (w.length == 3) {
-                    mValues.put(decode(w[0]), new Entry(w[1], decode(w[2])));
-                }
+            try {
+                mValues.put(decode(w[0]), new Entry(w[1], decode(w[2])));
+            } catch (IllegalArgumentException e) {
+                // Without a value, which every reader must expect.
             }
-        } catch (IOException | IllegalArgumentException e) {
-            // What was read until then stays: a setting without a value is
-            // what every reader must expect.
         }
     }
 
-    private void save() throws IOException {
-        if (mFile == null) {
-            return;
+    private synchronized byte[] bytes() {
+        StringBuilder b = new StringBuilder(HEADER + "\n");
+        for (Map.Entry<String, Entry> e : mValues.entrySet()) {
+            b.append(encode(e.getKey())).append(' ').append(e.getValue().pkg).append(' ')
+                    .append(encode(e.getValue().value)).append('\n');
         }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp),
-                StandardCharsets.UTF_8)) {
-            w.write(HEADER + "\n");
-            for (Map.Entry<String, Entry> e : mValues.entrySet()) {
-                w.write(encode(e.getKey()) + " " + e.getValue().pkg + " "
-                        + encode(e.getValue().value) + "\n");
-            }
-        }
-        if (!tmp.renameTo(mFile)) {
-            // The host tests' Windows does not rename over a file.
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return b.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private static String encode(String s) {

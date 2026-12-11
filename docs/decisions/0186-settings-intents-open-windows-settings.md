@@ -1,6 +1,7 @@
 # 0186 - Settings intents open Windows Settings
 
-**Status:** accepted, 2026-12-10.
+**Status:** accepted, 2026-12-10. Amended by ADR 0202 ("No page, no
+activity").
 
 ## Context
 Apps send the user to a system settings page with the actions of

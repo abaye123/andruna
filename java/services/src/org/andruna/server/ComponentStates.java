@@ -1,13 +1,7 @@
 package org.andruna.server;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -49,13 +43,13 @@ public final class ComponentStates {
     private static final String WHOLE = "-";
     private static final String HEADER = "andruna-component-states 1";
 
-    private final File mFile;
+    private final StateFile mFile;
     /** "user package" to class to state. */
     private final Map<String, Map<String, Integer>> mStates = new HashMap<>();
 
     /** States kept in {@code file} (null: in memory only), read from it now. */
     public ComponentStates(File file) {
-        mFile = file;
+        mFile = new StateFile(file);
         load();
     }
 
@@ -106,18 +100,18 @@ public final class ComponentStates {
 
     /**
      * Sets the state of a component; DEFAULT restores the manifest's. True
-     * when the state changed (then it is written to the file), false for
+     * when the state changed (then the file follows), false for
      * the same state, as Android's PackageSetting answers.
      */
-    public boolean set(int user, String pkg, String cls, int state) throws IOException {
+    public boolean set(int user, String pkg, String cls, int state) {
         return !setAll(user, List.of(new Change(pkg, cls, state))).isEmpty();
     }
 
     /**
-     * Sets every state of {@code changes} and writes the file once; those
+     * Sets every state of {@code changes}, and the file follows once; those
      * that changed something. Nothing is set when one is not a state.
      */
-    public Set<Change> setAll(int user, List<Change> changes) throws IOException {
+    public Set<Change> setAll(int user, List<Change> changes) {
         for (Change c : changes) {
             if (!c.valid()) {
                 throw new IllegalArgumentException("not a component state: " + c.state);
@@ -142,10 +136,15 @@ public final class ComponentStates {
                 changed.add(c);
             }
             if (!changed.isEmpty()) {
-                save();
+                mFile.write(this::bytes);
             }
         }
         return changed;
+    }
+
+    /** Returns once the states set so far are on disk. Called without this class's lock. */
+    void sync() throws IOException {
+        mFile.sync();
     }
 
     /** The classes of {@code pkg} set to {@code state} for {@code user}. */
@@ -175,71 +174,46 @@ public final class ComponentStates {
             }
         }
         if (n > 0) {
-            try {
-                save();
-            } catch (IOException e) {
-                System.err.println("cannot write " + mFile + ": " + e);
-            }
+            mFile.write(this::bytes);
         }
         return n;
     }
 
     private void load() {
-        if (mFile == null || !mFile.isFile()) {
+        String[] lines = mFile.readLines();
+        if (lines == null) {
             return;
         }
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(
-                new FileInputStream(mFile), StandardCharsets.UTF_8))) {
-            String line = r.readLine();
-            if (!HEADER.equals(line)) {
-                System.err.println(mFile + ": not a component state file; ignored");
-                return;
+        if (!HEADER.equals(lines[0])) {
+            System.err.println(mFile + ": not a component state file; ignored");
+            return;
+        }
+        for (String line : lines) {
+            String[] w = line.split(" ");
+            if (w.length != 4) {
+                continue;
             }
-            while ((line = r.readLine()) != null) {
-                String[] w = line.split(" ");
-                if (w.length != 4) {
-                    continue;
+            try {
+                int user = Integer.parseInt(w[0]);
+                int state = Integer.parseInt(w[3]);
+                if (state != DEFAULT && new Change(w[1], w[2], state).valid()) {
+                    mStates.computeIfAbsent(key(user, w[1]), x -> new HashMap<>())
+                            .put(w[2], state);
                 }
-                try {
-                    int user = Integer.parseInt(w[0]);
-                    int state = Integer.parseInt(w[3]);
-                    if (state != DEFAULT && new Change(w[1], w[2], state).valid()) {
-                        mStates.computeIfAbsent(key(user, w[1]), x -> new HashMap<>())
-                                .put(w[2], state);
-                    }
-                } catch (NumberFormatException e) {
-                    // A damaged line: the component keeps its manifest's state.
-                }
+            } catch (NumberFormatException e) {
+                // A damaged line: the component keeps its manifest's state.
             }
-        } catch (IOException e) {
-            System.err.println("cannot read " + mFile + ": " + e);
         }
     }
 
-    /** Writes the states: a new file renamed over the old one. */
-    private void save() throws IOException {
-        if (mFile == null) {
-            return;
-        }
-        File parent = mFile.getParentFile();
-        if (parent != null) {
-            parent.mkdirs();
-        }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp),
-                StandardCharsets.UTF_8)) {
-            w.write(HEADER + "\n");
-            for (Map.Entry<String, Map<String, Integer>> e : new TreeMap<>(mStates).entrySet()) {
-                for (Map.Entry<String, Integer> c : new TreeMap<>(e.getValue()).entrySet()) {
-                    w.write(e.getKey() + " " + c.getKey() + " " + c.getValue() + "\n");
-                }
+    private synchronized byte[] bytes() {
+        StringBuilder s = new StringBuilder();
+        s.append(HEADER + "\n");
+        for (Map.Entry<String, Map<String, Integer>> e : new TreeMap<>(mStates).entrySet()) {
+            for (Map.Entry<String, Integer> c : new TreeMap<>(e.getValue()).entrySet()) {
+                s.append(e.getKey() + " " + c.getKey() + " " + c.getValue() + "\n");
             }
         }
-        if (!tmp.renameTo(mFile)) {
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return s.toString().getBytes(StandardCharsets.UTF_8);
     }
 }

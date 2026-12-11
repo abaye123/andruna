@@ -1,43 +1,31 @@
 package org.andruna.server;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
 /**
  * The media store's items across runs of the system server (ADR 0128,
- * amendment of 2026-12-11): a file in its data to which every change is
- * appended, so adding an item costs one line however many there are. It is
- * written anew when it is read and has more old lines than items.
+ * amendment of 2026-12-11), in a file in its data ({@link StateFile}):
  *
  * <pre>
  * andruna-media-index 1
- * next &lt;first id not given yet&gt; &lt;generation&gt;
+ * next &lt;first id of the next run&gt; &lt;generation&gt;
  * row &lt;id&gt; &lt;uid&gt; &lt;package&gt; &lt;type&gt; &lt;flags&gt; &lt;added&gt; &lt;modified&gt; &lt;size&gt;
  *     &lt;generation added&gt; &lt;generation modified&gt; &lt;path&gt; &lt;name&gt; &lt;type&gt; [&lt;column&gt;=&lt;s|n&gt;&lt;value&gt;]...
- * del &lt;id&gt; &lt;generation&gt;
  * </pre>
  *
- * (a row is one line; texts are URL-encoded). A later row of an id replaces
- * the earlier one. An id is never given twice: an address an app kept never
- * means another item. A last line cut short by the end of the process is
- * ignored.
+ * (a row is one line; texts are URL-encoded). The address an app kept must
+ * never mean another item, also when the process ended before the last
+ * change was written: the next run begins {@link #SPARE} ids further on.
  *
- * <p>Plain Java, so the host tests run it. The caller locks.
+ * <p>Plain Java, so the host tests run it. Its monitor guards the
+ * {@link Row}s too: who changes one holds it.
  */
 final class MediaIndex {
     private static final String HEADER = "andruna-media-index 1";
@@ -80,23 +68,26 @@ final class MediaIndex {
         }
     }
 
-    private final File mFile;
+    /** How many ids a run may give beyond the ones that are on disk. */
+    static final int SPARE = 1000;
+
+    private final StateFile mFile;
     private final Map<Long, Row> mRows = new LinkedHashMap<>();
     private long mNextId = 1;
     private long mGeneration;
 
     /** The items kept in {@code file} (null: in memory only), read from it now. */
     MediaIndex(File file) {
-        mFile = file;
-        if (file == null) {
+        mFile = new StateFile(file);
+        String[] lines = mFile.readLines();
+        if (lines == null || !HEADER.equals(lines[0])) {
             return;
         }
-        int lines = load();
-        if (lines != 0 && (lines < 0 || lines > 2 * mRows.size() + 100)) {
+        for (String l : lines) {
             try {
-                rewrite();
-            } catch (IOException e) {
-                // The old file still says the same.
+                apply(l.split(" ", -1));
+            } catch (RuntimeException e) {
+                // No item.
             }
         }
     }
@@ -114,69 +105,52 @@ final class MediaIndex {
     }
 
     /** A new item, kept once it is given to {@link #put}. */
-    Row create(int uid, String packageName) {
+    synchronized Row create(int uid, String packageName) {
         return new Row(mNextId++, uid, packageName);
     }
 
     /** Keeps {@code r} as it is now; a change apps can ask for since a generation. */
-    void put(Row r) throws IOException {
+    synchronized void put(Row r) {
         mGeneration++;
         if (r.generationAdded == 0) {
             r.generationAdded = mGeneration;
         }
         r.generationModified = mGeneration;
         mRows.put(r.id, r);
-        append(line(r));
+        mFile.write(this::bytes);
     }
 
     /** Whether there was such an item. */
-    boolean remove(long id) throws IOException {
+    synchronized boolean remove(long id) {
         if (mRows.remove(id) == null) {
             return false;
         }
         mGeneration++;
-        append("del " + id + " " + mGeneration + "\n");
+        mFile.write(this::bytes);
         return true;
     }
 
     /** Forgets every item of {@code packageName}; how many there were. */
-    int forget(String packageName) throws IOException {
+    synchronized int forget(String packageName) {
         int before = mRows.size();
         mRows.values().removeIf(r -> r.packageName.equals(packageName));
         int n = before - mRows.size();
         if (n > 0) {
             mGeneration++;
-            rewrite();
+            mFile.write(this::bytes);
         }
         return n;
     }
 
     // --- the file --------------------------------------------------------------
 
-    /** The lines read; 0 without a file, -1 for one that must be written anew. */
-    private int load() {
-        if (!mFile.isFile()) {
-            return 0;
+    private synchronized byte[] bytes() {
+        StringBuilder b = new StringBuilder(HEADER + "\n");
+        b.append("next ").append(mNextId + SPARE).append(' ').append(mGeneration).append('\n');
+        for (Row r : mRows.values()) {
+            b.append(line(r));
         }
-        int n = 0;
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(
-                new FileInputStream(mFile), StandardCharsets.UTF_8))) {
-            if (!HEADER.equals(r.readLine())) {
-                return -1;
-            }
-            boolean bad = false;
-            for (String l = r.readLine(); l != null; l = r.readLine(), n++) {
-                try {
-                    apply(l.split(" ", -1));
-                } catch (RuntimeException e) {
-                    // Cut short; a new line must not be appended to it.
-                    bad = true;
-                }
-            }
-            return bad ? -1 : n;
-        } catch (IOException e) {
-            return -1;
-        }
+        return b.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private void apply(String[] w) {
@@ -184,10 +158,6 @@ final class MediaIndex {
             case "next":
                 mNextId = Math.max(mNextId, Long.parseLong(w[1]));
                 mGeneration = Math.max(mGeneration, Long.parseLong(w[2]));
-                break;
-            case "del":
-                mGeneration = Math.max(mGeneration, Long.parseLong(w[2]));
-                mRows.remove(Long.parseLong(w[1]));
                 break;
             case "row": {
                 Row r = new Row(Long.parseLong(w[1]), Integer.parseInt(w[2]), w[3]);
@@ -206,10 +176,7 @@ final class MediaIndex {
                 r.mimeType = decode(w[13]);
                 // Nobody told of what happened to the file since.
                 r.dirty = true;
-                if (!w[w.length - 1].equals(".")) {
-                    throw new IllegalArgumentException("no end");
-                }
-                for (int i = 14; i < w.length - 1; i++) {
+                for (int i = 14; i < w.length; i++) {
                     int eq = w[i].indexOf('=');
                     String v = decode(w[i].substring(eq + 2));
                     r.extra.put(decode(w[i].substring(0, eq)),
@@ -241,48 +208,7 @@ final class MediaIndex {
                         .append(encode(e.getValue().toString()));
             }
         }
-        // The end of a whole line.
-        return b.append(" .\n").toString();
-    }
-
-    private void append(String line) throws IOException {
-        if (mFile == null) {
-            return;
-        }
-        if (!mFile.isFile()) {
-            rewrite();
-            return;
-        }
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(mFile, true),
-                StandardCharsets.UTF_8)) {
-            w.write(line);
-        }
-    }
-
-    private void rewrite() throws IOException {
-        if (mFile == null) {
-            return;
-        }
-        List<String> out = new ArrayList<>();
-        out.add(HEADER + "\n");
-        out.add("next " + mNextId + " " + mGeneration + "\n");
-        for (Row r : mRows.values()) {
-            out.add(line(r));
-        }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp),
-                StandardCharsets.UTF_8)) {
-            for (String l : out) {
-                w.write(l);
-            }
-        }
-        if (!tmp.renameTo(mFile)) {
-            // The host tests' Windows does not rename over a file.
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return b.append('\n').toString();
     }
 
     private static String encode(String s) {
