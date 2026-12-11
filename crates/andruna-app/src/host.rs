@@ -551,8 +551,14 @@ fn start(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String
     let layout = Layout::new(art, opts.data.as_deref());
     let p = plan(&opts, &layout)?;
     layout.install(&mounted_entries(&opts.action))?;
+    keep_std_streams(true)?;
     connect_window(opts.compositor.as_deref())?;
     run_attached(p, from_sysd)
+}
+
+fn keep_std_streams(null_input: bool) -> Result<(), String> {
+    andruna_lx::fs::stream::keep_std_streams(null_input)
+        .map_err(|e| format!("standard streams: errno {}", e.0))
 }
 
 fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String> {
@@ -567,6 +573,8 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
     let p = framework::plan(&start, &layout, system.as_ref()).map_err(unavailable)?;
     framework::prepare(&start, &layout.data)?;
     layout.install_with(&[], &mounts)?;
+    // The system server's standard input is sysd's control pipe.
+    keep_std_streams(!matches!(a.entry, Entry::System))?;
     connect_window(a.window.as_deref())?;
     if matches!(a.entry, Entry::Framework { .. }) {
         let profile = if a.google_sign_in {
