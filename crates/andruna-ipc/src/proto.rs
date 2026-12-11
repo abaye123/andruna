@@ -28,6 +28,7 @@ pub mod google;
 mod install;
 pub mod links;
 mod location;
+pub mod running;
 
 pub use dialogs::{
     CameraSourceDialog, CrashDialog, Dialog, DialogBody, FilePickerDialog, PermissionDialog,
@@ -41,6 +42,7 @@ pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 pub use install::{InstallProgress, InstallStage};
 pub use links::{AppLink, LinkApp, LinkState};
 pub use location::{MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation};
+pub use running::{RunState, RunningApp};
 
 /// The protocol version this crate speaks.
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -127,6 +129,11 @@ mod kind {
     // in the shell (ADR 0187).
     pub const CLICK_NOTIFICATION: u16 = 0x00A0;
 
+    // 0x00B0..=0x00BF (responses 0x80B0..=0x80BF): the apps that run (ADR
+    // 0187). See proto/running.rs.
+    pub const LIST_RUNNING_APPS: u16 = 0x00B0;
+    pub const STOP_APP: u16 = 0x00B1;
+
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
     pub const STARTED: u16 = 0x8003;
@@ -157,6 +164,7 @@ mod kind {
     pub const GOOGLE_ACCOUNT: u16 = 0x8080;
     pub const APP_LINKS: u16 = 0x8090;
     pub const LINK_OPENED: u16 = 0x8092;
+    pub const RUNNING_APPS: u16 = 0x80B0;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -464,6 +472,12 @@ pub enum Request {
     /// that takes it; answered with [`Response::LinkOpened`]. Not from an
     /// app process.
     OpenLink { package: String, uri: String },
+    /// The apps that run, with a window or without (ADR 0187); answered
+    /// with [`Response::RunningApps`]. Not from an app process.
+    ListRunningApps,
+    /// Ends the package's process, with its services, if it runs; answered
+    /// with [`Response::RunningApps`]. Not from an app process.
+    StopApp { package: String },
 }
 
 /// [`Request::SetInstallerSource`]: no choice of the user, the list decides.
@@ -650,6 +664,9 @@ pub enum Response {
         package: String,
         apps: Vec<LinkApp>,
     },
+    /// The answer to [`Request::ListRunningApps`] and [`Request::StopApp`],
+    /// by package.
+    RunningApps(Vec<RunningApp>),
     Error {
         code: ErrorCode,
         message: String,
@@ -1240,6 +1257,12 @@ impl Request {
                 w.str(uri);
                 w
             }
+            Self::ListRunningApps => Writer::new(kind::LIST_RUNNING_APPS, id),
+            Self::StopApp { package } => {
+                let mut w = Writer::new(kind::STOP_APP, id);
+                w.str(package);
+                w
+            }
             Self::GetGoogleAccount => Writer::new(kind::GET_GOOGLE_ACCOUNT, id),
             Self::BeginGoogleSignIn => Writer::new(kind::BEGIN_GOOGLE_SIGN_IN, id),
             Self::CancelGoogleSignIn => Writer::new(kind::CANCEL_GOOGLE_SIGN_IN, id),
@@ -1360,6 +1383,8 @@ impl Request {
                 package: r.str()?,
                 uri: r.str()?,
             },
+            kind::LIST_RUNNING_APPS => Self::ListRunningApps,
+            kind::STOP_APP => Self::StopApp { package: r.str()? },
             kind::GET_GOOGLE_ACCOUNT => Self::GetGoogleAccount,
             kind::BEGIN_GOOGLE_SIGN_IN => Self::BeginGoogleSignIn,
             kind::CANCEL_GOOGLE_SIGN_IN => Self::CancelGoogleSignIn,
@@ -1591,6 +1616,11 @@ impl Response {
                 links::write_apps(&mut w, apps);
                 w
             }
+            Self::RunningApps(apps) => {
+                let mut w = Writer::new(kind::RUNNING_APPS, id);
+                running::write_apps(&mut w, apps);
+                w
+            }
             Self::GoogleAccount(s) => {
                 let mut w = Writer::new(kind::GOOGLE_ACCOUNT, id);
                 google::write_state(&mut w, s);
@@ -1752,6 +1782,7 @@ impl Response {
                 package: r.str()?,
                 apps: links::read_apps(&mut r)?,
             },
+            kind::RUNNING_APPS => Self::RunningApps(running::read_apps(&mut r)?),
             kind::GOOGLE_ACCOUNT => Self::GoogleAccount(google::read_state(&mut r)?),
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),

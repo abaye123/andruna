@@ -8,7 +8,8 @@ Android apps. It has four pages on the left: **Library**, **Google**,
 
 Andruna's work is done by a background service, the Andruna service. It
 starts when you open the Andruna app or an Android app, and stops by itself
-45 seconds after the last of them was closed. If the service is not running or
+45 seconds after the last of them was closed and none works in the
+background. If the service is not running or
 does not answer, the pages say so instead of showing an empty list.
 
 ## Library
@@ -17,11 +18,15 @@ does not answer, the pages say so instead of showing an empty list.
 - **Search apps** filters the list.
 - **Install APK**, or drag a package file onto the page, opens the install
   dialog ([Installing an Android app](installing-apps.md)).
+- An app that goes on working without a window, for example one that plays
+  music, says "Running in the background".
 - Choose an app to open its page.
 
 ## App page
 
 - **Open** starts the app in its own window.
+- **Running in the background**, with a **Stop** button, shows while the app
+  works without a window. Stop ends it until you open it again.
 - **Window size**: the size this app's window opens at ("Use default", or
   a phone or tablet size, portrait or landscape, or large), and **Reset
   saved size** to forget where you last left it.

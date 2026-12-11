@@ -45,6 +45,8 @@ public sealed partial class AppPage : Page
 
     private void OnResetWindowSizeClick(object sender, RoutedEventArgs e) => Vm.ResetWindowSize();
 
+    private async void OnStopClick(object sender, RoutedEventArgs e) => await Vm.StopAsync();
+
     private async void OnInstallerToggled(object sender, RoutedEventArgs e)
     {
         // The binding sets IsOn too: only the user's change goes to sysd.

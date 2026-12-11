@@ -38,7 +38,9 @@ public interface IRunningWork
 /// processes of the system server and microG (which sysd keeps running for
 /// push messages with no app open). Every other process counts also without
 /// a window: an app that plays music or syncs, an app's code being
-/// compiled, an app being opened. What cannot be identified counts too.
+/// compiled, an app being opened. What cannot be identified counts too. An app nobody needs,
+/// which sysd only keeps so that it opens fast, does not count: sysd put it
+/// behind every other process (ADR 0187).
 /// </summary>
 public sealed class InstalledWork(string installFolder) : IRunningWork
 {
@@ -71,7 +73,7 @@ public sealed class InstalledWork(string installFolder) : IRunningWork
 
         return new WorkSnapshot(
             titles,
-            processes.Count(p => !withWindow.Contains(p.Key) && !Waiting.Contains(p.Value) && !IsSystemPackage(PackageOf(p.Key))),
+            processes.Count(p => !withWindow.Contains(p.Key) && !Waiting.Contains(p.Value) && !IsSystemPackage(PackageOf(p.Key)) && !IsKept(p.Key)),
             withWindow.Any(p => IsManager(processes[p])));
     }
 
@@ -93,6 +95,13 @@ public sealed class InstalledWork(string installFolder) : IRunningWork
 
     /// <summary>Whether a process's package is one that runs with no app open; a package that is not known is not.</summary>
     public static bool IsSystemPackage(string? package) => package is not null && SystemPackages.Contains(package);
+
+    /// <summary>Whether sysd put the process into efficiency mode (set_efficiency_mode in crates/andruna-sysd/src/sys.rs).</summary>
+    private static bool IsKept(int process)
+    {
+        using var handle = OpenProcess(0x1000, false, process);
+        return !handle.IsInvalid && GetPriorityClass(handle) == 0x40 /* IDLE_PRIORITY_CLASS */;
+    }
 
     private static bool IsManager(string name) => name.Equals(ManagerName, StringComparison.OrdinalIgnoreCase);
 
@@ -261,6 +270,9 @@ public sealed class InstalledWork(string installFolder) : IRunningWork
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, int process);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern uint GetPriorityClass(SafeProcessHandle process);
 
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

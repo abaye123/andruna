@@ -428,6 +428,16 @@ internal static class TestWire
                 }
 
                 break;
+            case SysdResponse.RunningApps { Apps: var apps }:
+                kind = SysdWire.Kind.RunningApps;
+                U32((uint)apps.Count);
+                foreach (var a in apps)
+                {
+                    Str(a.Package);
+                    body.Add((byte)a.State);
+                }
+
+                break;
             case SysdResponse.GoogleAccount { Value: var g }:
                 kind = SysdWire.Kind.GoogleAccount;
                 U32(g.Sequence);
@@ -618,7 +628,7 @@ internal static class TestWire
             SysdWire.Kind.SetGoogleTier => new SysdRequest(kind) { Tier = (GoogleTier)payload[at++] },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
-            SysdWire.Kind.GetAppLinks => new SysdRequest(kind, Str()),
+            SysdWire.Kind.GetAppLinks or SysdWire.Kind.StopApp => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetAppLinks => new SysdRequest(kind, Str()) { LinkChoice = (LinkChoice)payload[at++] },
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },
             SysdWire.Kind.ClearPackageData => new SysdRequest(kind, Str()) { CacheOnly = payload[at++] == 1 },

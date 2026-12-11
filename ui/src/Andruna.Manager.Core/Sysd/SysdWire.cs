@@ -72,6 +72,10 @@ public static class SysdWire
         public const ushort GetAppLinks = 0x0090;
         public const ushort SetAppLinks = 0x0091;
 
+        // 0x00B0..=0x00BF: the apps that run (ADR 0187).
+        public const ushort ListRunningApps = 0x00B0;
+        public const ushort StopApp = 0x00B1;
+
         // 0x0080..=0x008F: the Google account and the Google services tier (ADR 0181).
         public const ushort GetGoogleAccount = 0x0080;
         public const ushort BeginGoogleSignIn = 0x0081;
@@ -105,6 +109,7 @@ public static class SysdWire
         public const ushort InstallCancelNoted = 0x8062;
         public const ushort InstallerSource = 0x8070;
         public const ushort AppLinks = 0x8090;
+        public const ushort RunningApps = 0x80B0;
         public const ushort GoogleAccount = 0x8080;
         public const ushort Error = 0x80FF;
     }
@@ -170,6 +175,7 @@ public static class SysdWire
                 w.U8((byte)request.InstallerChoice);
                 break;
             case Kind.GetAppLinks:
+            case Kind.StopApp:
                 w.Str(request.Package ?? string.Empty);
                 break;
             case Kind.SetAppLinks:
@@ -306,6 +312,7 @@ public static class SysdWire
             Kind.InstallerSource => new SysdResponse.InstallerSource(new InstallerSourceInfo(
                 (InstallerChoice)r.U8(), r.Bool(), r.U64(), r.Str())),
             Kind.AppLinks => new SysdResponse.AppLinks(new AppLinksInfo((LinkChoice)r.U8(), r.AppLinks())),
+            Kind.RunningApps => new SysdResponse.RunningApps(r.RunningApps()),
             Kind.GoogleAccount => new SysdResponse.GoogleAccount(r.GoogleAccount()),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
@@ -576,6 +583,19 @@ public static class SysdWire
             {
                 throw new SysdProtocolException("string is not UTF-8");
             }
+        }
+
+        public IReadOnlyList<RunningApp> RunningApps()
+        {
+            // A package's length prefix and its state: at least 3 bytes.
+            var n = Count(3);
+            var list = new List<RunningApp>(n);
+            for (var i = 0; i < n; i++)
+            {
+                list.Add(new RunningApp(Str(), (RunState)U8()));
+            }
+
+            return list;
         }
 
         public IReadOnlyList<AppLink> AppLinks()
@@ -866,6 +886,10 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     public static SysdRequest SetAppLinks(string package, LinkChoice choice) =>
         new(SysdWire.Kind.SetAppLinks, package) { LinkChoice = choice };
 
+    public static SysdRequest ListRunningApps() => new(SysdWire.Kind.ListRunningApps);
+
+    public static SysdRequest StopApp(string package) => new(SysdWire.Kind.StopApp, package);
+
     public static SysdRequest UninstallPackage(string package, bool keepData) =>
         new(SysdWire.Kind.UninstallPackage, package) { KeepData = keepData };
 
@@ -996,6 +1020,14 @@ public abstract record SysdResponse
 
     /// <summary>GetAppLinks's and SetAppLinks's answer (0x8090).</summary>
     public sealed record AppLinks(AppLinksInfo Value) : SysdResponse;
+
+    /// <summary>ListRunningApps's and StopApp's answer (0x80B0): every app that runs.</summary>
+    public sealed record RunningApps(IReadOnlyList<RunningApp> Apps) : SysdResponse
+    {
+        public bool Equals(RunningApps? other) => other is not null && Apps.SequenceEqual(other.Apps);
+
+        public override int GetHashCode() => Apps.Count;
+    }
 
     /// <summary>The answer to every Google account request (0x8080).</summary>
     public sealed record GoogleAccount(GoogleAccountState Value) : SysdResponse;

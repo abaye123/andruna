@@ -70,6 +70,7 @@ pub mod power;
 pub mod protection;
 pub mod proxy;
 pub mod regwatch;
+pub mod running;
 pub mod runtime;
 pub mod serial;
 pub mod server;

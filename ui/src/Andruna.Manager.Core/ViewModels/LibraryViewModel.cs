@@ -27,8 +27,14 @@ public sealed class PackageTile(string packageName, string label, string version
 
     public bool HasIcon => IconPath.Length > 0 && File.Exists(IconPath);
 
-    /// <summary>The row's second line: version and size, as far as sysd reported them.</summary>
-    public string DetailText => string.Join("  ·  ", new[] { VersionText, SizeText.Length > 0 ? "⁦" + SizeText + "⁩" : string.Empty }.Where(s => s.Length > 0));
+    /// <summary>"Running in the background", or empty (ADR 0187).</summary>
+    public string StateText { get; init; } = string.Empty;
+
+    /// <summary>The tile's last line: that the app runs in the background, else its size.</summary>
+    public string SizeOrStateText => StateText.Length > 0 ? StateText : SizeText;
+
+    /// <summary>The row's second line: version, size and state, as far as sysd reported them.</summary>
+    public string DetailText => string.Join("  ·  ", new[] { VersionText, SizeText.Length > 0 ? "⁦" + SizeText + "⁩" : string.Empty, StateText }.Where(s => s.Length > 0));
 
     /// <summary>False when the app cannot be opened (no launcher activity); the Open button is then disabled.</summary>
     public bool CanOpen { get; init; } = true;
@@ -214,11 +220,16 @@ public sealed class LibraryViewModel : ObservableObject
                 return;
             }
 
+            // An older sysd does not tell what runs.
+            var running = await _service.Client.ListRunningAppsAsync();
+            var background = running.IsOk
+                ? running.Value!.Where(a => a.State == RunState.Background).Select(a => a.Package).ToHashSet()
+                : [];
             Problem = null;
             NamesOnly = !hasDetails;
             foreach (var p in list.Value!)
             {
-                _all.Add(Tile(p));
+                _all.Add(Tile(p, background.Contains(p.Name)));
             }
 
             _all.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Label, b.Label));
@@ -233,7 +244,7 @@ public sealed class LibraryViewModel : ObservableObject
         }
     }
 
-    private PackageTile Tile(PackageSummary p)
+    private PackageTile Tile(PackageSummary p, bool background)
     {
         var label = p.Info is { } i && !string.IsNullOrWhiteSpace(i.Label) ? i.Label : p.Name;
         var canOpen = AppOpening.CanOpen(p.Info);
@@ -248,6 +259,7 @@ public sealed class LibraryViewModel : ObservableObject
             p.Info is { } s ? PackageList.FormatSize(s.SizeBytes) : string.Empty)
         {
             CanOpen = canOpen,
+            StateText = background ? _strings.Get("LibraryRunsInBackground") : string.Empty,
             OpenName = _strings.Format("LibraryOpenApp", label),
             OpenCommand = new RelayCommand(() => Open(tile!), canOpen),
         };

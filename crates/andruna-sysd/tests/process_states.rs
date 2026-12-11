@@ -19,10 +19,12 @@ use andruna_compositor::android::keycode;
 use andruna_compositor::compositor::WindowId;
 use andruna_compositor::sys::win::{self, Hwnd};
 
+#[allow(dead_code)] // Other tests use the rest.
 #[path = "common/apps.rs"]
 mod apps;
 mod common;
 
+use andruna_ipc::RunState;
 use apps::{Env, STEP};
 
 const CLIENT: &str = "org.andruna.procclient";
@@ -34,7 +36,10 @@ const FOREGROUND_SERVICE: &str = "importance 125";
 
 /// Apps with a window to fill the list of kept processes with.
 const OTHERS: [(&str, &str); 4] = [
-    ("org.andruna.procservice", r"process-app\process-service.apk"),
+    (
+        "org.andruna.procservice",
+        r"process-app\process-service.apk",
+    ),
     ("org.andruna.hello", r"hello-app\hello.apk"),
     ("org.andruna.tasks", r"tasks-app\tasks.apk"),
     ("org.andruna.locales", r"locales-app\locales.apk"),
@@ -50,6 +55,12 @@ fn until(what: &str, mut f: impl FnMut() -> bool) {
         assert!(Instant::now() < end, "not within {STEP:?}: {what}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// What the manager shows about `package`.
+fn state(env: &Env, package: &str) -> Option<RunState> {
+    let apps = env.supervisor.running_apps();
+    apps.iter().find(|a| a.package == package).map(|a| a.state)
 }
 
 /// The title bar's close button.
@@ -114,6 +125,7 @@ fn processes_are_kept_and_ended(owner: &str) {
     until("a process with a window is not cached", || {
         !s.is_cached(PLAYER)
     });
+    assert_eq!(state(&env, PLAYER), Some(RunState::Window));
     env.focus(window);
     env.wait_for(0, "player focus true", STEP);
     let from = env.reports().len();
@@ -128,6 +140,8 @@ fn processes_are_kept_and_ended(owner: &str) {
     env.wait_for(from, "player trim 20", STEP);
     let (a, importance) = count(&env, client);
     assert_eq!(importance, FOREGROUND_SERVICE);
+    assert_eq!(state(&env, PLAYER), Some(RunState::Background));
+    assert_eq!(state(&env, CLIENT), Some(RunState::Window));
     let from = env.reports().len();
     s.set_low_memory(true, 0);
     env.wait_for(from, "player trim 10", STEP);
@@ -155,7 +169,10 @@ fn processes_are_kept_and_ended(owner: &str) {
     close(&env, window);
     until("the closed player is cached", || s.is_cached(PLAYER));
     assert_eq!(s.host_pid(PLAYER), Some(again));
+    assert_eq!(state(&env, PLAYER), Some(RunState::Cached));
+    let began = Instant::now();
     let (window, third) = env.open(PLAYER);
+    println!("{PLAYER}: opened again in {:?}", began.elapsed());
     if owner == "app" {
         assert_eq!(third, again, "the kept process was not used");
     }
@@ -164,11 +181,25 @@ fn processes_are_kept_and_ended(owner: &str) {
 
     // Four are kept; the fifth ends the one closed first.
     let mut kept = vec![(PLAYER, third)];
+    let private = |kept: &[(&str, u32)]| -> u64 {
+        kept.iter()
+            .filter_map(|(p, _)| Some(s.host_memory(p)?.ok()?.private_commit))
+            .sum::<u64>()
+            >> 20
+    };
     for (package, _) in OTHERS {
+        let began = Instant::now();
         let (w, pid) = env.open(package);
+        let cold = began.elapsed();
         close(&env, w);
         until("a closed app is cached", || s.is_cached(package));
         kept.push((package, pid));
+        // The numbers the limits of the cache were chosen by.
+        println!(
+            "{package}: first frame after {cold:?}; {} kept: {} MiB private",
+            kept.len().min(4),
+            private(&kept[kept.len().saturating_sub(4)..])
+        );
     }
     assert!(s.wait_exit(PLAYER, third, STEP).is_some(), "five are kept");
     let log = env.log_lines();

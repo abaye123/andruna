@@ -2186,6 +2186,33 @@ impl Supervisor {
                 == pid
     }
 
+    /// The apps that run, by package: those with a window, those that work
+    /// without one and those kept without a use.
+    pub fn running_apps(&self) -> Vec<RunningApp> {
+        let mut packages: Vec<String> = self
+            .hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .filter(|p| counts_as_activity(p))
+            .cloned()
+            .collect();
+        packages.sort();
+        packages
+            .into_iter()
+            .map(|package| RunningApp {
+                state: if self.is_cached(&package) {
+                    RunState::Cached
+                } else if self.runs_in_background(&package) {
+                    RunState::Background
+                } else {
+                    RunState::Window
+                },
+                package,
+            })
+            .collect()
+    }
+
     fn boot_image(&self) -> Option<Arc<BootImage>> {
         if !self.config.map_boot_image {
             return None;

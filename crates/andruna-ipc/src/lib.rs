@@ -34,7 +34,7 @@ pub use proto::{
     AppLink, CameraSourceDialog, CompileStatus, CrashDialog, Dialog, DialogBody, ErrorCode, Event,
     EventKind, FilePickerDialog, InstallOutcome, InstallProgress, InstallStage, LinkApp, LinkState,
     ManualLocation, MissingFunction, Notification, PROTOCOL_VERSION, PackageDetails, PackageInfo,
-    PermissionDialog, PickedDocument, PickerMode, Progress, Request, Response, Status,
+    PermissionDialog, PickedDocument, PickerMode, Progress, Request, Response, RunState, RunningApp, Status,
     TaskWindowState, WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
 pub use sys::Sid;

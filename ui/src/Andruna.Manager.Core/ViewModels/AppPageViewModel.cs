@@ -40,6 +40,8 @@ public sealed class AppPageViewModel : ObservableObject
     private InstallerSourceInfo? _installer;
     private AppLinksInfo? _links;
     private bool _changingLinks;
+    private bool _runsInBackground;
+    private bool _stopping;
     private bool _changingInstaller;
 
     public AppPageViewModel(string packageName, ServiceConnection service, IStrings strings, AppPageServices services)
@@ -182,6 +184,7 @@ public sealed class AppPageViewModel : ObservableObject
             }
 
             DataSizeText = PackageList.FormatSize(await Task.Run(() => AndrunaPaths.DirectorySize(_services.Paths.DataDir(PackageName))));
+            await LoadRunningAsync();
             await LoadInstallerSourceAsync();
             await LoadLinksAsync();
             await LoadPermissionsAsync();
@@ -479,6 +482,55 @@ public sealed class AppPageViewModel : ObservableObject
             OnPropertyChanged(name);
         }
     }
+
+    /// <summary>The app works on without a window (ADR 0187); one that is only kept to open fast is not shown.</summary>
+    public bool RunsInBackground
+    {
+        get => _runsInBackground;
+        private set => SetProperty(ref _runsInBackground, value);
+    }
+
+    /// <summary>Whether the Stop button works: not while a stop is on its way.</summary>
+    public bool CanStop
+    {
+        get => !_stopping;
+        private set => SetProperty(ref _stopping, !value);
+    }
+
+    /// <summary>Reads from sysd whether the app runs without a window; an older sysd does not tell.</summary>
+    public async Task LoadRunningAsync() => SetRunning(await _service.Client.ListRunningAppsAsync());
+
+    /// <summary>Ends the app, with what it does in the background.</summary>
+    public async Task StopAsync()
+    {
+        if (!CanStop)
+        {
+            return;
+        }
+
+        CanStop = false;
+        try
+        {
+            var r = await _service.Client.StopAppAsync(PackageName);
+            if (r.IsOk)
+            {
+                SetRunning(r);
+                return;
+            }
+
+            Notice = new UserMessage(
+                _strings.Get("AppStopFailedTitle"),
+                r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+            await LoadRunningAsync();
+        }
+        finally
+        {
+            CanStop = true;
+        }
+    }
+
+    private void SetRunning(SysdResult<IReadOnlyList<RunningApp>> r) =>
+        RunsInBackground = r.IsOk && r.Value!.Any(a => a.Package == PackageName && a.State == RunState.Background);
 
     /// <summary>The card about links in the browser (ADR 0199): shown for an app that takes any.</summary>
     public bool ShowsLinks => _links is { Links.Count: > 0 };

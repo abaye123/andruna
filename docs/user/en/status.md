@@ -113,7 +113,7 @@ DirGo also in ADR 0140. -->
 | The Andruna app | Library with search, app page, Diagnostics (including how app keys are protected on this PC) and Settings, in English and Hebrew, light and dark. |
 | Isolation | Every app process runs in its own Windows AppContainer, separate from your files and from other apps. Network access follows the app's Android Internet permission; the microphone is opened by Andruna's service for apps you allowed ([Privacy](privacy.md)). |
 | Problems | A crash dialog that explains what happened, and **Report a problem** / **Suggest a feature**, which show you what will be shared and then send it for you as a public GitHub issue, or prepare one for you to file yourself ([Reporting a problem](reporting-problems.md)). |
-| Background use | Andruna's service starts with the first app and stops by itself 45 seconds after the last app and the Andruna app were closed. |
+| Background use | An app that plays music, navigates or downloads goes on after its window is closed, and Andruna shows it with a Stop button. Other closed apps are kept for up to ten minutes, four at most, so that they open faster; they are ended earlier when the PC is short of memory. Andruna's service starts with the first app and stops by itself 45 seconds after the last app and the Andruna app were closed, also when closed apps are still kept. |
 | Removing Andruna | A clean uninstall that asks whether to keep your apps and their data. |
 
 <!-- Installer and runtime: installer/README.md; e2e.md "The framework in

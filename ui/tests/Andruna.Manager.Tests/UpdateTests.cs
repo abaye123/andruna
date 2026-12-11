@@ -272,6 +272,10 @@ public sealed class UpdateTests(StandInInstallers installers) : IClassFixture<St
         {
             Assert.Equal((0, 1), (work.Look().Windows.Count, work.Look().Background));
             Assert.False(new InstalledWork(Path.Combine(_work, "other")).Look().Any);
+            working.PriorityClass = System.Diagnostics.ProcessPriorityClass.Idle;
+            Assert.False(work.Look().Any, "an app that is only kept to open fast");
+            working.PriorityClass = System.Diagnostics.ProcessPriorityClass.Normal;
+            Assert.Equal(1, work.Look().Background);
             working.Kill();
             working.WaitForExit();
             Assert.False(work.Look().Any);
