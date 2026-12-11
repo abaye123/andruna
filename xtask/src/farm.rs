@@ -438,6 +438,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/framework/org.apache.http.legacy-classes.jar"),
             Out::File("out/framework/report.json"),
             Out::File("out/framework/api-check.json"),
+            Out::File("out/framework/stubbed.json"),
             Out::Tree("out/framework/boot-module"),
             // TrafficStats' JNI sources for the framework stage.
             Out::Tree("out/framework/deps/packages/modules/Connectivity/framework-t/jni"),
@@ -516,6 +517,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libframework-connectivity-jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libnetd_client.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libstats_jni.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libmediaparser-jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libsoundpool.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libmedia_jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libaaudio.so"),
