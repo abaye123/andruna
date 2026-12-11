@@ -1,106 +1,245 @@
 package org.andruna.server;
 
+import java.util.function.BooleanSupplier;
+
 /**
- * How far an activity is in its life, as the system server knows it, and
- * the order of what is sent to it.
+ * How far one activity is in its life: the state the app reported, or the
+ * transition under way. {@link Lifecycle} compares it with the state it
+ * wants.
  *
  * <p>The app process executes an activity's transactions in the order they
  * are sent, and treats an item for an activity it does not have (a
- * relaunch, a configuration change, a result) as a fatal error. So such an
- * item may only go out after the launch and before the destruction. Sending
- * and the two changes hold this object's monitor, which makes that order
- * certain between the threads that send.
+ * relaunch, a configuration change, a result) as a fatal error. So nothing
+ * goes out before the launch or after the destruction. At most one
+ * transition is under way: the next one is sent when the app reported the
+ * end of the last, or when its time limit passed. A report that does not
+ * end the transition under way (it comes twice, or after its limit) changes
+ * nothing.
  *
  * <p>Finishing is final: an activity that finishes while it is created or
  * resumed still reports that it resumed (or paused, stopped) before its
  * destruction runs, and those reports do not make it alive again.
  *
- * <p>Plain Java, so the host tests run it.
+ * <p>Changed under {@link ActivityTaskManagerService}'s lock only; its own
+ * monitor lets other threads read it. Plain Java, so the host tests run it.
  */
 final class ActivityLife {
-    static final String LAUNCHING = "launching";
-    static final String RESUMED = "resumed";
-    static final String FINISHING = "finishing";
-    static final String DESTROYED = "destroyed";
-
-    /** Sends a transaction to the app process. */
-    interface Send<E extends Exception> {
-        void run() throws E;
+    enum State {
+        /** The app does not have it. */
+        INITIALIZING,
+        /** Its launch was sent. */
+        STARTED_LAUNCH,
+        RESUMING,
+        RESUMED,
+        PAUSING,
+        PAUSED,
+        STOPPING,
+        STOPPED,
+        /** Its destruction was sent. */
+        FINISHING,
+        DESTROYED
     }
 
-    private volatile String mState = LAUNCHING;
-    private boolean mLaunched;
+    /** No time limit. */
+    static final long NEVER = Long.MAX_VALUE;
 
-    /** The last state: one of the constants, or what the app reported. */
-    String state() {
+    private State mState = State.INITIALIZING;
+    private boolean mFinishing;
+    private boolean mFresh = true;
+    /** Where the transition under way ends; null when there is none. */
+    private State mTarget;
+    /** When the transition counts as done without a report. */
+    private long mDeadline = NEVER;
+    /** A relaunch was sent and {@code activityRelaunched} did not come yet. */
+    private boolean mRelaunching;
+    /** When it last resumed, and whether its main thread was idle since. */
+    private long mResumedAt;
+    private boolean mIdle;
+    /** The app was told that it is the top resumed activity. */
+    private boolean mTopResumed;
+
+    synchronized State state() {
         return mState;
     }
 
+    /** It is to finish, is being destroyed for it, or was. */
+    synchronized boolean finishing() {
+        return mFinishing;
+    }
+
     /** Neither finishing nor destroyed. */
-    boolean alive() {
-        String s = mState;
-        return !FINISHING.equals(s) && !DESTROYED.equals(s);
+    synchronized boolean alive() {
+        return !mFinishing;
     }
 
-    /** The app reported {@code state}; false when the activity is finishing or gone. */
-    synchronized boolean report(String state) {
-        if (!alive()) {
-            return false;
-        }
-        mState = state;
-        return true;
+    /** Whether it was never launched. */
+    synchronized boolean fresh() {
+        return mFresh;
     }
 
-    /** The app destroyed the activity. */
-    synchronized void destroyed() {
-        mState = DESTROYED;
-    }
-
-    /**
-     * Sends the launch; only then can anything else be sent. False when it
-     * finished before, and nothing was sent.
-     */
-    synchronized <E extends Exception> boolean launch(Send<E> send) throws E {
-        if (!alive()) {
-            return false;
-        }
-        send.run();
-        mLaunched = true;
-        return true;
-    }
-
-    /** Whether the launch was sent. */
+    /** Whether the app has it: after the launch and before the destruction. */
     synchronized boolean launched() {
-        return mLaunched;
+        return mState != State.INITIALIZING && mState != State.FINISHING
+                && mState != State.DESTROYED;
+    }
+
+    /** Whether no transition is under way. */
+    synchronized boolean settled() {
+        return mTarget == null;
+    }
+
+    /** Whether it is resumed, or on the way to it. */
+    synchronized boolean resumes() {
+        return mState == State.RESUMED || mTarget == State.RESUMED;
+    }
+
+    /** When the transition under way counts as done, or {@link #NEVER}. */
+    synchronized long deadline() {
+        return mDeadline;
+    }
+
+    /** It is to finish; false when it was finishing already. */
+    synchronized boolean finish() {
+        boolean first = !mFinishing;
+        mFinishing = true;
+        return first;
+    }
+
+    private void begin(State now, State target, long deadline) {
+        mState = now;
+        mTarget = target;
+        mDeadline = deadline;
+        mIdle = false;
+    }
+
+    private void end(long now) {
+        mState = mTarget;
+        mTarget = null;
+        mDeadline = NEVER;
+        mRelaunching = false;
+        if (mState == State.RESUMED) {
+            mResumedAt = now;
+        }
     }
 
     /**
-     * Sends something for an activity the app has: after the launch and
-     * before the destruction. False when that is not now, and nothing was
-     * sent.
+     * Sends the launch, which ends resumed or paused; only then can
+     * anything else be sent. False when it finished before or was launched
+     * already (nothing is sent), or when the process is gone.
      */
-    synchronized <E extends Exception> boolean send(Send<E> send) throws E {
-        if (!mLaunched || !alive()) {
+    synchronized boolean launch(boolean resume, BooleanSupplier send) {
+        if (mFinishing || mState != State.INITIALIZING || !send.getAsBoolean()) {
             return false;
         }
-        send.run();
+        mFresh = false;
+        begin(State.STARTED_LAUNCH, resume ? State.RESUMED : State.PAUSED, NEVER);
         return true;
     }
 
     /**
-     * Marks the activity as finishing and sends its destruction. False when
-     * the app does not have it (it was not launched yet): it is destroyed
-     * at once and nothing is sent. Nothing is sent a second time either.
+     * Sends the transition to {@code target} (resumed, paused or stopped),
+     * which counts as done at {@code deadline} at the latest. False, and
+     * nothing is sent, while another one is under way or when the app does
+     * not have the activity.
      */
-    synchronized <E extends Exception> boolean finish(Send<E> send) throws E {
-        if (!mLaunched) {
-            mState = DESTROYED;
+    synchronized boolean move(State target, long deadline, BooleanSupplier send) {
+        if (!launched() || mTarget != null || !send.getAsBoolean()) {
             return false;
         }
-        if (alive()) {
-            mState = FINISHING;
-            send.run();
-        }
+        begin(target == State.RESUMED ? State.RESUMING
+                : target == State.PAUSED ? State.PAUSING : State.STOPPING, target, deadline);
         return true;
+    }
+
+    /**
+     * A relaunch was sent that ends resumed or paused: the new instance's
+     * {@code activityRelaunched} comes before the report of its state.
+     */
+    synchronized void relaunching(boolean resume) {
+        begin(resume ? State.RESUMING : State.PAUSING, resume ? State.RESUMED : State.PAUSED,
+                NEVER);
+        mRelaunching = true;
+    }
+
+    /** The app relaunched it; the report of its state follows. */
+    synchronized void relaunched() {
+        mRelaunching = false;
+    }
+
+    /** It became visible without being resumed, which the app does not report. */
+    synchronized void started() {
+        if (mState == State.STOPPED) {
+            mState = State.PAUSED;
+        }
+    }
+
+    /**
+     * The app reported {@code state}. True when that ended the transition
+     * under way; a report of anything else is late or a repetition.
+     */
+    synchronized boolean report(State state, long now) {
+        if (mTarget != state || mRelaunching) {
+            return false;
+        }
+        end(now);
+        return true;
+    }
+
+    /**
+     * Ends a transition whose time limit passed as if the app had reported
+     * it; true when it did. A destruction does not end this way.
+     */
+    synchronized boolean expire(long now) {
+        if (mTarget == null || mState == State.FINISHING || now < mDeadline) {
+            return false;
+        }
+        end(now);
+        return true;
+    }
+
+    /** Its main thread had nothing left to do after it resumed. */
+    synchronized void idle() {
+        mIdle = mState == State.RESUMED;
+    }
+
+    /** Whether it was idle since it resumed. */
+    synchronized boolean wasIdle() {
+        return mIdle;
+    }
+
+    synchronized long resumedAt() {
+        return mResumedAt;
+    }
+
+    synchronized boolean topResumed() {
+        return mTopResumed;
+    }
+
+    synchronized void setTopResumed(boolean top) {
+        mTopResumed = top;
+    }
+
+    /**
+     * Sends its destruction, also while a transition is under way (the app
+     * ends that one first). False, and nothing is sent, when the app does
+     * not have it, its destruction was sent before, or the process is gone.
+     */
+    synchronized boolean destroy(long deadline, BooleanSupplier send) {
+        if (!launched() || !send.getAsBoolean()) {
+            return false;
+        }
+        begin(State.FINISHING, State.DESTROYED, deadline);
+        mTopResumed = false;
+        return true;
+    }
+
+    /**
+     * The app destroyed it, its process ended, or it was never created. One
+     * that does not finish can be launched again.
+     */
+    synchronized void destroyed() {
+        begin(mFinishing ? State.DESTROYED : State.INITIALIZING, null, NEVER);
+        mRelaunching = false;
+        mTopResumed = false;
     }
 }

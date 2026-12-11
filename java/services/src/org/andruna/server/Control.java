@@ -29,6 +29,8 @@ import java.util.Map;
  * window ... / window-closed ... / input-channel ...   ({@link TaskWindows})
  * task-display &lt;package&gt; &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
+ * window-state &lt;package&gt; &lt;task&gt; focused|visible|minimized
+ * close-request &lt;package&gt; &lt;task&gt;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * package-changed &lt;package&gt;
@@ -49,6 +51,12 @@ import java.util.Map;
  *
  * <p>{@code package-changed}: sysd installed or updated the package; what
  * was read from its APKs before is read again ({@link Packages#forget}).
+ *
+ * <p>{@code window-state}: how Windows shows the package's task window, sent
+ * when it opens and on every change; {@code close-request}: the user closed
+ * it. The task is 1, the one window a package has. Both go to
+ * {@link Lifecycle}; the second is answered with {@code task-empty} when the
+ * activities are destroyed.
  *
  * <p>{@code dpi} is a monitor's effective DPI (96 at 100%); the display's
  * density follows ADR 0031 ({@link DisplaySpec#densityDpi}). The task lines
@@ -311,6 +319,15 @@ public final class Control {
 
         /** The package's task window has configuration {@code config}. */
         void onTaskConfig(String packageName, TaskConfig config);
+
+        /** sysd answered that the package has no task window. */
+        default void onNoTaskWindow(String packageName) {}
+
+        /** Windows shows the package's task window as {@code state}. */
+        default void onWindowState(String packageName, Lifecycle.Window state) {}
+
+        /** The user closed the package's task window. */
+        default void onCloseRequest(String packageName) {}
     }
 
     /** Drops what a service holds for a package (its data was cleared, or it was removed). */
@@ -369,15 +386,17 @@ public final class Control {
         if (removed) {
             synchronized (this) {
                 mPackages.remove(packageName);
-                mLaunches.values().removeIf(l -> l.packageName.equals(packageName));
             }
+            mLaunches.dropIf(l -> l.packageName.equals(packageName));
         }
         StringBuilder line = new StringBuilder("package-reset ").append(packageName);
         dropped.forEach((k, v) -> line.append(' ').append(k).append('=').append(v));
         return line.toString();
     }
 
-    private final Map<Long, Launch> mLaunches = new HashMap<>();
+    /** How long an attaching process waits for the line of its launch. */
+    private static final long LAUNCH_LINE_MS = 15_000;
+    private final Launches<Launch> mLaunches = new Launches<>();
 
     private volatile ExitRecords mExits;
 
@@ -402,7 +421,7 @@ public final class Control {
             return false;
         }
         // It may have ended before it attached.
-        takeLaunch(seq);
+        mLaunches.drop(seq);
         Pkg p = pkg(w[1]);
         ExitRecords exits = mExits;
         if (p != null && exits != null) {
@@ -533,6 +552,8 @@ public final class Control {
     private final Map<String, TaskConfig> mTaskConfigs = new HashMap<>();
     /** Task configuration lines received per package ("none" included). */
     private final Map<String, Integer> mTaskConfigCount = new HashMap<>();
+    /** How Windows shows the task windows, by package. */
+    private final Map<String, Lifecycle.Window> mWindowStates = new HashMap<>();
     private final List<TaskListener> mListeners = new ArrayList<>();
 
     /**
@@ -636,16 +657,48 @@ public final class Control {
                     mTaskConfigs.put(w[1], c);
                 }
                 mTaskConfigCount.merge(w[1], 1, Integer::sum);
-                notifyAll();
             }
-            if (c != null) {
-                for (TaskListener l : listeners()) {
+            for (TaskListener l : listeners()) {
+                if (c != null) {
                     l.onTaskConfig(w[1], c);
+                } else {
+                    l.onNoTaskWindow(w[1]);
                 }
             }
             return true;
         }
+        if (w.length > 0 && w[0].equals("window-state")) {
+            return applyWindowState(w);
+        }
+        if (w.length > 0 && w[0].equals("close-request")) {
+            if (w.length != 3) {
+                return false;
+            }
+            for (TaskListener l : listeners()) {
+                l.onCloseRequest(w[1]);
+            }
+            return true;
+        }
         return applyLocked(w);
+    }
+
+    private boolean applyWindowState(String[] w) {
+        Lifecycle.Window state = null;
+        for (Lifecycle.Window s : Lifecycle.Window.values()) {
+            if (w.length == 4 && s.name().toLowerCase(java.util.Locale.ROOT).equals(w[3])) {
+                state = s;
+            }
+        }
+        if (state == null) {
+            return false;
+        }
+        synchronized (this) {
+            mWindowStates.put(w[1], state);
+        }
+        for (TaskListener l : listeners()) {
+            l.onWindowState(w[1], state);
+        }
+        return true;
     }
 
     private synchronized boolean applyLocked(String[] w) {
@@ -786,10 +839,11 @@ public final class Control {
                     long seq = Long.parseLong(w[1]);
                     String activity = w[4].equals("-") ? null : w[4];
                     int uid = Integer.parseInt(w[3]);
-                    mLaunches.put(seq, new Launch(seq, w[2], uid, activity, background));
                     if (!mPackages.containsKey(w[2])) {
                         mPackages.put(w[2], new Pkg(w[2], uid, new ArrayList<>()));
                     }
+                    mLaunches.add(seq, uid,
+                            new Launch(seq, w[2], uid, activity, background));
                     return true;
                 }
                 case "broker": {
@@ -833,8 +887,12 @@ public final class Control {
                         }
                     }, "andruna-dump-views").start();
                     return true;
-                }                case "window":
-                case "window-closed":
+                }                case "window-closed":
+                    if (w.length == 3) {
+                        mWindowStates.remove(w[1]);
+                    }
+                    return TaskWindows.INSTANCE.apply(w);
+                case "window":
                 case "input-channel":
                 case "surface":
                 case "child-input":
@@ -853,9 +911,13 @@ public final class Control {
         return mHello;
     }
 
-    /** Takes the launch of {@code seq} (each matches one attach). */
-    public synchronized Launch takeLaunch(long seq) {
-        return mLaunches.remove(seq);
+    /**
+     * Takes the launch {@code seq} for an attaching process of {@code uid}
+     * (each matches one attach), waiting for its line when the reader has
+     * not come to it yet; null when there is none for it.
+     */
+    public Launch takeLaunch(long seq, int uid) {
+        return mLaunches.await(seq, uid, LAUNCH_LINE_MS);
     }
 
     /** The PC's hardware features as sysd measured them at start (ADR 0138). */
@@ -961,24 +1023,11 @@ public final class Control {
     }
 
     /**
-     * Waits until more than {@code seen} task configuration lines arrived
-     * for the package (sysd's answer to an {@code activity} reply) or
-     * {@code timeoutMs}; returns the configuration, null when it has none.
+     * How Windows shows the package's task window; visible until sysd said
+     * so, and without a window.
      */
-    public synchronized TaskConfig awaitTaskConfig(String packageName, int seen, long timeoutMs) {
-        long end = System.currentTimeMillis() + timeoutMs;
-        while (taskConfigCount(packageName) <= seen) {
-            long left = end - System.currentTimeMillis();
-            if (left <= 0) {
-                break;
-            }
-            try {
-                wait(left);
-            } catch (InterruptedException e) {
-                break;
-            }
-        }
-        return mTaskConfigs.get(packageName);
+    synchronized Lifecycle.Window windowState(String packageName) {
+        return mWindowStates.getOrDefault(packageName, Lifecycle.Window.VISIBLE);
     }
 
     /** Reads standard input until it closes (sysd ended). */

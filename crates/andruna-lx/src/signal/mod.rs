@@ -559,13 +559,21 @@ fn dequeue(t: &ThreadSignals, blocked: SigSet, want: Option<SigSet>) -> Option<S
     None
 }
 
+/// Whether a queued `sig` ends an interruptible wait of a thread with mask
+/// `blocked`. An ignored signal does not, as on Linux, which discards it:
+/// a process-directed one is in the list because some thread may wait for
+/// it ([`queue`]), and leaves it when a thread leaves a system call.
+fn interrupts(sig: i32, blocked: SigSet) -> bool {
+    blocked & sigbit(sig) == 0 && !ignored(sig)
+}
+
 /// Whether the calling thread has a signal it would receive now with mask
 /// `blocked` (a handler to run or a default action to take).
 fn deliverable(t: &ThreadSignals, blocked: SigSet) -> bool {
     if QUEUED.load(Ordering::SeqCst) == 0 {
         return false;
     }
-    let any = |l: &Mutex<Vec<SigInfo>>| lock(l).iter().any(|i| blocked & sigbit(i.si_signo) == 0);
+    let any = |l: &Mutex<Vec<SigInfo>>| lock(l).iter().any(|i| interrupts(i.si_signo, blocked));
     any(&t.pending) || any(&PROCESS_PENDING)
 }
 
@@ -579,7 +587,7 @@ fn claim(t: &ThreadSignals, blocked: SigSet) -> bool {
     if QUEUED.load(Ordering::SeqCst) == 0 {
         return false;
     }
-    let ok = |i: &SigInfo| blocked & sigbit(i.si_signo) == 0;
+    let ok = |i: &SigInfo| interrupts(i.si_signo, blocked);
     if lock(&t.pending).iter().any(ok) {
         return true;
     }

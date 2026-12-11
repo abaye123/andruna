@@ -102,3 +102,14 @@ files access follows its permission") and the consequence about it.
   keeps it, and a new process of the app sees `MODE_ALLOWED`. Unit tests
   in andruna-pkg and sysd (`permissions`), and the manager's
   `PermissionPromptTests`.
+
+## Amendment, 2026-12-11
+`getExternalCacheDir` and `getExternalCacheDirs` gave every app null: the
+framework never makes these directories in the app's process, it always asks
+`StorageManager.mkdirs`, which refused. sysd, which already opens media files
+there, now makes an app's own directories (`Android/{data,media,obb,
+sandbox}/<package>/...`) in that app's `sdcard`, for the package that calls
+and no other, and refuses a path that a link leads out of it. Tests:
+`documents::shared` and `AppStoragePathsTest` (which paths), and
+`system_services.rs` (an app writes in each directory, also after it deleted
+its cache directory).

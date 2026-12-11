@@ -326,13 +326,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // activity: sysd starts the package again with its window.
             p = null;
         }
-        if (p != null) {
-            try {
-                mAtm.startPending(p.app, info, p.pid, p.uid, intent);
-                return ActivityManager.START_SUCCESS;
-            } catch (RemoteException e) {
-                Slog.w(TAG, "process of " + pkg + " is gone");
-            }
+        if (p != null && mAtm.startPending(p.app, info, p.pid, p.uid, intent)) {
+            return ActivityManager.START_SUCCESS;
         }
         synchronized (mPendingStarts) {
             mPendingStarts.put(pkg, new Intent(intent).setComponent(cn));
@@ -584,14 +579,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void attachApplication(IApplicationThread app, long startSeq) throws RemoteException {
         int uid = Binder.getCallingUid();
         int pid = Binder.getCallingPid();
-        Control.Launch l = mControl.takeLaunch(startSeq);
-        if (l == null || l.uid != uid) {
+        Control.Launch l = mControl.takeLaunch(startSeq, uid);
+        if (l == null) {
             // Not a process sysd started for a launch: Android kills such a
             // process; here it is refused and sysd is told.
             Slog.w(TAG, "attachApplication from pid " + pid + " uid " + uid
                     + " with unknown start sequence " + startSeq);
-            Control.reply("failed " + (l != null ? l.packageName : "android")
-                    + " attach without a matching launch (seq " + startSeq + ")");
+            Control.reply("failed android attach without a matching launch (seq " + startSeq
+                    + ")");
             throw new SecurityException("unknown start sequence " + startSeq);
         }
         long ident = Binder.clearCallingIdentity();
@@ -829,6 +824,22 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         getMyMemoryState(info);
         list.add(info);
         return list;
+    }
+
+    /**
+     * One record for each of {@code pids}, as Android always answers. The
+     * figures are 0, what Android gives for a process it does not report:
+     * Windows does not let this process read the memory of an app's
+     * (docs/plan/quality-debt.md). An app reads its own with
+     * {@code Debug.getMemoryInfo} or {@code /proc/self/status}.
+     */
+    @Override
+    public android.os.Debug.MemoryInfo[] getProcessMemoryInfo(int[] pids) {
+        android.os.Debug.MemoryInfo[] infos = new android.os.Debug.MemoryInfo[pids.length];
+        for (int i = 0; i < infos.length; i++) {
+            infos[i] = new android.os.Debug.MemoryInfo();
+        }
+        return infos;
     }
 
     /**

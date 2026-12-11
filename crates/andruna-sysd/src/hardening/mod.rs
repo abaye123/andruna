@@ -21,7 +21,7 @@
 pub mod indicator;
 pub mod job;
 pub mod watcher;
-mod win;
+pub(crate) mod win;
 
 use std::collections::HashMap;
 use std::io;

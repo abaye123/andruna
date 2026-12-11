@@ -37,6 +37,7 @@ pub const EMLINK: i32 = 31;
 pub const EPIPE: i32 = 32;
 pub const EDOM: i32 = 33;
 pub const ERANGE: i32 = 34;
+pub const ENODATA: i32 = 61;
 pub const EDEADLK: i32 = 35;
 pub const ENAMETOOLONG: i32 = 36;
 pub const ENOLCK: i32 = 37;

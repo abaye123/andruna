@@ -84,6 +84,7 @@ mod kind {
     pub const DOC_PERSISTED: u16 = 0x0317;
     pub const MEDIA_OPEN: u16 = 0x0318;
     pub const MEDIA_DELETE: u16 = 0x0319;
+    pub const STORAGE_MKDIRS: u16 = 0x031A;
     pub const KEYSTORE: u16 = 0x0320;
     pub const PERM_REQUEST: u16 = 0x0330;
     pub const LOCATION: u16 = 0x0350;
@@ -449,6 +450,11 @@ pub enum Call {
     /// Deletes a media store item's file in the caller's shared storage:
     /// [`Reply::Done`] (also when there was no file).
     MediaDelete { caller: Caller, path: String },
+    /// `StorageManager.mkdirs`: makes the directory `path` (and those above
+    /// it) in the caller's shared storage, an app directory of the caller
+    /// (`Android/data/<package>/cache`): [`Reply::Done`], also when it is
+    /// there already.
+    StorageMkdirs { caller: Caller, path: String },
     /// `takePersistableUriPermission` (`take`) or
     /// `releasePersistableUriPermission`: [`Reply::Done`].
     DocPersist {
@@ -1048,6 +1054,11 @@ impl Message {
                     w.str(path);
                     kind::MEDIA_DELETE
                 }
+                Call::StorageMkdirs { caller, path } => {
+                    w.caller(caller);
+                    w.str(path);
+                    kind::STORAGE_MKDIRS
+                }
                 Call::DocPersist { caller, uri, take } => {
                     w.caller(caller);
                     w.str(uri);
@@ -1356,6 +1367,10 @@ impl Message {
                 caller: r.caller()?,
                 path: r.str()?,
             }),
+            kind::STORAGE_MKDIRS => Message::Call(Call::StorageMkdirs {
+                caller: r.caller()?,
+                path: r.str()?,
+            }),
             kind::DOC_PERSIST => Message::Call(Call::DocPersist {
                 caller: r.caller()?,
                 uri: r.str()?,
@@ -1638,6 +1653,10 @@ mod tests {
             Message::Call(Call::MediaDelete {
                 caller: c.clone(),
                 path: "Pictures/a.png".into(),
+            }),
+            Message::Call(Call::StorageMkdirs {
+                caller: c.clone(),
+                path: "Android/data/com.example.notes/cache".into(),
             }),
             Message::Call(Call::DocPersist {
                 caller: c.clone(),

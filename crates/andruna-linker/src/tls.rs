@@ -72,11 +72,32 @@ pub fn supported() -> Result<()> {
         // in S4.
         // SAFETY: CPUID is always available on x86_64.
         let r = unsafe { core::arch::x86_64::__cpuid_count(7, 0) };
-        if r.ebx & 1 == 0 {
-            return Err(Error::new("the CPU has no FSGSBASE instructions"));
-        }
+        check_leaf7(r.ebx)?;
     }
     Ok(())
+}
+
+/// [`supported`] for EBX of CPUID leaf 7. The text reaches the user as the
+/// reason an app does not start.
+#[cfg(target_arch = "x86_64")]
+fn check_leaf7(ebx: u32) -> Result<()> {
+    if ebx & 1 == 0 {
+        return Err(Error::new(
+            "this PC's processor cannot run Andruna: it has no FSGSBASE \
+             instructions, which every processor Windows 11 supports has",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod support_tests {
+    #[test]
+    fn a_processor_without_fsgsbase_is_named_as_the_reason() {
+        assert!(super::check_leaf7(1).is_ok());
+        let e = super::check_leaf7(!1).unwrap_err().to_string();
+        assert!(e.contains("processor") && e.contains("FSGSBASE"), "{e}");
+    }
 }
 
 #[cfg(target_arch = "x86_64")]

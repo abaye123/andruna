@@ -20,6 +20,8 @@
 //! serves its connections itself, from a timer at the primary display's
 //! refresh rate, or 60 Hz when that is unknown
 //! (`DisplayEventServer::start_timer`; ADR 0087, amendment of 2026-12-06).
+//! So does one whose window closed, for the connections it opens after
+//! that; those it has go on (amendment of 2026-12-11).
 //!
 //! The window channel is either sysd's compositor's or, with sysd's
 //! `window_owner` setting at `app` (ADR 0172), the one to the compositor
@@ -45,7 +47,7 @@ const OPEN_WAIT: Duration = Duration::from_secs(5);
 /// channel, or from this process's own timer source without one.
 fn open_handle() -> Result<OwnedHandle, Errno> {
     match crate::compositor_connection() {
-        Some(c) => c.open_display_events(OPEN_WAIT).ok_or(Errno::EIO),
+        Some(c) => c.open_display_events(OPEN_WAIT).map_or_else(open_local, Ok),
         None => open_local(),
     }
 }

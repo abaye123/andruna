@@ -131,6 +131,40 @@ pub fn open(root: &Path, path: &str, mode: &str) -> Result<(File, u64), DocError
     Ok((f, if m.truncate { 0 } else { md.len() }))
 }
 
+/// Makes the directory `path` below `root`, and those above it: an app
+/// directory of `package` (`Android/data/<package>/cache`), which the
+/// framework asks the system to make (`StorageManager.mkdirs`).
+pub fn mkdirs(root: &Path, package: &str, path: &str) -> Result<(), DocError> {
+    let names = names(path)?;
+    let own = matches!(names.as_slice(), [android, kind, pkg, ..]
+        if android.eq_ignore_ascii_case("Android")
+            && ["data", "media", "obb", "sandbox"]
+                .iter()
+                .any(|k| kind.eq_ignore_ascii_case(k))
+            && *pkg == package);
+    if !own {
+        return Err(DocError::Invalid(format!(
+            "`{path}` is not an app directory of {package}"
+        )));
+    }
+    fs::create_dir_all(root)?;
+    let root_final = win::final_path(&open_dir(root)?)?;
+    let mut at = PathBuf::from(root);
+    for n in &names {
+        at.push(n);
+        match fs::create_dir(&at) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+            _ => {}
+        }
+        let d = open_dir(&at)?;
+        inside(&d, &root_final)?;
+        if !d.metadata()?.is_dir() {
+            return Err(DocError::Invalid(format!("`{n}` is a file")));
+        }
+    }
+    Ok(())
+}
+
 /// Deletes the file at `path` below `root`; no file is not an error.
 pub fn delete(root: &Path, path: &str) -> Result<(), DocError> {
     let names = names(path)?;
@@ -238,6 +272,36 @@ mod tests {
     }
 
     #[test]
+    fn app_directories_are_made_for_their_app_only() {
+        let root = temp("mkdirs").join("sdcard");
+        let pkg = "org.example.app";
+        let cache = format!("Android/data/{pkg}/cache");
+        mkdirs(&root, pkg, &cache).unwrap();
+        assert!(root.join(&cache).is_dir());
+        // Again, and after the app deleted it.
+        mkdirs(&root, pkg, &cache).unwrap();
+        fs::remove_dir(root.join(&cache)).unwrap();
+        mkdirs(&root, pkg, &cache).unwrap();
+        assert!(root.join(&cache).is_dir());
+        mkdirs(&root, pkg, &format!("Android/media/{pkg}")).unwrap();
+        for bad in [
+            "Android/data/org.example.other/cache",
+            "Android/data",
+            "Download/org.example.app",
+            "Android/data/org.example.app/../org.example.other",
+        ] {
+            assert!(
+                matches!(mkdirs(&root, pkg, bad), Err(DocError::Invalid(_))),
+                "{bad}"
+            );
+        }
+        // A file in the way is not a directory.
+        fs::write(root.join(format!("Android/data/{pkg}/files")), b"x").unwrap();
+        assert!(mkdirs(&root, pkg, &format!("Android/data/{pkg}/files")).is_err());
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_read_of_no_file_is_not_found() {
         let root = temp("read").join("sdcard");
         fs::create_dir_all(&root).unwrap();
@@ -283,6 +347,20 @@ mod tests {
                 Err(DocError::Denied)
             ));
             assert!(outside.join("secret.txt").exists());
+            fs::create_dir(root.join("Android")).unwrap();
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(root.join("Android").join("data"))
+                .arg(&outside)
+                .output()
+                .is_ok_and(|o| o.status.success());
+            assert!(made);
+            assert!(matches!(
+                mkdirs(&root, "a.b", "Android/data/a.b/cache"),
+                Err(DocError::Denied)
+            ));
+            assert!(!outside.join("a.b").exists());
+            fs::remove_dir(root.join("Android").join("data")).unwrap();
             fs::remove_dir(root.join("DCIM")).unwrap();
         } else {
             eprintln!("skipped: no junction");

@@ -208,18 +208,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   with a guard page Windows handles (stack bounds in the TEB), and
   commit I/O buffers only for the bytes transferred. (crates/andruna-lx/src/mem/lazy.rs,
   p6-lx-lazy-commit, ADR 0143)
-- **App data directories damaged after layout 2** - sysd prepares and
-  re-secures an app's data directory only when its `dirs-layout` marker
-  names an older layout (`prepare_for_start`); a data directory damaged
-  after it was brought to layout 2 (a restore from a backup, a DACL
-  without the package SID, an inner `data` folder removed) is not
-  repaired, and the app does not start: andruna-app fails with "cannot
-  create ...\data/system: Cannot create a file when that file already
-  exists" (seen in the alpha release candidate's upgrade test with such
-  damage; the same with the payloads of `bd9b7c6` and `51fe9cd`). Proper: check the
-  directory's DACL and standard directories cheaply at each start and
-  repair them, or repair on the app's start failure and retry once.
-  (crates/andruna-sysd/src/appcontainer/mod.rs, merge 04a64c0)
 
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path
@@ -462,11 +450,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Starting activities** - `startActivity` starts activities of the
   caller's own package (component or intent filter, first match),
   in the same task window, on one back stack per process (Tasks, ADR
-  0187 stage 1); the activity below is paused but not stopped, and those
-  of a minimized window stay resumed. Activities of other packages
+  0187 stages 1 and 2). Activities of other packages
   start only for the implicit intents of ADR 0160, in windows of their
   own and without a result. Choosers, launch modes and task flags are not
-  implemented. Proper: stages 2 to 4 of
+  implemented. Proper: stages 3 and 4 of
   [the activity and process model](activity-process-model.md).
   (p3-app-sweep-headless, ADR 0187)
 - **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
@@ -928,13 +915,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: a sysd control line for the task's label and icon (PNG),
   applied with the compositor's `set_title` and `WM_SETICON`.
   (java/services ActivityClientController, p6-services-missing-calls)
-- **Requested orientation not applied** - `setRequestedOrientation` is
-  recorded (and `getRequestedOrientation` answers it) but the window never
-  changes for it; a non-resizable activity keeps the letterbox chosen at
-  launch from its manifest. Proper: re-letterbox a non-resizable task's
-  window when its top activity requests the other orientation, as
-  Android's size compatibility mode does. (ActivityClientController,
-  p6-services-missing-calls)
 - **Running components disabled with `DONT_KILL_APP`** - the state is
   honored by the next query, start, bind and broadcast, but an activity,
   a service or a provider of the disabled component that already runs
@@ -1033,13 +1013,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   uninstall. (crates/andruna-sysd, ui/manager, crates/andruna-launch,
   p6-view-intent-browser)
 - **Handoff details** (ADR 0160, part A) - other apps' `https` filters
-  never win, as there is no domain verification (assetlinks.json);
-  the calling activity is not paused while Windows' handler opens, so it
-  sees no onPause/onResume around a browser trip (AppAuth-style flows
-  that wait for onResume do not notice the return); a pending intent of a
-  URI (a notification's content intent) is not handed off; the denylist
-  is a fixed list. Proper: domain verification through sysd, pausing the
-  activity while its window is in the background, the handoff in
+  never win, as there is no domain verification (assetlinks.json); a
+  pending intent of a URI (a notification's content intent) is not handed
+  off; the denylist is a fixed list. Proper: domain verification through
+  sysd, the handoff in
   `startPendingActivity`, and a denylist kept with Windows' own list of
   dangerous protocols. (java/services UriHandoff.java,
   crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
@@ -1429,3 +1406,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   end them with the receiving activity, and answer from them alone.
   (java/services/src/org/andruna/server/ActivityManagerService.java,
   UriGrantsManagerService.java)
+- **Memory of an app's process from the system** -
+  `ActivityManager.getProcessMemoryInfo` answers one record for each
+  process asked for, with 0 in every figure: the system server is another
+  process and Windows gives it no detail of an app's memory. Proper: sysd,
+  which owns the app's process, gives its private and shared sizes over the
+  control channel, for the caller's own processes only, as Android does.
+  (java/services/src/org/andruna/server/ActivityManagerService.java)
+- **Processor details an app reads from files** - `/proc/cpuinfo` has no
+  `CPU implementer` and no part number on arm64, and
+  `/sys/devices/system/cpu/cpu<n>` is empty (no frequency limits). An arm64
+  app translated on an x64 PC reads the PC's own x86 `/proc/cpuinfo`, not
+  the arm64 features it can use. Proper: the identification register and the
+  nominal speed from Windows' registry, and the translator's features for
+  code it translates. (crates/andruna-lx/src/cpuinfo.rs, fs/proc.rs)
+- **Sizes of packages are not measured** -
+  `StorageStatsManager.queryStatsForPackage` and `queryStatsForUid` fail with
+  the `IOException` they declare, also for the caller's own package. Proper:
+  sysd measures the package's code, data and cache directories (with a
+  cache, the walk is slow) and answers through the broker channel.
+  (java/services/src/org/andruna/server/StorageStatsService.java)

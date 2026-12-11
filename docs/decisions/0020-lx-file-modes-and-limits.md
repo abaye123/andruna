@@ -20,7 +20,8 @@ so they are a maintainer decision (compatibility policy).
   read-only, `0755` for directories.
 - Mode bits are reported, not enforced; Windows access control decides
   what the process may open. Every file belongs to the process's user and
-  group; `chown` to other ids is `EPERM`.
+  group; `chown` to other ids is `EPERM` (the
+  process's supplementary groups are allowed since ADR 0197).
 - The initial umask is `077`, as Android gives application processes.
 - Resource limits describe the real process: `RLIMIT_STACK` is the main
   thread's stack size; `RLIMIT_NOFILE` is lx's descriptor table size

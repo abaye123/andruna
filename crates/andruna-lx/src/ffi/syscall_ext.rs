@@ -26,6 +26,47 @@ use crate::timer::{self, ItimerSpec, ItimerVal, SigEvent};
 use crate::util::UserBuf;
 use crate::{eventfd, fs, pipe, poll, sysinfo};
 
+/// The file an extended attribute call names: a path, a path whose last
+/// symbolic link is not followed (`l...`), or a descriptor (`f...`).
+///
+/// # Safety
+///
+/// The first argument of a path form is a NUL-terminated string or NULL.
+unsafe fn xattr_target<'a>(sysno: Sysno, a: [i64; 6]) -> SysResult<fs::xattr::Target<'a>> {
+    let follow = match sysno {
+        Sysno::Fsetxattr | Sysno::Fgetxattr | Sysno::Flistxattr | Sysno::Fremovexattr => {
+            return Ok(fs::xattr::Target::Fd(a[0] as i32));
+        }
+        Sysno::Lsetxattr | Sysno::Lgetxattr | Sysno::Llistxattr | Sysno::Lremovexattr => false,
+        _ => true,
+    };
+    Ok(fs::xattr::Target::Path {
+        // SAFETY: the contract of this function.
+        path: unsafe { super::path_arg(a[0] as usize as *const c_char) }?,
+        follow,
+    })
+}
+
+/// Copies `v` to the caller's buffer and returns its length, as
+/// `getxattr` and `listxattr` do: a size of 0 asks for the length only, a
+/// buffer that is too small is `ERANGE`.
+///
+/// # Safety
+///
+/// `buf` is NULL or writable for `size` bytes.
+unsafe fn sized_result(v: &[u8], buf: usize, size: usize) -> SysResult<i64> {
+    if size != 0 {
+        if size < v.len() {
+            return Err(Errno::ERANGE);
+        }
+        if !v.is_empty() {
+            // SAFETY: the contract of this function.
+            pipe::copy_to_user(unsafe { UserBuf::new(buf as *mut u8, v.len()) }, 0, v)?;
+        }
+    }
+    Ok(v.len() as i64)
+}
+
 /// Dispatches one of the calls of this module.
 ///
 /// # Safety
@@ -395,6 +436,35 @@ pub(crate) unsafe fn dispatch(sysno: Sysno, a: [i64; 6]) -> SysResult<i64> {
                     Some(path(ptr(1))?)
                 };
                 zero(fs::utimensat(int(0), p, times, uint(3)))
+            }
+            Sysno::Getgroups => {
+                let g = crate::process::supplementary_groups();
+                let size = int(0);
+                if size < 0 || (size != 0 && (size as usize) < g.len()) {
+                    return Err(Errno::EINVAL);
+                }
+                if size != 0 && !g.is_empty() {
+                    let b: Vec<u8> = g.iter().flat_map(|g| g.to_le_bytes()).collect();
+                    pipe::copy_to_user(UserBuf::new(ptr(1) as *mut u8, b.len()), 0, &b)?;
+                }
+                Ok(g.len() as i64)
+            }
+            Sysno::Setxattr | Sysno::Lsetxattr | Sysno::Fsetxattr => {
+                let t = xattr_target(sysno, a)?;
+                let value = user_bytes(ptr(2), ptr(3).min(fs::xattr::VALUE_MAX + 1))?;
+                zero(fs::xattr::set(t, path(ptr(1))?, &value, uint(4)))
+            }
+            Sysno::Getxattr | Sysno::Lgetxattr | Sysno::Fgetxattr => {
+                let t = xattr_target(sysno, a)?;
+                sized_result(&fs::xattr::get(t, path(ptr(1))?)?, ptr(2), ptr(3))
+            }
+            Sysno::Listxattr | Sysno::Llistxattr | Sysno::Flistxattr => {
+                let t = xattr_target(sysno, a)?;
+                sized_result(&fs::xattr::list(t)?, ptr(1), ptr(2))
+            }
+            Sysno::Removexattr | Sysno::Lremovexattr | Sysno::Fremovexattr => {
+                let t = xattr_target(sysno, a)?;
+                zero(fs::xattr::remove(t, path(ptr(1))?))
             }
             // Calls `super::syscall::dispatch` handles itself.
             _ => Err(Errno::ENOSYS),
