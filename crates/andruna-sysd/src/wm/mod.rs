@@ -102,7 +102,7 @@ pub mod app_drive;
 
 use andruna_ipc::window::{self as proto, FromApp, ToApp};
 use broker::{APP_MAIN_SURFACE, AppLink, Broker, Effect, Win32, to_proto};
-pub use settings::{WindowOpening, WindowOwner, WindowSettings, WindowSizeChoices};
+pub use settings::{WindowOpening, WindowOwner, WindowSettings, WindowSizeChoices, finish_saves};
 pub use window_state::TaskWindowState;
 
 /// What a task window shows.
@@ -1539,18 +1539,7 @@ impl WindowManager {
             Event::Placement { window, placement } => {
                 let package = self.state().tasks.get(&window).map(|t| t.package.clone());
                 if let (Some(package), Some(s)) = (package, self.window_settings()) {
-                    match s.remember(&package, &placement) {
-                        Ok(true) => info!(
-                            "window_placement_saved",
-                            package = package,
-                            left = placement.left,
-                            top = placement.top,
-                            width_dip = placement.width_dip,
-                            height_dip = placement.height_dip
-                        ),
-                        Ok(false) => {}
-                        Err(e) => warn!("window_placement_failed", package = package, error = e),
-                    }
+                    s.remember_later(&package, &placement);
                 }
             }
             Event::LocationIndicator { window } => {
@@ -2095,20 +2084,7 @@ impl WindowManager {
                 }
                 Effect::SavePlacement(p) => {
                     if let Some(s) = self.window_settings() {
-                        match s.remember(&package, &p) {
-                            Ok(true) => info!(
-                                "window_placement_saved",
-                                package = package,
-                                left = p.left,
-                                top = p.top,
-                                width_dip = p.width_dip,
-                                height_dip = p.height_dip
-                            ),
-                            Ok(false) => {}
-                            Err(e) => {
-                                warn!("window_placement_failed", package = package, error = e)
-                            }
-                        }
+                        s.remember_later(&package, &p);
                     }
                 }
                 Effect::Gone { pid, announced } => {
