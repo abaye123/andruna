@@ -331,7 +331,8 @@ jobs:
 
   # The tests of andruna-sysd that need the guest and have no step of their
   # own above: which, and in which shard, is in
-  # crates/andruna-sysd/tests/guest-tests.toml. No manager runs, so Windows
+  # crates/andruna-sysd/tests/guest-tests.toml. They run the target that
+  # ships, which alone has the arm64 translator. No manager runs, so Windows
   # shows no notification of theirs.
   guest-tests:
     name: guest tests (x64, ${{ matrix.shard }})
@@ -347,10 +348,11 @@ jobs:
         shell: pwsh
     env:
       ANDRUNA_GLES_DEVICE: warp
+      TARGET: x86_64-pc-windows-gnullvm
     steps:
       - uses: actions/checkout@v4
 
-      # The window job's, which builds the same crates; saving another one
+      # The x64 test job's, which builds the same target; saving another one
       # takes three minutes.
       - name: Cached cargo
         uses: actions/cache/restore@v4
@@ -360,14 +362,19 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: window-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: window-cargo-
+          key: framework-cargo-x64-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: framework-cargo-x64-
+
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
 
       - uses: ./.github/actions/guest-x64
+        with:
+          target: ${{ env.TARGET }}
 
       - name: andruna-launch
         run: |
-          cargo build -p andruna-launch --release
+          cargo build -p andruna-launch --release --target $env:TARGET
           if ($LASTEXITCODE -ne 0) { throw "andruna-launch was not built" }
 
       - name: microG
@@ -379,8 +386,8 @@ jobs:
       - name: Guest tests
         timeout-minutes: 60
         run: |
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          python tests/guest_tests.py run ${{ matrix.shard }} --release
+          $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
+          python tests/guest_tests.py run ${{ matrix.shard }} --release --target $env:TARGET
           if ($LASTEXITCODE -ne 0) { throw "guest tests failed" }
 
       - uses: actions/upload-artifact@v4

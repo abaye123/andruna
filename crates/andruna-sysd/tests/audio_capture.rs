@@ -232,7 +232,8 @@ fn record_audio_is_asked_for_and_capture_goes_through_sysd() {
     assert_eq!(find(&seen, "result "), format!("result 7 {MIC}=granted"));
     assert_eq!(find(&seen, "permission after "), "permission after granted");
     if !has_input {
-        assert!(find(&seen, "record ").starts_with("record uninitialized"));
+        // Not "record before ", which is there with a microphone too.
+        find(&seen, "record uninitialized");
         let float = find(&seen, "float ");
         assert!(
             float == "float min -1" || float == "float uninitialized",

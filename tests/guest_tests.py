@@ -19,10 +19,10 @@ usage: python tests/guest_tests.py check
 
 A test that skips something itself ("skipped: ...") has failed here: both
 variables are set, so it would otherwise pass without having tested anything.
-`may_skip` in the list names the exceptions, each for one such line.
+`may_skip` in the list names the exceptions, each for one such line. Other
+lines that say "skipped" (a step left out) are shown in the table.
 """
 
-import json
 import os
 import re
 import shutil
@@ -120,33 +120,18 @@ def check():
     return 0
 
 
-def build(names, options):
-    """Builds the tests in one go; the path of each executable."""
-    cmd = ["cargo", "test", "-p", "andruna-sysd", "--no-run",
-           "--message-format=json-render-diagnostics", *options]
-    for n in names:
-        cmd += ["--test", n]
-    r = subprocess.run(cmd, cwd=REPO, stdout=subprocess.PIPE, encoding="utf-8")
-    if r.returncode:
-        sys.exit("guest tests: the build failed")
-    exes = {}
-    for line in r.stdout.splitlines():
-        if not line.startswith("{"):
-            continue
-        m = json.loads(line)
-        if m.get("reason") == "compiler-artifact" and m.get("executable") \
-                and m["target"]["kind"] == ["test"]:
-            exes[m["target"]["name"]] = m["executable"]
-    missing = [n for n in names if n not in exes]
-    if missing:
-        sys.exit(f"guest tests: not built: {', '.join(missing)}")
-    return exes
+def cargo(names, options, *more):
+    """The command that builds and runs the tests, as by hand."""
+    chosen = [a for n in names for a in ("--test", n)]
+    return ["cargo", "test", "-p", "andruna-sysd", *options, *chosen, *more]
 
 
-def keep_files(exe, since, to):
+def keep_files(options, since, to):
     """Copies the logs and pictures a test wrote below cargo's directory for
     them (target/[<triple>/]tmp)."""
-    tmp = os.path.normpath(os.path.join(os.path.dirname(exe), "..", "..", "tmp"))
+    target = os.environ.get("CARGO_TARGET_DIR") or os.path.join(REPO, "target")
+    triple = options[options.index("--target") + 1] if "--target" in options else ""
+    tmp = os.path.join(target, triple, "tmp")
     for d, _, files in os.walk(tmp):
         for f in files:
             if f != "sysd.log" and not f.endswith(".png"):
@@ -178,7 +163,8 @@ def verdict(code, output, may_skip):
     passed = sum(int(n) for n in re.findall(r"^test result: ok\. (\d+) passed", output, re.M))
     if not passed:
         return "SKIPPED", "no test ran"
-    return "ok", "; ".join([f"{passed} passed"] + skips)
+    steps = [l.strip() for l in lines if "skipped" in l and l.strip() not in skips]
+    return "ok", "; ".join([f"{passed} passed", *skips, *steps])
 
 
 def run(which, options):
@@ -187,7 +173,8 @@ def run(which, options):
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
     t = time.time()
-    exes = build(names, options)
+    if subprocess.run(cargo(names, options, "--no-run"), cwd=REPO).returncode:
+        sys.exit("guest tests: the build failed")
     built = time.time() - t
     print(f"built {len(names)} tests in {built:.0f} s", flush=True)
     env = dict(os.environ, ANDRUNA_REQUIRE_GUEST="1", ANDRUNA_REQUIRE_FRAMEWORK="1")
@@ -196,7 +183,7 @@ def run(which, options):
         path = os.path.join(OUT, f"{n}.txt")
         start = time.time()
         with open(path, "wb") as f:
-            p = subprocess.Popen([exes[n], "--nocapture"], cwd=CRATE, env=env,
+            p = subprocess.Popen(cargo([n], options, "--", "--nocapture"), cwd=REPO, env=env,
                                  stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
             try:
                 code = p.wait(TIMEOUT_S)
@@ -211,7 +198,7 @@ def run(which, options):
         rows.append((n, result, seconds, note))
         print(f"{n}: {result}, {seconds:.0f} s, {note}", flush=True)
         if result != "ok":
-            keep_files(exes[n], start, os.path.join(OUT, n))
+            keep_files(options, start, os.path.join(OUT, n))
             print(f"::group::{n}: the end of its output")
             print("\n".join(output.splitlines()[-TAIL_LINES:]))
             print("::endgroup::", flush=True)

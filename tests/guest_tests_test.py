@@ -63,6 +63,10 @@ class Verdict(unittest.TestCase):
         ]:
             self.assertEqual(g.verdict(*args)[0], want, args)
 
+    def test_a_step_left_out_is_shown(self):
+        out = "paste: no foreground; skipped\ntest result: ok. 1 passed; 0 failed"
+        self.assertEqual(g.verdict(0, out, None), ("ok", "1 passed; paste: no foreground; skipped"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,10 @@ description: >
   framework, boot-image, input, hwui, gles and angle), andruna-app and
   andruna-elf (release), both boot images, and the classes of the system
   server and of WebView in the ART root.
+inputs:
+  target:
+    description: The Rust target of andruna-app and andruna-elf; the host's when empty.
+    default: ''
 runs:
   using: composite
   steps:
@@ -50,11 +54,13 @@ runs:
     - name: Runtime, boot images, services
       shell: pwsh
       run: |
-        cargo build -p andruna-app -p andruna-linker --release
+        $target = if ('${{ inputs.target }}') { @('--target', '${{ inputs.target }}') } else { @() }
+        cargo build -p andruna-app -p andruna-linker --release @target
         if ($LASTEXITCODE -ne 0) { throw "andruna-app build failed" }
         $root = "out/guest/x64/art-root"
-        target/release/andruna-app.exe --art-root $root --compile-boot | Out-Host
-        target/release/andruna-app.exe --art-root $root --framework --compile-boot | Out-Host
+        $app = Join-Path target '${{ inputs.target }}' release/andruna-app.exe
+        & $app --art-root $root --compile-boot | Out-Host
+        & $app --art-root $root --framework --compile-boot | Out-Host
         python java/services/build.py --stage $root
         if ($LASTEXITCODE -ne 0) { throw "andruna-services.jar failed" }
         python java/webkit/build.py --stage $root
