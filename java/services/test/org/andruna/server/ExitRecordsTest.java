@@ -203,7 +203,7 @@ public final class ExitRecordsTest {
         e.attached(4, PKG, "a.b:p", 1004, UID);
         e.died(4, 1004);
         e.finishEnded();
-        check(StateWriter.SYSTEM.flush(30_000), "written");
+        check(StateWriter.SYSTEM.flushFiles(30_000), "written");
         ExitRecords again = records(file);
         List<ExitRecords.Record> l = all(again);
         check(l.size() == 3, "read back: " + l);
@@ -230,7 +230,7 @@ public final class ExitRecordsTest {
         Thread.sleep(PAIR_MS * 2);
         check(all(again).isEmpty(), "reports after the uninstall: " + all(again));
         again.finishEnded();
-        check(StateWriter.SYSTEM.flush(30_000), "written");
+        check(StateWriter.SYSTEM.flushFiles(30_000), "written");
         ExitRecords third = records(file);
         check(all(third).isEmpty() && third.query(10002, "c.d", 0, 0).size() == 1,
                 "the file after the uninstall");
@@ -247,7 +247,7 @@ public final class ExitRecordsTest {
         check(cut.query(10002, "c.d", 0, 0).isEmpty(), "a cut file");
         end(cut, 1, 1, "exit", null);
         cut.finishEnded();
-        check(StateWriter.SYSTEM.flush(30_000), "written");
+        check(StateWriter.SYSTEM.flushFiles(30_000), "written");
         check(all(records(file)).size() == 1, "written over the cut file");
     }
 

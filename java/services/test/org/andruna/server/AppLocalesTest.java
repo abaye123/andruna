@@ -21,7 +21,7 @@ public final class AppLocalesTest {
 
     /** Has the writer bring the files up to date. */
     private static void written() {
-        check(StateWriter.SYSTEM.flush(30_000), "written");
+        check(StateWriter.SYSTEM.flushFiles(30_000), "written");
     }
 
     public static void main(String[] args) throws Exception {

@@ -65,7 +65,7 @@ public final class ReceiverIndexTest {
         same(x.mayReceive("gone", "BOOT"), true, "an unreadable one is not left out");
         same(apks.read, List.of("a", "b", "c"), "each read once");
         x.save();
-        same(StateWriter.SYSTEM.flush(30_000), true, "written");
+        same(StateWriter.SYSTEM.flushFiles(30_000), true, "written");
 
         // The next system server reads none of them, and one that was
         // updated meanwhile again.
@@ -86,7 +86,7 @@ public final class ReceiverIndexTest {
         apks.stamps.remove("c");
         x.forget("c");
         x.save();
-        same(StateWriter.SYSTEM.flush(30_000), true, "written");
+        same(StateWriter.SYSTEM.flushFiles(30_000), true, "written");
         apks.put("c", "base.apk:3:2", "BOOT");
         apks.read.clear();
         x = new ReceiverIndex(file, apks);
@@ -96,7 +96,7 @@ public final class ReceiverIndexTest {
 
         // A cut file is not trusted.
         x.save();
-        same(StateWriter.SYSTEM.flush(30_000), true, "written");
+        same(StateWriter.SYSTEM.flushFiles(30_000), true, "written");
         try (Writer w = new FileWriter(file)) {
             w.write("receivers 1\na\tbase.apk:9:9\n");
         }

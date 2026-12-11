@@ -34,9 +34,9 @@ fn service(root: &Path) -> (Arc<Dialogs>, Documents) {
     (d, docs)
 }
 
-/// Waits until the grants are in their file, as sysd does when it ends.
+/// Waits until the grants are in their file.
 fn written() {
-    assert!(writer().flush(Duration::from_secs(60)).is_empty());
+    assert!(writer().flush_files(Duration::from_secs(60)).is_empty());
 }
 
 /// Acts as the manager: takes the next dialog, checks it is a picker of
@@ -191,6 +191,10 @@ fn persisted_grants_survive_and_go_with_the_package() {
     assert_eq!(docs.persisted(APP).len(), 1);
     assert_eq!(read(&docs, APP, &uri).unwrap(), "%PDF");
     assert!(t.elapsed() < Duration::from_secs(5));
+    // The last change outlives an end of sysd before the disk answers.
+    assert!(writer().flush(Duration::from_secs(60)).is_empty());
+    let (_, next) = service(&root);
+    assert_eq!(next.persisted(APP), docs.persisted(APP));
     drop(held);
     // The last change is the one that is kept.
     written();

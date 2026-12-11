@@ -53,13 +53,27 @@ on the same PC, each time since the system server did not answer
   waiting, and what it writes is asked for when its turn comes: the newest
   state wins and an older one cannot follow it. The same content is not
   written again.
-- The content goes to `<name>.new`, is synced, and `rename(2)`d over the file.
-  The old file is never removed first.
+- The content goes to `<name>.new`, is synced, and renamed to
+  `<name>.next.<n>`, a name no file has, with the next number. That does not
+  wait as above, and from then on the state is kept: readers take the highest
+  number before the file itself.
+- Then a second thread (`StateSettler`) replaces the file with it by
+  `rename(2)`, the normal way, so a scanner sees the replacement as before.
+  Nobody waits for this thread. A state that an ended system server left
+  beside its file is read by the next one, which finishes the replacement.
+- The numbers keep an old state from coming back. Lower ones are deleted
+  before the highest one goes into the file's place. So a state left from
+  before is never newer than the next write, and the rename of an old system
+  server that still ends fails, because the state it moves is deleted.
+- A `<name>.new` is read only where there is neither the file nor a kept
+  state, as versions before this decision could leave it, and the stores
+  refuse a cut one.
 - A write that fails is tried four times within 150 ms, since a virus scanner
   can hold a file open for a moment. Then it is logged, once per file until
   one succeeds, and tried again at the file's next change, at the end, and
   otherwise after 1 s and then at doubling times up to a minute.
-- The system server flushes before it exits: when sysd closes the control
+- The system server flushes before it exits, until every state is kept: when
+  sysd closes the control
   channel and after an uncaught exception, 4 s at most. sysd waits 5 s for it
   (1 s before), also when no app ran.
 
@@ -108,14 +122,17 @@ The change is lost and the file has the state before it, whole. For each file:
 | `system-settings.txt` | the last `Settings.System` value an app wrote |
 
 `component-states.txt` is also read by sysd, which registers the schemes of
-links by it (ADR 0199): `components-changed` is sent once the file is
-written, not when the state changes.
+links by it (ADR 0199): `components-changed` is sent once the state is kept,
+not when it changes, and sysd reads the highest number too
+(`state_file.rs`).
 
 A kill is the end of sysd's job object (sysd crashed or was ended by force)
-or a crash in native code. The time is the writer's: milliseconds, and up to
-20 s for the first write of a system server where renames wait as above. There
-the 5 s at the end can be too short as well, when Andruna ends within 20 s of
-the first change.
+or a crash in native code. The time is the writer's, milliseconds, also where
+renames wait as above.
+
+At first the state was kept only once the file was replaced. Where renames
+wait, Andruna closed within 20 s of the first change lost what followed it:
+`notification.rs` failed so on a developer PC.
 
 ## Consequences
 - While some file cannot be written, resets stay pending and each start
@@ -129,6 +146,11 @@ the first change.
   ends with it, and logs how long that took in sysd (`told_ms`).
 - The index of manifest receivers still reads APKs under a lock that the
   control thread takes when a package changes.
-- Tests: `StateWriterTest` (order, coalescing, failures, flush, locks), the
+- An older version of Andruna installed over this one does not know the kept
+  states: it reads the file, which lacks the last change if the replacement
+  never came.
+- Tests: `StateWriterTest` (order, coalescing, failures, flush, locks, an end
+  while the file cannot be replaced, what earlier runs left),
+  `notification.rs` (the same with a real system server and a held file), the
   stores' own tests on files, `pending_resets.rs`, and `package_reset.rs`,
   which kills the system server and clears the data before the next one.

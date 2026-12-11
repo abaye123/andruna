@@ -410,8 +410,9 @@ impl AppLinks {
     }
 
     fn states(&self) -> ComponentStates {
-        std::fs::read_to_string(&self.component_states)
-            .map(|t| parse_component_states(&t))
+        // The system server's: it puts the newest state in the file's place.
+        crate::state_file::read(&self.component_states)
+            .map(|(t, _)| parse_component_states(&String::from_utf8_lossy(&t)))
             .unwrap_or_default()
     }
 

@@ -242,8 +242,8 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
     // (shortcuts.bin), so it outlives a system server restart.
     let kept = |root: &Path| {
         find_file(root, "shortcuts.bin")
-            .and_then(|f| std::fs::read(f).ok())
-            .is_some_and(|b| b.windows(PACKAGE.len()).any(|w| w == PACKAGE.as_bytes()))
+            .and_then(|f| andruna_sysd::state_file::read(&f).ok())
+            .is_some_and(|(b, _)| b.windows(PACKAGE.len()).any(|w| w == PACKAGE.as_bytes()))
     };
     // The services' files follow their state (ADR 0204).
     wait_for("the shortcut in shortcuts.bin", || kept(&root));

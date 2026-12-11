@@ -499,16 +499,16 @@ mod tests {
         // Nothing to load before the file has it.
         assert!(loaded.lock().unwrap().is_empty());
         drop(held);
-        assert!(w.flush(LONG).is_empty());
+        assert!(w.flush_files(LONG).is_empty());
         assert_eq!(*loaded.lock().unwrap(), ["he", "fr"]);
 
         // Not told: the same layout is tried again.
         gone.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(layout.set(&w, "us"));
-        assert!(w.flush(LONG).is_empty());
+        assert!(w.flush_files(LONG).is_empty());
         gone.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(layout.set(&w, "us"));
-        assert!(w.flush(LONG).is_empty());
+        assert!(w.flush_files(LONG).is_empty());
         assert_eq!(*loaded.lock().unwrap(), ["he", "fr", "us"]);
         let _ = std::fs::remove_dir_all(&d);
     }
