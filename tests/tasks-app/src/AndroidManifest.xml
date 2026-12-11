@@ -18,6 +18,14 @@
         <activity android:name=".SlowActivity" />
         <activity android:name=".ThreadActivity" android:launchMode="singleTop" />
         <service android:name=".TickService" />
+        <activity android:name=".ShareActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
         <provider android:name=".NotesProvider" android:authorities="org.andruna.tasks.notes"
             android:exported="false" android:grantUriPermissions="true" />
     </application>

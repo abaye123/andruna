@@ -11,6 +11,14 @@
         </activity>
         <activity android:name=".PrivateActivity" android:exported="false" />
         <activity android:name=".ReaderActivity" android:exported="true" />
+        <activity android:name=".ShareActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
         <provider android:name=".NotesProvider" android:authorities="org.andruna.other.notes"
             android:exported="false" android:grantUriPermissions="true" />
     </application>

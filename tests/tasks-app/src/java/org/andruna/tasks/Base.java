@@ -6,6 +6,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -65,6 +66,11 @@ abstract class Base extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         report("new " + intent.getStringExtra("word"));
+        ComponentName chosen = intent.getParcelableExtra(Intent.EXTRA_CHOSEN_COMPONENT,
+                ComponentName.class);
+        if (chosen != null) {
+            report("chose " + chosen.getPackageName());
+        }
     }
 
     /** A notification whose click opens {@link ThreadActivity} with a word. */
@@ -87,6 +93,11 @@ abstract class Base extends Activity {
     /** An activity of the other test app (tests/tasks-app/other). */
     private static Intent other(String name) {
         return new Intent().setClassName("org.andruna.other", "org.andruna.other." + name);
+    }
+
+    private static Intent text() {
+        return new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "a shared word");
     }
 
     private SharedPreferences prefs() {
@@ -223,6 +234,31 @@ abstract class Base extends Activity {
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
                 return true;
             }
+            case KeyEvent.KEYCODE_Y: {
+                // What the user shares: a word. Hears which app was chosen.
+                Intent chosen = new Intent(this, getClass())
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("word", "chosen");
+                startActivityForResult(Intent.createChooser(text(), "Share a word",
+                        PendingIntent.getActivity(this, 1, chosen,
+                                PendingIntent.FLAG_MUTABLE).getIntentSender()), 8);
+                return true;
+            }
+            case KeyEvent.KEYCODE_Z:
+                // An image, with only the other app to take it: no question.
+                startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+                        .setType("image/png")
+                        .putExtra(Intent.EXTRA_STREAM, NotesProvider.note("picture.png"))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)
+                        .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, new ComponentName[] {
+                                new ComponentName(this, ShareActivity.class)}));
+                return true;
+            case KeyEvent.KEYCODE_Q:
+                // Without a chooser: the system asks, as two apps take it.
+                report("resolves to " + text().resolveActivity(getPackageManager())
+                        .getShortClassName());
+                startActivityForResult(text(), 10);
+                return true;
             case KeyEvent.KEYCODE_X:
                 try {
                     startActivity(other("PrivateActivity"));

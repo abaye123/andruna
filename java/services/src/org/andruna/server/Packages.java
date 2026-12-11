@@ -564,9 +564,15 @@ public final class Packages {
             return info;
         }
         // The alias's state decides; its target is started whatever its own.
-        return activityInfo(new ComponentName(info.packageName, info.targetActivity),
+        ActivityInfo a = activityInfo(new ComponentName(info.packageName, info.targetActivity),
                 PackageManager.MATCH_DISABLED_COMPONENTS);
+        if (a != null) {
+            a.exported = info.exported;
+            a.permission = info.permission;
+        }
+        return a;
     }
+
     /** The activity of {@code component}, or null. */
     public ActivityInfo activityInfo(ComponentName component, int flags) {
         PackageParser.Package p = get(component.getPackageName());
