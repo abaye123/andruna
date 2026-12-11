@@ -227,6 +227,7 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                None),
               ("org.andruna.server.LifecycleTest",
                ["org/andruna/server/Lifecycle.java", "org/andruna/server/ActivityLife.java"], None),
+              ("org.andruna.server.LaunchesTest", ["org/andruna/server/Launches.java"], None),
               ("org.andruna.server.AppStoragePathsTest",
                ["org/andruna/server/AppStoragePaths.java"], None),
               ("org.andruna.server.TasksTest", ["org/andruna/server/Tasks.java"], None),
