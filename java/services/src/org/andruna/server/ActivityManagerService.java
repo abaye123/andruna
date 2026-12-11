@@ -752,6 +752,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         showIn(p, activity);
     }
 
+    /** The process {@code pid} ended; another with its id has no window of its own yet. */
+    void windowNotUsed(int pid) {
+        synchronized (mProcs) {
+            mOpened.remove(pid);
+        }
+    }
+
     private void showIn(Broadcasts.Proc p, String activity) {
         String pkg = p.packageName;
         ComponentName cn = mPackages.resolve(pkg, activity);

@@ -168,6 +168,8 @@ public final class SystemServer {
             public void onProcessExit(String packageName, int pid, String cause,
                     boolean attached) {
                 am.processExited(packageName, pid, cause, attached);
+                // After its window-opened line, if it had one.
+                windowOpened.execute(() -> am.windowNotUsed(pid));
             }
 
             @Override
