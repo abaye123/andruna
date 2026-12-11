@@ -17,7 +17,11 @@
             android:authorities="org.andruna.bgtarget.startup"
             android:exported="false" />
         <receiver android:name=".PingReceiver" android:exported="true" />
-        <service android:name=".EchoService" android:exported="true" />
+        <service android:name=".EchoService" android:exported="true">
+            <intent-filter>
+                <action android:name="org.andruna.bgtarget.ECHO" />
+            </intent-filter>
+        </service>
         <service android:name=".PrivateService" android:exported="false" />
     </application>
 </manifest>

@@ -95,6 +95,11 @@ SurfaceFlinger layer does, so a hole would have shown nothing either.
   queue (andruna-gles answers `-ENODEV` for a window that is not one of its
   own), and HWUI's texture layer imports each frame as an EGL image. No
   compositor surface is involved: the frame is part of the window's.
+  A producer may draw once and destroy its surface (2026-12-11): the
+  SurfaceTexture then forgets the buffer, and the layer keeps the frame it
+  took, at the view's size (`patches/frameworks/base/0010`,
+  `patches/frameworks/native/0007`, tests/texture_frames.rs in
+  andruna-sysd).
 - **Transaction callbacks (amendment, 2026-12-02).** Commit listeners
   (`addTransactionCommittedListener`) and window infos listeners of a
   transaction are called, on a thread of their own, when it is applied.

@@ -108,6 +108,11 @@ internal sealed class DialogPresenter(DispatcherQueue dispatcher) : IDialogPrese
             Interlocked.Decrement(ref _open);
             App.Instance?.ExitIfIdle();
         };
+        if (window is PermissionWindow or ChooserWindow)
+        {
+            NativeWindow.KeepOnTop(window);
+        }
+
         window.Activate();
 
         // sysd let this process take the foreground for its dialog.

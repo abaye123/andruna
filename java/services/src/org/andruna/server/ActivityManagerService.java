@@ -1052,14 +1052,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (service != null && service.hasFileDescriptors()) {
             throw new IllegalArgumentException("File descriptors passed in Intent");
         }
-        ComponentName cn = service == null ? null : service.getComponent();
+        // A package and an action name a service too. The client refuses an
+        // intent with neither a component nor a package; one that matches no
+        // service starts nothing, which is no error.
+        ComponentName cn = service == null ? null : resolveService(service, resolvedType);
         if (cn == null) {
-            // Android requires explicit service intents since API 21.
-            throw new IllegalArgumentException("Service Intent must be explicit: " + service);
+            return null;
         }
         long ident = Binder.clearCallingIdentity();
         try {
-            return startServiceAs(cn, service, uid, "service");
+            return startServiceAs(cn, new Intent(service).setComponent(cn), uid, "service");
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -1120,7 +1122,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     /**
-     * The service an app's bind names: its explicit component, or the
+     * The service an app's start, stop or bind names: its explicit component, or the
      * first service of the intent's package whose filters match (the
      * client requires one of them since API 21); null when none.
      */
@@ -1199,7 +1201,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public int stopService(IApplicationThread caller, Intent service, String resolvedType,
             int userId) {
-        ComponentName cn = service == null ? null : service.getComponent();
+        ComponentName cn = service == null ? null : resolveService(service, resolvedType);
         if (cn == null || mAppServices == null) {
             return 0;
         }

@@ -1,0 +1,32 @@
+ASurfaceTexture_dequeueBuffer: keep the last frame of a producer that left.
+
+The function dequeues until the queue is empty. The round that finds it
+empty asks for the current buffer again, which a producer that disconnects
+between the two rounds takes away (onBuffersReleased clears it): the frame
+taken in the round before was dropped, and HWUI never drew it.
+--- a/libs/nativedisplay/surfacetexture/surface_texture.cpp
++++ b/libs/nativedisplay/surfacetexture/surface_texture.cpp
+@@ -233,9 +233,23 @@
+     bool queueEmpty;
+     do {
+         HdrMetadata metadata;
++#if defined(ANDRUNA)
++        sp<GraphicBuffer> next =
++                st->consumer->dequeueBuffer(outSlotid, outDataspace, &metadata, outTransformMatrix,
++                                            outTransform, &queueEmpty, createFence, fenceWait,
++                                            handle, currentCrop);
++        if (!next && buffer) {
++            // The producer disconnected since the last round, and the
++            // SurfaceTexture forgot the buffer it gave then. That is still
++            // the latest frame, and the other results describe it.
++            break;
++        }
++        buffer = next;
++#else
+         buffer = st->consumer->dequeueBuffer(outSlotid, outDataspace, &metadata, outTransformMatrix,
+                                              outTransform, &queueEmpty, createFence, fenceWait,
+                                              handle, currentCrop);
++#endif
+         *outHdrType = static_cast<AHdrMetadataType>(metadata.validTypes);
+         *outCta861_3 = metadata.cta8613;
+         *outSmpte2086 = metadata.smpte2086;

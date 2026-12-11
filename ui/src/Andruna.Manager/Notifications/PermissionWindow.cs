@@ -185,6 +185,8 @@ internal sealed class PermissionWindow : Window
 
                 Activate();
             });
+            // This window stays on top, so the one it opens does too.
+            NativeWindow.KeepOnTop(picker);
             picker.Activate();
         };
         area.Children.Add(choose);

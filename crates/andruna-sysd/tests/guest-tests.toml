@@ -58,6 +58,7 @@ services = [
     "platform_services",
     "sensors_app",
     "system_services",
+    "texture_frames",
     "toast_app",
     "uri_grants",
     "window_activity_app_owned",

@@ -9,6 +9,14 @@ passes the starting window in the window's `Spec` and the app reports
 `AllowSetForegroundWindow` from the launcher and sysd, since a
 contained process cannot take it alone (spike S9 part D).
 
+Amended 2026-12-11: an app the user opens shows above the manager's main
+window even when Windows refuses it the foreground (the user clicked in the
+manager while the app started). sysd puts the splash, the app's window when
+it replaces it, and a window brought forward above the window the manager
+marked `Andruna.MainWindow`. Only the order changes: the keyboard stays
+where Windows left it until the user clicks the app. The manager's dialogs
+and the windows of other programs stay where they are.
+
 ## Context
 A click on an app in the Start menu runs `andruna-launch`, which asks
 sysd to start the package; sysd's task window with the app's splash

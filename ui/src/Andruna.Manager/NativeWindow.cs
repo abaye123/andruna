@@ -37,6 +37,24 @@ internal static class NativeWindow
     public static void SetForeground(Window window) => SetForegroundWindow(Handle(window));
 
     /// <summary>
+    /// Marks the manager's main window: sysd keeps the windows of apps that
+    /// open above it (crates/andruna-sysd/src/wm/above_manager.rs).
+    /// </summary>
+    public static void MarkMainWindow(Window window) => SetPropW(Handle(window), "Andruna.MainWindow", 1);
+
+    /// <summary>
+    /// Keeps a question an app waits for above every window, also when
+    /// Windows refuses it the foreground: behind the app nobody sees it.
+    /// </summary>
+    public static void KeepOnTop(Window window)
+    {
+        if (window.AppWindow.Presenter is OverlappedPresenter p)
+        {
+            p.IsAlwaysOnTop = true;
+        }
+    }
+
+    /// <summary>
     /// Lets the window that opens next come to the front: this process has
     /// the user's last click, and what it answered opens another app.
     /// </summary>
@@ -86,6 +104,9 @@ internal static class NativeWindow
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool AllowSetForegroundWindow(uint processId);
+
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern bool SetPropW(nint hwnd, string name, nint value);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern uint GetDpiForWindow(nint hwnd);
