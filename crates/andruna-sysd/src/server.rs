@@ -549,11 +549,15 @@ impl Context {
             // The dialog appears over the app the user works in. Its window
             // is the app's own, so the app gives sysd the right to the
             // foreground first (ADR 0172), and sysd gives it to the manager.
-            // Also for a sign-in's list and question (ADR 0208), which do
-            // not take it: without the right Windows does not keep them
-            // above the app either, and says nothing.
-            self.supervisor.windows().take_foreground();
-            crate::sys::allow_foreground(pid);
+            // Not for a sign-in's list and question (ADR 0208): the user
+            // goes on typing in the app.
+            if !matches!(
+                c.body,
+                andruna_ipc::DialogBody::SignInOffer(_) | andruna_ipc::DialogBody::SavePassword(_)
+            ) {
+                self.supervisor.windows().take_foreground();
+                crate::sys::allow_foreground(pid);
+            }
             let (mut label, icon_png) = pkg::label_and_icon(&self.store, &c.package, locale);
             let mut body = c.body;
             if matches!(

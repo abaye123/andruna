@@ -125,13 +125,6 @@ impl Run<'_> {
         assert!(o.left >= x && o.top > y);
         assert!(o.left + o.width as i32 <= x + size.width);
         assert!(o.top + o.height as i32 <= y + size.height);
-        // As wait_dialog does for the manager, whose list Windows keeps
-        // above the app's window only with this right.
-        w.take_foreground();
-        assert!(
-            andruna_compositor::sys::shell::allow_foreground(std::process::id()),
-            "the app did not pass on the right to the foreground"
-        );
         (id, o.users.clone())
     }
 

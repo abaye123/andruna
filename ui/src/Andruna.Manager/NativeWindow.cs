@@ -13,6 +13,12 @@ internal static class NativeWindow
     private const long WsExLayoutRtl = 0x00400000;
     private const long WsExToolWindow = 0x00000080;
     private const long WsExNoActivate = 0x08000000;
+    private const long WsExTopmost = 0x00000008;
+    private const nint HwndTopmost = -1;
+    private const nint HwndBottom = 1;
+
+    // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
+    private const uint KeepPlaceInactive = 0x0013;
     private const uint AnyProcess = 0xFFFFFFFF;
 
     public static nint Handle(Window window) => WindowNative.GetWindowHandle(window);
@@ -54,6 +60,26 @@ internal static class NativeWindow
         {
             p.IsAlwaysOnTop = true;
         }
+
+        MakeTopmost(Handle(window));
+    }
+
+    /// <summary>
+    /// Puts the window above all others, without activating it. Windows
+    /// skips the request, and reports success, when the window is already
+    /// where it would go: the first one below those that are on top, as a
+    /// new window can be after a click in another program. It then is not
+    /// marked as topmost, and the next window covers it. So it is moved
+    /// away first when the request had no effect.
+    /// </summary>
+    private static void MakeTopmost(nint hwnd)
+    {
+        SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, KeepPlaceInactive);
+        if (((long)GetWindowLongPtrW(hwnd, GwlExStyle) & WsExTopmost) == 0)
+        {
+            SetWindowPos(hwnd, HwndBottom, 0, 0, 0, 0, KeepPlaceInactive);
+            SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, KeepPlaceInactive);
+        }
     }
 
     /// <summary>Shows a window on top of the others without activating it.</summary>
@@ -75,19 +101,12 @@ internal static class NativeWindow
         }
     }
 
-    /// <summary>
-    /// Puts a window that is shown above all others, without activating it.
-    /// Windows ignores this, and reports success, while the user works in
-    /// another program's window, unless this process has the right to the
-    /// foreground: sysd gives it with the dialog (server.rs, wait_dialog).
-    /// </summary>
+    /// <summary>Puts a window that is shown above all others, without activating it.</summary>
     public static void RaiseInactive(Window window)
     {
         var hwnd = Handle(window);
         MakeToolWindow(hwnd);
-
-        // HWND_TOPMOST; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
-        SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0013);
+        MakeTopmost(hwnd);
     }
 
     /// <summary>
