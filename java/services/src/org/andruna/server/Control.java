@@ -516,6 +516,13 @@ public final class Control {
         return true;
     }
 
+    private volatile Links mLinks;
+
+    /** Who opens the links of {@code open-link} lines (ADR 0199). */
+    void setLinks(Links links) {
+        mLinks = links;
+    }
+
     /** Forgets the installer choice and signers of an uninstalled package. */
     Map<String, Integer> forgetInstaller(String packageName) {
         boolean had = mInstallerSources.forgetPackage(packageName);
@@ -806,6 +813,28 @@ public final class Control {
                     }
                     return true;
                 }
+                case "open-link": {
+                    // Its own thread: the app's process may have to bind first.
+                    final Links links = mLinks;
+                    if (w.length != 4 || links == null) {
+                        return false;
+                    }
+                    final String seq = w[1];
+                    final List<String> pkgs = List.of(w[2].split(","));
+                    final String uri = w[3];
+                    new Thread(() -> {
+                        String answer;
+                        try {
+                            answer = links.open(pkgs, uri);
+                        } catch (RuntimeException e) {
+                            // Without its message, which may have the URI.
+                            Slog.w(TAG, "open-link: " + e.getClass().getName());
+                            answer = "none";
+                        }
+                        reply("link " + seq + " " + answer);
+                    }, "andruna-link").start();
+                    return true;
+                }
                 case "dump-views": {
                     // A test instance's sysd asks for the view hierarchy of
                     // a package's windows (the app sweep's scripts).
@@ -990,7 +1019,9 @@ public final class Control {
                 String line;
                 while ((line = r.readLine()) != null) {
                     if (!line.isEmpty() && !apply(line)) {
-                        Slog.w(TAG, "control line not understood: " + line);
+                        // Only its kind: a line may hold a link with a sign-in code.
+                        Slog.w(TAG, "control line not understood: "
+                                + line.trim().split(" ", 2)[0]);
                     }
                 }
             } catch (Exception e) {

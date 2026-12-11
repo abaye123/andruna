@@ -39,6 +39,7 @@ public final class TasksTest {
         finishThenStart();
         severalAtOnce();
         processes();
+        launchModes();
         if (sFailures > 0) {
             System.out.println(sFailures + " failures");
             System.exit(1);
@@ -139,5 +140,64 @@ public final class TasksTest {
         same(t.processDied(7), List.of("old", "old2"), "its activities");
         check(!t.running(P, 7) && t.running(P, 8), "only that process");
         same(t.top("org.example.other", 9), "other", "other packages stay");
+    }
+
+    private static final int STANDARD = 0;
+    private static final int SINGLE_TOP = 1;
+    private static final int SINGLE_TASK = 2;
+    private static final int SINGLE_INSTANCE = 3;
+    private static final int FLAG_SINGLE_TOP = 0x20000000;
+    private static final int FLAG_CLEAR_TOP = 0x04000000;
+
+    /** home, login, page: a stack to start over. */
+    private static Tasks<String> stack() {
+        Tasks<String> t = new Tasks<>();
+        launch(t, "home");
+        push(t, "login");
+        push(t, "page");
+        return t;
+    }
+
+    private static void reuses(Tasks<String> t, String component, int mode, int flags,
+            String activity, List<String> cleared, String what) {
+        Tasks.Reuse<String> r = t.reuse(P, 7, component, mode, flags);
+        same(r.activity, activity, what + ": the activity");
+        same(r.cleared, cleared, what + ": cleared");
+    }
+
+    private static void launchModes() {
+        Tasks<String> t = stack();
+        reuses(t, "page", STANDARD, 0, null, List.of(), "standard is always new");
+        reuses(t, "other", SINGLE_TASK, FLAG_CLEAR_TOP, null, List.of(), "none there yet");
+        reuses(t, "page", SINGLE_TOP, 0, "page", List.of(), "singleTop on top");
+        reuses(t, "login", SINGLE_TOP, 0, null, List.of(), "singleTop below another");
+        reuses(t, "page", STANDARD, FLAG_SINGLE_TOP, "page", List.of(), "the flag alone");
+        same(t.top(P, 7), "page", "nothing changed");
+
+        reuses(t, "login", SINGLE_TASK, 0, "login", List.of("page"), "singleTask below");
+        same(t.top(P, 7), "login", "it is on top now");
+        check(t.finishing(P, 7), "page finishes");
+        reuses(t, "login", SINGLE_TASK, 0, "login", List.of(), "singleTask on top");
+
+        t = stack();
+        reuses(t, "login", STANDARD, FLAG_CLEAR_TOP | FLAG_SINGLE_TOP, "login", List.of("page"),
+                "a sign-in library's return");
+        t = stack();
+        reuses(t, "login", STANDARD, FLAG_CLEAR_TOP, null, List.of("page", "login"),
+                "standard with clear top is created again");
+        same(t.top(P, 7), "home", "the one below");
+        t = stack();
+        reuses(t, "home", SINGLE_TOP, FLAG_CLEAR_TOP, "home", List.of("page", "login"),
+                "singleTop with clear top");
+
+        t = stack();
+        reuses(t, "login", SINGLE_INSTANCE, 0, "login", List.of(), "singleInstance");
+        same(t.top(P, 7), "login", "moved to the top");
+        same(t.finish("login"), "page", "the others stayed");
+
+        t = stack();
+        t.finish("page");
+        reuses(t, "page", SINGLE_TOP, 0, null, List.of(), "a finishing one is not reused");
+        reuses(new Tasks<>(), "home", SINGLE_TASK, 0, null, List.of(), "no task");
     }
 }

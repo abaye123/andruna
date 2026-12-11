@@ -124,7 +124,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * Activity intents of pending intents waiting for their package's
      * process, which sysd starts (ADR 0104), by package.
      */
-    private final Map<String, Intent> mPendingStarts = new HashMap<>();
+    private final Map<String, PendingStart> mPendingStarts = new HashMap<>();
     private AppServices mAppServices;
     /** Why app processes ended; in memory only until {@link #setExitRecords}. */
     private volatile ExitRecords mExits = new ExitRecords(null, this::importanceOf);
@@ -189,7 +189,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 // or the first match in the named package).
                 ComponentName cn = resolveService(intent, null);
                 if (cn == null) {
-                    Slog.w(TAG, "pending intent " + intent + " of " + s.packageName
+                    Slog.w(TAG, "pending intent " + Links.describe(intent) + " of " + s.packageName
                             + ": no service");
                     return ActivityManager.START_INTENT_NOT_RESOLVED;
                 }
@@ -314,31 +314,92 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         ActivityInfo info = mPackages.resolveActivity(pkg, intent);
         ComponentName cn = info != null ? new ComponentName(info.packageName, info.name) : null;
         if (info == null) {
-            Slog.w(TAG, "pending intent " + intent + " of " + creator + ": no activity");
+            Slog.w(TAG, "pending intent " + Links.describe(intent) + " of " + creator
+                    + ": no activity");
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
+        if (!deliver(info, intent)) {
+            Control.reply("start " + pkg + " " + cn.getClassName());
+        }
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /** An intent for a package's process that has to start. */
+    private static final class PendingStart {
+        final Intent intent;
+        final long keptAt = SystemClock.elapsedRealtime();
+
+        PendingStart(Intent intent) {
+            this.intent = intent;
+        }
+    }
+
+    /** After this long the start it was kept for failed. */
+    private static final long PENDING_START_MS = 60_000;
+    /** How long a process that attached may take until it is bound. */
+    private static final long BIND_WAIT_MS = 10_000;
+
+    /**
+     * Gives {@code intent} to the activity {@code info}: at once when its
+     * package's process runs with a window (true), else it is kept for the
+     * process that has to start (false), which gets it when it attaches.
+     */
+    boolean deliver(ActivityInfo info, Intent intent) {
+        String pkg = info.packageName;
+        PendingStart kept = new PendingStart(
+                new Intent(intent).setComponent(new ComponentName(pkg, info.name)));
         Broadcasts.Proc p;
-        synchronized (mProcs) {
-            p = mProcs.get(pkg);
-        }
-        if (p != null && mBackground.isBackground(pkg)) {
-            // A process sysd started without a window cannot show an
-            // activity: sysd starts the package again with its window.
-            p = null;
-        }
-        if (p != null) {
-            try {
-                mAtm.startPending(p.app, info, p.pid, p.uid, intent);
-                return ActivityManager.START_SUCCESS;
-            } catch (RemoteException e) {
-                Slog.w(TAG, "process of " + pkg + " is gone");
+        // attachApplication makes the process known before it takes what is
+        // kept, so one of the two sees the other.
+        synchronized (mPendingStarts) {
+            synchronized (mProcs) {
+                p = mProcs.get(pkg);
+            }
+            if (p != null && mBackground.isBackground(pkg)) {
+                // A process sysd started without a window cannot show an
+                // activity: sysd starts the package again with its window.
+                p = null;
+            }
+            if (p == null) {
+                mPendingStarts.put(pkg, kept);
+                return false;
             }
         }
-        synchronized (mPendingStarts) {
-            mPendingStarts.put(pkg, new Intent(intent).setComponent(cn));
+        try {
+            if (bound(p)) {
+                mAtm.startPending(p.app, info, p.pid, p.uid, intent);
+                return true;
+            }
+        } catch (RemoteException e) {
+            // Below.
         }
-        Control.reply("start " + pkg + " " + cn.getClassName());
-        return ActivityManager.START_SUCCESS;
+        Slog.w(TAG, "process of " + pkg + " is gone");
+        synchronized (mPendingStarts) {
+            mPendingStarts.put(pkg, kept);
+        }
+        return false;
+    }
+
+    /** Waits until {@code p}, which attached, is bound; false when it is not. */
+    private boolean bound(Broadcasts.Proc p) {
+        long end = SystemClock.elapsedRealtime() + BIND_WAIT_MS;
+        synchronized (mBound) {
+            while (mBound.get(p.packageName) != p) {
+                long left = end - SystemClock.elapsedRealtime();
+                synchronized (mProcs) {
+                    if (left <= 0 || mProcs.get(p.packageName) != p) {
+                        return false;
+                    }
+                }
+                try {
+                    mBound.wait(Math.min(left, 100));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -621,13 +682,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 mExits.died(startSeq, pid);
                 processDied(proc);
             }, 0);
-            Intent started;
+            PendingStart kept;
             synchronized (mPendingStarts) {
-                started = l.background ? null : mPendingStarts.remove(l.packageName);
+                kept = l.background ? null : mPendingStarts.remove(l.packageName);
             }
-            if (started != null && !started.getComponent().equals(cn)) {
-                started = null;
-            }
+            Intent started = kept != null
+                    && SystemClock.elapsedRealtime() - kept.keptAt < PENDING_START_MS
+                            ? kept.intent : null;
             if (l.background) {
                 // Idle until a receiver, a service or a job runs in it.
                 mBackground.started(l.packageName, pid);
@@ -660,10 +721,17 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 // No activity: a broadcast, a service or a job waits for it.
                 Slog.i(TAG, "process " + pid + " of " + l.packageName
                         + " attached for background work");
-            } else if (started != null) {
+            } else if (started != null && started.getComponent().equals(
+                    new ComponentName(target.packageName, target.name))) {
                 mAtm.startPending(app, target, pid, uid, started);
             } else {
                 mAtm.launch(app, target, pid, uid);
+                // The app was starting already when the intent came.
+                ActivityInfo over = started != null
+                        ? mPackages.activityInfo(started.getComponent(), 0) : null;
+                if (over != null) {
+                    mAtm.startPending(app, over, pid, uid, started);
+                }
             }
             if (mAppServices != null) {
                 mAppServices.attached(l.packageName, uid, pid, app);

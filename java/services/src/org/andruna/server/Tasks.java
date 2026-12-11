@@ -177,6 +177,78 @@ final class Tasks<A> {
         return out;
     }
 
+    // ActivityInfo.launchMode and Intent flags, by their values: plain Java.
+    private static final int LAUNCH_SINGLE_TASK = 2;
+    private static final int LAUNCH_SINGLE_INSTANCE = 3;
+    private static final int FLAG_SINGLE_TOP = 0x20000000;
+    private static final int FLAG_CLEAR_TOP = 0x04000000;
+
+    /** What a start does with the activities that are there. */
+    static final class Reuse<A> {
+        /** The one that gets the intent (onNewIntent), or null: a new one is created. */
+        final A activity;
+        /** Those that finish, top first; they count as finishing already. */
+        final List<A> cleared;
+
+        Reuse(A activity, List<A> cleared) {
+            this.activity = activity;
+            this.cleared = cleared;
+        }
+    }
+
+    /**
+     * Whether a start of {@code component} with its manifest's
+     * {@code launchMode} and the intent's {@code flags} reuses an activity
+     * of the process's task, as Android does within one task:
+     *
+     * <ul>
+     * <li>singleTop (or FLAG_ACTIVITY_SINGLE_TOP): the one on top;
+     * <li>singleTask, or FLAG_ACTIVITY_CLEAR_TOP: the highest one, and those
+     *     above it finish. One of standard mode finishes too and is created
+     *     again, without FLAG_ACTIVITY_SINGLE_TOP;
+     * <li>singleInstance: the one there is. It has a task of its own on
+     *     Android, so the others stay; here it moves to the top.
+     * </ul>
+     */
+    Reuse<A> reuse(String packageName, int pid, String component, int launchMode, int flags) {
+        Task<A> t = current(packageName, pid);
+        Entry<A> found = null;
+        for (int i = t != null ? t.stack.size() - 1 : -1; i >= 0; i--) {
+            Entry<A> e = t.stack.get(i);
+            if (!e.finishing && e.component.equals(component)) {
+                found = e;
+                break;
+            }
+        }
+        if (found == null) {
+            return new Reuse<>(null, List.of());
+        }
+        if (launchMode >= LAUNCH_SINGLE_INSTANCE) {
+            t.stack.remove(found);
+            t.stack.add(found);
+            return new Reuse<>(found.activity, List.of());
+        }
+        boolean singleTop = launchMode != 0 || (flags & FLAG_SINGLE_TOP) != 0;
+        if (launchMode != LAUNCH_SINGLE_TASK && (flags & FLAG_CLEAR_TOP) == 0) {
+            return new Reuse<>(singleTop && t.top() == found ? found.activity : null, List.of());
+        }
+        List<A> cleared = new ArrayList<>();
+        for (int i = t.stack.size() - 1; i >= 0; i--) {
+            Entry<A> e = t.stack.get(i);
+            if (e == found && singleTop) {
+                break;
+            }
+            if (!e.finishing) {
+                e.finishing = true;
+                cleared.add(e.activity);
+            }
+            if (e == found) {
+                break;
+            }
+        }
+        return new Reuse<>(singleTop ? found.activity : null, cleared);
+    }
+
     /** {@code a} is gone (destroyed, or it was never created). */
     void remove(A a) {
         Task<A> t = taskOf(a);

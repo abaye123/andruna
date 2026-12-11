@@ -13,6 +13,7 @@ import android.app.servertransaction.ClientTransaction;
 import android.app.servertransaction.ConfigurationChangeItem;
 import android.app.servertransaction.DestroyActivityItem;
 import android.app.servertransaction.LaunchActivityItem;
+import android.app.servertransaction.NewIntentItem;
 import android.app.servertransaction.PauseActivityItem;
 import android.app.servertransaction.ResumeActivityItem;
 import android.content.ComponentName;
@@ -32,6 +33,8 @@ import android.util.Slog;
 import android.view.Display;
 import android.window.ActivityWindowInfo;
 import android.window.SizeConfigurationBuckets;
+
+import com.android.internal.content.ReferrerIntent;
 
 import org.andruna.server.gen.UnsupportedIActivityTaskManager;
 
@@ -121,6 +124,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         boolean launching;
         /** Results for this activity, delivered when it resumes. */
         final List<ResultInfo> results = new ArrayList<>();
+        /** Intents of starts that reuse it (onNewIntent), delivered when it resumes. */
+        final List<ReferrerIntent> newIntents = new ArrayList<>();
         /** The orientation the activity asked for (setRequestedOrientation), else its manifest's. */
         int requestedOrientation;
         /** The task description the activity set (title, icon, colors), or null. */
@@ -282,7 +287,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // Activities of other packages (another app's process, a chooser)
             // are not started yet.
             Missing.count(uid, NAME + ".startActivity");
-            Slog.w(TAG, "startActivity " + intent + " from " + callingPackage + ": not started");
+            Slog.w(TAG, "startActivity " + Links.describe(intent) + " from " + callingPackage
+                    + ": not started");
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
         ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo) : null;
@@ -297,14 +303,58 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.resultTo = result;
             r.resultWho = resultWho;
             r.requestCode = requestCode;
-            start(List.of(r), false);
+            return startOne(r, source.component.getPackageName());
         } catch (RemoteException e) {
-            Slog.w(TAG, "cannot start " + intent, e);
+            Slog.w(TAG, "cannot start " + Links.describe(intent), e);
             return ActivityManager.START_CANCELED;
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
-        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
+     * Starts {@code r} as its launch mode and its intent's flags say
+     * ({@link Tasks#reuse}): an activity that is there already gets the
+     * intent in onNewIntent, or a new one is created; those above a reused
+     * one finish. Answers as startActivity.
+     */
+    private int startOne(ActivityRecord r, String referrer) throws RemoteException {
+        Tasks.Reuse<ActivityRecord> reuse;
+        ActivityRecord top;
+        synchronized (this) {
+            String pkg = r.component.getPackageName();
+            top = mTasks.top(pkg, r.pid);
+            reuse = mTasks.reuse(pkg, r.pid, r.component.getClassName(), r.info.launchMode,
+                    r.intent.getFlags());
+            for (ActivityRecord c : reuse.cleared) {
+                if (c.resultTo != null && c.requestCode >= 0) {
+                    c.resultTo.results.add(new ResultInfo(c.resultWho, c.requestCode,
+                            android.app.Activity.RESULT_CANCELED, null));
+                }
+            }
+            if (reuse.activity != null) {
+                reuse.activity.newIntents.add(new ReferrerIntent(r.intent, referrer));
+                if (r.resultTo != null && r.requestCode >= 0) {
+                    // An activity that was there has no result for the caller.
+                    r.resultTo.results.add(new ResultInfo(r.resultWho, r.requestCode,
+                            android.app.Activity.RESULT_CANCELED, null));
+                }
+            }
+        }
+        if (reuse.activity == null) {
+            // What is below cleared activities is not resumed: nothing pauses.
+            start(List.of(r), false, reuse.cleared.isEmpty());
+            destroy(reuse.cleared);
+            return ActivityManager.START_SUCCESS;
+        }
+        Slog.i(TAG, "new intent for " + r.component.flattenToShortString());
+        if (top != reuse.activity && reuse.cleared.isEmpty()) {
+            pause(top);
+        }
+        destroy(reuse.cleared);
+        show(reuse.activity);
+        return top == reuse.activity ? ActivityManager.START_DELIVERED_TO_TOP
+                : ActivityManager.START_TASK_TO_FRONT;
     }
 
     /**
@@ -412,7 +462,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     : null;
             if (targets[i] == null) {
                 Missing.count(uid, NAME + ".startActivities");
-                Slog.w(TAG, "startActivities " + intents[i] + " from " + callingPackage
+                Slog.w(TAG, "startActivities " + Links.describe(intents[i]) + " from "
+                        + callingPackage
                         + ": not started");
                 return ActivityManager.START_INTENT_NOT_RESOLVED;
             }
@@ -437,10 +488,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             for (int i = 0; i < intents.length; i++) {
                 stack.add(record(targets[i], intents[i], source));
             }
-            start(stack, false);
+            start(stack, false, true);
             destroy(cleared);
         } catch (RemoteException e) {
-            Slog.w(TAG, "cannot start " + intents[intents.length - 1], e);
+            Slog.w(TAG, "cannot start " + Links.describe(intents[intents.length - 1]), e);
             return ActivityManager.START_CANCELED;
         } finally {
             Binder.restoreCallingIdentity(ident);
@@ -478,12 +529,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /**
      * Puts {@code stack} (bottom to top, of one process) on the process's
-     * task: the activity on top until now pauses, the new top one is
-     * launched and resumed. The ones between are created when the user goes
+     * task: the activity on top until now pauses (with {@code pauseTop},
+     * when it is the one the user sees), the new top one is launched and
+     * resumed. The ones between are created when the user goes
      * back to them, as Android creates the lower activities of a started
      * stack.
      */
-    private void start(List<ActivityRecord> stack, boolean fromLauncher)
+    private void start(List<ActivityRecord> stack, boolean fromLauncher, boolean pauseTop)
             throws RemoteException {
         ActivityRecord paused = null;
         synchronized (this) {
@@ -495,14 +547,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 }
             }
         }
-        if (paused != null) {
-            ActivityRecord p = paused;
-            ClientTransaction t = new ClientTransaction(p.app);
-            t.addTransactionItem(new PauseActivityItem(p.token, false /* finished */,
-                    true /* userLeaving */, false /* dontReport */, false /* autoEnteringPip */));
-            p.life.send(() -> p.app.scheduleTransaction(t));
+        if (paused != null && pauseTop) {
+            pause(paused);
         }
         launch(stack.get(stack.size() - 1));
+    }
+
+    /** Pauses {@code p}, which another activity starts over. */
+    private void pause(ActivityRecord p) throws RemoteException {
+        ClientTransaction t = new ClientTransaction(p.app);
+        t.addTransactionItem(new PauseActivityItem(p.token, false /* finished */,
+                true /* userLeaving */, false /* dontReport */, false /* autoEnteringPip */));
+        p.life.send(() -> p.app.scheduleTransaction(t));
     }
 
     /**
@@ -520,7 +576,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /**
      * {@code r} came to the top of its task: it is created when it was not
-     * yet (startActivities), else resumed with the results it waits for.
+     * yet (startActivities), else resumed with the results and new intents
+     * it waits for.
      */
     private void show(ActivityRecord r) throws RemoteException {
         if (!r.life.launched()) {
@@ -535,12 +592,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             ClientTransaction t = new ClientTransaction(r.app);
             List<ResultInfo> results;
+            List<ReferrerIntent> intents;
             synchronized (this) {
                 results = List.copyOf(r.results);
                 r.results.clear();
+                intents = List.copyOf(r.newIntents);
+                r.newIntents.clear();
             }
             if (!results.isEmpty()) {
                 t.addTransactionItem(new ActivityResultItem(r.token, results));
+            }
+            if (!intents.isEmpty()) {
+                t.addTransactionItem(new NewIntentItem(r.token, intents, true /* resume */));
             }
             t.addTransactionItem(new ResumeActivityItem(r.token, false /* isForward */,
                     false /* shouldSendCompatFakeFocus */));
@@ -866,13 +929,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 .addCategory(Intent.CATEGORY_LAUNCHER)
                 .setComponent(new ComponentName(info.packageName, info.name))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        start(List.of(new ActivityRecord(info, intent, pid, uid, app)), true);
+        start(List.of(new ActivityRecord(info, intent, pid, uid, app)), true, true);
     }
 
     /**
      * Starts {@code info} with a pending intent's {@code intent} (ADR 0104)
-     * in its package's attached process, as the own-package startActivity
-     * does: the activity on top of the process's task, if any, pauses and
+     * or a link's (ADR 0199) in its package's attached process, as the
+     * own-package startActivity does: the activity on top of the process's task, if any, pauses and
      * is resumed again when the new one finishes.
      */
     public void startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
@@ -880,7 +943,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         Intent launched = new Intent(intent)
                 .setComponent(new ComponentName(info.packageName, info.name))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        start(List.of(new ActivityRecord(info, launched, pid, uid, app)), false);
+        startOne(new ActivityRecord(info, launched, pid, uid, app), null /* referrer */);
     }
 
     /**
@@ -954,6 +1017,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                         LocaleManagerService.overrideConfiguration(latest, info.packageName),
                         latest);
             }
+        }
+        boolean more;
+        synchronized (this) {
+            more = !r.newIntents.isEmpty();
+        }
+        if (more) {
+            // A start reused it while its launch was under way.
+            show(r);
         }
     }
 
