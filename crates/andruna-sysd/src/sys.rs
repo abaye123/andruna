@@ -381,6 +381,91 @@ pub fn process_alive(pid: u32) -> bool {
     r == WAIT_TIMEOUT
 }
 
+/// Windows' low memory notification.
+pub struct LowMemorySignal(OwnedHandle);
+
+impl LowMemorySignal {
+    pub fn new() -> io::Result<Self> {
+        use windows::Win32::System::Memory::{
+            CreateMemoryResourceNotification, LowMemoryResourceNotification,
+        };
+        // SAFETY: no memory preconditions; the returned handle is ours.
+        unsafe {
+            let h =
+                CreateMemoryResourceNotification(LowMemoryResourceNotification).map_err(to_io)?;
+            Ok(Self(OwnedHandle::from_raw_handle(h.0)))
+        }
+    }
+
+    /// Whether memory is low, waiting up to `timeout` for it to be.
+    pub fn wait(&self, timeout: std::time::Duration) -> bool {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: the handle is live for as long as `self`.
+        unsafe { WaitForSingleObject(handle(&self.0), timeout.as_millis() as u32) == WAIT_OBJECT_0 }
+    }
+}
+
+/// The PC's physical memory in bytes: all of it, and what is available.
+pub fn physical_memory() -> Option<(u64, u64)> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `m` is a valid, writable structure with its length set.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+    Some((m.ullTotalPhys, m.ullAvailPhys))
+}
+
+/// Puts a process into Windows' efficiency mode (efficient cores and
+/// clocks, behind every other process), or takes it out. It goes on
+/// running: nothing is suspended.
+pub fn set_efficiency_mode(
+    process: std::os::windows::io::BorrowedHandle<'_>,
+    on: bool,
+) -> io::Result<()> {
+    use windows::Win32::System::Threading::{
+        IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+        ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        // Off leaves the choice to Windows, as for any process.
+        ControlMask: if on {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+        StateMask: if on {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+    };
+    // SAFETY: the handle is live for the calls; `state` is a valid
+    // structure of the size given.
+    unsafe {
+        SetPriorityClass(
+            handle(&process),
+            if on {
+                IDLE_PRIORITY_CLASS
+            } else {
+                NORMAL_PRIORITY_CLASS
+            },
+        )
+        .map_err(to_io)?;
+        SetProcessInformation(
+            handle(&process),
+            ProcessPowerThrottling,
+            (&raw const state).cast(),
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+        .map_err(to_io)
+    }
+}
+
 /// Lets process `pid` take the foreground, if this process may.
 pub fn allow_foreground(pid: u32) {
     // SAFETY: no memory preconditions.

@@ -418,6 +418,9 @@ public final class Control {
 
         /** {@code activity} is null for the launcher activity. */
         void onWindowOpened(String packageName, int pid, String activity);
+
+        /** Windows is short of memory, or not any more. */
+        void onLowMemory(boolean low);
     }
 
     private volatile ProcessListener mProcessListener;
@@ -679,6 +682,16 @@ public final class Control {
                 l.onStartFailed(f[1], f[2]);
             }
             return f.length == 3;
+        }
+        if (w.length > 0 && w[0].equals("memory")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 2 || !(w[1].equals("low") || w[1].equals("normal"))) {
+                return false;
+            }
+            if (l != null) {
+                l.onLowMemory(w[1].equals("low"));
+            }
+            return true;
         }
         if (w.length > 0 && w[0].equals("window-opened")) {
             ProcessListener l = mProcessListener;

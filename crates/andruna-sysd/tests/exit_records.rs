@@ -36,6 +36,7 @@ const WATCHER: &str = "org.andruna.exitwatch";
 // ApplicationExitInfo's reasons.
 const EXIT_SELF: u32 = 1;
 const SIGNALED: u32 = 2;
+const LOW_MEMORY: u32 = 3;
 const CRASH: u32 = 4;
 const CRASH_NATIVE: u32 = 5;
 const USER_REQUESTED: u32 = 10;
@@ -424,7 +425,7 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
     s.ended(pid);
     let (next, r) = s.run_waiting(6);
     check(&r, pid, USER_REQUESTED, 0, "stop org.andruna.exits");
-    // its window's close button,
+    // the end of its process for memory after its window's close button,
     let pid = next;
     let wm = s.supervisor.windows();
     let hwnd = wm
@@ -432,9 +433,16 @@ fn every_end_of_a_process_is_recorded_and_outlives_sysd() {
         .and_then(|w| wm.native_window(w))
         .expect("the app has a window");
     win::post(win::Hwnd(hwnd), 0x0010 /* WM_CLOSE */);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !s.supervisor.is_cached(EXITS) {
+        assert!(Instant::now() < end, "the closed app is not cached");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    s.supervisor.set_low_memory(true, 0);
     s.ended(pid);
+    s.supervisor.set_low_memory(false, 0);
     let (next, r) = s.run_waiting(7);
-    check(&r, pid, USER_REQUESTED, 0, "remove task");
+    check(&r, pid, LOW_MEMORY, 0, "low memory");
     // and clearing its data, which keeps the records.
     let pid = next;
     assert!(matches!(

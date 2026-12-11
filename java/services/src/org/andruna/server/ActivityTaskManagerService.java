@@ -181,6 +181,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Map<Integer, String> mWindowAttributes = new HashMap<>();
     /** The processes whose last activity is gone and whose window closes, by pid. */
     private final Set<Integer> mEmptied = new HashSet<>();
+    /** Runs after an activity changed its state: the process states follow. */
+    private volatile Runnable mStateListener = () -> {};
     /** The processes whose window the user closed, by pid. */
     private final Set<Integer> mClosing = new HashSet<>();
     /**
@@ -261,6 +263,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /** Keeps the processes whose last activity finished (the activity manager). */
+    void setStateListener(Runnable listener) {
+        mStateListener = listener;
+    }
+
     void setEmptyProcesses(EmptyProcesses processes) {
         mEmptyProcesses = processes;
     }
@@ -577,6 +583,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
+        mStateListener.run();
         if (gone) {
             closeIfEmpty(packageName, pid, false);
         }
@@ -1096,6 +1103,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return;
             }
             mEmptied.add(pid);
+            mClosing.remove(pid);
         }
         Slog.i(TAG, "process " + pid + " of " + packageName + " has no activity left");
         // The process counts as one without a window before sysd hears of
@@ -1128,7 +1136,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * The user closed {@code packageName}'s window (sysd hid it): its
      * activities finish, each through onPause, onStop and onDestroy. sysd
      * hears {@code task-empty} when they are done, after
-     * {@link #CLOSE_WAIT_MS} at the latest, and ends the process.
+     * {@link #CLOSE_WAIT_MS} at the latest. The process goes on for what it
+     * runs, or is cached ({@link ProcessStates}).
      */
     @Override
     public void onCloseRequest(String packageName) {

@@ -53,7 +53,7 @@ import java.util.concurrent.TimeUnit;
  *       window ({@code start-process}); the broadcast is dropped for it
  *       when it does not attach in {@link #START_TIMEOUT_MS} or sysd
  *       refuses the start. The process is stopped when it has been idle a
- *       while ({@link BackgroundProcesses}). Which packages may have a
+ *       while ({@link ProcessStates}). Which packages may have a
  *       receiver is read from {@link ReceiverIndex}.</li>
  *   <li>Each receiving process has a queue of its own
  *       ({@link BroadcastQueues}): one that is slow or does not start holds
@@ -104,8 +104,8 @@ public final class Broadcasts {
          */
         ProcessRecord start(String packageName, String reason, long timeoutMs);
 
-        /** Background work for the package begins or ends (idle tracking). */
-        void work(String packageName, boolean begins);
+        /** A receiver runs in {@code process}, or does not any more. */
+        void work(ProcessRecord process, boolean begins);
     }
 
     private static final class Registered {
@@ -644,6 +644,22 @@ public final class Broadcasts {
         }
     }
 
+    /** Until when an app may start services after a broadcast, by package. */
+    private final Map<String, Long> mMayStart = new java.util.concurrent.ConcurrentHashMap<>();
+    /** How long (the 10 s of Android's temporary allowlist for such broadcasts). */
+    private static final long MAY_START_MS = 10_000;
+
+    /**
+     * Whether {@code pkg} got a broadcast a moment ago that allows it to
+     * start services from the background: one of the system (the PC
+     * started, the app was updated), or one sent with foreground priority
+     * (a push message).
+     */
+    boolean mayStartServices(String pkg) {
+        Long until = mMayStart.get(pkg);
+        return until != null && android.os.SystemClock.elapsedRealtime() < until;
+    }
+
     /** What the queues ask for, on the broadcast thread. */
     private final class Delivery implements BroadcastQueues.Host<ProcessRecord> {
         @Override
@@ -666,9 +682,14 @@ public final class Broadcasts {
             Target t = (Target) b.receivers.get(receiver);
             Result r = (Result) b.result;
             Intent i = new Intent(s.intent);
+            if (s.senderUid < android.os.Process.FIRST_APPLICATION_UID
+                    || (s.intent.getFlags() & Intent.FLAG_RECEIVER_FOREGROUND) != 0) {
+                mMayStart.put(proc.packageName,
+                        android.os.SystemClock.elapsedRealtime() + MAY_START_MS);
+            }
             if (t.manifest != null) {
                 i.setComponent(new ComponentName(t.manifest.packageName, t.manifest.name));
-                mProcesses.work(t.manifest.packageName, true);
+                mProcesses.work(proc, true);
             }
             try {
                 if (t.manifest != null) {
@@ -714,7 +735,7 @@ public final class Broadcasts {
                     break;
             }
             if (t.manifest != null && proc != null) {
-                mProcesses.work(t.manifest.packageName, false);
+                mProcesses.work(proc, false);
             }
         }
 

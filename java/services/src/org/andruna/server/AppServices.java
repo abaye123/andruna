@@ -81,6 +81,15 @@ public final class AppServices {
         boolean created;
         /** Its starts, and whether it comes back when its process ends. */
         final ServiceRestart<Intent> starts = new ServiceRestart<>();
+        /** startForeground was called and not taken back; its notification and type. */
+        boolean foreground;
+        int foregroundId;
+        int foregroundType;
+        /**
+         * The startForegroundService that startForeground has to answer
+         * ({@link #START_FOREGROUND_MS}); 0 for none.
+         */
+        long foregroundDue;
         /** The bound intents, by filter equality (IntentBindRecord). */
         final Map<Intent.FilterComparison, IntentBind> binds = new HashMap<>();
 
@@ -147,6 +156,27 @@ public final class AppServices {
         }
     }
 
+    /** How long a service started with startForegroundService has to call startForeground. */
+    static final long START_FOREGROUND_MS = 30_000;
+
+    /** How long a restart waits before it looks again whether there is memory. */
+    private static final long LOW_MEMORY_WAIT_MS = 10_000;
+
+    /** What the services need of the activity manager. */
+    interface Host {
+        /** What a process runs, or who is bound to it, changed. */
+        void changed();
+
+        /** {@code component} of {@code p} did not call startForeground: its app crashes. */
+        void notForeground(ProcessRecord p, ComponentName component);
+
+        /** Windows is short of memory: what ended for it does not come back yet. */
+        boolean lowMemory();
+
+        /** The notification {@code id} of a foreground service that ended goes. */
+        void cancelNotification(String packageName, int id);
+    }
+
     /** A call to the app's thread, made outside the lock. */
     private interface Call {
         void run() throws RemoteException;
@@ -161,6 +191,22 @@ public final class AppServices {
     private final java.util.List<Consumer<ProcessRecord>> mAttachListeners =
             new java.util.ArrayList<>();
     private long mBindSeq;
+    private long mForegroundSeq;
+    private volatile Host mHost = new Host() {
+        @Override
+        public void changed() {}
+
+        @Override
+        public void notForeground(ProcessRecord p, ComponentName component) {}
+
+        @Override
+        public boolean lowMemory() {
+            return false;
+        }
+
+        @Override
+        public void cancelNotification(String packageName, int id) {}
+    };
     private final ServiceRestart.Crashes mCrashes = new ServiceRestart.Crashes();
     /** Ended processes whose services wait for a restart: sysd has not said why they ended. */
     private final List<ProcessRecord> mUnexplained = new ArrayList<>();
@@ -181,6 +227,10 @@ public final class AppServices {
     /** {@code starter} asks for a package's process when it does not run. */
     void setProcessStarter(Consumer<String> starter) {
         mStarter = starter;
+    }
+
+    void setHost(Host host) {
+        mHost = host;
     }
 
     /** Called when {@code r} attaches or one of its processes ends. */
@@ -284,6 +334,8 @@ public final class AppServices {
     private boolean restartLocked(Instance inst, ProcessRecord p, ServiceRestart.Cause cause,
             List<Call> calls) {
         inst.process = null;
+        endForeground(inst, calls);
+        inst.foregroundDue = 0;
         if (!inst.created) {
             // Nothing ran: its connections wait for someone to create it.
             return false;
@@ -316,6 +368,11 @@ public final class AppServices {
                 return;
             }
         }
+        if (mHost.lowMemory()) {
+            mRestarts.schedule(() -> restart(inst, p), LOW_MEMORY_WAIT_MS,
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
+            return;
+        }
         mStarter.accept(inst.component.getPackageName());
     }
 
@@ -329,7 +386,9 @@ public final class AppServices {
         synchronized (this) {
             ProcessRecord p = mProcesses.get(packageName);
             if (p != null && p.pid == pid) {
-                p.cause = word;
+                if (p.cause == null) {
+                    p.cause = word;
+                }
                 return;
             }
             p = null;
@@ -408,6 +467,7 @@ public final class AppServices {
             mBindings.put(b.token, b);
             seq = ++mBindSeq;
         }
+        mHost.changed();
         long ident = Binder.clearCallingIdentity();
         try {
             p.thread.scheduleCreateService(b.token, info,
@@ -428,6 +488,7 @@ public final class AppServices {
                 return;
             }
         }
+        mHost.changed();
         long ident = Binder.clearCallingIdentity();
         try {
             b.process.thread.scheduleUnbindService(b.token, b.bindToken, b.intent);
@@ -456,6 +517,7 @@ public final class AppServices {
 
     /** Runs the calls on the app's thread as the system, in order. */
     private void call(ComponentName component, List<Call> calls) {
+        mHost.changed();
         if (calls.isEmpty()) {
             return;
         }
@@ -543,6 +605,145 @@ public final class AppServices {
         b.doRebind = false;
     }
 
+    /** {@code inst} is not in the foreground any more: its notification goes. Locked. */
+    private void endForeground(Instance inst, List<Call> out) {
+        if (!inst.foreground) {
+            return;
+        }
+        int id = inst.foregroundId;
+        inst.foreground = false;
+        inst.foregroundId = 0;
+        inst.foregroundType = 0;
+        if (id != 0) {
+            out.add(() -> mHost.cancelNotification(inst.component.getPackageName(), id));
+        }
+    }
+
+    /**
+     * Service.startForeground with the notification {@code id} and
+     * {@code type} for the caller's service {@code token}.
+     */
+    void setForeground(ComponentName component, IBinder token, int id, int type) {
+        synchronized (this) {
+            Instance inst = mInstances.get(component);
+            if (inst == null || inst.token != token || !inst.runsIn(Binder.getCallingUid())) {
+                return;
+            }
+            inst.foreground = true;
+            inst.foregroundId = id;
+            inst.foregroundType = type;
+            inst.foregroundDue = 0;
+        }
+        mHost.changed();
+    }
+
+    /**
+     * Service.stopForeground: the id of the notification that stays (with
+     * {@code detach}) or goes, 0 when the service was not in the
+     * foreground.
+     */
+    int stopForeground(ComponentName component, IBinder token) {
+        int id;
+        synchronized (this) {
+            Instance inst = mInstances.get(component);
+            if (inst == null || inst.token != token || !inst.runsIn(Binder.getCallingUid())
+                    || !inst.foreground) {
+                return 0;
+            }
+            id = inst.foregroundId;
+            inst.foreground = false;
+            inst.foregroundId = 0;
+            inst.foregroundType = 0;
+        }
+        mHost.changed();
+        return id;
+    }
+
+    /** The type {@code token}'s service is in the foreground with, or 0. */
+    synchronized int foregroundType(ComponentName component, IBinder token) {
+        Instance inst = mInstances.get(component);
+        return inst != null && inst.token == token && inst.runsIn(Binder.getCallingUid())
+                ? inst.foregroundType : 0;
+    }
+
+    /** Whether {@code component} is started and not stopped since. */
+    synchronized boolean started(ComponentName component) {
+        Instance inst = mInstances.get(component);
+        return inst != null && inst.starts.started();
+    }
+
+    /** {@code component} was started with startForegroundService. Locked. */
+    private void expectForeground(Instance inst) {
+        if (inst.foreground || inst.foregroundDue != 0) {
+            return;
+        }
+        long due = ++mForegroundSeq;
+        inst.foregroundDue = due;
+        mRestarts.schedule(() -> {
+            ProcessRecord p;
+            synchronized (this) {
+                if (inst.foregroundDue != due) {
+                    return;
+                }
+                inst.foregroundDue = 0;
+                p = inst.process;
+            }
+            if (p != null) {
+                mHost.notForeground(p, inst.component);
+            }
+        }, START_FOREGROUND_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * The app of process {@code pid} is idle: its started services that
+     * are not in the foreground stop, as Android's
+     * stopInBackgroundLocked; those someone is bound to go on for them.
+     */
+    void stopInBackground(int pid) {
+        List<Call> calls = new ArrayList<>();
+        synchronized (this) {
+            for (Instance inst : new ArrayList<>(mInstances.values())) {
+                if (inst.process != null && inst.process.pid == pid && inst.starts.started()
+                        && !inst.foreground && inst.foregroundDue == 0) {
+                    Slog.i(TAG, "stopping " + inst.component.flattenToShortString()
+                            + ": its app is in the background");
+                    inst.starts.stop();
+                    bringDownIfNeeded(inst, calls);
+                }
+            }
+        }
+        call(null, calls);
+    }
+
+    /** What the services say about the processes {@code facts}, by pid. */
+    synchronized void addFacts(Map<Integer, ProcessRanking.Facts> facts) {
+        for (Instance inst : mInstances.values()) {
+            ProcessRanking.Facts f = inst.process != null ? facts.get(inst.process.pid) : null;
+            if (f == null || !inst.created) {
+                continue;
+            }
+            f.service |= inst.starts.started();
+            // Also while startForeground is awaited, as Android.
+            f.foregroundService |= inst.foreground || inst.foregroundDue != 0;
+            for (IntentBind b : inst.binds.values()) {
+                for (Connection c : b.connections) {
+                    ProcessRecord client = mProcesses.get(c.clientPackage);
+                    if (client != null && client.uid == c.clientUid) {
+                        f.clients.add(new ProcessRanking.Client(client.pid,
+                                (c.flags & Context.BIND_WAIVE_PRIORITY) != 0));
+                    }
+                }
+            }
+        }
+        // The system's own bindings: a job runs.
+        for (Binding b : mBindings.values()) {
+            ProcessRanking.Facts f = facts.get(b.process.pid);
+            if (f != null) {
+                f.working = true;
+            }
+        }
+    }
+
     /**
      * Destroys {@code inst} when it is neither started nor bound with
      * BIND_AUTO_CREATE (bringDownServiceIfNeededLocked): its other
@@ -555,6 +756,12 @@ public final class AppServices {
         }
         mInstances.remove(inst.component);
         ProcessRecord p = inst.process;
+        if (inst.foregroundDue != 0 && inst.created) {
+            // As Android: stopping it does not take back what was promised.
+            out.add(() -> mHost.notForeground(p, inst.component));
+        }
+        inst.foregroundDue = 0;
+        endForeground(inst, out);
         for (IntentBind b : inst.binds.values()) {
             for (Connection c : b.connections) {
                 forgetConnection(c);
@@ -577,8 +784,9 @@ public final class AppServices {
      * having checked the caller may), creating it on its first start; in
      * its package's running process, or pending until the process
      * attaches. The component, or null when there is no such service.
+     * {@code foreground}: startForeground has to follow.
      */
-    public ComponentName start(ComponentName component, Intent intent) {
+    public ComponentName start(ComponentName component, Intent intent, boolean foreground) {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
         if (info == null) {
             return null;
@@ -589,6 +797,9 @@ public final class AppServices {
             Instance inst = instanceFor(component, info, mProcesses.get(
                     component.getPackageName()));
             inst.starts.start(args);
+            if (foreground) {
+                expectForeground(inst);
+            }
             bringUp(inst, calls);
         }
         call(component, calls);
@@ -627,11 +838,11 @@ public final class AppServices {
         return true;
     }
 
-    /** Whether {@code token} is the record of a started service of the caller. */
-    public synchronized boolean isStarted(ComponentName component, IBinder token) {
+    /** The manifest's entry of the caller's service {@code token}, or null. */
+    synchronized ServiceInfo infoOf(ComponentName component, IBinder token) {
         Instance inst = mInstances.get(component);
-        return inst != null && inst.starts.started() && inst.token == token
-                && inst.runsIn(Binder.getCallingUid());
+        return inst != null && inst.token == token && inst.runsIn(Binder.getCallingUid())
+                ? inst.info : null;
     }
 
     /**
@@ -770,21 +981,6 @@ public final class AppServices {
                 }
             }
         }
-    }
-
-    /** Whether the process {@code pid} runs a started or bound service. */
-    public synchronized boolean hasServices(int pid) {
-        for (Instance inst : mInstances.values()) {
-            if (inst.process != null && inst.process.pid == pid && inst.created) {
-                return true;
-            }
-        }
-        for (Binding b : mBindings.values()) {
-            if (b.process.pid == pid) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** The app's publishService: the service's binder for a binding. */

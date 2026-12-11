@@ -56,6 +56,7 @@ pub mod locales;
 pub mod location;
 pub mod log;
 pub mod media;
+pub mod memory;
 pub mod microg;
 pub mod network;
 pub mod packages;
@@ -922,6 +923,9 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         (_, Err(missing)) => info!("framework_unavailable", reason = missing),
     }
     startup.done();
+    if let Err(e) = memory::watch(&supervisor) {
+        warn!("memory_not_watched", error = e);
+    }
 
     let idle = activity.clone();
     std::thread::Builder::new()

@@ -99,23 +99,44 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 t.setDaemon(true);
                 return t;
             });
-    /** The processes sysd started for background work (ADR 0104). */
-    private final BackgroundProcesses mBackground = new BackgroundProcesses(
-            new BackgroundProcesses.Host() {
-                @Override
-                public boolean otherWork(String packageName, int pid) {
-                    return mAppServices != null && mAppServices.hasServices(pid);
-                }
+    /** How important each process is, and which end (ADR 0187, stage 8). */
+    private final ProcessStates mStates = new ProcessStates(new ProcessStates.Host() {
+        @Override
+        public Map<Integer, ProcessRanking.Facts> facts() {
+            return processFacts();
+        }
 
-                @Override
-                public void stop(String packageName, int pid) {
-                    Slog.i(TAG, "background process " + pid + " of " + packageName
-                            + " is idle; stopping it");
-                    long idle = BackgroundProcesses.IDLE_STOP_MS / 1000;
-                    killProcess(packageName, pid, "idle", ApplicationExitInfo.REASON_OTHER,
-                            ExitRecords.SUBREASON_TRIM_EMPTY, "empty for " + idle + "s");
+        @Override
+        public void state(int pid, int state) {
+            stateChanged(pid, state);
+        }
+
+        @Override
+        public void trim(int pid, int level) {
+            ProcessRecord p = procOf(pid);
+            if (p != null) {
+                Slog.i(TAG, "trim memory " + level + " in " + p);
+                try {
+                    p.thread.scheduleTrimMemory(level);
+                } catch (RemoteException e) {
+                    // It ended.
                 }
-            }, BackgroundProcesses.IDLE_STOP_MS);
+            }
+        }
+
+        @Override
+        public void idle(int pid) {
+            stopIdleServices(pid);
+        }
+
+        @Override
+        public void end(int pid, ProcessRanking.End.Why why) {
+            endCached(pid, why);
+        }
+    });
+    /** The uids of the apps the user hears. */
+    private volatile java.util.function.Supplier<java.util.Set<Integer>> mAudible =
+            java.util.Set::of;
     private final Broadcasts mBroadcasts;
     /**
      * Activity intents of pending intents waiting for their package's
@@ -138,9 +159,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mControl = control;
         mPackages = packages;
         mAtm = atm;
-        // Without its window it is a process for background work: it ends
-        // when it has none, and a start of the app gives it a window.
-        atm.setEmptyProcesses(mBackground::started);
+        // Without its window the process goes on for what it runs, or is
+        // cached; a start of the app gives it a window.
+        atm.setEmptyProcesses((pkg, pid) -> {
+            ProcessRecord p = procOf(pid);
+            if (p != null) {
+                p.window = false;
+                mStates.changed();
+            }
+        });
+        atm.setStateListener(mStates::changed);
         mSettings = settings;
         mBroadcasts = new Broadcasts(packages, new Broadcasts.Processes() {
             @Override
@@ -170,12 +198,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             }
 
             @Override
-            public void work(String packageName, boolean begins) {
-                if (begins) {
-                    mBackground.begin(packageName);
-                } else {
-                    mBackground.end(packageName);
+            public void work(ProcessRecord process, boolean begins) {
+                synchronized (mProcs) {
+                    process.receivers += begins ? 1 : -1;
                 }
+                mStates.changed();
             }
         });
         mIntentSenders.setTargets(new IntentSenders.Targets() {
@@ -330,7 +357,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         synchronized (mProcs) {
             p = mProcs.get(pkg);
         }
-        if (p != null && mBackground.isBackground(pkg)) {
+        if (p != null && !p.window) {
             // Without a window it cannot show an activity: sysd gives it
             // one (windowOpened), or starts the package again with one.
             p = null;
@@ -430,9 +457,95 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
-    /** The processes sysd started for background work (services and jobs use it). */
-    BackgroundProcesses backgroundProcesses() {
-        return mBackground;
+    ProcessStates states() {
+        return mStates;
+    }
+
+    void setAudible(java.util.function.Supplier<java.util.Set<Integer>> uids) {
+        mAudible = uids;
+    }
+
+    /** What every attached process shows and runs now, by pid. */
+    private Map<Integer, ProcessRanking.Facts> processFacts() {
+        Map<Integer, ProcessRanking.Facts> facts = new HashMap<>();
+        java.util.List<ProcessRecord> procs;
+        synchronized (mProcs) {
+            procs = new java.util.ArrayList<>(mProcs.values());
+            for (ProcessRecord p : procs) {
+                ProcessRanking.Facts f = new ProcessRanking.Facts();
+                // Until it is bound, whoever asked for it waits.
+                f.working = p.receivers > 0 || !p.bound;
+                f.window = p.window;
+                facts.put(p.pid, f);
+            }
+        }
+        java.util.Set<Integer> audible = mAudible.get();
+        for (ProcessRecord p : procs) {
+            ProcessRanking.Facts f = facts.get(p.pid);
+            f.activities = mAtm.activityProcessState(p.pid);
+            f.audible = audible.contains(p.uid);
+        }
+        if (mAppServices != null) {
+            mAppServices.addFacts(facts);
+        }
+        return facts;
+    }
+
+    /** {@code pid} is in {@code state} now: the app's runtime and sysd follow it. */
+    private void stateChanged(int pid, int state) {
+        ProcessRecord p = procOf(pid);
+        if (p == null) {
+            return;
+        }
+        try {
+            p.thread.setProcessState(state);
+        } catch (RemoteException e) {
+            return;
+        }
+        Control.reply("process-state " + p.packageName + " " + pid + " "
+                + (ProcessRanking.cached(state) ? "cached" : "used") + " " + state);
+    }
+
+    /** The app of {@code pid} is idle: from API 26 on its started services stop. */
+    private void stopIdleServices(int pid) {
+        ProcessRecord p = procOf(pid);
+        if (p != null && mAppServices != null
+                && targetSdk(p.packageName) >= Build.VERSION_CODES.O) {
+            mAppServices.stopInBackground(pid);
+        }
+    }
+
+    private int targetSdk(String pkg) {
+        ApplicationInfo ai = mPackages.applicationInfo(pkg, 0);
+        return ai != null ? ai.targetSdkVersion : 0;
+    }
+
+    /** Ends a process nobody needs, or for memory. */
+    private void endCached(int pid, ProcessRanking.End.Why why) {
+        ProcessRecord p = procOf(pid);
+        if (p == null) {
+            return;
+        }
+        switch (why) {
+            case LOW_MEMORY:
+                if (mAppServices != null) {
+                    // Its sticky services come back when there is memory.
+                    mAppServices.exited(p.packageName, pid, "killed");
+                }
+                killProcess(p.packageName, pid, "memory", ApplicationExitInfo.REASON_LOW_MEMORY,
+                        ExitRecords.SUBREASON_UNKNOWN, "low memory");
+                break;
+            case TOO_MANY:
+                killProcess(p.packageName, pid, "idle", ApplicationExitInfo.REASON_OTHER,
+                        ApplicationExitInfo.SUBREASON_TOO_MANY_CACHED,
+                        "too many cached (" + ProcessRanking.MAX_CACHED + ")");
+                break;
+            default:
+                killProcess(p.packageName, pid, "idle", ApplicationExitInfo.REASON_OTHER,
+                        ExitRecords.SUBREASON_TRIM_EMPTY,
+                        "empty for " + ProcessRanking.MAX_CACHED_MS / 1000 + "s");
+                break;
+        }
     }
 
     // --- broadcasts (ADR 0104) --------------------------------------------------
@@ -667,6 +780,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             ProcessRecord proc = new ProcessRecord(l.packageName, ai.processName,
                     uid, pid, app);
             Optional<String> opened;
+            proc.window = !l.background;
             synchronized (mProcs) {
                 mProcs.put(l.packageName, proc);
                 opened = mOpened.remove(pid);
@@ -683,10 +797,6 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             }
             if (started != null && !started.getComponent().equals(cn)) {
                 started = null;
-            }
-            if (l.background) {
-                // Idle until a receiver, a service or a job runs in it.
-                mBackground.started(l.packageName, pid);
             }
             app.bindApplication(ai.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
@@ -731,6 +841,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 proc.bound = true;
                 mProcs.notifyAll();
             }
+            mStates.changed();
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -768,7 +879,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         synchronized (mPendingStarts) {
             started = mPendingStarts.remove(pkg);
         }
-        mBackground.windowed(pkg, p.pid);
+        p.window = true;
         mAtm.windowOpened(p.pid);
         if (info == null) {
             Control.reply("failed " + pkg + " " + (activity == null
@@ -790,8 +901,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             mProcs.remove(proc.packageName, proc);
             mOpened.remove(proc.pid);
         }
-        mBackground.died(proc.packageName, proc.pid);
         mAtm.processDied(proc.pid);
+        mStates.changed();
         synchronized (mPublished) {
             for (int i = mPublishers.size() - 1; i >= 0; i--) {
                 if (mPublishers.valueAt(i) == proc.pid) {
@@ -839,21 +950,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
-    /**
-     * The process state of the app process {@code pid}, as OomAdjuster
-     * would rank it from what the system server knows: its activities
-     * first, then the services it runs; an attached process with neither
-     * is a cached empty one.
-     */
+    /** The process state of the app process {@code pid} ({@link ProcessRanking}). */
     int processState(int pid) {
-        int st = mAtm.activityProcessState(pid);
-        if (st >= 0 && st <= ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND) {
-            return st;
-        }
-        if (mAppServices != null && mAppServices.hasServices(pid)) {
-            return ActivityManager.PROCESS_STATE_SERVICE;
-        }
-        return st >= 0 ? st : ActivityManager.PROCESS_STATE_CACHED_EMPTY;
+        return mStates.state(pid);
     }
 
     /** The importance of the app process {@code pid}, as its own target SDK sees it. */
@@ -881,9 +980,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     /**
      * The caller's own process, as ProcessList.fillInProcMemInfoLOSP fills
-     * it: its pid and uid, whether it has activities, its process state and
-     * the importance an app of its target SDK sees. The trim level is 0:
-     * Andruna sends no onTrimMemory. A caller that is not an app process
+     * it: its pid and uid, whether it has activities, its process state, the
+     * importance an app of its target SDK sees, its place among the cached
+     * ones and the level of its last onTrimMemory. A caller that is not an app process
      * of this system server gets {@code outState} unchanged, as Android.
      */
     @Override
@@ -903,10 +1002,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (mAtm.hasActivities(pid)) {
             outState.flags |= android.app.RunningAppProcessInfo.FLAG_HAS_ACTIVITIES;
         }
-        outState.lastTrimLevel = 0;
+        outState.lastTrimLevel = mStates.trimLevel(pid);
         outState.importance = ActivityManager.RunningAppProcessInfo
                 .procStateToImportanceForTargetSdk(state, ai != null ? ai.targetSdkVersion : 0);
-        outState.lru = 0;
+        outState.lru = mStates.lru(pid);
         outState.importanceReasonCode =
                 ActivityManager.RunningAppProcessInfo.REASON_UNKNOWN;
         outState.processState = state;
@@ -956,10 +1055,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /**
      * The PC's memory, as ActivityManager.MemoryInfo describes a device's:
      * total and available physical memory from the kernel's sysinfo
-     * (andruna-lx answers it from Windows' GlobalMemoryStatusEx). Android's
-     * threshold is the low memory killer's level for cached apps; Andruna
-     * kills no app for memory, so the threshold is a sixteenth of the
-     * total, and {@code lowMemory} says the available memory is below it.
+     * (andruna-lx answers it from Windows' GlobalMemoryStatusEx). Below
+     * the threshold, a sixteenth of the total, or when Windows itself says
+     * that it is short of memory, sysd says so and cached apps end
+     * ({@link ProcessStates}).
      */
     @Override
     public void getMemoryInfo(ActivityManager.MemoryInfo outInfo) {
@@ -972,7 +1071,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         outInfo.availMem = avail;
         outInfo.freeMem = avail;
         outInfo.threshold = threshold;
-        outInfo.lowMemory = avail < threshold;
+        outInfo.lowMemory = mStates.lowMemory() || avail < threshold;
         outInfo.hiddenAppThreshold = threshold;
         outInfo.secondaryServerThreshold = threshold;
         outInfo.visibleAppThreshold = threshold;
@@ -1069,6 +1168,27 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void setAppServices(AppServices services) {
         mAppServices = services;
         services.setProcessStarter(pkg -> ensureServiceProcess(pkg, "service"));
+        services.setHost(new AppServices.Host() {
+            @Override
+            public void changed() {
+                mStates.changed();
+            }
+
+            @Override
+            public boolean lowMemory() {
+                return mStates.lowMemory();
+            }
+
+            @Override
+            public void notForeground(ProcessRecord p, ComponentName component) {
+                crashNotForeground(p, component);
+            }
+
+            @Override
+            public void cancelNotification(String packageName, int id) {
+                foregroundNotification(packageName, id, null);
+            }
+        });
     }
 
     @Override
@@ -1092,12 +1212,79 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // Android requires explicit service intents since API 21.
             throw new IllegalArgumentException("Service Intent must be explicit: " + service);
         }
+        if (uid >= android.os.Process.FIRST_APPLICATION_UID && !requireForeground
+                && refusedInBackground(cn, Binder.getCallingPid())) {
+            // What ContextImpl throws its IllegalStateException for.
+            Slog.w(TAG, "background start of " + cn.flattenToShortString() + " by uid " + uid
+                    + " refused");
+            return new ComponentName("?", "app is in background uid "
+                    + mPackages.uid(cn.getPackageName()));
+        }
         long ident = Binder.clearCallingIdentity();
         try {
-            return startServiceAs(cn, service, uid, "service");
+            return startServiceAs(cn, service, uid, "service", requireForeground);
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
+    }
+
+    /**
+     * Whether {@code startService} of {@code cn} is refused: its app
+     * targets API 26 or later and is idle, as ActivityManagerService's
+     * getAppStartMode. A service that is started already gets its intent.
+     * A caller that is not idle itself starts what it wants, also in
+     * another app, where a device may refuse it.
+     */
+    private boolean refusedInBackground(ComponentName cn, int callingPid) {
+        String pkg = cn.getPackageName();
+        if (mPackages.serviceInfo(cn, 0) == null || mAppServices == null
+                || mAppServices.started(cn) || targetSdk(pkg) < Build.VERSION_CODES.O) {
+            return false;
+        }
+        if (!mStates.idle(callingPid)) {
+            return false;
+        }
+        ProcessRecord p = process(pkg);
+        return p == null || (mStates.idle(p.pid) && !mBroadcasts.mayStartServices(pkg));
+    }
+
+    /** As Android ends an app that promised a foreground service and did not show it. */
+    private void crashNotForeground(ProcessRecord p, ComponentName component) {
+        Slog.w(TAG, component.flattenToShortString() + " did not call startForeground");
+        try {
+            p.thread.scheduleCrash("Context.startForegroundService() did not then call "
+                    + "Service.startForeground(): " + component.flattenToShortString(),
+                    android.app.RemoteServiceException
+                            .ForegroundServiceDidNotStartInTimeException.TYPE_ID,
+                    android.app.RemoteServiceException
+                            .ForegroundServiceDidNotStartInTimeException
+                            .createExtrasForService(component));
+        } catch (RemoteException e) {
+            // It ended.
+        }
+    }
+
+    /** Posts the notification of a foreground service as the app's own, or takes it away. */
+    private void foregroundNotification(String pkg, int id,
+            android.app.Notification notification) {
+        android.app.INotificationManager nm = mNotifications;
+        if (nm == null || id == 0) {
+            return;
+        }
+        try {
+            if (notification != null) {
+                nm.enqueueNotificationWithTag(pkg, pkg, null, id, notification, 0);
+            } else {
+                nm.cancelNotificationWithTag(pkg, pkg, null, id, 0);
+            }
+        } catch (RemoteException e) {
+            Slog.w(TAG, "foreground notification of " + pkg, e);
+        }
+    }
+
+    ComponentName startServiceAs(ComponentName cn, Intent service, int callerUid,
+            String reason) {
+        return startServiceAs(cn, service, callerUid, reason, false);
     }
 
     /**
@@ -1107,7 +1294,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * when there is no such service.
      */
     ComponentName startServiceAs(ComponentName cn, Intent service, int callerUid,
-            String reason) {
+            String reason, boolean foreground) {
         if (mAppServices == null) {
             return null;
         }
@@ -1116,7 +1303,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             return null;
         }
         checkServiceAccess(info, callerUid);
-        ComponentName r = mAppServices.start(cn, service);
+        ComponentName r = mAppServices.start(cn, service, foreground);
         ensureServiceProcess(cn.getPackageName(), reason);
         return r;
     }
@@ -1259,30 +1446,51 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public void setServiceForeground(ComponentName className, IBinder token, int id,
             android.app.Notification notification, int flags, int foregroundServiceType) {
-        if (mAppServices == null || !mAppServices.isStarted(className, token)) {
-            return;
-        }
-        // The service's notification is posted as the app's own; there is
-        // no process priority to raise.
-        android.app.INotificationManager nm = mNotifications;
-        if (nm == null || id == 0) {
+        android.content.pm.ServiceInfo info = mAppServices == null ? null
+                : mAppServices.infoOf(className, token);
+        if (info == null) {
             return;
         }
         String pkg = className.getPackageName();
-        try {
-            if (notification != null) {
-                nm.enqueueNotificationWithTag(pkg, pkg, null, id, notification, 0);
-            } else if ((flags & android.app.Service.STOP_FOREGROUND_REMOVE) != 0) {
-                nm.cancelNotificationWithTag(pkg, pkg, null, id, 0);
+        if (id == 0) {
+            // Service.stopForeground; LEGACY is stopForeground(false).
+            int shown = mAppServices.stopForeground(className, token);
+            if (shown != 0 && (flags & android.app.Service.STOP_FOREGROUND_REMOVE) != 0) {
+                foregroundNotification(pkg, shown, null);
             }
-        } catch (RemoteException e) {
-            Slog.w(TAG, "foreground notification of " + className, e);
+            return;
         }
+        if (notification == null) {
+            throw new IllegalArgumentException("null notification");
+        }
+        int target = targetSdk(pkg);
+        int uid = Binder.getCallingUid();
+        if (target >= Build.VERSION_CODES.P && Permissions.check(
+                android.Manifest.permission.FOREGROUND_SERVICE, uid)
+                != PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException("Permission Denial: startForeground from pid="
+                    + Binder.getCallingPid() + ", uid=" + uid + " requires "
+                    + android.Manifest.permission.FOREGROUND_SERVICE);
+        }
+        int declared = info.getForegroundServiceType();
+        int type = ServiceRules.foregroundType(foregroundServiceType, declared);
+        if (type == ServiceRules.BAD_TYPE) {
+            throw new IllegalArgumentException(String.format(
+                    "foregroundServiceType 0x%08X is not a subset of foregroundServiceType "
+                            + "attribute 0x%08X in service element of manifest file",
+                    foregroundServiceType, declared));
+        }
+        if (type == 0 && target >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            throw new android.app.MissingForegroundServiceTypeException(
+                    "Starting FGS without a type  callerApp=" + pkg + " targetSDK=" + target);
+        }
+        mAppServices.setForeground(className, token, id, type);
+        foregroundNotification(pkg, id, notification);
     }
 
     @Override
     public int getForegroundServiceType(ComponentName className, IBinder token) {
-        return 0;
+        return mAppServices != null ? mAppServices.foregroundType(className, token) : 0;
     }
 
     /** The notification service, for foreground services' notifications. */

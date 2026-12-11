@@ -36,6 +36,11 @@ public final class ServiceRulesTest {
                 .contains("not exported"), "not exported message");
         check(ServiceRules.denial(ServiceRules.Access.PERMISSION, "a/.S", perm, other)
                 .contains(perm), "permission message");
+        // The type of a foreground service: music (2), location (8).
+        check(ServiceRules.foregroundType(2, 10) == 2, "one of the declared types");
+        check(ServiceRules.foregroundType(-1, 10) == 10, "all the declared types");
+        check(ServiceRules.foregroundType(0, 10) == 0, "no type");
+        check(ServiceRules.foregroundType(3, 10) == ServiceRules.BAD_TYPE, "not declared");
         System.out.println("ServiceRulesTest: ok");
     }
 }

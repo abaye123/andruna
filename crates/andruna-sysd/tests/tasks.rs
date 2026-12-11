@@ -762,20 +762,16 @@ fn states_follow_the_window(owner: &str) {
     let language = current[0].split('-').next().unwrap();
     t.configured("home", from, &want.replace("fr ", &format!("{language} ")));
 
-    // Closing: every callback, then the end of the process, and what
-    // onPause wrote is there at the next start.
+    // Closing: every callback, then the window is gone; the process stays
+    // for the next start (ADR 0187, stage 8).
     t.idle(w);
     let from = t.reports().len();
     let at = Instant::now();
     t.click_close(w);
-    let exit = t
-        .supervisor
-        .wait_exit(PACKAGE, pid, STEP)
-        .expect("the process ends");
+    assert!(t.supervisor.windows().wait_closed(w, STEP));
     println!("{owner}: closed in {:?}", at.elapsed());
     assert!(at.elapsed() < Duration::from_secs(3));
-    assert_eq!(exit.stop.map(|c| c.word()), Some("window-closed"));
-    assert!(!exit.killed && exit.crash.is_none());
+    assert_eq!(t.supervisor.host_pid(PACKAGE), Some(pid), "it runs on");
     let all = t.reports();
     let said: Vec<&str> = all[from..]
         .iter()
@@ -783,7 +779,6 @@ fn states_follow_the_window(owner: &str) {
         .filter(|s| !s.starts_with("focus"))
         .collect();
     assert_eq!(said, ["pause", "stop", "destroy finishing=true"]);
-    assert!(t.supervisor.windows().wait_closed(w, CLOSE_LIMIT));
     let pauses = all.iter().filter(|l| l.ends_with(" pause")).count();
     t.seen = all.len();
     let (w, pid, _) = t.open(Some(HOME), "home");

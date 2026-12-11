@@ -20,6 +20,10 @@ public final class ProcessRecord {
      * Guarded by the activity manager's process map.
      */
     boolean bound;
+    /** It has a task window, if only a minimized one. */
+    volatile boolean window;
+    /** How many receivers run in it. Guarded by the activity manager's process map. */
+    int receivers;
     /** Why it ended, when sysd said so before its binder died. Guarded by {@link AppServices}. */
     String cause;
     /** Its services were looked after when it died. Guarded by {@link AppServices}. */
