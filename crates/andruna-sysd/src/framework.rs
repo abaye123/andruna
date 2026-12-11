@@ -1157,6 +1157,8 @@ pub struct Resumed {
 struct State {
     ready: bool,
     closed: bool,
+    /// The sequence number of each package's last launch.
+    launched: HashMap<String, u64>,
     resumed: HashMap<String, Resumed>,
     failed: HashMap<String, String>,
     /// When a window of each package first finished drawing (since its
@@ -1676,12 +1678,16 @@ impl SystemServer {
         self.send(&start_failed_line(package, reason))
     }
 
-    /// An app's process ended. A launch still waiting for its activity
-    /// fails with `reason` instead of waiting for a resume that cannot
-    /// come.
-    pub fn app_ended(&self, package: &str, reason: &str) {
+    /// The app process of launch `seq` ended. If that launch still waits
+    /// for its activity it fails with `reason` instead of waiting for a
+    /// resume that cannot come. The end of an earlier process says nothing
+    /// about a launch made since.
+    pub fn app_ended(&self, package: &str, seq: u64, reason: &str) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !s.resumed.contains_key(package) && !s.failed.contains_key(package) {
+        if s.launched.get(package) == Some(&seq)
+            && !s.resumed.contains_key(package)
+            && !s.failed.contains_key(package)
+        {
             s.failed.insert(
                 package.to_string(),
                 format!("the app's process ended: {reason}"),
@@ -1919,6 +1925,7 @@ impl SystemServer {
     ) -> io::Result<()> {
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.launched.insert(package.to_string(), seq);
             s.resumed.remove(package);
             s.failed.remove(package);
             s.drawn.remove(package);
@@ -2875,12 +2882,20 @@ mod tests {
         );
         // An app process that ends before its activity resumed fails the
         // wait; one that resumed keeps its report.
-        s.app_ended("com.example.d", "UncaughtException");
+        s.launch(2, "com.example.d", 10_002, None, false).unwrap();
+        s.app_ended("com.example.d", 2, "UncaughtException");
         let e = s
             .wait_resumed("com.example.d", Duration::from_secs(1))
             .unwrap_err();
         assert!(e.contains("UncaughtException"), "{e}");
-        s.app_ended("com.example.app", "stopped");
+        // The end of the process before it, told after the new launch.
+        s.launch(3, "com.example.d", 10_002, None, false).unwrap();
+        s.app_ended("com.example.d", 2, "stopped");
+        let e = s
+            .wait_resumed("com.example.d", Duration::from_millis(10))
+            .unwrap_err();
+        assert!(e.contains("no activity"), "{e}");
+        s.app_ended("com.example.app", 1, "stopped");
         assert!(
             s.wait_resumed("com.example.app", Duration::from_secs(1))
                 .is_ok()
@@ -2890,6 +2905,6 @@ mod tests {
             s.wait_resumed("com.example.c", Duration::from_secs(5))
                 .is_err()
         );
-        assert!(s.launch(2, "com.example.c", 1, None, false).is_err());
+        assert!(s.launch(4, "com.example.c", 1, None, false).is_err());
     }
 }
