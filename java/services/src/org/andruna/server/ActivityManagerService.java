@@ -409,7 +409,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /**
      * sysd's {@code process-exit}: what {@code cause} means for the
      * services of the process; {@code attached} is false for one that ended
-     * before it attached.
+     * before it attached. The death of its binder can be handled a second
+     * later, when the app's next process may run already, so its end counts
+     * from here.
      */
     void processExited(String pkg, int pid, String cause, boolean attached) {
         if (!attached) {
@@ -418,8 +420,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 return;
             }
             startFailed(pkg, "it ended before it attached (" + cause + ")");
-        } else if (mAppServices != null) {
+            return;
+        }
+        if (mAppServices != null) {
             mAppServices.exited(pkg, pid, cause);
+        }
+        ProcessRecord p = procOf(pid);
+        if (p != null && p.packageName.equals(pkg)) {
+            // Not on the thread that reads sysd's lines: this may ask sysd.
+            mServiceStarts.execute(() -> processEnded(p));
         }
     }
 
@@ -755,7 +764,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             app.asBinder().linkToDeath(() -> {
                 // First: the state before its end is still known.
                 mExits.died(startSeq, pid);
-                processDied(proc);
+                processEnded(proc);
             }, 0);
             app.bindApplication(ai.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
@@ -845,6 +854,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         Slog.i(TAG, "process " + p.pid + " of " + pkg + " has a window for "
                 + cn.flattenToShortString());
         mAtm.attached(pkg, p.thread, p.pid, p.uid, info, activity == null);
+    }
+
+    /** The end of {@code proc}, which sysd and its binder both tell of: once. */
+    private void processEnded(ProcessRecord proc) {
+        if (proc.ended.compareAndSet(false, true)) {
+            processDied(proc);
+        }
     }
 
     private void processDied(ProcessRecord proc) {

@@ -1892,14 +1892,27 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private void closeIfEmpty(String packageName, int pid, boolean late) {
         synchronized (this) {
             // A late check finds nothing when all were destroyed in time
-            // (the window is closed) or the process ended.
-            if (mTasks.running(packageName, pid) || mEmptied.contains(pid)
+            // (the window is closed) or the process ended. An activity can be
+            // reported destroyed while its process ends: nothing is left to
+            // close then.
+            AppProcess p = mProcesses.get(packageName);
+            if (p == null || p.pid != pid
+                    || mTasks.running(packageName, pid) || mEmptied.contains(pid)
                     || late != mTasks.finishing(packageName, pid)
                     || (late && mClosing.contains(pid))) {
                 return;
             }
-            mEmptied.add(pid);
+        }
+        giveUpWindow(packageName, pid);
+    }
+
+    /** Has sysd close the window of the process, which has no activity left. */
+    private void giveUpWindow(String packageName, int pid) {
+        synchronized (this) {
             mClosing.remove(pid);
+            if (!mEmptied.add(pid)) {
+                return;
+            }
         }
         Slog.i(TAG, "process " + pid + " of " + packageName + " has no activity left");
         // The process counts as one without a window before sysd hears of
@@ -1912,7 +1925,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /** The process got a window, but there is nothing to show in it. */
     void nothingToShow(String packageName, int pid) {
-        closeIfEmpty(packageName, pid, false);
+        synchronized (this) {
+            if (mTasks.running(packageName, pid)) {
+                return;
+            }
+        }
+        giveUpWindow(packageName, pid);
     }
 
     /** The process {@code pid} ended: its activities are gone. */

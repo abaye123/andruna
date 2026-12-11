@@ -24,6 +24,9 @@ public final class ProcessRecord {
     volatile boolean window;
     /** How many receivers run in it. Guarded by the activity manager's process map. */
     int receivers;
+    /** The activity manager heard of its end, from sysd or by its binder's death. */
+    final java.util.concurrent.atomic.AtomicBoolean ended =
+            new java.util.concurrent.atomic.AtomicBoolean();
     /** Why it ended, when sysd said so before its binder died. Guarded by {@link AppServices}. */
     String cause;
     /** Its services were looked after when it died. Guarded by {@link AppServices}. */
