@@ -195,6 +195,8 @@ internal static class InstallDialog
             UseSystemFocusVisuals = true,
         };
         private readonly TextBlock _trust = new() { Text = Loc.Get("InstallTrustNote"), Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
+        private readonly CheckBox _links = new() { IsChecked = true, MinWidth = 0 };
+        private readonly TextBlock _linkSchemes = new() { Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, Opacity = 0.6 };
         private readonly StackPanel _busy = new() { Orientation = Orientation.Horizontal, Spacing = 12 };
         private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 100 };
         private readonly TextBlock _step = new() { Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
@@ -257,8 +259,19 @@ internal static class InstallDialog
             Root.Children.Add(top);
             Grid.SetRow(_permissionsScroll, 1);
             Root.Children.Add(_permissionsScroll);
-            Grid.SetRow(_trust, 2);
-            Root.Children.Add(_trust);
+            // Links in the browser that open the app (ADR 0199): part of what
+            // the user confirms, beside the buttons and never scrolled away.
+            var linksText = new StackPanel();
+            linksText.Children.Add(new TextBlock { Text = Loc.Get("InstallLinks"), TextWrapping = TextWrapping.Wrap });
+            linksText.Children.Add(_linkSchemes);
+            _links.Content = linksText;
+            AutomationProperties.SetName(_links, Loc.Get("InstallLinks"));
+            _links.Click += (_, _) => _vm.OpensLinks = _links.IsChecked == true;
+            var bottom = new StackPanel { Spacing = 8 };
+            bottom.Children.Add(_links);
+            bottom.Children.Add(_trust);
+            Grid.SetRow(bottom, 2);
+            Root.Children.Add(bottom);
             Update();
         }
 
@@ -301,6 +314,9 @@ internal static class InstallDialog
             _signer.Visibility = Show(details && _vm.SignerText.Length > 0);
             _permissionsHeader.Visibility = Show(details);
             _trust.Visibility = Show(details);
+            _links.Visibility = Show(details && _vm.AsksLinks);
+            _links.IsEnabled = !installing;
+            _linkSchemes.Text = _vm.LinksText;
             _permissionsScroll.Visibility = Show(details);
             _permissions.Children.Clear();
             if (details)
