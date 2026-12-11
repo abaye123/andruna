@@ -245,7 +245,7 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
             .and_then(|f| std::fs::read(f).ok())
             .is_some_and(|b| b.windows(PACKAGE.len()).any(|w| w == PACKAGE.as_bytes()))
     };
-    // The services' files follow their state (ADR 0201).
+    // The services' files follow their state (ADR 0204).
     wait_for("the shortcut in shortcuts.bin", || kept(&root));
     let pending = root.join("system").join("pending-resets.txt");
     assert!(!pending.exists(), "a reset is pending before any");

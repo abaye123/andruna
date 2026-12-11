@@ -51,7 +51,7 @@ import java.util.Map;
  * intents and runtime receivers ({@link PackageListener}); a removed
  * package is forgotten here too. Answered with {@code package-reset
  * <package> <what>=<count>...}, and with {@code package-kept <package>}
- * once the files of the services are without it (ADR 0201).
+ * once the files of the services are without it (ADR 0204).
  *
  * <p>{@code package-changed}: sysd installed or updated the package; what
  * was read from its APKs before is read again ({@link Packages#forget}).

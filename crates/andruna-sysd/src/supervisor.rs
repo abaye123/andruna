@@ -65,7 +65,7 @@ const PLACEMENTS_LIMIT: Duration = Duration::from_secs(5);
 /// How long [`Supervisor::shutdown`] waits for the apps it killed.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 /// How long it then waits for the system server, which writes what its
-/// services keep (ADR 0201) and gives up by itself before (Control.END_MS).
+/// services keep (ADR 0204) and gives up by itself before (Control.END_MS).
 /// It is done in milliseconds unless the disk is busy.
 const SERVER_WAIT: Duration = Duration::from_secs(5);
 

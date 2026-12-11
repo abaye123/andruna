@@ -1,5 +1,5 @@
 //! Packages whose data was cleared, or which were uninstalled, until the
-//! system server has that on disk (ADR 0200, ADR 0201).
+//! system server has that on disk (ADR 0200, ADR 0204).
 //!
 //! The services keep state of packages across runs (notification channels,
 //! jobs, shortcuts, per-app locales) in the system server's data and forget

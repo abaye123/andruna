@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The one thread that writes the files the services keep (ADR 0201). A
+ * The one thread that writes the files the services keep (ADR 0204). A
  * write waits for the disk, for seconds when it is busy, and the threads
  * that change the state (the control thread, Binder threads under a
  * service's lock, the main thread) must not: launches, window changes and

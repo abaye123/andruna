@@ -369,7 +369,7 @@ pub(crate) fn unhex_str(w: &str) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// The services' files are without `package` after one `package-reset`
-    /// (ADR 0201).
+    /// (ADR 0204).
     PackageKept { package: String },
     /// The task window's `InputChannel` for `package`, answered with
     /// [`SystemServer::input_channel_reply`].

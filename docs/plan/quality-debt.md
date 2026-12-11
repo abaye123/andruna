@@ -1188,9 +1188,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **An app's first replacing rename can wait 20 s** - on a PC with a
   third-party virus scanner the first `rename` over an existing file in a
   process of a program it does not know waits up to 20 s at times (measured in
-  the system server, in sysd and in an unrelated new program, ADR 0201). The system server's services no longer wait for it. An
-  app that saves its preferences probably does, on its main thread when it
-  goes to the background; not measured. Proper: measure it in an app, sign
+  the system server, in sysd and in an unrelated new program, ADR 0204).
+  The system server's services no longer wait for it. An app that saves its
+  preferences probably does, on its main thread when it goes to the
+  background; not measured. Proper: measure it in an app, sign
   with a certificate scanners trust, and report the program to their vendors.
   (crates/andruna-lx/src/sys/file.rs, `rename`)
 - **No screen for an app's notification channels** (ADR 0200) - channels
