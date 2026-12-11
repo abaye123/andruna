@@ -168,16 +168,13 @@ public final class SystemServer {
                 am::importanceOf);
         am.setExitRecords(exits);
         control.setExitRecords(exits);
-        java.util.concurrent.Executor windowOpened =
-                java.util.concurrent.Executors.newSingleThreadExecutor(
-                        r -> new Thread(r, "window-opened"));
         control.setProcessListener(new Control.ProcessListener() {
             @Override
             public void onProcessExit(String packageName, int pid, String cause,
                     boolean attached) {
                 am.processExited(packageName, pid, cause, attached);
                 // After its window-opened line, if it had one.
-                windowOpened.execute(() -> am.windowNotUsed(pid));
+                atm.inOrder(() -> am.windowNotUsed(pid));
             }
 
             @Override
@@ -187,8 +184,7 @@ public final class SystemServer {
 
             @Override
             public void onWindowOpened(String packageName, int pid, String activity) {
-                // Off the control reader: the launch waits for lines it reads.
-                windowOpened.execute(() -> am.windowOpened(packageName, pid, activity));
+                atm.inOrder(() -> am.windowOpened(packageName, pid, activity));
             }
         });
         control.addRemovalListener(pkg -> java.util.Map.of("exits", exits.forgetPackage(pkg)));

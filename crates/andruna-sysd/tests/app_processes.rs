@@ -215,11 +215,12 @@ fn a_running_process_gets_a_window() {
 }
 
 /// Another start of the app (a link, a notification) while its running
-/// process gets a window: both activities show, in either order.
+/// process gets a window: what was opened last shows, and the app's first
+/// screen, when that was opened before it, is below it.
 #[test]
 fn a_start_while_the_window_opens_is_not_lost() {
     let apks = [apk("client"), apk("service")];
-    let Some(env) = Env::new("process-window", "app", &apks, "proc: ") else {
+    let Some(env) = Env::new("process-starts", "app", &apks, "proc: ") else {
         return;
     };
     let s = env.supervisor.clone();
@@ -235,10 +236,7 @@ fn a_start_while_the_window_opens_is_not_lost() {
             s.start(SERVICE).expect("start");
         }
         env.wait_for(from, &format!("service other in {pid}"), STEP);
-        if round % 2 == 0 {
-            env.wait_for(from, &format!("service activity in {pid} sees "), STEP);
-        }
-        // Both finish; the process goes on.
+        // Each finishes in turn; the process goes on.
         let end = Instant::now() + STEP;
         while let Some(w) = s.windows().window_of(SERVICE) {
             assert!(Instant::now() < end, "round {round}: the window stays");
@@ -255,6 +253,9 @@ fn a_start_while_the_window_opens_is_not_lost() {
             std::thread::sleep(Duration::from_millis(300));
         }
         assert_eq!(s.host_pid(SERVICE), Some(pid), "round {round}");
+        if round % 2 == 0 {
+            env.wait_for(from, &format!("service activity in {pid} sees "), STEP);
+        }
     }
     assert_no_crash(&env.log_lines());
 }
@@ -301,14 +302,15 @@ fn use_window(
 ) {
     env.focus(window);
     env.wait_for(from, "service focus true", STEP);
+    // The letter is that of the PC's keyboard layout.
     env.key(window, keycode::A);
-    env.wait_for(from, "service text a", STEP);
+    let (typed, _) = env.wait_for(from, "service text ", STEP);
     let dropped = text_dropped(env);
     env.supervisor
         .windows()
         .drive(window, &Gesture::Text("\u{5d1}\u{5d3}".into()))
         .expect("text");
-    composed_text(env, from, dropped, round);
+    composed_text(env, from, &typed, dropped, round);
     env.wait_for(from, "service page ready", Duration::from_secs(60));
     let h = Hwnd(
         env.supervisor
@@ -348,14 +350,14 @@ fn use_window(
 /// window's only on while Windows has that window in the foreground (ADR
 /// 0172), which a test on a PC in use may not take: then its own report of
 /// the text it held back shows that the window's IME is connected.
-fn composed_text(env: &Env, from: usize, dropped: usize, round: usize) {
+fn composed_text(env: &Env, from: usize, typed: &str, dropped: usize, round: usize) {
     let end = Instant::now() + STEP;
     loop {
         let arrived = env
             .reports()
             .iter()
             .skip(from)
-            .any(|l| l == "service text a\u{5d1}\u{5d3}");
+            .any(|l| *l == format!("{typed}\u{5d1}\u{5d3}"));
         if arrived {
             return;
         }
