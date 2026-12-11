@@ -73,11 +73,7 @@ fn a_frame_drawn_once_is_shown() {
     for round in 0..ROUNDS {
         let end = Instant::now() + Duration::from_secs(120);
         let drawn = format!("round {round} drawn");
-        while !world
-            .reports(&package, "textures")
-            .iter()
-            .any(|r| *r == drawn)
-        {
+        while !world.reports(&package, "textures").contains(&drawn) {
             assert!(Instant::now() < end, "no `{drawn}`");
             std::thread::sleep(Duration::from_millis(20));
         }
