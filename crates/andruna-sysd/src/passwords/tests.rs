@@ -503,8 +503,8 @@ fn the_list_follows_the_field_and_the_window() {
     };
     assert_eq!(body.top, 120);
     // Another request's name changes nothing; its own takes it away.
-    b.app(&Request::Withdraw { request: 9 });
-    b.app(&Request::Withdraw { request: 1 });
+    assert_eq!(b.app(&Request::Withdraw { request: 9 }), Response::Done);
+    assert_eq!(b.app(&Request::Withdraw { request: 1 }), Response::Done);
     assert_eq!(filled(o), Response::Closed { by_user: false });
     assert_eq!(
         b.dialogs.wait(MANAGER, Duration::from_secs(10)).0,
@@ -514,6 +514,29 @@ fn the_list_follows_the_field_and_the_window() {
     // A withdrawal that overtakes its offer.
     b.app(&Request::Withdraw { request: 7 });
     assert_eq!(filled(b.offer(7)), Response::Closed { by_user: false });
+
+    // The click that brings the app to the front withdraws a list the user
+    // never saw: the system server is told, and offers it again.
+    b.w.in_front.store(false, Ordering::SeqCst);
+    let o = b.offer(8);
+    b.no_dialog();
+    assert_eq!(b.app(&Request::Withdraw { request: 8 }), Response::NotShown);
+    assert_eq!(filled(o), Response::Closed { by_user: false });
+    // The same when it was shown, and the app went behind another window.
+    b.w.in_front.store(true, Ordering::SeqCst);
+    let o = b.offer(10);
+    let d = b.next().unwrap();
+    b.w.in_front.store(false, Ordering::SeqCst);
+    assert_eq!(
+        b.dialogs.wait(MANAGER, Duration::from_secs(10)).0,
+        vec![d.id]
+    );
+    b.no_dialog();
+    assert_eq!(
+        b.app(&Request::Withdraw { request: 10 }),
+        Response::NotShown
+    );
+    assert_eq!(filled(o), Response::Closed { by_user: false });
 
     // It ends with the app's process, also while it is not shown.
     b.w.in_front.store(false, Ordering::SeqCst);

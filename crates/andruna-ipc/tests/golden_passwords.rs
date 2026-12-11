@@ -82,6 +82,7 @@ fn golden_broker_requests() {
             },
         ),
         ("response.closed", Response::Closed { by_user: true }),
+        ("response.not_shown", Response::NotShown),
     ];
     let mut s = String::from(
         "# Golden saved password requests and responses, version 1 (crates/andruna-ipc/src/passwords.rs).\n\

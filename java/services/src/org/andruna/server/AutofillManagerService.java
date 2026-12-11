@@ -799,13 +799,19 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
         }
         s.offer = null;
         tell(() -> s.client.requestHideFillUi(s.id, o.field));
-        withdraw(s, o);
+        withdraw(s, o, null);
     }
 
-    private void withdraw(Session s, Offer o) {
+    /** {@code unseen} runs on the sessions' thread if the user never saw the list. */
+    private void withdraw(Session s, Offer o, Runnable unseen) {
         if (o.sent) {
-            mSysd.execute(() -> ask(s.caller, PasswordsWire.withdraw(o.request),
-                    CALL_TIMEOUT_MS));
+            mSysd.execute(() -> {
+                PasswordsWire.Response r = ask(s.caller, PasswordsWire.withdraw(o.request),
+                        CALL_TIMEOUT_MS);
+                if (unseen != null && r != null && r.kind == PasswordsWire.NOT_SHOWN) {
+                    mHandler.post(unseen);
+                }
+            });
         }
     }
 
@@ -854,7 +860,14 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
                     // The app keeps a popup it dismissed itself, and the next
                     // list would go to this presenter.
                     tell(() -> mSession.client.requestHideFillUi(mSession.id, mOffer.field));
-                    withdraw(mSession, mOffer);
+                    // Every touch of its window makes the app dismiss the
+                    // popup, also the one that brings the window to the
+                    // front: the list, not shown until then, is due now.
+                    withdraw(mSession, mOffer, () -> {
+                        if (mSessions.get(mSession.id) == mSession) {
+                            offer(mSession);
+                        }
+                    });
                 }
             });
         }

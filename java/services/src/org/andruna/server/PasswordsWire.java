@@ -25,6 +25,8 @@ public final class PasswordsWire {
     public static final int STATE_REPLY = 0x82;
     public static final int FILLED = 0x83;
     public static final int CLOSED = 0x84;
+    /** The withdrawn list was not seen: its app was not in front. */
+    public static final int NOT_SHOWN = 0x85;
 
     private PasswordsWire() {}
 
@@ -160,7 +162,7 @@ public final class PasswordsWire {
         Response out = new Response();
         out.kind = r.u8();
         switch (out.kind) {
-            case DONE -> { }
+            case DONE, NOT_SHOWN -> { }
             case STATE_REPLY -> {
                 out.enabled = r.bool();
                 out.maySave = r.bool();

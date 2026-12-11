@@ -101,6 +101,8 @@ struct Offer {
     request: u32,
     at: passwords::Rect,
     since: Instant,
+    /// The manager has it now; not while the app is behind another window.
+    shown: bool,
 }
 
 #[derive(Default)]
@@ -257,11 +259,19 @@ impl PasswordService {
                 Response::Done
             }
             Request::Withdraw { request } => {
-                self.state()
-                    .withdrawn
-                    .insert(caller.package.clone(), request);
+                let unseen = {
+                    let mut s = self.state();
+                    s.withdrawn.insert(caller.package.clone(), request);
+                    s.offers
+                        .get(&caller.package)
+                        .is_some_and(|o| o.request == request && !o.shown)
+                };
                 self.end_offer(&caller.package, request);
-                Response::Done
+                if unseen {
+                    Response::NotShown
+                } else {
+                    Response::Done
+                }
             }
             Request::Save { user, password } => {
                 self.form_ended(&caller.package, &id.signers, &user, password);
@@ -269,6 +279,14 @@ impl PasswordService {
             }
         };
         Reply::Passwords(response.encode())
+    }
+
+    fn set_shown(&self, package: &str, request: u32, shown: bool) {
+        if let Some(o) = self.state().offers.get_mut(package)
+            && o.request == request
+        {
+            o.shown = shown;
+        }
     }
 
     fn end_offer(&self, package: &str, request: u32) {
@@ -364,6 +382,7 @@ impl PasswordService {
                     request,
                     at,
                     since: Instant::now(),
+                    shown: false,
                 },
             );
         }
@@ -416,10 +435,12 @@ impl PasswordService {
                 users: users.clone(),
             });
             let there = || self.placed(package, request, rtl) == Some(Some(place));
-            match self
+            self.set_shown(package, request, true);
+            let answer = self
                 .dialogs
-                .request_while(package, body, OFFER_LIMIT, TICK, there)
-            {
+                .request_while(package, body, OFFER_LIMIT, TICK, there);
+            self.set_shown(package, request, false);
+            match answer {
                 Ok(o) => return Ok(usize::from(o.choice).checked_sub(1)),
                 // Moved, or behind another window: shown again in its new
                 // place. A withdrawn one has none.

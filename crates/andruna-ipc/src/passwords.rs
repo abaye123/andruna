@@ -27,7 +27,7 @@
 //! A rect is `i32 left, top, right, bottom` in pixels of the app's window.
 //! Responses: `0x81` Done, `0x82` State (u8 enabled, u8 may save, u32
 //! count), `0x83` Filled (secret user name, secret password), `0x84` Closed
-//! (u8 whether the user closed the offer).
+//! (u8 whether the user closed the offer), `0x85` NotShown.
 
 use std::fmt;
 
@@ -45,6 +45,7 @@ mod op {
     pub const STATE_REPLY: u8 = 0x82;
     pub const FILLED: u8 = 0x83;
     pub const CLOSED: u8 = 0x84;
+    pub const NOT_SHOWN: u8 = 0x85;
 }
 
 /// Where the offer goes, in pixels of the app's window.
@@ -69,7 +70,8 @@ pub enum Request {
     Offer { request: u32, at: Rect, rtl: bool },
     /// The field moved. [`Response::Done`].
     Place { request: u32, at: Rect },
-    /// The field is left, or the form ended. [`Response::Done`].
+    /// The field is left, the app was touched beside the list, or the form
+    /// ended. [`Response::Done`], or [`Response::NotShown`].
     Withdraw { request: u32 },
     /// A sign-in form ended with these values. sysd asks the user when they
     /// are new; answered before the user does. [`Response::Done`].
@@ -98,6 +100,9 @@ pub enum Response {
     Closed {
         by_user: bool,
     },
+    /// The withdrawn offer stood, but the user did not see it: its app was
+    /// not in front.
+    NotShown,
 }
 
 impl fmt::Debug for Response {
@@ -111,6 +116,7 @@ impl fmt::Debug for Response {
                 .finish_non_exhaustive(),
             Self::Filled { .. } => f.write_str("Filled(<redacted>)"),
             Self::Closed { by_user } => f.debug_struct("Closed").field("by_user", by_user).finish(),
+            Self::NotShown => f.write_str("NotShown"),
         }
     }
 }
@@ -270,6 +276,7 @@ impl Response {
                 w.u8(op::CLOSED);
                 w.u8(u8::from(*by_user));
             }
+            Self::NotShown => w.u8(op::NOT_SHOWN),
         }
         Secret::new(w.0)
     }
@@ -288,6 +295,7 @@ impl Response {
                 password: r.secret()?,
             },
             op::CLOSED => Self::Closed { by_user: r.bool()? },
+            op::NOT_SHOWN => Self::NotShown,
             k => return Err(DecodeError::UnknownKind(u16::from(k))),
         };
         r.end()?;

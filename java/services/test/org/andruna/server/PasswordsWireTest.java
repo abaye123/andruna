@@ -68,6 +68,8 @@ public final class PasswordsWireTest {
         check(Arrays.equals(r.password, new byte[password.length]), "wiped");
         r = PasswordsWire.decodeResponse(g.get("response.closed"));
         check(r.kind == PasswordsWire.CLOSED && r.byUser, "response.closed");
+        r = PasswordsWire.decodeResponse(g.get("response.not_shown"));
+        check(r.kind == PasswordsWire.NOT_SHOWN, "response.not_shown");
 
         byte[] filled = g.get("response.filled");
         refused(Arrays.copyOf(filled, filled.length - 1), "a truncated response is refused");
