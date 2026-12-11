@@ -171,6 +171,15 @@ pub fn plan(start: &Start, layout: &Layout, system: Option<&SystemRoot>) -> Resu
         "ANDROID_I18N_ROOT=/apex/com.android.i18n".into(),
         format!("ANDROID_TZDATA_ROOT={TZDATA_APEX}"),
         format!("ANDROID_ICU_DATA={ICU_DATA}"),
+        // The rest of what Android's init gives every process
+        // (init.environ.rc): native code passes these to string functions
+        // without a check (issue 54).
+        "ANDROID_ASSETS=/system/app".into(),
+        "ANDROID_STORAGE=/storage".into(),
+        "EXTERNAL_STORAGE=/sdcard".into(),
+        "ASEC_MOUNTPOINT=/mnt/asec".into(),
+        "DOWNLOAD_CACHE=/data/cache".into(),
+        "ANDROID_BOOTLOGO=1".into(),
         format!("BOOTCLASSPATH={bcp}"),
         "HOME=/data/local/tmp".into(),
         "TMPDIR=/data/local/tmp".into(),
