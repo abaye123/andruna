@@ -206,6 +206,53 @@ fn install_as_client(
     }
 }
 
+/// How often the app is updated, each time to the whole set and back.
+const UPDATES: usize = 10;
+
+fn stop_and_wait(supervisor: &Arc<Supervisor>, package: &str) {
+    let end = Instant::now() + Duration::from_secs(30);
+    let _ = supervisor.stop(package);
+    while supervisor.host_pid(package).is_some() {
+        assert!(Instant::now() < end, "{package} does not stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Fails at once when the system server refused the app's start in `log`,
+/// with its error and the access its code files have now.
+fn assert_not_refused(log: &str, package: &str, store: &andruna_pkg::store::Store, what: &str) {
+    let refused = format!("event=launch_failed package={package} ");
+    if !log.contains(&refused) {
+        return;
+    }
+    let dir = store.app_dir(package);
+    println!("{what}: access of {}:", dir.display());
+    let files = andruna_pkg::tree::files(&dir).unwrap_or_default();
+    for f in std::iter::once(PathBuf::new()).chain(files) {
+        match andruna_sysd::appcontainer::entry_security(&dir.join(&f)) {
+            Ok(Some(e)) => {
+                println!(
+                    "  {} denied {} protected {}",
+                    f.display(),
+                    e.denied,
+                    e.protected
+                );
+                for a in &e.allowed {
+                    let (sid, mask) = (a.sid.to_string_sid(), a.mask);
+                    println!("    {sid} {mask:#x} flags {:#x}", a.flags);
+                }
+            }
+            Ok(None) => println!("  {} is gone", f.display()),
+            Err(e) => println!("  {}: {e}", f.display()),
+        }
+    }
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains(&refused) || l.contains("Permission denied"))
+        .collect();
+    panic!("{what}: the start was refused: {lines:#?}");
+}
+
 #[test]
 fn native_libraries_jni_and_native_activity() {
     let Some((art, _)) = common::guest() else {
@@ -401,9 +448,37 @@ fn run_case(
     if case.set == Set::SplitAfterBase {
         // Part of the app only, as earlier releases installed it: its
         // library is not there. Then the whole set, over it.
-        let from = log_len(log_file);
         install_as_client(&store, &supervisor, &apks[..1]);
         assert_eq!(store.get(case.package).expect("installed").abi, None);
+        // Each install over the last one is readable at once by the system
+        // server that runs: the app's process attaches. In the background,
+        // without a window.
+        for round in 0..UPDATES {
+            for set in [&apks[..], &apks[..1]] {
+                install_as_client(&store, &supervisor, set);
+                let from = log_len(log_file);
+                supervisor
+                    .start_background(case.package, "update")
+                    .expect("background start");
+                let end = Instant::now() + Duration::from_secs(60);
+                loop {
+                    let log = log_since(log_file, from);
+                    assert_not_refused(
+                        &log,
+                        case.package,
+                        &store,
+                        &format!("{name}: update {round} with {} APKs", set.len()),
+                    );
+                    if log.contains(&format!("event=app_attached package={} ", case.package)) {
+                        break;
+                    }
+                    assert!(Instant::now() < end, "update {round}: no process attached");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                stop_and_wait(&supervisor, case.package);
+            }
+        }
+        let from = log_len(log_file);
         supervisor.start(case.package).expect("start");
         let end = Instant::now() + Duration::from_secs(180);
         let failed = || {
@@ -415,10 +490,7 @@ fn run_case(
             std::thread::sleep(Duration::from_millis(200));
         }
         assert!(failed(), "the base APK alone has no native library");
-        let _ = supervisor.stop(case.package);
-        while supervisor.host_pid(case.package).is_some() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        stop_and_wait(&supervisor, case.package);
     }
     let t_install = Instant::now();
     install_as_client(&store, &supervisor, &apks);
@@ -518,6 +590,7 @@ fn run_case(
         if done {
             break;
         }
+        assert_not_refused(&log, case.package, &store, &name);
         assert!(
             !log.contains(&format!("event=app_crashed package={}", case.package)),
             "the app crashed; events {seen:#?}"

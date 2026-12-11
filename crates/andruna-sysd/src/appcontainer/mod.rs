@@ -335,6 +335,8 @@ const FULL_ACCESS: u32 = 0x001F_01FF;
 /// (an entry that does not apply to the directory itself).
 const INHERIT_BOTH: u8 = 0x3;
 const INHERIT_ONLY: u8 = 0x8;
+/// `INHERITED_ACE`: the entry came from the parent.
+const INHERITED: u8 = 0x10;
 /// `SYSTEM_MANDATORY_LABEL_NO_WRITE_UP`.
 const NO_WRITE_UP: u32 = 0x1;
 /// LocalSystem and the low mandatory level.
@@ -485,11 +487,17 @@ pub fn prepare_for_start(
                 Some(e) if e.reparse_point => continue 'dirs,
                 Some(e) if want.holds(&e) => {}
                 Some(_) => {
-                    win::inherit_from_parent(&path, LOW_LABEL_SDDL).map_err(access(&path))?;
+                    win::inherit_from_parent(&path, Some(LOW_LABEL_SDDL)).map_err(access(&path))?;
                     done.repaired.push(rel.clone());
                 }
             }
         }
+    }
+    // Expansion files an update by an earlier version left there.
+    let obb = andruna_pkg::store::obb_dir(&data, &sb.package);
+    let files = inherit_below(&obb, Some(LOW_LABEL_SDDL))?;
+    if files > 0 {
+        crate::info!("obb_access_repaired", package = sb.package, entries = files);
     }
     if !done.repaired.is_empty() {
         crate::info!(
@@ -509,7 +517,61 @@ pub fn prepare_dirs(layout: &Layout, sb: &Sandbox) -> Result<(), SandboxError> {
     let user = win::current_user_sid().map_err(SandboxError::Identity)?;
     let data = data_dir(layout, &sb.package);
     ensure_dir(&data, &data_dir_sddl(&user, &sb.sid))?;
-    ensure_dir(&app_dir(layout, &sb.package), &app_dir_sddl(&user, &sb.sid))
+    // An install moves the expansion files there.
+    let obb = andruna_pkg::store::obb_dir(&data, &sb.package);
+    inherit_below(&obb, Some(LOW_LABEL_SDDL))?;
+    let app = app_dir(layout, &sb.package);
+    ensure_dir(&app, &app_dir_sddl(&user, &sb.sid))?;
+    inherit_below(&app, None)?;
+    Ok(())
+}
+
+/// Makes every file and directory below `dir` that does not inherit its
+/// access inherit it (with the label in `label`, if any), and returns how
+/// many did not. A missing `dir` has none; a reparse point is neither
+/// followed nor changed.
+///
+/// A file keeps its access when it is moved, and an install moves the new
+/// files into the package's directory. Setting the directory's access then
+/// replaces what they brought along only where Windows can tell that it
+/// was inherited. Where it cannot (the files were written below a directory
+/// without the automatic inheritance flag, as the root of a formatted
+/// volume and many user profiles are), it makes that access the file's own
+/// and protects it: neither the app nor the system server could read an
+/// updated app, and whoever the volume's root names could.
+fn inherit_below(dir: &Path, label: Option<&str>) -> Result<usize, SandboxError> {
+    let access = |path: &Path| {
+        let path = path.to_path_buf();
+        move |e| SandboxError::Access { path, source: e }
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        r => r.map_err(access(dir))?,
+    };
+    let mut changed = 0;
+    for entry in entries {
+        let entry = entry.map_err(access(dir))?;
+        let path = entry.path();
+        let Some(e) = win::entry_security(&path).map_err(access(&path))? else {
+            continue; // Gone meanwhile.
+        };
+        if e.reparse_point {
+            continue;
+        }
+        let inherits = e.allowed.iter().any(|a| a.flags & INHERITED != 0);
+        if e.protected || !inherits {
+            match win::inherit_from_parent(&path, label) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                r => r.map_err(access(&path))?,
+            }
+            changed += 1;
+        }
+        // After its parent: it inherits what that has now.
+        if entry.file_type().map_err(access(&path))?.is_dir() {
+            changed += inherit_below(&path, label)?;
+        }
+    }
+    Ok(changed)
 }
 
 /// Lets every Andruna container read and execute `dir` and its contents
@@ -525,13 +587,25 @@ pub fn grant_runtime(dir: &Path) -> Result<(), SandboxError> {
 
 /// Lets the system server read and execute `dir` (a package's APK
 /// directory, as `/data/app/<package>` is readable by system_server on a
-/// device). Granting again is harmless.
+/// device). Granting again is harmless. Files an update by an earlier
+/// version left without the directory's access get it too
+/// ([`inherit_below`]): sysd calls this for every package when the system
+/// server starts, and before each start of an app.
 pub fn grant_system(dir: &Path) -> Result<(), SandboxError> {
     let cap = Capability::System.sid()?;
     win::add_ace(dir, &cap, READ_EXECUTE).map_err(|e| SandboxError::Access {
         path: dir.to_path_buf(),
         source: e,
-    })
+    })?;
+    let repaired = inherit_below(dir, None)?;
+    if repaired > 0 {
+        crate::info!(
+            "app_files_access_repaired",
+            dir = dir.display(),
+            entries = repaired
+        );
+    }
+    Ok(())
 }
 
 /// A capability in the container's token.

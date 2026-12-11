@@ -146,6 +146,9 @@ struct Player {
     // SEEK_CLOSEST: decoded sound and pictures before this time are dropped
     // (-1: none).
     int64_t dropBeforeUs = -1;
+    // The time of the first picture since the start or the last seek (-1:
+    // none yet). Without sound the clock goes back to it.
+    int64_t firstUs = -1;
     // The clock: media time `baseUs` at sound position `posBase` (when
     // anchored to the sound) or at monotonic time `wallBase`.
     bool anchored = false;
@@ -402,6 +405,15 @@ bool drainVideo(JNIEnv* env, Player* p) {
     if (!p->video.codec) return false;
     bool progress = false;
     while (true) {
+        if (p->playing && !p->audio.codec && !p->anchored && p->firstUs >= 0) {
+            // A seek to the sync sample before: what plays is from there on,
+            // as drainAudio does with sound.
+            if (p->firstUs < p->baseUs) {
+                p->baseUs = p->firstUs;
+                p->wallBase = nowUs();
+            }
+            p->anchored = true;
+        }
         if (p->held) {
             bool show = p->preroll || !p->playing ? p->preroll : p->frameUs <= clockUs(p) + kEarlyUs;
             if (!show) return progress;
@@ -454,6 +466,7 @@ bool drainVideo(JNIEnv* env, Player* p) {
             p->held = true;
             p->frameUs = cb.time_us;
             p->frameBytes = cb.bytes;
+            if (p->firstUs < 0) p->firstUs = cb.time_us;
         }
     }
 }
@@ -474,6 +487,7 @@ void doSeek(Player* p, std::unique_lock<std::mutex>& g, int64_t us) {
         if (p->playing) andruna_audio_start(p->out);
     }
     p->anchored = false;
+    p->firstUs = -1;
     p->baseUs = us;
     p->wallBase = nowUs();
     p->completed = false;
@@ -647,6 +661,7 @@ void reset(JNIEnv* env, jobject thiz) {
     p->prepared = p->playing = p->looping = p->completed = p->failed = false;
     p->seekPending = p->anchored = p->firstShown = p->preroll = false;
     p->baseUs = 0;
+    p->firstUs = -1;
     p->left = p->right = 1.0f;
     p->dropBeforeUs = -1;
     p->seekMode = 0;

@@ -271,13 +271,6 @@ fn setup_with(name: &str, window_owner: Option<&str>) -> Option<Setup> {
     let layout = Layout::new(root.clone());
     let mut config = common::host_config(&root, &art, true)?;
     common::stage_graphics(&system, &config.exe);
-    // The GNU builds open WebView2's loader beside the executable, where
-    // the installer puts it (andruna-webview's build script copies it
-    // beside the built one); the MSVC builds link it statically.
-    let loader = app.with_file_name("WebView2Loader.dll");
-    if loader.is_file() {
-        std::fs::copy(&loader, config.exe.with_file_name("WebView2Loader.dll")).unwrap();
-    }
     if !config
         .exe
         .with_file_name("gles")
