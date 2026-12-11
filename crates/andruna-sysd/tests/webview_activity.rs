@@ -260,8 +260,13 @@ fn setup_with(name: &str, window_owner: Option<&str>) -> Option<Setup> {
         )
         .unwrap();
     }
-    let _ = andruna_sysd::log::init(&root, "sysd");
-    let log = SYSD_LOG.get_or_init(|| root.join("sysd.log")).clone();
+    // Set up and noted in one step: another test may do the same now.
+    let log = SYSD_LOG
+        .get_or_init(|| {
+            let _ = andruna_sysd::log::init(&root, "sysd");
+            root.join("sysd.log")
+        })
+        .clone();
     eprintln!("log: {}", log.display());
     let layout = Layout::new(root.clone());
     let mut config = common::host_config(&root, &art, true)?;
