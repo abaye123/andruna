@@ -210,6 +210,12 @@ access and the channel to sysd in
 
 - Google account master tokens and other credentials live only in sysd,
   encrypted with DPAPI. Apps receive scoped tokens through `AccountManager`.
+- **Saved passwords** ([ADR 0208](../decisions/0208-saved-passwords.md)) are
+  in one file of sysd, encrypted with DPAPI, each bound to a package and
+  its signing certificates. The app gets one after the user's choice in a
+  list the manager draws and, where it is set up, Windows Hello. Windows
+  Hello is a question here and not the key of the file: a program running
+  as the same user can decrypt it.
 - No secret is passed on a command line or in an environment variable.
 - **Android Keystore** ([ADR 0091](../decisions/0091-android-keystore-backed-by-the-tpm.md)):
   served by sysd (`andruna-keystore`) behind the system server's
