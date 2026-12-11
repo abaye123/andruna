@@ -41,4 +41,4 @@ pub use proto::{
     RunState, RunningApp, SavePasswordDialog, SavedSignIn, SignInOfferDialog, Status,
     TaskWindowState, WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
-pub use sys::Sid;
+pub use sys::{Sid, process_is_app_container};

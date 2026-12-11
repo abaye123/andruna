@@ -191,6 +191,13 @@ impl PasswordStore {
 
     fn save(&self, p: &Passwords) -> io::Result<()> {
         let plain = encode(p);
+        // What would not be read back is not written: the next start would
+        // move the whole file aside, with every app's sign-ins.
+        match decode(plain.expose()) {
+            Ok(back) if back == *p => {}
+            Ok(_) => return Err(unreadable("it would read back as something else")),
+            Err(reason) => return Err(unreadable(reason)),
+        }
         let blob = crate::sys::dpapi_protect(plain.expose(), ENTROPY)?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -205,6 +212,10 @@ impl PasswordStore {
         }
         std::fs::rename(&tmp, &self.path)
     }
+}
+
+fn unreadable(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
 fn u32_to(out: &mut Vec<u8>, v: usize) {
@@ -482,6 +493,41 @@ mod tests {
         drop(open);
         add(&s, "second").unwrap();
         assert_eq!(PasswordStore::new(&d).read(|p| p.sign_ins.len()), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Nothing is written that the next start could not read: it would
+    /// take every app's sign-ins with it.
+    #[test]
+    fn what_would_not_be_read_back_is_not_written() {
+        let d = dir("too-long");
+        let s = PasswordStore::new(&d);
+        add(&s, USER).unwrap();
+        let before = std::fs::read(s.path()).unwrap();
+        let long = "x".repeat(MAX_SECRET + 1);
+        let label = App {
+            label: long.clone(),
+            ..app("com.example.b")
+        };
+        let signer = App {
+            signers: vec![long.clone()],
+            ..app("com.example.b")
+        };
+        for a in [label, signer, app(&long)] {
+            let e = s
+                .with(|p| {
+                    let id = p.new_id();
+                    p.never.push((id, a.clone()));
+                    ((), true)
+                })
+                .unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        }
+        assert!(add(&s, &long).is_err());
+        assert_eq!(std::fs::read(s.path()).unwrap(), before);
+        assert_eq!(s.read(|p| (p.sign_ins.len(), p.never.len())), (1, 0));
+        assert_eq!(PasswordStore::new(&d).read(|p| p.sign_ins.len()), 1);
+        assert!(aside(&d).is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

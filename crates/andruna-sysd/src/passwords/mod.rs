@@ -61,6 +61,10 @@ const MAX_OFFERED: usize = 100;
 const MAX_USER: usize = 1024;
 const MAX_PASSWORD: usize = 4096;
 
+/// The most characters of an app's name that are kept and shown: the app
+/// writes its name, in any length.
+const MAX_LABEL: usize = 200;
+
 /// What the service needs of the rest of sysd.
 #[allow(clippy::type_complexity)] // Each is one function, said here.
 pub struct Hooks {
@@ -148,6 +152,26 @@ fn clean_user(user: &Secret) -> Option<Secret> {
 
 fn valid_password(p: &Secret) -> bool {
     !p.is_empty() && p.len() <= MAX_PASSWORD && std::str::from_utf8(p.expose()).is_ok()
+}
+
+/// An app's name as it is kept and shown beside a sign-in: short, and
+/// without characters that break the line or turn the text around it.
+pub fn clean_label(label: &str, package: &str) -> String {
+    let turns = |c: char| {
+        matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    };
+    let clean = |s: &str| -> String {
+        let s: String = s
+            .chars()
+            .filter(|c| !turns(*c))
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(MAX_LABEL)
+            .collect();
+        s.trim().to_string()
+    };
+    let l = clean(label);
+    if l.is_empty() { clean(package) } else { l }
 }
 
 fn text_of(s: &Secret) -> String {
@@ -289,6 +313,10 @@ impl PasswordService {
         }
     }
 
+    fn label(&self, package: &str) -> String {
+        clean_label(&(self.hooks.label)(package), package)
+    }
+
     fn end_offer(&self, package: &str, request: u32) {
         {
             let mut s = self.state();
@@ -391,7 +419,11 @@ impl PasswordService {
         let chosen = self.ask(package, request, rtl, users);
         self.end_offer(package, request);
         let id = match chosen {
-            Ok(Some(i)) => ids[i],
+            Ok(Some(i)) => match ids.get(i) {
+                Some(id) => *id,
+                // Not possible: the dialog takes no such answer.
+                None => return Response::Closed { by_user: false },
+            },
             Ok(None) => return Response::Closed { by_user: true },
             Err(()) => return Response::Closed { by_user: false },
         };
@@ -470,7 +502,7 @@ impl PasswordService {
         if self.hello.not_set_up() {
             return true;
         }
-        let label = (self.hooks.label)(package);
+        let label = self.label(package);
         let message = crate::l10n::text(
             crate::l10n::Lang::current(),
             "password_verify_fill",
@@ -526,7 +558,7 @@ impl PasswordService {
         let me = self.clone();
         let app = App {
             package: package.to_string(),
-            label: (self.hooks.label)(package),
+            label: self.label(package),
             signers: signers.to_vec(),
         };
         let spawned = std::thread::Builder::new()
@@ -747,7 +779,8 @@ impl PasswordService {
                 Some(_) => PasswordApp::OtherSigner,
             };
             let (label, icon_png) = if app == PasswordApp::Installed {
-                describe(&a.package, locale)
+                let (label, icon) = describe(&a.package, locale);
+                (clean_label(&label, &a.package), icon)
             } else {
                 (a.label.clone(), String::new())
             };

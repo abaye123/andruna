@@ -23,6 +23,8 @@ struct World {
     answer: AtomicU8,
     /// How often Windows Hello was asked.
     asked: AtomicU32,
+    /// What every package calls itself, with its package name after it.
+    label: Mutex<String>,
     /// Packages: uid and signers.
     installed: Mutex<HashMap<String, (u32, Vec<String>)>>,
     /// (package, the certificate it was rotated from).
@@ -77,6 +79,7 @@ fn bench(name: &str, availability: u8) -> Bench {
         availability: AtomicU8::new(availability),
         answer: AtomicU8::new(hello::VERIFIED),
         asked: AtomicU32::new(0),
+        label: Mutex::new("Label of ".into()),
         installed: Mutex::new(HashMap::from([
             (APP.to_string(), (10_001, vec!["a".to_string()])),
             (OTHER.to_string(), (10_002, vec!["a".to_string()])),
@@ -97,7 +100,8 @@ fn bench(name: &str, availability: u8) -> Bench {
         keystore,
         Box::new(|_| Some(0x1234)),
     );
-    let (w1, w2, w3, w4, w5, w6) = (
+    let (w1, w2, w3, w4, w5, w6, w7) = (
+        w.clone(),
         w.clone(),
         w.clone(),
         w.clone(),
@@ -118,7 +122,7 @@ fn bench(name: &str, availability: u8) -> Bench {
                 .iter()
                 .any(|(q, s)| q == p && [s.clone()] == old)
         }),
-        label: Box::new(|p| format!("Label of {p}")),
+        label: Box::new(move |p| format!("{}{p}", w7.label.lock().unwrap())),
         place: Box::new(move |_, at, _| {
             w3.in_front
                 .load(Ordering::SeqCst)
@@ -474,6 +478,57 @@ fn a_sign_in_belongs_to_one_app() {
     let o = entry();
     assert_eq!(o.app, PasswordApp::Installed);
     assert_eq!(o.label, format!("Named {APP}"));
+}
+
+/// An app writes its own name, in any length: what is kept of it does not
+/// make the file unreadable, and what is shown does not turn the text.
+#[test]
+fn an_app_with_a_huge_name_costs_no_sign_in() {
+    let b = bench("label", hello::NOT_CONFIGURED);
+    b.save(USER, PASSWORD, choice::PASSWORD_SAVE);
+    *b.w.label.lock().unwrap() = format!("\u{202E}a\n{}", "\u{05D0}".repeat(200_000));
+    b.save("second", PASSWORD, choice::PASSWORD_SAVE);
+    let r = Request::Save {
+        user: Secret::from(USER),
+        password: Secret::from(PASSWORD),
+    };
+    assert_eq!(b.call(10_002, OTHER, &r), Ok(Response::Done));
+    let d = b.next().unwrap();
+    b.dialogs
+        .finish(MANAGER, d.id, choice::PASSWORD_NEVER)
+        .unwrap();
+    let t = Instant::now();
+    while b.s.store.read(|p| p.never.is_empty()) {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(10));
+    }
+    // As the next start reads it.
+    let p = PasswordStore::new(&b.dir).read(Passwords::clone);
+    assert_eq!((p.sign_ins.len(), p.never.len()), (2, 1));
+    for l in [&p.sign_ins[1].app.label, &p.never[0].1.label] {
+        assert!(l.starts_with("a \u{05D0}"), "{l}");
+        assert!(l.chars().count() <= MAX_LABEL);
+    }
+    assert_eq!(
+        clean_label("\u{202E}\u{2066} \n", "com.example"),
+        "com.example"
+    );
+    assert_eq!(clean_label("Bank", "com.example"), "Bank");
+}
+
+/// The choice is one of the names in the list, or the manager is refused.
+#[test]
+fn a_choice_beyond_the_list_is_refused() {
+    let b = bench("beyond", hello::NOT_CONFIGURED);
+    b.save(USER, PASSWORD, choice::PASSWORD_SAVE);
+    let o = b.offer(1);
+    let d = b.next().unwrap();
+    for i in [1, 2, 500] {
+        assert!(b.dialogs.finish(MANAGER, d.id, choice::sign_in(i)).is_err());
+    }
+    assert!(b.dialogs.finish(MANAGER, d.id, u16::MAX).is_err());
+    b.dialogs.finish(MANAGER, d.id, choice::sign_in(0)).unwrap();
+    assert_eq!(filled(o), the_password());
 }
 
 #[test]
