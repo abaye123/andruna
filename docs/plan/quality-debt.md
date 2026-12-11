@@ -708,13 +708,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   by Android's LRU and memory rules. A process whose last activity
   finished loses its window and is treated the same way. Opening the app while such a
   process runs stops it and starts a new one with the window (the window
-  channel is passed at process start), so what ran in it ends. The
-  broadcast thread waits up to 30 s for the process, holding later
-  broadcasts back (Android queues them per process). The first implicit
-  broadcast parses every installed APK. Broadcast delivery groups and
-  options are not kept. Proper: a cached process state with memory
-  pressure from sysd, a task window given to a running process, per
-  process queues. (Broadcasts, BackgroundProcesses,
+  channel is passed at process start), so what ran in it ends. Of the
+  broadcast options only "replace pending" and "most recent" are used, not
+  the merged policy or the foreground queue. Proper: a cached process state
+  with memory pressure from sysd, a task window given to a running process.
+  (Broadcasts, BackgroundProcesses,
   crates/andruna-sysd/src/supervisor.rs)
 - **Alarms only while the system server runs** - no wakeup of a sleeping
   PC, no persistence across a sysd restart (sysd also stops 45 s after
@@ -915,12 +913,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `BIND_AUTO_CREATE` have no effect (no process priorities); a
   foreground service is an ordinary started one; Android's background
   start restrictions (`startService` from an app in the background,
-  API 26) are not applied; a client is not told when a service it
-  waits for is dropped because its process did not start; a service
-  whose process ends is not restarted for its `BIND_AUTO_CREATE`
-  clients (their connections are dropped; the client only sees its
-  binder die), and a start sysd refuses is only seen when the 30 s wait
-  ends. Proper:
+  API 26) are not applied. Proper:
   process states from the services' clients, isolated service
   processes, the background start rules. (AppServices,
   p6-services-missing-calls)

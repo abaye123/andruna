@@ -38,9 +38,9 @@ final class Launches<L> {
         notifyAll();
     }
 
-    /** The process of {@code seq} ended, or never attaches. */
-    synchronized void drop(long seq) {
-        mEntries.remove(seq);
+    /** The process of {@code seq} ended. Whether it had not attached. */
+    synchronized boolean drop(long seq) {
+        return mEntries.remove(seq) != null;
     }
 
     synchronized void dropIf(Predicate<L> p) {

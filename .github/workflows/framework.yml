@@ -389,6 +389,21 @@ jobs:
             Where-Object FullName -like "*exit*" | Copy-Item -Destination out/tasks/exits
           if ($code -ne 0) { throw "exit records test failed" }
 
+      # Services, broadcasts and windows across app processes (ADR 0187).
+      - name: App processes
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force out/tasks/processes | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test app_processes -- --nocapture *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/tasks/processes/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -like "*sysd-processes*" | Copy-Item -Destination out/tasks/processes
+          if ($code -ne 0) { throw "app processes test failed" }
+
       # The system server's first start with every test APK installed: its
       # control lines about them are larger than the control pipe's buffer.
       - name: Many packages

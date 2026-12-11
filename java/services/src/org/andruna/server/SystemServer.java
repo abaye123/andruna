@@ -145,6 +145,14 @@ public final class SystemServer {
                 new SettingsProvider(control, androidIds));
         AppServices appServices = new AppServices(packages);
         am.setAppServices(appServices);
+        // Which packages' manifest receivers take which broadcasts, kept
+        // across runs in the system server's data (ADR 0187).
+        am.broadcasts().setIndexFile(new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "receivers.txt"));
+        control.setPackageFilesListener(pkg -> {
+            packages.forget(pkg);
+            am.broadcasts().packageFilesChanged(pkg);
+        });
         // Why app processes ended, kept across runs in the system server's
         // data, forgotten when the package is uninstalled (ADR 0187).
         ExitRecords exits = new ExitRecords(new java.io.File(
@@ -152,6 +160,18 @@ public final class SystemServer {
                 am::importanceOf);
         am.setExitRecords(exits);
         control.setExitRecords(exits);
+        control.setProcessListener(new Control.ProcessListener() {
+            @Override
+            public void onProcessExit(String packageName, int pid, String cause,
+                    boolean attached) {
+                am.processExited(packageName, pid, cause, attached);
+            }
+
+            @Override
+            public void onStartFailed(String packageName, String reason) {
+                am.startFailed(packageName, reason);
+            }
+        });
         control.addRemovalListener(pkg -> java.util.Map.of("exits", exits.forgetPackage(pkg)));
         // ACTION_PACKAGE_CHANGED, and the end of a changed package's process.
         EnabledSettings enabled = pm.enabledSettings();
@@ -166,7 +186,7 @@ public final class SystemServer {
                     java.util.Collection<String> onlyPackages) {
                 am.broadcasts().send(intent, null, null, 0, null, null, null, false,
                         Process.SYSTEM_UID, Packages.FRAMEWORK, onlyPackages,
-                        Integer.MAX_VALUE);
+                        Integer.MAX_VALUE, null);
             }
         });
         control.addRemovalListener(pkg -> {

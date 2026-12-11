@@ -638,6 +638,7 @@ impl Supervisor {
                             package = package,
                             error = e.message
                         );
+                        sup.tell_start_failed(&package, &e);
                     }
                 });
         }));
@@ -670,6 +671,7 @@ impl Supervisor {
                                     reason = reason,
                                     error = e.message
                                 );
+                                sup.tell_start_failed(&package, &e);
                             }
                         }
                         framework::ProcessRequest::Kill { .. } => {
@@ -1839,6 +1841,18 @@ impl Supervisor {
             true,
         );
         self.start_with(package, None, true)
+    }
+
+    /// Tells the system server that a process it asked for does not come,
+    /// so that what waits for it goes on.
+    fn tell_start_failed(&self, package: &str, e: &Failure) {
+        let Some(fw) = self.framework() else { return };
+        let server = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(s) = server
+            && let Err(err) = s.start_failed(package, &e.message)
+        {
+            warn!("start_failed_not_told", package = package, error = err);
+        }
     }
 
     /// The process `pid` of `package`, which the system server wants ended,

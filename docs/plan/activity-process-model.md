@@ -777,6 +777,37 @@ Findings and corrections:
   "App services without process priorities" the dropped clients, the
   restarts and the refused starts.
 
+**Built.** Findings and corrections:
+
+- **Two processes start at a time for broadcasts** (`BroadcastQueues`,
+  `MAX_STARTS`), as a start costs a processor and memory on every PC: a
+  broadcast to twenty apps that do not run does not start twenty at once.
+  A process that runs never waits for one that starts.
+- **The order within a process is the order of sending.** A replaced
+  broadcast (`FLAG_RECEIVER_REPLACE_PENDING`) keeps the place of the one it
+  replaces; one that a receiver already works on is not replaced. The
+  merged delivery policy and the foreground queue stay unused.
+- **The receiver index is a file** (`data/system/receivers.txt`): per
+  package the stamp of its installed files and the actions its receivers
+  name. It only says who may have a receiver; who gets the broadcast is
+  still decided from the package.
+- **A service comes back 1 s after its process ended**, then after twice as
+  long each time, until it ran for 60 s. A package whose process crashed
+  twice within a minute is not started again for its services. Which end
+  it was comes from `process-exit`: after a crash, an exit of its own or an
+  end from outside a sticky service comes back, and one with a
+  `BIND_AUTO_CREATE` client too; after the user closed the window only the
+  clients of other packages bring it back; after a stop nothing does, and
+  its clients hear `onBindingDied`.
+- **A refused start is heard by everything that waits for the process**: the
+  service's clients, the broadcast's next receiver and a job. The line is
+  sent for `start-process` and for a `start` of the system server's own.
+- **Foreground services keep their rules for stage 8**: the 30 s in which
+  `startForeground` has to come and the type it declares do not change what
+  happens to the process before that stage.
+- **Provider processes are in ADR 0196**, with the grants of single
+  addresses they need.
+
 ### Stage 8: Process states, cache and memory
 
 - Files: new `ProcessRecord.java`, `ProcessRanking.java` and tests; AMS,

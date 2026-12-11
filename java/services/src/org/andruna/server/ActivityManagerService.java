@@ -95,6 +95,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final Map<String, Broadcasts.Proc> mBound = new HashMap<>();
     /** Packages whose process sysd was asked to start without a window. */
     private final java.util.Set<String> mStarting = new java.util.HashSet<>();
+    /** How many starts of each package's process failed; with mBound held. */
+    private final Map<String, Integer> mStartFailures = new HashMap<>();
     /** Waits for the processes of services that are brought up. */
     private final java.util.concurrent.ExecutorService mServiceStarts =
             java.util.concurrent.Executors.newCachedThreadPool(r -> {
@@ -152,6 +154,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             public java.util.List<Broadcasts.Proc> all() {
                 synchronized (mProcs) {
                     return new java.util.ArrayList<>(mProcs.values());
+                }
+            }
+
+            @Override
+            public Broadcasts.Proc bound(String packageName) {
+                synchronized (mBound) {
+                    return mBound.get(packageName);
                 }
             }
 
@@ -340,7 +349,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * The process of {@code pkg}, bound and ready for receivers and
      * services: the running one, else one sysd starts without a window for
      * {@code reason} ({@code start-process}, ADR 0104), waiting at most
-     * {@code timeoutMs} for it to attach. Null when it did not come.
+     * {@code timeoutMs} for it to attach. Null when it did not come; at once
+     * when sysd refuses the start or the process ends before it attaches
+     * ({@link #startFailed}).
      */
     Broadcasts.Proc startProcess(String pkg, String reason, long timeoutMs) {
         long end = System.currentTimeMillis() + timeoutMs;
@@ -349,12 +360,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             if (p != null) {
                 return p;
             }
+            int failures = mStartFailures.getOrDefault(pkg, 0);
             if (mStarting.add(pkg)) {
                 Slog.i(TAG, "starting the process of " + pkg + " for a " + reason);
                 Control.reply("start-process " + pkg + " " + reason);
             }
             try {
                 while ((p = mBound.get(pkg)) == null) {
+                    if (mStartFailures.getOrDefault(pkg, 0) != failures) {
+                        return null;
+                    }
                     long left = end - System.currentTimeMillis();
                     if (left <= 0) {
                         Slog.w(TAG, "the process of " + pkg + " did not start in " + timeoutMs
@@ -372,6 +387,40 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             } finally {
                 mStarting.remove(pkg);
             }
+        }
+    }
+
+    /**
+     * The process of {@code pkg} that was asked for does not come:
+     * {@code start-failed} from sysd, or it ended before it attached. Who
+     * waits for it goes on now, and an activity that waited for it is
+     * forgotten.
+     */
+    void startFailed(String pkg, String reason) {
+        Slog.w(TAG, "the process of " + pkg + " did not start: " + reason);
+        synchronized (mPendingStarts) {
+            mPendingStarts.remove(pkg);
+        }
+        synchronized (mBound) {
+            mStartFailures.merge(pkg, 1, Integer::sum);
+            mBound.notifyAll();
+        }
+    }
+
+    /**
+     * sysd's {@code process-exit}: what {@code cause} means for the
+     * services of the process; {@code attached} is false for one that ended
+     * before it attached.
+     */
+    void processExited(String pkg, int pid, String cause, boolean attached) {
+        if (!attached) {
+            if (cause.equals("replaced")) {
+                // One with a window is started in its place.
+                return;
+            }
+            startFailed(pkg, "it ended before it attached (" + cause + ")");
+        } else if (mAppServices != null) {
+            mAppServices.exited(pkg, pid, cause);
         }
     }
 
@@ -441,7 +490,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void sendConnectivityBroadcast(Intent intent) {
         mBroadcasts.addSticky(intent);
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
-                android.os.Process.SYSTEM_UID, "android", null, android.os.Build.VERSION_CODES.M);
+                android.os.Process.SYSTEM_UID, "android", null, android.os.Build.VERSION_CODES.M,
+                null);
     }
 
     public void sendSystemBroadcast(Intent intent) {
@@ -512,7 +562,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         long ident = Binder.clearCallingIdentity();
         try {
             return mBroadcasts.send(intent, resolvedType, resultTo, resultCode, resultData, map,
-                    requiredPermissions, serialized, uid, sender);
+                    requiredPermissions, serialized, uid, sender, null, Integer.MAX_VALUE,
+                    android.app.BroadcastOptions.fromBundleNullable(options));
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -600,6 +651,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                         : l.activity == null ? "it has no launcher activity"
                         : "it has no activity " + l.activity;
                 Control.reply("failed " + l.packageName + " " + why);
+                startFailed(l.packageName, why);
                 return;
             }
             Control.reply("attached " + l.packageName + " " + pid + " " + startSeq);
@@ -957,6 +1009,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     public void setAppServices(AppServices services) {
         mAppServices = services;
+        services.setProcessStarter(pkg -> ensureServiceProcess(pkg, "service"));
     }
 
     @Override
@@ -1180,7 +1233,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     @Override
     public void serviceDoneExecuting(IBinder token, int type, int startId, int res) {
-        // The app finished a service callback; there is no ANR timer to stop.
+        // There is no ANR timer to stop; what onStartCommand returned says
+        // whether the service comes back after its process ended.
+        if (type == android.app.ActivityThread.SERVICE_DONE_EXECUTING_START
+                && mAppServices != null) {
+            mAppServices.startDone(token, startId, res);
+        }
     }
 
     @Override
