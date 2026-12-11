@@ -25,7 +25,9 @@
 //! `getLastKnownLocation`; it never asks Windows for a position for that.
 //!
 //! The manual locations are kept in `system\locations.tsv` under sysd's
-//! root.
+//! root, and beside them, in `location-uses.tsv`, whether each app was seen
+//! to ask itself or through microG: the picker says which places reach it
+//! (ADR 0145).
 
 use std::collections::HashMap;
 use std::io;
@@ -34,7 +36,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use andruna_ipc::broker::{Fix, LocationAnswer, LocationMode, fix_source};
-use andruna_ipc::{ManualLocation, WindowsLocation};
+use andruna_ipc::{LocationUses, ManualLocation, WindowsLocation};
 
 use crate::file_writer::writer;
 use crate::{info, warn};
@@ -235,6 +237,36 @@ impl ManualStore {
     }
 }
 
+/// How each package was seen to ask for its location.
+struct UseStore {
+    file: PathBuf,
+    entries: HashMap<String, LocationUses>,
+}
+
+impl UseStore {
+    fn open(file: PathBuf) -> Self {
+        let text = writer().load(&file).unwrap_or_default();
+        let entries = text
+            .lines()
+            .filter_map(|l| {
+                let (package, uses) = l.split_once('\t')?;
+                Some((package.to_string(), LocationUses(uses.parse().ok()?)))
+            })
+            .collect();
+        Self { file, entries }
+    }
+
+    fn save(&self) {
+        let mut lines: Vec<String> = self
+            .entries
+            .iter()
+            .map(|(p, u)| format!("{p}\t{}\n", u.0))
+            .collect();
+        lines.sort();
+        writer().keep(&self.file, lines.concat());
+    }
+}
+
 struct Cached<T> {
     value: T,
     at: Instant,
@@ -244,6 +276,7 @@ struct Cached<T> {
 pub struct LocationService {
     source: Box<dyn Source>,
     manual: Mutex<ManualStore>,
+    uses: Mutex<UseStore>,
     last: Mutex<Option<Position>>,
     fudger: Mutex<Option<Fudger>>,
     status: Mutex<Option<Cached<(bool, bool)>>>,
@@ -284,6 +317,9 @@ impl LocationService {
         Self {
             source,
             manual: Mutex::new(ManualStore::open(root.join("system").join("locations.tsv"))),
+            uses: Mutex::new(UseStore::open(
+                root.join("system").join("location-uses.tsv"),
+            )),
             last: Mutex::new(None),
             fudger: Mutex::new(None),
             status: Mutex::new(None),
@@ -407,6 +443,32 @@ impl LocationService {
             .unwrap_or_else(|e| e.into_inner())
             .for_package(package)
             .cloned()
+    }
+
+    /// `package` asked for its location this way. Written only when it is
+    /// the first time.
+    pub fn note_use(&self, package: &str, how: LocationUses) {
+        let mut u = self.uses.lock().unwrap_or_else(|e| e.into_inner());
+        let was = u.entries.get(package).copied().unwrap_or_default();
+        if was.contains(how) {
+            return;
+        }
+        u.entries.insert(package.to_string(), was.with(how));
+        u.save();
+    }
+
+    /// The ways `package` was seen to ask for its location.
+    pub fn uses(&self, package: &str) -> LocationUses {
+        let u = self.uses.lock().unwrap_or_else(|e| e.into_inner());
+        u.entries.get(package).copied().unwrap_or_default()
+    }
+
+    /// The package's data was cleared, or it was uninstalled.
+    pub fn forget_uses(&self, package: &str) {
+        let mut u = self.uses.lock().unwrap_or_else(|e| e.into_inner());
+        if u.entries.remove(package).is_some() {
+            u.save();
+        }
     }
 
     /// The locations chosen for `package` itself and for all apps.
@@ -991,6 +1053,28 @@ mod tests {
             label: String::new(),
         };
         assert!(s.set_manual("a.b", Some(bad)).is_err());
+    }
+
+    #[test]
+    fn the_ways_an_app_asks_are_remembered() {
+        let (s, _) = service(None, false, false);
+        assert_eq!(s.uses("a.b"), LocationUses::default());
+        s.note_use("a.b", LocationUses::MICROG);
+        s.note_use("a.b", LocationUses::MICROG);
+        assert_eq!(s.uses("a.b"), LocationUses::MICROG);
+        s.note_use("a.b", LocationUses::DIRECT);
+        s.note_use("c.d", LocationUses::DIRECT);
+        let both = LocationUses::DIRECT.with(LocationUses::MICROG);
+        assert_eq!(s.uses("a.b"), both);
+        assert!(writer().flush_files(FOREVER).is_empty());
+        let file = s.uses.lock().unwrap().file.clone();
+        assert_eq!(UseStore::open(file.clone()).entries["a.b"], both);
+        s.forget_uses("a.b");
+        assert_eq!(s.uses("a.b"), LocationUses::default());
+        assert!(writer().flush_files(FOREVER).is_empty());
+        let again = UseStore::open(file).entries;
+        assert_eq!(again.len(), 1);
+        assert_eq!(again["c.d"], LocationUses::DIRECT);
     }
 
     #[test]

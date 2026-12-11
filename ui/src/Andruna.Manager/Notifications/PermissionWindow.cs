@@ -161,13 +161,13 @@ internal sealed class PermissionWindow : Window
         // Screenshots of the picker (tests/Andruna.Manager.Tests/Screenshots.cs).
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_SNAPSHOT_PICKER")))
         {
-            area.Loaded += (_, _) => new LocationPickerWindow(prompt.Label, false, (_, _) => { }).Activate();
+            area.Loaded += (_, _) => new LocationPickerWindow(prompt.Label, Task.FromResult<LocationSettings?>(null), (_, _) => { }).Activate();
         }
 #endif
         choose.Click += (_, _) =>
         {
             choose.IsEnabled = false;
-            var picker = new LocationPickerWindow(prompt.Label.Length > 0 ? prompt.Label : prompt.Package, false, (l, allApps) =>
+            var picker = new LocationPickerWindow(prompt.Label.Length > 0 ? prompt.Label : prompt.Package, App.LocationSettingsAsync(prompt.Package), (l, allApps) =>
             {
                 choose.IsEnabled = true;
                 if (l is null)

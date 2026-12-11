@@ -1381,7 +1381,7 @@
     <value>בחירת מיקום...</value>
   </data>
   <data name="PermissionChosenLocation" xml:space="preserve">
-    <value>האפליקציה תקבל את המיקום הזה: &#x2068;{0}&#x2069;</value>
+    <value>המיקום שנבחר: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="LocationPickerTitle" xml:space="preserve">
     <value>בחירת מיקום</value>
@@ -1400,6 +1400,21 @@
   </data>
   <data name="LocationPickerForAllApps" xml:space="preserve">
     <value>עבור כל האפליקציות</value>
+  </data>
+  <data name="LocationReachUnknown" xml:space="preserve">
+    <value>אם האפליקציה הזאת מקבלת את המיקום דרך &#x2066;microG&#x2069;, מקום שנבחר רק עבורה עדיין לא מגיע אליה.</value>
+  </data>
+  <data name="LocationReachMicrog" xml:space="preserve">
+    <value>האפליקציה &#x2068;{0}&#x2069; מקבלת את המיקום דרך &#x2066;microG&#x2069;. מקום שנבחר רק עבורה עדיין לא מגיע אליה.</value>
+  </data>
+  <data name="LocationReachBoth" xml:space="preserve">
+    <value>האפליקציה &#x2068;{0}&#x2069; מקבלת את המיקום גם ישירות וגם דרך &#x2066;microG&#x2069;. מקום שנבחר רק עבורה פועל רק באופן חלקי: מה שמגיע דרך &#x2066;microG&#x2069; לא משתנה.</value>
+  </data>
+  <data name="LocationReachAll" xml:space="preserve">
+    <value>מקום עבור כל האפליקציות משנה את המיקום של כולן. ייתכן ש-&#x2066;microG&#x2069; תקבל אותו רק כשתופעל מחדש, למשל אחרי הפעלה מחדש של המחשב.</value>
+  </data>
+  <data name="LocationReachAllSatellite" xml:space="preserve">
+    <value>מקום עבור כל האפליקציות משנה את המיקום של כולן, אבל &#x2066;microG&#x2069; עדיין יכולה להשתמש במיקום האמיתי ממקלט הלוויין של המחשב.</value>
   </data>
   <data name="LocationPickerMap" xml:space="preserve">
     <value>מפה מפורטת</value>

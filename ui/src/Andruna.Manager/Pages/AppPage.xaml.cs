@@ -101,7 +101,7 @@ public sealed partial class AppPage : Page
     {
         var button = (Button)sender;
         button.IsEnabled = false;
-        var picker = new Notifications.LocationPickerWindow(Vm.Title, false, async (location, allApps) =>
+        var picker = new Notifications.LocationPickerWindow(Vm.Title, Vm.ReadLocationAsync(), async (location, allApps) =>
         {
             button.IsEnabled = true;
             if (location is not null)

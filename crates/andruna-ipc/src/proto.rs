@@ -42,7 +42,9 @@ pub use events::{
 pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 pub use install::{InstallProgress, InstallStage};
 pub use links::{AppLink, LinkApp, LinkState};
-pub use location::{MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation};
+pub use location::{
+    LocationUses, MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation,
+};
 pub use permissions::{PermissionSetting, PermissionState};
 pub use running::{RunState, RunningApp};
 
@@ -659,6 +661,8 @@ pub enum Response {
         app: Option<ManualLocation>,
         /// The location chosen for all apps.
         all: Option<ManualLocation>,
+        /// How the package was seen to ask for its location.
+        uses: LocationUses,
     },
     ManualLocationSet,
     /// The answer to [`Request::WaitTaskWindow`].
@@ -1653,12 +1657,14 @@ impl Response {
                 gnss,
                 app,
                 all,
+                uses,
             } => {
                 let mut w = Writer::new(kind::LOCATION_SETTINGS, id);
                 w.u8(windows.to_u8());
                 w.u8(u8::from(*gnss));
                 location::write_manual(&mut w, app.as_ref());
                 location::write_manual(&mut w, all.as_ref());
+                w.u8(uses.0);
                 w
             }
             Self::ManualLocationSet => Writer::new(kind::MANUAL_LOCATION_SET, id),
@@ -1854,6 +1860,7 @@ impl Response {
                 gnss: r.bool()?,
                 app: location::read_manual(&mut r)?,
                 all: location::read_manual(&mut r)?,
+                uses: LocationUses(r.u8()?),
             },
             kind::MANUAL_LOCATION_SET => Self::ManualLocationSet,
             kind::TASK_WINDOW => Self::TaskWindow {

@@ -311,7 +311,7 @@ public static class SysdWire
             Kind.DialogFinished => new SysdResponse.DialogFinished(),
             Kind.DialogResult => new SysdResponse.DialogResult(new DialogOutcome(r.U16(), r.U64())),
             Kind.PickResult => new SysdResponse.PickResult(r.PickOutcome()),
-            Kind.LocationSettings => new SysdResponse.Location(new LocationSettings((WindowsLocation)r.U8(), r.Bool(), r.Manual(), r.Manual())),
+            Kind.LocationSettings => new SysdResponse.Location(new LocationSettings((WindowsLocation)r.U8(), r.Bool(), r.Manual(), r.Manual(), r.AtEnd ? LocationUses.None : (LocationUses)r.U8())),
             Kind.ManualLocationSet => new SysdResponse.ManualLocationSet(),
             Kind.InstallBegun => new SysdResponse.InstallBegun(r.U64()),
             Kind.InstallProgress => new SysdResponse.Progress(new InstallProgress(

@@ -402,6 +402,7 @@ internal static class TestWire
                     }
                 }
 
+                body.Add((byte)l.Uses);
                 break;
             case SysdResponse.ManualLocationSet:
                 kind = SysdWire.Kind.ManualLocationSet;

@@ -156,6 +156,8 @@
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <TextBlock Text="{x:Bind Vm.LocationAppText, Mode=OneWay}" TextWrapping="Wrap" />
                             <TextBlock Text="{x:Bind Vm.LocationAllText, Mode=OneWay}" TextWrapping="Wrap" />
+                            <TextBlock Text="{x:Bind Vm.LocationReachText, Mode=OneWay}" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Center">
                             <Button Content="{l:Str Key=AppLocationChoose}" HorizontalAlignment="Stretch" Click="OnChooseLocationClick" />

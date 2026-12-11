@@ -147,6 +147,40 @@ impl Drop for Fixture {
     }
 }
 
+/// What the manager's picker asks sysd: the places chosen, and how the app
+/// was seen to ask for its location, until its data is cleared.
+#[test]
+fn location_settings_say_how_the_app_asks() {
+    use andruna_ipc::{LocationUses, ManualLocation};
+    let f = Fixture::new("location-uses");
+    let mut c = f.client();
+    let mut ask = |package: &str| {
+        let r = c.request(&Request::GetLocationSettings {
+            package: package.into(),
+        });
+        match r.unwrap() {
+            Response::LocationSettings { app, uses, .. } => (app, uses),
+            r => panic!("{r:?}"),
+        }
+    };
+    assert_eq!(ask("com.example.maps"), (None, LocationUses::default()));
+    let location = f.ctx.supervisor.location();
+    let place = ManualLocation::from_degrees(32.8, 35.0, 10, "Haifa");
+    location
+        .set_manual("com.example.maps", place.clone())
+        .unwrap();
+    location.note_use("com.example.maps", LocationUses::MICROG);
+    assert_eq!(
+        ask("com.example.maps"),
+        (place.clone(), LocationUses::MICROG)
+    );
+    assert_eq!(ask("com.example.other"), (None, LocationUses::default()));
+    f.ctx
+        .supervisor
+        .reset_package_in_framework("com.example.maps", false);
+    assert_eq!(ask("com.example.maps"), (place, LocationUses::default()));
+}
+
 #[test]
 fn ping_status_and_packages() {
     let f = Fixture::new("basic");

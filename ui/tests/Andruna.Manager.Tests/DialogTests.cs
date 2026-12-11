@@ -66,7 +66,7 @@ public class DialogGoldenTests
                     true,
                     WindowsLocation.NoPosition))))
         },
-        { "response.location_settings", new SysdResponse.Location(new LocationSettings(WindowsLocation.Off, true, Haifa, null)) },
+        { "response.location_settings", new SysdResponse.Location(new LocationSettings(WindowsLocation.Off, true, Haifa, null, LocationUses.Direct | LocationUses.Microg)) },
         { "response.location_settings_empty", new SysdResponse.Location(new LocationSettings(WindowsLocation.Available, false, null, Haifa)) },
         { "response.manual_location_set", new SysdResponse.ManualLocationSet() },
         { "response.dialogs_crash", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(6, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4242, 1, string.Empty)))) },

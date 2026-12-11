@@ -1276,8 +1276,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **A chosen place and microG** (ADR 0145, ADR 0153) - a place the user
   chose for one app does not reach it when it asks microG, whose own
   request reaches sysd: the app gets the place of all apps, or the real
-  position, and the picker does not say so. `microg_app.rs` pins this.
-  Proper: a decision on how microG's answer is made per app.
+  position. Also a place for all apps reaches microG only when it starts,
+  and never its `gps` requests. `microg_app.rs` pins the first; the picker
+  and the app page say both, once the app was seen to ask through microG
+  (before that, a general sentence). Proper: Andruna answers these requests
+  per app.
 
 - **App ops** - camera, microphone and the other runtime permission ops
   are answered as allowed without looking at the permission (the location

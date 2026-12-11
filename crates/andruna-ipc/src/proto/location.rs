@@ -86,6 +86,27 @@ pub struct ManualLocation {
     pub label: String,
 }
 
+/// The ways an app was seen to ask for its location (a place chosen for the
+/// app alone reaches only what it asks for itself). Nothing seen: it did not
+/// ask since it was installed, or its data was cleared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct LocationUses(pub u8);
+
+impl LocationUses {
+    /// It asked Andruna's location service itself.
+    pub const DIRECT: Self = Self(1);
+    /// microG got the location for it.
+    pub const MICROG: Self = Self(2);
+
+    pub fn contains(self, o: Self) -> bool {
+        self.0 & o.0 == o.0
+    }
+
+    pub fn with(self, o: Self) -> Self {
+        Self(self.0 | o.0)
+    }
+}
+
 /// Largest accepted accuracy: half the Earth's circumference.
 pub const MAX_ACCURACY_M: u32 = 20_037_509;
 
@@ -178,6 +199,7 @@ mod tests {
                 gnss: false,
                 app: Some(haifa()),
                 all: None,
+                uses: LocationUses::MICROG,
             },
             Response::ManualLocationSet,
         ];

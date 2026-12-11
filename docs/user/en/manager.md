@@ -102,7 +102,10 @@ does not answer, the pages say so instead of showing an empty list.
   are granted at install. When Windows does not know where the PC is, the
   location window offers **Choose a location**: a city from an offline
   list, or a point on a detailed map (downloaded from OpenStreetMap while
-  it is open), for that app only or for all apps.
+  it is open), for that app only or for all apps. Many apps get their
+  location through microG. A place chosen only for such an app does not
+  reach it yet, and one for all apps may reach it only after microG starts
+  again. The window says so for apps that Andruna saw using microG.
 - **Notifications** of Android apps appear as Windows notifications from
   "Andruna", with the app's name.
 

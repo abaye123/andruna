@@ -74,8 +74,15 @@ Windows had no precise position, from the permission dialog.
 - A chosen location reaches a `getCurrentLocation` at once. Registered
   listeners get it at once too, since ADR 0153 (before that, at their
   next interval).
-- A place chosen for one app does not reach it when microG serves it, also
-  when it was chosen from the indicator: microG asks sysd in its own name.
-  Only a place for all apps (or for microG) does. Recorded in quality debt.
+- A place chosen for one app does not reach it when microG serves it:
+  microG asks sysd in its own name. A place for all apps reaches microG's
+  last location when microG starts (or was just allowed the location), not
+  while it runs, and never its `gps` requests on a PC with a GNSS device.
+- The picker and the app page say so (amendment of 2026-12-11). sysd
+  remembers for each app whether it asked itself and whether microG asked
+  for it (`system\location-uses.tsv`, until the app's data is cleared), and
+  `GetLocationSettings` reports it. For an app microG serves the picker
+  chooses neither "this app" nor "all apps" for the user. Before the first
+  use nothing is known, and the text is a general one.
 - Recorded in [quality debt](../plan/quality-debt.md): no keyboard focus
   on chrome buttons, no setting.

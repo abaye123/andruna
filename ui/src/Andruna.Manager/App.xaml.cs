@@ -242,6 +242,14 @@ public partial class App : Application
         }
     }
 
+    /// <summary>What sysd knows of the app's location, for the picker; null when it does not answer.</summary>
+    internal static async Task<LocationSettings?> LocationSettingsAsync(string package)
+    {
+        using var client = new SysdClient(PipeName, callTimeout: TimeSpan.FromSeconds(10));
+        var r = await client.GetLocationSettingsAsync(package);
+        return r.IsOk ? r.Value : null;
+    }
+
     /// <summary>
     /// The manual location choice for one app, from its window's location
     /// indicator (ADR 0136, ADR 0145), without the main window. The chosen
@@ -250,7 +258,7 @@ public partial class App : Application
     private void ChooseLocation(string package, string? label)
     {
         _locationChoices++;
-        var picker = new LocationPickerWindow(string.IsNullOrWhiteSpace(label) ? package : label, false, async (location, allApps) =>
+        var picker = new LocationPickerWindow(string.IsNullOrWhiteSpace(label) ? package : label, LocationSettingsAsync(package), async (location, allApps) =>
         {
             try
             {

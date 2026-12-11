@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 
 use andruna_compositor::drive::Gesture;
 use andruna_compositor::sys::gfx::Image;
-use andruna_ipc::ManualLocation;
 use andruna_ipc::proto::{SignInOutcome, SignInState};
+use andruna_ipc::{LocationUses, ManualLocation};
 use andruna_sysd::apps::store::{
     DatabaseStore, InstalledPackage, PackageStore, Presentation, RecordStore, RuntimeInfo,
     RuntimeState,
@@ -360,6 +360,8 @@ fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {
         assert!(Instant::now() < end, "served {} times", env.served());
         std::thread::sleep(Duration::from_millis(200));
     }
+    // The picker can say that a place for this app alone does not reach it.
+    assert_eq!(location.uses(PACKAGE), LocationUses::MICROG);
     let _ = env.supervisor.stop(PACKAGE);
     std::thread::sleep(Duration::from_secs(10));
     let after = env.served();

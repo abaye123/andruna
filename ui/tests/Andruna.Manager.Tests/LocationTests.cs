@@ -1,7 +1,9 @@
 using System.Runtime.CompilerServices;
 using Andruna.Manager.Core.Dialogs;
 using Andruna.Manager.Core.Location;
+using Andruna.Manager.Core.Platform;
 using Andruna.Manager.Core.Sysd;
+using Andruna.Manager.Core.ViewModels;
 
 namespace Andruna.Manager.Tests;
 
@@ -75,6 +77,62 @@ public class LocationTests
         Assert.Equal("LocationStateOff", LocationText.State(WindowsLocation.Off, Strings));
         Assert.Equal("LocationStateUnknown", LocationText.State((WindowsLocation)9, Strings));
         Assert.Equal("LocationPickerMapPoint:32.10000|-0.50000", LocationText.MapPoint(32.1, -0.5, Strings));
+    }
+
+    /// <summary>The text says only what sysd saw, and the picker starts with "this app" only when nothing speaks against it.</summary>
+    [Theory]
+    [InlineData(LocationUses.None, false, "LocationReachUnknown", true)]
+    [InlineData(LocationUses.Direct, true, "LocationReachUnknown", true)]
+    [InlineData(LocationUses.Microg, false, "LocationReachMicrog:Maps LocationReachAll", false)]
+    [InlineData(LocationUses.Microg, true, "LocationReachMicrog:Maps LocationReachAllSatellite", false)]
+    [InlineData(LocationUses.Direct | LocationUses.Microg, false, "LocationReachBoth:Maps LocationReachAll", false)]
+    public void WhichPlacesReachTheApp(LocationUses uses, bool gnss, string text, bool thisApp)
+    {
+        var s = new LocationSettings(WindowsLocation.Available, gnss, null, null, uses);
+        Assert.Equal(text, LocationText.Reach("Maps", s, Strings));
+        Assert.Equal(thisApp, LocationText.StartsWithThisApp(s));
+    }
+
+    [Fact]
+    public void WithoutAnAnswer_TheTextIsTheOneForAnyApp()
+    {
+        Assert.Equal("LocationReachUnknown", LocationText.Reach("Maps", null, Strings));
+        Assert.True(LocationText.StartsWithThisApp(null));
+    }
+
+    /// <summary>An older sysd's answer ends after the two places.</summary>
+    [Fact]
+    public void AnOlderSysdsAnswer_SaysNothingOfTheUse()
+    {
+        var old = new SysdResponse.Location(new LocationSettings(WindowsLocation.Off, true, null, null, LocationUses.Microg));
+        var bytes = TestWire.Encode(old, 7);
+        var (_, now) = SysdWire.DecodeResponse(bytes);
+        Assert.Equal(LocationUses.Microg, Assert.IsType<SysdResponse.Location>(now).Value.Uses);
+        var (_, before) = SysdWire.DecodeResponse(bytes[..^1]);
+        Assert.Equal(LocationUses.None, Assert.IsType<SysdResponse.Location>(before).Value.Uses);
+    }
+
+    /// <summary>The app page, from sysd's answer over the pipe to its text.</summary>
+    [Fact]
+    public async Task TheAppPage_SaysThatAPlaceForTheAppDoesNotReachIt()
+    {
+        var uses = LocationUses.None;
+        await using var sysd = new FakeSysd((id, req) => req.Kind == SysdWire.Kind.GetLocationSettings
+            ? TestWire.Encode(new SysdResponse.Location(new LocationSettings(WindowsLocation.Available, false, null, null, uses)), id)
+            : FakeSysd.Answer(id, req, []));
+        var dir = Path.Combine(Path.GetTempPath(), "andruna-location-" + Guid.NewGuid().ToString("N"));
+        var vm = new AppPageViewModel("com.example.maps", new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings, TestServices.AppPage(new AndrunaPaths(dir)));
+        Assert.Equal("LocationReachUnknown", vm.LocationReachText);
+        await vm.ReadLocationAsync();
+        Assert.Equal("LocationReachUnknown", vm.LocationReachText);
+
+        // The app used its location meanwhile: the picker asks again.
+        uses = LocationUses.Microg;
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        Assert.Equal(LocationUses.Microg, (await vm.ReadLocationAsync())!.Uses);
+        Assert.Equal($"LocationReachMicrog:{vm.Title} LocationReachAll", vm.LocationReachText);
+        Assert.Contains(nameof(AppPageViewModel.LocationReachText), changed);
     }
 
     private static SysdDialog Location(WindowsLocation w) => new(

@@ -378,6 +378,9 @@ public sealed class AppPageViewModel : ObservableObject
     public string LocationAllText => _strings.Format(
         "AppLocationForAll", _location?.All is { } l ? Location.LocationText.Describe(l, _strings) : _strings.Get("AppLocationNone"));
 
+    /// <summary>Which chosen places reach this app.</summary>
+    public string LocationReachText => Location.LocationText.Reach(Title, _location, _strings);
+
     public bool HasAppLocation => _location?.App is not null;
 
     public bool HasAllLocation => _location?.All is not null;
@@ -390,9 +393,16 @@ public sealed class AppPageViewModel : ObservableObject
             return;
         }
 
+        await ReadLocationAsync();
+    }
+
+    /// <summary>Reads the location settings again (the app may have asked for its location since) and returns them; null when sysd did not answer.</summary>
+    public async Task<LocationSettings?> ReadLocationAsync()
+    {
         var r = await _service.Client.GetLocationSettingsAsync(PackageName);
         _location = r.IsOk ? r.Value : null;
         RaiseLocation();
+        return _location;
     }
 
     /// <summary>Saves (or with null removes) the location chosen for this app, or for all apps.</summary>
@@ -411,7 +421,7 @@ public sealed class AppPageViewModel : ObservableObject
 
     private void RaiseLocation()
     {
-        foreach (var name in new[] { nameof(LocationWindowsText), nameof(LocationAppText), nameof(LocationAllText), nameof(HasAppLocation), nameof(HasAllLocation) })
+        foreach (var name in new[] { nameof(LocationWindowsText), nameof(LocationAppText), nameof(LocationAllText), nameof(LocationReachText), nameof(HasAppLocation), nameof(HasAllLocation) })
         {
             OnPropertyChanged(name);
         }

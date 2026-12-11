@@ -548,6 +548,7 @@ impl Supervisor {
     /// The next system server is told when none runs, and again when this
     /// one ends before its services have it on disk.
     pub fn reset_package_in_framework(&self, package: &str, removed: bool) {
+        self.location.forget_uses(package);
         let server = self.system_server();
         if let Err(e) = self.resets.add(package, removed, server.is_some()) {
             warn!("package_reset_not_noted", package = package, error = e);
@@ -2036,6 +2037,8 @@ impl Supervisor {
                     hold: Duration::ZERO,
                 },
             );
+            self.location
+                .note_use(&caller.package, andruna_ipc::LocationUses::MICROG);
             info!("location_served_by_other", package = caller.package);
             return Reply::Location(Default::default());
         }
@@ -2091,6 +2094,8 @@ impl Supervisor {
         };
         self.windows.location_used(&caller.package, used);
         if mode != LocationMode::Status {
+            self.location
+                .note_use(&caller.package, andruna_ipc::LocationUses::DIRECT);
             info!(
                 "location_served",
                 package = caller.package,
