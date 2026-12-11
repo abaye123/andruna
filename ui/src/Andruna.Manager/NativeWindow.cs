@@ -43,6 +43,18 @@ internal static class NativeWindow
     public static void MarkMainWindow(Window window) => SetPropW(Handle(window), "Andruna.MainWindow", 1);
 
     /// <summary>
+    /// Keeps a question an app waits for above every window, also when
+    /// Windows refuses it the foreground: behind the app nobody sees it.
+    /// </summary>
+    public static void KeepOnTop(Window window)
+    {
+        if (window.AppWindow.Presenter is OverlappedPresenter p)
+        {
+            p.IsAlwaysOnTop = true;
+        }
+    }
+
+    /// <summary>
     /// Lets the window that opens next come to the front: this process has
     /// the user's last click, and what it answered opens another app.
     /// </summary>
