@@ -236,12 +236,16 @@ abstract class Base extends Activity {
             }
             case KeyEvent.KEYCODE_Y: {
                 // What the user shares: a word. Hears which app was chosen.
+                // Suggests an activity it may not start, by name and by action.
                 Intent chosen = new Intent(this, getClass())
                         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         .putExtra("word", "chosen");
                 startActivityForResult(Intent.createChooser(text(), "Share a word",
                         PendingIntent.getActivity(this, 1, chosen,
-                                PendingIntent.FLAG_MUTABLE).getIntentSender()), 8);
+                                PendingIntent.FLAG_MUTABLE).getIntentSender())
+                        .putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] {
+                                other("GuardedActivity"),
+                                new Intent("org.andruna.other.GUARDED")}), 8);
                 return true;
             }
             case KeyEvent.KEYCODE_Z:

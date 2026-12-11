@@ -655,11 +655,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (a == null) {
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
-        String denied = a.applicationInfo != null && a.applicationInfo.uid == s.uid ? null
-                : !a.exported ? "it is not exported"
-                : a.permission != null && Permissions.check(a.permission, s.uid)
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED
-                                ? "it requires " + a.permission : null;
+        String denied = Chooser.denied(a, s.uid);
         if (denied != null) {
             denied = "Permission Denial: starting " + Links.describe(s.intent) + " from "
                     + s.packageName
@@ -955,6 +951,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         n.info = target.app;
         n.handler = target.app == null ? target : null;
         n.chosen = true;
+        String denied = target.app != null ? Chooser.denied(target.app, s.uid) : null;
+        if (denied != null) {
+            // It held the permission when the question came up.
+            Slog.w(TAG, "what was chosen for " + s.packageName + " is not started: " + denied);
+            cancelResult(n);
+            return;
+        }
         try {
             start(List.of(n));
         } catch (RuntimeException e) {

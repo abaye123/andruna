@@ -205,6 +205,8 @@ final class Chooser {
                         t.handler));
             }
         }
+        // What the app itself may not start is not for it to offer.
+        targets.removeIf(t -> t.app != null && denied(t.app, uid) != null);
         Question q = new Question(targets);
         CharSequence title = intent.getCharSequenceExtra(Intent.EXTRA_TITLE);
         q.title = title != null ? title.toString() : "";
@@ -255,6 +257,15 @@ final class Chooser {
             out.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
         }
         return out;
+    }
+
+    /** Why the app {@code uid} may not start the activity {@code a}, or null. */
+    static String denied(ActivityInfo a, int uid) {
+        return a.applicationInfo != null && a.applicationInfo.uid == uid ? null
+                : !a.exported ? "it is not exported"
+                : a.permission != null && Permissions.check(a.permission, uid)
+                        != PackageManager.PERMISSION_GRANTED ? "it requires " + a.permission
+                : null;
     }
 
     /** What the package manager reports when the user will be asked. */

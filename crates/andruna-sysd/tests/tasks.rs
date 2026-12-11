@@ -865,7 +865,8 @@ fn sharing(owner: &str) {
     };
     let (w, _, _) = t.open(Some(HOME), "home");
 
-    // The chooser of an app, closed without a choice.
+    // The chooser of an app, closed without a choice. The activity it
+    // suggests is not offered: it has no permission to start it.
     t.key(w, keycode::Y);
     let (id, d) = t.chooser();
     assert_eq!((d.title.as_str(), d.offer_always), ("Share a word", false));
