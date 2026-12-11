@@ -142,6 +142,10 @@ public final class SystemServer {
         atm.setConfirmCredential(new ConfirmCredential(control, atm, hello));
         atm.setPackages(packages);
         s.put(ActivityTaskManagerService.NAME, atm);
+        // The user's saved passwords, kept by sysd (ADR 0208).
+        AutofillManagerService autofill = new AutofillManagerService(control, atm);
+        atm.setAutofill(autofill);
+        s.put(AutofillManagerService.NAME, autofill);
         // Apps' Settings.Secure.ANDROID_ID values, kept across runs,
         // forgotten when the package is uninstalled (not on clear data).
         AndroidIds androidIds = new AndroidIds(new java.io.File(

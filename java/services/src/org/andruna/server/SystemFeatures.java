@@ -11,6 +11,8 @@ import android.util.ArrayMap;
  * answers {@link PackageManagerService#hasSystemFeature}.
  *
  * <ul>
+ *   <li>{@code android.software.autofill}: the {@code autofill} service
+ *       with the user's saved passwords (docs/decisions/0208).
  *   <li>{@code android.software.webview}: WebView on WebView2
  *       (docs/decisions/0116).
  *   <li>{@code android.hardware.wifi}: when the PC has a Wi-Fi adapter
@@ -36,6 +38,7 @@ final class SystemFeatures {
     private SystemFeatures() {}
 
     private static final String[] ALWAYS = {
+        PackageManager.FEATURE_AUTOFILL,
         PackageManager.FEATURE_WEBVIEW,
         PackageManager.FEATURE_LOCATION,
         PackageManager.FEATURE_LOCATION_NETWORK,

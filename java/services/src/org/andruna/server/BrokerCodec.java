@@ -134,6 +134,15 @@ public final class BrokerCodec {
     public static final int ACCOUNT_REPLY = 0x0394;
     /** The accounts sysd keeps changed without a call (the user signed out). */
     public static final int ACCOUNTS_CHANGED = 0x03C4;
+    /**
+     * A saved password request for the caller (ADR 0208): {@link Message#data}
+     * is an andruna_ipc::passwords request; PASSWORDS_REPLY.
+     */
+    public static final int PASSWORDS = 0x037B;
+    /** An andruna_ipc::passwords response in {@link Message#data}. */
+    public static final int PASSWORDS_REPLY = 0x0396;
+    /** The user switched saved passwords on or off. */
+    public static final int PASSWORDS_CHANGED = 0x03C5;
 
     /** Windows Hello availability and outcome codes (andruna_ipc::broker::hello). */
     public static final int HELLO_AVAILABLE = 0;
@@ -491,10 +500,10 @@ public final class BrokerCodec {
             case PASSKEY_CANCEL -> w.caller(m.caller).u32(m.request);
             case PASSKEY_REPLY -> w.str(m.errorMessage).str(m.name);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
-            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY ->
-                    w.bytes(m.data);
-            case BLUETOOTH, SENSOR, ACCOUNT -> w.caller(m.caller).bytes(m.data);
-            case ACCOUNTS_CHANGED -> { }
+            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
+                    PASSWORDS_REPLY -> w.bytes(m.data);
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS -> w.caller(m.caller).bytes(m.data);
+            case ACCOUNTS_CHANGED, PASSWORDS_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
             case CHOOSE -> {
                 w.caller(m.caller).str(m.name).str(m.mode).u32(m.targets.size());
@@ -783,13 +792,13 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
-            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY ->
-                    m.data = r.bytes();
-            case BLUETOOTH, SENSOR, ACCOUNT -> {
+            case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
+                    PASSWORDS_REPLY -> m.data = r.bytes();
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS -> {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
-            case ACCOUNTS_CHANGED -> { }
+            case ACCOUNTS_CHANGED, PASSWORDS_CHANGED -> { }
             case PERM_REQUEST -> {
                 m.caller = r.caller();
                 m.permissions = r.strs();
