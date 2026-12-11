@@ -6,6 +6,8 @@ use core::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use windows::Win32::System::Diagnostics::Debug::CONTEXT;
+
 use super::*;
 use crate::linux::mman::*;
 
@@ -478,11 +480,24 @@ const GAP: u64 = 8 << 10;
 #[cfg(target_arch = "aarch64")]
 const GAP: u64 = 16 << 10;
 
+/// What must stay free of the gap: the host's own frames around lx's
+/// handler (andruna-linker) and Windows versions with larger frames.
+const MARGIN: u64 = 2 << 10;
+
+/// Overflows of one measurement.
+const OVERFLOWS: usize = 100;
+
 static STOP: AtomicBool = AtomicBool::new(false);
 static PROTECTED: AtomicU64 = AtomicU64::new(0);
 static FAULT_SP: AtomicU64 = AtomicU64::new(0);
 static FAULT_ADDR: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_HANDLER_SP: AtomicU64 = AtomicU64::new(0);
+/// The address of Windows' context record of the overflow.
+static FAULT_CONTEXT: AtomicU64 = AtomicU64::new(0);
+/// The size of the extended processor state in it (`CONTEXT_EX.XState`).
+static FAULT_XSTATE: AtomicU64 = AtomicU64::new(0);
+/// The distance the recursion probes below its stack pointer.
+static PROBE: AtomicU64 = AtomicU64::new(GAP);
 const PROTECTED_LEN: usize = 16 << 10;
 
 handler!(overflow, |_sig, info, uc| {
@@ -490,6 +505,15 @@ handler!(overflow, |_sig, info, uc| {
     // SAFETY: the frame's siginfo.
     FAULT_ADDR.store(unsafe { (*info).addr() }, Ordering::SeqCst);
     OVERFLOW_HANDLER_SP.store(here(), Ordering::SeqCst);
+    // SAFETY: the running handler's frame.
+    let context = unsafe { super::frame::exception_context(uc as u64) };
+    FAULT_CONTEXT.store(context, Ordering::SeqCst);
+    // SAFETY: the dispatcher places a CONTEXT_EX right after the CONTEXT;
+    // its last word is the length of the XState chunk.
+    let xstate = unsafe {
+        ((context as usize + size_of::<CONTEXT>() + 20) as *const u32).read_unaligned()
+    };
+    FAULT_XSTATE.store(u64::from(xstate), Ordering::SeqCst);
     STOP.store(true, Ordering::SeqCst);
     crate::mem::mprotect(
         PROTECTED.load(Ordering::SeqCst) as usize,
@@ -502,15 +526,16 @@ handler!(overflow, |_sig, info, uc| {
 #[inline(never)]
 extern "C" fn recurse(depth: u64) -> u64 {
     let mut pad = [0u8; 192];
+    let probe = PROBE.load(Ordering::Relaxed);
     #[cfg(target_arch = "x86_64")]
-    // SAFETY: reads the stack GAP bytes below rsp, as ART's probe does.
+    // SAFETY: reads the stack `probe` bytes below rsp, as ART's probe does.
     unsafe {
-        core::arch::asm!("test qword ptr [rsp - {gap}], rax", gap = const GAP, out("rax") _)
+        core::arch::asm!("neg {p}", "test qword ptr [rsp + {p}], rax", p = inout(reg) probe => _)
     };
     #[cfg(target_arch = "aarch64")]
     // SAFETY: as above.
     unsafe {
-        core::arch::asm!("sub {t}, sp, #{gap}", "ldr {t}, [{t}]", gap = const GAP, t = out(reg) _)
+        core::arch::asm!("sub {p}, sp, {p}", "ldr {p}, [{p}]", p = inout(reg) probe => _)
     };
     if STOP.load(Ordering::SeqCst) {
         return depth;
@@ -522,7 +547,80 @@ extern "C" fn recurse(depth: u64) -> u64 {
 }
 
 extern "C" fn run_recursion(_: u64) {
+    #[cfg(target_arch = "x86_64")]
+    use_wide_registers();
     recurse(0);
+}
+
+/// XCR0, the processor state Windows enabled (0 without XSAVE).
+#[cfg(target_arch = "x86_64")]
+fn enabled_xstate() -> u64 {
+    use core::arch::x86_64::{__cpuid, _xgetbv};
+    #[target_feature(enable = "xsave")]
+    fn xcr0() -> u64 {
+        // SAFETY: the caller checked OSXSAVE; register 0 always exists.
+        unsafe { _xgetbv(0) }
+    }
+    // SAFETY: every x86-64 processor has CPUID.
+    if unsafe { __cpuid(1) }.ecx & (1 << 27) == 0 {
+        return 0;
+    }
+    // SAFETY: OSXSAVE is set, so `xgetbv` is usable.
+    unsafe { xcr0() }
+}
+
+/// Leaves the AVX and AVX-512 registers in use, so that the exception
+/// context carries all the state this processor can put there.
+#[cfg(target_arch = "x86_64")]
+fn use_wide_registers() {
+    #[unsafe(naked)]
+    extern "C" fn avx() {
+        core::arch::naked_asm!("vcmptrueps ymm0, ymm0, ymm0", "ret")
+    }
+    // zmm0, zmm16 and k1 are volatile in the Windows convention and lie in
+    // the three AVX-512 state components.
+    #[unsafe(naked)]
+    extern "C" fn avx512() {
+        core::arch::naked_asm!(
+            "vpternlogd zmm0, zmm0, zmm0, 0xff",
+            "vpternlogd zmm16, zmm16, zmm16, 0xff",
+            "kxnorw k1, k1, k1",
+            "ret",
+        )
+    }
+    let x = enabled_xstate();
+    if x & 0x6 == 0x6 {
+        avx();
+    }
+    if x & 0xe6 == 0xe6 {
+        avx512();
+    }
+}
+
+/// The processor and its state, for the measurement's report.
+fn processor() -> String {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{__cpuid, __cpuid_count};
+        let mut name = Vec::new();
+        for leaf in 0x8000_0002..=0x8000_0004u32 {
+            // SAFETY: every x86-64 processor has these leaves.
+            let r = unsafe { __cpuid(leaf) };
+            for w in [r.eax, r.ebx, r.ecx, r.edx] {
+                name.extend(w.to_le_bytes());
+            }
+        }
+        let name = String::from_utf8_lossy(&name);
+        // SAFETY: leaf 13 reads as zero where it does not exist.
+        let area = unsafe { __cpuid_count(13, 0) }.ebx;
+        format!(
+            "{}, XCR0 {:#x}, XSAVE area {area} bytes",
+            name.trim_matches(['\0', ' ']),
+            enabled_xstate()
+        )
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    "arm64".to_string()
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -559,15 +657,13 @@ unsafe extern "C" fn on_stack(top: u64, f: extern "C" fn(u64), arg: u64) {
 const PATTERN: u64 = 0x5a5a_a5a5_5a5a_a5a5;
 
 /// Runs the recursion on a committed 512 KiB stack whose lowest 16 KiB are
-/// protected, as ART lays out a thread stack, and returns the bytes of the
-/// faulting stack used below the faulting stack pointer.
-fn overflow_once(onstack: bool) -> (u64, u64) {
+/// protected, as ART lays out a thread stack, with probes `gap` below the
+/// stack pointer, and returns the bytes of the faulting stack used below the
+/// faulting stack pointer: in all, and down to Windows' context record.
+fn overflow_once(gap: u64) -> (u64, u64) {
     const LEN: usize = 512 << 10;
-    let old = set_action(
-        SIGSEGV,
-        overflow as usize,
-        if onstack { SA_ONSTACK } else { 0 },
-    );
+    PROBE.store(gap, Ordering::SeqCst);
+    let old = set_action(SIGSEGV, overflow as usize, SA_ONSTACK);
     let stack = anon(LEN, PROT_READ | PROT_WRITE);
     let alt = anon(64 << 10, PROT_READ | PROT_WRITE);
     sigaltstack(
@@ -607,9 +703,11 @@ fn overflow_once(onstack: bool) -> (u64, u64) {
         addr >= stack as u64 && addr < low as u64,
         "fault in the protected region"
     );
-    assert_eq!(fault_sp - GAP, addr, "the probe faulted");
-    let on_alt = hsp > alt as u64 && hsp < alt as u64 + (64 << 10);
-    assert_eq!(on_alt, onstack);
+    assert_eq!(fault_sp - gap, addr, "the probe faulted");
+    assert!(
+        hsp > alt as u64 && hsp < alt as u64 + (64 << 10),
+        "the handler ran on the alternate stack"
+    );
     sigaltstack(
         Some(StackT {
             ss_flags: SS_DISABLE,
@@ -621,45 +719,84 @@ fn overflow_once(onstack: bool) -> (u64, u64) {
     crate::mem::munmap(stack, LEN).unwrap();
     crate::mem::munmap(alt, 64 << 10).unwrap();
     restore(SIGSEGV, old);
-    (fault_sp - lowest, fault_sp - low as u64)
+    (
+        fault_sp - lowest,
+        fault_sp - FAULT_CONTEXT.load(Ordering::SeqCst),
+    )
 }
 
+/// The overflow runs in a process of its own: when the dispatch does not
+/// fit in the gap, Windows ends the process, and that is then this test's
+/// failure, with the measured numbers, not the end of the test run.
 #[test]
 fn stack_overflow_is_delivered_on_the_alternate_stack() {
-    let _g = serial();
-    std::thread::spawn(|| {
-        let (used_alt, margin) = overflow_once(true);
-        eprintln!(
-            "stack overflow, SA_ONSTACK: {used_alt} bytes of the faulting stack used below the \
-             faulting sp (gap {GAP}, {margin} bytes to the protected region)"
+    const CHILD: &str = "ANDRUNA_LX_TEST_OVERFLOW_PROBE";
+    if let Ok(gap) = std::env::var(CHILD) {
+        let gap = gap.parse().unwrap();
+        let _g = serial();
+        let (used, least, to_context) = std::thread::spawn(move || {
+            let (mut most, mut least, mut to_context) = (0, u64::MAX, 0);
+            for round in 0..OVERFLOWS {
+                let (used, context) = overflow_once(gap);
+                most = most.max(used);
+                least = least.min(used);
+                to_context = to_context.max(context);
+                // Moves the process heap through its states: an allocation
+                // of the fault path must not find it warm every time.
+                for size in (16..1024).step_by(16) {
+                    for _ in 0..round % 7 {
+                        std::mem::forget(Vec::<u8>::with_capacity(size));
+                    }
+                }
+            }
+            (most, least, to_context)
+        })
+        .join()
+        .unwrap();
+        println!(
+            "\nUSED={used} LEAST={least} CONTEXT={to_context} XSTATE={}",
+            FAULT_XSTATE.load(Ordering::SeqCst)
         );
-        assert!(used_alt < GAP, "dispatch must fit in the gap");
-        // Without the alternate stack the handler's frame and its calls
-        // use the faulting stack too; with a larger gap it still works.
-        let (used_same, _) = overflow_once_large_gap();
-        eprintln!("stack overflow, same stack: {used_same} bytes used below the faulting sp");
-        assert!(used_same > used_alt);
-    })
-    .join()
-    .unwrap();
-}
-
-/// The same-stack variant needs more room than the gap; it runs with the
-/// protected region 64 KiB below where the probe faults by moving the
-/// probe target: it uses a recursion that faults on a plain access.
-fn overflow_once_large_gap() -> (u64, u64) {
-    // A fault on the same stack: SIGSEGV handler without SA_ONSTACK, raised
-    // by a write to a read-only page far from the stack bottom.
-    let old = set_action(SIGSEGV, segv_fix as usize, 0);
-    let page = anon(PAGE_SIZE, PROT_READ);
-    FIX_PAGE.store(page as u64, Ordering::SeqCst);
-    let before = here();
-    // SAFETY: as in `segv_on_alternate_stack_and_resume`.
-    unsafe { core::ptr::write_volatile(page as *mut u64, 1) };
-    let hsp = SEGV_HANDLER_SP.load(Ordering::SeqCst);
-    crate::mem::munmap(page, PAGE_SIZE).unwrap();
-    restore(SIGSEGV, old);
-    (before - hsp, 0)
+        return;
+    }
+    let run = |gap: u64| {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "signal::tests::stack_overflow_is_delivered_on_the_alternate_stack",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(CHILD, gap.to_string())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status, text)
+    };
+    // Measured with room to spare first.
+    let (status, text) = run(64 << 10);
+    assert!(status.success(), "{status}\n{text}");
+    let numbers = text.lines().find(|l| l.starts_with("USED=")).unwrap();
+    let used: u64 = numbers["USED=".len()..]
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let report = format!(
+        "stack overflow, SA_ONSTACK: {numbers} bytes of the faulting stack below the faulting \
+         sp, gap {GAP}, {}",
+        processor()
+    );
+    eprintln!("{report}");
+    // Then with ART's gap, as in an app.
+    let (status, text) = run(GAP);
+    assert!(status.success(), "{report}\n{status}\n{text}");
+    assert!(used + MARGIN <= GAP, "less than {MARGIN} bytes left: {report}");
 }
 
 static TRANSIENT_SEGVS: AtomicU64 = AtomicU64::new(0);
