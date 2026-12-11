@@ -1,7 +1,7 @@
 //! System information: `uname`, `sethostname`, `sysinfo`, `getrusage`,
 //! `getpriority`/`setpriority`, `getcpu`, `membarrier`, `mincore`, and the
 //! `/proc` files built from the same values (`/proc/version`,
-//! `/proc/loadavg`, `/proc/sys/kernel/*`).
+//! `/proc/loadavg`, `/proc/meminfo`, `/proc/sys/kernel/*`).
 //!
 //! # Kernel identity (ADR 0039, proposed)
 //!
@@ -21,6 +21,12 @@
 //!   (processor time not spent idle over elapsed time, all processors),
 //!   averaged over 1, 5 and 15 minutes from the samples taken when they are
 //!   read (the first read starts from the average since boot).
+//! - `/proc/meminfo` has the figures Windows has in Linux's terms. Memory
+//!   Windows can give out at once (free, zeroed and standby pages) is both
+//!   `MemFree` and `MemAvailable`, as `sysinfo.freeram` is, so `Buffers` and
+//!   `Cached` are 0: total less free, buffers and cached is the memory in
+//!   use, as on Linux. Swap is the commit beyond physical memory (the page
+//!   files). Kernel and page table figures are left out.
 //! - Counts of processes and threads describe this process only, as lx's
 //!   `/proc` does: `sysinfo.procs` and the totals in `/proc/loadavg` are its
 //!   thread count.
@@ -203,6 +209,33 @@ pub fn proc_loadavg() -> Vec<u8> {
         a[2],
         crate::process::getpid()
     )
+    .into_bytes()
+}
+
+/// `/proc/meminfo` (see the module documentation).
+pub fn proc_meminfo() -> Vec<u8> {
+    meminfo_text(&os::memory_status(), sysinfo())
+}
+
+fn meminfo_text(m: &os::MemoryStatus, s: Sysinfo) -> Vec<u8> {
+    [
+        ("MemTotal", s.totalram),
+        ("MemFree", s.freeram),
+        ("MemAvailable", s.freeram),
+        ("Buffers", 0),
+        ("Cached", 0),
+        ("SwapCached", 0),
+        ("SwapTotal", s.totalswap),
+        ("SwapFree", s.freeswap.min(s.totalswap)),
+        ("CommitLimit", m.total_commit),
+        (
+            "Committed_AS",
+            m.total_commit.saturating_sub(m.avail_commit),
+        ),
+    ]
+    .iter()
+    .map(|(n, v)| format!("{:16}{:8} kB\n", format!("{n}:"), v / 1024))
+    .collect::<String>()
     .into_bytes()
 }
 
@@ -438,6 +471,37 @@ mod tests {
         assert_eq!(parts.len(), 5);
         assert!(parts[0].parse::<f64>().is_ok());
         assert!(parts[3].starts_with("1/"));
+    }
+
+    #[test]
+    fn meminfo_has_linux_format() {
+        let m = os::MemoryStatus {
+            total_phys: 16 << 30,
+            avail_phys: 4 << 30,
+            total_commit: 24 << 30,
+            avail_commit: 10 << 30,
+        };
+        let s = Sysinfo {
+            totalram: m.total_phys,
+            freeram: m.avail_phys,
+            totalswap: 8 << 30,
+            freeswap: 6 << 30,
+            ..Sysinfo::default()
+        };
+        let text = String::from_utf8(meminfo_text(&m, s)).unwrap();
+        assert!(
+            text.starts_with(
+                "MemTotal:       16777216 kB\nMemFree:         4194304 kB\n\
+                 MemAvailable:    4194304 kB\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("SwapFree:        6291456 kB\n"), "{text}");
+        assert!(text.contains("Committed_AS:   14680064 kB\n"), "{text}");
+        // The PC's own: what sysinfo says.
+        let now = String::from_utf8(proc_meminfo()).unwrap();
+        let total = os::memory_status().total_phys / 1024;
+        assert!(now.starts_with(&format!("MemTotal:       {total:8} kB\n")));
     }
 
     #[test]

@@ -28,6 +28,7 @@
 //! The Rust API ([`fs::mount::mount`], [`process::set_ids`], ...) is for
 //! the host process that sets lx up.
 
+pub mod cpuinfo;
 pub mod errno;
 pub mod eventfd;
 pub mod fd;

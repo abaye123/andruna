@@ -83,6 +83,7 @@ as an ADR and listed here.
 | An app's process state (`getMyMemoryState`) is ranked from its activities and services as Android ranks them; exit reasons are the exits the system server saw since it started, `REASON_CRASH` after a reported crash, else `REASON_UNKNOWN` | Proposed ([ADR 0142](../decisions/0142-process-state-and-exit-reasons.md)) |
 | The primary shared storage volume is mounted at `/sdcard` with Android's standard directories, in each app's own data (not shared with other apps or Windows until D-19); all files access is Android's: `MANAGE_EXTERNAL_STORAGE` is not granted at install, and the app op is `MODE_ALLOWED` only after the user allows it in sysd's dialog, opened by the app's settings intent and kept per package | Proposed ([ADR 0146](../decisions/0146-shared-storage-in-the-app-data.md)) |
 | The user may set any app as installed from Google Play; a curated list sets some apps for every user; changes are reported automatically as disclosed in the terms | Decided by the maintainer, 2026-12-05 ([ADR 0174](../decisions/0174-installer-of-record-set-by-the-user.md)) |
+| An app's process has the supplementary groups Android gives it, `chown` to them and `user.` extended attributes are kept with the file; `/proc/meminfo` and `/proc/cpuinfo` describe the PC; the system statistics Android refuses apps (`/proc/stat` and others) are `EACCES` | Proposed ([ADR 0197](../decisions/0197-what-kernel-files-groups-and-attributes-answer.md)) |
 
 ### Installer of record set by the user
 
