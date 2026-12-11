@@ -17,8 +17,8 @@ libRS, libvulkan and parts of libandroid.
   AMediaCodec, AMediaExtractor and AMediaDataSource are Andruna's, on the
   host decoders and extractors the Java classes use (ADR 0150); AOSP's
   need a codec service and Codec2. AImageReader and AImage are Andruna's on
-  libandroid_runtime's image queues (ADR 0156), so a decoder, EGL or the CPU
-  draws into their window.
+  libandroid_runtime's image queues (ADR 0156), so a decoder or the CPU
+  draws into their window; EGL, which needs graphic buffers, cannot.
 - **What is not there fails with the NDK's own errors.** Encoders are not
   found (null); secure decoding, persistent input surfaces, graphic buffers
   of images and muxer tracks are `AMEDIA_ERROR_UNSUPPORTED`; no DRM scheme is
