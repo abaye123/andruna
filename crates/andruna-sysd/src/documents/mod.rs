@@ -33,7 +33,9 @@
 //! unless the app persists them (`takePersistableUriPermission`); those
 //! are kept in `documents\grants.tsv` under sysd's data directory, at
 //! most [`MAX_PERSISTED`] per package (the oldest is released first, as
-//! Android does), and removed when the package is uninstalled.
+//! Android does), and removed when the package is uninstalled. The file
+//! follows in the background, as Android's does; a kill of sysd in between
+//! loses the change.
 
 pub mod mime;
 pub mod shared;
@@ -53,6 +55,7 @@ use andruna_ipc::broker::{
 use andruna_ipc::{DialogBody, FilePickerDialog, PickerMode, choice};
 
 use crate::dialogs::{Dialogs, RequestError};
+use crate::file_writer::{Content, writer};
 use crate::{info, warn};
 
 pub use win::{duplicate_into, open_process_for_handles};
@@ -389,6 +392,8 @@ impl Documents {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Writes the persisted grants of `s` with sysd's file writer (ADR 0206):
+    /// an app's call, or an uninstall, does not wait for the disk.
     fn save(&self, s: &State) {
         let mut v: Vec<&Record> = s
             .grants
@@ -408,16 +413,7 @@ impl Documents {
                 r.path.display()
             ));
         }
-        let tmp = self.file.with_extension("tmp");
-        let r = self
-            .file
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(&tmp, text))
-            .and_then(|()| fs::rename(&tmp, &self.file));
-        if let Err(e) = r {
-            warn!("documents_save_failed", error = e);
-        }
+        writer().save(&self.file, Content::new(text));
     }
 
     /// The file picker body for an app's intent: filter patterns from the

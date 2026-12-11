@@ -175,11 +175,18 @@ public final class SystemServer {
             public void onProcessExit(String packageName, int pid, String cause,
                     boolean attached) {
                 am.processExited(packageName, pid, cause, attached);
+                // After its window-opened line, if it had one.
+                atm.inOrder(() -> am.windowNotUsed(pid));
             }
 
             @Override
             public void onStartFailed(String packageName, String reason) {
                 am.startFailed(packageName, reason);
+            }
+
+            @Override
+            public void onWindowOpened(String packageName, int pid, String activity) {
+                atm.inOrder(() -> am.windowOpened(packageName, pid, activity));
             }
         });
         control.addRemovalListener(pkg -> java.util.Map.of("exits", exits.forgetPackage(pkg)));

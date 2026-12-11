@@ -28,7 +28,7 @@ use andruna_ipc::{
 
 use crate::activity::Activity;
 use crate::apps::bootimage::BootImage;
-use crate::apps::store::{InstalledPackage, Launchable, PackageStore, RecordStore};
+use crate::apps::store::{InstalledPackage, Launchable, PackageStore, Presentation, RecordStore};
 use crate::apps::{
     self, ExitReport, FrameworkStart, HostConfig, HostProcess, StartContext, StartError,
 };
@@ -59,6 +59,9 @@ pub const STOP_GRACE: Duration = Duration::from_secs(2);
 /// activities are destroyed in 2 s at most (the system server's limit),
 /// the rest is for the process. After this it is killed.
 const CLOSE_LIMIT: Duration = Duration::from_secs(3);
+
+/// How long a running process may take to open the window it was given.
+const WINDOW_OPEN_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long [`Supervisor::shutdown`] waits for the apps it killed.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
@@ -170,6 +173,7 @@ pub struct Supervisor {
     startup: Startup,
     /// Windows' location and the manual locations (ADR 0136).
     location: Arc<crate::location::LocationService>,
+    defaults: crate::chooser::Defaults,
     /// Overrides whether app processes start in a job of their package
     /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
     /// decides ([`WindowManager::package_jobs`]).
@@ -371,6 +375,7 @@ impl Supervisor {
             network_source: Mutex::new(None),
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
+            defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             google: std::sync::OnceLock::new(),
@@ -1100,10 +1105,15 @@ impl Supervisor {
             && !self.is_closing(package, *pid)
         {
             // At once, in the order of the system server's lines: a start
-            // that follows replaces the process instead of bringing a
-            // window forward that is about to close.
+            // that follows gives the process a new window instead of
+            // bringing one forward that is about to close.
             self.window_given_up(package, *pid);
         }
+        // The windows there are now: one that a start opens meanwhile stays.
+        let emptied = match &r {
+            framework::Request::TaskEmpty { package, .. } => self.windows.windows_of(package),
+            _ => Vec::new(),
+        };
         let me = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("window-service".into())
@@ -1239,7 +1249,9 @@ impl Supervisor {
                             // The window closes with the process.
                             let _ = sup.stop_for(&package, StopCause::WindowClosed);
                         } else {
-                            sup.windows.close_package(&package, Some(pid));
+                            for w in emptied {
+                                sup.windows.close(w);
+                            }
                         }
                     }
                     framework::Request::ComponentsChanged { package } => {
@@ -1739,6 +1751,23 @@ impl Supervisor {
                         .map(|s| s.request_permissions(package, asked))
                         .unwrap_or_else(|| vec![false; asked.len()])
                 }))
+                .with_chooser({
+                    let me = Arc::downgrade(self);
+                    Box::new(move |package, title, key, targets| {
+                        let Some(s) = me.upgrade() else {
+                            return Err(crate::dialogs::RequestError::Stopped);
+                        };
+                        crate::chooser::choose(
+                            &s.defaults,
+                            &s.dialogs,
+                            package,
+                            title,
+                            key,
+                            targets,
+                            crate::permissions::DIALOG_TIMEOUT,
+                        )
+                    })
+                })
                 .with_location_changes({
                     let location = self.location.clone();
                     Box::new(move |sink| location.set_change_sink(sink))
@@ -1758,6 +1787,11 @@ impl Supervisor {
                     })
                 }),
         )
+    }
+
+    /// The apps the user always opens something with (ADR 0187).
+    pub fn defaults(&self) -> &crate::chooser::Defaults {
+        &self.defaults
     }
 
     /// Windows' location and the manual locations (ADR 0136).
@@ -2122,8 +2156,8 @@ impl Supervisor {
 
     /// The last activity of `package`'s process `pid` is gone and its window
     /// closes: from now on it is a process for background work, stopped when
-    /// the system server says it is idle (`kill-process`)
-    /// and replaced when the user opens the app.
+    /// the system server says it is idle (`kill-process`), and given a new
+    /// window when the user opens the app.
     fn window_given_up(&self, package: &str, pid: u32) {
         if self.host_pid(package) == Some(pid) {
             self.background
@@ -2223,13 +2257,22 @@ impl Supervisor {
             ));
         }
         self.wait_startup(package)?;
-        let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        // An app that is being installed, updated or uninstalled starts when
+        // that ended; other apps start meanwhile.
+        let _starting = loop {
+            self.store.wait_settled(package);
+            let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.store.is_changing(package) {
+                break g;
+            }
+        };
         if let Some(h) = self.host(package)
-            && (h.was_stopped() || self.is_closing(package, h.pid))
+            && (h.was_stopped() || self.is_closing(package, h.pid) || h.is_ending())
             && self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none()
         {
-            // Its window was just closed, or the system server ends it: the
-            // new process comes after it.
+            // Its window was just closed, the system server ends it, or it
+            // ends by itself (the system server saw that first and asks for
+            // a new one): the new process comes after it.
             return Err(Failure::new(
                 ErrorCode::HostStartFailed,
                 format!("{package}'s last process did not end"),
@@ -2241,9 +2284,14 @@ impl Supervisor {
             return Ok((pid, true));
         }
         if !background && self.runs_in_background(package) {
-            // A process without a window cannot be given one (the window
-            // channel is passed at its start): it is stopped and started
-            // again with its window. What ran in it (a receiver, a
+            if let Some(pid) = self.window_for_running(package, activity) {
+                // As a start to the caller: the activity was launched, not
+                // a window brought forward.
+                return Ok((pid, false));
+            }
+            // It cannot get a window (sysd's own compositor owns the
+            // windows, or the window did not open): it is stopped and
+            // started again with one. What ran in it (a receiver, a
             // service) is ended as when Android kills a cached process.
             if let Some(pid) = self.host_pid(package) {
                 info!("background_replaced", package = package, pid = pid);
@@ -2306,6 +2354,103 @@ impl Supervisor {
                 format!("{package} is not a framework app"),
             )),
             _ => self.start_host_locked(&pkg, activity, None, None, false),
+        }
+    }
+
+    /// Gives `package`'s running process, which has no window, a task
+    /// window of its own and has `activity` launched there (ADR 0187, stage
+    /// 6): its services, its memory and its connections stay. The process's
+    /// id; `None` when it gets none and has to be replaced. Called with
+    /// `starting` held.
+    fn window_for_running(self: &Arc<Self>, package: &str, activity: Option<&str>) -> Option<u32> {
+        let at = Instant::now();
+        let h = self.host(package)?;
+        let server = self.system_server()?;
+        let pkg = self.store.get(package).ok().flatten()?;
+        if self.windows.window_owner() != crate::wm::WindowOwner::App {
+            return None;
+        }
+        // The one its last activity left, when that is still on its way out.
+        self.windows.close_package(package, Some(h.pid));
+        self.wire_close();
+        let spec = self.task_spec(&pkg, activity, &self.store.presentation(&pkg));
+        let given = self.windows.open_task(&spec).and_then(|task| {
+            let window = task.window;
+            sys::allow_foreground(h.pid);
+            h.give_window(&task, pkg.uid.unwrap_or(0))
+                .and_then(|()| {
+                    self.windows
+                        .wait_open(window, WINDOW_OPEN_LIMIT)
+                        .ok_or_else(|| io::Error::other("the window did not open"))
+                })
+                .inspect_err(|_| self.windows.close(window))?;
+            Ok(window)
+        });
+        let window = match given {
+            Ok(w) => w,
+            Err(e) => {
+                warn!(
+                    "window_not_given",
+                    package = package,
+                    pid = h.pid,
+                    error = e
+                );
+                return None;
+            }
+        };
+        self.background
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(package);
+        self.window_attached(package, h.pid, window);
+        if let Err(e) = server.window_opened(package, h.pid, activity) {
+            warn!("window_service_unreachable", package = package, error = e);
+            self.windows.close(window);
+            return None;
+        }
+        info!(
+            "window_given",
+            package = package,
+            activity = activity.unwrap_or("-"),
+            pid = h.pid,
+            ms = at.elapsed().as_millis()
+        );
+        Some(h.pid)
+    }
+
+    /// The task window of `pkg`: its title and icon, and the starting
+    /// window's look, resolved at install (ADR 0165).
+    fn task_spec(
+        &self,
+        pkg: &InstalledPackage,
+        activity: Option<&str>,
+        presentation: &Presentation,
+    ) -> TaskSpec {
+        let package = pkg.name.as_str();
+        let dir = self.layout.app_dir().join(package);
+        let look = std::fs::read_to_string(dir.join(andruna_pkg::theme::FILE_NAME))
+            .map(|t| andruna_pkg::theme::StartingWindow::parse(&t))
+            .unwrap_or_default();
+        let colors =
+            |c: andruna_pkg::theme::SplashColors| andruna_compositor::compositor::SplashColors {
+                background: c.background,
+                icon_background: c.icon_background,
+            };
+        let splash_icon = dir.join(andruna_pkg::theme::ICON_FILE_NAME);
+        TaskSpec {
+            package: package.to_string(),
+            activity: activity.map(str::to_string),
+            title: presentation
+                .label
+                .clone()
+                .unwrap_or_else(|| package.to_string()),
+            icon: presentation.icon.clone(),
+            splash_icon: splash_icon.is_file().then_some(splash_icon),
+            splash_light: colors(look.light),
+            splash_dark: colors(look.night),
+            caption_light: look.light.caption,
+            caption_dark: look.night.caption,
+            client_size: None,
         }
     }
 
@@ -2544,33 +2689,7 @@ impl Supervisor {
         let presentation = self.store.presentation(pkg);
         let task = if presentation.window && !background {
             self.wire_close();
-            // The starting window's look, resolved at install (ADR 0165).
-            let dir = self.layout.app_dir().join(package);
-            let look = std::fs::read_to_string(dir.join(andruna_pkg::theme::FILE_NAME))
-                .map(|t| andruna_pkg::theme::StartingWindow::parse(&t))
-                .unwrap_or_default();
-            let colors = |c: andruna_pkg::theme::SplashColors| {
-                andruna_compositor::compositor::SplashColors {
-                    background: c.background,
-                    icon_background: c.icon_background,
-                }
-            };
-            let splash_icon = dir.join(andruna_pkg::theme::ICON_FILE_NAME);
-            let spec = TaskSpec {
-                package: package.to_string(),
-                activity: activity.map(str::to_string),
-                title: presentation
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| package.to_string()),
-                icon: presentation.icon.clone(),
-                splash_icon: splash_icon.is_file().then_some(splash_icon),
-                splash_light: colors(look.light),
-                splash_dark: colors(look.night),
-                caption_light: look.light.caption,
-                caption_dark: look.night.caption,
-                client_size: None,
-            };
+            let spec = self.task_spec(pkg, activity, &presentation);
             match self.windows.open_task(&spec) {
                 Ok(t) => Some(t),
                 Err(e) => {

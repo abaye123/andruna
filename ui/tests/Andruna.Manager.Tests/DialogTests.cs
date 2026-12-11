@@ -36,10 +36,19 @@ public class DialogGoldenTests
         { "request.request_dialog_picker_create", SysdRequest.RequestDialog("com.example.notes", Picker(PickerMode.Create), 600_000) },
         { "request.finish_picker", SysdRequest.FinishPicker(9, [@"C:\Users\user\Pictures\a.png", @"C:\Users\user\Pictures\תמונה.jpg"]) },
         { "request.request_dialog_camera_source", SysdRequest.RequestDialog("com.example.bank", new DialogBody.CameraSource("Integrated Camera"), 60_000) },
+        { "request.request_dialog_chooser", SysdRequest.RequestDialog("com.example.bank", Share, 60_000) },
         { "request.get_location_settings", SysdRequest.GetLocationSettings("com.example.maps") },
         { "request.set_manual_location_app", SysdRequest.SetManualLocation("com.example.maps", Haifa) },
         { "request.set_manual_location_all_clear", SysdRequest.SetManualLocation(string.Empty, null) },
     };
+
+    private static readonly DialogBody Share = new DialogBody.Chooser(
+        "שתף",
+        [
+            new ChooserTarget("com.example.mail", "com.example.mail.Compose", "Mail", "New message", @"C:\x\icon.png"),
+            new ChooserTarget(string.Empty, "org.andruna.windowshandlers.WindowsHandler", "Outlook", string.Empty, string.Empty),
+        ],
+        true);
 
     public static TheoryData<string, SysdResponse> Responses => new()
     {
@@ -74,6 +83,7 @@ public class DialogGoldenTests
         },
         { "response.pick_result_cancelled", new SysdResponse.PickResult(new PickOutcome(0, [])) },
         { "response.dialogs_camera_source", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(11, "com.example.bank", "Bank", string.Empty, new DialogBody.CameraSource("Integrated Camera")))) },
+        { "response.dialogs_chooser", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(12, "com.example.bank", "Bank", string.Empty, Share))) },
         { "response.error_no_dialog_host", new SysdResponse.Error(SysdErrorCode.NoDialogHost, "no manager") },
         { "response.error_unknown_dialog", new SysdResponse.Error(SysdErrorCode.UnknownDialog, "x") },
         { "response.error_invalid_choice", new SysdResponse.Error(SysdErrorCode.InvalidChoice, "x") },
@@ -169,6 +179,16 @@ internal sealed class RecordingDialogs : IDialogPresenter
         lock (this)
         {
             Pickers.Add((session, prompt));
+        }
+    }
+
+    public List<(DialogSession Session, ChooserPrompt Prompt)> Choosers { get; } = [];
+
+    public void ShowChooser(DialogSession session, ChooserPrompt prompt)
+    {
+        lock (this)
+        {
+            Choosers.Add((session, prompt));
         }
     }
 
@@ -441,6 +461,44 @@ public class PermissionPromptTests
         Assert.Equal(
             [new PromptButton("CameraSourceUseCamera", DialogChoice.CameraUse), new PromptButton("CameraSourceChooseImage", DialogChoice.CameraChooseImage), new PromptButton("CameraSourceCancel", DialogChoice.Dismissed)],
             p.Buttons);
+    }
+
+    private static ChooserPrompt Chooser(string title, bool always, params ChooserTarget[] targets) => ChooserPrompt.For(
+        new SysdDialog(4, "com.example.bank", "Bank", string.Empty, new DialogBody.Chooser(title, targets, always)), Strings);
+
+    private static readonly ChooserTarget Mail = new("com.example.mail", "Compose", "Mail", "New message", @"C:\x\icon.png");
+
+    private static readonly ChooserTarget Outlook = new(string.Empty, "WindowsHandler", "Outlook", string.Empty, string.Empty);
+
+    [Fact]
+    public void Chooser_AnswersWithTheNumberOfTheApp()
+    {
+        var p = Chooser("Share a word", false, Mail, Outlook);
+        Assert.Equal(("ChooserWindowTitle", "Share a word", false), (p.WindowTitle, p.Heading, p.OfferAlways));
+        Assert.Equal(
+            [new ChooserEntry("Mail", "New message", @"C:\x\icon.png", 1, true), new ChooserEntry("Outlook", "ChooserWindowsApp", string.Empty, 2, false)],
+            p.Entries);
+        Assert.Equal((ushort)1, p.Answer(p.Entries[0], false));
+    }
+
+    [Fact]
+    public void Chooser_Always_GoesWithAppsOnly()
+    {
+        var p = Chooser(" ", true, Mail, Outlook);
+        Assert.Equal("ChooserOpenWith", p.Heading);
+        Assert.True(p.OfferAlways);
+        Assert.Equal((ushort)0x8001, p.Answer(p.Entries[0], true));
+        Assert.Null(p.Answer(p.Entries[1], true));
+        Assert.Equal((ushort)2, p.Answer(p.Entries[1], false));
+        Assert.False(Chooser(string.Empty, true, Outlook).OfferAlways);
+    }
+
+    [Fact]
+    public void Chooser_WithoutApps_SaysSo()
+    {
+        var p = Chooser("Share", false);
+        Assert.Empty(p.Entries);
+        Assert.Equal("ChooserNoApps", p.Heading);
     }
 
     [Fact]

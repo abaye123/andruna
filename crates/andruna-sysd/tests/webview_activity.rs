@@ -545,8 +545,7 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
             env._inputd
                 .as_ref()
                 .expect("andruna_inputd")
-                .set_layout(&kcm)
-                .expect("the layout's key character map");
+                .set_layout(&kcm);
         } else {
             inject::post(hwnd, WM_INPUTLANGCHANGE, 0, hkl).unwrap();
         }

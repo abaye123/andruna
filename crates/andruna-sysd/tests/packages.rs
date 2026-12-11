@@ -11,6 +11,7 @@ use andruna_ipc::{
     PipeSecurity, Request, Response,
 };
 use andruna_pkg::testkit::apk::{ActivitySpec, ApkSpec};
+use andruna_pkg::testkit::disk::HeldFile;
 use andruna_pkg::testkit::sign::{KeyKind, SignConfig, TestKey};
 use andruna_sysd::apps::HostConfig;
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
@@ -252,6 +253,56 @@ fn install_list_start_uninstall() {
         code(c.request(&uninstall).unwrap()),
         ErrorCode::NotInstalled
     );
+}
+
+/// The disk does not answer while an update is recorded: other apps start
+/// and the lists open; the app that is updated starts after its update.
+#[test]
+fn a_start_waits_only_for_the_update_of_its_own_app() {
+    let f = Fixture::new("slowdisk");
+    let key = TestKey::generate(KeyKind::P256, "sysd test");
+    let (first, second) = ("org.example.first", "org.example.second");
+    let apk = |package: &str, version: u32, file: &str| {
+        let mut spec = ApkSpec::new(package);
+        spec.version_code = version;
+        spec.activities = vec![ActivitySpec::launcher(".Main")];
+        f.apk(file, &spec, &key)
+    };
+    let install = |path: String| {
+        let r = f
+            .client()
+            .request(&Request::InstallPackage { paths: vec![path] });
+        match r.unwrap() {
+            Response::Installed(o) => o.version_code,
+            r => panic!("{r:?}"),
+        }
+    };
+    // No app runs without the framework: each start that is tried ends with
+    // the same answer as in `install_list_start_uninstall`.
+    let start = |package: &str| {
+        let r = f.client().request(&Request::StartPackage {
+            package: package.into(),
+        });
+        assert_eq!(code(r.unwrap()), ErrorCode::HostStartFailed);
+    };
+    install(apk(first, 1, "first.apk"));
+    install(apk(second, 1, "second.apk"));
+    let update = apk(second, 2, "second2.apk");
+    let held = HeldFile::hold(&f.root.join("system").join("packages.json")).unwrap();
+    std::thread::scope(|s| {
+        let updating = s.spawn(|| install(update));
+        assert!(held.wait_asked(Duration::from_secs(60)));
+        let t = Instant::now();
+        let list = f.client().request(&Request::ListPackages).unwrap();
+        assert!(matches!(list, Response::Packages { packages } if packages.len() == 2));
+        let waiting = s.spawn(|| start(second));
+        std::thread::sleep(Duration::from_millis(200));
+        start(first);
+        assert!(t.elapsed() < Duration::from_secs(10));
+        assert!(!waiting.is_finished() && !updating.is_finished());
+        drop(held);
+        assert_eq!(updating.join().unwrap(), 2);
+    });
 }
 
 #[test]

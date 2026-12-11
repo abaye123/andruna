@@ -132,7 +132,7 @@ fn main() {
     }
     let linger = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0u64);
     let parent = match args[2].as_str() {
-        "adopt" => Parent::Adopted(Box::new(adopt)),
+        "adopt" => Parent::Adopted(std::sync::Arc::new(adopt)),
         "child" => {
             let Some(h) = own_window::open() else {
                 println!("exit: the probe's own window could not be opened");

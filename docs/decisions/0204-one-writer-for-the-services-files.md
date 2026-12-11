@@ -107,6 +107,10 @@ The change is lost and the file has the state before it, whole. For each file:
 | `media-index.txt` | the last items added or changed in the media store (their files stay; their ids are not given again) |
 | `system-settings.txt` | the last `Settings.System` value an app wrote |
 
+`component-states.txt` is also read by sysd, which registers the schemes of
+links by it (ADR 0199): `components-changed` is sent once the file is
+written, not when the state changes.
+
 A kill is the end of sysd's job object (sysd crashed or was ended by force)
 or a crash in native code. The time is the writer's: milliseconds, and up to
 20 s for the first write of a system server where renames wait as above. There

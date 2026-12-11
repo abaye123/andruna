@@ -277,7 +277,6 @@ impl GoogleServices {
     fn google_account(&self) -> Option<Account> {
         self.store
             .accounts()
-            .ok()?
             .into_iter()
             .find(|a| a.account_type == GOOGLE_ACCOUNT_TYPE)
     }
@@ -566,12 +565,11 @@ impl GoogleServices {
             )
         };
         match req {
-            account::Request::List => match self.store.accounts() {
-                Ok(v) => answer(account::Response::Accounts(
-                    v.into_iter().filter(google).collect(),
-                )),
-                Err(e) => io_error(e),
-            },
+            account::Request::List => {
+                let mut v = self.store.accounts();
+                v.retain(google);
+                answer(account::Response::Accounts(v))
+            }
             account::Request::Add {
                 account,
                 password,
@@ -639,19 +637,18 @@ impl GoogleServices {
                 if !auth {
                     return denied();
                 }
-                match self.store.with(|a| {
-                    let v = a.get(&account).map(|e| {
+                let v = self.store.read(|a| {
+                    a.get(&account).map(|e| {
                         if key.is_empty() {
                             Some(e.password.clone()).filter(|p| !p.is_empty())
                         } else {
                             e.user_data.get(&key).cloned()
                         }
-                    });
-                    (v, false)
-                }) {
-                    Ok(Some(v)) => answer(account::Response::Value(v)),
-                    Ok(None) => error(ErrorCode::NotFound, "no such account"),
-                    Err(e) => io_error(e),
+                    })
+                });
+                match v {
+                    Some(v) => answer(account::Response::Value(v)),
+                    None => error(ErrorCode::NotFound, "no such account"),
                 }
             }
             account::Request::Set {
@@ -702,11 +699,23 @@ impl GoogleServices {
                         "an app reads only the tokens issued for it",
                     );
                 }
+                let now = now_s();
+                let key = (package, token_type);
+                let kept = self.store.read(|a| {
+                    a.get(&account)
+                        .map(|e| (e.any_expired(now), e.tokens.get(&key).cloned()))
+                });
+                match kept {
+                    None => return error(ErrorCode::NotFound, "no such account"),
+                    Some((false, v)) => return answer(account::Response::Value(v)),
+                    Some((true, _)) => {}
+                }
+                // A token ended: it goes from the file too.
                 match self.store.with(|a| match a.get_mut(&account) {
                     None => (None, false),
                     Some(e) => {
-                        let dropped = e.drop_expired(now_s());
-                        (Some(e.tokens.get(&(package, token_type)).cloned()), dropped)
+                        let dropped = e.drop_expired(now);
+                        (Some(e.tokens.get(&key).cloned()), dropped)
                     }
                 }) {
                     Ok(Some(v)) => answer(account::Response::Value(v)),

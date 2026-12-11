@@ -345,6 +345,39 @@
   <data name="CameraSourceCancel" xml:space="preserve">
     <value>Cancel</value>
   </data>
+  <data name="ChooserWindowTitle" xml:space="preserve">
+    <value>Choose an app</value>
+  </data>
+  <data name="ChooserOpenWith" xml:space="preserve">
+    <value>Open with</value>
+  </data>
+  <data name="ChooserNoApps" xml:space="preserve">
+    <value>No installed app can do this</value>
+  </data>
+  <data name="ChooserWindowsApp" xml:space="preserve">
+    <value>Windows app</value>
+  </data>
+  <data name="ChooserAlways" xml:space="preserve">
+    <value>Always use the app I choose</value>
+  </data>
+  <data name="ChooserCancel" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="AppSectionDefaults" xml:space="preserve">
+    <value>Open by default</value>
+  </data>
+  <data name="AppDefaultsSet" xml:space="preserve">
+    <value>You chose to always open some links or files with this app</value>
+  </data>
+  <data name="AppDefaultsNone" xml:space="preserve">
+    <value>Nothing always opens with this app</value>
+  </data>
+  <data name="AppDefaultsClear" xml:space="preserve">
+    <value>Clear defaults</value>
+  </data>
+  <data name="AppDefaultsFailedTitle" xml:space="preserve">
+    <value>The defaults could not be cleared</value>
+  </data>
   <data name="AppSectionGpu" xml:space="preserve">
     <value>Graphics processor</value>
   </data>

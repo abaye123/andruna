@@ -24,7 +24,7 @@
 //! rename of a directory of fresh files can block for a minute).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::apk::{self, ApkSet, ParsedApk};
@@ -169,9 +169,26 @@ impl Timings {
 
 pub struct Store {
     cfg: StoreConfig,
-    db: Mutex<Database>,
+    db: Database,
+    /// Held while the files of a package are replaced or removed: one
+    /// install, update, uninstall or recompile at a time. Reading the
+    /// packages does not need it.
+    files: Mutex<()>,
+    /// The package whose files that is; `settled` tells when it ends.
+    replacing: Mutex<Option<String>>,
+    settled: Condvar,
     /// The framework's resource table, read at the first install.
     framework: std::sync::OnceLock<Option<ResTable>>,
+}
+
+/// The end of [`Store::replace_files`].
+struct Replacing<'a>(&'a Store);
+
+impl Drop for Replacing<'_> {
+    fn drop(&mut self) {
+        *self.0.replacing() = None;
+        self.0.settled.notify_all();
+    }
 }
 
 fn now_ms() -> u64 {
@@ -415,7 +432,10 @@ impl Store {
         let db = Database::open(&cfg.root.join("system").join("packages.json"))?;
         let store = Self {
             cfg,
-            db: Mutex::new(db),
+            db,
+            files: Mutex::new(()),
+            replacing: Mutex::new(None),
+            settled: Condvar::new(),
             framework: std::sync::OnceLock::new(),
         };
         store.clean_leftovers();
@@ -448,24 +468,40 @@ impl Store {
         self.app_root().join(package)
     }
 
+    /// What an installed package calls its activity (or alias), read from
+    /// its APK; `None` when the activity has no label of its own.
+    pub fn activity_label(&self, package: &str, activity: &str, locale: &str) -> Option<String> {
+        let map = MappedFile::open(&self.app_dir(package).join("base.apk")).ok()?;
+        let a = Archive::parse(&map).ok()?;
+        let m = manifest::parse(&a.read(a.find("AndroidManifest.xml")?).ok()?).ok()?;
+        let label = m
+            .activities
+            .iter()
+            .find(|x| x.name == activity)?
+            .label
+            .as_ref()?;
+        let table = match a.find("resources.arsc") {
+            Some(e) => ResTable::parse(&a.read(e).ok()?).ok(),
+            None => None,
+        };
+        apk::label_for(&apk::labels(table.as_ref(), Some(label)), locale)
+    }
+
     pub fn data_dir(&self, package: &str) -> PathBuf {
         self.cfg.root.join("data").join(package)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Database> {
-        self.db.lock().unwrap_or_else(|p| p.into_inner())
+    fn lock_files(&self) -> MutexGuard<'_, ()> {
+        self.files.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The database lock for an install: while another install or an
+    /// [`Store::lock_files`] for an install: while another install or an
     /// uninstall holds it, [`Step::Waiting`] is reported and a cancel
     /// ends the wait.
-    fn lock_observed(
-        &self,
-        observer: &dyn InstallObserver,
-    ) -> Result<std::sync::MutexGuard<'_, Database>> {
+    fn lock_observed(&self, observer: &dyn InstallObserver) -> Result<MutexGuard<'_, ()>> {
         let mut reported = false;
         loop {
-            match self.db.try_lock() {
+            match self.files.try_lock() {
                 Ok(g) => return Ok(g),
                 Err(std::sync::TryLockError::Poisoned(p)) => return Ok(p.into_inner()),
                 Err(std::sync::TryLockError::WouldBlock) => {
@@ -483,6 +519,32 @@ impl Store {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             }
+        }
+    }
+
+    fn replacing(&self) -> MutexGuard<'_, Option<String>> {
+        self.replacing.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Marks the files of `package` as being replaced until the answer is
+    /// dropped. Called with `files` held, so there is one at a time.
+    fn replace_files(&self, package: &str) -> Replacing<'_> {
+        *self.replacing() = Some(package.to_string());
+        Replacing(self)
+    }
+
+    /// Whether an install, update or uninstall of `package` goes on.
+    pub fn is_changing(&self, package: &str) -> bool {
+        self.replacing().as_deref() == Some(package)
+    }
+
+    /// Waits until no install, update or uninstall of `package` goes on: its
+    /// files and its record belong together then. A start of the app waits
+    /// here; the changes of other packages do not hold it up.
+    pub fn wait_settled(&self, package: &str) {
+        let mut g = self.replacing();
+        while g.as_deref() == Some(package) {
+            g = self.settled.wait(g).unwrap_or_else(|p| p.into_inner());
         }
     }
 
@@ -533,7 +595,8 @@ impl Store {
     /// Removes the compiled code of `package`: it runs with the JIT until
     /// [`Store::recompile`] writes new code.
     pub fn remove_code(&self, package: &str) -> std::io::Result<()> {
-        let _db = self.lock();
+        let _files = self.lock_files();
+        let _replacing = self.replace_files(package);
         let oat = self.app_dir(package).join("oat");
         for f in tree::files(&oat)? {
             std::fs::remove_file(oat.join(&f))?;
@@ -565,9 +628,9 @@ impl Store {
             }
             let new_oat = staging.join("oat");
             let files = tree::files(&new_oat).map_err(|e| e.to_string())?;
-            let mut db = self.lock();
+            let _files = self.lock_files();
             // Uninstalled or updated meanwhile: the update compiled its own.
-            let same = db.get(package).is_some_and(|r| {
+            let same = self.get(package).is_some_and(|r| {
                 r.version_code == before.version_code && r.updated_ms == before.updated_ms
             });
             if !same {
@@ -575,6 +638,7 @@ impl Store {
                     "{package} changed while compiling"
                 )));
             }
+            let replacing = self.replace_files(package);
             let oat = dir.join("oat");
             for f in tree::files(&oat).map_err(|e| e.to_string())? {
                 std::fs::remove_file(oat.join(&f)).map_err(|e| e.to_string())?;
@@ -586,10 +650,14 @@ impl Store {
                 }
                 tree::rename_file(&new_oat.join(f), &to).map_err(|e| e.to_string())?;
             }
-            if let Some(mut r) = db.get(package).cloned() {
-                r.compile = out.as_str().to_string();
-                db.put(r).map_err(|e| e.to_string())?;
-            }
+            // The app can start while the record is written.
+            drop(replacing);
+            self.db
+                .update(package, |r| {
+                    r.compile = out.as_str().to_string();
+                    true
+                })
+                .map_err(|e| e.to_string())?;
             Ok(out)
         })();
         let _ = std::fs::remove_dir_all(&staging);
@@ -629,26 +697,19 @@ impl Store {
     /// answers included, stays. A package whose APK cannot be read is tried
     /// again at the next start, and declares nothing until then.
     fn read_missing_declarations(&self) -> Result<()> {
-        let mut db = self.lock();
-        let read: Vec<PackageRecord> = db
-            .packages()
-            .filter(|r| r.declared.is_none())
-            .filter_map(|r| {
-                let base = self.app_dir(&r.package).join("base.apk");
-                let mut r = r.clone();
-                r.declared = Some(apk::declared_permissions(&base).ok()?);
-                Some(r)
-            })
-            .collect();
-        if read.is_empty() {
-            return Ok(());
-        }
-        db.put_all(read)
+        self.db.update_all(|r| {
+            if r.declared.is_some() {
+                return false;
+            }
+            let base = self.app_dir(&r.package).join("base.apk");
+            r.declared = apk::declared_permissions(&base).ok();
+            r.declared.is_some()
+        })
     }
 
     /// The permissions `package` holds ([`crate::permissions::granted`]).
     pub fn granted(&self, package: &str) -> Vec<String> {
-        let db = self.lock();
+        let db = self.db.packages();
         db.get(package)
             .map(|r| crate::permissions::granted(r, db.registry()))
             .unwrap_or_default()
@@ -657,7 +718,7 @@ impl Store {
     /// The permissions `package` requests and its signature does not give
     /// it ([`crate::protection::Registry::allows`]).
     pub fn refused(&self, package: &str) -> Vec<String> {
-        let db = self.lock();
+        let db = self.db.packages();
         db.get(package)
             .map(|r| {
                 let refused = |p: &&String| !db.registry().allows(r, p);
@@ -675,17 +736,16 @@ impl Store {
             let Ok(links) = crate::links::of_apk(&self.app_dir(&r.package).join("base.apk")) else {
                 continue;
             };
-            let mut db = self.lock();
-            // Installed again or removed meanwhile: its own record counts.
-            let Some(mut rec) = db
-                .get(&r.package)
-                .filter(|n| n.links.is_none() && n.updated_ms == r.updated_ms)
-                .cloned()
-            else {
-                continue;
-            };
-            rec.links = Some(links);
-            if db.put(rec).is_ok() {
+            let mut same = false;
+            let put = self.db.update(&r.package, |n| {
+                // Installed again meanwhile: its own record counts.
+                same = n.links.is_none() && n.updated_ms == r.updated_ms;
+                if same {
+                    n.links = Some(links);
+                }
+                same
+            });
+            if same && put.is_ok() {
                 written += 1;
             }
         }
@@ -694,11 +754,11 @@ impl Store {
 
     /// The installed packages, sorted by name.
     pub fn list(&self) -> Vec<PackageRecord> {
-        self.lock().packages().cloned().collect()
+        self.db.packages().iter().cloned().collect()
     }
 
     pub fn get(&self, package: &str) -> Option<PackageRecord> {
-        self.lock().get(package).cloned()
+        self.db.get(package)
     }
 
     /// Whether `package` is only part of an app: installed without splits
@@ -721,15 +781,9 @@ impl Store {
         package: &str,
         f: impl FnOnce(&mut crate::permissions::RuntimeState) -> bool,
     ) -> Result<PackageRecord> {
-        let mut db = self.lock();
-        let mut rec = db
-            .get(package)
-            .cloned()
-            .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
-        if f(&mut rec.runtime) {
-            db.put(rec.clone())?;
-        }
-        Ok(rec)
+        self.db
+            .update(package, |r| f(&mut r.runtime))?
+            .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))
     }
 
     /// Parses and verifies an APK set without installing it.
@@ -825,7 +879,7 @@ impl Store {
         observer: &dyn InstallObserver,
         system: bool,
     ) -> Result<InstallReport> {
-        let mut db = self.lock_observed(observer)?;
+        let _files = self.lock_observed(observer)?;
         let app_root = self.app_root();
         std::fs::create_dir_all(&app_root).map_err(io_err(&app_root))?;
         let hex = random_hex(8);
@@ -833,15 +887,7 @@ impl Store {
         // Expansion files are staged on the data directories' side (they
         // are moved, not copied, into the app's data).
         let obb_staging = self.cfg.root.join("data").join(format!(".staging-{hex}"));
-        let result = self.install_locked(
-            &mut db,
-            paths,
-            &staging,
-            &obb_staging,
-            running,
-            observer,
-            system,
-        );
+        let result = self.install_locked(paths, &staging, &obb_staging, running, observer, system);
         // After a successful install only empty directories are left.
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_dir_all(&obb_staging);
@@ -851,7 +897,6 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     fn install_locked(
         &self,
-        db: &mut Database,
         paths: &[PathBuf],
         staging: &Path,
         obb_staging: &Path,
@@ -897,6 +942,11 @@ impl Store {
                 ),
             ));
         }
+        // From here to the end a start of this app waits. Only the user's
+        // answers for permissions change in `db` meanwhile, and `put` keeps
+        // those.
+        let _replacing = self.replace_files(&package);
+        let db = self.db.packages();
         let old = db.get(&package).cloned();
         if old.is_some() && running(&package) {
             return Err(Error::new(
@@ -1198,24 +1248,27 @@ impl Store {
         }
 
         t.mark("desktop");
-        if let Err(e) = db.put(rec.clone()) {
-            if let Some(d) = &self.cfg.desktop {
-                d.remove_shortcuts(
-                    &rec.launchers
-                        .iter()
-                        .filter_map(|l| l.shortcut.clone())
-                        .collect::<Vec<_>>(),
-                );
-                if old.is_none()
-                    && let Some(k) = &rec.uninstall_key
-                {
-                    d.remove_uninstall_entry(k);
+        rec = match self.db.put(rec.clone()) {
+            Ok(put) => put,
+            Err(e) => {
+                if let Some(d) = &self.cfg.desktop {
+                    d.remove_shortcuts(
+                        &rec.launchers
+                            .iter()
+                            .filter_map(|l| l.shortcut.clone())
+                            .collect::<Vec<_>>(),
+                    );
+                    if old.is_none()
+                        && let Some(k) = &rec.uninstall_key
+                    {
+                        d.remove_uninstall_entry(k);
+                    }
                 }
+                obbs.undo();
+                swap.restore();
+                return Err(e);
             }
-            obbs.undo();
-            swap.restore();
-            return Err(e);
-        }
+        };
         t.mark("database");
         swap.old.commit();
         swap.new.commit();
@@ -1247,10 +1300,10 @@ impl Store {
                 format!("`{package}` is not a package name"),
             ));
         }
-        let mut db = self.lock();
-        let rec = db
+        let _files = self.lock_files();
+        let _replacing = self.replace_files(package);
+        let rec = self
             .get(package)
-            .cloned()
             .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
         // Move the files aside first: this fails while the app runs, and
         // then nothing has changed.
@@ -1270,7 +1323,7 @@ impl Store {
                 ),
             ));
         }
-        if let Err(e) = db.remove(package) {
+        if let Err(e) = self.db.remove(package) {
             moves.undo();
             let _ = std::fs::remove_dir_all(&trash);
             return Err(e);

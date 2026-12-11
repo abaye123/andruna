@@ -23,10 +23,10 @@ undocumented_unsafe_blocks = "deny"
 debug = "line-tables-only"
 
 # The signal path runs on the faulting guest stack until it switches to the
-# alternate stack, with only ART's stack overflow gap (8 KiB on x86_64,
-# part of it used by Windows' exception dispatch) below it. Unoptimized
-# frames of andruna-lx's exception handler do not fit there, so the two
-# crates on that path are optimized in debug builds too.
+# alternate stack, with only ART's stack overflow gap (20 KiB on x86_64,
+# up to 12 KiB of it used by Windows' exception dispatch) below it.
+# Unoptimized frames of andruna-lx's exception handler take too much of it,
+# so the two crates on that path are optimized in debug builds too.
 [profile.dev.package.andruna-lx]
 opt-level = 1
 

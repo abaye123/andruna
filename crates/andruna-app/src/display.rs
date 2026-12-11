@@ -20,66 +20,103 @@
 //! serves its connections itself, from a timer at the primary display's
 //! refresh rate, or 60 Hz when that is unknown
 //! (`DisplayEventServer::start_timer`; ADR 0087, amendment of 2026-12-06).
-//! So does one whose window closed, for the connections it opens after
-//! that; those it has go on (amendment of 2026-12-11).
 //!
-//! The window channel is either sysd's compositor's or, with sysd's
-//! `window_owner` setting at `app` (ADR 0172), the one to the compositor
-//! this process runs for its own window ([`crate::window_host`]). In the
-//! second case the compositor thread of this process serves the
-//! connection: it creates the channel's pipe pair here (under the
-//! AppContainer's own pipe names, `andruna_seqpacket`) and feeds it from
-//! its vsync source. [`check`] opens a connection the same way and waits
-//! for vsyncs (`andruna-app --window-host --check-display-events`).
+//! With sysd's `window_owner` setting at `app` (ADR 0172) the process runs
+//! the compositor for its own window ([`crate::window_host`]) and serves
+//! its connections itself at all times: a thread's Choreographer opens one
+//! connection and keeps it, while windows open and close (ADR 0187, stage
+//! 6). While there is a window the vsyncs are the compositor clock's at the
+//! rate of the window's display ([`follow_window`]), else the timer's
+//! ([`window_gone`]). Only with sysd's compositor is the connection opened
+//! on the window channel. [`check`] opens a connection the same way and
+//! waits for vsyncs (`andruna-app --window-host --check-display-events`).
 
 use std::os::windows::io::OwnedHandle;
-use std::sync::{Once, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
-use andruna_compositor::display_event::{DisplayEventServer, Event, Request};
+use andruna_compositor::display_event::{Clock, DisplayEventServer, Event, Request};
+use andruna_compositor::sys::vsync::TargetId;
 use andruna_lx::errno::Errno;
 use andruna_seqpacket::{Send as How, SeqPacket};
 
 /// How long opening a connection waits for the compositor's answer.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
 
-/// A display event connection's handle, from the process's window
-/// channel, or from this process's own timer source without one.
-fn open_handle() -> Result<OwnedHandle, Errno> {
-    match crate::compositor_connection() {
-        Some(c) => c.open_display_events(OPEN_WAIT).map_or_else(open_local, Ok),
-        None => open_local(),
-    }
+/// `ISurfaceComposer.EventRegistration.modeChanged`.
+const REGISTERED_MODE_CHANGES: u32 = 1 << 0;
+
+/// A display event connection's handle: from sysd's compositor when the
+/// process's window is there, else from this process's own server.
+/// `flags`: the receiver's `EventRegistration` bits.
+fn open_handle(flags: u32) -> Result<OwnedHandle, Errno> {
+    crate::sysd_compositor()
+        .and_then(|c| c.open_display_events(OPEN_WAIT))
+        .map_or_else(|| open_local(flags), Ok)
 }
 
-/// The timer-fed display event server of a process without a window
-/// channel, with its period; started with the first connection.
-fn local_server() -> Option<&'static (DisplayEventServer, i64)> {
-    static SERVER: OnceLock<Option<(DisplayEventServer, i64)>> = OnceLock::new();
+/// The clock of the process's own server; `None` until a window set it:
+/// the timer.
+static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
+static SERVER: OnceLock<Option<DisplayEventServer>> = OnceLock::new();
+
+fn timer() -> Clock {
+    Clock::Timer(andruna_compositor::vsync::primary_period_ns())
+}
+
+/// The process's own display event server, started with the first
+/// connection.
+fn local_server() -> Option<&'static DisplayEventServer> {
     SERVER
         .get_or_init(|| {
-            let period = andruna_compositor::vsync::primary_period_ns();
-            DisplayEventServer::start_timer(period)
-                .ok()
-                .map(|s| (s, period))
+            let g = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+            DisplayEventServer::start_with(g.unwrap_or_else(timer)).ok()
         })
         .as_ref()
 }
 
+fn follow(clock: Clock) {
+    // Held while the server is told, so the last clock set is the one it
+    // has. A server that starts meanwhile reads it under the same lock.
+    let mut g = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    *g = Some(clock);
+    if let Some(Some(s)) = SERVER.get() {
+        s.follow(clock);
+        return;
+    }
+    drop(g);
+    if let Some(Some(s)) = SERVER.get() {
+        // It started between the two looks, on this clock or the one
+        // before.
+        s.follow(clock);
+    }
+}
+
+/// The process's own window is on the display `target` with the refresh
+/// period `period_ns`.
+pub(crate) fn follow_window(target: Option<TargetId>, period_ns: Option<i64>) {
+    follow(Clock::Display { target, period_ns });
+}
+
+/// The process's own window is gone: the connections go on from the timer.
+pub(crate) fn window_gone() {
+    follow(timer());
+}
+
 /// A connection to [`local_server`]: the app's end.
-fn open_local() -> Result<OwnedHandle, Errno> {
-    let (server, period) = local_server().ok_or(Errno::EIO)?;
+fn open_local(flags: u32) -> Result<OwnedHandle, Errno> {
+    let server = local_server().ok_or(Errno::EIO)?;
     // The server keeps its end (and the connection) until the app closes
     // the other.
     let (_conn, app) = server
-        .connect(None, Some(*period))
+        .connect_following(flags & REGISTERED_MODE_CHANGES != 0)
         .map_err(|_| Errno::EIO)?;
     Ok(app.into_handle())
 }
 
 /// Opens a display event connection; the descriptor or `-errno`.
-fn open() -> i32 {
-    let h = match open_handle() {
+fn open(flags: u32) -> i32 {
+    let h = match open_handle(flags) {
         Ok(h) => h,
         Err(e) => return -e.0,
     };
@@ -104,7 +141,7 @@ pub struct Checked {
 /// one after the other, as Choreographer does while it draws. An error
 /// when no connection opens or a vsync does not come within `wait`.
 pub fn check(frames: u32, wait: Duration) -> Result<Checked, String> {
-    let h = open_handle().map_err(|e| format!("no display event connection (errno {})", e.0))?;
+    let h = open_handle(0).map_err(|e| format!("no display event connection (errno {})", e.0))?;
     let pipe = SeqPacket::from_handle(h).map_err(|e| format!("not a display event pipe: {e}"))?;
     let mut seen = Checked {
         vsyncs: 0,
@@ -146,11 +183,10 @@ macro_rules! guest_fn {
 
 guest_fn! {
     // `int __andruna_display_events_open(uint32_t flags)`: `flags` are
-    // the receiver's `EventRegistration` bits (unused: every connection
-    // gets vsync and mode changes; the receiver drops what it did not
-    // register for).
-    display_events_open(_flags: u32) -> i32 {
-        andruna_linker::host::guard(-Errno::EIO.0, open)
+    // the receiver's `EventRegistration` bits. A connection to sysd's
+    // compositor gets mode changes whatever they say.
+    display_events_open(flags: u32) -> i32 {
+        andruna_linker::host::guard(-Errno::EIO.0, || open(flags))
     }
 }
 
@@ -182,5 +218,24 @@ mod tests {
         );
         register();
         register();
+    }
+
+    #[test]
+    fn the_clock_follows_the_window_and_returns_to_the_timer() {
+        let h = open_handle(0).unwrap();
+        let pipe = SeqPacket::from_handle(h).unwrap();
+        let next = || {
+            pipe.send(&Request::Next.encode(), How::Block).unwrap();
+            loop {
+                let m = pipe.recv(Some(Duration::from_secs(2))).expect("a record");
+                if let Some(Event::Vsync(_, v)) = Event::decode(&m) {
+                    return v.frame_interval;
+                }
+            }
+        };
+        follow_window(None, Some(11_111_111));
+        assert_eq!(next(), 11_111_111);
+        window_gone();
+        assert_eq!(next(), andruna_compositor::vsync::primary_period_ns());
     }
 }

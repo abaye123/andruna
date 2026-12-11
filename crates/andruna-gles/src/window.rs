@@ -28,6 +28,7 @@
 //! applies it during composition, at no extra cost.
 
 use std::collections::VecDeque;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
@@ -190,7 +191,9 @@ pub struct WindowSurface {
     stats: Arc<Mutex<FrameStats>>,
     device: ID3D11Device,
     swap: IDXGISwapChain1,
-    waitable: HANDLE,
+    /// The swap chain's frame latency waitable object, which its user
+    /// closes.
+    waitable: OwnedHandle,
     format: DXGI_FORMAT,
     /// The ANGLE surface the guest renders to.
     pub pbuffer: usize,
@@ -228,7 +231,7 @@ fn new_chain(
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
-) -> Result<(IDXGISwapChain1, HANDLE), EglError> {
+) -> Result<(IDXGISwapChain1, OwnedHandle), EglError> {
     let desc = DXGI_SWAP_CHAIN_DESC1 {
         Width: width,
         Height: height,
@@ -271,6 +274,12 @@ fn new_chain(
             .map_err(|_| EglError::BadAlloc)?;
         sc2.GetFrameLatencyWaitableObject()
     };
+    if waitable.is_invalid() {
+        return Err(EglError::BadAlloc);
+    }
+    // SAFETY: a new handle, owned by the caller of
+    // `GetFrameLatencyWaitableObject`.
+    let waitable = unsafe { OwnedHandle::from_raw_handle(waitable.0) };
     Ok((swap, waitable))
 }
 
@@ -353,12 +362,11 @@ impl WindowSurface {
     }
 
     fn wait_for_buffer(&self) {
-        if !self.waitable.is_invalid() {
-            // SAFETY: waits on the swap chain's own waitable object.
-            let r = unsafe { WaitForSingleObjectEx(self.waitable, 1000, true) };
-            if r != WAIT_OBJECT_0 && crate::tracing() {
-                crate::log(format_args!("frame latency wait: {r:?}"));
-            }
+        let h = HANDLE(self.waitable.as_raw_handle());
+        // SAFETY: waits on the swap chain's own waitable object.
+        let r = unsafe { WaitForSingleObjectEx(h, 1000, true) };
+        if r != WAIT_OBJECT_0 && crate::tracing() {
+            crate::log(format_args!("frame latency wait: {r:?}"));
         }
     }
 
@@ -498,6 +506,9 @@ impl WindowSurface {
 
 impl Drop for WindowSurface {
     fn drop(&mut self) {
+        if crate::tracing() {
+            crate::log(format_args!("window surface on {:#x} ends", self.window));
+        }
         if self.pbuffer != 0 {
             egl::destroy_surface_raw(self.dpy, self.pbuffer);
         }

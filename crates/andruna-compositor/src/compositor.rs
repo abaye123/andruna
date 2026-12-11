@@ -3274,6 +3274,9 @@ fn handle_message(m: Msg) -> Option<isize> {
                         }
                     }
                     emit(s, Event::Destroyed { window: w.id });
+                    // Its visuals are freed with this commit (`Gfx`'s drop).
+                    drop(w);
+                    let _ = s.gfx.commit();
                 }
             });
             MIN_SIZE.with(|s| s.borrow_mut().remove(&m.hwnd.0));

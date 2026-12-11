@@ -27,6 +27,9 @@
 //! view sysd mapped ([`host`]). The framework comes in a later phase.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+use andruna_compositor::producer::Connection;
 
 pub mod alloc_sites;
 pub mod display;
@@ -798,73 +801,144 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
 /// to hand over a surface.
 const SURFACE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-static COMPOSITOR: std::sync::OnceLock<andruna_compositor::producer::Connection> =
-    std::sync::OnceLock::new();
+/// The process's window channel and, when the process owns its task window
+/// (ADR 0172), that window. A process may have several one after the other:
+/// its window closes while it goes on, and it gets another (ADR 0187, stage
+/// 6).
+#[derive(Default)]
+struct TaskWindow {
+    connection: Option<Arc<Connection>>,
+    /// The task window when this process owns it.
+    hwnd: Option<isize>,
+    /// A window is on its way: who needs the connection waits for it.
+    opening: bool,
+}
 
-/// The window channel, when the process has one (`--compositor`).
-pub(crate) fn compositor_connection() -> Option<&'static andruna_compositor::producer::Connection> {
-    COMPOSITOR.get()
+static TASK_WINDOW: Mutex<TaskWindow> = Mutex::new(TaskWindow {
+    connection: None,
+    hwnd: None,
+    opening: false,
+});
+static TASK_WINDOW_CHANGED: Condvar = Condvar::new();
+
+fn task_window() -> MutexGuard<'static, TaskWindow> {
+    TASK_WINDOW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The window channel, while the process has one (`--compositor`, or its
+/// own window's).
+pub(crate) fn compositor_connection() -> Option<Arc<Connection>> {
+    task_window().connection.clone()
+}
+
+/// The window channel to sysd's compositor, when that has the window.
+pub(crate) fn sysd_compositor() -> Option<Arc<Connection>> {
+    let w = task_window();
+    w.connection.clone().filter(|_| w.hwnd.is_none())
+}
+
+/// The window channel; waits for the one that is opening.
+fn awaited_connection(limit: std::time::Duration) -> Option<Arc<Connection>> {
+    let (w, _) = TASK_WINDOW_CHANGED
+        .wait_timeout_while(task_window(), limit, |w| {
+            w.connection.is_none() && w.opening
+        })
+        .unwrap_or_else(|e| e.into_inner());
+    w.connection.clone()
 }
 
 /// Opens the window channel given with `--compositor` (inherited handles)
 /// and makes the compositor's surfaces the guest's windows.
 pub fn connect_compositor(handles: &str) -> Result<(), String> {
     use andruna_compositor::channel::ChannelHandles;
-    use andruna_compositor::producer::Connection;
     let h = ChannelHandles::parse(handles)
         .ok_or_else(|| format!("--compositor: bad handles '{handles}'"))?;
     // SAFETY: sysd (or the test host) started this process with these
     // handles inherited; nothing else in the process owns them.
     let c = unsafe { Connection::open(h) }.map_err(|e| format!("--compositor: {e}"))?;
-    install_compositor(c).map_err(|_| "--compositor given twice".to_string())
+    install_connection(Arc::new(c), None).map_err(|_| "--compositor given twice".to_string())
 }
 
 /// Makes `c` the process's window channel: the guest's windows are its
 /// surfaces. Either the channel to sysd's compositor (`--compositor`) or
-/// the one to the compositor this process runs for its own window
-/// ([`window_host`]). An error when the process has one already.
-pub(crate) fn install_compositor(c: andruna_compositor::producer::Connection) -> Result<(), ()> {
-    if COMPOSITOR.set(c).is_err() {
-        return Err(());
+/// the one to the compositor this process runs for its own window `hwnd`
+/// ([`window_host`]). An error when the process has one.
+fn install_connection(c: Arc<Connection>, hwnd: Option<isize>) -> Result<(), ()> {
+    {
+        let mut w = task_window();
+        if w.connection.is_some() {
+            return Err(());
+        }
+        *w = TaskWindow {
+            connection: Some(c),
+            hwnd,
+            opening: false,
+        };
     }
-    andruna_gles::harness::set_window_provider(Some(Box::new(|_, _, _| {
-        let c = COMPOSITOR.get().ok_or("no compositor connection")?;
-        let s = c
-            .next_surface(SURFACE_WAIT)
-            .ok_or("the compositor handed over no surface")?;
-        Ok(s as std::sync::Arc<dyn andruna_gles::window::WindowTarget>)
-    })));
-    // The window service's surfaces, by id (ADR 0085).
-    andruna_gles::harness::set_surface_provider(Some(Box::new(|id, wait| {
-        let c = COMPOSITOR.get().ok_or("no compositor connection")?;
-        let s = c
-            .surface(id, wait)
-            .ok_or_else(|| format!("the compositor attached no surface {id}"))?;
-        Ok(s as std::sync::Arc<dyn andruna_gles::window::WindowTarget>)
-    })));
+    TASK_WINDOW_CHANGED.notify_all();
+    static PROVIDERS: std::sync::Once = std::sync::Once::new();
+    PROVIDERS.call_once(|| {
+        andruna_gles::harness::set_window_provider(Some(Box::new(|_, _, _| {
+            let c = awaited_connection(SURFACE_WAIT).ok_or("no compositor connection")?;
+            let s = c
+                .next_surface(SURFACE_WAIT)
+                .ok_or("the compositor handed over no surface")?;
+            Ok(s as Arc<dyn andruna_gles::window::WindowTarget>)
+        })));
+        // The window service's surfaces, by id (ADR 0085).
+        andruna_gles::harness::set_surface_provider(Some(Box::new(|id, wait| {
+            let c = awaited_connection(wait).ok_or("no compositor connection")?;
+            let s = c
+                .surface(id, wait)
+                .ok_or_else(|| format!("the compositor attached no surface {id}"))?;
+            Ok(s as Arc<dyn andruna_gles::window::WindowTarget>)
+        })));
+    });
     Ok(())
 }
 
-/// The task window this process owns (ADR 0172), once it is open.
-static OWN_WINDOW: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+/// sysd gives the process another window: the connection of the one before
+/// is not used any more, and what asks for a surface waits for the new one.
+pub(crate) fn task_window_opening() {
+    *task_window() = TaskWindow {
+        opening: true,
+        ..Default::default()
+    };
+}
+
+/// The window that was announced ([`task_window_opening`]) does not come.
+pub(crate) fn task_window_failed() {
+    task_window().opening = false;
+    TASK_WINDOW_CHANGED.notify_all();
+}
 
 /// Makes the window channel of the window this process runs itself
 /// ([`window_host::WindowHost::open`]) the guest's: its windows are that
 /// compositor's surfaces, and `hwnd`, the window, is the parent of the
-/// app's WebViews ([`configure_webview`]).
-pub fn attach_guest_window(
-    c: andruna_compositor::producer::Connection,
-    hwnd: isize,
-) -> Result<(), String> {
-    install_compositor(c).map_err(|()| "the process has a window channel already".to_string())?;
-    let _ = OWN_WINDOW.set(hwnd);
-    Ok(())
+/// app's WebViews ([`configure_webview`]). [`detach_guest_window`] follows
+/// when the window closed.
+pub fn attach_guest_window(c: Connection, hwnd: isize) -> Result<Arc<Connection>, String> {
+    let c = Arc::new(c);
+    install_connection(c.clone(), Some(hwnd))
+        .map_err(|()| "the process has a window channel already".to_string())?;
+    if andruna_webview::is_configured() {
+        place_webviews();
+    }
+    Ok(c)
+}
+
+/// The window of `c` ([`attach_guest_window`]) is gone.
+pub fn detach_guest_window(c: &Arc<Connection>) {
+    let mut w = task_window();
+    if w.connection.as_ref().is_some_and(|x| Arc::ptr_eq(x, c)) {
+        *w = TaskWindow::default();
+    }
 }
 
 /// Where the app's WebView windows go: into the task window this process
 /// owns (`own_window`) as its children from the start, else adopted into
 /// sysd's task window through `adopt` (the window channel to sysd's
-/// compositor), else nowhere (top-level windows, without a window).
+/// compositor), else nowhere, hidden until the process gets a window.
 fn webview_parent(
     own_window: Option<isize>,
     adopt: Option<andruna_webview::Adopter>,
@@ -872,7 +946,42 @@ fn webview_parent(
     match (own_window, adopt) {
         (Some(h), _) => andruna_webview::Parent::Window(h),
         (None, Some(a)) => andruna_webview::Parent::Adopted(a),
-        (None, None) => andruna_webview::Parent::None,
+        (None, None) => andruna_webview::Parent::Hidden,
+    }
+}
+
+/// The parent of the WebViews in the process's window as it is now; the
+/// window's surfaces above the main one clip them.
+fn current_webview_parent() -> andruna_webview::Parent {
+    let (connection, own) = {
+        let w = task_window();
+        (w.connection.clone(), w.hwnd)
+    };
+    let adopter = connection.as_ref().filter(|_| own.is_none()).map(|c| {
+        let c = c.clone();
+        Arc::new(move |hwnd: isize| c.adopt_child(hwnd, std::time::Duration::from_secs(5)))
+            as andruna_webview::Adopter
+    });
+    if let Some(c) = connection {
+        c.set_occluder_handler(Box::new(|o| {
+            andruna_webview::set_task_layout(o.area, o.scale, o.rects)
+        }));
+    }
+    webview_parent(own, adopter)
+}
+
+/// Puts the WebViews into the process's window as it is now.
+fn place_webviews() {
+    andruna_webview::set_parent(current_webview_parent());
+}
+
+/// Takes the WebViews out of the process's own window, which is about to
+/// be destroyed (and its child windows with it): they wait hidden for the
+/// next one, as a view that an app keeps without an activity.
+pub(crate) fn withdraw_webviews() {
+    if andruna_webview::is_configured() {
+        andruna_webview::set_task_layout([0; 4], 1.0, Vec::new());
+        andruna_webview::set_parent(andruna_webview::Parent::Hidden);
     }
 }
 
@@ -880,25 +989,11 @@ fn webview_parent(
 /// `profile` of the package's data directory, their windows children of the task window:
 /// created in it when this process owns the window (`window_owner =
 /// "app"`, ADR 0172), adopted into it through the compositor connection
-/// when sysd does (top-level windows without either).
+/// when sysd does, hidden while there is none.
 pub fn configure_webview(data_dir: &Path, profile: &str) {
-    let own = OWN_WINDOW.get().copied();
-    let adopter = COMPOSITOR.get().filter(|_| own.is_none()).map(|_| {
-        Box::new(|hwnd: isize| {
-            COMPOSITOR
-                .get()
-                .is_some_and(|c| c.adopt_child(hwnd, std::time::Duration::from_secs(5)))
-        }) as andruna_webview::Adopter
-    });
-    // The task's surfaces above the main one clip the WebView windows.
-    if let Some(c) = COMPOSITOR.get() {
-        c.set_occluder_handler(Box::new(|o| {
-            andruna_webview::set_task_layout(o.area, o.scale, o.rects)
-        }));
-    }
     andruna_webview::configure(andruna_webview::Config {
         user_data: data_dir.join(profile),
-        parent: webview_parent(own, adopter),
+        parent: current_webview_parent(),
     });
 }
 
@@ -920,7 +1015,7 @@ mod tests {
     #[test]
     fn webviews_go_into_the_window_the_app_owns_without_adoption() {
         use andruna_webview::Parent;
-        let adopt = || Some(Box::new(|_: isize| true) as andruna_webview::Adopter);
+        let adopt = || Some(Arc::new(|_: isize| true) as andruna_webview::Adopter);
         // The app's own task window (`window_owner = "app"`): created in it,
         // the adopter (sysd's compositor) is not used.
         assert!(matches!(
@@ -933,8 +1028,8 @@ mod tests {
         ));
         // sysd's task window: adopted, as before.
         assert!(matches!(webview_parent(None, adopt()), Parent::Adopted(_)));
-        // No window channel at all.
-        assert!(matches!(webview_parent(None, None), Parent::None));
+        // No window: hidden until there is one.
+        assert!(matches!(webview_parent(None, None), Parent::Hidden));
     }
 
     #[test]

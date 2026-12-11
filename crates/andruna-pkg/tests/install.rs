@@ -3,8 +3,10 @@
 //! folder and uninstall entries under a test registry key (removed at the
 //! end).
 
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use andruna_pkg::Code;
 use andruna_pkg::db::PackageRecord;
@@ -13,6 +15,7 @@ use andruna_pkg::hooks::{InstallHooks, InstalledPackage};
 use andruna_pkg::store::{Store, StoreConfig};
 use andruna_pkg::sys;
 use andruna_pkg::testkit::apk::{ActivitySpec, ApkSpec, IconSpec};
+use andruna_pkg::testkit::disk::HeldFile;
 use andruna_pkg::testkit::sign::{KeyKind, SignConfig, TestKey};
 use andruna_pkg::testkit::zipw::{ZipEntry, ZipWriter};
 
@@ -1011,4 +1014,60 @@ fn links_of_earlier_installs_are_read_from_their_apk() {
     assert_eq!(store.get("org.example.links").unwrap().links, None);
     assert_eq!(store.write_missing_links(), 1);
     assert_eq!(store.get("org.example.links").unwrap().links, Some(seen));
+}
+
+#[test]
+fn reading_the_packages_and_other_apps_starts_do_not_wait_for_an_install() {
+    let env = Env::new("slowdisk");
+    let (a, b) = ("org.example.first", "org.example.second");
+    let apk = |name: &str, version: u32, file: &str| {
+        let mut spec = ApkSpec::new(name);
+        spec.version_code = version;
+        env.apk(file, &spec, key())
+    };
+    let install = |p: PathBuf| env.store.install(&[p]).unwrap().record;
+    install(apk(a, 1, "a1.apk"));
+    let before = install(apk(b, 1, "b1.apk"));
+    let update = apk(b, 2, "b2.apk");
+
+    let db = env.dir.join("root").join("system").join("packages.json");
+    let held = HeldFile::hold(&db).unwrap();
+    std::thread::scope(|s| {
+        // The update waits in the rename of the database.
+        let updating = s.spawn(|| install(update));
+        assert!(held.wait_asked(Duration::from_secs(60)));
+        let t = Instant::now();
+        assert_eq!(env.store.get(b).as_ref(), Some(&before));
+        assert_eq!(env.store.list().len(), 2);
+        env.store.granted(a);
+        env.store.refused(a);
+        // Another app starts; the one that is updated waits for its files.
+        env.store.wait_settled(a);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(env.store.is_changing(b) && !env.store.is_changing(a));
+        let starting = s.spawn(|| {
+            env.store.wait_settled(b);
+            env.store.get(b).unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!starting.is_finished() && !updating.is_finished());
+        drop(held);
+        assert_eq!(starting.join().unwrap().version_code, 2);
+        assert_eq!(updating.join().unwrap().version_code, 2);
+    });
+    assert!(!env.store.is_changing(b));
+
+    // An uninstall that cannot write the database puts the files back.
+    const FILE_SHARE_READ: u32 = 1;
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&db)
+        .unwrap();
+    assert!(env.store.uninstall(b, false).is_err());
+    assert!(env.store.get(b).is_some() && !env.store.is_changing(b));
+    assert!(env.store.app_dir(b).join("base.apk").is_file());
+    drop(open);
+    env.store.uninstall(b, false).unwrap();
+    assert!(env.store.get(b).is_none());
 }

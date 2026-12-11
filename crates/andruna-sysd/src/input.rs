@@ -38,6 +38,7 @@ use andruna_compositor::wire::{self, HEADER_LEN, Message, VERSION};
 use andruna_seqpacket::{Send, SeqPacket};
 
 use crate::binder::{AID_SYSTEM, Binder, READY_PROPERTY, ServiceManagerConfig};
+use crate::file_writer::{Content, FileWriter, writer};
 use crate::{info, warn};
 
 /// How long sysd waits for andruna_inputd to register its services.
@@ -124,9 +125,41 @@ pub struct InputServices {
     on_ack: std::sync::Arc<Mutex<Option<AckHandler>>>,
     /// The IME text of app-owned windows, on the same channel.
     brokered: std::sync::Arc<crate::ime::Channel>,
-    overlay: PathBuf,
-    /// The overlay andruna_inputd has now.
-    current: Mutex<String>,
+    layout: Layout,
+}
+
+/// The key character map overlay file and who reads it again.
+struct Layout {
+    file: PathBuf,
+    /// The overlay andruna_inputd has, or gets once its file is written.
+    current: std::sync::Arc<Mutex<String>>,
+    /// Tells andruna_inputd that the file was replaced.
+    reload: std::sync::Arc<dyn Fn() -> io::Result<()> + std::marker::Send + Sync>,
+}
+
+impl Layout {
+    /// See [`InputServices::set_layout`].
+    fn set(&self, writer: &FileWriter, overlay: &str) -> bool {
+        let mut cur = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if *cur == overlay {
+            return false;
+        }
+        *cur = overlay.to_string();
+        let (current, reload) = (self.current.clone(), self.reload.clone());
+        let told = overlay.to_string();
+        let content = Content::new(overlay).then(move || {
+            if let Err(e) = reload() {
+                warn!("keyboard_layout_failed", error = e);
+                // The next report of this layout tries again.
+                let mut cur = current.lock().unwrap_or_else(|e| e.into_inner());
+                if *cur == told {
+                    cur.clear();
+                }
+            }
+        });
+        writer.save(&self.file, content);
+        true
+    }
 }
 
 impl std::fmt::Debug for InputServices {
@@ -293,14 +326,23 @@ impl InputServices {
                     crate::ime::read_loop(&rx, &brokered, own_ack);
                 })?;
         }
+        let channel = ime.clone();
+        let reload = move || {
+            channel
+                .send(&header(KIND_LAYOUT_CHANGED), Send::NonBlock)
+                .map_err(|e| io::Error::other(e.to_string()))
+        };
         Ok(Self {
             child: Mutex::new(child),
             ime,
             acks,
             on_ack,
             brokered,
-            overlay,
-            current: Mutex::new(setup.overlay.clone()),
+            layout: Layout {
+                file: overlay,
+                current: std::sync::Arc::new(Mutex::new(setup.overlay.clone())),
+                reload: std::sync::Arc::new(reload),
+            },
         })
     }
 
@@ -370,17 +412,11 @@ impl InputServices {
     }
 
     /// The keyboard layout is `overlay`: when it differs from the one
-    /// andruna_inputd has, it replaces the file and andruna_inputd reloads
-    /// it (true).
-    pub fn set_layout(&self, overlay: &str) -> io::Result<bool> {
-        let mut cur = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        if *cur == overlay {
-            return Ok(false);
-        }
-        write_replace(&self.overlay, overlay.as_bytes())?;
-        self.send(&header(KIND_LAYOUT_CHANGED))?;
-        *cur = overlay.to_string();
-        Ok(true)
+    /// andruna_inputd has, sysd's file writer replaces the file and then has
+    /// andruna_inputd reload it (true). The threads that read the windows'
+    /// messages call this: they do not wait for the disk (ADR 0206).
+    pub fn set_layout(&self, overlay: &str) -> bool {
+        self.layout.set(writer(), overlay)
     }
 
     /// Ends andruna_inputd.
@@ -424,6 +460,56 @@ mod tests {
         write_replace(&f, b"two").unwrap();
         assert_eq!(std::fs::read(&f).unwrap(), b"two");
         assert!(!f.with_extension("tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_layout_change_waits_for_no_disk_and_the_last_one_is_loaded() {
+        use andruna_pkg::testkit::disk::HeldFile;
+
+        const LONG: Duration = Duration::from_secs(60);
+        let d = std::env::temp_dir().join(format!("andruna-layout-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("layout.kcm");
+        std::fs::write(&file, "us").unwrap();
+        // What andruna_inputd finds each time it is told; it can refuse.
+        let loaded = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (l, f, g) = (loaded.clone(), file.clone(), gone.clone());
+        let layout = Layout {
+            file: file.clone(),
+            current: std::sync::Arc::new(Mutex::new("us".to_string())),
+            reload: std::sync::Arc::new(move || {
+                if g.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(io::Error::other("the channel is closed"));
+                }
+                l.lock().unwrap().push(std::fs::read_to_string(&f)?);
+                Ok(())
+            }),
+        };
+        let w = FileWriter::default();
+        assert!(!layout.set(&w, "us"));
+        let held = HeldFile::hold(&file).unwrap();
+        assert!(layout.set(&w, "he"));
+        assert!(held.wait_asked(LONG));
+        let t = Instant::now();
+        assert!(!layout.set(&w, "he"));
+        assert!(layout.set(&w, "us") && layout.set(&w, "he") && layout.set(&w, "fr"));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        // Nothing to load before the file has it.
+        assert!(loaded.lock().unwrap().is_empty());
+        drop(held);
+        assert!(w.flush(LONG).is_empty());
+        assert_eq!(*loaded.lock().unwrap(), ["he", "fr"]);
+
+        // Not told: the same layout is tried again.
+        gone.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(layout.set(&w, "us"));
+        assert!(w.flush(LONG).is_empty());
+        gone.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(layout.set(&w, "us"));
+        assert!(w.flush(LONG).is_empty());
+        assert_eq!(*loaded.lock().unwrap(), ["he", "fr", "us"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

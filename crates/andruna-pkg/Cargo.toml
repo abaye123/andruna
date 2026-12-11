@@ -9,9 +9,9 @@ publish.workspace = true
 
 [features]
 # Test support: builders for zip archives, binary XML, resource tables and
-# signed APKs. Used by this crate's tests and by andruna-sysd's tests; never
+# signed APKs, and a disk that does not answer. Used by this crate's tests and by andruna-sysd's tests; never
 # by shipped code.
-testkit = ["dep:rand"]
+testkit = ["dep:rand", "windows/Win32_System_IO", "windows/Win32_System_Threading"]
 
 [dependencies]
 crc32fast = "1.5"

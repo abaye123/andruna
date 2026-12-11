@@ -19,6 +19,10 @@
 //! screen of another app (`tests/tasks-app/other.apk`) with its result, and
 //! the starts that are refused.
 //!
+//! And stage 4, the chooser: sharing a word and an image with the other
+//! app, where both apps take them, with the dialog answered as the manager
+//! answers it; "Always"; and closing the dialog.
+//!
 //! Both window owners (ADR 0172) run the same steps.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
@@ -34,6 +38,7 @@ use andruna_compositor::android::keycode;
 use andruna_compositor::compositor::WindowId;
 use andruna_compositor::drive::Gesture;
 use andruna_compositor::sys::win;
+use andruna_ipc::{ChooserDialog, DialogBody, choice};
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
@@ -397,6 +402,82 @@ impl Env {
         win::post(self.hwnd(window), 0x0010 /* WM_CLOSE */);
     }
 
+    /// Waits for reports that come in any order, from different apps:
+    /// each a class and what it says.
+    fn wait_all(&mut self, wanted: &[(&str, &str)]) {
+        let end = Instant::now() + STEP;
+        loop {
+            let all = self.reports();
+            let found: Vec<Option<usize>> = wanted
+                .iter()
+                .map(|(class, what)| {
+                    (self.seen..all.len()).find(|i| {
+                        all[*i].split_once(' ').is_some_and(|(name, said)| {
+                            name.starts_with(&format!("{class}#")) && said == *what
+                        })
+                    })
+                })
+                .collect();
+            if found.iter().all(Option::is_some) {
+                self.seen = found
+                    .into_iter()
+                    .flatten()
+                    .max()
+                    .map_or(self.seen, |i| i + 1);
+                return;
+            }
+            assert!(
+                Instant::now() < end,
+                "{found:?} of {wanted:?} within {STEP:?}; reports: {:?}",
+                &all[self.seen..]
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Takes the chooser as the manager does: its id and what it asks.
+    fn chooser(&self) -> (u64, ChooserDialog) {
+        let dialogs = self.supervisor.dialogs();
+        let me = std::process::id();
+        let end = Instant::now() + STEP;
+        while Instant::now() < end {
+            if let Some(c) = dialogs.wait(me, Duration::from_secs(1)).1 {
+                assert_eq!(c.package, PACKAGE);
+                let DialogBody::Chooser(d) = c.body else {
+                    panic!("not a chooser: {c:?}");
+                };
+                dialogs.shown(me, c.id).unwrap();
+                return (c.id, d);
+            }
+        }
+        panic!("no chooser within {STEP:?}; reports: {:?}", self.reports());
+    }
+
+    fn choose(&self, id: u64, choice: u16) {
+        self.supervisor
+            .dialogs()
+            .finish(std::process::id(), id, choice)
+            .unwrap();
+    }
+
+    /// Nobody is asked anything.
+    fn no_dialog(&self) {
+        let (_, d) = self
+            .supervisor
+            .dialogs()
+            .wait(std::process::id(), Duration::ZERO);
+        assert_eq!(d, None);
+    }
+
+    /// Presses F in the other app's window, which finishes its screen, and
+    /// waits for that window to close.
+    fn answer(&self) {
+        let other = self.window(OTHER);
+        self.focus(other);
+        self.last_key(other, keycode::F);
+        assert!(self.supervisor.windows().wait_closed(other, STEP));
+    }
+
     /// What instance `name` said from report `from` on, but for the window
     /// focus.
     fn said_by(&self, name: &str, from: usize) -> Vec<String> {
@@ -463,8 +544,14 @@ impl Env {
     }
 
     fn assert_healthy(&self) {
+        // A process gives up each window it had once.
         let mut emptied = std::collections::HashSet::new();
         for l in self.log_lines() {
+            if let Some((_, rest)) = l.split_once("event=window_given ")
+                && let Some(pid) = rest.split(' ').find_map(|w| w.strip_prefix("pid="))
+            {
+                emptied.remove(pid);
+            }
             if l.contains("event=task_empty ") {
                 let pid = l.rsplit("pid=").next().unwrap_or_default().to_string();
                 assert!(emptied.insert(pid), "a window given up twice: {l}");
@@ -767,6 +854,99 @@ fn one_start_path(owner: &str) {
         "finishAndRemoveTask closes the window"
     );
     t.assert_healthy();
+}
+
+/// The number of the other app in the dialog `d`, which offers both apps.
+fn the_other(d: &ChooserDialog) -> u16 {
+    let mut packages: Vec<&str> = d.targets.iter().map(|t| t.package.as_str()).collect();
+    let i = packages.iter().position(|p| *p == OTHER).expect("offered");
+    packages.sort_unstable();
+    assert_eq!(packages, [OTHER, PACKAGE]);
+    choice::chooser_target(i as u16)
+}
+
+fn sharing(owner: &str) {
+    let Some(mut t) = setup("share", owner) else {
+        return;
+    };
+    let (w, _, _) = t.open(Some(HOME), "home");
+
+    // The chooser of an app, closed without a choice. The activity it
+    // suggests is not offered: it has no permission to start it.
+    t.key(w, keycode::Y);
+    let (id, d) = t.chooser();
+    assert_eq!((d.title.as_str(), d.offer_always), ("Share a word", false));
+    the_other(&d);
+    t.wait("home", "pause");
+    t.choose(id, choice::DISMISSED);
+    t.wait("home", "result 8 0 -");
+    t.wait("home", "resume");
+
+    // A word for the other app, which answers. The app hears what was
+    // chosen.
+    t.key(w, keycode::Y);
+    let (id, d) = t.chooser();
+    t.choose(id, the_other(&d));
+    t.wait("share", "text a shared word");
+    t.wait("share", "resume");
+    t.answer();
+    t.wait_all(&[
+        ("home", "chose org.andruna.other"),
+        ("home", "result 8 9 other"),
+        ("home", "resume"),
+    ]);
+    t.focus(w);
+
+    // An image, with its address granted. Only one app is left to take it.
+    t.key(w, keycode::Z);
+    t.wait("share", "image 6x4");
+    t.wait("share", "resume");
+    t.no_dialog();
+    t.answer();
+    t.focus(w);
+
+    // The same word without a chooser: both apps take it, so the system
+    // asks, and keeps the answer.
+    t.key(w, keycode::Q);
+    t.wait(
+        "home",
+        "resolves to com.android.internal.app.ResolverActivity",
+    );
+    let (id, d) = t.chooser();
+    assert_eq!((d.title.as_str(), d.offer_always), ("", true));
+    t.choose(id, the_other(&d) | choice::CHOOSER_ALWAYS);
+    t.wait("share", "text a shared word");
+    t.wait("share", "resume");
+    t.answer();
+    t.wait("home", "result 10 9 other");
+    t.focus(w);
+
+    t.key(w, keycode::Q);
+    t.wait("share", "text a shared word");
+    t.wait("share", "resume");
+    t.no_dialog();
+    t.answer();
+    t.wait("home", "result 10 9 other");
+    t.focus(w);
+
+    // Until the user clears it.
+    t.supervisor.defaults().forget(OTHER).unwrap();
+    t.key(w, keycode::Q);
+    let (id, _) = t.chooser();
+    t.choose(id, choice::DISMISSED);
+    t.wait("home", "result 10 0 -");
+    t.wait("home", "resume");
+    t.assert_healthy();
+}
+
+#[test]
+fn sharing_in_app_owned_windows() {
+    sharing("app");
+}
+
+#[test]
+fn sharing_in_sysd_windows() {
+    sharing("sysd");
 }
 
 #[test]

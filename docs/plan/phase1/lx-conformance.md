@@ -564,6 +564,12 @@ only this unit test. The hosted x64 machine uses about 1 KiB more than the
 laptop (a different Windows build of the dispatch code) and still leaves
 3.4 KiB of the 8 KiB gap.
 
+Later measurements on more processors changed this picture: Windows' context
+record grows with the processor's extended state, and with AMX it alone is
+larger than 8 KiB. The x86_64 gap is 20 KiB since
+[ADR 0205](../../decisions/0205-x86-64-stack-overflow-gap.md), which has the
+numbers.
+
 ## What lx gained in round 1
 
 - Signals: `rt_sigaction`, `rt_sigprocmask`, `sigaltstack`, `rt_sigreturn`,

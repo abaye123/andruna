@@ -95,6 +95,19 @@ pub trait PackageStore: Send + Sync {
         self.get(package)
     }
 
+    /// Waits until no install, update or uninstall of `package` goes on, so
+    /// that its files and its record belong together. The default: there is
+    /// none.
+    fn wait_settled(&self, package: &str) {
+        let _ = package;
+    }
+
+    /// Whether [`Self::wait_settled`] would wait. The default: no.
+    fn is_changing(&self, package: &str) -> bool {
+        let _ = package;
+        false
+    }
+
     /// Whether microG's system packages are shown ([`crate::microg`]);
     /// `None` for a store without them. The default: none.
     fn microg(&self) -> Option<std::sync::Arc<crate::microg::Visibility>> {
@@ -476,6 +489,14 @@ impl PackageStore for DatabaseStore {
             .filter(|r| shown || !r.system)
             .map(|r| r.package)
             .collect()
+    }
+
+    fn wait_settled(&self, package: &str) {
+        self.db.wait_settled(package);
+    }
+
+    fn is_changing(&self, package: &str) -> bool {
+        self.db.is_changing(package)
     }
 
     fn get_installed(&self, package: &str) -> io::Result<Option<InstalledPackage>> {

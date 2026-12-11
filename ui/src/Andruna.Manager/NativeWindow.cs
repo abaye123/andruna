@@ -11,6 +11,7 @@ internal static class NativeWindow
 {
     private const int GwlExStyle = -20;
     private const long WsExLayoutRtl = 0x00400000;
+    private const uint AnyProcess = 0xFFFFFFFF;
 
     public static nint Handle(Window window) => WindowNative.GetWindowHandle(window);
 
@@ -34,6 +35,12 @@ internal static class NativeWindow
 
     /// <summary>Brings the window to the foreground (allowed when the activation came from the user).</summary>
     public static void SetForeground(Window window) => SetForegroundWindow(Handle(window));
+
+    /// <summary>
+    /// Lets the window that opens next come to the front: this process has
+    /// the user's last click, and what it answered opens another app.
+    /// </summary>
+    public static void PassForeground() => AllowSetForegroundWindow(AnyProcess);
 
     /// <summary>
     /// Sizes the window (physical pixels) and centers it over the window in
@@ -76,6 +83,9 @@ internal static class NativeWindow
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool SetForegroundWindow(nint hwnd);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool AllowSetForegroundWindow(uint processId);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern uint GetDpiForWindow(nint hwnd);
