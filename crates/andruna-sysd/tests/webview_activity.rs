@@ -463,19 +463,26 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         "\"Hello WebView x2|rgb(255, 136, 0)|undefined\""
     );
 
-    // The task window shows the header and, below it, the page.
-    std::thread::sleep(Duration::from_millis(500));
-    let img = supervisor.windows().screenshot(window).expect("screenshot");
-    write_png(&root.join("1-page.png"), &img);
-    eprintln!("screenshot: {}", root.join("1-page.png").display());
-    let (w, h) = (img.width, img.height);
-    let page_px = rgb(&img, w / 2, h * 3 / 4);
-    assert!(
-        near(page_px, PAGE, 12),
-        "the page's color below the header: {page_px:?}"
-    );
-    let header_found = (0..h / 2).any(|y| near(rgb(&img, 8, y), HEADER, 12));
-    assert!(header_found, "the header above the page");
+    // The task window shows the header and, below it, the page. The app
+    // goes on to other pages by itself, so this looks until it shows.
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let img = supervisor.windows().screenshot(window).expect("screenshot");
+        let (w, h) = (img.width, img.height);
+        let page_px = rgb(&img, w / 2, h * 3 / 4);
+        let header_found = (0..h / 2).any(|y| near(rgb(&img, 8, y), HEADER, 12));
+        let shown = near(page_px, PAGE, 12) && header_found;
+        if shown || Instant::now() > end {
+            write_png(&root.join("1-page.png"), &img);
+            eprintln!("screenshot: {}", root.join("1-page.png").display());
+            assert!(
+                shown,
+                "the page's color below the header: {page_px:?}, the header found: {header_found}"
+            );
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     // A link the page follows is offered to shouldOverrideUrlLoading.
     assert_eq!(r.wait("override ", t), "file:///android_asset/second.html");
