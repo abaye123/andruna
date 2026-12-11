@@ -8,7 +8,9 @@ use super::arscw::{TableBuilder, Val};
 use super::axmlw::{XmlAttr, XmlElement, XmlValue, write_xml};
 use super::sign::{SignConfig, sign};
 use super::zipw::ZipEntry;
-use crate::manifest::{ACTION_MAIN, CATEGORY_LAUNCHER, attr};
+use crate::manifest::{
+    ACTION_MAIN, ACTION_VIEW, CATEGORY_BROWSABLE, CATEGORY_DEFAULT, CATEGORY_LAUNCHER, attr,
+};
 
 /// The launcher icon of a test APK.
 #[derive(Clone, Debug)]
@@ -31,6 +33,8 @@ pub struct ActivitySpec {
     pub name: String,
     pub launcher: bool,
     pub enabled: bool,
+    /// URI schemes of a BROWSABLE VIEW filter; with any, it is exported.
+    pub schemes: Vec<String>,
 }
 
 impl ActivitySpec {
@@ -39,6 +43,14 @@ impl ActivitySpec {
             name: name.into(),
             launcher: true,
             enabled: true,
+            schemes: Vec::new(),
+        }
+    }
+    /// An exported activity a browser may open with links of `schemes`.
+    pub fn links(name: &str, schemes: &[&str]) -> Self {
+        Self {
+            schemes: schemes.iter().map(|s| s.to_string()).collect(),
+            ..Self::plain(name)
         }
     }
     pub fn plain(name: &str) -> Self {
@@ -46,6 +58,7 @@ impl ActivitySpec {
             name: name.into(),
             launcher: false,
             enabled: true,
+            schemes: Vec::new(),
         }
     }
 }
@@ -219,7 +232,7 @@ impl ApkSpec {
                 .attr(XmlAttr::android_bool(
                     "exported",
                     attr::EXPORTED,
-                    a.launcher,
+                    a.launcher || !a.schemes.is_empty(),
                 ))
                 .attr(XmlAttr::android(
                     "enabled",
@@ -240,6 +253,23 @@ impl ApkSpec {
                             CATEGORY_LAUNCHER,
                         ))),
                 );
+            }
+            if !a.schemes.is_empty() {
+                let named = |tag: &str, v: &str| {
+                    XmlElement::new(tag).attr(XmlAttr::android_str("name", attr::NAME, v))
+                };
+                let mut f = XmlElement::new("intent-filter")
+                    .child(named("action", ACTION_VIEW))
+                    .child(named("category", CATEGORY_DEFAULT))
+                    .child(named("category", CATEGORY_BROWSABLE));
+                for s in &a.schemes {
+                    f = f.child(XmlElement::new("data").attr(XmlAttr::android_str(
+                        "scheme",
+                        attr::SCHEME,
+                        s,
+                    )));
+                }
+                el = el.child(f);
             }
             app = app.child(el);
         }

@@ -34,6 +34,7 @@ pub mod desktop;
 pub mod error;
 pub mod hooks;
 pub mod icon;
+pub mod links;
 pub mod manifest;
 pub mod permissions;
 pub mod progress;
