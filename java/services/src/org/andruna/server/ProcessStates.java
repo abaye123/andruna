@@ -150,19 +150,16 @@ final class ProcessStates {
                 && state != ProcessRanking.FOREGROUND_SERVICE
                 && state != ProcessRanking.BOUND_FOREGROUND_SERVICE;
         int level = mRanking.trimLevel(pid);
-        if (level == 0 && told.shown && !shows) {
-            level = ProcessRanking.TRIM_UI_HIDDEN;
+        // Told once, and no level that holds: RUNNING_LOW is a lower number
+        // and is news after it.
+        if (told.shown && !shows && level < ProcessRanking.TRIM_UI_HIDDEN) {
+            mHost.trim(pid, ProcessRanking.TRIM_UI_HIDDEN);
         }
-        told.shown = shows || (told.shown && level < ProcessRanking.TRIM_UI_HIDDEN);
-        if (shows || (mRanking.trimLevel(pid) == 0
-                && told.trim != ProcessRanking.TRIM_UI_HIDDEN)) {
-            told.trim = 0;
-        }
-        // A level holds until the app is used again; only a worse one is news.
+        told.shown = shows;
         if (level > told.trim) {
-            told.trim = level;
             mHost.trim(pid, level);
         }
+        told.trim = level;
         mTrimLevels.put(pid, told.trim);
         boolean idle = mRanking.idle(pid);
         if (idle && !told.idle) {

@@ -277,6 +277,22 @@ impl Env {
         (window, pid, name)
     }
 
+    /// The app's process `pid` is kept without a use, and ends when memory
+    /// is low.
+    fn end_kept(&self, pid: u32) {
+        let s = &self.supervisor;
+        let end = Instant::now() + STEP;
+        while !s.is_cached(PACKAGE) {
+            assert!(Instant::now() < end, "the process is not cached");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(s.host_pid(PACKAGE), Some(pid), "another process");
+        s.set_low_memory(true, 0);
+        let exit = s.wait_exit(PACKAGE, pid, STEP);
+        s.set_low_memory(false, 0);
+        assert!(exit.is_some(), "the kept process survives low memory");
+    }
+
     /// The user clicks the app's notification, on the path the launcher
     /// takes.
     fn click_notification(&self) -> (u32, bool) {
@@ -628,14 +644,9 @@ fn back_and_finish(owner: &str) {
     t.last_key(w, keycode::F);
     t.closes(w, "home");
 
-    // Without a window and without work the process ends after its idle
-    // time, as any background process does.
-    assert!(
-        t.supervisor
-            .wait_exit(PACKAGE, pid, Duration::from_secs(60))
-            .is_some(),
-        "the idle process ends"
-    );
+    // Without a window and without work the process is kept until the PC
+    // needs its memory.
+    t.end_kept(pid);
     t.assert_healthy();
 }
 
@@ -748,11 +759,11 @@ fn one_start_path(owner: &str) {
         "a start from the background opened a window"
     );
 
-    // The app closed: the notification stays, and a click starts the app
-    // with the same intent.
+    // The app closed and its process gone: the notification stays, and a
+    // click starts the app with the same intent.
     t.restore(w);
     t.click_close(w);
-    assert!(t.supervisor.wait_exit(PACKAGE, pid, STEP).is_some());
+    t.end_kept(pid);
     t.click_notification();
     t.wait("thread", "word hello there");
     t.wait("thread", "resume");

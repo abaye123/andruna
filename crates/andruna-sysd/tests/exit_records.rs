@@ -312,9 +312,9 @@ fn faults(s: &Sysd, apk: &Path) {
 /// Checks the newest record a run reported; `text` ends its description (the
 /// subreason comes before it).
 fn check(record: &str, pid: u32, reason: u32, status: i32, text: &str) {
-    // A closed window's activities are destroyed before the process ends,
-    // which is an empty one by then; the other ends come while one shows.
-    let importance = if text == "remove task" { 400 } else { 100 };
+    // After its window closed the process is an empty one; the other ends
+    // come while an activity shows.
+    let importance = if text == "low memory" { 400 } else { 100 };
     let want =
         format!("record 0 reason={reason} status={status} pid={pid} importance={importance} ");
     assert!(record.starts_with(&want), "{record}, not {want}");
