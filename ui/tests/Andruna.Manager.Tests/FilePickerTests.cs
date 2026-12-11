@@ -243,6 +243,10 @@ public sealed class RealSysdPickerTests : IDisposable
 
     private sealed class DrivingPresenter(string choose) : IDialogPresenter
     {
+        public void ShowSignInOffer(DialogSession session, DialogBody.SignInOffer offer) => throw new InvalidOperationException();
+
+        public void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt) => throw new InvalidOperationException();
+
         public FilePickerPrompt? Prompt { get; private set; }
 
         public void ShowPermission(DialogSession session, PermissionPrompt prompt) => session.Finish(DialogChoice.Dismissed);

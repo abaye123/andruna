@@ -22,6 +22,7 @@ pub mod account;
 pub mod broker;
 pub mod drive;
 pub mod host;
+pub mod passwords;
 pub mod pipe;
 pub mod proto;
 mod sys;
@@ -35,8 +36,9 @@ pub use proto::{
     DialogBody, ErrorCode, Event, EventKind, FilePickerDialog, InstallOutcome, InstallProgress,
     InstallStage, LinkApp, LinkState, MAX_NOTIFICATION_ACTIONS, MAX_REPLY, ManualLocation,
     MissingFunction, Notification, NotificationAction, PROTOCOL_VERSION, PackageDetails,
-    PackageInfo, PermissionDialog, PermissionSetting, PermissionState, PickedDocument, PickerMode,
-    Progress, Request, Response, RunState, RunningApp, Status, TaskWindowState, WindowsLocation,
-    choice, is_valid_activity_name, is_valid_package_name,
+    PackageInfo, PasswordApp, PasswordOwner, PasswordsRequest, PasswordsResponse, PermissionDialog,
+    PermissionSetting, PermissionState, PickedDocument, PickerMode, Progress, Request, Response,
+    RunState, RunningApp, SavePasswordDialog, SavedSignIn, SignInOfferDialog, Status,
+    TaskWindowState, WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
-pub use sys::Sid;
+pub use sys::{Sid, process_is_app_container};

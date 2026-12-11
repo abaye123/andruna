@@ -1652,4 +1652,160 @@
   <data name="SuggestFeatureButton" xml:space="preserve">
     <value>Suggest a feature</value>
   </data>
+  <data name="NavPasswords" xml:space="preserve">
+    <value>Passwords</value>
+  </data>
+  <data name="PasswordsTitle" xml:space="preserve">
+    <value>Passwords</value>
+  </data>
+  <data name="PasswordsIntro" xml:space="preserve">
+    <value>Andruna can save what you sign in with and offer it under the sign-in fields of the same app. Passwords are kept encrypted on this PC only.</value>
+  </data>
+  <data name="PasswordsSwitch" xml:space="preserve">
+    <value>Save and offer passwords</value>
+  </data>
+  <data name="PasswordsSwitchNote" xml:space="preserve">
+    <value>Turning this off does not delete what is saved.</value>
+  </data>
+  <data name="PasswordsSavedHeader" xml:space="preserve">
+    <value>Saved passwords</value>
+  </data>
+  <data name="PasswordsSearchPlaceholder" xml:space="preserve">
+    <value>Search by app or user name</value>
+  </data>
+  <data name="PasswordsEmpty" xml:space="preserve">
+    <value>No passwords are saved yet. After you sign in to an app, Andruna asks whether to save the password.</value>
+  </data>
+  <data name="PasswordsNothingFound" xml:space="preserve">
+    <value>Nothing matches the search.</value>
+  </data>
+  <data name="PasswordsNoUser" xml:space="preserve">
+    <value>(no user name)</value>
+  </data>
+  <data name="PasswordsNotInstalled" xml:space="preserve">
+    <value>The app is not installed. If you install it again, the password will be offered.</value>
+  </data>
+  <data name="PasswordsOtherSigner" xml:space="preserve">
+    <value>Another app with the same name is installed now; it is not offered this password.</value>
+  </data>
+  <data name="PasswordsNeedHello" xml:space="preserve">
+    <value>Showing and copying passwords needs Windows Hello. Set up a PIN in Windows Settings &gt; Accounts &gt; Sign-in options.</value>
+  </data>
+  <data name="PasswordsShow" xml:space="preserve">
+    <value>Show</value>
+  </data>
+  <data name="PasswordsCopy" xml:space="preserve">
+    <value>Copy</value>
+  </data>
+  <data name="PasswordsEdit" xml:space="preserve">
+    <value>Edit</value>
+  </data>
+  <data name="PasswordsDelete" xml:space="preserve">
+    <value>Delete</value>
+  </data>
+  <data name="PasswordsShowName" xml:space="preserve">
+    <value>Show the password of &#x2068;{1}&#x2069; in &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="PasswordsCopyName" xml:space="preserve">
+    <value>Copy the password of &#x2068;{1}&#x2069; in &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="PasswordsEditName" xml:space="preserve">
+    <value>Edit the sign-in of &#x2068;{1}&#x2069; in &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="PasswordsDeleteName" xml:space="preserve">
+    <value>Delete the sign-in of &#x2068;{1}&#x2069; in &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="PasswordsCopied" xml:space="preserve">
+    <value>The password was copied. It is removed from the clipboard after a minute.</value>
+  </data>
+  <data name="PasswordsDeleted" xml:space="preserve">
+    <value>The sign-in was deleted.</value>
+  </data>
+  <data name="PasswordsEdited" xml:space="preserve">
+    <value>The sign-in was changed.</value>
+  </data>
+  <data name="PasswordsFailedTitle" xml:space="preserve">
+    <value>It was not done</value>
+  </data>
+  <data name="PasswordsNotVerifiedTitle" xml:space="preserve">
+    <value>You were not verified</value>
+  </data>
+  <data name="PasswordsNotVerifiedMessage" xml:space="preserve">
+    <value>Windows Hello did not verify you, so the password was not shown or copied.</value>
+  </data>
+  <data name="PasswordsUserLabel" xml:space="preserve">
+    <value>User name</value>
+  </data>
+  <data name="PasswordsPasswordLabel" xml:space="preserve">
+    <value>Password</value>
+  </data>
+  <data name="PasswordsNewPasswordLabel" xml:space="preserve">
+    <value>New password</value>
+  </data>
+  <data name="PasswordsNewPasswordHint" xml:space="preserve">
+    <value>Leave empty to keep the saved password</value>
+  </data>
+  <data name="PasswordsEditNote" xml:space="preserve">
+    <value>This changes only what Andruna saved, not your account in the app.</value>
+  </data>
+  <data name="PasswordsEditTaken" xml:space="preserve">
+    <value>This user name is already saved for the app.</value>
+  </data>
+  <data name="PasswordsSaveButton" xml:space="preserve">
+    <value>Save</value>
+  </data>
+  <data name="PasswordsDeleteConfirmTitle" xml:space="preserve">
+    <value>Delete this sign-in?</value>
+  </data>
+  <data name="PasswordsDeleteConfirmMessage" xml:space="preserve">
+    <value>The password of &#x2068;{1}&#x2069; in &#x2068;{0}&#x2069; will no longer be offered. This cannot be undone.</value>
+  </data>
+  <data name="PasswordsNeverHeader" xml:space="preserve">
+    <value>Never asked about</value>
+  </data>
+  <data name="PasswordsNeverNote" xml:space="preserve">
+    <value>You chose not to save passwords in these apps.</value>
+  </data>
+  <data name="PasswordsAllow" xml:space="preserve">
+    <value>Ask again</value>
+  </data>
+  <data name="PasswordsAllowName" xml:space="preserve">
+    <value>Ask again about passwords in &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="SavePasswordWindowTitle" xml:space="preserve">
+    <value>Save the password?</value>
+  </data>
+  <data name="SavePasswordQuestion" xml:space="preserve">
+    <value>Save the password for &#x2068;{0}&#x2069;?</value>
+  </data>
+  <data name="SavePasswordUpdateQuestion" xml:space="preserve">
+    <value>Update the saved password for &#x2068;{0}&#x2069;?</value>
+  </data>
+  <data name="SavePasswordNote" xml:space="preserve">
+    <value>It is kept encrypted on this PC, and only this app is offered it.</value>
+  </data>
+  <data name="SavePasswordSave" xml:space="preserve">
+    <value>Save</value>
+  </data>
+  <data name="SavePasswordUpdate" xml:space="preserve">
+    <value>Update</value>
+  </data>
+  <data name="SavePasswordNotNow" xml:space="preserve">
+    <value>Not now</value>
+  </data>
+  <data name="SavePasswordNever" xml:space="preserve">
+    <value>Never for this app</value>
+  </data>
+  <data name="SignInOfferTitle" xml:space="preserve">
+    <value>Passwords saved in Andruna</value>
+  </data>
+  <data name="SignInOfferClose" xml:space="preserve">
+    <value>Close the list</value>
+  </data>
+  <data name="AppUninstallDeletePasswords" xml:space="preserve">
+    <value>Delete the passwords saved for this app too</value>
+  </data>
+  <data name="AppUninstallPasswordsStay" xml:space="preserve">
+    <value>The app was removed, but its saved passwords could not be deleted. You can delete them on the Passwords page.</value>
+  </data>
 </root>

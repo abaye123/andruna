@@ -1046,3 +1046,98 @@ fn a_file_picker_is_answered_with_paths_and_granted() {
         r => panic!("{r:?}"),
     }
 }
+
+/// The page of the saved passwords (ADR 0208) is the user's: a process
+/// that is not known, or in any AppContainer, is refused, and a process in
+/// an app's container cannot open sysd's pipe at all.
+#[test]
+fn saved_passwords_are_not_for_app_processes() {
+    use andruna_sysd::appcontainer::{self, Launch};
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+
+    let f = Fixture::new("passwords");
+    let list = || {
+        Request::Passwords(andruna_ipc::PasswordsRequest::List {
+            locale: "en".into(),
+        })
+    };
+    let refused = |pid: Option<u32>| {
+        let r = f.ctx.handle_from(list(), pid);
+        assert!(
+            matches!(
+                &r,
+                Response::Error {
+                    code: ErrorCode::NotPermitted,
+                    ..
+                }
+            ),
+            "{pid:?}: {r:?}"
+        );
+    };
+    refused(None);
+    refused(Some(0));
+    // No such process (process ids are multiples of 4).
+    refused(Some(u32::MAX));
+    // Through the pipe, as the manager asks.
+    let r = f.client().request(&list()).unwrap();
+    assert!(matches!(r, Response::Passwords(_)), "{r:?}");
+
+    let name = format!("org.andruna.test.passwords.p{}", std::process::id());
+    let salt = Salt::generate().unwrap();
+    let layout = Layout::new(f.root.join("pkg"));
+    let temp = layout.root.join("tmp");
+    fs::create_dir_all(&temp).unwrap();
+    let sb = appcontainer::install(&layout, &name, &salt).unwrap();
+    appcontainer::grant_runtime(&temp).unwrap();
+    let env = appcontainer::container_environment(&temp);
+    let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    let open = format!(
+        "echo started && (echo x>{}) && echo opened",
+        f.endpoint.pipe_name()
+    );
+    // The command does open it outside a container.
+    let o = std::process::Command::new(&cmd)
+        .args(["/d", "/c", &open])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("opened"),
+        "{o:?}"
+    );
+    for lpac in [false, true] {
+        let (mut r, w) = std::io::pipe().unwrap();
+        let args = vec!["/d".to_string(), "/c".to_string(), open.clone()];
+        let p = appcontainer::launch(&Launch {
+            sandbox: &sb,
+            capabilities: &[],
+            exe: &cmd,
+            args: &args,
+            stdio: [None, Some(w.as_handle()), Some(w.as_handle())],
+            inherit: &[],
+            job: None,
+            environment: Some(&env),
+            handle_env: None,
+            current_dir: None,
+            suspended: true,
+            less_privileged: Some(lpac),
+        })
+        .unwrap();
+        drop(w);
+        // Not in the supervisor's record, as WebView2's processes are not.
+        // SAFETY: a valid process handle borrowed for the call.
+        let pid = unsafe {
+            windows::Win32::System::Threading::GetProcessId(windows::Win32::Foundation::HANDLE(
+                p.process().as_raw_handle(),
+            ))
+        };
+        assert!(f.ctx.supervisor.package_for_pid(pid).is_none());
+        refused(Some(pid));
+        p.resume().unwrap();
+        assert!(p.wait(Duration::from_secs(20)).unwrap().is_some());
+        refused(Some(pid));
+        let mut out = String::new();
+        r.read_to_string(&mut out).unwrap();
+        assert!(out.contains("started") && !out.contains("opened"), "{out}");
+    }
+    let _ = appcontainer::uninstall(&layout, &name, &salt);
+}

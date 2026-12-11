@@ -451,6 +451,20 @@ impl Context {
                 name,
                 allowed,
             } => crate::permissions::handle(self, &package, Some((&name, allowed)), peer_pid),
+            Request::Passwords(r) => {
+                if !self.manages_passwords(peer_pid) {
+                    return Response::error(
+                        ErrorCode::NotPermitted,
+                        "this process does not manage saved passwords",
+                    );
+                }
+                let describe =
+                    |package: &str, locale: &str| pkg::label_and_icon(&self.store, package, locale);
+                match self.supervisor.passwords().manage(peer_pid, r, &describe) {
+                    Ok(r) => Response::Passwords(r),
+                    Err((code, message)) => Response::error(code, message),
+                }
+            }
             Request::GetGoogleAccount => self.google(peer_pid, |g| Ok(g.state())),
             Request::BeginGoogleSignIn => self.google(peer_pid, |g| Ok(g.begin_sign_in())),
             Request::CancelGoogleSignIn => self.google(peer_pid, |g| Ok(g.cancel_sign_in())),
@@ -513,6 +527,18 @@ impl Context {
         peer_pid.filter(|p| self.supervisor.package_for_pid(*p).is_none())
     }
 
+    /// Whether the peer may ask for the user's page of saved passwords: a
+    /// process that is known and runs in no AppContainer. Every process of
+    /// an app does, also WebView2's, a second one, and one that is ending
+    /// and no longer in the supervisor's record; none of them can open the
+    /// pipe either (its access list names the user alone). A peer that is
+    /// not known (process id 0) or cannot be looked at is refused.
+    fn manages_passwords(&self, peer_pid: Option<u32>) -> bool {
+        self.dialog_host(peer_pid).is_some_and(|p| {
+            p != 0 && andruna_ipc::process_is_app_container(p).is_ok_and(|contained| !contained)
+        })
+    }
+
     fn wait_dialog(&self, peer_pid: Option<u32>, locale: &str, timeout_ms: u32) -> Response {
         let Some(pid) = self.dialog_host(peer_pid) else {
             return not_a_dialog_host();
@@ -523,10 +549,23 @@ impl Context {
             // The dialog appears over the app the user works in. Its window
             // is the app's own, so the app gives sysd the right to the
             // foreground first (ADR 0172), and sysd gives it to the manager.
-            self.supervisor.windows().take_foreground();
-            crate::sys::allow_foreground(pid);
-            let (label, icon_png) = pkg::label_and_icon(&self.store, &c.package, locale);
+            // Not for a sign-in's list and question (ADR 0208): the user
+            // goes on typing in the app.
+            if !matches!(
+                c.body,
+                andruna_ipc::DialogBody::SignInOffer(_) | andruna_ipc::DialogBody::SavePassword(_)
+            ) {
+                self.supervisor.windows().take_foreground();
+                crate::sys::allow_foreground(pid);
+            }
+            let (mut label, icon_png) = pkg::label_and_icon(&self.store, &c.package, locale);
             let mut body = c.body;
+            if matches!(
+                body,
+                andruna_ipc::DialogBody::SignInOffer(_) | andruna_ipc::DialogBody::SavePassword(_)
+            ) {
+                label = crate::passwords::clean_label(&label, &c.package);
+            }
             if let andruna_ipc::DialogBody::Chooser(d) = &mut body {
                 crate::chooser::describe(
                     d,
@@ -776,6 +815,8 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::FilePicker(_) => "file_picker",
         andruna_ipc::DialogBody::CameraSource(_) => "camera_source",
         andruna_ipc::DialogBody::Chooser(_) => "chooser",
+        andruna_ipc::DialogBody::SignInOffer(_) => "sign_in_offer",
+        andruna_ipc::DialogBody::SavePassword(_) => "save_password",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

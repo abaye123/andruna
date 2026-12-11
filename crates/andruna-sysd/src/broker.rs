@@ -82,6 +82,8 @@ pub struct Broker {
     passkeys: Option<Arc<crate::passkey::PasskeyService>>,
     /// The account manager's accounts (ADR 0181).
     accounts: Option<Arc<crate::gms::GoogleServices>>,
+    /// Saved passwords for the `autofill` service (ADR 0208).
+    passwords: Option<Arc<crate::passwords::PasswordService>>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -180,7 +182,14 @@ impl Broker {
             hello: None,
             passkeys: None,
             accounts: None,
+            passwords: None,
         }
+    }
+
+    /// Serves saved passwords too (ADR 0208).
+    pub fn with_passwords(mut self, p: Arc<crate::passwords::PasswordService>) -> Self {
+        self.passwords = Some(p);
+        self
     }
 
     /// Serves the account manager's calls too (ADR 0181).
@@ -275,7 +284,7 @@ impl Broker {
             | Call::HelloCancel { caller, .. }
             | Call::Passkey { caller, .. }
             | Call::PasskeyCancel { caller, .. } => caller,
-            Call::Account { caller, .. } => caller,
+            Call::Account { caller, .. } | Call::Passwords { caller, .. } => caller,
         }
     }
 
@@ -510,6 +519,11 @@ impl Broker {
                 Some(a) => a.call(&caller, &request),
                 None => Reply::error(ErrorCode::Unsupported, "no accounts in this sysd"),
             },
+            // The caller is identified again there, by sysd's record.
+            Call::Passwords { caller, request } => match &self.passwords {
+                Some(p) => p.call(&caller, &request),
+                None => Reply::error(ErrorCode::Unsupported, "no saved passwords in this sysd"),
+            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),
@@ -547,6 +561,12 @@ impl Broker {
             let s5 = sender.clone();
             accounts.set_accounts_changed_sink(Box::new(move || {
                 s5.send(0, &Message::Notice(Notice::AccountsChanged));
+            }));
+        }
+        if let Some(passwords) = &self.passwords {
+            let s6 = sender.clone();
+            passwords.set_changed_sink(Box::new(move || {
+                s6.send(0, &Message::Notice(Notice::PasswordsChanged));
             }));
         }
         if let Some(watch) = &self.location_changes {

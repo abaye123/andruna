@@ -71,7 +71,8 @@ pub enum RequestError {
     TimedOut,
     /// sysd is stopping.
     Stopped,
-    /// The app process it was asked for ended ([`Dialogs::withdraw`]).
+    /// The app process it was asked for ended ([`Dialogs::withdraw`]), or
+    /// the requester does not want it any more ([`Dialogs::request_while`]).
     Withdrawn,
 }
 
@@ -212,6 +213,20 @@ impl Dialogs {
         body: DialogBody,
         timeout: Duration,
     ) -> Result<Outcome, RequestError> {
+        self.request_while(package, body, timeout, CHECK_SLICE, || true)
+    }
+
+    /// [`Dialogs::request`] for as long as `wanted` says so, asked every
+    /// `slice` outside any lock: when it does not, the dialog is withdrawn
+    /// ([`RequestError::Withdrawn`]).
+    pub fn request_while(
+        &self,
+        package: &str,
+        body: DialogBody,
+        timeout: Duration,
+        slice: Duration,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Outcome, RequestError> {
         let start = Instant::now();
         let deadline = start + timeout;
         let host_deadline = start + timeout.min(HOST_WAIT);
@@ -219,12 +234,15 @@ impl Dialogs {
         let mut asked = Instant::now();
         let mut s = self.lock();
         loop {
+            drop(s);
+            let keep = wanted();
+            s = self.lock();
             self.reclaim(&mut s);
             let Some(i) = s.entries.iter().position(|e| e.id == id) else {
                 return Err(RequestError::Stopped);
             };
             let e = &s.entries[i];
-            if e.withdrawn {
+            if e.withdrawn || (!keep && e.choice.is_none()) {
                 let e = s.entries.remove(i);
                 if let Some(pid) = e.holder {
                     s.cancelled.entry(pid).or_default().push(id);
@@ -276,10 +294,10 @@ impl Dialogs {
             } else {
                 host_deadline
             };
-            let slice = until.saturating_duration_since(now).min(CHECK_SLICE);
+            let left = until.saturating_duration_since(now).min(slice);
             s = self
                 .changed
-                .wait_timeout(s, slice)
+                .wait_timeout(s, left)
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
@@ -434,7 +452,9 @@ impl Dialogs {
     /// someone still waits for: the app process they were asked for
     /// ended. Each requester gets [`RequestError::Withdrawn`], and a
     /// manager showing one is told to close it (`cancelled`). Dialogs no
-    /// one waits for (a crash dialog) stay. Returns how many.
+    /// one waits for (a crash dialog) stay, and so does the question to save
+    /// a password: it is about the user's sign-in, not the process. Returns
+    /// how many.
     pub fn withdraw(&self, package: &str, before: Instant) -> usize {
         let mut n = 0;
         {
@@ -442,6 +462,7 @@ impl Dialogs {
             for e in &mut s.entries {
                 if e.package == package
                     && e.awaited
+                    && !matches!(e.body, DialogBody::SavePassword(_))
                     && !e.withdrawn
                     && e.choice.is_none()
                     && e.created < before
@@ -552,6 +573,59 @@ mod tests {
         };
         d.finish(holder, q.id, choice::DENY).unwrap();
         assert_eq!(other.join().unwrap().unwrap().choice, choice::DENY);
+    }
+
+    /// A dialog its requester does not want any more goes, the holder is
+    /// told, and the next one is shown; an answer given before that counts.
+    #[test]
+    fn a_dialog_is_shown_while_it_is_wanted() {
+        let d = Arc::new(all_alive());
+        let wanted = Arc::new(AtomicBool::new(true));
+        let ask = || {
+            let (d, w) = (d.clone(), wanted.clone());
+            thread::spawn(move || {
+                d.request_while(
+                    "a.b",
+                    camera(),
+                    Duration::from_secs(60),
+                    Duration::from_millis(10),
+                    || w.load(Ordering::SeqCst),
+                )
+            })
+        };
+        let req = ask();
+        let shown = d.wait(7, Duration::from_secs(5)).1.unwrap();
+        wanted.store(false, Ordering::SeqCst);
+        assert_eq!(req.join().unwrap(), Err(RequestError::Withdrawn));
+        assert_eq!(d.wait(7, Duration::from_secs(5)), (vec![shown.id], None));
+        assert_eq!(
+            d.finish(7, shown.id, choice::ALLOW),
+            Err(ReportError::Unknown)
+        );
+        wanted.store(true, Ordering::SeqCst);
+        let req = ask();
+        let next = d.wait(7, Duration::from_secs(5)).1.unwrap();
+        d.finish(7, next.id, choice::ALLOW).unwrap();
+        wanted.store(false, Ordering::SeqCst);
+        assert_eq!(req.join().unwrap().unwrap().choice, choice::ALLOW);
+        assert!(d.is_empty());
+    }
+
+    /// The question to save a password outlives the process: apps end
+    /// theirs after a sign-in.
+    #[test]
+    fn the_question_to_save_a_password_outlives_the_process() {
+        let d = Arc::new(all_alive());
+        let d2 = d.clone();
+        let body = DialogBody::SavePassword(andruna_ipc::SavePasswordDialog {
+            user: "made-up".into(),
+            update: false,
+        });
+        let req = thread::spawn(move || d2.request("a.b", body, Duration::from_secs(60)));
+        let shown = d.wait(7, Duration::from_secs(5)).1.unwrap();
+        assert_eq!(d.withdraw("a.b", Instant::now()), 0);
+        d.finish(7, shown.id, choice::PASSWORD_SAVE).unwrap();
+        assert_eq!(req.join().unwrap().unwrap().choice, choice::PASSWORD_SAVE);
     }
 
     /// A dialog a newer process of the package asked for stays.

@@ -1494,3 +1494,29 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd measures the package's code, data and cache directories (with a
   cache, the walk is slow) and answers through the broker channel.
   (java/services/src/org/andruna/server/StorageStatsService.java)
+
+## Saved passwords (ADR 0208, stage 1)
+
+- **The list's place is polled** - while a list is up sysd looks at the
+  app's window ten times a second to follow it, and takes the list away
+  and shows it again after a move. Proper: window events from the
+  compositor and the window channel, and a "move" of a standing dialog.
+  (crates/andruna-sysd/src/passwords/mod.rs, supervisor.rs `passwords`)
+- **The list has no keyboard** - the app's field keeps the focus, and the
+  arrow keys do not go into the list; a screen reader finds it only as a
+  window. Proper: the autofill service takes the unhandled keys the app
+  reports (`dispatchUnhandledKey`) and sysd passes them to the list.
+  (java/services/src/org/andruna/server/AutofillManagerService.java,
+  ui/src/Andruna.Manager/Notifications/SignInOfferWindow.cs)
+- **Steps of a sign-in in separate activities** - the user name of an
+  earlier activity is not known, so the question to save has the password
+  alone. Proper: sessions of one task linked, as Android's
+  `FLAG_DELAY_SAVE` does. (AutofillManagerService.java)
+- **A copied password outlives a killed sysd** - the minute is counted in
+  sysd; a normal end clears the copy, a killed process does not. Proper:
+  the next start clears a copy of ours that is still the clipboard's.
+  (crates/andruna-sysd/src/passwords/mod.rs)
+- **Sessions of destroyed activities** - a form that neither ended nor was
+  cancelled stays in the system server's memory, with what was typed, until
+  the app's process ends. Proper: end them when the activity's record goes.
+  (AutofillManagerService.java, ActivityTaskManagerService.java)

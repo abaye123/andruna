@@ -108,6 +108,8 @@ INTERFACES = [
     "android.hardware.biometrics.IAuthService",
     # Passkeys on Windows' WebAuthn API (ADR 0177).
     "android.credentials.ICredentialManager",
+    # Saved passwords (ADR 0208).
+    "android.view.autofill.IAutoFillManager",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -203,6 +205,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.BiometricRulesTest",
                ["org/andruna/server/BiometricRules.java", "org/andruna/server/BrokerCodec.java"],
                os.environ.get("ANDRUNA_HELLO_STATE")),
+              ("org.andruna.server.PasswordsWireTest", ["org/andruna/server/PasswordsWire.java"],
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-passwords-broker.txt"),
+              ("org.andruna.server.SignInFormTest", ["org/andruna/server/SignInForm.java"], None),
               ("org.andruna.server.PasskeyRulesTest", ["org/andruna/server/PasskeyRules.java"],
                None),
               ("org.andruna.server.SharedLibrariesTest", ["org/andruna/server/SharedLibraries.java"],

@@ -138,7 +138,7 @@ public interface IDialogClient
 /// BUILTIN\Administrators, while sysd names the user SID as the owner, so an
 /// elevated manager would reject its own sysd.
 /// </remarks>
-public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClient, IDisposable
+public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClient, IPasswordClient, IDisposable
 {
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;
@@ -313,6 +313,51 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
         var r = await RequestAsync(SysdRequest.SetManualLocation(package, location), ct).ConfigureAwait(false);
         return r.Value is SysdResponse.ManualLocationSet ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
     }
+
+    public async Task<SysdResult<PasswordList>> ListPasswordsAsync(string locale, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.ListPasswords(locale), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.Passwords p ? SysdResult<PasswordList>.Ok(p.Value) : Unexpected<PasswordList>(r);
+    }
+
+    public Task<SysdResult<bool>> SetPasswordsEnabledAsync(bool enabled, CancellationToken ct = default) =>
+        PasswordChangeAsync(SysdRequest.SetPasswordsEnabled(enabled), ct);
+
+    public Task<SysdResult<PasswordAnswer>> RevealPasswordAsync(ulong id, nint window, CancellationToken ct = default) =>
+        PasswordAnswerAsync(SysdRequest.RevealPassword(id, (ulong)window), ct);
+
+    public Task<SysdResult<PasswordAnswer>> CopyPasswordAsync(ulong id, nint window, CancellationToken ct = default) =>
+        PasswordAnswerAsync(SysdRequest.CopyPassword(id, (ulong)window), ct);
+
+    public Task<SysdResult<bool>> EditPasswordAsync(ulong id, string user, string? password, CancellationToken ct = default) =>
+        PasswordChangeAsync(SysdRequest.EditPassword(id, user, password), ct);
+
+    public Task<SysdResult<bool>> DeletePasswordsAsync(IReadOnlyList<ulong> ids, CancellationToken ct = default) =>
+        PasswordChangeAsync(SysdRequest.DeletePasswords(ids), ct);
+
+    public Task<SysdResult<bool>> AllowSavingAsync(ulong id, CancellationToken ct = default) =>
+        PasswordChangeAsync(SysdRequest.AllowSavingPasswords(id), ct);
+
+    private async Task<SysdResult<bool>> PasswordChangeAsync(SysdRequest request, CancellationToken ct)
+    {
+        var r = await RequestAsync(request, ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.PasswordsChanged ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
+    }
+
+    private async Task<SysdResult<PasswordAnswer>> PasswordAnswerAsync(SysdRequest request, CancellationToken ct)
+    {
+        var r = await RequestAsync(request, ct, VerificationTimeout).ConfigureAwait(false);
+        return r.Value switch
+        {
+            SysdResponse.PasswordRevealed p => SysdResult<PasswordAnswer>.Ok(new PasswordAnswer(p.Password, 0)),
+            SysdResponse.PasswordsChanged => SysdResult<PasswordAnswer>.Ok(new PasswordAnswer(string.Empty, 0)),
+            SysdResponse.PasswordNotVerified n => SysdResult<PasswordAnswer>.Ok(new PasswordAnswer(null, n.Outcome)),
+            _ => Unexpected<PasswordAnswer>(r),
+        };
+    }
+
+    /// <summary>How long the user may take with Windows Hello's dialog.</summary>
+    public static readonly TimeSpan VerificationTimeout = TimeSpan.FromMinutes(10);
 
     public Task<SysdResult<GoogleAccountState>> GetGoogleAccountAsync(CancellationToken ct = default) =>
         GoogleAsync(SysdRequest.GetGoogleAccount, null, ct);

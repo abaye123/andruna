@@ -148,6 +148,18 @@ public final class WindowSession extends UnsupportedIWindowSession
         return pkgs.isEmpty() ? null : pkgs.get(0).name;
     }
 
+    /**
+     * The frame of the window {@code token} (an IWindow) of
+     * {@code packageName} in display pixels; null when it has none.
+     */
+    static Rect frameOf(IBinder token, String packageName) {
+        synchronized (mStates) {
+            State s = mStates.get(token);
+            return s == null || s.frame == null || !packageName.equals(s.packageName) ? null
+                    : new Rect(s.frame);
+        }
+    }
+
     private TaskWindows.Window taskWindow(State s) {
         return s == null || s.packageName == null ? null : mWindows.get(s.packageName);
     }
