@@ -274,6 +274,24 @@ public final class Packages {
         mAbis.remove(name);
     }
 
+    /**
+     * Identifies the state of {@code name}'s APKs (their names, sizes and
+     * times); null when there are none.
+     */
+    String stamp(String name) {
+        File[] files = new File(codeDir(name)).listFiles((d, f) -> f.endsWith(".apk"));
+        if (files == null || files.length == 0) {
+            return null;
+        }
+        java.util.Arrays.sort(files);
+        StringBuilder b = new StringBuilder();
+        for (File f : files) {
+            b.append(f.getName().replaceAll("\\s", "_")).append(':').append(f.length())
+                    .append(':').append(f.lastModified()).append(';');
+        }
+        return b.toString();
+    }
+
     public int uid(String name) {
         if (FRAMEWORK.equals(name)) {
             return Process.SYSTEM_UID;

@@ -38,6 +38,8 @@
 //! close-request <package> <task>                      the user closed the task window (ADR 0187)
 //! process-exit <package> <pid> <seq> <code> <cause> <text|->
 //!                                                     an app process ended, and why (ADR 0187)
+//! start-failed <package> <reason...>                  a `start-process` or `start` was refused
+//!                                                     (ADR 0187)
 //! ```
 //!
 //! The `window` lines (ADR 0085) are sent when the app's process got its
@@ -946,6 +948,18 @@ pub fn launch_line(
     }
 }
 
+/// The control line answering a `start-process` or `start` that sysd
+/// refused: no process of `package` comes for it.
+pub fn start_failed_line(package: &str, reason: &str) -> String {
+    let words: Vec<&str> = reason.split_whitespace().collect();
+    let reason = if words.is_empty() {
+        "-".to_string()
+    } else {
+        words.join(" ")
+    };
+    format!("start-failed {package} {reason}\n")
+}
+
 /// The control line passing the broker channel: the value of the pipe end
 /// sysd duplicated into the system server, which opens it as
 /// `/dev/andruna-handle/<handle>` (ADR 0089).
@@ -1594,6 +1608,12 @@ impl SystemServer {
     /// record.
     pub fn process_exit(&self, r: &crate::apps::ExitReport) -> io::Result<()> {
         self.send(&crate::exits::process_exit_line(r))
+    }
+
+    /// Tells the system server that the process of `package` it asked for
+    /// does not come.
+    pub fn start_failed(&self, package: &str, reason: &str) -> io::Result<()> {
+        self.send(&start_failed_line(package, reason))
     }
 
     /// An app's process ended. A launch still waiting for its activity
@@ -2267,6 +2287,11 @@ mod tests {
             launch_line(4, "com.example.app", 10_001, None, true),
             "launch 4 com.example.app 10001 - background\n"
         );
+        assert_eq!(
+            start_failed_line("com.example.app", "32 app processes\nare  already running"),
+            "start-failed com.example.app 32 app processes are already running\n"
+        );
+        assert_eq!(start_failed_line("a.b", " "), "start-failed a.b -\n");
         assert_eq!(
             display_line(2560, 1600, 144, 120),
             "display 2560 1600 144 120\n"

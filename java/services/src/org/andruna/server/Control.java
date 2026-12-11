@@ -33,13 +33,17 @@ import java.util.Map;
  * close-request &lt;package&gt; &lt;task&gt;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
+ * start-failed &lt;package&gt; &lt;reason...&gt;
  * package-changed &lt;package&gt;
  * </pre>
  *
  * <p>{@code process-exit}: an app process ended. {@code seq} is its
  * {@code launch}'s; the code, the causes and the text are those of sysd's
  * {@code exits} module, which {@link ExitRecords} turns into Android's exit
- * reasons.
+ * reasons, and {@link AppServices} into what becomes of its services.
+ *
+ * <p>{@code start-failed}: sysd refused a {@code start-process} or a
+ * {@code start}, so nobody needs to wait for the process.
  *
  * <p>{@code package-reset}: sysd cleared the package's data or uninstalled
  * it (it stopped the app first). What the services hold for the package
@@ -398,6 +402,20 @@ public final class Control {
 
     private volatile ExitRecords mExits;
 
+    /** Hears about processes that ended or did not start (the activity manager). */
+    interface ProcessListener {
+        /** {@code attached} is false for a process that ended before it attached. */
+        void onProcessExit(String packageName, int pid, String cause, boolean attached);
+
+        void onStartFailed(String packageName, String reason);
+    }
+
+    private volatile ProcessListener mProcessListener;
+
+    void setProcessListener(ProcessListener l) {
+        mProcessListener = l;
+    }
+
     /** Where {@code process-exit} lines go; written out when the channel closes. */
     void setExitRecords(ExitRecords exits) {
         mExits = exits;
@@ -419,11 +437,15 @@ public final class Control {
             return false;
         }
         // It may have ended before it attached.
-        takeLaunch(seq);
+        boolean attached = takeLaunch(seq) == null;
         Pkg p = pkg(w[1]);
         ExitRecords exits = mExits;
         if (p != null && exits != null) {
             exits.exited(w[1], pid, seq, code, w[5], w[6].equals("-") ? null : w[6], p.uid);
+        }
+        ProcessListener l = mProcessListener;
+        if (l != null) {
+            l.onProcessExit(w[1], pid, w[5], attached);
         }
         return true;
     }
@@ -639,6 +661,14 @@ public final class Control {
         }
         if (w.length > 0 && w[0].equals("process-exit")) {
             return applyProcessExit(line.trim());
+        }
+        if (w.length > 0 && w[0].equals("start-failed")) {
+            String[] f = line.trim().split(" ", 3);
+            ProcessListener l = mProcessListener;
+            if (f.length == 3 && l != null) {
+                l.onStartFailed(f[1], f[2]);
+            }
+            return f.length == 3;
         }
         if (w.length > 0 && w[0].equals("task-config")) {
             TaskConfig c = null;

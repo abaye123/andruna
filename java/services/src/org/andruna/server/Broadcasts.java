@@ -1,6 +1,7 @@
 package org.andruna.server;
 
 import android.app.ActivityManager;
+import android.app.BroadcastOptions;
 import android.app.IApplicationThread;
 import android.content.ComponentName;
 import android.content.Context;
@@ -18,15 +19,20 @@ import android.os.Process;
 import android.os.RemoteException;
 import android.util.Slog;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The activity manager's broadcasts (ADR 0104): receivers apps register at
@@ -44,19 +50,25 @@ import java.util.concurrent.Executors;
  *       ({@link BroadcastRules#implicitReachesManifest}: a running process
  *       gets it; one that does not run only for its exceptions, the
  *       include-background flag, or an app targeting API 25 or lower).
- *       When the receiver's process does not run, the broadcast thread
- *       asks sysd to start it without a window ({@code start-process}) and
- *       waits for it to attach, at most {@link #START_TIMEOUT_MS}, as
- *       Android's broadcast queue waits for a process it starts. The
- *       process is stopped when it has been idle a while
- *       ({@link BackgroundProcesses}).</li>
+ *       When the receiver's process does not run, sysd starts it without a
+ *       window ({@code start-process}); the broadcast is dropped for it
+ *       when it does not attach in {@link #START_TIMEOUT_MS} or sysd
+ *       refuses the start. The process is stopped when it has been idle a
+ *       while ({@link BackgroundProcesses}). Which packages may have a
+ *       receiver is read from {@link ReceiverIndex}.</li>
+ *   <li>Each receiving process has a queue of its own
+ *       ({@link BroadcastQueues}): one that is slow or does not start holds
+ *       back nothing of the others.</li>
  *   <li>Ordered broadcasts go to one receiver at a time, each finishing
  *       (finishReceiver) before the next, with its result passed on and
  *       abortBroadcast honored; the sender's result receiver gets the final
  *       result. A receiver that does not finish in
  *       {@link #FINISH_TIMEOUT_MS} is skipped, as Android's broadcast
- *       timeout does (without the ANR).</li>
- *   <li>Every broadcast is delivered on one thread, in the order sent.</li>
+ *       timeout does (without the ANR), and one whose process ends at
+ *       once.</li>
+ *   <li>{@code FLAG_RECEIVER_REPLACE_PENDING} and the delivery group policy
+ *       {@code DELIVERY_GROUP_POLICY_MOST_RECENT} replace older broadcasts
+ *       of the same sender and group that a receiver did not get yet.</li>
  *   <li>Sticky broadcasts: the battery's current state (ADR 0139) and the
  *       sticky intents sent by the system or by apps holding
  *       BROADCAST_STICKY, one per {@link Intent#filterEquals} (a newer one
@@ -67,8 +79,8 @@ import java.util.concurrent.Executors;
  *       {@code protected-broadcast} actions) are refused from apps.</li>
  * </ul>
  *
- * <p>Not kept: the background and foreground queues, delivery groups and
- * the broadcast options' policies.
+ * <p>Not kept: the priority of foreground broadcasts, the merging delivery
+ * group policy and the other broadcast options' policies.
  */
 public final class Broadcasts {
     private static final String TAG = "AndrunaBroadcasts";
@@ -98,10 +110,13 @@ public final class Broadcasts {
 
         List<Proc> all();
 
+        /** The package's process when it is bound and ready for receivers, or null. */
+        Proc bound(String packageName);
+
         /**
-         * The package's process, bound and ready for receivers: the running
-         * one, else one sysd starts without a window for {@code reason}
-         * (waits at most {@code timeoutMs}); null when it did not come.
+         * Waits for the package's process to be bound: the running one, else
+         * one sysd starts without a window for {@code reason} (at most
+         * {@code timeoutMs}); null when it did not come.
          */
         Proc start(String packageName, String reason, long timeoutMs);
 
@@ -128,7 +143,7 @@ public final class Broadcasts {
      * One receiver a broadcast goes to: a registered one in its process, or
      * a manifest one (whose process may not run yet: {@code proc} null).
      */
-    private static final class Target {
+    private static final class Target implements BroadcastQueues.Receiver<Proc> {
         final Proc proc;
         final Registered registered;
         final ActivityInfo manifest;
@@ -140,36 +155,183 @@ public final class Broadcasts {
         }
 
         @Override
+        public String process() {
+            return manifest != null ? manifest.packageName : proc.packageName;
+        }
+
+        @Override
+        public Proc owner() {
+            return proc;
+        }
+
+        @Override
+        public boolean same(BroadcastQueues.Receiver<Proc> o) {
+            Target t = (Target) o;
+            return manifest != null ? t.manifest != null
+                    && manifest.packageName.equals(t.manifest.packageName)
+                    && manifest.name.equals(t.manifest.name) : registered == t.registered;
+        }
+
+        @Override
         public String toString() {
             return manifest != null ? manifest.name : "receiver of " + proc.packageName;
         }
     }
 
-    /** What an ordered receiver finished with. */
-    private static final class Finish {
-        boolean done;
-        int code;
-        String data;
-        Bundle extras;
-        boolean abort;
+    /** The result an ordered broadcast carries from receiver to receiver. */
+    private static final class Result {
+        final int code;
+        final String data;
+        final Bundle extras;
+
+        Result(int code, String data, Bundle extras) {
+            this.code = code;
+            this.data = data;
+            this.extras = extras;
+        }
+    }
+
+    /** One broadcast that was sent. */
+    private static final class Sent extends BroadcastQueues.Broadcast<Proc> {
+        final Intent intent;
+        final boolean sticky;
+        final IIntentReceiver resultTo;
+        final int senderUid;
+        final String senderPackage;
+        final BroadcastOptions options;
+
+        Sent(Intent intent, List<Target> targets, boolean sticky, IIntentReceiver resultTo,
+                Result result, boolean ordered, int senderUid, String senderPackage,
+                BroadcastOptions options) {
+            super(targets, ordered,
+                    !sticky && (intent.getFlags() & Intent.FLAG_RECEIVER_REPLACE_PENDING) != 0,
+                    options != null && options.getDeliveryGroupPolicy()
+                            == BroadcastOptions.DELIVERY_GROUP_POLICY_MOST_RECENT, result);
+            this.intent = intent;
+            this.sticky = sticky;
+            this.resultTo = resultTo;
+            this.senderUid = senderUid;
+            this.senderPackage = senderPackage;
+            this.options = options;
+        }
+
+        private String groupKey() {
+            return options != null ? options.getDeliveryGroupMatchingKey() : null;
+        }
+
+        /** As BroadcastRecord.matchesDeliveryGroup. */
+        @Override
+        boolean sameGroup(BroadcastQueues.Broadcast<Proc> o) {
+            Sent older = (Sent) o;
+            if (senderUid != older.senderUid || older.sticky) {
+                return false;
+            }
+            IntentFilter filter = options != null ? options.getDeliveryGroupMatchingFilter()
+                    : null;
+            if (groupKey() == null && older.groupKey() == null && filter == null) {
+                return intent.filterEquals(older.intent);
+            }
+            return (filter == null || filter.asPredicate().test(older.intent))
+                    && Objects.equals(groupKey(), older.groupKey());
+        }
     }
 
     private final Packages mPackages;
     private final Processes mProcesses;
     private final Map<IBinder, Registered> mRegistered = new HashMap<>();
-    private final Map<IBinder, Finish> mWaiting = new HashMap<>();
     /** The sticky intents kept (the battery's is not: it is read when asked). */
     private final List<Intent> mSticky = new ArrayList<>();
     private volatile Set<String> mProtected;
-    private final ExecutorService mQueue = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "broadcasts");
-        t.setDaemon(true);
-        return t;
-    });
+    private final BroadcastQueues<Proc> mQueues =
+            new BroadcastQueues<>(new Delivery(), FINISH_TIMEOUT_MS);
+    /** The actions of the packages' manifest receivers; in memory until {@link #setIndexFile}. */
+    private volatile ReceiverIndex mIndex;
+    /** Every delivery is made on this thread. */
+    private final ScheduledExecutorService mThread = daemon("broadcasts");
+    private ScheduledFuture<?> mNext;
+    /** Waits for the processes of receivers (at most {@link BroadcastQueues#MAX_STARTS}). */
+    private final java.util.concurrent.ExecutorService mStarts =
+            Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "broadcast-starts");
+                t.setDaemon(true);
+                return t;
+            });
+
+    private static ScheduledExecutorService daemon(String name) {
+        return Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        });
+    }
 
     public Broadcasts(Packages packages, Processes processes) {
         mPackages = packages;
         mProcesses = processes;
+        setIndexFile(null);
+    }
+
+    /** Where the index of manifest receivers is kept across runs. */
+    void setIndexFile(File file) {
+        mIndex = new ReceiverIndex(file, new ReceiverIndex.Source() {
+            @Override
+            public String stamp(String packageName) {
+                return packageName.equals(Packages.FRAMEWORK) ? null
+                        : mPackages.stamp(packageName);
+            }
+
+            @Override
+            public Set<String> actions(String packageName) {
+                return receiverActions(packageName);
+            }
+        });
+    }
+
+    /** The package's APKs were replaced or removed. */
+    void packageFilesChanged(String packageName) {
+        mIndex.forget(packageName);
+    }
+
+    private Set<String> receiverActions(String packageName) {
+        PackageParser.Package p = mPackages.get(packageName);
+        if (p == null) {
+            return null;
+        }
+        Set<String> out = new HashSet<>();
+        for (PackageParser.Activity a : p.receivers) {
+            for (IntentFilter f : a.intents) {
+                for (int i = 0; i < f.countActions(); i++) {
+                    out.add(f.getAction(i));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Has the broadcast thread do what can be done now. */
+    private void poke() {
+        mThread.execute(this::run);
+    }
+
+    /** On the broadcast thread. */
+    private void run() {
+        if (mNext != null) {
+            mNext.cancel(false);
+            mNext = null;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        long next;
+        try {
+            next = mQueues.run(now);
+        } catch (RuntimeException e) {
+            // The one broadcast is lost, not the thread.
+            Slog.wtf(TAG, "a broadcast failed", e);
+            poke();
+            return;
+        }
+        if (next != BroadcastQueues.NEVER) {
+            mNext = mThread.schedule(this::run, Math.max(1, next - now), TimeUnit.MILLISECONDS);
+        }
     }
 
     private static volatile java.util.function.Supplier<Intent> sBattery;
@@ -234,19 +396,13 @@ public final class Broadcasts {
             }
             r.filters.add(new IntentFilter(filter));
         }
-        final Registered target = r;
         for (Intent i : sticky) {
-            mQueue.execute(() -> {
-                try {
-                    proc.app.scheduleRegisteredReceiver(target.receiver, i, 0, null, null,
-                            false /* ordered */, true /* sticky */, true /* assumeDelivered */,
-                            Packages.USER, ActivityManager.PROCESS_STATE_TOP,
-                            Process.SYSTEM_UID, Packages.FRAMEWORK);
-                } catch (RemoteException e) {
-                    Slog.w(TAG, "receiver of " + proc.packageName + " is gone");
-                }
-            });
+            // With the process's other broadcasts, in order.
+            mQueues.enqueue(new Sent(i, List.of(new Target(proc, r, null)), true, null,
+                    new Result(0, null, null), false, Process.SYSTEM_UID, Packages.FRAMEWORK,
+                    null));
         }
+        poke();
         return first;
     }
 
@@ -258,17 +414,26 @@ public final class Broadcasts {
 
     /**
      * {@code package-reset}: the package's runtime receivers go (its
-     * process was stopped; its death may not have been seen yet).
+     * process was stopped; its death may not have been seen yet), and the
+     * broadcasts waiting for it.
      */
-    public synchronized Map<String, Integer> forgetPackage(String packageName) {
-        int before = mRegistered.size();
-        mRegistered.values().removeIf(r -> r.proc.packageName.equals(packageName));
-        return Map.of("receivers", before - mRegistered.size());
+    public Map<String, Integer> forgetPackage(String packageName) {
+        mQueues.forget(packageName);
+        poke();
+        synchronized (this) {
+            int before = mRegistered.size();
+            mRegistered.values().removeIf(r -> r.proc.packageName.equals(packageName));
+            return Map.of("receivers", before - mRegistered.size());
+        }
     }
 
     /** The receivers of a process that ended. */
-    public synchronized void processDied(Proc proc) {
-        mRegistered.values().removeIf(r -> r.proc == proc);
+    public void processDied(Proc proc) {
+        synchronized (this) {
+            mRegistered.values().removeIf(r -> r.proc == proc);
+        }
+        mQueues.died(proc.packageName, proc);
+        poke();
     }
 
     /** The framework manifest's protected broadcast actions (empty until it is readable). */
@@ -325,19 +490,21 @@ public final class Broadcasts {
             String resultData, Bundle extras, String[] requiredPermissions, boolean ordered,
             int senderUid, String senderPackage) {
         return send(intent, resolvedType, resultTo, resultCode, resultData, extras,
-                requiredPermissions, ordered, senderUid, senderPackage, null, Integer.MAX_VALUE);
+                requiredPermissions, ordered, senderUid, senderPackage, null, Integer.MAX_VALUE,
+                null);
     }
 
     /**
      * As above, to the receivers of {@code onlyPackages} alone when it is
      * not null (BroadcastOptions.setIncludedPackages), and to manifest
      * receivers only of apps that target {@code maxManifestSdk} or lower
-     * (BroadcastOptions.setMaxManifestReceiverApiLevel).
+     * (BroadcastOptions.setMaxManifestReceiverApiLevel). Of
+     * {@code options} (may be null) the delivery group is honored.
      */
     public int send(Intent intent, String resolvedType, IIntentReceiver resultTo, int resultCode,
             String resultData, Bundle extras, String[] requiredPermissions, boolean ordered,
             int senderUid, String senderPackage, java.util.Collection<String> onlyPackages,
-            int maxManifestSdk) {
+            int maxManifestSdk, BroadcastOptions options) {
         Intent copy = new Intent(intent);
         List<Target> targets = targets(copy, resolvedType, requiredPermissions, senderUid,
                 maxManifestSdk);
@@ -347,25 +514,21 @@ public final class Broadcasts {
         }
         Slog.i(TAG, "broadcast " + copy.getAction() + " from " + senderPackage + " to "
                 + targets.size() + " receiver(s)" + (ordered ? ", ordered" : ""));
-        mQueue.execute(() -> deliver(copy, targets, resultTo, resultCode, resultData, extras,
-                ordered || resultTo != null, senderUid, senderPackage));
+        mQueues.enqueue(new Sent(copy, targets, false, resultTo,
+                new Result(resultCode, resultData, extras), ordered || resultTo != null,
+                senderUid, senderPackage, options));
+        poke();
         return ActivityManager.BROADCAST_SUCCESS;
     }
 
     /** finishReceiver: an ordered receiver (or a manifest receiver) is done. */
     public void finish(IBinder who, int code, String data, Bundle extras, boolean abort) {
-        synchronized (mWaiting) {
-            Finish f = mWaiting.get(who);
-            if (f == null) {
-                // A receiver that was not waited for (one past its timeout).
+        for (Proc p : mProcesses.all()) {
+            if (p.app.asBinder() == who) {
+                mQueues.finished(p, new Result(code, data, extras), abort);
+                poke();
                 return;
             }
-            f.done = true;
-            f.code = code;
-            f.data = data;
-            f.extras = extras;
-            f.abort = abort;
-            mWaiting.notifyAll();
         }
     }
 
@@ -405,10 +568,15 @@ public final class Broadcasts {
         } else {
             // Implicit: the manifest receivers of every package, by
             // Android's rules for implicit broadcasts.
+            ReceiverIndex index = mIndex;
             for (String p : mPackages.names()) {
+                if (!index.mayReceive(p, intent.getAction())) {
+                    continue;
+                }
                 manifestTargets(p, intent, resolvedType, required, senderUid, true,
                         maxManifestSdk, out);
             }
+            mThread.execute(() -> saveIndex(index));
         }
         return out;
     }
@@ -484,34 +652,39 @@ public final class Broadcasts {
         return false;
     }
 
-    private void deliver(Intent intent, List<Target> targets, IIntentReceiver resultTo,
-            int code, String data, Bundle extras, boolean ordered, int senderUid,
-            String senderPackage) {
-        for (Target t : targets) {
-            Intent i = new Intent(intent);
-            Proc proc = t.proc;
-            String pkg = null;
+    private static void saveIndex(ReceiverIndex index) {
+        try {
+            index.save();
+        } catch (IOException e) {
+            Slog.w(TAG, "the index of receivers is not kept", e);
+        }
+    }
+
+    /** What the queues ask for, on the broadcast thread. */
+    private final class Delivery implements BroadcastQueues.Host<Proc> {
+        @Override
+        public Proc running(String name) {
+            return mProcesses.bound(name);
+        }
+
+        @Override
+        public void start(String name) {
+            mStarts.execute(() -> {
+                boolean ok = mProcesses.start(name, "broadcast", START_TIMEOUT_MS) != null;
+                mQueues.started(name, ok);
+                poke();
+            });
+        }
+
+        @Override
+        public boolean deliver(BroadcastQueues.Broadcast<Proc> b, int receiver, Proc proc) {
+            Sent s = (Sent) b;
+            Target t = (Target) b.receivers.get(receiver);
+            Result r = (Result) b.result;
+            Intent i = new Intent(s.intent);
             if (t.manifest != null) {
-                pkg = t.manifest.packageName;
-                i.setComponent(new ComponentName(pkg, t.manifest.name));
-                // Started by sysd when it does not run (ADR 0104).
-                proc = mProcesses.start(pkg, "broadcast", START_TIMEOUT_MS);
-                if (proc == null) {
-                    Slog.w(TAG, "manifest receiver " + t.manifest.name + " of " + pkg
-                            + ": its process did not start; not delivered");
-                    continue;
-                }
-                mProcesses.work(pkg, true);
-            }
-            // A manifest receiver always reports its end (finishReceiver);
-            // a registered one when the broadcast is ordered.
-            boolean waits = ordered || t.manifest != null;
-            IBinder who = proc.app.asBinder();
-            Finish f = new Finish();
-            if (waits) {
-                synchronized (mWaiting) {
-                    mWaiting.put(who, f);
-                }
+                i.setComponent(new ComponentName(t.manifest.packageName, t.manifest.name));
+                mProcesses.work(t.manifest.packageName, true);
             }
             try {
                 if (t.manifest != null) {
@@ -519,73 +692,71 @@ public final class Broadcasts {
                     // report their end, as on Android (never "assumed
                     // delivered": the app sends finishReceiver only then).
                     proc.app.scheduleReceiver(i, t.manifest,
-                            CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, code, data, extras,
-                            ordered, false /* assumeDelivered */, Packages.USER,
-                            ActivityManager.PROCESS_STATE_TOP, senderUid, senderPackage);
-                } else {
-                    proc.app.scheduleRegisteredReceiver(t.registered.receiver, i, code, data,
-                            extras, ordered, false /* sticky */, !ordered /* assumeDelivered */,
-                            Packages.USER, ActivityManager.PROCESS_STATE_TOP, senderUid,
-                            senderPackage);
+                            CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, r.code, r.data,
+                            r.extras, s.ordered, false /* assumeDelivered */, Packages.USER,
+                            ActivityManager.PROCESS_STATE_TOP, s.senderUid, s.senderPackage);
+                    return true;
                 }
+                proc.app.scheduleRegisteredReceiver(t.registered.receiver, i, r.code, r.data,
+                        r.extras, s.ordered, s.sticky, !s.ordered /* assumeDelivered */,
+                        Packages.USER, ActivityManager.PROCESS_STATE_TOP, s.senderUid,
+                        s.senderPackage);
+                // A registered receiver reports its end when the broadcast
+                // is ordered.
+                return s.ordered;
             } catch (RemoteException e) {
                 Slog.w(TAG, "receiver " + t + " is gone: " + e);
-                waits = false;
-            }
-            if (waits && !await(who, f)) {
-                Slog.w(TAG, "receiver " + t + " did not finish in " + FINISH_TIMEOUT_MS
-                        + " ms; skipped");
-            }
-            synchronized (mWaiting) {
-                mWaiting.remove(who);
-            }
-            if (pkg != null) {
-                mProcesses.work(pkg, false);
-            }
-            if (ordered && f.done) {
-                code = f.code;
-                data = f.data;
-                extras = f.extras;
-                if (f.abort) {
-                    break;
-                }
+                return false;
             }
         }
-        if (resultTo != null) {
+
+        @Override
+        public void ended(BroadcastQueues.Broadcast<Proc> b, int receiver, Proc proc,
+                BroadcastQueues.End end) {
+            Target t = (Target) b.receivers.get(receiver);
+            String what = "broadcast " + ((Sent) b).intent.getAction() + " for " + t;
+            switch (end) {
+                case NOT_STARTED:
+                    Slog.w(TAG, what + ": its process did not start; not delivered");
+                    return;
+                case TIMED_OUT:
+                    Slog.w(TAG, what + " did not finish in " + FINISH_TIMEOUT_MS
+                            + " ms; skipped");
+                    break;
+                case DIED:
+                    Slog.w(TAG, what + ": its process ended");
+                    break;
+                default:
+                    break;
+            }
+            if (t.manifest != null && proc != null) {
+                mProcesses.work(t.manifest.packageName, false);
+            }
+        }
+
+        @Override
+        public void done(BroadcastQueues.Broadcast<Proc> b) {
+            Sent s = (Sent) b;
+            if (s.resultTo == null) {
+                return;
+            }
+            Result r = (Result) b.result;
             try {
                 // Through the sender's process, as Android does: its
                 // receiver dispatcher expects scheduleRegisteredReceiver.
-                Proc sender = senderPackage != null ? mProcesses.running(senderPackage) : null;
-                if (sender != null && sender.uid == senderUid) {
-                    sender.app.scheduleRegisteredReceiver(resultTo, intent, code, data, extras,
-                            false, false, true /* assumeDelivered */, Packages.USER,
-                            ActivityManager.PROCESS_STATE_TOP, senderUid, senderPackage);
+                Proc sender = s.senderPackage != null ? mProcesses.running(s.senderPackage)
+                        : null;
+                if (sender != null && sender.uid == s.senderUid) {
+                    sender.app.scheduleRegisteredReceiver(s.resultTo, s.intent, r.code, r.data,
+                            r.extras, false, false, true /* assumeDelivered */, Packages.USER,
+                            ActivityManager.PROCESS_STATE_TOP, s.senderUid, s.senderPackage);
                 } else {
-                    resultTo.performReceive(intent, code, data, extras, false, false,
+                    s.resultTo.performReceive(s.intent, r.code, r.data, r.extras, false, false,
                             Packages.USER);
                 }
             } catch (RemoteException e) {
-                Slog.w(TAG, "result receiver of " + senderPackage + " is gone");
+                Slog.w(TAG, "result receiver of " + s.senderPackage + " is gone");
             }
         }
-    }
-
-    private boolean await(IBinder who, Finish f) {
-        long end = System.currentTimeMillis() + FINISH_TIMEOUT_MS;
-        synchronized (mWaiting) {
-            while (!f.done) {
-                long left = end - System.currentTimeMillis();
-                if (left <= 0) {
-                    return false;
-                }
-                try {
-                    mWaiting.wait(left);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return false;
-                }
-            }
-        }
-        return true;
     }
 }
