@@ -33,7 +33,7 @@ pub use dialogs::{
     PickedDocument, PickerMode, choice,
 };
 pub use events::{
-    Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification,
+    Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification, Progress,
     is_valid_activity_name,
 };
 pub use google::{GoogleAccountState, SignInOutcome, SignInState};
