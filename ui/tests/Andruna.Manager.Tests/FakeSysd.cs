@@ -56,7 +56,9 @@ internal sealed class FakeSysd : IAsyncDisposable
         _ => TestWire.Encode(new SysdResponse.Error(SysdErrorCode.UnknownRequest, "unknown request"), id),
     };
 
-    public SysdClient Client() => new(PipeName, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+    // Long limits: the waits of a fake hold pool threads, and a busy build
+    // machine can take seconds to find another one for an answer.
+    public SysdClient Client() => new(PipeName, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(20));
 
     public async ValueTask DisposeAsync()
     {
