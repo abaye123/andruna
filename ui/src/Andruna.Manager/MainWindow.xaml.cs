@@ -49,6 +49,7 @@ public sealed partial class MainWindow : Window
             presenter.PreferredMinimumHeight = (int)(480 * scale);
         }
 
+        NativeWindow.MarkMainWindow(this);
         ApplyTheme(App.StartupSettings.Theme);
         Root.ActualThemeChanged += (_, _) => UpdateCaptionButtonColors();
 

@@ -30,6 +30,11 @@
 //! itself. A `Focus` that comes while the app's window waits hidden (a
 //! second launch during the first) also brings the splash forward.
 //!
+//! Windows may refuse the foreground to all of them (the user clicked in
+//! the manager while the app started). The splash, the app's window and a
+//! window a `Focus` names go above the manager's main window all the same
+//! ([`super::above_manager`]).
+//!
 //! The user closing the splash cancels the launch, as closing the task
 //! window would; the task ending, or the app being cut off for a protocol
 //! violation, closes the splash and ends the launcher's wait
@@ -42,6 +47,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use andruna_compositor::compositor::{Splash, StartingWindow, WindowId, WindowSpec};
 use andruna_compositor::sys::{shell, win};
 
+use super::above_manager;
 use super::broker::Win32;
 use super::{TaskSpec, WindowManager, WindowOpening};
 use crate::{info, warn};
@@ -109,7 +115,10 @@ impl WindowManager {
                 ..Default::default()
             })?;
             match c.native_window(window) {
-                Ok(Some(h)) => Ok((window, h)),
+                Ok(Some(h)) => {
+                    self.raise_above_manager(&spec.package, h);
+                    Ok((window, h))
+                }
                 r => {
                     let _ = c.close(window);
                     Err(r
@@ -130,6 +139,21 @@ impl WindowManager {
                 warn!("splash_failed", package = spec.package, error = e);
                 None
             }
+        }
+    }
+
+    /// Puts `task`'s window above the manager's main window
+    /// ([`above_manager`]).
+    pub(super) fn keep_above_manager(&self, task: WindowId) {
+        let package = self.state().tasks.get(&task).map(|t| t.package.clone());
+        if let (Some(package), Some(h)) = (package, self.native_window(task)) {
+            self.raise_above_manager(&package, h);
+        }
+    }
+
+    fn raise_above_manager(&self, package: &str, hwnd: isize) {
+        if above_manager::raise(hwnd) {
+            info!("raised_above_manager", package = package);
         }
     }
 
@@ -185,6 +209,9 @@ impl WindowManager {
                 info!("splash_focus_handed", window = task.0, focused = focused);
             }
             let _ = c.close(splash);
+        }
+        if replaced {
+            self.keep_above_manager(task);
         }
         if let Some(t) = self.state().tasks.get_mut(&task) {
             t.shown = true;
@@ -406,6 +433,39 @@ mod tests {
             wm.wait_shown(package, Duration::ZERO),
             TaskWindowState::Shown
         );
+        wm.close_package(package, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The user clicks in the manager while the app starts, so Windows
+    /// refuses the app the foreground: its window shows above the manager
+    /// all the same, and so does a window brought forward.
+    #[test]
+    fn an_app_window_shows_above_the_manager() {
+        use above_manager::tests::TestWindow;
+        let Some((wm, dir)) = app_owned("above") else {
+            return;
+        };
+        let package = "org.example.above";
+        let app = TestWindow::new();
+        let manager = TestWindow::new();
+        manager.mark(above_manager::MAIN_WINDOW_PROPERTY);
+        app.below(&manager);
+        let hwnd = app.0.0 as isize;
+        // The launcher's starting window, so that no splash opens here.
+        wm.offer_starting_window(package, Some(StartingWindow { hwnd, pid: 4242 }));
+        let w = wm.open_task(&task(package)).unwrap().window;
+        let (link, _) = connect(&wm, w);
+        assert!(wm.app_message(w, FromApp::Created { hwnd: hwnd as u64 }));
+        wm.attach_app_process(w, std::process::id()).unwrap();
+        assert!(manager.is_above(&app));
+        assert!(wm.app_message(w, FromApp::Shown));
+        assert!(app.is_above(&manager), "the app opened behind the manager");
+
+        app.below(&manager);
+        assert_eq!(wm.focus_package(package), Some(true));
+        assert_eq!(link.take(), vec![ToApp::Focus]);
+        assert!(app.is_above(&manager), "the app stayed behind the manager");
         wm.close_package(package, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
