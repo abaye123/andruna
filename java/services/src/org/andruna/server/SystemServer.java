@@ -159,6 +159,9 @@ public final class SystemServer {
                 am::importanceOf);
         am.setExitRecords(exits);
         control.setExitRecords(exits);
+        java.util.concurrent.Executor windowOpened =
+                java.util.concurrent.Executors.newSingleThreadExecutor(
+                        r -> new Thread(r, "window-opened"));
         control.setProcessListener(new Control.ProcessListener() {
             @Override
             public void onProcessExit(String packageName, int pid, String cause,
@@ -169,6 +172,12 @@ public final class SystemServer {
             @Override
             public void onStartFailed(String packageName, String reason) {
                 am.startFailed(packageName, reason);
+            }
+
+            @Override
+            public void onWindowOpened(String packageName, int pid, String activity) {
+                // Off the control reader: the launch waits for lines it reads.
+                windowOpened.execute(() -> am.windowOpened(packageName, pid, activity));
             }
         });
         control.addRemovalListener(pkg -> java.util.Map.of("exits", exits.forgetPackage(pkg)));

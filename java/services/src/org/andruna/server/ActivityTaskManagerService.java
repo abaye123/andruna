@@ -861,6 +861,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return mEmptied.contains(pid);
     }
 
+    /** The process has a window again: its activities start there. */
+    synchronized void windowOpened(int pid) {
+        mEmptied.remove(pid);
+    }
+
     /** Whether the user closed the process's window. */
     private synchronized boolean closing(int pid) {
         return mClosing.contains(pid);
@@ -1099,6 +1104,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             mEmptyProcesses.activitiesGone(packageName, pid);
         }
         Control.reply("task-empty " + packageName + " " + WINDOW_TASK + " " + pid);
+    }
+
+    /** The process got a window, but there is nothing to show in it. */
+    void nothingToShow(String packageName, int pid) {
+        closeIfEmpty(packageName, pid, false);
     }
 
     /** The process {@code pid} ended: its activities are gone. */

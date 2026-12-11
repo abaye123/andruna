@@ -613,6 +613,28 @@ impl WindowManager {
         Some((t.surface?, t.layout?))
     }
 
+    /// Waits until the window has its main surface and layout: an app-owned
+    /// one is open then. `None` when it closed or `timeout` passed.
+    pub fn wait_open(&self, window: WindowId, timeout: Duration) -> Option<()> {
+        let end = Instant::now() + timeout;
+        let mut g = self.state();
+        loop {
+            let t = g.tasks.get(&window)?;
+            if t.surface.is_some() && t.layout.is_some() {
+                return Some(());
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            g = self
+                .changed
+                .wait_timeout(g, left.min(Duration::from_millis(20)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            if g.broker.is_cut_off(window) {
+                return None;
+            }
+        }
+    }
+
     /// Where IME text and keyboard layout changes go (`None`: nowhere).
     pub fn set_input_services(&self, s: Option<Arc<crate::input::InputServices>>) {
         // App-owned windows' text goes through sysd's checks (ADR 0172).
@@ -1926,8 +1948,14 @@ impl WindowManager {
                 let r = broker::serve(from_app, |m| {
                     me.upgrade().is_some_and(|wm| wm.app_message(window, m))
                 });
+                let closed = me
+                    .upgrade()
+                    .is_none_or(|wm| !wm.state().tasks.contains_key(&window));
                 match r {
                     Ok(()) => info!("app_window_channel_closed", window = window.0, pid = pid),
+                    Err(_) if closed => {
+                        info!("app_window_channel_closed", window = window.0, pid = pid)
+                    }
                     Err(e) => warn!(
                         "app_window_channel_ended",
                         window = window.0,
@@ -1973,6 +2001,10 @@ impl WindowManager {
     /// ([`andruna_ipc::window::FromApp::decode_untrusted`]). False when the
     /// window was cut off: the wiring ends its channel.
     pub fn app_message(&self, window: WindowId, m: FromApp) -> bool {
+        if !self.state().tasks.contains_key(&window) {
+            // Sent before the app heard that its window was closed.
+            return false;
+        }
         let created = matches!(m, FromApp::Created { .. });
         let o = self
             .state()

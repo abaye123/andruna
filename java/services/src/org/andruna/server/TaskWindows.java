@@ -102,6 +102,11 @@ public final class TaskWindows {
                     Window old = mWindows.get(w[1]);
                     if (old != null && old.pid == Integer.parseInt(w[2])) {
                         mWindows.remove(w[1]);
+                        // Its surface went with it: the next window's is
+                        // free for the first that asks, also while one of
+                        // the last is not removed yet.
+                        mSurfaceOwners.remove(w[1]);
+                        mNextZ.remove(w[1]);
                     }
                     notifyAll();
                     return true;

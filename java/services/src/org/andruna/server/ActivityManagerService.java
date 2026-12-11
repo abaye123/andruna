@@ -39,6 +39,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * {@code activity}: app processes attach here. On attachApplication the
@@ -127,6 +128,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * process, which sysd starts (ADR 0104), by package.
      */
     private final Map<String, Intent> mPendingStarts = new HashMap<>();
+    /**
+     * What to show in processes that got a window ({@code window-opened})
+     * before they attached, by pid; guarded by {@link #mProcs}.
+     */
+    private final Map<Integer, Optional<String>> mOpened = new HashMap<>();
     private AppServices mAppServices;
     /** Why app processes ended; in memory only until {@link #setExitRecords}. */
     private volatile ExitRecords mExits = new ExitRecords(null, this::importanceOf);
@@ -139,7 +145,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mPackages = packages;
         mAtm = atm;
         // Without its window it is a process for background work: it ends
-        // when it has none, and a start of the app replaces it.
+        // when it has none, and a start of the app gives it a window.
         atm.setEmptyProcesses(mBackground::started);
         mSettings = settings;
         mBroadcasts = new Broadcasts(packages, new Broadcasts.Processes() {
@@ -331,8 +337,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             p = mProcs.get(pkg);
         }
         if (p != null && mBackground.isBackground(pkg)) {
-            // A process sysd started without a window cannot show an
-            // activity: sysd starts the package again with its window.
+            // Without a window it cannot show an activity: sysd gives it
+            // one (windowOpened), or starts the package again with one.
             p = null;
         }
         if (p != null && mAtm.startPending(p.app, info, p.pid, p.uid, intent)) {
@@ -659,8 +665,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 mBinding.put(startSeq, l.packageName);
             }
             Broadcasts.Proc proc = new Broadcasts.Proc(l.packageName, app, pid, uid);
+            Optional<String> opened;
             synchronized (mProcs) {
                 mProcs.put(l.packageName, proc);
+                opened = mOpened.remove(pid);
             }
             mExits.attached(startSeq, l.packageName, ai.processName, pid, uid);
             app.asBinder().linkToDeath(() -> {
@@ -707,6 +715,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 // No activity: a broadcast, a service or a job waits for it.
                 Slog.i(TAG, "process " + pid + " of " + l.packageName
                         + " attached for background work");
+                if (opened != null) {
+                    showIn(proc, opened.orElse(null));
+                }
             } else if (started != null) {
                 mAtm.startPending(app, target, pid, uid, started);
             } else {
@@ -724,9 +735,52 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
+    /**
+     * sysd gave the process {@code pid} of {@code pkg}, which runs without
+     * a window, a window for {@code activity} (null: the launcher activity):
+     * it is launched there, once the process attached.
+     */
+    void windowOpened(String pkg, int pid, String activity) {
+        Broadcasts.Proc p;
+        synchronized (mProcs) {
+            p = mProcs.get(pkg);
+            if (p == null || p.pid != pid) {
+                mOpened.put(pid, Optional.ofNullable(activity));
+                return;
+            }
+        }
+        showIn(p, activity);
+    }
+
+    private void showIn(Broadcasts.Proc p, String activity) {
+        String pkg = p.packageName;
+        ComponentName cn = mPackages.resolve(pkg, activity);
+        ActivityInfo info = cn != null ? mPackages.activityInfo(cn, 0) : null;
+        Intent started;
+        synchronized (mPendingStarts) {
+            started = mPendingStarts.remove(pkg);
+        }
+        mBackground.windowed(pkg, p.pid);
+        mAtm.windowOpened(p.pid);
+        if (info == null) {
+            Control.reply("failed " + pkg + " " + (activity == null
+                    ? "it has no launcher activity" : "it has no activity " + activity));
+            mAtm.nothingToShow(pkg, p.pid);
+            return;
+        }
+        Slog.i(TAG, "process " + p.pid + " of " + pkg + " has a window for "
+                + cn.flattenToShortString());
+        if (started != null && started.getComponent().equals(cn)) {
+            mAtm.startPending(p.app, info, p.pid, p.uid, started);
+        } else {
+            mAtm.launch(p.app, info, p.pid, p.uid);
+        }
+    }
+
     private void processDied(Broadcasts.Proc proc) {
         synchronized (mProcs) {
             mProcs.remove(proc.packageName, proc);
+            mOpened.remove(proc.pid);
         }
         synchronized (mBound) {
             mBound.remove(proc.packageName, proc);

@@ -38,6 +38,8 @@
 //! close-request <package> <task>                      the user closed the task window (ADR 0187)
 //! process-exit <package> <pid> <seq> <code> <cause> <text|->
 //!                                                     an app process ended, and why (ADR 0187)
+//! window-opened <package> <pid> <activity|->          a running process got its window: launch
+//!                                                     the activity there (ADR 0187)
 //! start-failed <package> <reason...>                  a `start-process` or `start` was refused
 //!                                                     (ADR 0187)
 //! ```
@@ -948,6 +950,16 @@ pub fn launch_line(
     }
 }
 
+/// The control line saying that the running process `pid` of `package` has
+/// a task window now, for `activity` (`None`: the launcher activity). The
+/// window's `window` line comes before it.
+pub fn window_opened_line(package: &str, pid: u32, activity: Option<&str>) -> String {
+    format!(
+        "window-opened {package} {pid} {}\n",
+        activity.unwrap_or("-")
+    )
+}
+
 /// The control line answering a `start-process` or `start` that sysd
 /// refused: no process of `package` comes for it.
 pub fn start_failed_line(package: &str, reason: &str) -> String {
@@ -1823,13 +1835,23 @@ impl SystemServer {
         activity: Option<&str>,
         background: bool,
     ) -> io::Result<()> {
-        {
-            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            s.resumed.remove(package);
-            s.failed.remove(package);
-            s.drawn.remove(package);
-        }
+        self.forget_launch(package);
         self.send(&launch_line(seq, package, uid, activity, background))
+    }
+
+    /// What the last launch of `package` came to is of no use any more.
+    fn forget_launch(&self, package: &str) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.resumed.remove(package);
+        s.failed.remove(package);
+        s.drawn.remove(package);
+    }
+
+    /// Has `activity` launched in the running process `pid` of `package`,
+    /// which has a window now ([`window_opened_line`]).
+    pub fn window_opened(&self, package: &str, pid: u32, activity: Option<&str>) -> io::Result<()> {
+        self.forget_launch(package);
+        self.send(&window_opened_line(package, pid, activity))
     }
 
     /// Tells the window service about the package's task window (after
@@ -2292,6 +2314,14 @@ mod tests {
             "start-failed com.example.app 32 app processes are already running\n"
         );
         assert_eq!(start_failed_line("a.b", " "), "start-failed a.b -\n");
+        assert_eq!(
+            window_opened_line("a.b", 42, Some("a.b.Main")),
+            "window-opened a.b 42 a.b.Main\n"
+        );
+        assert_eq!(
+            window_opened_line("a.b", 42, None),
+            "window-opened a.b 42 -\n"
+        );
         assert_eq!(
             display_line(2560, 1600, 144, 120),
             "display 2560 1600 144 120\n"

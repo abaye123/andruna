@@ -34,7 +34,7 @@ pub use win::Memory;
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::windows::io::{AsHandle, BorrowedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -266,6 +266,25 @@ impl HostProcess {
             return Ok(());
         }
         self.send(&ToHost::LocalProxies(endpoints.to_vec()))
+    }
+
+    /// Gives the running process the app-owned window `task` (ADR 0187,
+    /// stage 6): the app's ends of its channel are duplicated into the
+    /// process, and sysd serves the channel as for a window the process
+    /// started with. After an error the process keeps no use of them, and
+    /// the caller ends it.
+    pub fn give_window(&self, task: &crate::wm::OpenedTask, uid: u32) -> io::Result<()> {
+        let [read, write] = task
+            .app_pipes()
+            .ok_or_else(|| io::Error::other("sysd owns the window"))?;
+        let process = self.process().as_raw_handle();
+        let read = crate::documents::duplicate_into(read.as_raw_handle(), process)?;
+        let write = crate::documents::duplicate_into(write.as_raw_handle(), process)?;
+        self.send(&ToHost::Window { read, write })?;
+        task.hardened(self.pid, self.package_job.clone());
+        task.set_app_uid(uid);
+        task.app_started(self.pid);
+        Ok(())
     }
 
     /// The process is about to be ended for `cause`; a cause given before

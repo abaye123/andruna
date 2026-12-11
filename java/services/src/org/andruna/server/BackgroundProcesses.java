@@ -14,9 +14,9 @@ import java.util.concurrent.TimeUnit;
  * {@link #IDLE_STOP_MS}, asks sysd to end it ({@code kill-process}), as
  * Android ends a cached process. A process with other work at that time
  * (a started or bound service) is checked again after the same delay.
- * Processes started for a window are not tracked while they have one: they
- * end when the user closes it, and are tracked from the time their last
- * activity finished.
+ * Processes with a window are not tracked while they have one: they end
+ * when the user closes it, and are tracked from the time their last
+ * activity finished until they get another ({@link #windowed}).
  * Plain Java, so the host tests run it.
  */
 public final class BackgroundProcesses {
@@ -93,6 +93,11 @@ public final class BackgroundProcesses {
         if (e.busy == 0) {
             schedule(packageName, e);
         }
+    }
+
+    /** The process {@code pid} of {@code packageName} has a window now. */
+    public synchronized void windowed(String packageName, int pid) {
+        died(packageName, pid);
     }
 
     /** The process {@code pid} of {@code packageName} ended. */

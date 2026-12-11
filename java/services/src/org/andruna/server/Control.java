@@ -34,6 +34,7 @@ import java.util.Map;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * start-failed &lt;package&gt; &lt;reason...&gt;
+ * window-opened &lt;package&gt; &lt;pid&gt; &lt;activity|-&gt;
  * package-changed &lt;package&gt;
  * </pre>
  *
@@ -44,6 +45,10 @@ import java.util.Map;
  *
  * <p>{@code start-failed}: sysd refused a {@code start-process} or a
  * {@code start}, so nobody needs to wait for the process.
+ *
+ * <p>{@code window-opened}: a start of the package found its process
+ * running without a window, and sysd gave it one (the {@code window} line
+ * came before): the activity, or the launcher activity, is launched there.
  *
  * <p>{@code package-reset}: sysd cleared the package's data or uninstalled
  * it (it stopped the app first). What the services hold for the package
@@ -408,6 +413,9 @@ public final class Control {
         void onProcessExit(String packageName, int pid, String cause, boolean attached);
 
         void onStartFailed(String packageName, String reason);
+
+        /** {@code activity} is null for the launcher activity. */
+        void onWindowOpened(String packageName, int pid, String activity);
     }
 
     private volatile ProcessListener mProcessListener;
@@ -669,6 +677,21 @@ public final class Control {
                 l.onStartFailed(f[1], f[2]);
             }
             return f.length == 3;
+        }
+        if (w.length > 0 && w[0].equals("window-opened")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 4) {
+                return false;
+            }
+            try {
+                int pid = Integer.parseInt(w[2]);
+                if (l != null) {
+                    l.onWindowOpened(w[1], pid, w[3].equals("-") ? null : w[3]);
+                }
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            return true;
         }
         if (w.length > 0 && w[0].equals("task-config")) {
             TaskConfig c = null;
