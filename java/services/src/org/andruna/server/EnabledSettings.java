@@ -145,7 +145,9 @@ public final class EnabledSettings {
         Set<String> told = new HashSet<>();
         for (ComponentStates.Change c : changed) {
             if (told.add(c.pkg)) {
-                Control.reply("components-changed " + c.pkg);
+                // sysd reads the states from their file (links.rs).
+                StateWriter.SYSTEM.whenKept(
+                        () -> Control.reply("components-changed " + c.pkg));
             }
         }
     }
