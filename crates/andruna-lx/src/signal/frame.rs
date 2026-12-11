@@ -553,6 +553,18 @@ unsafe fn setup(
     true
 }
 
+/// The exception context record the signal frame of `uc` was made from
+/// (for the stack measurements of the tests).
+///
+/// # Safety
+///
+/// `uc` is the `ucontext_t` of a live signal frame of the calling thread.
+#[cfg(test)]
+pub(super) unsafe fn exception_context(uc: u64) -> u64 {
+    // SAFETY: the hidden part follows the ucontext (contract).
+    unsafe { ((uc + arch::HIDDEN_OFFSET) as *const Hidden).read() }.context
+}
+
 // ---- rt_sigreturn ------------------------------------------------------------
 
 /// `rt_sigreturn` with the address of the frame's `ucontext_t`: resumes
