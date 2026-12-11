@@ -377,7 +377,13 @@ fn windows_hello(r: &[String]) {
     } else {
         assert!(bio.contains(" strong=12 credential="), "{bio}");
         assert!(!bio.contains(" credential=0"), "{bio}");
-        assert!(key.starts_with("auth_key timed=generate:"), "{key}");
+        // As on a device without a secure lock screen: the key's parameters
+        // are refused.
+        let refused = "setup:InvalidAlgorithmParameterException/IllegalStateException";
+        assert_eq!(
+            key,
+            format!("auth_key timed={refused} per_use={refused} biometric_only={refused}")
+        );
     }
 }
 
