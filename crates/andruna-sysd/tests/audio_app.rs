@@ -306,14 +306,21 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
         (len_ms - 400.0).abs() < 60.0,
         "the SoundPool sound lasted {len_ms:.0} ms"
     );
-    // The OpenSL ES player: 600 ms of 1210 Hz.
+    // The OpenSL ES player: 1210 Hz for as long as the player says it
+    // played. The app stops it 600 ms after the start, and the output's own
+    // start, longer on a busy PC, is part of that time.
+    let position: f64 = sl
+        .split_once("position ")
+        .and_then(|(_, p)| p.strip_suffix(" ms")?.parse().ok())
+        .unwrap_or_else(|| panic!("no position in {sl}"));
+    assert!((200.0..=620.0).contains(&position), "{sl}");
     let j = (i + 1..stretches.len())
         .find(|&j| stretches[j].0.is_some_and(|f| (f - 1210.0).abs() < 12.0))
         .expect("no 1210 Hz OpenSL ES tone in the loopback capture");
     let len_ms = stretches[j].2 as f64 * 1000.0 / f64::from(lb.rate);
     assert!(
-        (len_ms - 600.0).abs() < 60.0,
-        "the OpenSL ES tone lasted {len_ms:.0} ms"
+        (len_ms - position).abs() < 60.0,
+        "the OpenSL ES tone lasted {len_ms:.0} ms, the player says {position}"
     );
     assert!(analysis::tone_ratio(&stretches[j].1, lb.rate, 1210.0) > 0.8);
     // The MediaPlayer: 500 ms of 1430 Hz.

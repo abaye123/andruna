@@ -105,6 +105,10 @@ The change is lost and the file has the state before it, whole. For each file:
 | `receivers.txt` | nothing: packages are read again |
 | `uri-grants.txt` | the last address an app took or released for good (Android writes it later, too) |
 
+`component-states.txt` is also read by sysd, which registers the schemes of
+links by it (ADR 0199): `components-changed` is sent once the file is
+written, not when the state changes.
+
 A kill is the end of sysd's job object (sysd crashed or was ended by force)
 or a crash in native code. The time is the writer's: milliseconds, and up to
 20 s for the first write of a system server where renames wait as above. There

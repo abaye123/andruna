@@ -62,6 +62,12 @@ public final class BrokerCodec {
     public static final int KEYSTORE = 0x0320;
     /** {@code requestPermissions}: the permissions to ask the user for (ADR 0134). */
     public static final int PERM_REQUEST = 0x0330;
+    /**
+     * Which of {@link Message#targets} takes an intent (ADR 0187): the title
+     * in {@link Message#name}, what "Always" is about in {@link Message#mode}
+     * (empty: not offered); CHOSEN.
+     */
+    public static final int CHOOSE = 0x0331;
     /** The {@code location} service (ADR 0136). */
     public static final int LOCATION = 0x0350;
     /** A Bluetooth request (andruna-bluetooth's wire format) for the caller (ADR 0135). */
@@ -84,6 +90,8 @@ public final class BrokerCodec {
     public static final int KEYSTORE_REPLY = 0x0388;
     /** Whether each requested permission is granted. */
     public static final int PERM_RESULTS = 0x0389;
+    /** The chosen target in {@link Message#index}, -1 when the dialog was closed. */
+    public static final int CHOSEN = 0x0395;
     public static final int LOCATION_REPLY = 0x038B;
     /** The Bluetooth response bytes. */
     public static final int BLUETOOTH_REPLY = 0x038A;
@@ -241,6 +249,19 @@ public final class BrokerCodec {
         public List<ClipItem> items = new ArrayList<>();
     }
 
+    /** An activity CHOOSE offers; Windows' handler has no package, but a label. */
+    public static final class ChooseTarget {
+        public final String packageName;
+        public final String activity;
+        public final String label;
+
+        public ChooseTarget(String packageName, String activity, String label) {
+            this.packageName = packageName;
+            this.activity = activity;
+            this.label = label;
+        }
+    }
+
     /** A document as {@code DocumentsContract.Document} describes it. */
     public static final class Doc {
         public String uri;
@@ -307,6 +328,9 @@ public final class BrokerCodec {
         // PERM_REQUEST and PERM_RESULTS.
         public List<String> permissions;
         public boolean[] results;
+        // CHOOSE and CHOSEN.
+        public List<ChooseTarget> targets;
+        public int index = -1;
         // LOCATION and LOCATION_REPLY.
         public int locationMode;
         public boolean satellite;
@@ -472,6 +496,13 @@ public final class BrokerCodec {
             case BLUETOOTH, SENSOR, ACCOUNT -> w.caller(m.caller).bytes(m.data);
             case ACCOUNTS_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
+            case CHOOSE -> {
+                w.caller(m.caller).str(m.name).str(m.mode).u32(m.targets.size());
+                for (ChooseTarget t : m.targets) {
+                    w.str(t.packageName).str(t.activity).str(t.label);
+                }
+            }
+            case CHOSEN -> w.u32(m.index + 1);
             case LOCATION -> w.caller(m.caller).u8(m.locationMode).bool(m.satellite)
                     .u32(m.maxAgeMs).u32(m.timeoutMs);
             case LOCATION_REPLY -> {
@@ -763,6 +794,17 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.permissions = r.strs();
             }
+            case CHOOSE -> {
+                m.caller = r.caller();
+                m.name = r.str();
+                m.mode = r.str();
+                int n = r.count(12);
+                m.targets = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    m.targets.add(new ChooseTarget(r.str(), r.str(), r.str()));
+                }
+            }
+            case CHOSEN -> m.index = (int) r.u32() - 1;
             case LOCATION -> {
                 m.caller = r.caller();
                 m.locationMode = r.u8();

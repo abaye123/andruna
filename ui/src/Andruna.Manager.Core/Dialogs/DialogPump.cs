@@ -94,6 +94,9 @@ public interface IDialogPresenter
     /// <summary>A file picker (the Windows file dialog); the session gets the chosen paths.</summary>
     void ShowFilePicker(DialogSession session, FilePickerPrompt prompt);
 
+    /// <summary>Which app takes what an app opens or shares; the session gets the choice.</summary>
+    void ShowChooser(DialogSession session, ChooserPrompt prompt);
+
     /// <summary>sysd cancelled the dialog (its requester gave up): close it without a choice.</summary>
     void Close(ulong id);
 }
@@ -242,6 +245,10 @@ public sealed class DialogPump(
                 // The same window as a permission request (ADR 0175).
                 Track(session);
                 presenter.ShowPermission(session, PermissionPrompt.ForCameraSource(d, strings));
+                break;
+            case DialogBody.Chooser:
+                Track(session);
+                presenter.ShowChooser(session, ChooserPrompt.For(d, strings));
                 break;
             default:
                 // A type this manager does not know: closed without a choice.

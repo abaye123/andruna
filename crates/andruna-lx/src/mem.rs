@@ -740,19 +740,20 @@ pub fn fault_kind(addr: usize) -> Option<FaultKind> {
         return Some(FaultKind::Unmapped);
     };
     let s = try_space()?;
-    match s.pieces(addr, end).first()? {
-        Piece::Own {
-            kind:
-                Kind::Mapped {
-                    src: Src::PastEof(_),
-                    ..
-                },
-            ..
-        } => Some(FaultKind::PastEof),
-        Piece::Own { kind, .. } if kind.is_mapping() => Some(FaultKind::Mapped),
-        Piece::Own { .. } => Some(FaultKind::Unmapped),
-        Piece::Foreign { .. } => None,
+    // Looked up without an allocation: the caller is the exception handler,
+    // on the faulting stack.
+    let (_, span) = s.spans.range(..end).next_back()?;
+    if span.end <= addr {
+        return None;
     }
+    Some(match &span.kind {
+        Kind::Mapped {
+            src: Src::PastEof(_),
+            ..
+        } => FaultKind::PastEof,
+        kind if kind.is_mapping() => FaultKind::Mapped,
+        _ => FaultKind::Unmapped,
+    })
 }
 
 /// Whether lx has a mapping at `addr` (`None` if the table is busy).

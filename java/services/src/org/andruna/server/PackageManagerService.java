@@ -276,30 +276,32 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
 
     @Override
     public ResolveInfo resolveIntent(Intent intent, String resolvedType, long flags, int userId) {
-        if (UriHandoff.uriFor(intent) != null) {
-            // What startActivity will do (ADR 0160): an Android activity
-            // first, else Windows' handler, else nothing.
-            int uid = Binder.getCallingUid();
-            UriHandoff.Choice choice = UriHandoff.choose(mPackages, callerPackage(uid), uid,
-                    intent);
-            if (choice == null) {
-                return null;
-            }
-            if (choice.app != null) {
-                ResolveInfo ri = new ResolveInfo();
-                ri.activityInfo = choice.app;
-                return ri;
-            }
-            return UriHandoff.resolveInfo(choice.handler, intent, (int) flags);
+        if (Chooser.matches(intent)) {
+            return Chooser.info(true);
         }
+        intent = Chooser.implicit(intent);
         ComponentName c = intent.getComponent();
         if (c == null && intent.getPackage() != null
                 && Intent.ACTION_MAIN.equals(intent.getAction())
                 && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
             c = mPackages.resolve(intent.getPackage(), null);
         }
-        if (c == null) {
-            return null;
+        if (c == null || c.equals(UriHandoff.component())) {
+            // What startActivity will do: the one activity that handles it,
+            // or Windows' handler (ADR 0160), or the question which one
+            // (ADR 0187).
+            int uid = Binder.getCallingUid();
+            List<Chooser.Target> t = Chooser.targets(mPackages, callerPackage(uid), uid, intent,
+                    resolvedType, (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0, false);
+            if (t.size() != 1) {
+                return t.isEmpty() ? null : Chooser.info(false);
+            }
+            if (t.get(0).app == null) {
+                return UriHandoff.resolveInfo(t.get(0).handler, intent, (int) flags);
+            }
+            ResolveInfo ri = new ResolveInfo();
+            ri.activityInfo = t.get(0).app;
+            return ri;
         }
         ActivityInfo ai = mPackages.activityInfo(c, (int) flags);
         if (ai == null) {
@@ -400,6 +402,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     @Override
     public android.content.pm.ParceledListSlice queryIntentActivities(Intent intent,
             String resolvedType, long flags, int userId) {
+        if (Chooser.matches(intent)) {
+            return new android.content.pm.ParceledListSlice<>(List.of(Chooser.info(true)));
+        }
         boolean defaultOnly = (flags & android.content.pm.PackageManager.MATCH_DEFAULT_ONLY) != 0;
         List<ResolveInfo> out = mPackages.query(intent, resolvedType, (int) flags, false,
                 defaultOnly);

@@ -375,6 +375,7 @@ public class MainActivity extends Activity {
         netstats();
         uriHandoff();
         platformValues();
+        stackOverflows();
         // Last: the user's answer on all files access (ADR 0146). The
         // test allows it in sysd's dialog.
         runOnUiThread(() -> {
@@ -490,6 +491,47 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             report("uri_view threw " + t.getClass().getName() + ": " + t.getMessage());
         }
+    }
+
+    static int sDepth;
+
+    static void recurse() {
+        sDepth++;
+        recurse();
+    }
+
+    /**
+     * Endless recursion ends in a StackOverflowError the app can catch, not
+     * in the end of its process (ADR 0205). The interpreter throws it by
+     * itself; compiled code gets it from a fault below the stack pointer,
+     * which Windows' exception dispatch must have room for. Compiled frames
+     * are many times smaller, so the depth tells which of the two ran: the
+     * recursion repeats until it is compiled, and then a few times more.
+     */
+    void stackOverflows() {
+        int[] caught = new int[2];
+        int[] deepest = new int[1];
+        Thread t = new Thread(() -> {
+            long end = System.nanoTime() + 30_000_000_000L;
+            while (caught[1] < 5 && System.nanoTime() < end) {
+                sDepth = 0;
+                try {
+                    recurse();
+                } catch (StackOverflowError e) {
+                    caught[sDepth > 20_000 ? 1 : 0]++;
+                    deepest[0] = Math.max(deepest[0], sDepth);
+                }
+            }
+        }, "overflow");
+        t.start();
+        try {
+            t.join();
+        } catch (InterruptedException e) {
+            report("stack_overflow interrupted");
+            return;
+        }
+        report("stack_overflow compiled=" + caught[1] + " interpreted=" + caught[0]
+                + " deepest=" + deepest[0]);
     }
 
     /** Platform values whose absence ended users' apps. */

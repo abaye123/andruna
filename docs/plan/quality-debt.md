@@ -448,10 +448,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change notifications for power and storage, Windows' idle state. The
   network constraint follows Windows' changes (ADR 0188).
   (JobSchedulerService, p3-app-sweep-headless)
-- **No chooser** - an implicit intent that activities of several other
-  apps handle is not resolved (`ActivityNotFoundException`), nor is
-  `ACTION_CHOOSER`. Proper: stage 4 of
-  [the activity and process model](activity-process-model.md). (ADR 0187)
+- **What the chooser leaves out** - no preview of what is shared, no
+  direct share targets (`EXTRA_CHOOSER_TARGETS`, sharing shortcuts) and no
+  custom actions of the app; two aliases of one activity are one entry,
+  named after the activity; a `content:` address inside `EXTRA_INTENT`
+  without a type is not looked up, so it finds only filters without a type;
+  an "Always" for Windows' own handler is not offered, as no app's page
+  could clear it; `resolveActivity` finds nothing for the picker intents
+  (`ACTION_GET_CONTENT` and the like), which `startActivity` opens in
+  Windows' file dialog. Proper: previews and direct targets in
+  `ChooserDialog`, aliases kept as Android keeps them in
+  `Packages.target`, the type asked from the provider, a page for the
+  defaults of Windows' handlers, and a system activity that stands for the
+  file dialog in `resolveIntent`. (Chooser, ADR 0187 stage 4)
 - **Details of starting activities** - `allowTaskReparenting` and the
   clearing on `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`
   (`clearTaskOnLaunch`, `finishOnTaskLaunch`) are not followed, the options a
@@ -1225,11 +1234,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   third-party virus scanner the first `rename` over an existing file in a
   process of a program it does not know waits up to 20 s at times (measured in
   the system server, in sysd and in an unrelated new program, ADR 0204).
-  The system server's services no longer wait for it. An app that saves its
+  The system server's services (ADR 0204) and the stores of sysd that apps
+  wait for (ADR 0206) no longer do. An app that saves its
   preferences probably does, on its main thread when it goes to the
   background; not measured. Proper: measure it in an app, sign
   with a certificate scanners trust, and report the program to their vendors.
   (crates/andruna-lx/src/sys/file.rs, `rename`)
+- **Two writer threads in sysd** - window placements have a thread of their
+  own beside the one of the other stores (ADR 0206): the code of the
+  placements was being changed elsewhere. Proper: save them with
+  `file_writer.rs`, which then also needs to drop what waits for a package
+  that is uninstalled. (crates/andruna-sysd/src/wm, `remember`)
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).

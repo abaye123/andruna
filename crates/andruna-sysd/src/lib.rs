@@ -27,6 +27,7 @@ pub mod appcontainer;
 pub mod apps;
 pub mod binder;
 pub mod broker;
+pub mod chooser;
 pub mod clipboard;
 
 pub mod diagnostics;
@@ -40,6 +41,7 @@ pub mod checkin;
 pub mod events;
 pub mod exits;
 pub mod features;
+pub mod file_writer;
 pub mod framework;
 pub mod gms;
 pub mod hardening;
@@ -599,6 +601,10 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
 /// The manager's file name next to sysd.
 const MANAGER_EXE: &str = "Andruna.Manager.exe";
 
+/// How long sysd's end waits for the files of its stores that are not on the
+/// disk yet (ADR 0206).
+const FILES_LIMIT: Duration = Duration::from_secs(5);
+
 /// At most one manager start per this interval.
 const MANAGER_START_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -978,6 +984,10 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     // outlives sysd even when it ends abruptly.
     supervisor.shutdown();
     supervisor.windows().set_input_services(None);
+    // Nobody changes the stores any more.
+    for f in file_writer::writer().flush(FILES_LIMIT) {
+        warn!("file_lost", file = f.display());
+    }
     // servicemanager is sysd's child (andruna-elf); dropping the handle
     // does not end it, and it would outlive sysd and keep the install
     // folder's andruna-elf.exe in use.

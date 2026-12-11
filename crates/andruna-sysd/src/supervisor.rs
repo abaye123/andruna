@@ -180,6 +180,7 @@ pub struct Supervisor {
     startup: Startup,
     /// Windows' location and the manual locations (ADR 0136).
     location: Arc<crate::location::LocationService>,
+    defaults: crate::chooser::Defaults,
     /// Overrides whether app processes start in a job of their package
     /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
     /// decides ([`WindowManager::package_jobs`]).
@@ -384,6 +385,7 @@ impl Supervisor {
             network_source: Mutex::new(None),
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
+            defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             google: std::sync::OnceLock::new(),
@@ -1855,6 +1857,23 @@ impl Supervisor {
                         .map(|s| s.request_permissions(package, asked))
                         .unwrap_or_else(|| vec![false; asked.len()])
                 }))
+                .with_chooser({
+                    let me = Arc::downgrade(self);
+                    Box::new(move |package, title, key, targets| {
+                        let Some(s) = me.upgrade() else {
+                            return Err(crate::dialogs::RequestError::Stopped);
+                        };
+                        crate::chooser::choose(
+                            &s.defaults,
+                            &s.dialogs,
+                            package,
+                            title,
+                            key,
+                            targets,
+                            crate::permissions::DIALOG_TIMEOUT,
+                        )
+                    })
+                })
                 .with_location_changes({
                     let location = self.location.clone();
                     Box::new(move |sink| location.set_change_sink(sink))
@@ -1874,6 +1893,11 @@ impl Supervisor {
                     })
                 }),
         )
+    }
+
+    /// The apps the user always opens something with (ADR 0187).
+    pub fn defaults(&self) -> &crate::chooser::Defaults {
+        &self.defaults
     }
 
     /// Windows' location and the manual locations (ADR 0136).
@@ -2336,7 +2360,15 @@ impl Supervisor {
             ));
         }
         self.wait_startup(package)?;
-        let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        // An app that is being installed, updated or uninstalled starts when
+        // that ended; other apps start meanwhile.
+        let _starting = loop {
+            self.store.wait_settled(package);
+            let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.store.is_changing(package) {
+                break g;
+            }
+        };
         if let Some(h) = self.host(package) {
             // The user just closed its window: it gets a new one after that.
             self.wait_closed(package, h.pid, CLOSE_LIMIT);

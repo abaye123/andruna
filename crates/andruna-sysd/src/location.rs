@@ -36,6 +36,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use andruna_ipc::broker::{Fix, LocationAnswer, LocationMode, fix_source};
 use andruna_ipc::{ManualLocation, WindowsLocation};
 
+use crate::file_writer::{Content, writer};
 use crate::{info, warn};
 
 /// Android's default accuracy of approximate location
@@ -211,7 +212,9 @@ impl ManualStore {
         Self { file, entries }
     }
 
-    fn save(&self) -> io::Result<()> {
+    /// Writes the locations with sysd's file writer (ADR 0206): the apps'
+    /// questions for a location do not wait for the disk.
+    fn save(&self) {
         let mut keys: Vec<&String> = self.entries.keys().collect();
         keys.sort();
         let mut text = String::new();
@@ -222,12 +225,7 @@ impl ManualStore {
                 l.latitude_e7, l.longitude_e7, l.accuracy_m, l.label
             ));
         }
-        if let Some(d) = self.file.parent() {
-            std::fs::create_dir_all(d)?;
-        }
-        let tmp = self.file.with_extension("tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &self.file)
+        writer().save(&self.file, Content::new(text));
     }
 
     fn for_package(&self, package: &str) -> Option<&ManualLocation> {
@@ -426,7 +424,8 @@ impl LocationService {
     }
 
     /// Sets (or with `None` removes) the location chosen for `package`,
-    /// or for all apps when `package` is empty.
+    /// or for all apps when `package` is empty. It counts at once, and the
+    /// file follows; fails only for a location out of range.
     pub fn set_manual(&self, package: &str, location: Option<ManualLocation>) -> io::Result<()> {
         let key = if package.is_empty() {
             ALL_APPS
@@ -449,7 +448,7 @@ impl LocationService {
                 m.entries.remove(key);
             }
         }
-        m.save()?;
+        m.save();
         drop(m);
         info!("manual_location_set", package = key);
         // The app's registrations get the new location now, not at their
@@ -716,6 +715,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+    use andruna_pkg::testkit::disk::HeldFile;
+
     /// A fake Windows: on or off, with or without GNSS and a position.
     struct Fake {
         on: AtomicBool,
@@ -950,11 +951,30 @@ mod tests {
         s.set_manual("a.b", Some(hfa.clone())).unwrap();
         assert_eq!(s.manual_for("a.b"), Some(hfa.clone()));
         assert_eq!(s.manual_for("c.d").unwrap().label, "Tel Aviv Yafo");
-        assert_eq!(s.manual_settings("a.b").0, Some(hfa));
+        assert_eq!(s.manual_settings("a.b").0, Some(hfa.clone()));
         // Kept on disk.
         let file = s.manual.lock().unwrap().file.clone();
-        let again = ManualStore::open(file);
+        assert!(writer().flush(FOREVER).is_empty());
+        let again = ManualStore::open(file.clone());
         assert_eq!(again.entries.len(), 2);
+
+        // While the disk does not answer, apps get the newest choice.
+        let held = HeldFile::hold(&file).unwrap();
+        s.set_manual("a.b", Some(tlv.clone())).unwrap();
+        assert!(held.wait_asked(FOREVER));
+        let t = Instant::now();
+        s.set_manual("a.b", None).unwrap();
+        s.set_manual("c.d", Some(hfa.clone())).unwrap();
+        assert_eq!(s.manual_for("a.b").unwrap().label, "Tel Aviv Yafo");
+        assert_eq!(s.manual_for("c.d"), Some(hfa));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        drop(held);
+        assert!(writer().flush(FOREVER).is_empty());
+        let again = ManualStore::open(file);
+        assert_eq!(again.entries, s.manual.lock().unwrap().entries);
+        assert!(!again.entries.contains_key("a.b"));
+
+        s.set_manual("c.d", None).unwrap();
         s.set_manual("a.b", None).unwrap();
         s.set_manual("", None).unwrap();
         assert!(s.manual_for("a.b").is_none());

@@ -7,9 +7,9 @@
 
 use andruna_ipc::account;
 use andruna_ipc::broker::{
-    Call, Caller, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Fix, Grant, HelloState,
-    LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, Secret, decode_single,
-    doc_flags, fix_source, hello, passkey,
+    Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Fix, Grant,
+    HelloState, LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, Secret,
+    decode_single, doc_flags, fix_source, hello, passkey,
 };
 
 const PATH: &str = "tests/golden/v1-broker.txt";
@@ -232,6 +232,29 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             43,
             Message::Reply(Reply::PermissionResults(vec![true, false])),
         ),
+        (
+            "call.choose",
+            63,
+            Message::Call(Call::Choose {
+                caller: c.clone(),
+                title: "\u{5e9}\u{5ea}\u{5e3}".into(),
+                key: "android.intent.action.VIEW geo:".into(),
+                targets: vec![
+                    ChooseTarget {
+                        package: "com.example.maps".into(),
+                        activity: "com.example.maps.Show".into(),
+                        label: String::new(),
+                    },
+                    ChooseTarget {
+                        package: String::new(),
+                        activity: "org.andruna.windowshandlers.WindowsHandler".into(),
+                        label: "Maps".into(),
+                    },
+                ],
+            }),
+        ),
+        ("reply.chosen", 64, Message::Reply(Reply::Chosen(Some(1)))),
+        ("reply.chosen_none", 65, Message::Reply(Reply::Chosen(None))),
         (
             "call.bluetooth",
             44,

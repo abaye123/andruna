@@ -32,6 +32,9 @@ public static class DialogChoice
 
     /// <summary>Camera source: "Choose an image" (sysd then queues a file picker).</summary>
     public const ushort CameraChooseImage = 2;
+
+    /// <summary>Chooser: added to the target's number (from 1) for "Always" (ADR 0187).</summary>
+    public const ushort ChooserAlways = 0x8000;
 }
 
 /// <summary>What a file picker asks for (Android's Storage Access Framework intents).</summary>
@@ -57,6 +60,13 @@ public sealed record PickOutcome(ulong ShownUs, IReadOnlyList<PickedDocument> Do
 
     public override int GetHashCode() => Documents.Count;
 }
+
+/// <summary>
+/// One app a chooser offers: its label in the requested locale, what the app
+/// calls the activity (empty when that is the label) and its icon. Windows'
+/// own handler has no package.
+/// </summary>
+public sealed record ChooserTarget(string Package, string Activity, string Label, string Detail, string IconPngPath);
 
 /// <summary>What a system dialog asks.</summary>
 public abstract record DialogBody
@@ -114,6 +124,19 @@ public abstract record DialogBody
     /// image file the user chooses. Cancel is <see cref="DialogChoice.Dismissed"/>.
     /// </summary>
     public sealed record CameraSource(string Camera) : DialogBody;
+
+    /// <summary>
+    /// Which app takes what the app opens or shares (type 5, ADR 0187).
+    /// Answered with the target's number, from 1; <paramref name="Title"/> is
+    /// the app's own title, or empty.
+    /// </summary>
+    public sealed record Chooser(string Title, IReadOnlyList<ChooserTarget> Targets, bool OfferAlways) : DialogBody
+    {
+        public bool Equals(Chooser? other) => other is not null &&
+            (Title, OfferAlways) == (other.Title, other.OfferAlways) && Targets.SequenceEqual(other.Targets);
+
+        public override int GetHashCode() => Title.GetHashCode(StringComparison.Ordinal);
+    }
 
     /// <summary>A type this version does not know; it is answered <see cref="DialogChoice.Dismissed"/>.</summary>
     public sealed record Unknown(ushort Type) : DialogBody;

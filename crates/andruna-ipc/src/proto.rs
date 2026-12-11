@@ -31,8 +31,8 @@ mod location;
 pub mod running;
 
 pub use dialogs::{
-    CameraSourceDialog, CrashDialog, Dialog, DialogBody, FilePickerDialog, PermissionDialog,
-    PickedDocument, PickerMode, choice,
+    CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog, DialogBody,
+    FilePickerDialog, PermissionDialog, PickedDocument, PickerMode, choice,
 };
 pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_WAIT_MS, MissingFunction, Notification, Progress,

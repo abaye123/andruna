@@ -42,7 +42,8 @@ Windows' registered handler for its URI's scheme.
 - **Android first.** The caller's own activities win. For schemes other
   than `http` and `https`, an exported activity of another installed app
   wins and is started (its process started by sysd, as for pending
-  intents). Other apps' web filters would need Android's domain
+  intents). Where several handle it, the user chooses among them and
+  Windows' handler (ADR 0187, stage 4). Other apps' web filters would need Android's domain
   verification, which Andruna does not do yet; as Android 12 and later
   treat unverified links, those go to the browser.
 - **Honest resolution.** The system server models the handler as a

@@ -6,9 +6,9 @@
 //! rewrites it after an intended change.
 
 use andruna_ipc::{
-    CameraSourceDialog, CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog,
-    ManualLocation, PermissionDialog, PickedDocument, PickerMode, Request, Response,
-    WindowsLocation, choice,
+    CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog, DialogBody, ErrorCode,
+    FilePickerDialog, ManualLocation, PermissionDialog, PickedDocument, PickerMode, Request,
+    Response, WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -47,6 +47,29 @@ fn camera() -> DialogBody {
 fn camera_source() -> DialogBody {
     DialogBody::CameraSource(CameraSourceDialog {
         camera: "Integrated Camera".into(),
+    })
+}
+
+fn chooser() -> DialogBody {
+    DialogBody::Chooser(ChooserDialog {
+        title: "\u{5e9}\u{5ea}\u{5e3}".into(),
+        targets: vec![
+            ChooserTarget {
+                package: "com.example.mail".into(),
+                activity: "com.example.mail.Compose".into(),
+                label: "Mail".into(),
+                detail: "New message".into(),
+                icon_png: r"C:\x\icon.png".into(),
+            },
+            ChooserTarget {
+                package: String::new(),
+                activity: "org.andruna.windowshandlers.WindowsHandler".into(),
+                label: "Outlook".into(),
+                detail: String::new(),
+                icon_png: String::new(),
+            },
+        ],
+        offer_always: true,
     })
 }
 
@@ -134,6 +157,15 @@ fn requests() -> Vec<(&'static str, u32, Request)> {
             Request::RequestDialog {
                 package: "com.example.bank".into(),
                 body: camera_source(),
+                timeout_ms: 60_000,
+            },
+        ),
+        (
+            "request.request_dialog_chooser",
+            29,
+            Request::RequestDialog {
+                package: "com.example.bank".into(),
+                body: chooser(),
                 timeout_ms: 60_000,
             },
         ),
@@ -364,6 +396,20 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                     label: "Bank".into(),
                     icon_png: String::new(),
                     body: camera_source(),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_chooser",
+            35,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 12,
+                    package: "com.example.bank".into(),
+                    label: "Bank".into(),
+                    icon_png: String::new(),
+                    body: chooser(),
                 }),
             },
         ),

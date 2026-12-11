@@ -50,9 +50,10 @@ import java.util.Set;
  * report it exactly when sysd says Windows has a usable handler for the
  * scheme (its label is that handler's name, {@code Google Chrome} or
  * {@code Outlook}), so apps that check before they start see what
- * startActivity will do. Android first: the caller's own activities, and
- * for schemes other than {@code http} and {@code https} the exported
- * activities of other installed apps, win over Windows. Web links of
+ * startActivity will do. Android first ({@link Chooser}): the caller's own
+ * activities, and for schemes other than {@code http} and {@code https} the
+ * exported activities of other installed apps, win over Windows; when there
+ * are several the user chooses, also Windows' handler. Web links of
  * other apps would need Android's domain verification, which Andruna does
  * not do yet; as on Android 12 and later for unverified links, they go to
  * the browser.
@@ -290,51 +291,14 @@ final class UriHandoff {
         return mailto("mailto:", join(to), intent);
     }
 
-    // --- resolution ------------------------------------------------------------
-
-    /** Where an intent for Windows' handlers goes. */
-    static final class Choice {
-        /** An Android activity that wins over Windows, or null. */
-        final ActivityInfo app;
-        /** Otherwise the URI for Windows, and its handler's name. */
-        final String uri;
-        final String handler;
-
-        Choice(ActivityInfo app, String uri, String handler) {
-            this.app = app;
-            this.uri = uri;
-            this.handler = handler;
-        }
-    }
+    // --- Windows' handlers ------------------------------------------------------
 
     /**
-     * Where {@code intent} from {@code callerPkg} goes: the caller's own
-     * activity, another app's exported one (not for web links), Windows'
-     * handler, or null when the intent is not one for Windows' handlers or
-     * nothing handles it.
+     * Whether other apps do not take {@code uri}: web links (see above) and
+     * the pages of Windows Settings.
      */
-    static Choice choose(Packages packages, String callerPkg, int callingUid, Intent intent) {
-        String uri = uriFor(intent);
-        if (uri == null) {
-            return null;
-        }
-        boolean toUs = PACKAGE.equals(intent.getPackage()) || intent.getComponent() != null;
-        if (!toUs && callerPkg != null) {
-            ActivityInfo own = packages.resolveActivity(callerPkg, intent);
-            if (own != null) {
-                return new Choice(own, null, null);
-            }
-        }
-        if (!toUs && !web(uri) && !uri.startsWith(SETTINGS_SCHEME)) {
-            for (ResolveInfo ri : packages.query(intent, null, 0, false, true)) {
-                ActivityInfo a = ri.activityInfo;
-                if (a != null && a.exported && !a.packageName.equals(callerPkg)) {
-                    return new Choice(a, null, null);
-                }
-            }
-        }
-        String handler = handler(uri, callerPkg, callingUid);
-        return handler != null ? new Choice(null, uri, handler) : null;
+    static boolean onlyWindows(String uri) {
+        return web(uri) || uri.startsWith(SETTINGS_SCHEME);
     }
 
     /**
@@ -381,17 +345,17 @@ final class UriHandoff {
     }
 
     /**
-     * Opens the Google sign-in when {@code choice} is "add an account", as
+     * Opens the Google sign-in when {@code uri} is "add an account", as
      * Android's settings page does it: the activity stays paused until the
      * sign-in ended and gets RESULT_OK when an account was added, else
      * RESULT_CANCELED. {@code source} is null for a start from no activity.
-     * Returns false for every other choice.
+     * Returns false for every other address.
      */
-    static boolean addAccount(ActivityTaskManagerService atm, Choice choice,
+    static boolean addAccount(ActivityTaskManagerService atm, String uri,
             BrokerCodec.Caller caller, ActivityTaskManagerService.ActivityRecord source,
             ActivityTaskManagerService.ActivityRecord result, String resultWho,
             int requestCode) {
-        if (!ADD_ACCOUNT.equals(choice.uri)) {
+        if (!ADD_ACCOUNT.equals(uri)) {
             return false;
         }
         if (source != null && !atm.hold(source)) {
@@ -402,7 +366,7 @@ final class UriHandoff {
             int code = Activity.RESULT_CANCELED;
             try {
                 // sysd answers when the sign-in ended.
-                open(caller, choice.uri, 0);
+                open(caller, uri, 0);
                 code = Activity.RESULT_OK;
             } catch (IOException | RuntimeException e) {
                 Slog.i(TAG, "no account added for " + caller.packageName + ": "

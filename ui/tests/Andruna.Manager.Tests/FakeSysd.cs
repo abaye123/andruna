@@ -524,6 +524,20 @@ internal static class TestWire
                 type = SysdWire.DialogType.CameraSource;
                 Str(cs.Camera);
                 break;
+            case DialogBody.Chooser c:
+                type = SysdWire.DialogType.Chooser;
+                Str(c.Title);
+                b.Add(c.OfferAlways ? (byte)1 : (byte)0);
+                b.AddRange(BitConverter.GetBytes((uint)c.Targets.Count));
+                foreach (var t in c.Targets)
+                {
+                    foreach (var s in new[] { t.Package, t.Activity, t.Label, t.Detail, t.IconPngPath })
+                    {
+                        Str(s);
+                    }
+                }
+
+                break;
             case DialogBody.Unknown u:
                 type = u.Type;
                 break;
@@ -594,10 +608,24 @@ internal static class TestWire
                 SysdWire.DialogType.Crash => new DialogBody.Crash(U32(), U32(), Str(), at < end && payload[at++] == 1, at < end ? Str() : string.Empty),
                 SysdWire.DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)payload[at++], Strs(), Strs(), payload[at++] == 1, Str(), Str()),
                 SysdWire.DialogType.CameraSource => new DialogBody.CameraSource(Str()),
+                SysdWire.DialogType.Chooser => Chooser(),
                 _ => new DialogBody.Unknown(type),
             };
             at = end;
             return d;
+        }
+
+        DialogBody.Chooser Chooser()
+        {
+            var title = Str();
+            var always = payload[at++] == 1;
+            var targets = new List<ChooserTarget>();
+            for (var n = U32(); n > 0; n--)
+            {
+                targets.Add(new ChooserTarget(Str(), Str(), Str(), Str(), Str()));
+            }
+
+            return new DialogBody.Chooser(title, targets, always);
         }
 
         ManualLocation? Manual() => payload[at++] == 1
