@@ -311,7 +311,12 @@ fn location_is_asked_for_and_served_through_sysd() {
         find(&seen, "permission after "),
         "permission after fine=denied coarse=granted"
     );
-    assert!(find(&seen, "providers ").contains("location=true"));
+    // Asked before the dialog, with no location chosen yet: as Windows'
+    // switch is.
+    let on = (windows != WindowsLocation::Off).to_string();
+    let providers = find(&seen, "providers ");
+    assert_eq!(field(providers, "location"), on, "{providers}");
+    assert_eq!(field(providers, "network"), on, "{providers}");
     for what in ["update ", "current ", "pending "] {
         let l = find(&seen, what);
         assert_eq!(field(l, "mock"), "true", "{l}");
@@ -370,6 +375,10 @@ fn location_is_asked_for_and_served_through_sysd() {
         find(&seen, "permission fine="),
         "permission fine=granted coarse=granted"
     );
+    // A chosen location turns the providers on, also with Windows' off.
+    let providers = find(&seen, "providers ");
+    assert_eq!(field(providers, "location"), "true", "{providers}");
+    assert_eq!(field(providers, "network"), "true", "{providers}");
     assert!(find(&seen, "last ").contains("mock=true"));
     for what in ["update ", "current ", "pending "] {
         let l = find(&seen, what);

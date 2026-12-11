@@ -15,11 +15,10 @@
 # window: x64 on WARP: the window test APK installed and started through
 #   sysd draws its Activity into its task window; the screenshot is checked
 #   against tests/window-activity/reference (docs/plan/phase3/window-surfaces.md);
-#   real keys reach activities without an editor (tests/window_keys.rs);
-#   then an app starts with every test APK installed (tests/many_packages.rs)
-#   and the system services answer an app (tests/system_services.rs), its
-#   notifications and toasts (tests/notification.rs, tests/notification_actions.rs, tests/toast_app.rs) and
-#   the end of its data (tests/package_reset.rs).
+#   real keys reach activities without an editor (tests/window_keys.rs).
+# guest-tests: x64 on WARP: every other test of andruna-sysd that needs the
+#   guest, in the shards of crates/andruna-sysd/tests/guest-tests.toml
+#   (tests/guest_tests.py; ci.yml checks that none is missing there).
 
 name: framework
 
@@ -227,55 +226,7 @@ jobs:
           key: window-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: window-cargo-
 
-      - name: Cache llvm-mingw
-        uses: actions/cache@v4
-        with:
-          path: C:\tools\llvm-mingw
-          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
-
-      - name: llvm-mingw
-        run: |
-          cargo xtask toolchain
-          if ($LASTEXITCODE -ne 0) { throw "toolchain failed" }
-          "$env:ANDRUNA_LLVM_MINGW\x86_64-w64-mingw32\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      # In dependency order (the framework stage adds files to the ART root,
-      # the boot image its javalib/x86_64).
-      - uses: actions/download-artifact@v4
-        with: { name: guest-java-any, path: . }
-      - uses: actions/download-artifact@v4
-        with: { name: guest-art-x64, path: . }
-      - uses: actions/download-artifact@v4
-        with: { name: guest-boot-image-x64, path: . }
-      - uses: actions/download-artifact@v4
-        with: { name: guest-framework-java-any, path: . }
-      - uses: actions/download-artifact@v4
-        with: { name: guest-framework-x64, path: . }
-      - uses: actions/download-artifact@v4
-        with: { name: guest-input-x64, path: . }
-      - uses: actions/download-artifact@v4
-        with: { name: guest-hwui-x64, path: . }
-      - uses: actions/download-artifact@v4
-        with: { name: guest-gles-x64, path: . }
-      - uses: actions/download-artifact@v4
-        with: { name: guest-angle-x64, path: . }
-
-      - name: Runtime, boot images, services
-        run: |
-          cargo build -p andruna-app -p andruna-linker --release
-          if ($LASTEXITCODE -ne 0) { throw "andruna-app build failed" }
-          $root = "out/guest/x64/art-root"
-          target/release/andruna-app.exe --art-root $root --compile-boot | Out-Host
-          target/release/andruna-app.exe --art-root $root --framework --compile-boot | Out-Host
-          python java/services/build.py --stage $root
-          if ($LASTEXITCODE -ne 0) { throw "andruna-services.jar failed" }
-          python java/webkit/build.py --stage $root
-          if ($LASTEXITCODE -ne 0) { throw "andruna-webkit.jar failed" }
+      - uses: ./.github/actions/guest-x64
 
       - name: Window activity
         timeout-minutes: 30
@@ -311,21 +262,6 @@ jobs:
           Get-ChildItem target/tmp -Recurse -Include sysd.log, *.png -ErrorAction SilentlyContinue |
             Where-Object FullName -like "*sysd-window-*" | Copy-Item -Destination out/window-activity/sysd
           if ($code -ne 0) { throw "window activity test on the sysd window failed" }
-
-      # TextureViews drawn once by a producer that leaves (ADR 0120).
-      - name: Texture frames
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/window-activity/textures | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test texture_frames -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/window-activity/textures/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log, *.png -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*sysd-texture-frames-*" | Copy-Item -Destination out/window-activity/textures
-          if ($code -ne 0) { throw "texture frames test failed" }
 
       - name: WebView activity
         timeout-minutes: 30
@@ -375,254 +311,22 @@ jobs:
             Where-Object FullName -like "*sysd-keys*" | Copy-Item -Destination out/window-keys
           if ($code -ne 0) { throw "window keys test failed" }
 
-      # Back, finishing and the root activity (ADR 0187), on both window
-      # owners.
-      - name: Tasks
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/tasks | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test tasks -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*sysd-tasks*" | Copy-Item -Destination out/tasks
-          if ($code -ne 0) { throw "tasks test failed" }
-
-      # A playing session on Windows' media controls (ADR 0133).
-      - name: Media controls
-        timeout-minutes: 10
-        run: |
-          New-Item -ItemType Directory -Force out/tasks/media | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test media_controls -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/media/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*media-controls*" | Copy-Item -Destination out/tasks/media
-          if ($code -ne 0) { throw "media controls test failed" }
-
-      # A browser's link back to the app, through andruna-launch (ADR 0199).
-      - name: Links
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/tasks/links | Out-Null
-          cargo build -p andruna-launch --release
-          if ($LASTEXITCODE -ne 0) { throw "andruna-launch was not built" }
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test links -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/links/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*sysd links*" | Copy-Item -Destination out/tasks/links
-          if ($code -ne 0) { throw "links test failed" }
-
-      # How processes end, the window's close button among them (ADR 0187).
-      - name: Exit records
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/tasks/exits | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test exit_records -- --nocapture --test-threads 1 *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/exits/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log, *.png -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*exit*" | Copy-Item -Destination out/tasks/exits
-          if ($code -ne 0) { throw "exit records test failed" }
-
-      # What one app shares with another (ADR 0196).
-      - name: Grants of content addresses
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/tasks/uri-grants | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test uri_grants -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/uri-grants/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*sysd-uri-grants*" | Copy-Item -Destination out/tasks/uri-grants
-          if ($code -ne 0) { throw "uri-grants test failed" }
-
-      # What the user allows an app and takes back (ADR 0203).
-      - name: Special app accesses
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/tasks/special-access | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test special_access -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/special-access/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*sysd-special-access*" | Copy-Item -Destination out/tasks/special-access
-          if ($code -ne 0) { throw "special-access test failed" }
-
       # Saved passwords: saving, the list, filling, and who gets nothing
       # (ADR 0208). Its windows take the foreground.
       - name: Saved passwords
         timeout-minutes: 25
         run: |
-          New-Item -ItemType Directory -Force out/tasks/passwords | Out-Null
+          New-Item -ItemType Directory -Force out/passwords | Out-Null
           $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
           $env:ANDRUNA_REQUIRE_GUEST = "1"
           $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
           $env:ANDRUNA_TEST_DESKTOP_INPUT = "1"
           cargo test -p andruna-sysd --release --test passwords -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/passwords/test.txt
+            ForEach-Object { "$_" } | Tee-Object out/passwords/test.txt
           $code = $LASTEXITCODE
           Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*sysd-passwords*" | Copy-Item -Destination out/tasks/passwords
+            Where-Object FullName -like "*sysd-passwords*" | Copy-Item -Destination out/passwords
           if ($code -ne 0) { throw "saved passwords test failed" }
-
-      # Services, broadcasts and windows across app processes (ADR 0187).
-      - name: App processes
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/tasks/processes | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test app_processes -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/processes/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*sysd-processes*" | Copy-Item -Destination out/tasks/processes
-          if ($code -ne 0) { throw "app processes test failed" }
-
-      # Which processes are kept, and which end (ADR 0187).
-      - name: Process states
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/tasks/states | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test process_states -- --nocapture --test-threads 1 *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/states/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*process-states*" | Copy-Item -Destination out/tasks/states
-          if ($code -ne 0) { throw "process states test failed" }
-
-      # The camera permission and synthetic cameras (ADR 0151, 0175); the app
-      # is stopped and opened again at once.
-      - name: Camera app
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/tasks/camera | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test camera_app -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/camera/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*sysd-camera*" | Copy-Item -Destination out/tasks/camera
-          if ($code -ne 0) { throw "camera app test failed" }
-
-      # Broadcasts, services and jobs that start another app's process
-      # (ADR 0104), also a service named by its package and an action.
-      - name: Background app
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/tasks/background | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test background -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/tasks/background/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*sysd-background*" | Copy-Item -Destination out/tasks/background
-          if ($code -ne 0) { throw "background app test failed" }
-
-      # The system server's first start with every test APK installed: its
-      # control lines about them are larger than the control pipe's buffer.
-      - name: Many packages
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/many-packages | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test many_packages -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/many-packages/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*many-packages*" | Copy-Item -Destination out/many-packages
-          if ($code -ne 0) { throw "many packages test failed" }
-
-      # Every system service apps ask for by name answers.
-      - name: System services
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/many-packages/services | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test system_services -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/many-packages/services/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*system-services*" | Copy-Item -Destination out/many-packages/services
-          if ($code -ne 0) { throw "system services test failed" }
-
-      # What apps' notifications become, read from sysd's events: no manager
-      # runs, so Windows shows none and plays no sound.
-      - name: Notifications
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/many-packages/notification | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test notification --test notification_actions -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/many-packages/notification/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*notify-*" | Copy-Item -Destination out/many-packages/notification
-          if ($code -ne 0) { throw "notifications test failed" }
-
-      # An app's toasts, on the runner's own desktop.
-      - name: Toasts
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/many-packages/toast | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test toast_app -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/many-packages/toast/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*toast-*" | Copy-Item -Destination out/many-packages/toast
-          if ($code -ne 0) { throw "toasts test failed" }
-
-      # Clear data and uninstall, also past a system server that was killed.
-      - name: Package reset
-        timeout-minutes: 15
-        run: |
-          New-Item -ItemType Directory -Force out/many-packages/package-reset | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
-          cargo test -p andruna-sysd --release --test package_reset -- --nocapture *>&1 |
-            ForEach-Object { "$_" } | Tee-Object out/many-packages/package-reset/test.txt
-          $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
-            Where-Object FullName -like "*package-reset-*" | Copy-Item -Destination out/many-packages/package-reset
-          if ($code -ne 0) { throw "package reset test failed" }
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -645,11 +349,72 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: many-packages-x64
-          path: out/many-packages
+          name: passwords-x64
+          path: out/passwords
+
+  # The tests of andruna-sysd that need the guest and have no step of their
+  # own above: which, and in which shard, is in
+  # crates/andruna-sysd/tests/guest-tests.toml. They run the target that
+  # ships, which alone has the arm64 translator. No manager runs, so Windows
+  # shows no notification of theirs.
+  guest-tests:
+    name: guest tests (x64, ${{ matrix.shard }})
+    needs: farm
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [apps, services]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ANDRUNA_GLES_DEVICE: warp
+      TARGET: x86_64-pc-windows-gnullvm
+    steps:
+      - uses: actions/checkout@v4
+
+      # The x64 test job's, which builds the same target; saving another one
+      # takes three minutes.
+      - name: Cached cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: framework-cargo-x64-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: framework-cargo-x64-
+
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
+
+      - uses: ./.github/actions/guest-x64
+        with:
+          target: ${{ env.TARGET }}
+
+      - name: andruna-launch
+        run: |
+          cargo build -p andruna-launch --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "andruna-launch was not built" }
+
+      - name: microG
+        if: matrix.shard == 'apps'
+        run: |
+          cargo xtask fetch-microg
+          if ($LASTEXITCODE -ne 0) { throw "cargo xtask fetch-microg failed" }
+
+      - name: Guest tests
+        timeout-minutes: 60
+        run: |
+          $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
+          python tests/guest_tests.py run ${{ matrix.shard }} --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "guest tests failed" }
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tasks-x64
-          path: out/tasks
+          name: guest-tests-${{ matrix.shard }}
+          path: out/guest-tests

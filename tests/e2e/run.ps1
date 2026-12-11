@@ -667,23 +667,24 @@ try {
             throw "no activity_resumed within 180 s; sysd log: $tail"
         }
         $server = if (@(Get-Content $log | Select-Object -Skip $before) -match 'event=system_server_ready') { 'system server started by the call' } else { 'system server already running' }
-        # The activity finished in onResume (it draws nothing); its process
-        # stays, as on Android. It is stopped through sysd, as a user
-        # closing the app's window does (WM_CLOSE to sysd's task window), so
-        # sysd records the exit as stopped. Never TerminateProcess: sysd
-        # would see an app it did not end.
-        $before2 = @(Get-Content $log).Count
-        $wins = [AndrunaE2E.TopWindows]::Of([uint32]$script:sysdProc.Id)
-        foreach ($w in $wins) { [void][AndrunaE2E.TopWindows]::Close($w) }
+        # The activity finished in onResume (it draws nothing), so its window
+        # closes. Its process has nothing left to do and is kept for the
+        # next start (ADR 0187, stage 8); the uninstall below ends it.
         $deadline = (Get-Date).AddSeconds(30)
-        $exit = $null
-        while ((Get-Date) -lt $deadline -and -not $exit) {
+        $kept = $null
+        $closed = $null
+        while ((Get-Date) -lt $deadline -and -not ($kept -and $closed)) {
             Start-Sleep -Milliseconds 200
-            $exit = @(Get-Content $log | Select-Object -Skip $before2) | Where-Object { $_ -match "event=host_exited.*pid=$($r.HostPid)\b" } | Select-Object -First 1
+            $new = @(Get-Content $log | Select-Object -Skip $before)
+            $kept = $new | Where-Object { $_ -match "event=process_state .*pid=$($r.HostPid) cached=true" } | Select-Object -First 1
+            $closed = $new | Where-Object { $_ -match 'event=task_window_closed package=org\.andruna\.headless\b' } | Select-Object -First 1
         }
-        if (-not $exit) { throw "the app did not stop after its window was closed ($($wins.Count) task window(s) of sysd)" }
-        if ($exit -notmatch 'stopped=true' -or $exit -match 'crashed=true') { throw "not recorded as stopped: $exit" }
-        "host pid $($r.HostPid), StartPackage to activity_resumed $ms ms ($server); stopped by closing its task window"
+        if (-not $closed) { throw 'the window of the finished activity did not close' }
+        if (-not $kept) { throw 'the process of the closed app is not kept' }
+        $exit = $new | Where-Object { $_ -match "event=host_exited.*pid=$($r.HostPid)\b" } | Select-Object -First 1
+        if ($exit) { throw "the process of the closed app ended: $exit" }
+        $script:keptPid = $r.HostPid
+        "host pid $($r.HostPid), StartPackage to activity_resumed $ms ms ($server); window closed, process kept"
     }
 
     # A main-class program (sysd's record store, apps/store.rs) runs in
@@ -751,6 +752,13 @@ try {
             if (Test-Path (Join-Path $DataRoot "data\$pkg")) { throw "data\$pkg is still there" }
             Test-PackageDesktop $pkg $false
         }
+    }
+    Test-Step 'the uninstall ended the kept process' {
+        if (-not $script:keptPid) { throw 'no process was kept' }
+        $exit = Get-Content (Join-Path $DataRoot 'logs\sysd.log') | Where-Object { $_ -match "event=host_exited.*pid=$($script:keptPid)\b" } | Select-Object -Last 1
+        if (-not $exit) { throw "pid $($script:keptPid) did not end" }
+        if ($exit -notmatch 'stopped=true' -or $exit -match 'crashed=true') { throw "not recorded as stopped: $exit" }
+        "pid $($script:keptPid) stopped"
     }
     Test-Step 'install org.andruna.fixture again (left for the Andruna uninstaller)' {
         $r = Invoke-SysdInstall $script:conn @(Join-Path $Work 'org.andruna.fixture.apk')

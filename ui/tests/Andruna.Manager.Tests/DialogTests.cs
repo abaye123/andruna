@@ -72,6 +72,7 @@ public class DialogGoldenTests
         { "response.dialogs_crash", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(6, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4242, 1, string.Empty)))) },
         { "response.dialogs_crash_details", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(8, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4244, 0xE0A00086, "fdsan", Details: "Version: 1.2 (34)\n#0 0x1 libc.so+0x1")))) },
         { "response.dialogs_closed", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(7, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4243, 3, "the app closed itself", Closed: true)))) },
+        { "response.dialogs_not_opened", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(14, "com.example.app", "Example", string.Empty, new DialogBody.Crash(4245, 1, "the app was not started: the app is disabled", Closed: true, Details: "Version: 1.2 (34)", NotOpened: true)))) },
         { "response.dialogs_empty", new SysdResponse.Dialogs(new DialogBatch([], null)) },
         { "response.dialog_shown_noted", new SysdResponse.DialogShownNoted() },
         { "response.dialog_finished", new SysdResponse.DialogFinished() },
@@ -335,6 +336,18 @@ public class DialogPumpTests
         Assert.Equal(("ClosedTitle:Example", "ClosedExplanation", account, true), (r.Title, r.Explanation, r.Reason, r.Closed));
         Assert.Equal("exit_code", ReportPayloadBuilder.CrashReason(3, account, closed: true));
         Assert.Equal("exit_code", ReportPayloadBuilder.CrashReason(0xE0A00009, account, closed: true));
+    }
+
+    /// <summary>
+    /// An app that was not started: plain words, and sysd's reason only in
+    /// the report.
+    /// </summary>
+    [Fact]
+    public void AnAppThatWasNotStarted_IsExplainedWithoutTheInternalReason()
+    {
+        const string reason = "the app was not started: the package cannot be read";
+        var r = NotificationBridge.Explain("com.example.app", "Example", 77, 1, reason, DateTimeOffset.UnixEpoch, Strings, closed: true, notOpened: true);
+        Assert.Equal(("NotOpenedTitle:Example", "NotOpenedExplanation", reason, true), (r.Title, r.Explanation, r.Reason, r.Closed));
     }
 
     /// <summary>

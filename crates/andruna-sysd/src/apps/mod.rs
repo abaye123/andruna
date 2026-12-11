@@ -229,6 +229,11 @@ impl HostProcess {
         self.start
     }
 
+    /// Its launch, as in [`ExitReport::start_seq`].
+    pub fn start_seq(&self) -> u64 {
+        self.start_seq
+    }
+
     pub fn process(&self) -> BorrowedHandle<'_> {
         self.process.process()
     }

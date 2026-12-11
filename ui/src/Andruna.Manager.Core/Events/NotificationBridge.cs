@@ -58,8 +58,8 @@ public interface IToastPresenter
 
 /// <summary>
 /// An app process that ended abnormally, explained for the user (P-23); with
-/// <paramref name="Closed"/>, one that ended itself at once, which is not
-/// called a crash (ADR 0190). <paramref name="Details"/> is for a report.
+/// <paramref name="Closed"/>, one that ended itself at once or was not
+/// started, which is not called a crash (ADR 0190). <paramref name="Details"/> is for a report.
 /// </summary>
 public sealed record CrashReport(
     string Package, string Label, uint Pid, uint ExitCode, string Reason, DateTimeOffset Time, string Title, string Explanation, bool Closed = false, string Details = "");
@@ -358,11 +358,17 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
         c.Package, label, c.Pid, c.ExitCode, c.Reason,
         DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Min(c.TimeMs, (ulong)long.MaxValue)), strings);
 
-    /// <summary>The user-facing explanation of a crash.</summary>
-    public static CrashReport Explain(string package, string label, uint pid, uint exitCode, string rawReason, DateTimeOffset time, IStrings strings, bool closed = false, string details = "")
+    /// <summary>
+    /// The user-facing explanation of a crash, of an app that ended itself
+    /// at once (<paramref name="closed"/>), or of one that was not started
+    /// (<paramref name="notOpened"/>).
+    /// </summary>
+    public static CrashReport Explain(string package, string label, uint pid, uint exitCode, string rawReason, DateTimeOffset time, IStrings strings, bool closed = false, string details = "", bool notOpened = false)
     {
         var reason = rawReason.Trim();
-        var explanation = closed
+        var explanation = notOpened
+            ? strings.Get("NotOpenedExplanation")
+            : closed
             ? strings.Get("ClosedExplanation")
             : !string.IsNullOrEmpty(reason)
             ? strings.Format("CrashReasonApp", reason)
@@ -382,9 +388,9 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             exitCode,
             reason,
             time,
-            strings.Format(closed ? "ClosedTitle" : "CrashTitle", label),
+            strings.Format(notOpened ? "NotOpenedTitle" : closed ? "ClosedTitle" : "CrashTitle", label),
             explanation,
-            closed,
+            closed || notOpened,
             details);
     }
 

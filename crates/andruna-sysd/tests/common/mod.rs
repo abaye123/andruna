@@ -95,6 +95,9 @@ pub fn guest() -> Option<(PathBuf, PathBuf)> {
 
 /// Copies andruna-app into `<root>\install` (the install directory, which
 /// sysd grants to the runtime capability) and returns the host config.
+/// WebView2's loader goes with it, where the installer puts it: the GNU
+/// builds open it beside the executable (andruna-webview's build script
+/// leaves it beside the built one), the MSVC builds link it statically.
 pub fn host_config(root: &Path, art_root: &Path, map_boot_image: bool) -> Option<HostConfig> {
     let src = app_exe()?;
     let install = root.join("install");
@@ -104,6 +107,10 @@ pub fn host_config(root: &Path, art_root: &Path, map_boot_image: bool) -> Option
     // still be ending and hold the file.
     if !exe.is_file() {
         std::fs::copy(&src, &exe).unwrap();
+        let loader = src.with_file_name("WebView2Loader.dll");
+        if loader.is_file() {
+            std::fs::copy(&loader, install.join("WebView2Loader.dll")).unwrap();
+        }
     }
     Some(HostConfig {
         exe,

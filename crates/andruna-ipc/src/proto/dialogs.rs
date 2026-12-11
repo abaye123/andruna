@@ -187,8 +187,8 @@ pub struct PermissionDialog {
     pub windows_location: WindowsLocation,
 }
 
-/// An app process that ended abnormally (P-23), or ended itself at once
-/// (`closed`, ADR 0190).
+/// An app process that ended abnormally (P-23), ended itself at once
+/// (`closed`), or was not started (`not_opened`; ADR 0190).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrashDialog {
     pub pid: u32,
@@ -205,6 +205,10 @@ pub struct CrashDialog {
     /// shown in the dialog itself. Written only when there is any, like
     /// `closed`.
     pub details: String,
+    /// The app was not started: the system server refused it or its process
+    /// never got to run the app. Set together with `closed`. Written only
+    /// when set, after the two before it.
+    pub not_opened: bool,
 }
 
 /// The question when an app opens one of the PC's cameras while the user
@@ -377,11 +381,14 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.u32(c.pid);
             body.u32(c.exit_code);
             body.str(&c.reason);
-            if c.closed || !c.details.is_empty() {
+            if c.closed || c.not_opened || !c.details.is_empty() {
                 body.u8(c.closed.into());
             }
-            if !c.details.is_empty() {
+            if c.not_opened || !c.details.is_empty() {
                 body.str(&c.details);
+            }
+            if c.not_opened {
+                body.u8(1);
             }
             dialog_type::CRASH
         }
@@ -452,6 +459,7 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             } else {
                 b.str()?
             },
+            not_opened: !b.0.is_empty() && b.bool()?,
         }),
         dialog_type::FILE_PICKER => DialogBody::FilePicker(FilePickerDialog {
             mode: PickerMode::from_u8(b.u8()?),
@@ -715,6 +723,7 @@ mod tests {
             exit_code: 2,
             reason: String::new(),
             closed: false,
+            not_opened: false,
             details: String::new(),
         });
         assert!(crash.accepts(choice::CRASH_REPORT));

@@ -241,7 +241,7 @@ public sealed class DialogPump(
             case DialogBody.Crash c:
                 Track(session);
                 presenter.ShowCrash(session, NotificationBridge.Explain(
-                    d.Package, d.Label, c.Pid, c.ExitCode, c.Reason, DateTimeOffset.Now, strings, c.Closed, c.Details));
+                    d.Package, d.Label, c.Pid, c.ExitCode, c.Reason, DateTimeOffset.Now, strings, c.Closed, c.Details, c.NotOpened));
                 break;
             case DialogBody.FilePicker:
                 Track(session);

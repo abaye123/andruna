@@ -930,11 +930,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   its own state to disabled (`setApplicationEnabledSetting`) does not
   start any more, as on Android, where the user enables it again in
   Settings. The manager neither shows the state nor changes it; only
-  uninstalling the app resets it. Starting it shows its splash and an
-  idle process until the window is closed, as for every launch the system
-  server refuses (`launch_failed`). Proper: an "Enable" action in the
-  manager's app page, through sysd to the system server, and a refused
-  launch that ends the process and tells the user why.
+  uninstalling the app resets it. Starting it closes its splash and says
+  that it did not open, as for every launch the system server refuses
+  (ADR 0190), but not that the app turned itself off. Proper: an "Enable"
+  action in the manager's app page, through sysd to the system server, and
+  words of its own for a disabled app.
   (EnabledSettings, ADR 0187 stage 5)
 - **Isolated services** - isolated instances (`instanceName`,
   `isolatedProcess`) answer 0, counted as

@@ -1107,6 +1107,12 @@
   <data name="ClosedExplanation" xml:space="preserve">
     <value>האפליקציה סגרה את עצמה ולא דיווחה על שגיאה. ייתכן שהיא צריכה משהו שאין במחשב הזה, או משהו ש-&#x2066;Andruna&#x2069; עוד לא תומכת בו.</value>
   </data>
+  <data name="NotOpenedTitle" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069; לא נפתחה</value>
+  </data>
+  <data name="NotOpenedExplanation" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; לא הצליחה להפעיל את האפליקציה, ולכן החלון שלה נסגר. נסו לפתוח אותה שוב.</value>
+  </data>
   <data name="CrashReopen" xml:space="preserve">
     <value>פתיחה מחדש</value>
   </data>
