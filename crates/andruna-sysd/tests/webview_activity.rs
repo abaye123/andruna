@@ -755,6 +755,7 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     write_png(&root.join("5-localhost.png"), &img);
     let mid = rgb(&img, img.width / 2, img.height * 3 / 4);
     assert!(near(mid, PAGE, 12), "the local page's color: {mid:?}");
+    let (w, h) = (img.width, img.height);
 
     // A larger window: the WebView follows its new frame.
     let hwnd = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
