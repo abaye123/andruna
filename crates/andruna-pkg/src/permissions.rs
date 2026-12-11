@@ -8,9 +8,9 @@
 //! devices for Bluetooth, ADR 0135; location, ADR 0135 and ADR 0136).
 //! Every other permission an app requests is granted at install when its
 //! protection level allows it ([`crate::protection`], ADR 0196), except
-//! the special app accesses ([`SPECIAL`], all files
-//! access): never held as permissions, their app ops follow the user's
-//! answer (ADR 0146, amendment of 2026-12-03). An app targeting an API level below 23 holds its
+//! the special app accesses ([`SPECIAL`]: all files access, drawing over
+//! other apps, changing system settings): not held as permissions, their
+//! app ops follow the user's answer (ADR 0146, ADR 0203). An app targeting an API level below 23 holds its
 //! runtime permissions from install, as on Android; sysd still asks the
 //! user before the first use of what it brokers (the microphone, the
 //! camera), and
@@ -104,11 +104,19 @@ pub const RUNTIME: &[RuntimePermission] = &[
 /// "All files access" (ADR 0146, amendment of 2026-12-03).
 pub const MANAGE_EXTERNAL_STORAGE: &str = "android.permission.MANAGE_EXTERNAL_STORAGE";
 
+/// Drawing over other apps (ADR 0203).
+pub const SYSTEM_ALERT_WINDOW: &str = "android.permission.SYSTEM_ALERT_WINDOW";
+
+/// Changing `Settings.System` (ADR 0203).
+pub const WRITE_SETTINGS: &str = "android.permission.WRITE_SETTINGS";
+
 /// A special app access: a permission whose protection level is
 /// `signature|appop`, so an app that requests it does not hold it, and
 /// what it guards follows an app op the user allows on a settings page
-/// (Andruna asks with sysd's dialog). The op's mode is `MODE_ALLOWED` once
-/// the user allowed it, else the op's default.
+/// (Andruna asks with sysd's dialog, and the manager's page of the app
+/// changes it). The op's mode is `MODE_ALLOWED` once the user allowed it,
+/// else the op's default, which follows the permission: an app targeting an
+/// API level below 23 holds the `pre23` ones from install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpecialAccess {
     /// The permission an app requests in its manifest.
@@ -118,10 +126,21 @@ pub struct SpecialAccess {
 }
 
 /// The special app accesses Andruna asks for.
-pub const SPECIAL: &[SpecialAccess] = &[SpecialAccess {
-    permission: MANAGE_EXTERNAL_STORAGE,
-    op: "android:manage_external_storage",
-}];
+pub const SPECIAL: &[SpecialAccess] = &[
+    SpecialAccess {
+        permission: MANAGE_EXTERNAL_STORAGE,
+        op: "android:manage_external_storage",
+    },
+    // Windows over other apps, and Settings.System (ADR 0203).
+    SpecialAccess {
+        permission: SYSTEM_ALERT_WINDOW,
+        op: "android:system_alert_window",
+    },
+    SpecialAccess {
+        permission: WRITE_SETTINGS,
+        op: "android:write_settings",
+    },
+];
 
 /// The special app access of permission `name`, if it is one.
 pub fn special(name: &str) -> Option<&'static SpecialAccess> {
@@ -244,15 +263,12 @@ pub fn asks_at_runtime(rec: &PackageRecord) -> bool {
     rec.target_sdk >= RUNTIME_PERMISSIONS_SDK
 }
 
-/// Whether the package holds `name`: it requests it, it is not a special
-/// app access (never held, see [`SpecialAccess`]), its protection level
-/// allows it ([`Registry::allows`]), and for a runtime permission of an app
-/// targeting API 23 or later, the user allowed it.
+/// Whether the package holds `name`: it requests it, its protection level
+/// allows it ([`Registry::allows`]; a special app access only for `pre23`,
+/// see [`SpecialAccess`]), and for a runtime permission of an app targeting
+/// API 23 or later, the user allowed it.
 pub fn holds(rec: &PackageRecord, declared: &Registry, name: &str) -> bool {
-    if !rec.permissions.iter().any(|p| p == name)
-        || special(name).is_some()
-        || !declared.allows(rec, name)
-    {
+    if !rec.permissions.iter().any(|p| p == name) || !declared.allows(rec, name) {
         return false;
     }
     if runtime(name).is_none() || !asks_at_runtime(rec) {
@@ -374,6 +390,21 @@ mod tests {
         assert!(r.runtime.allow_op(op));
         assert!(r.runtime.disallow_op(op));
         assert!(!r.runtime.disallow_op(op));
+    }
+
+    #[test]
+    fn every_special_access_waits_for_the_user_except_before_api_23() {
+        let all: Vec<&str> = SPECIAL.iter().map(|s| s.permission).collect();
+        let mut r = rec(34, &all);
+        assert!(granted(&r).is_empty());
+        for s in SPECIAL {
+            assert!(r.runtime.allow_op(s.op));
+        }
+        assert!(granted(&r).is_empty());
+        assert_eq!(allowed_ops(&r).len(), SPECIAL.len());
+        // pre23: held from install; all files access is not one of those.
+        let r = rec(22, &all);
+        assert_eq!(granted(&r), [SYSTEM_ALERT_WINDOW, WRITE_SETTINGS]);
     }
 
     #[test]

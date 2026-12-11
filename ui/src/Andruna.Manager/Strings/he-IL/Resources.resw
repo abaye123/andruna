@@ -945,6 +945,9 @@
   <data name="AppDiagnosticsButton" xml:space="preserve">
     <value>אבחון</value>
   </data>
+  <data name="AppPermissionsToggleNote" xml:space="preserve">
+    <value>אם תכבו הרשאה בזמן שהאפליקציה פתוחה, ייתכן שהאפליקציה תיסגר.</value>
+  </data>
   <data name="AppPermissionsGrantNote" xml:space="preserve">
     <value>&#x200F;&#x2066;Andruna&#x2069; תשאל אתכם לפני שאפליקציה משתמשת בהרשאה רגישה.</value>
   </data>
@@ -1194,6 +1197,18 @@
   <data name="PermissionAllFilesDetail" xml:space="preserve">
     <value>&#x200F;&#x2066;Andruna&#x2069; שומרת תיקיות משותפות עבור &#x2068;{0}&#x2069;, כמו &#x2066;Download&#x2069;, &#x2066;Pictures&#x2069; ו-&#x2066;Documents&#x2069;. אפליקציות אחרות ו-&#x2066;Windows&#x2069; לא רואות אותן. עם הגישה הזו &#x2068;{0}&#x2069; יכולה לקרוא, לשנות ולמחוק כל קובץ בתיקיות האלה.</value>
   </data>
+  <data name="PermissionAskOverlay" xml:space="preserve">
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להציג את החלונות שלה מעל אפליקציות אחרות?</value>
+  </data>
+  <data name="PermissionOverlayDetail" xml:space="preserve">
+    <value>ב-&#x2066;Andruna&#x2069; החלונות האלה נשארים בתוך החלון של &#x2068;{0}&#x2069;. הם לא מכסים אפליקציות אחרות או את &#x2066;Windows&#x2069;.</value>
+  </data>
+  <data name="PermissionAskWriteSettings" xml:space="preserve">
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לשנות הגדרות מערכת?</value>
+  </data>
+  <data name="PermissionWriteSettingsDetail" xml:space="preserve">
+    <value>אלה הגדרות אנדרואיד שמשותפות לכל אפליקציות האנדרואיד שלכם, כמו הרינגטון. הן לא משנות את ההגדרות של &#x2066;Windows&#x2069;.</value>
+  </data>
   <data name="PermissionAskOther" xml:space="preserve">
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להשתמש בהרשאות האלה?</value>
   </data>
@@ -1298,6 +1313,12 @@
   </data>
   <data name="Perm_WRITE_CALENDAR" xml:space="preserve">
     <value>הוספה או שינוי של אירועים ביומן</value>
+  </data>
+  <data name="Perm_SYSTEM_ALERT_WINDOW" xml:space="preserve">
+    <value>הצגת החלונות שלה מעל אפליקציות אחרות</value>
+  </data>
+  <data name="PermGroupLocation" xml:space="preserve">
+    <value>שימוש במיקום שלכם</value>
   </data>
   <data name="Perm_WRITE_SETTINGS" xml:space="preserve">
     <value>שינוי הגדרות מערכת</value>

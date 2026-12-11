@@ -190,7 +190,7 @@ fn apps_reach_only_the_addresses_they_are_granted() {
     let failed: Vec<_> = owner.iter().filter(|s| s.starts_with("FAILED")).collect();
     assert!(failed.is_empty(), "{failed:#?}");
     assert!(
-        owner.iter().filter(|s| s.starts_with("ok ")).count() >= 25,
+        owner.iter().filter(|s| s.starts_with("ok ")).count() >= 21,
         "{owner:#?}"
     );
     // The activity (also stopped, and with its instance released), the one

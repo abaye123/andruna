@@ -428,6 +428,16 @@ internal static class TestWire
                 }
 
                 break;
+            case SysdResponse.Permissions { Value: var settings }:
+                kind = SysdWire.Kind.Permissions;
+                U32((uint)settings.Count);
+                foreach (var s in settings)
+                {
+                    Str(s.Name);
+                    body.Add((byte)s.State);
+                }
+
+                break;
             case SysdResponse.GoogleAccount { Value: var g }:
                 kind = SysdWire.Kind.GoogleAccount;
                 U32(g.Sequence);
@@ -619,6 +629,8 @@ internal static class TestWire
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
             SysdWire.Kind.GetAppLinks => new SysdRequest(kind, Str()),
+            SysdWire.Kind.GetPermissions => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetPermission => new SysdRequest(kind, Str()) { Permission = Str(), Allowed = payload[at++] == 1 },
             SysdWire.Kind.SetAppLinks => new SysdRequest(kind, Str()) { LinkChoice = (LinkChoice)payload[at++] },
             SysdWire.Kind.UninstallPackage => new SysdRequest(kind, Str()) { KeepData = payload[at++] == 1 },
             SysdWire.Kind.ClearPackageData => new SysdRequest(kind, Str()) { CacheOnly = payload[at++] == 1 },

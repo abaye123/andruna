@@ -107,3 +107,20 @@ JPEG saved as a pending item in DCIM/Camera, hidden, written, published,
 read back through the store, through its path and on the host, a second
 item numbered, a delete removing its file), sysd's unit tests of the path
 checks (`documents::shared`), and the broker channel's golden file.
+
+## Amendment, 2026-12-11: items are kept across restarts
+The addresses of items are what apps store in their own databases. They
+died with the system server, though the files stayed.
+
+- The items are in `media-index.txt` in the system server's data
+  (`MediaIndex`): each change appends a line, and the file is written anew
+  when it is read and has many replaced lines. A line cut short by the end
+  of the process is ignored.
+- An id is never given again, so a kept address never means another item.
+- An item whose file the app deleted itself goes when it is next asked for.
+- Removing an app or clearing its data forgets its items, whose files go
+  with the same data.
+- `GENERATION_ADDED` and `GENERATION_MODIFIED` are the item's own.
+
+Tests: `MediaIndexTest` (the file), `special_access.rs` (an app's item, one
+whose file it deleted and the next id, over a new system server).

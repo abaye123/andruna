@@ -325,10 +325,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // The user closed the app: it does not come back on its own.
             return ActivityManager.START_ABORTED;
         }
-        if (mPermissionRequests != null && PermissionRequests.matchesAllFiles(intent)) {
+        if (mPermissionRequests != null && PermissionRequests.matchesAccess(intent)) {
             ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
                     : null;
-            return mPermissionRequests.startAllFiles(callingPackage, intent, source,
+            return mPermissionRequests.startAccess(intent, source,
                     result != null && result.uid == uid ? result : null, resultWho,
                     requestCode);
         }

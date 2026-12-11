@@ -148,7 +148,10 @@ public final class SystemServer {
         control.addRemovalListener(pkg -> java.util.Map.of("android-id",
                 androidIds.forgetPackage(pkg) ? 1 : 0));
         ActivityManagerService am = new ActivityManagerService(control, packages, atm,
-                new SettingsProvider(control, androidIds), uriGrants);
+                new SettingsProvider(control, androidIds, packages, content,
+                        new SystemSettings(new java.io.File(
+                                android.os.Environment.getDataSystemDirectory(),
+                                "system-settings.txt"))), uriGrants);
         AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
         // Which packages' manifest receivers take which broadcasts, kept
@@ -214,7 +217,11 @@ public final class SystemServer {
         documents.setGrants(uriGrants);
         am.addProvider(documents);
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
-        am.addProvider(new MediaStoreProvider(control, content, uriGrants));
+        MediaStoreProvider media = new MediaStoreProvider(control, content, uriGrants,
+                new java.io.File(android.os.Environment.getDataSystemDirectory(),
+                        "media-index.txt"));
+        am.addProvider(media);
+        control.addPackageListener(media::forgetPackage);
         DownloadsProvider downloads = new DownloadsProvider();
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);

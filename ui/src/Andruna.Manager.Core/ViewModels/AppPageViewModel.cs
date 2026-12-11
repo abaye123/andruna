@@ -40,6 +40,9 @@ public sealed class AppPageViewModel : ObservableObject
     private InstallerSourceInfo? _installer;
     private AppLinksInfo? _links;
     private bool _changingLinks;
+    private IReadOnlyList<PermissionToggle> _toggles = [];
+    private IReadOnlyList<string> _requested = [];
+    private bool _changingPermission;
     private bool _changingInstaller;
 
     public AppPageViewModel(string packageName, ServiceConnection service, IStrings strings, AppPageServices services)
@@ -546,6 +549,58 @@ public sealed class AppPageViewModel : ObservableObject
         }
     }
 
+    /// <summary>The permissions the user turns on and off (ADR 0203); empty with an older sysd.</summary>
+    public IReadOnlyList<PermissionToggle> PermissionToggles
+    {
+        get => _toggles;
+        private set
+        {
+            _toggles = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasPermissionToggles));
+        }
+    }
+
+    public bool HasPermissionToggles => PermissionToggles.Count > 0;
+
+    /// <summary>Allows a permission or takes it back; taking back what the app may be using ends it.</summary>
+    public async Task SetPermissionAsync(string name, bool allowed)
+    {
+        if (_changingPermission || PermissionToggles.All(t => t.Name != name || t.IsOn == allowed))
+        {
+            PermissionToggles = [.. PermissionToggles];
+            return;
+        }
+
+        _changingPermission = true;
+        try
+        {
+            var r = await _service.Client.SetPermissionAsync(PackageName, name, allowed);
+            if (r.IsOk)
+            {
+                ShowPermissions(r.Value!);
+            }
+            else
+            {
+                // The switch goes back to what is.
+                PermissionToggles = [.. PermissionToggles];
+                Notice = new UserMessage(
+                    _strings.Get("AppInstallerFailedTitle"),
+                    r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+            }
+        }
+        finally
+        {
+            _changingPermission = false;
+        }
+    }
+
+    private void ShowPermissions(IReadOnlyList<PermissionSetting> settings)
+    {
+        PermissionToggles = Permissions.Toggles(settings, _strings);
+        PermissionList = Permissions.Describe(_requested.Where(p => !Permissions.IsToggled(p, PermissionToggles)), _strings, PackageName);
+    }
+
     private async Task LoadPermissionsAsync()
     {
         var apks = _services.Paths.InstalledApks(PackageName);
@@ -558,8 +613,10 @@ public sealed class AppPageViewModel : ObservableObject
         var r = await _service.Client.InspectPackageAsync(apks, _services.Locale);
         if (r.IsOk)
         {
-            PermissionList = Permissions.Describe(r.Value!.Permissions, _strings, PackageName);
-            PermissionsNote = PermissionList.Count == 0 ? _strings.Get("AppPermissionsNone") : string.Empty;
+            _requested = r.Value!.Permissions;
+            var set = await _service.Client.GetPermissionsAsync(PackageName);
+            ShowPermissions(set.IsOk ? set.Value! : []);
+            PermissionsNote = PermissionList.Count == 0 && !HasPermissionToggles ? _strings.Get("AppPermissionsNone") : string.Empty;
             ShowsLocation = r.Value!.Permissions.Any(p => p is "android.permission.ACCESS_FINE_LOCATION" or "android.permission.ACCESS_COARSE_LOCATION");
             await LoadLocationAsync();
         }

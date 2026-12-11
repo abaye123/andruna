@@ -288,7 +288,9 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
         format!("uri_mailto resolve={mail_resolve} start={mail_start}"),
         // Windows Settings' page (ADR 0186), and what has none.
         format!("uri_settings resolve={HANDLER} start=ok"),
-        format!("uri_settings_none resolve=null start={ANF}"),
+        // Drawing over other apps is Andruna's own question (ADR 0203; the
+        // app does not request it, so nothing is asked).
+        format!("uri_settings_none resolve={HANDLER} start=ok"),
         format!("uri_settings_own resolve=null start={ANF}"),
         // Never a call without the user; never Android's own or denied
         // schemes; an unknown scheme as on a phone without an app for it.

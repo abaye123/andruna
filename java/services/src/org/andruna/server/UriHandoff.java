@@ -39,7 +39,9 @@ import java.util.Set;
  *
  * <p>Settings intents ({@code android.settings.*}, ADR 0186) go the same
  * way as {@code android.settings:<name>}: sysd knows which have a page in
- * Windows Settings and opens it. Apps cannot use that scheme in a URI.
+ * Windows Settings and opens it. Apps cannot use that scheme in a URI. The
+ * pages of special app accesses are Andruna's own question to the user
+ * ({@link PermissionRequests}); here they only resolve.
  *
  * <p>The handler is a system activity, {@link #ACTIVITY} of the system
  * package {@link #PACKAGE}: resolveActivity and queryIntentActivities
@@ -331,6 +333,11 @@ final class UriHandoff {
      * null when Windows has none Andruna may start.
      */
     static String handler(String uri, String callerPkg, int callingUid) {
+        if (uri.startsWith(SETTINGS_SCHEME) && PermissionRequests.access(SETTINGS_ACTION
+                + uri.substring(SETTINGS_SCHEME.length())) != null) {
+            // PermissionRequests opens it, not Windows (ADR 0203).
+            return PermissionRequests.PAGE_LABEL;
+        }
         // Only the scheme matters to the question, except for settings.
         String asked = uri.startsWith(SETTINGS_SCHEME) ? uri
                 : Uri.parse(uri).getScheme().toLowerCase(Locale.ROOT) + ":";

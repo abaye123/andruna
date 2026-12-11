@@ -241,6 +241,10 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                "uri-grants"),
               ("org.andruna.server.AndroidIdsTest", ["org/andruna/server/AndroidIds.java"],
                "android-ids"),
+              ("org.andruna.server.SystemSettingsTest", ["org/andruna/server/SystemSettings.java"],
+               "system-settings"),
+              ("org.andruna.server.MediaIndexTest", ["org/andruna/server/MediaIndex.java"],
+               "media-index"),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
               ("org.andruna.server.SensorWireTest", ["org/andruna/server/SensorWire.java"],
@@ -265,7 +269,7 @@ def host_tests(out):
              *[HERE / "src" / s for s in srcs]])
         if arg in ("component-states", "app-locales", "jobs", "shortcuts", "installer-sources",
                    "android-ids", "exit-records", "receivers", "notifications",
-                   "uri-grants"):
+                   "uri-grants", "system-settings", "media-index"):
             arg = out / arg
         extra = []
         if cls == "org.andruna.server.InstallerSourcesTest":

@@ -945,6 +945,9 @@
   <data name="AppDiagnosticsButton" xml:space="preserve">
     <value>Diagnostics</value>
   </data>
+  <data name="AppPermissionsToggleNote" xml:space="preserve">
+    <value>If you turn a permission off while the app is open, the app may close.</value>
+  </data>
   <data name="AppPermissionsGrantNote" xml:space="preserve">
     <value>Andruna asks you before an app uses a sensitive permission.</value>
   </data>
@@ -1194,6 +1197,18 @@
   <data name="PermissionAllFilesDetail" xml:space="preserve">
     <value>Andruna keeps shared folders for &#x2068;{0}&#x2069;, such as Download, Pictures and Documents. Other apps and Windows do not see them. With this access, &#x2068;{0}&#x2069; can read, change and delete every file in those folders.</value>
   </data>
+  <data name="PermissionAskOverlay" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to show its windows over other apps?</value>
+  </data>
+  <data name="PermissionOverlayDetail" xml:space="preserve">
+    <value>In Andruna these windows stay inside &#x2068;{0}&#x2069;'s own window. They don't cover other apps or Windows.</value>
+  </data>
+  <data name="PermissionAskWriteSettings" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to change system settings?</value>
+  </data>
+  <data name="PermissionWriteSettingsDetail" xml:space="preserve">
+    <value>These are Android settings that all your Android apps share, such as the ringtone. They don't change Windows settings.</value>
+  </data>
   <data name="PermissionAskOther" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to use these permissions?</value>
   </data>
@@ -1312,6 +1327,12 @@
   </data>
   <data name="Perm_WRITE_CALENDAR" xml:space="preserve">
     <value>Add or change calendar events</value>
+  </data>
+  <data name="Perm_SYSTEM_ALERT_WINDOW" xml:space="preserve">
+    <value>Show its windows over other apps</value>
+  </data>
+  <data name="PermGroupLocation" xml:space="preserve">
+    <value>Use your location</value>
   </data>
   <data name="Perm_WRITE_SETTINGS" xml:space="preserve">
     <value>Change system settings</value>

@@ -221,17 +221,9 @@ public class MainActivity extends Activity {
     private void specialAccess() {
         check("no overlays", Settings.canDrawOverlays(this), false);
         check("no writing of settings", Settings.System.canWrite(this), false);
-        for (String[] a : new String[][] {
-                {"android.permission.SYSTEM_ALERT_WINDOW",
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION},
-                {"android.permission.WRITE_SETTINGS",
-                        Settings.ACTION_MANAGE_WRITE_SETTINGS}}) {
-            check(a[0] + " is not held", checkSelfPermission(a[0]), -1);
-            Intent page = new Intent(a[1], Uri.parse("package:" + getPackageName()));
-            check(a[1] + " resolves to nothing",
-                    getPackageManager().resolveActivity(page, 0) == null, true);
-            check(a[1] + " does not start", thrown(() -> startActivity(page)),
-                    "ActivityNotFoundException");
+        for (String p : new String[] {"android.permission.SYSTEM_ALERT_WINDOW",
+                "android.permission.WRITE_SETTINGS"}) {
+            check(p + " is not held", checkSelfPermission(p), -1);
         }
     }
 
