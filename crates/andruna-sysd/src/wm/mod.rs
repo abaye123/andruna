@@ -106,6 +106,9 @@ use broker::{APP_MAIN_SURFACE, AppLink, Broker, Effect, Win32, to_proto};
 pub use settings::{WindowOpening, WindowOwner, WindowSettings, WindowSizeChoices};
 pub use window_state::TaskWindowState;
 
+/// How long forgetting an app's window settings waits for its window.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
 /// How long sysd's end waits for placements on their way to disk.
 const PLACEMENTS_WAIT: Duration = Duration::from_secs(2);
 
@@ -592,6 +595,24 @@ impl WindowManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Forgets `package`'s window settings ([`WindowSettings::forget`]): it
+    /// was uninstalled with its data. Its process has ended, but perhaps not
+    /// its window yet, which saves its placement when it closes.
+    pub fn forget_settings(&self, package: &str) -> io::Result<()> {
+        let Some(s) = self.window_settings() else {
+            return Ok(());
+        };
+        let windows = self.windows_of(package);
+        self.close_package(package, None);
+        for w in windows {
+            if !self.wait_closed(w, CLOSE_WAIT) {
+                warn!("window_not_closed", package = package, window = w.0);
+            }
+        }
+        self.placements.forget(package);
+        s.forget(package)
     }
 
     /// How `package`'s next window opens.
@@ -2524,6 +2545,56 @@ mod tests {
         assert!(link2.take().is_empty());
         wm.close_package("org.example.evil", None);
         assert_eq!(wm.count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app is uninstalled while its window still closes: the placement
+    /// the window saves then does not bring the file back.
+    #[test]
+    fn forgotten_settings_stay_forgotten() {
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("andruna-wm-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("window-settings.txt"),
+            "window_owner=app\napp.org.example.notes=large\n",
+        )
+        .unwrap();
+        let s = WindowSettings::new(dir.clone());
+        let wm = WindowManager::new();
+        wm.set_window_settings(Some(s.clone()));
+        let w = wm
+            .open_task(&TaskSpec {
+                package: "org.example.notes".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .window;
+        wm.connect(w, Arc::new(ScriptedLink::default())).unwrap();
+        let own = crate::sys::TestWindow::new().unwrap();
+        assert!(wm.app_message(w, FromApp::Created { hwnd: own.0 as u64 }));
+        wm.attach_app_process(w, std::process::id()).unwrap();
+        assert!(wm.app_message(w, b::configuration(0)));
+        // The first is saved at once, the second when the window closes.
+        for left in [10, 20] {
+            assert!(wm.app_message(
+                w,
+                FromApp::Placement(proto::Placement {
+                    left,
+                    top: 20,
+                    width_dip: 412,
+                    height_dip: 915
+                })
+            ));
+        }
+        wm.forget_settings("org.example.notes").unwrap();
+        assert_eq!(wm.window_of("org.example.notes"), None);
+        assert!(wm.placements.flush(Duration::from_secs(10)));
+        assert_eq!(s.saved("org.example.notes"), None);
+        assert!(s.choices().apps.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

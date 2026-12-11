@@ -278,8 +278,7 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             // a reinstall can still decrypt what the app encrypted), and
             // so do its window size choices (ADR 0109).
             if !keep_data {
-                let windows = crate::wm::WindowSettings::new(ctx.layout.root.join("system"));
-                if let Err(e) = windows.forget(package) {
+                if let Err(e) = ctx.supervisor.windows().forget_settings(package) {
                     warn!(
                         "window_settings_not_forgotten",
                         package = package,
