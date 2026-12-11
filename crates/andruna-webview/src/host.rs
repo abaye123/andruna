@@ -19,13 +19,17 @@ use crate::proto::Command;
 
 /// Puts a host window into the app's task window (the compositor's
 /// `AdoptChild`); true when it is a child of the task window now.
-pub type Adopter = Box<dyn Fn(isize) -> bool + Send + Sync>;
+pub type Adopter = Arc<dyn Fn(isize) -> bool + Send + Sync>;
 
 /// Where the views' host windows go.
+#[derive(Clone)]
 pub enum Parent {
     /// They stay top-level windows of this process (tests, a process
     /// without a window).
     None,
+    /// The process has no task window now and may get one: they are hidden
+    /// top-level windows until then ([`set_parent`]).
+    Hidden,
     /// sysd owns the task window (`window_owner = "sysd"`, ADR 0055): each
     /// host window starts as a hidden popup and another process makes it a
     /// child of the task window (sysd's compositor, over the window
@@ -43,11 +47,56 @@ pub struct Config {
     /// WebView2's user data folder: the app's own data directory
     /// (`app_webview`), so each package has its own profile.
     pub user_data: PathBuf,
-    /// Where host windows go.
+    /// Where host windows go until [`set_parent`] changes it.
     pub parent: Parent,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
+
+/// Where host windows go now, with the number of the change.
+static PARENT: Mutex<(Parent, u64)> = Mutex::new((Parent::None, 0));
+/// The last change the UI thread carried out.
+static MOVED: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// How long [`set_parent`] waits for the views to move.
+const MOVE_WAIT: Duration = Duration::from_secs(2);
+
+/// The process's window changed: the views there are go to `parent`, and
+/// those created later too. Waits until they moved, because the window
+/// they leave takes its child windows with it when it is destroyed.
+pub fn set_parent(parent: Parent) {
+    let change = {
+        let mut g = PARENT.lock().unwrap_or_else(|e| e.into_inner());
+        g.0 = parent;
+        g.1 += 1;
+        g.1
+    };
+    let Some(h) = HOST.get() else {
+        // No view yet.
+        return;
+    };
+    h.send(Command::Rehome, Vec::new());
+    let (m, c) = &MOVED;
+    let _ = c.wait_timeout_while(
+        m.lock().unwrap_or_else(|e| e.into_inner()),
+        MOVE_WAIT,
+        |done| *done < change,
+    );
+}
+
+/// Where host windows go now, with the number of the change.
+pub(crate) fn parent() -> (Parent, u64) {
+    PARENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The UI thread moved the views for change `n`.
+pub(crate) fn moved(n: u64) {
+    let (m, c) = &MOVED;
+    let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+    *g = (*g).max(n);
+    drop(g);
+    c.notify_all();
+}
 
 /// The task's surfaces above its main surface, in client pixels (the
 /// compositor's occluders, ADR 0116).
@@ -102,7 +151,17 @@ pub(crate) fn content() -> Option<ContentArea> {
 
 /// Sets the configuration (once; later calls are ignored).
 pub fn configure(config: Config) -> bool {
-    CONFIG.set(config).is_ok()
+    let parent = config.parent.clone();
+    if CONFIG.set(config).is_err() {
+        return false;
+    }
+    PARENT.lock().unwrap_or_else(|e| e.into_inner()).0 = parent;
+    true
+}
+
+/// Whether [`configure`] was called.
+pub fn is_configured() -> bool {
+    CONFIG.get().is_some()
 }
 
 pub(crate) fn config() -> Option<&'static Config> {

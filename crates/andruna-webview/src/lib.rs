@@ -61,7 +61,8 @@ mod ui;
 pub mod url;
 
 pub use host::{
-    Adopter, Config, ContentArea, Host, Parent, configure, set_occluders, set_task_layout,
+    Adopter, Config, ContentArea, Host, Parent, configure, is_configured, set_occluders,
+    set_parent, set_task_layout,
 };
 
 /// The browser version of the installed WebView2 runtime (Evergreen), for

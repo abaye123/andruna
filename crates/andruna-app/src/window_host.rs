@@ -475,7 +475,11 @@ impl WindowHost {
                 };
                 return Ok(Some(FromApp::Captured { id, capture }));
             }
-            ToApp::Close => c.close(w)?,
+            ToApp::Close => {
+                // The app's WebViews may outlive the window.
+                crate::withdraw_webviews();
+                c.close(w)?
+            }
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
             // The window's InputChannels, created here (task T5,
             // `crate::window_input`).
@@ -497,12 +501,16 @@ impl WindowHost {
 
 impl Drop for WindowHost {
     fn drop(&mut self) {
+        // sysd may be gone without a Close.
+        crate::withdraw_webviews();
         // The last strong reference: the compositor thread ends, its
         // windows with it, and the event thread sees its channel close.
         drop(self.compositor.take());
         if let Some(t) = self.events.take() {
             let _ = t.join();
         }
+        // After the last event of the window, which may name its display.
+        crate::display::window_gone();
     }
 }
 
@@ -612,6 +620,15 @@ fn forward(
         {
             let r = content_rect(layout);
             let _ = c.resize_surface(window, main, r.width() as u32, r.height() as u32);
+        }
+        // The guest's Choreographers run at the window's display's rate.
+        if let Event::Display {
+            target,
+            refresh_period_ns,
+            ..
+        } = &e
+        {
+            crate::display::follow_window(*target, *refresh_period_ns);
         }
         let Some(m) = report_of(e, &mut display, &mut first_frame) else {
             continue;
