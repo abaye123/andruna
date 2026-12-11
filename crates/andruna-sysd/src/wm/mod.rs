@@ -1267,6 +1267,17 @@ impl WindowManager {
             .collect()
     }
 
+    /// The task windows of the package's process `pid`. One that is open for
+    /// a process still starting belongs to none yet.
+    pub fn windows_of_process(&self, package: &str, pid: u32) -> Vec<WindowId> {
+        self.state()
+            .tasks
+            .iter()
+            .filter(|(_, t)| t.package == package && t.pid == Some(pid))
+            .map(|(w, _)| *w)
+            .collect()
+    }
+
     /// Brings the package's window forward: `None` when it has none.
     pub fn focus_package(&self, package: &str) -> Option<bool> {
         let w = self.window_of(package)?;
@@ -1331,13 +1342,10 @@ impl WindowManager {
     /// finished and the process goes on); `pid` limits it to the
     /// window of that process.
     pub fn close_package(&self, package: &str, pid: Option<u32>) {
-        let ws: Vec<WindowId> = self
-            .state()
-            .tasks
-            .iter()
-            .filter(|(_, t)| t.package == package && (pid.is_none() || t.pid == pid))
-            .map(|(w, _)| *w)
-            .collect();
+        let ws = match pid {
+            Some(pid) => self.windows_of_process(package, pid),
+            None => self.windows_of(package),
+        };
         for w in ws {
             self.close(w);
         }
@@ -2576,6 +2584,35 @@ mod tests {
         wm.close_package("org.example.evil", None);
         assert_eq!(wm.count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app is opened again at once: the new process's window is not one
+    /// of the process that ended, which the system server may still tell of.
+    #[test]
+    fn a_process_has_only_its_own_windows() {
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let wm = WindowManager::new();
+        let package = "org.example.again";
+        let (me, ended) = (std::process::id(), std::process::id() ^ 0x4000_0000);
+        let w = wm
+            .open_task(&TaskSpec {
+                package: package.into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .window;
+        // Its process is still starting.
+        assert!(wm.windows_of_process(package, ended).is_empty());
+        wm.connect(w, Arc::new(ScriptedLink::default())).unwrap();
+        wm.attach_app_process(w, me).unwrap();
+        assert!(wm.windows_of_process(package, ended).is_empty());
+        assert_eq!(wm.windows_of_process(package, me), [w]);
+        wm.close_package(package, Some(ended));
+        assert_eq!(wm.window_of(package), Some(w));
+        wm.close_package(package, Some(me));
+        assert_eq!(wm.window_of(package), None);
     }
 
     /// An app is uninstalled while its window still closes: the placement
