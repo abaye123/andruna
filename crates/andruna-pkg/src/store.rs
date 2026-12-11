@@ -355,6 +355,9 @@ fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presen
     })
 }
 
+/// The app's icon as a 256 px PNG, in its directory.
+pub const ICON_PNG: &str = "icon.png";
+
 /// The framework's resource table (`framework-res.apk` of the ART root),
 /// for themes that inherit from the platform's.
 fn framework_table(art_root: Option<PathBuf>) -> Option<ResTable> {
@@ -675,7 +678,7 @@ impl Store {
             let pres = presentation(&set.base, None)?;
             let icon_png = match &pres.icon {
                 Ok(i) => {
-                    let p = dir.join("icon.png");
+                    let p = dir.join(ICON_PNG);
                     std::fs::write(&p, &i.png256).map_err(io_err(&p))?;
                     Some(p)
                 }
@@ -876,7 +879,7 @@ impl Store {
         let has_icon = match &pres.icon {
             Ok(i) => {
                 std::fs::write(staging.join("icon.ico"), &i.ico).map_err(io_err(staging))?;
-                std::fs::write(staging.join("icon.png"), &i.png256).map_err(io_err(staging))?;
+                std::fs::write(staging.join(ICON_PNG), &i.png256).map_err(io_err(staging))?;
                 true
             }
             Err(e) => {
