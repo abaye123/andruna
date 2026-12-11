@@ -192,6 +192,12 @@ public class ServiceConnectionTests
         public Task<SysdResult<AppLinksInfo>> SetAppLinksAsync(string package, LinkChoice choice, CancellationToken ct = default) =>
             (current() ?? Nothing).SetAppLinksAsync(package, choice, ct);
 
+        public Task<SysdResult<IReadOnlyList<RunningApp>>> ListRunningAppsAsync(CancellationToken ct = default) =>
+            (current() ?? Nothing).ListRunningAppsAsync(ct);
+
+        public Task<SysdResult<IReadOnlyList<RunningApp>>> StopAppAsync(string package, CancellationToken ct = default) =>
+            (current() ?? Nothing).StopAppAsync(package, ct);
+
         public Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default) =>
             (current() ?? Nothing).GetInstallerSourceAsync(package, ct);
 

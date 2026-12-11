@@ -40,6 +40,22 @@ public final class ServiceRules {
         return Access.ALLOWED;
     }
 
+    /** {@link #foregroundType}: the manifest does not allow it. */
+    static final int BAD_TYPE = -2;
+    private static final int TYPE_MANIFEST = -1;
+
+    /**
+     * The type a service is in the foreground with: {@code asked} by
+     * startForeground (ServiceInfo.FOREGROUND_SERVICE_TYPE_*, MANIFEST for
+     * all the manifest has), of the {@code declared} ones.
+     */
+    static int foregroundType(int asked, int declared) {
+        if (asked == TYPE_MANIFEST) {
+            return declared;
+        }
+        return (asked & declared) == asked ? asked : BAD_TYPE;
+    }
+
     /** The message of the SecurityException Android throws for {@code a}. */
     public static String denial(Access a, String component, String permission, int callerUid) {
         switch (a) {

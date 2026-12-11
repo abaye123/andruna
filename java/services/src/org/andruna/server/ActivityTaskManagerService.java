@@ -115,11 +115,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * closes anyway. Until then another activity can still take the window.
      */
     private static final long DESTROY_WAIT_MS = 800;
-    /**
-     * How long the activities may take in all when the user closes the
-     * window; sysd ends the process after 3 s without an answer.
-     */
-    private static final long CLOSE_WAIT_MS = 2000;
     /** How long an activity waits for its process; then its caller's result is canceled. */
     private static final long PROCESS_WAIT_MS = 60_000;
     /** How long an app counts as seen after an activity of it started or finished. */
@@ -234,6 +229,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Map<Integer, String> mWindowAttributes = new HashMap<>();
     /** The processes whose last activity is gone and whose window closes, by pid. */
     private final Set<Integer> mEmptied = new HashSet<>();
+    /** Runs after an activity changed its state: the process states follow. */
+    private volatile Runnable mStateListener = () -> {};
     /** The processes whose window the user closed, by pid. */
     private final Set<Integer> mClosing = new HashSet<>();
     /**
@@ -307,6 +304,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /** Keeps the processes whose last activity finished (the activity manager). */
+    void setStateListener(Runnable listener) {
+        mStateListener = listener;
+    }
+
     void setEmptyProcesses(EmptyProcesses processes) {
         mEmptyProcesses = processes;
     }
@@ -1132,6 +1133,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
+        mStateListener.run();
         if (gone) {
             closeIfEmpty(packageName, pid, false);
         }
@@ -1703,8 +1705,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         processes.forEach((pid, packageName) -> {
             if (!mTasks.running(packageName, pid)) {
-                mTimer.schedule(() -> closeIfEmpty(packageName, pid, true),
-                        mClosing.contains(pid) ? CLOSE_WAIT_MS : DESTROY_WAIT_MS,
+                mTimer.schedule(() -> closeIfEmpty(packageName, pid, true), DESTROY_WAIT_MS,
                         TimeUnit.MILLISECONDS);
             }
         });
@@ -1903,17 +1904,34 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /**
      * Closes the window of a process that has no activity left: when the
      * last one was destroyed, or ({@code late}) when one is still not after
-     * {@link #DESTROY_WAIT_MS}.
+     * {@link #DESTROY_WAIT_MS}. Not late when the user closed the window:
+     * it is hidden already, and an app that does not answer is not one to
+     * keep. sysd ends it when it hears nothing in time.
      */
     private void closeIfEmpty(String packageName, int pid, boolean late) {
         synchronized (this) {
             // A late check finds nothing when all were destroyed in time
-            // (the window is closed) or the process ended.
-            if (mTasks.running(packageName, pid) || mEmptied.contains(pid)
-                    || late != mTasks.finishing(packageName, pid)) {
+            // (the window is closed) or the process ended. An activity can be
+            // reported destroyed while its process ends: nothing is left to
+            // close then.
+            AppProcess p = mProcesses.get(packageName);
+            if (p == null || p.pid != pid
+                    || mTasks.running(packageName, pid) || mEmptied.contains(pid)
+                    || late != mTasks.finishing(packageName, pid)
+                    || (late && mClosing.contains(pid))) {
                 return;
             }
-            mEmptied.add(pid);
+        }
+        giveUpWindow(packageName, pid);
+    }
+
+    /** Has sysd close the window of the process, which has no activity left. */
+    private void giveUpWindow(String packageName, int pid) {
+        synchronized (this) {
+            mClosing.remove(pid);
+            if (!mEmptied.add(pid)) {
+                return;
+            }
         }
         Slog.i(TAG, "process " + pid + " of " + packageName + " has no activity left");
         // The process counts as one without a window before sysd hears of
@@ -1926,7 +1944,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /** The process got a window, but there is nothing to show in it. */
     void nothingToShow(String packageName, int pid) {
-        closeIfEmpty(packageName, pid, false);
+        synchronized (this) {
+            if (mTasks.running(packageName, pid)) {
+                return;
+            }
+        }
+        giveUpWindow(packageName, pid);
     }
 
     /** The process {@code pid} ended: its activities are gone. */
@@ -1966,8 +1989,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /**
      * The user closed {@code packageName}'s window (sysd hid it): its
      * activities finish, each through onPause, onStop and onDestroy. sysd
-     * hears {@code task-empty} when they are done, after
-     * {@link #CLOSE_WAIT_MS} at the latest, and ends the process.
+     * hears {@code task-empty} when they are done; it ends a process that
+     * does not get there in 3 s. The others go on for what they run, or are
+     * cached ({@link ProcessStates}).
      */
     @Override
     public void onCloseRequest(String packageName) {
@@ -2118,9 +2142,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * The process state of the app process {@code pid} from its activities,
      * as OomAdjuster ranks them: a resumed activity is the top app, a paused
      * one is visible (a finishing one too: it pauses first), stopped ones
-     * leave a cached process; -1 without activities.
+     * leave a cached process; -1 without activities. One that is still not
+     * destroyed when its window closed without it ({@link #closeIfEmpty},
+     * late) counts no more: nobody sees it, and the app may never get there.
      */
     synchronized int activityProcessState(int pid) {
+        if (mEmptied.contains(pid)) {
+            return -1;
+        }
         int best = -1;
         for (ActivityRecord a : mActivities.values()) {
             int st = a.pid == pid ? processStateOf(a) : -1;

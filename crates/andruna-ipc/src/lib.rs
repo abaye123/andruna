@@ -36,7 +36,7 @@ pub use proto::{
     InstallStage, LinkApp, LinkState, MAX_NOTIFICATION_ACTIONS, MAX_REPLY, ManualLocation,
     MissingFunction, Notification, NotificationAction, PROTOCOL_VERSION, PackageDetails,
     PackageInfo, PermissionDialog, PermissionSetting, PermissionState, PickedDocument, PickerMode,
-    Progress, Request, Response, Status, TaskWindowState, WindowsLocation, choice,
-    is_valid_activity_name, is_valid_package_name,
+    Progress, Request, Response, RunState, RunningApp, Status, TaskWindowState, WindowsLocation,
+    choice, is_valid_activity_name, is_valid_package_name,
 };
 pub use sys::Sid;

@@ -440,6 +440,9 @@ impl Context {
             Request::GetAppLinks { .. }
             | Request::SetAppLinks { .. }
             | Request::OpenLink { .. } => crate::links::handle(self, req, peer_pid),
+            Request::ListRunningApps | Request::StopApp { .. } => {
+                crate::running::handle(self, req, peer_pid)
+            }
             Request::GetPermissions { package } => {
                 crate::permissions::handle(self, &package, None, peer_pid)
             }

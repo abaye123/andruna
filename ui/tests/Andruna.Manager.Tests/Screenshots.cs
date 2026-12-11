@@ -126,6 +126,7 @@ public class Screenshots
                 "com.example.notes", 30, "3.2.1", "Notes", 24, 35, "ab", 2,
                 ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.READ_MEDIA_IMAGES", "android.permission.POST_NOTIFICATIONS", "android.permission.VIBRATE"],
                 [], string.Empty, 30, string.Empty)), id),
+            SysdWire.Kind.ListRunningApps => TestWire.Encode(new SysdResponse.RunningApps([new("com.example.notes", RunState.Background)]), id),
             SysdWire.Kind.GetPermissions => TestWire.Encode(new SysdResponse.Permissions([
                 new("android.permission-group.CAMERA", PermissionState.On), new("android.permission.SYSTEM_ALERT_WINDOW", PermissionState.Off)]), id),
             SysdWire.Kind.GetAppLinks => TestWire.Encode(new SysdResponse.AppLinks(new AppLinksInfo(LinkChoice.On, [

@@ -282,6 +282,22 @@ impl Env {
         (window, pid, name)
     }
 
+    /// The app's process `pid` is kept without a use, and ends when memory
+    /// is low.
+    fn end_kept(&self, pid: u32) {
+        let s = &self.supervisor;
+        let end = Instant::now() + STEP;
+        while !s.is_cached(PACKAGE) {
+            assert!(Instant::now() < end, "the process is not cached");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(s.host_pid(PACKAGE), Some(pid), "another process");
+        s.set_low_memory(true, 0);
+        let exit = s.wait_exit(PACKAGE, pid, STEP);
+        s.set_low_memory(false, 0);
+        assert!(exit.is_some(), "the kept process survives low memory");
+    }
+
     /// The user clicks the app's notification, on the path the launcher
     /// takes.
     fn click_notification(&self) -> (u32, bool) {
@@ -706,17 +722,16 @@ fn back_and_finish(owner: &str) {
     let (w, pid, _) = t.open(Some(HOME), "home");
     t.key(w, keycode::R);
     t.wait("home", "root true task true");
+    // Its window does not wait for an activity that is slow to be destroyed,
+    // and the process does not count as used for it either.
+    t.key(w, keycode::NUM_1);
+    t.wait("home", "slow to destroy");
     t.last_key(w, keycode::F);
     t.closes(w, "home");
 
-    // Without a window and without work the process ends after its idle
-    // time, as any background process does.
-    assert!(
-        t.supervisor
-            .wait_exit(PACKAGE, pid, Duration::from_secs(60))
-            .is_some(),
-        "the idle process ends"
-    );
+    // Without a window and without work the process is kept until the PC
+    // needs its memory.
+    t.end_kept(pid);
     t.assert_healthy();
 }
 
@@ -829,11 +844,11 @@ fn one_start_path(owner: &str) {
         "a start from the background opened a window"
     );
 
-    // The app closed: the notification stays, and a click starts the app
-    // with the same intent.
+    // The app closed and its process gone: the notification stays, and a
+    // click starts the app with the same intent.
     t.restore(w);
     t.click_close(w);
-    assert!(t.supervisor.wait_exit(PACKAGE, pid, STEP).is_some());
+    t.end_kept(pid);
     t.click_notification();
     t.wait("thread", "word hello there");
     t.wait("thread", "resume");
@@ -967,6 +982,60 @@ fn back_and_finish_in_an_app_owned_window() {
 #[test]
 fn back_and_finish_in_a_sysd_window() {
     back_and_finish("sysd");
+}
+
+/// The process ends or its window closes at a moment the system server does
+/// not expect.
+fn ends_in_between(owner: &str) {
+    let Some(mut t) = setup("between", owner) else {
+        return;
+    };
+    // Stopped while its last activity is being destroyed, and opened again
+    // at once: the system server has nothing more to say of the old process,
+    // and the new one keeps its window.
+    let (w, old, _) = t.open(Some(HOME), "home");
+    t.key(w, keycode::NUM_1);
+    t.wait("home", "slow to destroy");
+    t.last_key(w, keycode::F);
+    t.wait("home", "destroy finishing=true");
+    t.supervisor.stop(PACKAGE).expect("stop");
+    assert!(t.supervisor.wait_exit(PACKAGE, old, STEP).is_some());
+    let (w, pid, _) = t.open(Some(HOME), "home");
+    assert_ne!(pid, old);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !t.log_lines()
+            .iter()
+            .any(|l| l.contains("event=task_empty ") && l.ends_with(&format!("pid={old}"))),
+        "an ended process gave up its window"
+    );
+    assert_eq!(t.supervisor.windows().window_of(PACKAGE), Some(w));
+
+    // The window goes while the activity is created: it is added without
+    // one, which is no reason to crash.
+    t.supervisor.stop(PACKAGE).expect("stop");
+    assert!(t.supervisor.wait_exit(PACKAGE, pid, STEP).is_some());
+    let (pid, _) = t
+        .supervisor
+        .start_activity(PACKAGE, "org.andruna.tasks.SlowActivity")
+        .expect("start");
+    t.wait("slow", "create");
+    let w = t.supervisor.windows().window_of(PACKAGE).expect("a window");
+    t.supervisor.windows().close(w);
+    t.wait("slow", "resume");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(t.supervisor.host_pid(PACKAGE), Some(pid));
+    t.assert_healthy();
+}
+
+#[test]
+fn ends_in_between_in_an_app_owned_window() {
+    ends_in_between("app");
+}
+
+#[test]
+fn ends_in_between_in_a_sysd_window() {
+    ends_in_between("sysd");
 }
 
 /// Whether the window is shown; false when it is gone.
@@ -1123,20 +1192,16 @@ fn states_follow_the_window(owner: &str) {
     let language = current[0].split('-').next().unwrap();
     t.configured("home", from, &want.replace("fr ", &format!("{language} ")));
 
-    // Closing: every callback, then the end of the process, and what
-    // onPause wrote is there at the next start.
+    // Closing: every callback, then the window is gone; the process stays
+    // for the next start (ADR 0187, stage 8).
     t.idle(w);
     let from = t.reports().len();
     let at = Instant::now();
     t.click_close(w);
-    let exit = t
-        .supervisor
-        .wait_exit(PACKAGE, pid, STEP)
-        .expect("the process ends");
+    assert!(t.supervisor.windows().wait_closed(w, STEP));
     println!("{owner}: closed in {:?}", at.elapsed());
     assert!(at.elapsed() < Duration::from_secs(3));
-    assert_eq!(exit.stop.map(|c| c.word()), Some("window-closed"));
-    assert!(!exit.killed && exit.crash.is_none());
+    assert_eq!(t.supervisor.host_pid(PACKAGE), Some(pid), "it runs on");
     let all = t.reports();
     let said: Vec<&str> = all[from..]
         .iter()
@@ -1144,7 +1209,6 @@ fn states_follow_the_window(owner: &str) {
         .filter(|s| !s.starts_with("focus"))
         .collect();
     assert_eq!(said, ["pause", "stop", "destroy finishing=true"]);
-    assert!(t.supervisor.windows().wait_closed(w, CLOSE_LIMIT));
     let pauses = all.iter().filter(|l| l.ends_with(" pause")).count();
     t.seen = all.len();
     let (w, pid, _) = t.open(Some(HOME), "home");
