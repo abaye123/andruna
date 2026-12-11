@@ -86,6 +86,24 @@ const BY_NAME: &[(&str, Handler)] = &[
     ("__android_log_print", crate::vararg::android_log_print),
 ];
 
+/// Overrides of functions outside the global scope, by library: the loader
+/// passes their addresses when it loads the library
+/// ([`crate::library_symbol_names`]).
+const BY_LIBRARY: &[(&str, &str, Handler)] = &[(
+    "libmediandk.so",
+    "AMediaCodec_setAsyncNotifyCallback",
+    media_codec_callback,
+)];
+
+/// The symbols of library `soname` the translator overrides.
+pub fn library_names(soname: &str) -> Vec<&'static str> {
+    BY_LIBRARY
+        .iter()
+        .filter(|e| e.0 == soname)
+        .map(|e| e.1)
+        .collect()
+}
+
 /// Host functions the translator calls itself.
 /// `dladdr`: takes a code address to look up, not a callback, so it gets
 /// the guest address, never an entry stub (0: not resolved).
@@ -128,9 +146,13 @@ pub fn rebuild() {
         DLADDR.store(a, std::sync::atomic::Ordering::Relaxed);
     }
     let mut t = HashMap::new();
-    for (name, h) in BY_NAME {
+    for (name, h) in BY_NAME
+        .iter()
+        .copied()
+        .chain(BY_LIBRARY.iter().map(|e| (e.1, e.2)))
+    {
         if let Some(a) = registry::host_symbol(name) {
-            t.insert(a, (*h, *name));
+            t.insert(a, (h, name));
         }
     }
     *TABLE.write().unwrap_or_else(|e| e.into_inner()) = Some(t);
@@ -175,6 +197,24 @@ fn dlsym(cpu: &mut Cpu, c: &XlCallRegs) {
 
 fn dlvsym(cpu: &mut Cpu, c: &XlCallRegs) {
     let r = crate::cpu::call_host_ints(host("__loader_dlvsym"), &[c.x[0], c.x[1], c.x[2], c.lr]);
+    ret(cpu, c, r);
+}
+
+// ---- AMediaCodec_setAsyncNotifyCallback ------------------------------------
+
+/// `AMediaCodec_setAsyncNotifyCallback(codec, callbacks, userdata)` takes a
+/// structure of four function pointers by value. Over 16 bytes, AAPCS64
+/// passes its address (x1, and `userdata` in x2); the System V ABI passes
+/// its bytes on the stack (and `userdata` in the second register).
+fn media_codec_callback(cpu: &mut Cpu, c: &XlCallRegs) {
+    let mut fns = [0u64; 4];
+    // SAFETY: the guest passes its copy of the structure, four pointers.
+    unsafe { core::ptr::copy_nonoverlapping(c.x[1] as *const u64, fns.as_mut_ptr(), fns.len()) };
+    let [input, output, format, error] = fns.map(crate::stubs::entry_stub);
+    let r = crate::cpu::call_host_ints(
+        host("AMediaCodec_setAsyncNotifyCallback"),
+        &[c.x[0], c.x[2], 0, 0, 0, 0, input, output, format, error],
+    );
     ret(cpu, c, r);
 }
 

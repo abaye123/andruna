@@ -24,4 +24,10 @@ final class Native {
      * reporter does: sigaction's result. Registered.
      */
     static native int installSegvHandler();
+
+    /**
+     * The checks of libnativendk.so (jni/nativendk.c) with the clip at
+     * `offset` of `fd`: one line each. Found by name.
+     */
+    static native String ndk(int fd, long offset, long length);
 }

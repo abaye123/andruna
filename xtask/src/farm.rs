@@ -445,6 +445,9 @@ pub const STAGES: &[Stage] = &[
             Out::Tree(
                 "out/framework/deps/packages/providers/MediaProvider/pdf/framework/libs/pdfClient",
             ),
+            // The sources of libmediandk (ADR 0198) for the framework stage.
+            Out::Tree("out/framework/deps/frameworks/av/include/media"),
+            Out::Tree("out/framework/deps/frameworks/av/media"),
             Out::File("out/framework-tests/frameworkbasics.dex"),
             Out::File("out/framework-tests/frameworkinput.dex"),
             Out::File("out/framework-tests/choreographerframes.dex"),
@@ -519,6 +522,9 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libsoundpool.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libmedia_jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libaaudio.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libmediandk.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libsync.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libamidi.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libpdfclient.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libOpenSLES.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libutils.so"),

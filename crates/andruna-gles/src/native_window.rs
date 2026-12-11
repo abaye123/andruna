@@ -57,7 +57,9 @@ const NATIVE_WINDOW_UNLOCK_AND_POST: c_int = 12;
 const NATIVE_WINDOW_SET_BUFFERS_USER_DIMENSIONS: c_int = 15;
 const NATIVE_WINDOW_SET_AUTO_PREROTATION: c_int = 35;
 const NATIVE_WINDOW_SET_FRAME_RATE: c_int = 40;
+const NATIVE_WINDOW_GET_LAST_QUEUED_BUFFER: c_int = 46;
 const NATIVE_WINDOW_SET_FRAME_TIMELINE_INFO: c_int = 48;
+const NATIVE_WINDOW_GET_LAST_QUEUED_BUFFER2: c_int = 49;
 const NATIVE_WINDOW_SET_BUFFERS_FORMAT: c_int = 9;
 const NATIVE_WINDOW_SET_SCALING_MODE: c_int = 10;
 const NATIVE_WINDOW_API_CONNECT: c_int = 13;
@@ -412,6 +414,22 @@ gfn! {
                     unsafe { (_a as *mut i64).write_unaligned(v) };
                     0
                 }
+                // PixelCopy of the window: the swap chain gives out no
+                // buffers, so there is none to read and no fence to wait
+                // for. Both are said so: HWUI closes the fence it finds
+                // here whatever the answer is (issue 81).
+                NATIVE_WINDOW_GET_LAST_QUEUED_BUFFER | NATIVE_WINDOW_GET_LAST_QUEUED_BUFFER2 => {
+                    if _a == 0 || _b == 0 {
+                        return -EINVAL;
+                    }
+                    // SAFETY: the caller passes an AHardwareBuffer** and an
+                    // int* (system/window.h).
+                    unsafe {
+                        (_a as *mut usize).write_unaligned(0);
+                        (_b as *mut c_int).write_unaligned(-1);
+                    }
+                    0
+                }
                 // The swap chain shows sRGB; other data spaces are taken as
                 // that.
                 NATIVE_WINDOW_SET_BUFFERS_DATASPACE => 0,
@@ -479,6 +497,15 @@ mod tests {
             assert_eq!(perform(p as *mut c_void, 40, 0, 0, 0), 0, "frame rate");
             assert_eq!(perform(p as *mut c_void, 9, 0x22, 0, 0), -EINVAL);
             assert_eq!(perform(p as *mut c_void, 9999, 0, 0, 0), -EINVAL);
+            // No frame to copy, and no fence: nothing the caller would
+            // close or wait for.
+            for op in [46, 49] {
+                let (mut buffer, mut fence) = (1usize, 0 as c_int);
+                let (b, f) = (&raw mut buffer as usize, &raw mut fence as usize);
+                assert_eq!(perform(p as *mut c_void, op, b, f, 0), 0);
+                assert_eq!((buffer, fence), (0, -1), "{op}");
+                assert_eq!(perform(p as *mut c_void, op, b, 0, 0), -EINVAL);
+            }
             assert_eq!(no_buffer_queue(), -ENOSYS);
             // Not a window.
             let other = 0i32;

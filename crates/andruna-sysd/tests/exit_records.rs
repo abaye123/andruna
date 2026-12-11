@@ -288,7 +288,18 @@ fn faults(s: &Sysd, apk: &Path) {
     );
     assert!(details.contains("\nguest abort (signal 6) on thread "));
     assert!(details.contains("(_ZL11fdsan_errorPKcz+"), "{details}");
-    for (op, by) in [("closed", "close"), ("opened", "open")] {
+    // PixelCopy.ERROR_SOURCE_NO_DATA, with descriptor 0 still open after it
+    // (issue 81: the failed copy closed it).
+    assert_eq!(s.reports("faults: copy "), ["3 input /dev/null"]);
+    // Descriptor 0 is /dev/null, and its number went neither to the file nor
+    // to the socket opened after it was closed (issue 81, ADR 0201).
+    assert_eq!(
+        s.reports("faults: input "),
+        ["/dev/null read 0 file true socket true"]
+    );
+    let log = std::fs::read_to_string(&s.log).unwrap_or_default();
+    assert!(log.contains("standard descriptor 0 ("), "no closer told");
+    for (op, by) in [("closed", "close"), ("opened", "dup")] {
         let at = details
             .rfind(&format!("\ndescriptor 0: {op} "))
             .unwrap_or_else(|| panic!("no {op}: {details}"));

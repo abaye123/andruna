@@ -933,6 +933,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * once, as Android answers a start into a new task.
      */
     private int handOff(Start s) {
+        BrokerCodec.Caller caller = new BrokerCodec.Caller(s.uid, s.packageName);
+        if (UriHandoff.addAccount(this, s.handler, caller, s.source, s.result, s.resultWho,
+                s.requestCode)) {
+            return ActivityManager.START_SUCCESS;
+        }
         String what = "startActivity " + s.intent.getAction() + " from " + s.packageName;
         // From before the handler opens: it may take the focus before sysd
         // answers.
@@ -944,7 +949,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         int r = ActivityManager.START_SUCCESS;
         try {
-            UriHandoff.open(new BrokerCodec.Caller(s.uid, s.packageName), s.handler.uri);
+            UriHandoff.open(caller, s.handler.uri);
             Slog.i(TAG, what + ": " + android.net.Uri.parse(s.handler.uri).getScheme()
                     + " handed to " + s.handler.handler);
             if (s.source != null) {

@@ -456,11 +456,22 @@ public class MainActivity extends Activity {
             // Windows Settings' page for the same settings (ADR 0186).
             Intent settings = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
             report("uri_settings resolve=" + resolved(settings) + " start=" + start(settings));
-            // Access no page of Windows gives, and an app's own use of the
-            // schemes behind it.
-            Intent overlay = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:" + getPackageName()));
-            report("uri_settings_none resolve=" + resolved(overlay) + " start=" + start(overlay));
+            // Access no page of Windows gives: Andruna tells the user
+            // (ADR 0202). Every phone has these pages.
+            for (String access : new String[] {Settings.ACTION_USAGE_ACCESS_SETTINGS,
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS}) {
+                Intent page = new Intent(access, Uri.parse("package:" + getPackageName()));
+                report("uri_settings_access " + access.substring(access.lastIndexOf('.') + 1)
+                        + " resolve=" + resolved(page) + " start=" + start(page));
+            }
+            // No device has these: an unknown page, an account of a type
+            // nobody adds; and an app's own use of the schemes behind it.
+            Intent unknown = new Intent("android.settings.NO_SUCH_SETTINGS");
+            report("uri_settings_none resolve=" + resolved(unknown) + " start=" + start(unknown));
+            Intent account = new Intent(Settings.ACTION_ADD_ACCOUNT)
+                    .putExtra(Settings.EXTRA_ACCOUNT_TYPES, new String[] {"org.example.account"});
+            report("uri_settings_none resolve=" + resolved(account) + " start=" + start(account));
             for (String own : new String[] {"ms-settings:bluetooth",
                     "android.settings:BLUETOOTH_SETTINGS"}) {
                 Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(own));
@@ -483,6 +494,18 @@ public class MainActivity extends Activity {
 
     /** Platform values whose absence ended users' apps. */
     void platformValues() {
+        StringBuilder unset = new StringBuilder();
+        for (String name : new String[] {"ANDROID_ROOT", "ANDROID_DATA", "ANDROID_ASSETS",
+                "ANDROID_STORAGE", "ANDROID_ART_ROOT", "ANDROID_I18N_ROOT",
+                "ANDROID_TZDATA_ROOT", "EXTERNAL_STORAGE", "ASEC_MOUNTPOINT", "DOWNLOAD_CACHE",
+                "BOOTCLASSPATH", "PATH", "TMPDIR"}) {
+            if (System.getenv(name) == null) {
+                unset.append(' ').append(name);
+            }
+        }
+        report("environment unset=[" + unset + "] external="
+                + new java.io.File(String.valueOf(System.getenv("EXTERNAL_STORAGE")))
+                        .isDirectory());
         try {
             // A process starts with its standard descriptors open, so no
             // file of the app gets number 0.
@@ -536,11 +559,20 @@ public class MainActivity extends Activity {
     }
 
     static final int ALL_FILES_REQUEST = 7;
+    static final int ADD_ACCOUNT_REQUEST = 8;
     boolean mAwaitingResume;
     boolean mResultSeen;
+    long mAccountAsked;
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == ADD_ACCOUNT_REQUEST) {
+            report("add_account_result code=" + resultCode + " waited="
+                    + (android.os.SystemClock.uptimeMillis() - mAccountAsked >= 1000));
+            report("done");
+            finish();
+            return;
+        }
         if (requestCode == ALL_FILES_REQUEST) {
             mResultSeen = true;
             report("all_files_result code=" + resultCode + " data=" + (data != null)
@@ -554,6 +586,17 @@ public class MainActivity extends Activity {
         if (mAwaitingResume && mResultSeen) {
             mAwaitingResume = false;
             report("all_files_resumed manager=" + Environment.isExternalStorageManager());
+            // Andruna's Google sign-in (ADR 0202), waited for.
+            Intent account = new Intent(Settings.ACTION_ADD_ACCOUNT).putExtra(
+                    Settings.EXTRA_ACCOUNT_TYPES, new String[] {"org.example", "com.google"});
+            report("add_account resolve=" + resolved(account));
+            mAccountAsked = android.os.SystemClock.uptimeMillis();
+            try {
+                startActivityForResult(account, ADD_ACCOUNT_REQUEST);
+                return;
+            } catch (android.content.ActivityNotFoundException e) {
+                report("add_account threw " + e.getClass().getName());
+            }
             report("done");
             finish();
         }

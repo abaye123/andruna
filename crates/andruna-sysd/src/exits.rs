@@ -189,6 +189,7 @@ mod tests {
             stopped: false,
             killed: false,
             run_time: Duration::ZERO,
+            ended: std::time::Instant::now(),
             times: StartTimes::default(),
         }
     }

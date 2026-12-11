@@ -248,6 +248,12 @@ they ship.
   Chromium's base subset (base/debug, base/memory; BSD-3-Clause, The
   Chromium Authors - file headers); FreeType, libpng and libjpeg-turbo as
   listed above (built again for this library)
+- libmediandk.so (ADR 0198): the media formats and codec descriptions of the
+  NDK (media/ndk), libmedia's codec capabilities and
+  libstagefright_foundation - platform/frameworks/av - Apache-2.0 - file
+  headers; libsync.so - platform/system/core libsync - Apache-2.0 - NOTICE
+- IMountService and ObbInfo (linked into libandroid.so) -
+  platform/frameworks/base libs/storage - Apache-2.0 - NOTICE
 - libmeminfo ProcMemInfo (linked into libandroid_runtime.so) -
   platform/system/memory/libmeminfo - Apache-2.0 - file headers;
   libprocessgroup headers (the implementation is Andruna's) -

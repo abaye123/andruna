@@ -109,13 +109,20 @@ GITILES = "https://android.googlesource.com/platform"
 API_CACHE = OUT / "api"
 
 
-def api_files():
+def download(url):
+    """The body of url, asked for once."""
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=120) as r:
+        return r.read()
+
+
+def api_files(fetch=download):
     """The API signature files api.toml lists: those of a project without a
     commit from third_party/aosp, the others fetched once per commit from
-    gitiles into out/framework/api."""
+    gitiles into out/framework/api. build.py passes its own `fetch`, which
+    asks again when gitiles throttles."""
     import base64
     import tomllib
-    import urllib.request
     data = tomllib.loads((HERE / "api.toml").read_text(encoding="utf-8"))
     files = []
     for e in data["api"]:
@@ -126,8 +133,7 @@ def api_files():
             dest = API_CACHE / e["project"] / e["commit"] / f
             if not dest.is_file():
                 url = f"{GITILES}/{e['project']}/+/{e['commit']}/{f}?format=TEXT"
-                with urllib.request.urlopen(url, timeout=120) as r:
-                    text = base64.b64decode(r.read())
+                text = base64.b64decode(fetch(url))
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(text)
             files.append(dest)

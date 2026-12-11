@@ -214,17 +214,16 @@ benchmark), not in these starts.
 
 ## Not done
 
-- Public libraries not shipped: libmediandk, libvulkan, libsync,
-  libamidi, libcamera2ndk, libneuralnetworks (an app that needs one fails
-  to load with "library not found"). libjnigraphics came with ADR 0121.
-- libandroid: AStorageManager, AObb, AThermal, APerformanceHint,
-  ASharedMemory, AFont, AActivityManager and APermissionManager are
-  absent; the NDK sensor manager has no sensors. AChoreographer,
+- Public libraries not shipped: libvulkan, libcamera2ndk,
+  libneuralnetworks, libOpenMAXAL, libRS (an app that needs one fails
+  to load with "library not found"). libjnigraphics came with ADR 0121,
+  libmediandk, libsync and libamidi with ADR 0198.
+- libandroid: AFont, AActivityManager and APermissionManager are
+  absent (AStorageManager, AObb, AThermal, APerformanceHint and
+  ASharedMemory came with ADR 0198); the NDK sensor manager has no sensors. AChoreographer,
   ASurfaceTexture, ASurfaceControl and ASurfaceTransaction came with ADR
   0121.
-- The class loader's `uses-native-library` libraries are not linked;
-  ClassLoaderFactory still reports no namespace (the namespace is made on
-  the class loader's first library).
+- The class loader's `uses-native-library` libraries are not linked.
 - GLES 1 apps: the guest `libGLESv1_CM.so` gaps above (TIC-80).
 - The arm64 runs of the tests (the farm run for both architectures was
   started; the guest linker test runs in art-arm64.yml).
