@@ -4,6 +4,9 @@
     <queries>
         <package android:name="org.andruna.grantclient" />
     </queries>
+    <!-- Signature permissions of the platform: not granted. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <permission android:name="org.andruna.grantowner.PRIVATE"
         android:protectionLevel="signature" />
     <application android:label="Grant owner" android:hasCode="true">

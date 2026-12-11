@@ -176,6 +176,13 @@ fn apps_reach_only_the_addresses_they_are_granted() {
     }
     let private = "org.andruna.grantowner.PRIVATE".to_string();
     assert_eq!(store.refused(CLIENT), [private]);
+    assert_eq!(
+        store.refused(OWNER),
+        [
+            "android.permission.SYSTEM_ALERT_WINDOW",
+            "android.permission.WRITE_SETTINGS"
+        ]
+    );
 
     let log = root.join("sysd.log");
     supervisor.start(OWNER).expect("start");
@@ -186,16 +193,24 @@ fn apps_reach_only_the_addresses_they_are_granted() {
         owner.iter().filter(|s| s.starts_with("ok ")).count() >= 25,
         "{owner:#?}"
     );
-    // The activity, the one it passed the photo on to, and after both.
+    // The activity (also stopped, and with its instance released), the one
+    // it passed a photo on to, which gets another as a result, and after
+    // both.
     let client = wait_for(
         &log,
         "grant-client: ",
         &[
             "activity package update.apk:PK package",
             "activity photo one.jpg:one",
+            "activity revoked denied",
+            "stopped package update.apk:PK package",
+            "released true",
+            "released package update.apk:PK package",
             "second photo one.jpg:one",
             "second package denied",
+            "second result three.jpg:three",
             "after both denied",
+            "after the result denied",
         ],
     );
     eprintln!("{owner:#?}\n{client:#?}");

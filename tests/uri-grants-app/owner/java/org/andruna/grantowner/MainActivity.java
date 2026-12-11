@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Log;
 
 import java.io.File;
@@ -35,6 +36,7 @@ public class MainActivity extends Activity {
     static final String FILES = "content://org.andruna.grantowner.files/";
     static final Uri PHOTO = Uri.parse(FILES + "photos/one.jpg");
     static final Uri OTHER = Uri.parse(FILES + "photos/two.jpg");
+    static final Uri PASSED = Uri.parse(FILES + "photos/three.jpg");
     static final Uri OUTPUT = Uri.parse(FILES + "camera/new.jpg");
     static final Uri APK = Uri.parse(FILES + "apk/update.apk");
     static final Uri KEPT = Uri.parse(FILES + "kept/list.txt");
@@ -186,6 +188,7 @@ public class MainActivity extends Activity {
         try {
             write("photos/one.jpg", "one");
             write("photos/two.jpg", "two");
+            write("photos/three.jpg", "three");
             write("camera/new.jpg", "");
             write("apk/update.apk", "PK package");
             write("kept/list.txt", "kept");
@@ -198,11 +201,37 @@ public class MainActivity extends Activity {
                     .setDataAndType(APK, "application/vnd.android.package-archive")
                     .setComponent(new ComponentName(CLIENT, CLIENT + ".ShowActivity"))
                     .addFlags(READ);
-            view.setClipData(ClipData.newRawUri(null, PHOTO));
+            ClipData clip = ClipData.newRawUri(null, PHOTO);
+            clip.addItem(new ClipData.Item(PASSED));
+            clip.addItem(new ClipData.Item(OTHER));
+            view.setClipData(clip);
             PendingIntent.getActivity(mApp, 1, view, PendingIntent.FLAG_IMMUTABLE).send();
+            // Before the activity is launched: it must not get this one.
+            mApp.revokeUriPermission(OTHER, READ);
             Log.w("GrantOwner", "grant-owner: done");
         } catch (Exception e) {
             Log.w("GrantOwner", "grant-owner: FAILED " + e, e);
+        }
+    }
+
+    /**
+     * Accesses Android gives on a settings page that Andruna does not have:
+     * requested, not held, and nothing opens.
+     */
+    private void specialAccess() {
+        check("no overlays", Settings.canDrawOverlays(this), false);
+        check("no writing of settings", Settings.System.canWrite(this), false);
+        for (String[] a : new String[][] {
+                {"android.permission.SYSTEM_ALERT_WINDOW",
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION},
+                {"android.permission.WRITE_SETTINGS",
+                        Settings.ACTION_MANAGE_WRITE_SETTINGS}}) {
+            check(a[0] + " is not held", checkSelfPermission(a[0]), -1);
+            Intent page = new Intent(a[1], Uri.parse("package:" + getPackageName()));
+            check(a[1] + " resolves to nothing",
+                    getPackageManager().resolveActivity(page, 0) == null, true);
+            check(a[1] + " does not start", thrown(() -> startActivity(page)),
+                    "ActivityNotFoundException");
         }
     }
 
@@ -210,6 +239,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         mApp = getApplicationContext();
+        specialAccess();
         mApp.bindService(service("BIND"), new ServiceConnection() {
             @Override
             public void onServiceConnected(ComponentName name, IBinder service) {

@@ -17,8 +17,11 @@ import android.util.Slog;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -40,14 +43,21 @@ public final class UriGrants {
     private static final int ADVANCED = Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
             | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION;
 
-    /** One address to grant, and the package of its provider. */
+    /** One address to grant, the package of its provider, and whose access it goes through. */
     private static final class Item {
         final String sourcePkg;
         final Uri uri;
+        final int granterUid;
+        final String granterPkg;
+        /** Less when its owner revokes it before it is given. */
+        int flags;
 
-        Item(String sourcePkg, Uri uri) {
+        Item(String sourcePkg, Uri uri, int granterUid, String granterPkg, int flags) {
             this.sourcePkg = sourcePkg;
             this.uri = uri;
+            this.granterUid = granterUid;
+            this.granterPkg = granterPkg;
+            this.flags = flags;
         }
     }
 
@@ -78,6 +88,12 @@ public final class UriGrants {
     private static final int ANYBODY = Process.LAST_APPLICATION_UID;
     /** The addresses on the clipboard and the app that put them there; its grants' owner. */
     private Needed mClip;
+    /**
+     * What {@link #needed} found and nobody received yet. On Android it is
+     * given at once; here it comes with the launch or the result, and what
+     * is revoked until then must not be given. Also the lock of both.
+     */
+    private final Set<Needed> mWaiting = Collections.newSetFromMap(new WeakHashMap<>());
 
     public UriGrants(Control control, Packages packages, File file) {
         mControl = control;
@@ -193,7 +209,13 @@ public final class UriGrants {
         }
         Needed n = new Needed(callerUid, packageOf(callerUid), targetPkg, targetUid, flags);
         collect(n, intent);
-        return n.mItems.isEmpty() ? null : n;
+        if (n.mItems.isEmpty()) {
+            return null;
+        }
+        synchronized (mWaiting) {
+            mWaiting.add(n);
+        }
+        return n;
     }
 
     private void collect(Needed n, Intent intent) {
@@ -230,13 +252,18 @@ public final class UriGrants {
             throw new SecurityException("Provider " + pi.packageName + "/" + pi.name
                     + " does not allow granting of Uri permissions (uri " + uri + ")");
         }
-        if (!holds(pi, uri, n.mGranterUid, flags) && grantOf(uri, n.mGranterUid, flags) == null) {
+        UriGrantTable.Grant from = grantOf(uri, n.mGranterUid, flags);
+        if (from == null && !holds(pi, uri, n.mGranterUid, flags)) {
             throw new SecurityException("UID " + n.mGranterUid + " does not have permission to "
                     + uri + (Manifest.permission.MANAGE_DOCUMENTS.equals(pi.readPermission)
                             ? "; you could obtain access using ACTION_OPEN_DOCUMENT or related APIs"
                             : ""));
         }
-        n.mItems.add(new Item(pi.packageName, uri));
+        // An address passed on is still reached through the access of the
+        // app it came from, also when the one that passes it on ends now.
+        boolean passedOn = from != null && from.granterPkg != null;
+        n.mItems.add(new Item(pi.packageName, uri, passedOn ? from.granterUid : n.mGranterUid,
+                passedOn ? from.granterPkg : n.mGranterPkg, flags));
     }
 
     /**
@@ -248,16 +275,18 @@ public final class UriGrants {
         if (n == null) {
             return;
         }
-        for (Item i : n.mItems) {
-            // An address passed on is still reached through the access of
-            // the app it came from.
-            UriGrantTable.Grant from = grantOf(i.uri, n.mGranterUid, n.mFlags);
-            boolean passedOn = from != null && from.granterPkg != null;
-            mTable.grant(i.sourcePkg, passedOn ? from.granterUid : n.mGranterUid,
-                    passedOn ? from.granterPkg : n.mGranterPkg, n.mTargetPkg, n.mTargetUid,
-                    address(i.uri), n.mFlags, owner, pid);
-            Slog.i(TAG, n.mTargetPkg + " is granted 0x" + Integer.toHexString(n.mFlags) + " of "
-                    + i.uri.toSafeString() + (owner == null ? "" : " with its component"));
+        synchronized (mWaiting) {
+            mWaiting.remove(n);
+            for (Item i : n.mItems) {
+                if ((i.flags & ACCESS) == 0) {
+                    continue;
+                }
+                mTable.grant(i.sourcePkg, i.granterUid, i.granterPkg, n.mTargetPkg,
+                        n.mTargetUid, address(i.uri), i.flags, owner, pid);
+                Slog.i(TAG, n.mTargetPkg + " is granted 0x" + Integer.toHexString(i.flags)
+                        + " of " + i.uri.toSafeString()
+                        + (owner == null ? "" : " with its component"));
+            }
         }
     }
 
@@ -317,7 +346,13 @@ public final class UriGrants {
 
     /** A package listener: {@code pkg} was removed or its data cleared. */
     Map<String, Integer> forgetPackage(String pkg) {
-        int n = mTable.forget(pkg);
+        int n;
+        synchronized (mWaiting) {
+            for (Needed w : mWaiting) {
+                w.mItems.removeIf(i -> pkg.equals(w.mTargetPkg) || pkg.equals(i.sourcePkg));
+            }
+            n = mTable.forget(pkg);
+        }
         return n > 0 ? Map.of("uri-grants", n) : Map.of();
     }
 
@@ -344,8 +379,20 @@ public final class UriGrants {
             Slog.w(TAG, "no provider for " + uri.toSafeString() + ": nothing revoked");
             return;
         }
-        mTable.revoke(targetPkg, callerUid, address(uri), flags,
-                holds(pi, uri, callerUid, flags));
+        boolean holds = holds(pi, uri, callerUid, flags);
+        UriGrantTable.Address below = address(uri);
+        synchronized (mWaiting) {
+            if (holds && targetPkg == null) {
+                for (Needed w : mWaiting) {
+                    for (Item i : w.mItems) {
+                        if (address(i.uri).isUnder(below)) {
+                            i.flags &= ~(flags & ACCESS);
+                        }
+                    }
+                }
+            }
+            mTable.revoke(targetPkg, callerUid, below, flags, holds);
+        }
     }
 
     /**

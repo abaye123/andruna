@@ -41,6 +41,9 @@ address and mode, with Android's lifetimes:
   clip. All end with either package or its data, and those of an activity
   or a start with its process. Persistable ones that were taken are kept in
   a file of the system server.
+- An activity gets its addresses with its launch or the result, and keeps
+  them while it is stopped or its instance is released. They are checked
+  when they are sent, and what is revoked in between is not given.
 - The granter must have the access itself and the provider must allow
   grants (`grantUriPermissions`, its patterns), else Android's
   SecurityException.
@@ -65,6 +68,7 @@ address and mode, with Android's lifetimes:
 - Apps that check `SYSTEM_ALERT_WINDOW`, `WRITE_SETTINGS` or another
   platform permission above their reach now hear that they do not hold it,
   as on a phone before the user allows it.
+  There is no page to allow the first two (docs/plan/quality-debt.md).
 - Two apps that declare the same permission with different certificates
   cannot both be installed, as on Android.
 - `uri_grants.rs` and `signature_permissions.rs` test both on the
