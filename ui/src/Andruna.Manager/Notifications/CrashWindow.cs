@@ -49,7 +49,7 @@ internal sealed class CrashPresenter(DispatcherQueue dispatcher) : ICrashPresent
 /// The crash dialog (P-23): which app stopped, why in plain language, and
 /// what the user can do: open it again, send a report (the diagnostics
 /// page's sending flow for that crash), or close. An app that ended itself
-/// at once gets the same window, which then says so (ADR 0190). From sysd's dialog
+/// at once or was not started gets the same window, which then says so (ADR 0190). From sysd's dialog
 /// queue it reports its first frame and the choice through its session.
 /// </summary>
 internal sealed class CrashWindow : Window

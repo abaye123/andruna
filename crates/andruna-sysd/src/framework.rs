@@ -1273,6 +1273,29 @@ pub enum ProcessRequest {
         pid: u32,
         cached: bool,
     },
+    /// The launch `seq` was refused (`failed`). `attached`: its process
+    /// serves the system server already and goes on; else it has nothing to
+    /// do.
+    Refused {
+        package: String,
+        seq: u64,
+        attached: bool,
+        reason: String,
+    },
+}
+
+/// What became of a launch's process ([`SystemServer::wait_attached`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attach {
+    /// It attached.
+    Attached,
+    /// It was refused, it ended, or a newer launch took its place: who saw
+    /// that has dealt with it.
+    Over,
+    /// The system server ended first.
+    ServerEnded,
+    /// Nothing happened in the time it had.
+    TimedOut,
 }
 
 /// Starts processes for background work and ends processes (the supervisor).
@@ -1293,6 +1316,8 @@ struct State {
     closed: bool,
     /// The sequence number of each package's last launch.
     launched: HashMap<String, u64>,
+    /// The launch of each package's last process that attached.
+    attached: HashMap<String, u64>,
     resumed: HashMap<String, Resumed>,
     failed: HashMap<String, String>,
     /// When a window of each package first finished drawing (since its
@@ -1629,6 +1654,7 @@ impl SystemServer {
             }
             Reply::Attached { package, pid, seq } => {
                 crate::info!("app_attached", package = package, pid = pid, seq = seq);
+                s.attached.insert(package, seq);
             }
             Reply::Created { package, pid, seq } => {
                 crate::info!(
@@ -1661,7 +1687,20 @@ impl SystemServer {
             }
             Reply::Failed { package, reason } => {
                 crate::warn!("launch_failed", package = package, reason = reason);
+                // Not for a process no launch was for (`failed android`).
+                let refused = s.launched.get(&package).map(|seq| ProcessRequest::Refused {
+                    package: package.clone(),
+                    seq: *seq,
+                    attached: s.attached.get(&package) == Some(seq),
+                    reason: reason.clone(),
+                });
                 s.failed.insert(package, reason);
+                if let Some(r) = refused {
+                    drop(s);
+                    self.changed.notify_all();
+                    self.process_request(r);
+                    return;
+                }
             }
             Reply::Media(m) => {
                 drop(s);
@@ -1850,6 +1889,36 @@ impl SystemServer {
         }
         drop(s);
         self.changed.notify_all();
+    }
+
+    /// Waits until the process of `package`'s launch `seq` attached or
+    /// cannot any more, at most `limit`. Time the PC sleeps does not count.
+    pub fn wait_attached(&self, package: &str, seq: u64, limit: Duration) -> Attach {
+        const SLICE: Duration = Duration::from_secs(1);
+        let mut left = limit;
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if s.attached.get(package) == Some(&seq) {
+                return Attach::Attached;
+            }
+            if s.launched.get(package) != Some(&seq) || s.failed.contains_key(package) {
+                return Attach::Over;
+            }
+            if s.closed {
+                return Attach::ServerEnded;
+            }
+            if left.is_zero() {
+                return Attach::TimedOut;
+            }
+            let slice = left.min(SLICE);
+            let t = Instant::now();
+            s = self
+                .changed
+                .wait_timeout(s, slice)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            left -= t.elapsed().min(slice);
+        }
     }
 
     /// The process ended: nothing more will arrive.
@@ -3180,11 +3249,63 @@ mod tests {
             s.wait_resumed("com.example.app", Duration::from_secs(1))
                 .is_ok()
         );
+        s.launch(4, "com.example.d", 10_002, None, false).unwrap();
         s.closed();
+        assert_eq!(
+            s.wait_attached("com.example.d", 4, Duration::from_secs(60)),
+            Attach::ServerEnded
+        );
         assert!(
             s.wait_resumed("com.example.c", Duration::from_secs(5))
                 .is_err()
         );
-        assert!(s.launch(4, "com.example.c", 1, None, false).is_err());
+        assert!(s.launch(5, "com.example.c", 1, None, false).is_err());
+    }
+
+    /// What becomes of a launch's process, and the refusals passed on:
+    /// with whether its process attached before, and none without a launch.
+    #[test]
+    fn refused_launches_are_passed_on() {
+        let (_r, w) = io::pipe().unwrap();
+        let s = SystemServer::new(
+            File::from(std::os::windows::io::OwnedHandle::from(w)),
+            Arc::new(|_: &str, _: &[(String, u64)]| {}),
+        )
+        .unwrap();
+        let refused = Arc::new(Mutex::new(Vec::new()));
+        let sink = refused.clone();
+        s.set_process_handler(Box::new(move |r| sink.lock().unwrap().push(r)));
+        let app = "com.example.app";
+        let soon = Duration::from_millis(10);
+        s.launch(1, app, 10_001, None, false).unwrap();
+        assert_eq!(s.wait_attached(app, 1, soon), Attach::TimedOut);
+        s.on_line("@andruna failed com.example.app the package cannot be read");
+        assert_eq!(s.wait_attached(app, 1, soon), Attach::Over);
+        // The next one, for background work; it gets a window later.
+        s.launch(2, app, 10_001, None, true).unwrap();
+        assert_eq!(s.wait_attached(app, 1, soon), Attach::Over);
+        assert_eq!(s.wait_attached(app, 2, soon), Attach::TimedOut);
+        s.on_line("@andruna attached com.example.app 9 2");
+        assert_eq!(s.wait_attached(app, 2, soon), Attach::Attached);
+        s.window_opened(app, 9, None).unwrap();
+        s.on_line("@andruna failed com.example.app it has no launcher activity");
+        s.on_line("@andruna failed android attach without a matching launch (seq 9)");
+        // One that ended has been dealt with.
+        s.launch(3, app, 10_001, None, false).unwrap();
+        s.app_ended(app, 3, "killed");
+        assert_eq!(s.wait_attached(app, 3, soon), Attach::Over);
+        let refusal = |seq, attached, reason: &str| ProcessRequest::Refused {
+            package: app.into(),
+            seq,
+            attached,
+            reason: reason.into(),
+        };
+        assert_eq!(
+            *refused.lock().unwrap(),
+            [
+                refusal(1, false, "the package cannot be read"),
+                refusal(2, true, "it has no launcher activity"),
+            ]
+        );
     }
 }

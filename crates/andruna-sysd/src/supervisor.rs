@@ -45,6 +45,8 @@ use crate::sys::{self, Job};
 use crate::wm::{TaskSpec, WindowManager};
 use crate::{Layout, diagnostics, error, info, warn};
 
+mod failed_start;
+
 /// The id of a child input channel without a window: the compositor counts
 /// from 1.
 const NO_CHILD_INPUT: u64 = 0;
@@ -83,6 +85,8 @@ const LINK_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct Failure {
     pub code: ErrorCode,
     pub message: String,
+    /// The app's window opened for the start, and closed when it failed.
+    pub window_shown: bool,
 }
 
 impl Failure {
@@ -90,6 +94,7 @@ impl Failure {
         Self {
             code,
             message: message.into(),
+            window_shown: false,
         }
     }
 }
@@ -714,12 +719,18 @@ impl Supervisor {
                             error = e.message
                         );
                         sup.tell_start_failed(&package, &e);
+                        if e.window_shown {
+                            // The caller is an app: nobody else tells the
+                            // user, who saw the window open.
+                            sup.tell_not_opened(&package, &e.message, None);
+                        }
                     }
                 });
         }));
         let me = Arc::downgrade(self);
         server.set_process_handler(Box::new(move |r| {
             let me = me.clone();
+            let mut windowed = false;
             // Marked at once: a start asked for after this line waits for
             // the process to end instead of finding it running.
             let ending = match &r {
@@ -739,6 +750,14 @@ impl Supervisor {
                         s.set_cached(package, *pid, *cached);
                     }
                     return;
+                }
+                framework::ProcessRequest::Refused { package, .. } => {
+                    // Asked in the order of the lines: the system server
+                    // may close the window with its next one.
+                    windowed = me
+                        .upgrade()
+                        .is_some_and(|s| !s.windows.windows_of(package).is_empty());
+                    None
                 }
                 framework::ProcessRequest::Start { .. } => None,
             };
@@ -765,6 +784,12 @@ impl Supervisor {
                                 h.stop(STOP_GRACE, StopCause::Requested);
                             }
                         }
+                        framework::ProcessRequest::Refused {
+                            package,
+                            seq,
+                            attached,
+                            reason,
+                        } => sup.start_refused(&package, seq, attached, windowed, &reason),
                         framework::ProcessRequest::State { .. } => {}
                     }
                 });
@@ -2619,6 +2644,7 @@ impl Supervisor {
             self.windows.close(window);
             return None;
         }
+        self.watch_attach(&server, package, h.start_seq());
         info!(
             "window_given",
             package = package,
@@ -2869,6 +2895,8 @@ impl Supervisor {
                     b.insert(pkg.name.clone(), *pid);
                 } else {
                     b.remove(&pkg.name);
+                    drop(b);
+                    self.watch_attach(&server, &pkg.name, seq);
                 }
             }
         }
@@ -3008,7 +3036,10 @@ impl Supervisor {
                     self.windows.close(t.window);
                 }
                 error!("host_start_failed", package = package, error = e);
-                return Err(Failure::new(ErrorCode::HostStartFailed, e.to_string()));
+                return Err(Failure {
+                    window_shown: task.is_some(),
+                    ..Failure::new(ErrorCode::HostStartFailed, e.to_string())
+                });
             }
         };
         if !background {
@@ -3145,6 +3176,7 @@ impl Supervisor {
                     exit_code: r.exit_code,
                     reason: c.summary.clone(),
                     closed: false,
+                    not_opened: false,
                     details: self.details(&r),
                 }),
                 crate::dialogs::CRASH_TTL,
@@ -3173,6 +3205,7 @@ impl Supervisor {
                         exit_code: r.exit_code,
                         reason: exits::closed_text(end, r.run_time, shown),
                         closed: true,
+                        not_opened: false,
                         details: self.details(&r),
                     }),
                     crate::dialogs::CRASH_TTL,

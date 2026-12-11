@@ -1107,6 +1107,12 @@
   <data name="ClosedExplanation" xml:space="preserve">
     <value>The app ended itself and didn't report an error. It may need something this PC doesn't have, or something Andruna doesn't support yet.</value>
   </data>
+  <data name="NotOpenedTitle" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; didn't open</value>
+  </data>
+  <data name="NotOpenedExplanation" xml:space="preserve">
+    <value>Andruna couldn't start the app, so its window was closed. Try opening it again.</value>
+  </data>
   <data name="CrashReopen" xml:space="preserve">
     <value>Open again</value>
   </data>

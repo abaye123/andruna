@@ -39,6 +39,17 @@ that before it ends the process lost its exception, and was reported as
   buttons, the report included. It does not say that the app crashed. The
   dialog message carries this as a trailing flag, written only when set, so
   older payloads are unchanged.
+- **An app that did not open is explained** (2026-12-11). The task window
+  opens with the splash before the app runs. When the system server then
+  refuses the launch, ends, or does not see the process attach within 60 s
+  (Android gives 10 s; time the PC sleeps does not count), sysd closes the
+  window, ends the process, which has nothing to do, and the same window
+  of the manager says that the app did not open, with the same buttons. The
+  internal reason goes only into the report. The same is said when a start
+  asked for by another app fails after the window opened; a start by the
+  user is answered by who asked for it (`andruna-launch`). A process
+  without a window ends without a word. The message carries one more
+  trailing flag, written only when set.
 - **A report can be diagnosed.** The dialog message carries, apart from
   the reason it shows, details for a report: the app's version, ABI, target
   SDK and splits; the whole exception with every cause (outer frames beyond
