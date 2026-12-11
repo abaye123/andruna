@@ -3225,11 +3225,8 @@ impl Supervisor {
             info!("permissions_once_ended", package = r.package);
             self.announce_package(&r.package);
         }
-        self.exits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(r.package.clone(), r);
-        self.exited.notify_all();
+        // Before the end is recorded: who waits for it then sees the count
+        // without this process.
         if counts_as_activity(&h.package) {
             // It is not among the hosts any more, so it cannot become
             // cached after this.
@@ -3243,6 +3240,11 @@ impl Supervisor {
             }
             self.activity.host_exited();
         }
+        self.exits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(r.package.clone(), r);
+        self.exited.notify_all();
     }
 
     /// What a report about the end `r` has beside its reason: the app's
