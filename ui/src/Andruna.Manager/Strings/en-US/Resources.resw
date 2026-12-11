@@ -1484,6 +1484,18 @@
   <data name="AppSectionInstaller" xml:space="preserve">
     <value>Install source</value>
   </data>
+  <data name="LibraryRunsInBackground" xml:space="preserve">
+    <value>Running in the background</value>
+  </data>
+  <data name="AppBackgroundDescription" xml:space="preserve">
+    <value>The app has no open window and goes on working, for example playing music. Stop ends it until you open it again.</value>
+  </data>
+  <data name="AppStopButton" xml:space="preserve">
+    <value>Stop</value>
+  </data>
+  <data name="AppStopFailedTitle" xml:space="preserve">
+    <value>The app was not stopped</value>
+  </data>
   <data name="AppSectionLinks" xml:space="preserve">
     <value>Links</value>
   </data>

@@ -339,17 +339,22 @@ public final class WindowSession extends UnsupportedIWindowSession
      * The window's input channel: for the activity's window the task
      * window's InputChannel from sysd's compositor (ADR 0086), for another
      * window (a dialog, a popup) one of its own that the compositor routes
-     * that window's input to (ADR 0108). Without a task window, or when
-     * sysd cannot give one, a channel pair whose other end stays here (no
-     * input arrives), as before.
+     * that window's input to (ADR 0108). Without a task window (it closed
+     * while the app was starting) sysd gives one whose other end is closed,
+     * as Android's is for a window that was removed. A channel pair made here
+     * can only go to this process: a descriptor that another process gets has
+     * to be a Windows handle.
      */
     private void inputChannel(State s, TaskWindows.Window w, WindowManager.LayoutParams attrs,
             InputChannel out) {
         String name = s.title != null ? String.valueOf(s.title) : "window";
         boolean main = attrs == null
                 || attrs.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
-        if (w != null && !main) {
-            long[] channel = mWindows.requestChildInput(w.packageName, INPUT_CHANNEL_WAIT_MS);
+        String pkg = w != null ? w.packageName : s.packageName;
+        boolean ask = pkg != null
+                && (w != null || Binder.getCallingPid() != android.os.Process.myPid());
+        if (ask && !main) {
+            long[] channel = mWindows.requestChildInput(pkg, INPUT_CHANNEL_WAIT_MS);
             if (channel != null) {
                 try {
                     InputChannel ch = InputChannels.fromHandle(name, channel[1], null);
@@ -362,11 +367,11 @@ public final class WindowSession extends UnsupportedIWindowSession
                     return;
                 } catch (Throwable e) {
                     Slog.w(TAG, "cannot make an InputChannel of sysd's pipe", e);
-                    mWindows.removeChildInput(w.packageName, channel[0]);
+                    mWindows.removeChildInput(pkg, channel[0]);
                 }
             }
-        } else if (w != null) {
-            long handle = mWindows.requestInputChannel(w.packageName, INPUT_CHANNEL_WAIT_MS);
+        } else if (ask) {
+            long handle = mWindows.requestInputChannel(pkg, INPUT_CHANNEL_WAIT_MS);
             if (handle > 0) {
                 try {
                     InputChannel ch = InputChannels.fromHandle(name, handle, null);

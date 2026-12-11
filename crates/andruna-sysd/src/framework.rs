@@ -103,9 +103,13 @@
 //! @andruna child-input-remove <package> <id>          that window is gone
 //! @andruna start <package> <activity>                 an activity was started in a package without a
 //!                                                     window: start its process (ADR 0104, ADR 0187)
-//! @andruna kill-process <package> <pid> <idle|package-changed>
-//!                                                     end that process (ADR 0187): background work
-//!                                                     ended, or its enabled state changed
+//! @andruna kill-process <package> <pid> <idle|memory|package-changed>
+//!                                                     end that process (ADR 0187): nobody needs it,
+//!                                                     the PC is short of memory, or its enabled
+//!                                                     state changed
+//! @andruna process-state <package> <pid> <used|cached> <state>
+//!                                                     how important the process is now: cached when
+//!                                                     nobody needs it, with Android's PROCESS_STATE_*
 //! @andruna focus <package> <task>                     an activity was started in a package whose window
 //!                                                     is open: bring it forward (ADR 0187)
 //! @andruna task-to-back <package> <task>              minimize the package's task window (ADR 0187)
@@ -147,7 +151,7 @@
 //! activities follow it (resumed, paused, stopped). After `close-request`
 //! the system server has the activities destroyed and answers with
 //! `task-empty` (after 2 s at the latest); sysd, which hid the window,
-//! then ends the process.
+//! then closes it. The process goes on for what it runs, or is cached.
 //!
 //! Every start of an activity is decided by the system server (ADR 0187):
 //! sysd passes on what the user opened and what was clicked, and starts a
@@ -295,6 +299,13 @@ pub enum Reply {
         package: String,
         pid: u32,
         reason: String,
+    },
+    /// `process-state <package> <pid> <used|cached> <state>`.
+    ProcessState {
+        package: String,
+        pid: u32,
+        cached: bool,
+        state: i32,
     },
     /// What a package's media session shows in Windows' media controls
     /// (ADR 0133).
@@ -847,6 +858,25 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 reason: reason.to_string(),
             }
         }
+        "process-state" => {
+            let package = w.next()?;
+            let pid = w.next()?.parse().ok()?;
+            let cached = match w.next()? {
+                "cached" => true,
+                "used" => false,
+                _ => return None,
+            };
+            let state = w.next()?.parse().ok()?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            Reply::ProcessState {
+                package: package.to_string(),
+                pid,
+                cached,
+                state,
+            }
+        }
         "configured" => Reply::Configured {
             package: w.next()?.to_string(),
             component: w.next()?.to_string(),
@@ -969,10 +999,11 @@ pub fn package_signers_line(package: &str, signers: &[String]) -> String {
 /// (`start-process`).
 pub const BACKGROUND_REASONS: [&str; 4] = ["broadcast", "service", "job", "provider"];
 
-/// Why the system server may end a process (`kill-process`): its background
-/// work is done, or its package was enabled or disabled, in whole or in
-/// part, without `DONT_KILL_APP`.
-pub const KILL_REASONS: [&str; 2] = ["idle", "package-changed"];
+/// Why the system server may end a process (`kill-process`): nobody needs
+/// it and it is one too many or was not used for long, the PC is short of
+/// memory, or its package was enabled or disabled, in whole or in part,
+/// without `DONT_KILL_APP`.
+pub const KILL_REASONS: [&str; 3] = ["idle", "memory", "package-changed"];
 
 /// The control line announcing a launch. A background launch (a process
 /// for a broadcast, a service, a job or a content provider) has no activity
@@ -999,6 +1030,12 @@ pub fn window_opened_line(package: &str, pid: u32, activity: Option<&str>) -> St
         "window-opened {package} {pid} {}\n",
         activity.unwrap_or("-")
     )
+}
+
+/// The control line saying that the PC is short of memory (`memory low`)
+/// or has enough again (`memory normal`).
+pub fn memory_line(low: bool) -> String {
+    format!("memory {}\n", if low { "low" } else { "normal" })
 }
 
 /// The control line answering a `start-process` or `start` that sysd
@@ -1222,8 +1259,20 @@ pub type StartHandler = Box<dyn Fn(&str, &str) + Send + Sync>;
 /// (broadcasts, services, jobs), or ended ([`KILL_REASONS`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProcessRequest {
-    Start { package: String, reason: String },
-    Kill { package: String, pid: u32 },
+    Start {
+        package: String,
+        reason: String,
+    },
+    Kill {
+        package: String,
+        pid: u32,
+    },
+    /// Nobody needs the process now (`cached`), or somebody does.
+    State {
+        package: String,
+        pid: u32,
+        cached: bool,
+    },
 }
 
 /// Starts processes for background work and ends processes (the supervisor).
@@ -1689,6 +1738,27 @@ impl SystemServer {
                 self.process_request(ProcessRequest::Kill { package, pid });
                 return;
             }
+            Reply::ProcessState {
+                package,
+                pid,
+                cached,
+                state,
+            } => {
+                drop(s);
+                crate::info!(
+                    "process_state",
+                    package = package,
+                    pid = pid,
+                    cached = cached,
+                    state = state
+                );
+                self.process_request(ProcessRequest::State {
+                    package,
+                    pid,
+                    cached,
+                });
+                return;
+            }
             Reply::PackageReset { package, dropped } => {
                 crate::info!("package_reset", package = package, dropped = dropped);
                 s.reset.insert(package, dropped);
@@ -2058,6 +2128,11 @@ impl SystemServer {
     pub fn window_opened(&self, package: &str, pid: u32, activity: Option<&str>) -> io::Result<()> {
         self.begin_launch(package, None);
         self.send(&window_opened_line(package, pid, activity))
+    }
+
+    /// Tells the activity manager whether the PC is short of memory.
+    pub fn memory(&self, low: bool) -> io::Result<()> {
+        self.send(&memory_line(low))
     }
 
     /// Tells the window service about the package's task window (after
@@ -2482,6 +2557,18 @@ mod tests {
             })
         );
         assert!(parse_reply("@andruna kill-process a.b 7 package-changed").is_some());
+        assert!(parse_reply("@andruna kill-process a.b 7 memory").is_some());
+        assert_eq!(
+            parse_reply("@andruna process-state org.example.app 7 cached 19"),
+            Some(Reply::ProcessState {
+                package: "org.example.app".into(),
+                pid: 7,
+                cached: true,
+                state: 19,
+            })
+        );
+        assert_eq!(memory_line(true), "memory low\n");
+        assert_eq!(memory_line(false), "memory normal\n");
         for bad in [
             "@andruna start-process org.example.app",
             "@andruna start-process org.example.app activity",
@@ -2494,6 +2581,8 @@ mod tests {
             "@andruna kill-process ..\\x 7 idle",
             "@andruna kill-process a.b 7 idle extra",
             "@andruna stop-process org.example.app 7",
+            "@andruna process-state org.example.app 7 idle 19",
+            "@andruna process-state ..\\x 7 used 2",
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
         }

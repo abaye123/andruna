@@ -741,19 +741,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   InputChannels with hit testing and focus in the compositor, the dim in
   the compositor's layer tree with the window animations.
   (p3-window-features)
-- **Background processes** - sysd starts an app's process without a
-  window for a broadcast to a manifest receiver (`start-process`, ADR
-  0104 amendment); the system server stops it 30 s after its last
-  receiver ends unless it runs a service, instead of keeping it cached
-  by Android's LRU and memory rules. A process whose last activity
-  finished loses its window and is treated the same way. With
-  `window_owner=sysd` opening the app while such a process runs stops it
-  and starts a new one with the window, so what ran in it ends. Of the
-  broadcast options only "replace pending" and "most recent" are used, not
-  the merged policy or the foreground queue. Proper: a cached process state
-  with memory pressure from sysd; the sysd-owned window path goes away.
-  (Broadcasts, BackgroundProcesses,
-  crates/andruna-sysd/src/supervisor.rs)
+- **Broadcast options** - of a broadcast's options only "replace pending"
+  and "most recent" are used, not the merged policy or the foreground
+  queue. With `window_owner=sysd` opening an app that runs without a window
+  stops its process and starts a new one, so what ran in it ends. Proper:
+  the merged policy in BroadcastQueues; the sysd-owned window path goes
+  away. (Broadcasts, crates/andruna-sysd/src/supervisor.rs)
 - **Alarms only while the system server runs** - no wakeup of a sleeping
   PC, no persistence across a sysd restart (sysd also stops 45 s after
   the last app, ADR 0132), no doze quotas; an alarm is delivered at the
@@ -943,19 +936,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   manager's app page, through sysd to the system server, and a refused
   launch that ends the process and tells the user why.
   (EnabledSettings, ADR 0187 stage 5)
-- **App services without process priorities** - apps start and bind
-  their own and other packages' exported services (the service's
-  process started through sysd without a window when it does not run,
-  ADR 0104 amendment), and pending intents start services; but isolated
-  instances (`instanceName`) answer 0, counted as
-  `activity.bindServiceInstance.instanceName`; bind flags other than
-  `BIND_AUTO_CREATE` have no effect (no process priorities); a
-  foreground service is an ordinary started one; Android's background
-  start restrictions (`startService` from an app in the background,
-  API 26) are not applied. Proper:
-  process states from the services' clients, isolated service
-  processes, the background start rules. (AppServices,
-  p6-services-missing-calls)
+- **Isolated services** - isolated instances (`instanceName`,
+  `isolatedProcess`) answer 0, counted as
+  `activity.bindServiceInstance.instanceName`. Proper: stage 10 of
+  [activity-process-model.md](activity-process-model.md). (AppServices)
+- **Background start rules, the rest** - `startService` by an app that was
+  in the background for a minute throws (API 26, ADR 0187 stage 8). Not
+  applied: the limits on `startForegroundService` from the background (API
+  31), the permission each foreground service type needs (API 34) and its
+  time limits (API 35). Two cases are more open than a device's: an app in
+  its first background minute may start the services of another app that is
+  idle, and a service started through a pending intent is not checked.
+  Proper: ServiceRules with the caller's state for each of them.
+  (AppServices, ActivityManagerService.refusedInBackground)
+- **A visible window without the focus counts as the top one** - its
+  process is ranked TOP instead of one step lower; neither is ever ended.
+  Proper: the focused window from sysd's `window-state`.
+  (ActivityManagerService.processFacts)
 - **Shared storage in the app's own data** - the primary volume is
   mounted, but each app's `/sdcard` (with the standard directories) is a
   directory of its own data: other apps, Windows and the media store do
@@ -1383,11 +1380,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   there. (p4-clear-data-followups)
 - **Window reference image** - one reference screenshot with a tolerant
   comparison. Proper: per-DPI references and a pixel-diff policy.
-- **Memory threshold** - `ActivityManagerService.getMemoryInfo` reports
-  a sixteenth of physical memory as `threshold` (and `lowMemory` below
-  it), since no low memory killer level exists. Proper: a threshold from
-  Windows' memory resource notifications (low-memory state) through
-  sysd. (p6-waze-next)
 - **Test directories outside the profile ledger's sweep** - tests that make
   AppContainer profiles take their data directory from
   `appcontainer::ledger::test_data_dir` (`%TEMP%\andruna-t\<pid>-<start>`,

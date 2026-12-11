@@ -17,11 +17,13 @@ import android.widget.TextView;
  * Uses the other apps of this directory, a key for each step: S starts and
  * binds the counting service, E sends an event to the slow app and then to
  * the service's, B binds the slow app's service, Q asks the service for its
- * process and count. What comes of it is reported ("proc: client ...").
+ * process and count, C asks the player for its count and R has it start its
+ * service. What comes of it is reported ("proc: client ...").
  */
 public class MainActivity extends Activity {
     private static final String SERVICE = "org.andruna.procservice";
     private static final String SLOW = "org.andruna.procslow";
+    private static final String PLAYER = "org.andruna.procplayer";
 
     private IBinder mService;
 
@@ -86,6 +88,11 @@ public class MainActivity extends Activity {
                 sendBroadcast(to(SLOW, "EventReceiver").putExtra("name", "one"));
                 sendBroadcast(to(SERVICE, "EventReceiver").putExtra("name", "one"));
                 report("sent");
+                return true;
+            case KeyEvent.KEYCODE_C:
+            case KeyEvent.KEYCODE_R:
+                sendBroadcast(to(PLAYER, "EventReceiver")
+                        .putExtra("name", code == KeyEvent.KEYCODE_R ? "start" : "count"));
                 return true;
             case KeyEvent.KEYCODE_B:
                 report("bind idle " + bindService(to(SLOW, "IdleService"),

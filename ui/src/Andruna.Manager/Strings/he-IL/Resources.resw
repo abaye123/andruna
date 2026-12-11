@@ -1470,6 +1470,18 @@
   <data name="AppSectionInstaller" xml:space="preserve">
     <value>מקור ההתקנה</value>
   </data>
+  <data name="LibraryRunsInBackground" xml:space="preserve">
+    <value>פועלת ברקע</value>
+  </data>
+  <data name="AppBackgroundDescription" xml:space="preserve">
+    <value>לאפליקציה אין חלון פתוח והיא ממשיכה לעבוד, למשל משמיעה מוזיקה. עצירה מסיימת אותה עד שתפתחו אותה שוב.</value>
+  </data>
+  <data name="AppStopButton" xml:space="preserve">
+    <value>עצירה</value>
+  </data>
+  <data name="AppStopFailedTitle" xml:space="preserve">
+    <value>האפליקציה לא נעצרה</value>
+  </data>
   <data name="AppSectionLinks" xml:space="preserve">
     <value>קישורים</value>
   </data>

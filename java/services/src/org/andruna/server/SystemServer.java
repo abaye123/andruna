@@ -188,6 +188,11 @@ public final class SystemServer {
             public void onWindowOpened(String packageName, int pid, String activity) {
                 atm.inOrder(() -> am.windowOpened(packageName, pid, activity));
             }
+
+            @Override
+            public void onLowMemory(boolean low) {
+                am.states().lowMemory(low);
+            }
         });
         control.addRemovalListener(pkg -> java.util.Map.of("exits", exits.forgetPackage(pkg)));
         // ACTION_PACKAGE_CHANGED, and the end of a changed package's process.
@@ -247,6 +252,9 @@ public final class SystemServer {
         whenRegistered.add(() -> connectivity.setBroadcaster(am::sendConnectivityBroadcast));
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
+        // What the user hears does not end.
+        am.setAudible(audio::playing);
+        audio.setPlayerListener(am.states()::changed);
         // Windows' languages changed: running apps follow (ADR 0139).
         android.os.Handler main = new android.os.Handler(Looper.getMainLooper());
         control.setLocalesListener(tags -> main.post(() -> {

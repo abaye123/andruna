@@ -54,3 +54,10 @@ to onResume instead of about 5 to 7 s with the system server's start).
   server, servicemanager and andruna_inputd, and a new sysd starts the app
   again), `crates/andruna-launch/tests/launch.rs`
   `starts_sysd_again_after_it_stopped_when_idle` (the launcher path).
+
+## Amendment, 2026-12-11 (ADR 0187, stage 8)
+A process outlives its window now. One that nobody needs (the system
+server calls it cached) does not count as activity either: with only such
+processes left sysd stops after its 45 s and takes them along. An app that
+works without a window, as a player with a foreground service, keeps sysd
+running.

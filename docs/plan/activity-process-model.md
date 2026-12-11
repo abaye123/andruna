@@ -290,7 +290,7 @@ Android's desktop windowing keeps visible tasks resumed too.
 ### Closing
 
 The user closes the window; sysd sends `close-request`. The system server
-removes the window's tasks (pause, stop, destroy, at most 2 s in all) and
+removes the window's tasks (pause, stop, destroy, until sysd's limit) and
 answers `task-empty`. sysd closes the window. The window hides at once, so
 a slow app does not look stuck. Without an answer in 3 s sysd closes the
 window and stops the process as today; it always closes when the system
@@ -937,6 +937,45 @@ Findings and corrections:
 - Debts closed: "Background processes", "App services without process
   priorities" except isolated services, and "Memory threshold".
 
+**Built.** Findings and corrections:
+
+- **Three classes instead of one record used by everybody.** `ProcessRecord`
+  holds what belongs to a process; `ProcessRanking` is the table of states,
+  the cache and the low memory steps without a clock or a thread
+  (`ProcessRankingTest`); `ProcessStates` runs it after each change and tells
+  the processes, the services and sysd.
+- **The state is asked anew where it decides something.** Before a process
+  ends and before a background start is refused, the facts are read again: a
+  broadcast may have reached it since it was ranked.
+- **Closing a window keeps the process**, whatever the system server ranks
+  it: it is cached unless something runs in it. The exit record of a closed
+  app therefore comes later, with the reason for which the cache ended it.
+  An app that does not answer the close is still ended: the system server
+  used to report its window as empty after 2 s all the same, which kept a
+  hung process for the next start. Now it says nothing, and sysd ends the
+  process after its 3 s.
+- **Low memory.** Windows' own signal comes only with some 64 MB left, far
+  too late. sysd looks at the free memory every few seconds too: low below a
+  sixteenth of the PC's memory, normal again above a twelfth
+  (`memory.rs`). `getMemoryInfo` names the same threshold. Tests give the
+  signal through `Supervisor::set_low_memory`, not through a setting.
+- **`TRIM_MEMORY_UI_HIDDEN` is told once and is no level that holds**: the
+  lower `RUNNING_LOW` is news after it.
+- **A caller that is not idle may start a service of an app that is**: the
+  sender of a chain of intents had just closed its window, which no device
+  would refuse within a minute. See the debt "Background start rules, the
+  rest".
+- **The manager** says "Running in the background" for an app that works
+  without a window, in the library and on the app's page, with a Stop button
+  there (`ListRunningApps`, `StopApp`). Cached ones are not shown: they do
+  nothing and end by themselves.
+- **Measured** on the development PC (debug build, small test apps): a kept
+  app opens again in 0.19 s, a new process takes 1.0 to 2.4 s to the first
+  frame. A kept process holds about 195 MiB of private commit: 395 MiB for
+  two, 790 MiB for four. Four and ten minutes stay as planned, as low
+  memory ends them earlier. With `window_owner=sysd` a kept process is
+  replaced, and the app opens in 1.0 s.
+
 ### Stage 9: Several task windows per package
 
 - `MULTIPLE_TASK`, `documentLaunchMode`, other affinities and
@@ -963,8 +1002,8 @@ Each stage edits the entries it closes in
 | --- | --- | --- |
 | Started services and activity stacks (later "Activity stacks started at once"; closed) | 1, 3 | Other tasks of a package share its window until 9 |
 | Starting activities | 1, 3, 4 | |
-| Background processes | 6, 7, 8 | Broadcast options beyond the two named in 7 |
-| App services without process priorities | 7, 8 | Isolated instances, to 10 |
+| Background processes (closed; the rest is "Broadcast options") | 6, 7, 8 | Broadcast options beyond the two named in 7 |
+| App services without process priorities (closed; "Isolated services" and "Background start rules, the rest") | 7, 8 | Isolated instances, to 10 |
 | Process exit records (closed) | 5 | |
 | Component state changes without `DONT_KILL_APP` (closed) | 5 | Ending a running component disabled with the flag; enabling an app that disabled itself |
 | Requested orientation not applied (closed) | 2b | |

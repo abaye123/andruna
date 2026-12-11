@@ -26,6 +26,7 @@ apps = [
     "microg_default",
     "package_reset",
     "process",
+    "process_states",
     "server",
     "servicemanager",
     "special_access",

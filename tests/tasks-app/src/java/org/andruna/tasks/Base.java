@@ -28,6 +28,7 @@ abstract class Base extends Activity {
     private static int sCreated;
     /** The home screen that stopped last. */
     private static Base sStopped;
+    private static boolean sSlowDestroy;
 
     private String mName;
 
@@ -143,6 +144,9 @@ abstract class Base extends Activity {
     @Override
     protected void onDestroy() {
         report("destroy finishing=" + isFinishing());
+        if (sSlowDestroy) {
+            SystemClock.sleep(2000);
+        }
         super.onDestroy();
     }
 
@@ -292,6 +296,11 @@ abstract class Base extends Activity {
             case KeyEvent.KEYCODE_J:
                 getSystemService(ActivityManager.class).getAppTasks().get(0)
                         .finishAndRemoveTask();
+                return true;
+            case KeyEvent.KEYCODE_1:
+                // Its window closes before its last activity is destroyed.
+                sSlowDestroy = true;
+                report("slow to destroy");
                 return true;
             case KeyEvent.KEYCODE_R:
                 report("root " + isTaskRoot() + " task " + (getTaskId() > 0));

@@ -466,6 +466,31 @@ public final class AudioService extends Binder {
         }
     }
 
+    /** Runs after a player started or stopped. */
+    private volatile Runnable mPlayerListener = () -> {};
+
+    void setPlayerListener(Runnable listener) {
+        mPlayerListener = listener;
+    }
+
+    /** The uids of the apps that play something now. */
+    Set<Integer> playing() {
+        Set<Integer> active;
+        synchronized (mActivePlayers) {
+            active = new HashSet<>(mActivePlayers);
+        }
+        Set<Integer> uids = new HashSet<>();
+        synchronized (mPlayers) {
+            for (int piid : active) {
+                Player p = mPlayers.get(piid);
+                if (p != null) {
+                    uids.add(p.uid);
+                }
+            }
+        }
+        return uids;
+    }
+
     /** playerEvent(piid, event, eventValues), one-way. */
     public void playerEvent(Parcel data, Parcel reply) {
         int piid = data.readInt();
@@ -477,6 +502,7 @@ public final class AudioService extends Binder {
                 mActivePlayers.remove(piid);
             }
         }
+        mPlayerListener.run();
     }
 
     /** releasePlayer(piid), one-way. */
@@ -488,6 +514,7 @@ public final class AudioService extends Binder {
         synchronized (mPlayers) {
             mPlayers.remove(piid);
         }
+        mPlayerListener.run();
     }
 
     public void playerSessionId(Parcel data, Parcel reply) {}  // one-way

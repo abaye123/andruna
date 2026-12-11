@@ -1,10 +1,8 @@
 package org.andruna.server;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.function.IntPredicate;
+import java.util.Map;
 
 /**
  * Which processes use which content providers, as the app processes count
@@ -23,7 +21,6 @@ final class ProviderConnections {
         final Object token;
         private int stable;
         private int unstable;
-        private boolean dead;
 
         private Use(int client, int host, Object provider, Object token) {
             this.client = client;
@@ -85,29 +82,17 @@ final class ProviderConnections {
     }
 
     /**
-     * Whether a process that has work of its own ({@code working}) uses a
-     * provider of {@code host}, itself or through the provider of another
-     * process. Two idle processes that use each other hold neither.
+     * Each use is a client of the provider's process, as a binding is of a
+     * service's: the process is needed as long as the client is, also
+     * through the provider of another process, and two idle processes that
+     * use each other hold neither ({@link ProcessRanking}).
      */
-    boolean inUse(int host, IntPredicate working) {
-        List<Use> uses;
-        synchronized (this) {
-            uses = new ArrayList<>(mUses);
-        }
-        Set<Integer> seen = new HashSet<>();
-        seen.add(host);
-        List<Integer> next = new ArrayList<>(seen);
-        while (!next.isEmpty()) {
-            int h = next.remove(next.size() - 1);
-            for (Use u : uses) {
-                if (u.host == h && seen.add(u.client)) {
-                    if (working.test(u.client)) {
-                        return true;
-                    }
-                    next.add(u.client);
-                }
+    synchronized void addFacts(Map<Integer, ProcessRanking.Facts> facts) {
+        for (Use u : mUses) {
+            ProcessRanking.Facts f = facts.get(u.host);
+            if (f != null) {
+                f.clients.add(new ProcessRanking.Client(u.client, false));
             }
         }
-        return false;
     }
 }

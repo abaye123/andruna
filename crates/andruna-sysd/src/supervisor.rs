@@ -14,7 +14,7 @@
 //! the main surface is handed over once it runs. Closing the window stops
 //! the app; the app ending (or crashing) closes the window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,8 +22,8 @@ use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use andruna_ipc::{
-    ErrorCode, EventKind, MissingFunction, PermissionSetting, is_valid_activity_name,
-    is_valid_package_name,
+    ErrorCode, EventKind, MissingFunction, PermissionSetting, RunState, RunningApp,
+    is_valid_activity_name, is_valid_package_name,
 };
 
 use crate::activity::Activity;
@@ -45,6 +45,10 @@ use crate::sys::{self, Job};
 use crate::wm::{TaskSpec, WindowManager};
 use crate::{Layout, diagnostics, error, info, warn};
 
+/// The id of a child input channel without a window: the compositor counts
+/// from 1.
+const NO_CHILD_INPUT: u64 = 0;
+
 /// Most host processes sysd runs at once.
 pub const MAX_HOSTS: usize = 32;
 
@@ -55,9 +59,9 @@ pub const STARTUP_WAIT: Duration = Duration::from_secs(60);
 
 /// How long a stopped app may take to end before it is killed.
 pub const STOP_GRACE: Duration = Duration::from_secs(2);
-/// How long an app may take to end after the user closed its window: its
-/// activities are destroyed in 2 s at most (the system server's limit),
-/// the rest is for the process. After this it is killed.
+/// How long an app may take after the user closed its window: its
+/// activities are destroyed in 2 s at most (the system server's limit).
+/// After this it is killed.
 const CLOSE_LIMIT: Duration = Duration::from_secs(3);
 
 /// How long a running process may take to open the window it was given.
@@ -151,9 +155,16 @@ pub struct Supervisor {
     /// a broadcast, a service or a job, and those whose window closed with
     /// their last activity: their process ids, by package.
     background: Mutex<HashMap<String, u32>>,
-    /// The processes whose window the user closed and which did not end
-    /// yet, by package.
+    /// The processes whose window the user closed and whose activities are
+    /// not destroyed yet, by package.
     closing: Mutex<HashMap<String, u32>>,
+    /// An entry of [`Self::closing`] went.
+    closed: Condvar,
+    /// The framework processes nobody needs, by process id (ADR 0187,
+    /// stage 8).
+    cached: Mutex<HashSet<u32>>,
+    /// The PC is short of memory.
+    low_memory: AtomicBool,
     /// The CA stores apps trust (`system\cacerts` and
     /// `system\cacerts-added`, ADR 0127, ADR 0148), written before the
     /// first app starts and kept current; None when that failed.
@@ -367,6 +378,9 @@ impl Supervisor {
             framework_apps: Mutex::new(std::collections::HashSet::new()),
             background: Mutex::new(HashMap::new()),
             closing: Mutex::new(HashMap::new()),
+            closed: Condvar::new(),
+            cached: Mutex::new(HashSet::new()),
+            low_memory: AtomicBool::new(false),
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
             proxy_wired: AtomicBool::new(false),
@@ -715,6 +729,17 @@ impl Supervisor {
                     };
                     Some(h)
                 }
+                framework::ProcessRequest::State {
+                    package,
+                    pid,
+                    cached,
+                } => {
+                    // In the order of the lines.
+                    if let Some(s) = me.upgrade() {
+                        s.set_cached(package, *pid, *cached);
+                    }
+                    return;
+                }
                 framework::ProcessRequest::Start { .. } => None,
             };
             // Off the system server's output thread: a start waits for
@@ -740,6 +765,7 @@ impl Supervisor {
                                 h.stop(STOP_GRACE, StopCause::Requested);
                             }
                         }
+                        framework::ProcessRequest::State { .. } => {}
                     }
                 });
         }));
@@ -830,6 +856,11 @@ impl Supervisor {
                 ErrorCode::HostStartFailed,
                 "the system server did not register its services",
             ));
+        }
+        if self.low_memory.load(Ordering::SeqCst)
+            && let Err(e) = server.memory(true)
+        {
+            warn!("low_memory_not_told", error = e);
         }
         info!("system_server_started", ready_ms = t.elapsed().as_millis());
         Ok(server)
@@ -979,9 +1010,10 @@ impl Supervisor {
     }
 
     /// The user closed the task window of `package`'s process `pid`. Its
-    /// activities are paused, stopped and destroyed before the process
-    /// ends, behind a hidden window; an app that never showed anything, or
-    /// that the system server cannot reach, is stopped at once.
+    /// activities are paused, stopped and destroyed behind a hidden window,
+    /// and the process goes on without one, for what it runs or cached; an
+    /// app that never showed anything, or that the system server cannot
+    /// reach, is stopped at once.
     fn window_close_requested(self: &Arc<Self>, package: &str, pid: Option<u32>) {
         let Some(h) = self
             .host(package)
@@ -995,8 +1027,8 @@ impl Supervisor {
             .is_framework_app(package)
             .then(|| self.system_server())
             .flatten();
-        // Before the window hides: a start that follows waits for the end of
-        // this process instead of bringing it forward and being lost with it.
+        // Before the window hides: a start that follows waits until it is
+        // closed, instead of bringing it forward and being lost with it.
         self.closing
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1004,9 +1036,11 @@ impl Supervisor {
         if let Some(server) = server
             && self.windows.hide_for_close(package, h.pid)
         {
-            if server.close_request(package).is_ok() && h.wait_ended(CLOSE_LIMIT) {
+            if server.close_request(package).is_ok()
+                && self.wait_closed(package, h.pid, CLOSE_LIMIT)
+            {
                 info!(
-                    "task_window_app_ended",
+                    "task_window_app_closed",
                     package = package,
                     pid = h.pid,
                     ms = at.elapsed().as_millis()
@@ -1028,6 +1062,86 @@ impl Supervisor {
             .unwrap_or_else(|e| e.into_inner())
             .get(package)
             == Some(&pid)
+    }
+
+    /// Waits up to `limit` until `package`'s process `pid` does not close
+    /// its window any more: it did, or it ended.
+    fn wait_closed(&self, package: &str, pid: u32, limit: Duration) -> bool {
+        let c = self.closing.lock().unwrap_or_else(|e| e.into_inner());
+        let (c, _) = self
+            .closed
+            .wait_timeout_while(c, limit, |c| c.get(package) == Some(&pid))
+            .unwrap_or_else(|e| e.into_inner());
+        c.get(package) != Some(&pid)
+    }
+
+    /// `package`'s process `pid` closed its window, or ended.
+    fn close_done(&self, package: &str, pid: u32) {
+        let mut c = self.closing.lock().unwrap_or_else(|e| e.into_inner());
+        if c.get(package) == Some(&pid) {
+            c.remove(package);
+            self.closed.notify_all();
+        }
+    }
+
+    /// The system server says that nobody needs `package`'s process `pid`
+    /// (`cached`), or that somebody does: a cached one does not keep sysd
+    /// running, and runs in Windows' efficiency mode.
+    fn set_cached(&self, package: &str, pid: u32, cached: bool) {
+        // Held to the end: the process may end meanwhile (`ended`).
+        let mut set = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(h) = self.host(package).filter(|h| h.pid == pid) else {
+            return;
+        };
+        let changed = if cached {
+            set.insert(pid)
+        } else {
+            set.remove(&pid)
+        };
+        if !changed {
+            return;
+        }
+        if counts_as_activity(package) {
+            if cached {
+                self.activity.host_cached();
+            } else {
+                self.activity.host_not_cached();
+            }
+        }
+        if let Err(e) = sys::set_efficiency_mode(h.process(), cached) {
+            warn!(
+                "efficiency_mode_failed",
+                package = package,
+                pid = pid,
+                error = e
+            );
+        }
+    }
+
+    /// Whether nobody needs `package`'s running process.
+    pub fn is_cached(&self, package: &str) -> bool {
+        self.host_pid(package).is_some_and(|pid| {
+            self.cached
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&pid)
+        })
+    }
+
+    /// The PC is short of memory, with `available` bytes left, or has
+    /// enough again.
+    pub fn set_low_memory(&self, low: bool, available: u64) {
+        self.low_memory.store(low, Ordering::SeqCst);
+        info!(
+            "low_memory",
+            low = low,
+            available_mb = available / (1 << 20)
+        );
+        if let Some(s) = self.system_server()
+            && let Err(e) = s.memory(low)
+        {
+            warn!("low_memory_not_told", error = e);
+        }
     }
 
     fn is_framework_app(&self, package: &str) -> bool {
@@ -1101,9 +1215,7 @@ impl Supervisor {
     /// Answers the window service's requests (ADR 0086), off the system
     /// server's output thread.
     fn server_request(self: &Arc<Self>, r: framework::Request) {
-        if let framework::Request::TaskEmpty { package, pid } = &r
-            && !self.is_closing(package, *pid)
-        {
+        if let framework::Request::TaskEmpty { package, pid } = &r {
             // At once, in the order of the system server's lines: a start
             // that follows gives the process a new window instead of
             // bringing one forward that is about to close.
@@ -1249,14 +1361,12 @@ impl Supervisor {
                     }
                     framework::Request::TaskEmpty { package, pid } => {
                         info!("task_empty", package = package, pid = pid);
-                        if sup.is_closing(&package, pid) {
-                            // The window closes with the process.
-                            let _ = sup.stop_for(&package, StopCause::WindowClosed);
-                        } else {
-                            for w in emptied {
-                                sup.windows.close(w);
-                            }
+                        for w in emptied {
+                            sup.windows.close(w);
                         }
+                        // After the user's close: a start that waited for
+                        // it gives the process a new window.
+                        sup.close_done(&package, pid);
                     }
                     framework::Request::ComponentsChanged { package } => {
                         info!("components_changed", package = package);
@@ -1290,11 +1400,13 @@ impl Supervisor {
     /// duplicate from the answer on.
     fn input_channel_for(&self, package: &str) -> io::Result<u64> {
         use std::os::windows::io::AsRawHandle;
-        let window = self
-            .windows
-            .window_of(package)
-            .ok_or_else(|| io::Error::other(format!("{package} has no task window")))?;
-        let pipe = self.windows.input_channel(window)?;
+        let pipe = match self.windows.window_of(package) {
+            Some(window) => self
+                .windows
+                .input_channel(window)
+                .or_else(|e| self.closed_input_channel(package, e))?,
+            None => self.closed_input_channel(package, io::Error::other("no task window"))?,
+        };
         let server = self
             .host(framework::SYSTEM_PACKAGE)
             .ok_or_else(|| io::Error::other("the system server is not running"))?;
@@ -1303,16 +1415,37 @@ impl Supervisor {
         Ok(value as u64)
     }
 
+    /// What an app gets that adds a window after its task window closed (it
+    /// was still starting): a channel whose other end is closed, as Android's
+    /// is for a window that was removed. Without one the app would crash.
+    /// Fails with `why` when the task window is there.
+    fn closed_input_channel(
+        &self,
+        package: &str,
+        why: io::Error,
+    ) -> io::Result<andruna_seqpacket::SeqPacket> {
+        if self.windows.window_of(package).is_some() {
+            return Err(why);
+        }
+        info!("input_channel_closed", package = package, why = why);
+        Ok(andruna_seqpacket::SeqPacket::pair()?.0)
+    }
+
     /// An InputChannel for another window of `package` (ADR 0108): its id
     /// and the app's end duplicated into the system server, which opens it
     /// as `/dev/andruna-handle/<value>` (ADR 0089).
     fn child_input_for(&self, package: &str) -> io::Result<(u64, u64)> {
         use std::os::windows::io::AsRawHandle;
-        let window = self
-            .windows
-            .window_of(package)
-            .ok_or_else(|| io::Error::other(format!("{package} has no task window")))?;
-        let (id, pipe) = self.windows.child_input(window)?;
+        let (id, pipe) = match self.windows.window_of(package) {
+            Some(window) => self.windows.child_input(window).or_else(|e| {
+                self.closed_input_channel(package, e)
+                    .map(|pipe| (NO_CHILD_INPUT, pipe))
+            })?,
+            None => (
+                NO_CHILD_INPUT,
+                self.closed_input_channel(package, io::Error::other("no task window"))?,
+            ),
+        };
         let server = self
             .host(framework::SYSTEM_PACKAGE)
             .ok_or_else(|| io::Error::other("the system server is not running"))?;
@@ -2226,6 +2359,33 @@ impl Supervisor {
                 == pid
     }
 
+    /// The apps that run, by package: those with a window, those that work
+    /// without one and those kept without a use.
+    pub fn running_apps(&self) -> Vec<RunningApp> {
+        let mut packages: Vec<String> = self
+            .hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .filter(|p| counts_as_activity(p))
+            .cloned()
+            .collect();
+        packages.sort();
+        packages
+            .into_iter()
+            .map(|package| RunningApp {
+                state: if self.is_cached(&package) {
+                    RunState::Cached
+                } else if self.runs_in_background(&package) {
+                    RunState::Background
+                } else {
+                    RunState::Window
+                },
+                package,
+            })
+            .collect()
+    }
+
     fn boot_image(&self) -> Option<Arc<BootImage>> {
         if !self.config.map_boot_image {
             return None;
@@ -2311,12 +2471,16 @@ impl Supervisor {
                 break g;
             }
         };
+        if let Some(h) = self.host(package) {
+            // The user just closed its window: it gets a new one after that.
+            self.wait_closed(package, h.pid, CLOSE_LIMIT);
+        }
         if let Some(h) = self.host(package)
             && (h.was_stopped() || self.is_closing(package, h.pid) || h.is_ending())
             && self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none()
         {
-            // Its window was just closed, the system server ends it, or it
-            // ends by itself (the system server saw that first and asks for
+            // It did not close its window in time, the system server ends it,
+            // or it ends by itself (the system server saw that first and asks for
             // a new one): the new process comes after it.
             return Err(Failure::new(
                 ErrorCode::HostStartFailed,
@@ -2415,6 +2579,8 @@ impl Supervisor {
         if self.windows.window_owner() != crate::wm::WindowOwner::App {
             return None;
         }
+        // Cached or not, it works for the user from here on.
+        self.set_cached(package, h.pid, false);
         // The one its last activity left, when that is still on its way out.
         self.windows.close_package(package, Some(h.pid));
         self.wire_close();
@@ -2920,12 +3086,7 @@ impl Supervisor {
                 b.remove(&r.package);
             }
         }
-        {
-            let mut c = self.closing.lock().unwrap_or_else(|e| e.into_inner());
-            if c.get(&r.package) == Some(&r.pid) {
-                c.remove(&r.package);
-            }
-        }
+        self.close_done(&r.package, r.pid);
         let shutting_down = self.stopping.load(Ordering::SeqCst);
         // Asked before its window goes.
         let shown_since = self.windows.shown_since(&r.package, r.pid);
@@ -3037,6 +3198,16 @@ impl Supervisor {
             .insert(r.package.clone(), r);
         self.exited.notify_all();
         if counts_as_activity(&h.package) {
+            // It is not among the hosts any more, so it cannot become
+            // cached after this.
+            if self
+                .cached
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&h.pid)
+            {
+                self.activity.host_not_cached();
+            }
             self.activity.host_exited();
         }
     }
