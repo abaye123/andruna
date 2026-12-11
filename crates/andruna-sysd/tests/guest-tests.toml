@@ -1,0 +1,82 @@
+# Where the tests of this directory that need the guest run in CI.
+#
+# Without a guest such a test says "skipped" and passes, so ci.yml, which has
+# none, proves nothing with it. framework.yml runs each shard below with the
+# guest (tests/guest_tests.py), and ci.yml fails when a test that needs it is
+# neither here nor a `--test` step of framework.yml or gles.yml.
+#
+# A new test: add its name to a shard, the one that is done first in the last
+# run of framework.yml (each prints a table with the seconds).
+
+[shards]
+# Starting, ending and sharing: processes, tasks, packages, the runtime.
+apps = [
+    "app_data",
+    "app_processes",
+    "appcontainer",
+    "alarm",
+    "background",
+    "headless",
+    "idle_stop",
+    "installer_source_app",
+    "lifecycle",
+    "links",
+    "many_packages",
+    "microg_app",
+    "microg_default",
+    "package_reset",
+    "process",
+    "server",
+    "servicemanager",
+    "special_access",
+    "tasks",
+]
+# What apps ask of the system: services, devices, media, input, graphics.
+services = [
+    "audio_capture",
+    "bluetooth_app",
+    "ca_store_app",
+    "camera_app",
+    "camera2_app",
+    "clipboard_files",
+    "exit_records",
+    "hello_app",
+    "ime_uid",
+    "input_services",
+    "java_network",
+    "keystore_app",
+    "live_connectivity",
+    "live_locales",
+    "location_app",
+    "media_codec_app",
+    "media_controls",
+    "native_app",
+    "native_graphics",
+    "notification",
+    "notification_actions",
+    "pdf_app",
+    "platform_services",
+    "sensors_app",
+    "system_services",
+    "toast_app",
+    "uri_grants",
+    "window_activity_app_owned",
+    "window_interaction",
+]
+
+# Run nowhere in CI, each with what a runner lacks.
+[excluded]
+audio_app = "needs an audio output to play to and record from; the runners have no sound device"
+audio_giant_stopwatch = "needs an audio output to record from; the runners have no sound device"
+
+# Use tests/common, but nothing of the guest: ci.yml runs them in full.
+[no_guest]
+camera_channel = "only the synthetic cameras of tests/common"
+camera_image_channel = "only the synthetic cameras of tests/common"
+microg_checkin = "only the private data root of tests/common"
+packages = "andruna-app refuses the packages before it starts a runtime"
+
+# Tests of a shard that may say "skipped: <line>" and still pass; any other
+# line of that kind fails them.
+[may_skip]
+lifecycle = { line = "set ANDRUNA_MEASURE", why = "a measurement for a person, not a check" }

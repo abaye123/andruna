@@ -102,6 +102,16 @@ jobs:
         if: matrix.arch == 'x64'
         run: python tests/apk_sources.py
 
+      # The step above passes the tests that need the guest without running
+      # them; each must run in framework.yml or gles.yml.
+      - name: Guest tests are in a list
+        if: matrix.arch == 'x64'
+        run: |
+          python tests/guest_tests_test.py
+          if ($LASTEXITCODE -ne 0) { throw "guest_tests.py is wrong" }
+          python tests/guest_tests.py check
+          if ($LASTEXITCODE -ne 0) { throw "a guest test is in no list" }
+
       # The system server's code that needs no framework (the broker codec
       # against the Rust golden parts), on the host JDK.
       - name: Java host tests

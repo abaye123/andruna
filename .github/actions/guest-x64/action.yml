@@ -1,0 +1,61 @@
+name: x64 guest for tests
+description: >
+  What the tests of andruna-sysd that start real apps need on an x64 runner:
+  llvm-mingw, the guest farm's stages (the job needs guest-farm.yml with
+  framework, boot-image, input, hwui, gles and angle), andruna-app and
+  andruna-elf (release), both boot images, and the classes of the system
+  server and of WebView in the ART root.
+runs:
+  using: composite
+  steps:
+    - name: Cache llvm-mingw
+      uses: actions/cache@v4
+      with:
+        path: C:\tools\llvm-mingw
+        key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+    - name: llvm-mingw
+      shell: pwsh
+      run: |
+        cargo xtask toolchain
+        if ($LASTEXITCODE -ne 0) { throw "toolchain failed" }
+        "$env:ANDRUNA_LLVM_MINGW\x86_64-w64-mingw32\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+
+    # In dependency order (the framework stage adds files to the ART root,
+    # the boot image its javalib/x86_64).
+    - uses: actions/download-artifact@v4
+      with: { name: guest-java-any, path: . }
+    - uses: actions/download-artifact@v4
+      with: { name: guest-art-x64, path: . }
+    - uses: actions/download-artifact@v4
+      with: { name: guest-boot-image-x64, path: . }
+    - uses: actions/download-artifact@v4
+      with: { name: guest-framework-java-any, path: . }
+    - uses: actions/download-artifact@v4
+      with: { name: guest-framework-x64, path: . }
+    - uses: actions/download-artifact@v4
+      with: { name: guest-input-x64, path: . }
+    - uses: actions/download-artifact@v4
+      with: { name: guest-hwui-x64, path: . }
+    - uses: actions/download-artifact@v4
+      with: { name: guest-gles-x64, path: . }
+    - uses: actions/download-artifact@v4
+      with: { name: guest-angle-x64, path: . }
+
+    - name: Runtime, boot images, services
+      shell: pwsh
+      run: |
+        cargo build -p andruna-app -p andruna-linker --release
+        if ($LASTEXITCODE -ne 0) { throw "andruna-app build failed" }
+        $root = "out/guest/x64/art-root"
+        target/release/andruna-app.exe --art-root $root --compile-boot | Out-Host
+        target/release/andruna-app.exe --art-root $root --framework --compile-boot | Out-Host
+        python java/services/build.py --stage $root
+        if ($LASTEXITCODE -ne 0) { throw "andruna-services.jar failed" }
+        python java/webkit/build.py --stage $root
+        if ($LASTEXITCODE -ne 0) { throw "andruna-webkit.jar failed" }

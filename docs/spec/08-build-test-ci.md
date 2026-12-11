@@ -66,6 +66,11 @@ local development only.
   ANGLE, host tools) are built by the guest farm, once per input key, and
   fetched from it by other workflows and by developers
   (`cargo xtask fetch-guest`; [ADR 0059](../decisions/0059-guest-build-farm.md)).
+- Tests of andruna-sysd that need the guest pass in `ci.yml` without testing
+  anything, as it has none. `framework.yml` runs them with the guest, in the
+  shards of `crates/andruna-sysd/tests/guest-tests.toml`
+  (`tests/guest_tests.py`). `ci.yml` fails when one is in no shard and has no
+  step of its own; a test that runs nowhere is listed there with the reason.
 - A merge to main requires: build on both architectures, unit and
   conformance tests, the fast AOSP subset, no benchmark regression, license
   check (`cargo deny`), formatting and lints.
