@@ -2,6 +2,8 @@ package org.andruna.server;
 
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.telephony.CellIdentity;
+import android.telephony.CellIdentityGsm;
 import android.telephony.TelephonyManager;
 
 import com.android.internal.telephony.ITelephony;
@@ -17,7 +19,7 @@ import org.andruna.server.gen.UnsupportedITelephony;
  * no network country and mobile data is off.
  *
  * <p>Implemented: getSimStateForSlotIndex, getNetworkCountryIsoForPhone,
- * isDataEnabled, getCallState, getCallStateForSubscription. Other methods:
+ * isDataEnabled, getCallState, getCallStateForSubscription, getCellLocation. Other methods:
  * Android's unsupported path, which answers 0, false or null.
  */
 public final class TelephonyService extends UnsupportedITelephony {
@@ -51,6 +53,15 @@ public final class TelephonyService extends UnsupportedITelephony {
     @Override
     public boolean isDataEnabled(int subId) {
         return false;
+    }
+
+    /**
+     * An identity without a cell, for which TelephonyManager.getCellLocation
+     * answers null, as without a network; it does not look for null itself.
+     */
+    @Override
+    public CellIdentity getCellLocation(String callingPkg, String callingFeatureId) {
+        return new CellIdentityGsm();
     }
 
     @Override

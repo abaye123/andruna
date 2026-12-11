@@ -1,7 +1,11 @@
 package org.andruna.server;
 
+import android.accounts.Account;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.IContentService;
+import android.content.PeriodicSync;
+import android.content.SyncInfo;
 import android.database.IContentObserver;
 import android.net.Uri;
 import android.os.IBinder;
@@ -26,8 +30,9 @@ import java.util.Map;
  * when it asked for descendants (and the sender did not ask to skip those).
  *
  * <p>Implemented: registerContentObserver, unregisterContentObserver,
- * notifyChange. Sync adapters (requestSync, getSyncAutomatically and the
- * others) are Android's unsupported path: there are no accounts.
+ * notifyChange, getCurrentSyncs, getPeriodicSyncs. Nothing is synced: no sync
+ * runs and none is kept, and the other methods of sync adapters
+ * (requestSync, getSyncAutomatically and more) are Android's unsupported path.
  */
 public final class ContentService extends UnsupportedIContentService {
     public static final String NAME = "content";
@@ -115,6 +120,18 @@ public final class ContentService extends UnsupportedIContentService {
                 }
             }
         }
+    }
+
+    /** Never null: ContentResolver.getCurrentSync looks into the list. */
+    @Override
+    public List<SyncInfo> getCurrentSyncs() {
+        return new ArrayList<>();
+    }
+
+    @Override
+    public List<PeriodicSync> getPeriodicSyncs(Account account, String providerName,
+            ComponentName cname) {
+        return new ArrayList<>();
     }
 
     @Override

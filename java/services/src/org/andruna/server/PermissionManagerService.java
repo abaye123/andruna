@@ -1,7 +1,10 @@
 package org.andruna.server;
 
+import android.content.AttributionSourceState;
 import android.content.pm.permission.SplitPermissionInfoParcelable;
+import android.os.Binder;
 import android.os.Build;
+import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.permission.IPermissionManager;
@@ -14,7 +17,8 @@ import java.util.List;
 /**
  * {@code permissionmgr}: permission checks ({@link Permissions}).
  *
- * <p>Implemented: checkPermission, checkUidPermission, getSplitPermissions.
+ * <p>Implemented: checkPermission, checkUidPermission, getSplitPermissions,
+ * shouldShowRequestPermissionRationale, registerAttributionSource.
  * Other methods (grants, flags, listeners): Android's unsupported path.
  */
 public final class PermissionManagerService extends UnsupportedIPermissionManager {
@@ -52,6 +56,20 @@ public final class PermissionManagerService extends UnsupportedIPermissionManage
     @Override
     public int checkUidPermission(int uid, String permissionName, int deviceId) {
         return Permissions.check(permissionName, uid);
+    }
+
+    /**
+     * The source keeps its token (null here left the app's context without
+     * one, and its started ops without a client). Nothing is registered as
+     * trusted: isRegisteredAttributionSource stays false.
+     */
+    @Override
+    public IBinder registerAttributionSource(AttributionSourceState source) {
+        if (source.uid != Binder.getCallingUid()) {
+            throw new SecurityException("Cannot register attribution source for uid:" + source.uid
+                    + " from uid:" + Binder.getCallingUid());
+        }
+        return source.token != null ? source.token : new Binder();
     }
 
     /**
