@@ -174,6 +174,25 @@ public sealed class WindowSizeTests : IDisposable
     }
 
     [Fact]
+    public void AppPage_ClearsWhatAlwaysOpensWithTheApp()
+    {
+        const string App = "com.example.app";
+        var store = new OpenByDefaultStore(Paths.System);
+        var vm = AppPage(App);
+        Assert.Equal((false, "AppDefaultsNone"), (vm.HasDefaults, vm.DefaultsText));
+
+        Directory.CreateDirectory(Path.GetDirectoryName(store.FileOf(App))!);
+        File.WriteAllText(store.FileOf(App), "android.intent.action.VIEW geo:\tcom.example.app.Map\n");
+        Assert.Equal((true, "AppDefaultsSet"), (vm.HasDefaults, vm.DefaultsText));
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        vm.ClearDefaults();
+        Assert.False(File.Exists(store.FileOf(App)));
+        Assert.Equal([nameof(AppPageViewModel.HasDefaults), nameof(AppPageViewModel.DefaultsText)], changed);
+        vm.ClearDefaults();
+    }
+
+    [Fact]
     public void AppPage_PresetAndReset_ForgetTheSavedSize()
     {
         const string App = "com.example.app";
