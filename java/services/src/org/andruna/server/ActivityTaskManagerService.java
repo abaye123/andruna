@@ -333,6 +333,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             String callingFeatureId, Intent intent, String resolvedType, IBinder resultTo,
             String resultWho, int requestCode, int flags, ProfilerInfo profilerInfo,
             Bundle options) {
+        Intent picker = Chooser.picker(intent);
+        if (picker != null) {
+            intent = picker;
+            resolvedType = picker.getType();
+        }
         if (mPickers != null && Pickers.action(intent) != 0) {
             return mPickers.start(callingPackage, intent, resolvedType, resultTo, resultWho,
                     requestCode);
@@ -523,16 +528,22 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         final String packageName;
         /** Who asks for it now: the caller, or who sent the pending intent. */
         final int asker;
-        final Intent intent;
+        Intent intent;
         final String type;
         /** The activity that starts it, and the one that gets a result; or null. */
         ActivityRecord source;
         ActivityRecord result;
         String resultWho;
         int requestCode = -1;
-        /** What it resolved to: an activity, or Windows' handler of a URI. */
+        /**
+         * What it resolved to: an activity, Windows' handler of a URI, or
+         * the question which one.
+         */
         ActivityInfo info;
-        UriHandoff.Choice handler;
+        Chooser.Target handler;
+        Chooser.Question question;
+        /** The user chose the activity for it. */
+        boolean chosen;
         /** The addresses the intent grants the activity, or null. */
         UriGrants.Needed grants;
         /** Its window is in front already, or comes there with its process. */
@@ -558,8 +569,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         long ident = Binder.clearCallingIdentity();
         try {
             for (Start s : all) {
-                int r = s.info != null ? ActivityManager.START_SUCCESS : resolve(s);
-                if (r == ActivityManager.START_SUCCESS && s.handler != null && all.size() > 1) {
+                int r = s.info != null || s.handler != null ? ActivityManager.START_SUCCESS
+                        : resolve(s);
+                if (r == ActivityManager.START_SUCCESS && s.info == null && all.size() > 1) {
                     r = ActivityManager.START_INTENT_NOT_RESOLVED;
                 }
                 if (r == ActivityManager.START_INTENT_NOT_RESOLVED) {
@@ -572,7 +584,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     return r;
                 }
             }
-            if (!allowed(last)) {
+            if (!last.chosen && !allowed(last)) {
                 // Android blocks these the same way: no exception, nothing
                 // started.
                 Slog.w(TAG, "startActivity " + Links.describe(last.intent) + " from "
@@ -580,6 +592,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                         + " in the background: not started");
                 cancelResult(last);
                 return ActivityManager.START_ABORTED;
+            }
+            if (last.question != null) {
+                return ask(last);
             }
             if (last.handler != null) {
                 return handOff(last);
@@ -598,41 +613,49 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /**
      * Finds the activity (or Windows' handler) that {@code s} starts and
-     * checks that its app may start it. An implicit intent goes to the
-     * app's own activity first, a URI intent then as {@link UriHandoff}
-     * chooses, and any other to the one exported activity of another app
-     * that handles it; with several there is no chooser yet.
+     * checks that its app may start it. An implicit intent goes to what
+     * handles it ({@link Chooser}); with several, and for
+     * {@code ACTION_CHOOSER}, {@code s} gets the question for the user.
      */
     private int resolve(Start s) {
         ComponentName cn = s.intent != null ? s.intent.getComponent() : null;
         if (s.intent == null || mPackages == null) {
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
-        if (cn != null && !cn.equals(UriHandoff.component())) {
+        boolean chooser = s.packageName != null && Chooser.matches(s.intent);
+        if (!chooser && cn != null && !cn.equals(UriHandoff.component()) && !Chooser.ours(cn)) {
             s.info = mPackages.resolveActivity(cn.getPackageName(), s.intent);
         } else {
-            s.info = s.packageName != null
-                    ? mPackages.resolveActivity(s.packageName, s.intent) : null;
-            // What comes from Windows does not go back there.
-            UriHandoff.Choice choice = s.info != null || s.packageName == null ? null
-                    : UriHandoff.choose(mPackages, s.packageName, s.uid, s.intent);
-            if (choice != null && choice.app == null) {
-                s.handler = choice;
+            Intent intent = Chooser.implicit(s.intent);
+            Chooser.Question q = chooser
+                    ? Chooser.of(mPackages, s.packageName, s.uid, s.intent)
+                    : Chooser.which(Chooser.targets(mPackages, s.packageName, s.uid, intent,
+                            s.type, true, false), intent, s.type);
+            boolean single = q.targets.size() == 1
+                    && (!chooser || Chooser.launchesSingle(s.intent));
+            if (!single && (chooser || s.packageName != null && !q.targets.isEmpty())) {
+                s.question = q;
                 return ActivityManager.START_SUCCESS;
             }
-            if (s.info == null) {
-                s.info = choice != null ? choice.app : onlyMatch(s);
+            if (!single) {
+                return ActivityManager.START_INTENT_NOT_RESOLVED;
+            }
+            Chooser.Target t = q.targets.get(0);
+            s.intent = t.intent;
+            s.info = t.app;
+            if (chooser) {
+                Chooser.tell(q, t, s.uid);
+            }
+            if (t.app == null) {
+                s.handler = t;
+                return ActivityManager.START_SUCCESS;
             }
         }
         ActivityInfo a = s.info;
         if (a == null) {
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
-        String denied = a.applicationInfo != null && a.applicationInfo.uid == s.uid ? null
-                : !a.exported ? "it is not exported"
-                : a.permission != null && Permissions.check(a.permission, s.uid)
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED
-                                ? "it requires " + a.permission : null;
+        String denied = Chooser.denied(a, s.uid);
         if (denied != null) {
             denied = "Permission Denial: starting " + Links.describe(s.intent) + " from "
                     + s.packageName
@@ -645,27 +668,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             return ActivityManager.START_PERMISSION_DENIED;
         }
         return ActivityManager.START_SUCCESS;
-    }
-
-    /** The one exported activity of other apps that handles {@code s}, or null. */
-    private ActivityInfo onlyMatch(Start s) {
-        ActivityInfo found = null;
-        for (ResolveInfo ri : mPackages.query(s.intent, s.type, 0, false, true)) {
-            ActivityInfo a = ri.activityInfo;
-            if (a == null || !a.exported || a.packageName.equals(s.packageName)) {
-                continue;
-            }
-            if (s.intent.getPackage() != null) {
-                // The intent names the app: its best match.
-                return a;
-            }
-            if (found != null && !(found.packageName.equals(a.packageName)
-                    && found.name.equals(a.name))) {
-                return null;
-            }
-            found = a;
-        }
-        return found;
     }
 
     /**
@@ -910,6 +912,60 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private AppProcess processOf(String packageName) {
         AppProcess p = mProcesses.get(packageName);
         return p != null && !mEmptied.contains(p.pid) && !mClosing.contains(p.pid) ? p : null;
+    }
+
+    /**
+     * Lets the user choose what takes the start {@code s} (ADR 0187). Its
+     * activity is paused meanwhile, as below Android's chooser; without a
+     * choice the result it asked for is RESULT_CANCELED.
+     */
+    private int ask(Start s) {
+        ActivityRecord source = s.source;
+        if (source != null && !hold(source)) {
+            return ActivityManager.START_CANCELED;
+        }
+        Chooser.ask(new BrokerCodec.Caller(s.uid, s.packageName), s.question, target -> {
+            try {
+                if (target == null) {
+                    cancelResult(s);
+                } else {
+                    startChosen(s, target);
+                }
+            } finally {
+                if (source != null) {
+                    release(source);
+                }
+            }
+        });
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /** Starts what the user chose for {@code s}, as the app that asked. */
+    private void startChosen(Start s, Chooser.Target target) {
+        Start n = new Start(s.origin, s.uid, s.packageName, s.asker, target.intent,
+                target.intent.getType());
+        n.source = s.source;
+        n.result = s.result;
+        n.resultWho = s.resultWho;
+        n.requestCode = s.requestCode;
+        n.info = target.app;
+        n.handler = target.app == null ? target : null;
+        n.chosen = true;
+        String denied = target.app != null ? Chooser.denied(target.app, s.uid) : null;
+        if (denied != null) {
+            // It held the permission when the question came up.
+            Slog.w(TAG, "what was chosen for " + s.packageName + " is not started: " + denied);
+            cancelResult(n);
+            return;
+        }
+        try {
+            start(List.of(n));
+        } catch (RuntimeException e) {
+            // An address of the intent that the app may not grant: it asked
+            // long ago, and nobody is left to throw at.
+            Slog.w(TAG, "start of what was chosen for " + s.packageName + ": " + e.getMessage());
+            cancelResult(n);
+        }
     }
 
     /**

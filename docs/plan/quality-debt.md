@@ -440,10 +440,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change notifications for power and storage, Windows' idle state. The
   network constraint follows Windows' changes (ADR 0188).
   (JobSchedulerService, p3-app-sweep-headless)
-- **No chooser** - an implicit intent that activities of several other
-  apps handle is not resolved (`ActivityNotFoundException`), nor is
-  `ACTION_CHOOSER`. Proper: stage 4 of
-  [the activity and process model](activity-process-model.md). (ADR 0187)
+- **What the chooser leaves out** - no preview of what is shared, no
+  direct share targets (`EXTRA_CHOOSER_TARGETS`, sharing shortcuts) and no
+  custom actions of the app; two aliases of one activity are one entry,
+  named after the activity; a `content:` address inside `EXTRA_INTENT`
+  without a type is not looked up, so it finds only filters without a type;
+  an "Always" for Windows' own handler is not offered, as no app's page
+  could clear it; `resolveActivity` finds nothing for the picker intents
+  (`ACTION_GET_CONTENT` and the like), which `startActivity` opens in
+  Windows' file dialog. Proper: previews and direct targets in
+  `ChooserDialog`, aliases kept as Android keeps them in
+  `Packages.target`, the type asked from the provider, a page for the
+  defaults of Windows' handlers, and a system activity that stands for the
+  file dialog in `resolveIntent`. (Chooser, ADR 0187 stage 4)
 - **Details of starting activities** - `allowTaskReparenting` and the
   clearing on `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`
   (`clearTaskOnLaunch`, `finishOnTaskLaunch`) are not followed, the options a

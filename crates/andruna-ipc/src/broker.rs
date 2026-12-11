@@ -87,6 +87,7 @@ mod kind {
     pub const STORAGE_MKDIRS: u16 = 0x031A;
     pub const KEYSTORE: u16 = 0x0320;
     pub const PERM_REQUEST: u16 = 0x0330;
+    pub const CHOOSE: u16 = 0x0331;
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
@@ -114,6 +115,7 @@ mod kind {
     pub const SENSOR_REPLY: u16 = 0x038F;
     pub const PASSKEY_REPLY: u16 = 0x0393;
     pub const ACCOUNT_REPLY: u16 = 0x0394;
+    pub const CHOSEN: u16 = 0x0395;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -476,6 +478,17 @@ pub enum Call {
         caller: Caller,
         permissions: Vec<String>,
     },
+    /// Which activity takes an intent of the caller that several handle,
+    /// or that the app wants the user to choose for (ADR 0187): sysd asks
+    /// the user and answers [`Reply::Chosen`]. `title` is the app's own
+    /// (may be empty); `key` says what "Always" is about (the action and
+    /// the scheme or type), empty when it is not offered.
+    Choose {
+        caller: Caller,
+        title: String,
+        key: String,
+        targets: Vec<ChooseTarget>,
+    },
     /// The `location` service for the caller (ADR 0136): the state of
     /// location and, with [`LocationMode::Last`] or
     /// [`LocationMode::Current`], a position (coarsened when the caller
@@ -602,6 +615,17 @@ impl ErrorCode {
     }
 }
 
+/// One activity a [`Call::Choose`] offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChooseTarget {
+    /// The app's package; empty for Windows' own handler.
+    pub package: String,
+    pub activity: String,
+    /// The name of Windows' handler; empty for an app, whose names sysd
+    /// knows.
+    pub label: String,
+}
+
 /// sysd's answer to a [`Call`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
@@ -623,6 +647,9 @@ pub enum Reply {
     Keystore(Vec<u8>),
     /// Whether each requested permission is granted now.
     PermissionResults(Vec<bool>),
+    /// The target of [`Call::Choose`] the user chose, or `None` when the
+    /// dialog was closed.
+    Chosen(Option<u32>),
     Location(LocationAnswer),
     /// An `andruna_bluetooth::wire::Response`.
     Bluetooth(Vec<u8>),
@@ -1082,6 +1109,23 @@ impl Message {
                     w.strs(permissions);
                     kind::PERM_REQUEST
                 }
+                Call::Choose {
+                    caller,
+                    title,
+                    key,
+                    targets,
+                } => {
+                    w.caller(caller);
+                    w.str(title);
+                    w.str(key);
+                    w.u32(targets.len() as u32);
+                    for t in targets {
+                        w.str(&t.package);
+                        w.str(&t.activity);
+                        w.str(&t.label);
+                    }
+                    kind::CHOOSE
+                }
                 Call::Location {
                     caller,
                     mode,
@@ -1205,6 +1249,10 @@ impl Message {
                         w.bool(*g);
                     }
                     kind::PERM_RESULTS
+                }
+                Reply::Chosen(i) => {
+                    w.u32(i.map_or(0, |i| i.saturating_add(1)));
+                    kind::CHOSEN
                 }
                 Reply::Location(a) => {
                     w.bool(a.enabled);
@@ -1388,6 +1436,24 @@ impl Message {
                 caller: r.caller()?,
                 permissions: r.strs()?,
             }),
+            kind::CHOOSE => Message::Call(Call::Choose {
+                caller: r.caller()?,
+                title: r.str()?,
+                key: r.str()?,
+                targets: {
+                    let n = r.count(12)?;
+                    (0..n)
+                        .map(|_| {
+                            Ok(ChooseTarget {
+                                package: r.str()?,
+                                activity: r.str()?,
+                                label: r.str()?,
+                            })
+                        })
+                        .collect::<Result<_, DecodeError>>()?
+                },
+            }),
+            kind::CHOSEN => Message::Reply(Reply::Chosen(r.u32()?.checked_sub(1))),
             kind::BLUETOOTH => Message::Call(Call::Bluetooth {
                 caller: r.caller()?,
                 request: r.bytes()?,
@@ -1675,6 +1741,14 @@ mod tests {
             }),
             Message::Reply(Reply::PermissionResults(vec![true, false])),
             Message::Reply(Reply::PermissionResults(vec![])),
+            Message::Call(Call::Choose {
+                caller: c.clone(),
+                title: "Share".into(),
+                key: String::new(),
+                targets: vec![],
+            }),
+            Message::Reply(Reply::Chosen(None)),
+            Message::Reply(Reply::Chosen(Some(0))),
             Message::Call(Call::Location {
                 caller: c.clone(),
                 mode: LocationMode::Current,

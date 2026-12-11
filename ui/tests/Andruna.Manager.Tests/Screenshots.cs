@@ -230,6 +230,24 @@ public class Screenshots
                     Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_DIALOG", Path.Combine(output, $"{name}-{suffix}.png"));
                 }
 
+                // The chooser (ADR 0187): a share, and what the system asks by itself.
+                ChooserTarget Target(string package, string en, string he, uint color, string detail = "") => new(
+                    package, package + ".Main", language == "hebrew" ? he : en, detail, WriteIcon(Path.Combine(icons, package + ".png"), color));
+                var chat = Target("com.example.chat", "Chat", "צ'אט", 0x6A1B9A, language == "hebrew" ? "הודעה" : "Message");
+                var status = chat with { Activity = "com.example.chat.Status", Detail = language == "hebrew" ? "סטטוס" : "Status" };
+                var notes = Target("com.example.notes", "Notes", "פתקים", 0x2E7D32);
+                var windows = new ChooserTarget(string.Empty, "org.andruna.windowshandlers.WindowsHandler", "Outlook", string.Empty, string.Empty);
+                foreach (var (name, body) in new (string, DialogBody)[]
+                         {
+                             ("chooser-share", new DialogBody.Chooser(language == "hebrew" ? "שיתוף הפתק" : "Share the note", [chat, status, notes], false)),
+                             ("chooser-open", new DialogBody.Chooser(string.Empty, [notes, Target("com.example.bank", "Bank", "הבנק", 0x00838F), windows], true)),
+                             ("chooser-none", new DialogBody.Chooser(string.Empty, [], false)),
+                         })
+                {
+                    Volatile.Write(ref nextDialog, body);
+                    Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_DIALOG", Path.Combine(output, $"{name}-{suffix}.png"));
+                }
+
                 // Choosing a location by hand (ADR 0136): the picker, with a city found.
                 Volatile.Write(ref nextDialog, new DialogBody.Permission(
                     "android.permission-group.LOCATION", ["android.permission.ACCESS_FINE_LOCATION"], true, WindowsLocation.NoPosition));

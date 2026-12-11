@@ -35,6 +35,7 @@ public sealed class AppPageViewModel : ObservableObject
     private bool _clearAvailable = true;
     private bool _clearing;
     private readonly WindowSizeStore _windows;
+    private readonly OpenByDefaultStore _defaults;
     private LocationSettings? _location;
     private bool _requestsLocation;
     private InstallerSourceInfo? _installer;
@@ -50,6 +51,7 @@ public sealed class AppPageViewModel : ObservableObject
         _services = services;
         _permissionsNote = strings.Get("AppPermissionsLoading");
         _windows = new WindowSizeStore(services.Paths.System);
+        _defaults = new OpenByDefaultStore(services.Paths.System);
     }
 
     public string PackageName { get; }
@@ -323,7 +325,20 @@ public sealed class AppPageViewModel : ObservableObject
         RaiseSavedSize();
     }
 
-    private void Try(Action change)
+    /// <summary>The user chose to always open something with the app.</summary>
+    public bool HasDefaults => _defaults.HasAny(PackageName);
+
+    public string DefaultsText => _strings.Get(HasDefaults ? "AppDefaultsSet" : "AppDefaultsNone");
+
+    /// <summary>Asks again which app opens what opened with this one.</summary>
+    public void ClearDefaults()
+    {
+        Try(() => _defaults.Clear(PackageName), "AppDefaultsFailedTitle");
+        OnPropertyChanged(nameof(HasDefaults));
+        OnPropertyChanged(nameof(DefaultsText));
+    }
+
+    private void Try(Action change, string failedTitle = "AppWindowSizeFailedTitle")
     {
         try
         {
@@ -331,7 +346,7 @@ public sealed class AppPageViewModel : ObservableObject
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            Notice = new UserMessage(_strings.Get("AppWindowSizeFailedTitle"), e.Message);
+            Notice = new UserMessage(_strings.Get(failedTitle), e.Message);
         }
     }
 
@@ -576,6 +591,7 @@ public sealed class AppPageViewModel : ObservableObject
                      nameof(Title), nameof(VersionText), nameof(SizeText), nameof(InstalledText), nameof(IconPath), nameof(HasIcon),
                      nameof(IsInstalled), nameof(CanOpen), nameof(CanPin), nameof(CanUninstall), nameof(CanClearData),
                      nameof(WindowSizeIndex), nameof(HasSavedWindowSize), nameof(SavedWindowSizeText),
+                     nameof(HasDefaults), nameof(DefaultsText),
                  })
         {
             OnPropertyChanged(name);

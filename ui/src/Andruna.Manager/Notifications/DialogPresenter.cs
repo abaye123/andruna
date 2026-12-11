@@ -8,7 +8,7 @@ namespace Andruna.Manager.Notifications;
 
 /// <summary>
 /// Shows the system dialogs sysd queues (ADR 0070) as windows of their own
-/// on the UI thread: permission requests and crash dialogs. Each window
+/// on the UI thread: permission requests, choosers and crash dialogs. Each window
 /// reports its first frame and the user's choice through its session. File
 /// pickers are the Windows file dialog, on threads of their own.
 
@@ -26,6 +26,9 @@ internal sealed class DialogPresenter(DispatcherQueue dispatcher) : IDialogPrese
 
     public void ShowPermission(DialogSession session, PermissionPrompt prompt) => dispatcher.TryEnqueue(() =>
         Open(session, new PermissionWindow(session, prompt)));
+
+    public void ShowChooser(DialogSession session, ChooserPrompt prompt) => dispatcher.TryEnqueue(() =>
+        Open(session, new ChooserWindow(session, prompt)));
 
     public void ShowCrash(DialogSession session, CrashReport report) => dispatcher.TryEnqueue(() =>
     {

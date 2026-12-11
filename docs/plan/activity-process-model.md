@@ -680,7 +680,7 @@ Findings and corrections:
   notification bridge (id and tag of the click).
 - Where several apps match and no chooser exists yet, the first match that
   the caller's own package does not have is started for the URI intents
-  that do so today; others are still not resolved. Stage 4 replaces this.
+  that do so today; others are still not resolved. Stage 4 replaced this.
 - Exit criteria: a table test covers each launch mode with `NEW_TASK`,
   `CLEAR_TOP`, `SINGLE_TOP`, `CLEAR_TASK` and `REORDER_TO_FRONT`; a click
   on a notification of a running app delivers the intent with its extras
@@ -727,7 +727,7 @@ Findings and corrections:
   against the app whose start or result it is (for a pending intent its
   creator) before anything starts, given when the activity gets the
   intent, also through `onNewIntent`, and end with the activity.
-- Several foreign matches of an implicit intent stay unresolved until
+- Several foreign matches of an implicit intent went to the chooser with
   stage 4; a single exported one starts.
 - `ActivityManager.getAppTasks`, `getRunningTasks`, `getRecentTasks`,
   `moveTaskToFront` and `AppTask` answer from the same tasks, the
@@ -747,6 +747,29 @@ Findings and corrections:
 - Tests: a share between the two packages of `tests/tasks-app`; the
   dialog through `--test-dialogs`; the manager's unit tests.
 - Debts closed: the rest of "Starting activities".
+
+**Built.** Findings and corrections:
+
+- **One place decides what handles an intent** (`Chooser.targets`), for
+  `startActivity`, `resolveActivity` and the chooser alike. One activity
+  starts; several ask. The app's own activities are no longer preferred over
+  other apps' but for web links and settings pages, which other apps do not
+  get (ADR 0160): Android asks there too.
+- **`resolveActivity` answers for every implicit intent**, not only for
+  URIs. Apps that look before they share were told that nothing takes it.
+  With several it reports Android's `ResolverActivity`.
+- **There is no chooser activity.** The caller's activity is held paused
+  while sysd's dialog is open, and the chosen one is started as the caller,
+  with its result and its grants. What is shared through `ACTION_CHOOSER`
+  has the flags Android's chooser adds (a new document).
+- **A chooser around a picker** (`ACTION_GET_CONTENT` and the like) opens
+  Windows' file dialog at once: nothing else picks here.
+- **"Always"** is kept by sysd in `system\open-by-default\<package>.txt`
+  with the activities that were offered, so a new app that handles the same
+  is asked about. The app's page clears it, and so does its uninstall. It is
+  not offered for Windows' own handler.
+- A chooser with nothing to offer shows a dialog that says so, and the
+  caller gets `RESULT_CANCELED`.
 
 ### Stage 5: Exit records and stopping a package
 

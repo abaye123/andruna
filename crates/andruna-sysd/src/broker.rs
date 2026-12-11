@@ -23,12 +23,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use andruna_ipc::broker::{
-    Assembler, Call, Caller, DecodeError, ErrorCode, LocationMode, Message, Notice, PickAction,
-    Reply,
+    Assembler, Call, Caller, ChooseTarget, DecodeError, ErrorCode, LocationMode, Message, Notice,
+    PickAction, Reply,
 };
 use andruna_seqpacket::{Error as PacketError, Send as How, SeqPacket};
 
 use crate::clipboard::{ClipError, Clipboard};
+use crate::dialogs::RequestError;
 use crate::documents::{self, DocError, Documents};
 use crate::keystore::KeystoreService;
 use crate::{info, warn};
@@ -64,6 +65,7 @@ pub struct Broker {
     documents: Arc<Documents>,
     keystore: Option<Arc<KeystoreService>>,
     permissions: Option<PermissionHandler>,
+    chooser: Option<ChooserHandler>,
     location: Option<LocationHandler>,
     location_changes: Option<LocationWatch>,
     /// The Bluetooth service of the channel being served (ADR 0135).
@@ -99,6 +101,12 @@ pub type LocationWatch = Box<dyn Fn(crate::location::ChangeSink) + Send + Sync>;
 /// granted (ADR 0134).
 pub type PermissionHandler = Box<dyn Fn(&str, &[String]) -> Vec<bool> + Send + Sync>;
 
+/// Answers `Choose` for a package, with the title, what "Always" is about
+/// and the activities (ADR 0187): the one the user chose.
+pub type ChooserHandler = Box<
+    dyn Fn(&str, &str, &str, &[ChooseTarget]) -> Result<Option<usize>, RequestError> + Send + Sync,
+>;
+
 fn doc_error(e: DocError) -> Reply {
     let code = match &e {
         DocError::Denied => ErrorCode::Denied,
@@ -109,6 +117,30 @@ fn doc_error(e: DocError) -> Reply {
         DocError::Unsupported(_) => ErrorCode::Unsupported,
     };
     Reply::error(code, e.to_string())
+}
+
+fn choose(
+    handler: Option<&ChooserHandler>,
+    caller: &Caller,
+    title: &str,
+    key: &str,
+    targets: &[ChooseTarget],
+) -> Reply {
+    let Some(h) = handler else {
+        return Reply::error(ErrorCode::Unsupported, "no chooser");
+    };
+    if targets.len() > crate::chooser::MAX_TARGETS {
+        return Reply::error(ErrorCode::Invalid, "too many activities");
+    }
+    match h(&caller.package, title, key, targets) {
+        Ok(i) => Reply::Chosen(i.map(|i| i as u32)),
+        // The app is gone, or the user left the question alone: closed.
+        Err(RequestError::Withdrawn | RequestError::TimedOut) => Reply::Chosen(None),
+        Err(RequestError::NoHost) => {
+            Reply::error(ErrorCode::NoDialogHost, "no manager showed the dialog")
+        }
+        Err(RequestError::Stopped) => Reply::error(ErrorCode::Io, "sysd is stopping"),
+    }
 }
 
 fn clip_error(e: ClipError) -> Reply {
@@ -138,6 +170,7 @@ impl Broker {
             documents,
             keystore: None,
             permissions: None,
+            chooser: None,
             location: None,
             location_changes: None,
             bluetooth: Mutex::new(None),
@@ -192,6 +225,12 @@ impl Broker {
         self
     }
 
+    /// Serves `Choose` too (ADR 0187).
+    pub fn with_chooser(mut self, h: ChooserHandler) -> Self {
+        self.chooser = Some(h);
+        self
+    }
+
     /// Serves `requestPermissions` too (ADR 0134).
     pub fn with_permissions(mut self, h: PermissionHandler) -> Self {
         self.permissions = Some(h);
@@ -226,6 +265,7 @@ impl Broker {
             | Call::DocPersisted { caller }
             | Call::Keystore { caller, .. }
             | Call::PermissionRequest { caller, .. }
+            | Call::Choose { caller, .. }
             | Call::Location { caller, .. }
             | Call::Bluetooth { caller, .. }
             | Call::Sensor { caller, .. }
@@ -370,6 +410,12 @@ impl Broker {
             // The namespace is the caller's package, which the system server
             // took from the Binder caller (its uid, which sysd assigned from
             // the process's AppContainer SID).
+            Call::Choose {
+                caller,
+                title,
+                key,
+                targets,
+            } => choose(self.chooser.as_ref(), &caller, &title, &key, &targets),
             Call::PermissionRequest {
                 caller,
                 permissions,

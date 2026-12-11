@@ -112,6 +112,18 @@ public final class BrokerCodecTest {
                 check(m.errorMessage.equals("SecurityError") && m.name.isEmpty(),
                         name + ": fields");
             }
+            if (name.equals("call.choose")) {
+                check(m.kind == BrokerCodec.CHOOSE && m.targets.size() == 2
+                        && m.targets.get(0).packageName.equals("com.example.maps")
+                        && m.targets.get(1).label.equals("Maps")
+                        && m.mode.equals("android.intent.action.VIEW geo:"), name + ": fields");
+            }
+            if (name.equals("reply.chosen")) {
+                check(m.kind == BrokerCodec.CHOSEN && m.index == 1, name + ": fields");
+            }
+            if (name.equals("reply.chosen_none")) {
+                check(m.index == -1, name + ": fields");
+            }
             if (name.equals("reply.error")) {
                 check(m.errorCode == BrokerCodec.E_DENIED, name + ": fields");
             }
