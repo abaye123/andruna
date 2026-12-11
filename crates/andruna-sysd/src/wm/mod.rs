@@ -2427,7 +2427,11 @@ mod tests {
         let notices = Arc::new(Mutex::new(Vec::new()));
         let c2 = changes.clone();
         wm.set_task_handler(Box::new(move |p: &str, c| {
-            c2.lock().unwrap().push((p.to_string(), c))
+            // How Windows shows the window is told from another thread, at
+            // any time (tests of its own: `window_state`).
+            if !matches!(c, TaskChange::State(_)) {
+                c2.lock().unwrap().push((p.to_string(), c));
+            }
         }));
         let n2 = notices.clone();
         wm.set_listener(Some(Box::new(move |n| n2.lock().unwrap().push(n))));

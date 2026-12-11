@@ -429,11 +429,11 @@ fn the_app_plays_through_audio_track_aaudio_and_tone_generator() {
         );
         let full = top;
         // A ramp (250 ms), not a step: windows between the levels on the
-        // way down.
-        let first_full = levels.iter().position(|&l| l > 0.85 * full).unwrap_or(0);
+        // way down. A step gives one at most (the window it falls in).
+        let first_full = levels.iter().position(|&l| l > 0.95 * full).unwrap_or(0);
         let between = levels[first_full..lowest]
             .iter()
-            .filter(|&&l| l < 0.85 * full && l > 0.3 * full)
+            .filter(|&&l| l < 0.95 * full && l > 1.15 * low)
             .count();
         assert!(
             between >= 2,

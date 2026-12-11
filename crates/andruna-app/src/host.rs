@@ -575,6 +575,9 @@ pub fn run() -> i32 {
 }
 
 fn start(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String> {
+    // First: without it nothing was prepared either (no boot image), and a
+    // later step would report that instead of the processor.
+    andruna_linker::tls::supported().map_err(|e| e.to_string())?;
     // The process's Android uid (and its group, as Android gives every app
     // a group of its own): getuid() is what the framework puts in the
     // process's AttributionSource, which providers check against the

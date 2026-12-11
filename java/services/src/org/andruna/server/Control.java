@@ -395,15 +395,17 @@ public final class Control {
         if (removed) {
             synchronized (this) {
                 mPackages.remove(packageName);
-                mLaunches.values().removeIf(l -> l.packageName.equals(packageName));
             }
+            mLaunches.dropIf(l -> l.packageName.equals(packageName));
         }
         StringBuilder line = new StringBuilder("package-reset ").append(packageName);
         dropped.forEach((k, v) -> line.append(' ').append(k).append('=').append(v));
         return line.toString();
     }
 
-    private final Map<Long, Launch> mLaunches = new HashMap<>();
+    /** How long an attaching process waits for the line of its launch. */
+    private static final long LAUNCH_LINE_MS = 15_000;
+    private final Launches<Launch> mLaunches = new Launches<>();
 
     private volatile ExitRecords mExits;
 
@@ -445,7 +447,7 @@ public final class Control {
             return false;
         }
         // It may have ended before it attached.
-        boolean attached = takeLaunch(seq) == null;
+        boolean attached = !mLaunches.drop(seq);
         Pkg p = pkg(w[1]);
         ExitRecords exits = mExits;
         if (p != null && exits != null) {
@@ -890,10 +892,11 @@ public final class Control {
                     long seq = Long.parseLong(w[1]);
                     String activity = w[4].equals("-") ? null : w[4];
                     int uid = Integer.parseInt(w[3]);
-                    mLaunches.put(seq, new Launch(seq, w[2], uid, activity, background));
                     if (!mPackages.containsKey(w[2])) {
                         mPackages.put(w[2], new Pkg(w[2], uid, new ArrayList<>()));
                     }
+                    mLaunches.add(seq, uid,
+                            new Launch(seq, w[2], uid, activity, background));
                     return true;
                 }
                 case "broker": {
@@ -961,9 +964,13 @@ public final class Control {
         return mHello;
     }
 
-    /** Takes the launch of {@code seq} (each matches one attach). */
-    public synchronized Launch takeLaunch(long seq) {
-        return mLaunches.remove(seq);
+    /**
+     * Takes the launch {@code seq} for an attaching process of {@code uid}
+     * (each matches one attach), waiting for its line when the reader has
+     * not come to it yet; null when there is none for it.
+     */
+    public Launch takeLaunch(long seq, int uid) {
+        return mLaunches.await(seq, uid, LAUNCH_LINE_MS);
     }
 
     /** The PC's hardware features as sysd measured them at start (ADR 0138). */

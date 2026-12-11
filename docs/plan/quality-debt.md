@@ -216,18 +216,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   with a guard page Windows handles (stack bounds in the TEB), and
   commit I/O buffers only for the bytes transferred. (crates/andruna-lx/src/mem/lazy.rs,
   p6-lx-lazy-commit, ADR 0143)
-- **App data directories damaged after layout 2** - sysd prepares and
-  re-secures an app's data directory only when its `dirs-layout` marker
-  names an older layout (`prepare_for_start`); a data directory damaged
-  after it was brought to layout 2 (a restore from a backup, a DACL
-  without the package SID, an inner `data` folder removed) is not
-  repaired, and the app does not start: andruna-app fails with "cannot
-  create ...\data/system: Cannot create a file when that file already
-  exists" (seen in the alpha release candidate's upgrade test with such
-  damage; the same with the payloads of `bd9b7c6` and `51fe9cd`). Proper: check the
-  directory's DACL and standard directories cheaply at each start and
-  repair them, or repair on the app's start failure and retry once.
-  (crates/andruna-sysd/src/appcontainer/mod.rs, merge 04a64c0)
 
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path
@@ -1393,3 +1381,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   end them with the receiving activity, and answer from them alone.
   (java/services/src/org/andruna/server/ActivityManagerService.java,
   UriGrantsManagerService.java)
+- **Memory of an app's process from the system** -
+  `ActivityManager.getProcessMemoryInfo` answers one record for each
+  process asked for, with 0 in every figure: the system server is another
+  process and Windows gives it no detail of an app's memory. Proper: sysd,
+  which owns the app's process, gives its private and shared sizes over the
+  control channel, for the caller's own processes only, as Android does.
+  (java/services/src/org/andruna/server/ActivityManagerService.java)
+- **Processor details an app reads from files** - `/proc/cpuinfo` has no
+  `CPU implementer` and no part number on arm64, and
+  `/sys/devices/system/cpu/cpu<n>` is empty (no frequency limits). An arm64
+  app translated on an x64 PC reads the PC's own x86 `/proc/cpuinfo`, not
+  the arm64 features it can use. Proper: the identification register and the
+  nominal speed from Windows' registry, and the translator's features for
+  code it translates. (crates/andruna-lx/src/cpuinfo.rs, fs/proc.rs)
+- **Sizes of packages are not measured** -
+  `StorageStatsManager.queryStatsForPackage` and `queryStatsForUid` fail with
+  the `IOException` they declare, also for the caller's own package. Proper:
+  sysd measures the package's code, data and cache directories (with a
+  cache, the walk is slow) and answers through the broker channel.
+  (java/services/src/org/andruna/server/StorageStatsService.java)

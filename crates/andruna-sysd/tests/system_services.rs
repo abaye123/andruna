@@ -503,9 +503,21 @@ fn with_inputd(r: &[String]) {
         // A location permission comes first, as on Android.
         "location_extra threw java.lang.SecurityException",
         // The app makes its external files directory itself, in its own
-        // data (the system server's mkdirs is reached only when the app
-        // cannot make it).
+        // data.
         "external_files dir",
+        // The cache directory is always the system's to make
+        // (StorageManager.mkdirs, through sysd): also again after the app
+        // deleted it.
+        "external_dirs deleted=true ok ok ok ok ok",
+        // SIGNATURE_MATCH with itself, SIGNATURE_NO_MATCH with the platform.
+        "signatures count=1 info=true archive=true sha=true other=false self=0 platform=-3",
+        "receivers own=1 none=0 instant=false",
+        "process_memory records=2",
+        "cancellation cursor=true",
+        // The drive's sizes; a package's are not measured.
+        "storage_stats sane=true own=IOException",
+        // UserHandle.getCacheAppGid: 10000 above the app's uid.
+        "kernel_files mem=true cpu=true stat=EACCES inode=8 cache_group=10000",
         // Shared storage is mounted with Android's standard directories,
         // in the app's own data (ADR 0146).
         "shared_storage state=mounted download=true wrote=true",
