@@ -100,7 +100,11 @@ pub fn host_config(root: &Path, art_root: &Path, map_boot_image: bool) -> Option
     let install = root.join("install");
     std::fs::create_dir_all(&install).unwrap();
     let exe = install.join("andruna-app.exe");
-    std::fs::copy(&src, &exe).unwrap();
+    // A second supervisor over the same root: the first one's processes may
+    // still be ending and hold the file.
+    if !exe.is_file() {
+        std::fs::copy(&src, &exe).unwrap();
+    }
     Some(HostConfig {
         exe,
         art_root: art_root.to_path_buf(),

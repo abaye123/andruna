@@ -1183,6 +1183,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   itself answers (the media store) give no image, nor does a big picture
   that names a resource; the notification shows without it.
   (java/services/src/org/andruna/server/NotificationImages.java)
+- **Services write synced files on the control thread** - clearing or
+  uninstalling a package saves the jobs, the shortcuts and the other kept
+  state with `fsync` on the system server's control thread. On a busy disk
+  one such write was seen to take more than 10 s, and every line of sysd
+  waits for it (launches, window changes). Proper: one writer thread for
+  all stores, as the notification service has its own.
+  (java/services/src/org/andruna/server/Control.java, `resetPackage`)
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).

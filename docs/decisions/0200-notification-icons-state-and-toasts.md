@@ -49,7 +49,8 @@ pictures and the sub text did not reach Windows.
   channels and groups (Android's own XML of them, so locked and user-changed
   fields survive), the delegate, and tag, id and channel of the notifications
   Windows may still show; not their contents. It is written 200 ms after a
-  change, and at once when a package is reset.
+  change, and at once when a package is reset, on a thread of its own: a
+  synced write can take seconds on a busy disk.
 - After a restart an app has its channels and can cancel an earlier
   notification. As after a restart of a device, earlier ones are not in its
   active list, and ongoing ones are removed: what they told of has ended.
