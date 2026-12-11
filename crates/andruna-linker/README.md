@@ -25,7 +25,7 @@ calling convention (see `src/lib.rs` and `aosp/bionic/host_symbols.txt`).
   through the bridge `ld-android.so` (`aosp/bionic/ld_android_bridge.cpp`);
   without bionic a built-in static layout is used.
 - `dlopen`, `dlsym`, `dlvsym`, `dlclose`, `dladdr`, `dl_iterate_phdr`,
-  `android_dlopen_ext` (only `ANDROID_DLEXT_USE_NAMESPACE`), as the
+  `android_dlopen_ext` with bionic's public flags (`ext.rs`, ADR 0198), as the
   `__loader_*` functions bionic's `libdl.so` calls.
 - Linker namespaces with bionic's semantics (`namespace.rs`, ADR 0112):
   `android_create_namespace` (isolated, shared, exempt list, anonymous),
