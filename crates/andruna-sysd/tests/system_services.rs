@@ -612,6 +612,8 @@ fn with_inputd(r: &[String]) {
         "add_account_result code=-1 waited=true",
         // What Android's init gives every process (issue 54).
         "environment unset=[] external=true",
+        "app_ops_start own=0 during=true after=false proxy=0 proxying=true ended=true \
+         other=SecurityException",
         "network_callback ok",
         "rectangle ok=true",
         "dex_load ok=true",

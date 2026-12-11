@@ -1080,6 +1080,32 @@ public class MainActivity extends Activity {
                     + " permission=" + checkSelfPermission(
                             android.Manifest.permission.MANAGE_EXTERNAL_STORAGE);
         });
+        // Started ops through the real service (the client library reads the
+        // answer's mode without a null check): its own, one with this app as
+        // the proxy of another uid, and another uid's without the permission.
+        call("app_ops_start", () -> {
+            AppOpsManager ops = (AppOpsManager) getSystemService(APP_OPS_SERVICE);
+            String op = AppOpsManager.OPSTR_PICTURE_IN_PICTURE;
+            int uid = Process.myUid();
+            String pkg = getPackageName();
+            int own = ops.startOpNoThrow(op, uid, pkg, null, "test");
+            boolean during = ops.isOpActive(op, uid, pkg);
+            ops.finishOp(op, uid, pkg, null);
+            boolean after = ops.isOpActive(op, uid, pkg);
+            int proxy = ops.startProxyOpNoThrow(op, Process.SYSTEM_UID, "android", null, "test");
+            boolean proxying = ops.isOpActive(op, uid, pkg);
+            ops.finishProxyOp(op, Process.SYSTEM_UID, "android", null);
+            String other;
+            try {
+                other = "mode " + ops.startOpNoThrow(op, Process.SYSTEM_UID, "android", null,
+                        "test");
+            } catch (SecurityException e) {
+                other = "SecurityException";
+            }
+            return "own=" + own + " during=" + during + " after=" + after + " proxy=" + proxy
+                    + " proxying=" + proxying + " ended=" + !ops.isOpActive(op, uid, pkg)
+                    + " other=" + other;
+        });
         call("network_callback", () -> {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
