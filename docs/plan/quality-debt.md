@@ -389,8 +389,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   - one session per package, not one per session;
   - no seeking from Windows' timeline, no shuffle, repeat or queue;
   - the position is sent on state changes only;
-  - a package without a task window (a background service) is shown only
-    once it has one;
   - no other app lists the sessions;
   - the media store holds only what each app adds to its own shared
     storage (ADR 0128 amendment), see "The media store keeps no index".

@@ -1,9 +1,14 @@
 //! Windows' system media transport controls for the apps' media sessions
 //! (ADR 0133): each package's shown session (the system server's
-//! `media-session` lines) appears on its task window's controls, which
-//! Windows shows in its media overlay and on the lock screen, and Windows'
-//! buttons and the keyboard's media keys come back as Android key codes for
-//! the session.
+//! `media-session` lines) appears on controls with the package's identity,
+//! which Windows shows in its media overlay and on the lock screen, and
+//! Windows' buttons and the keyboard's media keys come back as Android key
+//! codes for the session.
+//!
+//! Windows ties the controls to a top-level window of the calling process.
+//! The task window belongs to the app's process (ADR 0172), and an app that
+//! plays in the background may have none, so each package gets a window of
+//! sysd's that is never shown.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -102,6 +107,8 @@ pub type ButtonSink = Arc<dyn Fn(&str, i32) + Send + Sync>;
 pub struct MediaControls {
     sink: ButtonSink,
     entries: Mutex<HashMap<String, Entry>>,
+    /// Off in unit tests, which show nothing on the desktop.
+    attach: bool,
 }
 
 struct Entry {
@@ -114,12 +121,12 @@ impl MediaControls {
         Self {
             sink,
             entries: Mutex::new(HashMap::new()),
+            attach: true,
         }
     }
 
-    /// Applies an update; `window` is the package's task window (its
-    /// native handle) when it has one.
-    pub fn update(&self, u: MediaUpdate, window: Option<isize>) {
+    /// Applies an update.
+    pub fn update(&self, u: MediaUpdate) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let package = match &u {
             MediaUpdate::Session { package, .. }
@@ -163,12 +170,10 @@ impl MediaControls {
             MediaUpdate::Art { png, .. } => entry.shown.art = png,
             MediaUpdate::End { .. } => unreachable!(),
         }
-        if entry.controls.is_none()
-            && let Some(w) = window
-        {
+        if entry.controls.is_none() && self.attach {
             let sink = self.sink.clone();
             let pkg = package.clone();
-            match sys::Controls::for_window(w, Box::new(move |code| sink(&pkg, code))) {
+            match sys::Controls::for_package(&package, Box::new(move |code| sink(&pkg, code))) {
                 Ok(c) => entry.controls = Some(c),
                 Err(e) => crate::warn!("media_controls_failed", package = package, error = e),
             }
@@ -219,6 +224,8 @@ mod sys {
     pub struct Controls {
         smtc: SystemMediaTransportControls,
         token: i64,
+        /// Destroyed after the controls were taken away ([`Self::close`]).
+        _window: crate::sys::HiddenWindow,
     }
 
     fn ensure_winrt() {
@@ -235,18 +242,25 @@ mod sys {
     }
 
     impl Controls {
-        /// The controls of the window `hwnd` (one of sysd's task windows);
-        /// `on_button` gets the Android key code of each pressed button.
-        pub fn for_window(
-            hwnd: isize,
+        /// Controls that Windows shows as the app `package`; `on_button`
+        /// gets the Android key code of each pressed button.
+        pub fn for_package(
+            package: &str,
             on_button: Box<dyn Fn(i32) + Send + Sync>,
         ) -> windows::core::Result<Self> {
             ensure_winrt();
+            let window = crate::sys::HiddenWindow::new("Andruna.sysd.Media", package)?;
+            // Windows names the app and shows its icon by this identity.
+            let id = andruna_pkg::desktop::app_user_model_id(package);
+            andruna_compositor::sys::shell::set_app_user_model_id(
+                andruna_compositor::sys::win::Hwnd(window.handle()),
+                &id,
+            )?;
             let interop =
                 factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
-            // SAFETY: `hwnd` is a live top-level window of this process.
+            // SAFETY: a live top-level window of this process.
             let smtc: SystemMediaTransportControls =
-                unsafe { interop.GetForWindow(HWND(hwnd as *mut _)) }?;
+                unsafe { interop.GetForWindow(HWND(window.handle() as *mut _)) }?;
             let token = smtc.ButtonPressed(&TypedEventHandler::<
                 SystemMediaTransportControls,
                 SystemMediaTransportControlsButtonPressedEventArgs,
@@ -267,7 +281,11 @@ mod sys {
                 Ok(())
             }))?;
             smtc.SetIsEnabled(true)?;
-            Ok(Self { smtc, token })
+            Ok(Self {
+                smtc,
+                token,
+                _window: window,
+            })
         }
 
         pub fn show(&self, s: &Shown) -> windows::core::Result<()> {
@@ -338,7 +356,7 @@ mod sys {
     use super::Shown;
     pub struct Controls;
     impl Controls {
-        pub fn for_window(_: isize, _: Box<dyn Fn(i32) + Send + Sync>) -> Result<Self, String> {
+        pub fn for_package(_: &str, _: Box<dyn Fn(i32) + Send + Sync>) -> Result<Self, String> {
             Err("no media controls on this platform".into())
         }
         pub fn show(&self, _: &Shown) -> Result<(), String> {
@@ -369,41 +387,33 @@ mod tests {
     fn updates_build_the_shown_session() {
         let pressed = Arc::new(Mutex::new(Vec::new()));
         let p = pressed.clone();
-        let m = MediaControls::new(Arc::new(move |pkg: &str, code| {
+        let mut m = MediaControls::new(Arc::new(move |pkg: &str, code| {
             p.lock().unwrap().push((pkg.to_string(), code))
         }));
-        m.update(
-            MediaUpdate::Session {
-                package: "a.b".into(),
-                state: 3,
-                position_ms: 1000,
-                speed: 1.0,
-                duration_ms: 180_000,
-                actions: action::PLAY_PAUSE,
-                title: "Song".into(),
-                artist: "Artist".into(),
-                album: String::new(),
-            },
-            None,
-        );
-        m.update(
-            MediaUpdate::Art {
-                package: "a.b".into(),
-                png: Some(vec![1, 2, 3]),
-            },
-            None,
-        );
+        m.attach = false;
+        m.update(MediaUpdate::Session {
+            package: "a.b".into(),
+            state: 3,
+            position_ms: 1000,
+            speed: 1.0,
+            duration_ms: 180_000,
+            actions: action::PLAY_PAUSE,
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+        });
+        m.update(MediaUpdate::Art {
+            package: "a.b".into(),
+            png: Some(vec![1, 2, 3]),
+        });
         let s = m.shown("a.b").unwrap();
         assert_eq!(
             (s.state, s.title.as_str(), s.art.as_deref()),
             (3, "Song", Some(&[1u8, 2, 3][..]))
         );
-        m.update(
-            MediaUpdate::End {
-                package: "a.b".into(),
-            },
-            None,
-        );
+        m.update(MediaUpdate::End {
+            package: "a.b".into(),
+        });
         assert!(m.shown("a.b").is_none());
         assert!(pressed.lock().unwrap().is_empty());
     }

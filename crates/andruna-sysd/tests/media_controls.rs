@@ -1,7 +1,7 @@
 //! Windows' media transport controls for an app's media session (ADR
 //! 0133), end to end from an app (`tests/media-app`): a session that plays
-//! "Andruna Song 1" by "Andruna" with artwork appears on the task window's
-//! controls (sysd's view of them, then Windows' own session list, the one
+//! "Andruna Song 1" by "Andruna" with artwork appears on the app's controls
+//! (sysd's view of them, then Windows' own session list, the one
 //! the media overlay and media keys use); Windows' pause and next buttons
 //! reach the session's callback (onPause, onSkipToNext) and the controls
 //! follow the session's new state and track.
@@ -233,13 +233,19 @@ fn a_playing_session_shows_in_windows_media_controls() {
     // Windows' own session list: what the media overlay and the keyboard's
     // media keys act on.
     let Some(manager) = windows_sessions::manager() else {
-        framework_missing("Windows' media session manager is not available");
+        // Part of Windows, not of the build: absent on some servers.
+        eprintln!("skipped: Windows' media session manager is not available");
         return;
     };
     let (session, _, artist, playing) = wait_for("Windows lists the session", 30, || {
         windows_sessions::find(&manager, "Andruna Song 1")
     });
     assert_eq!(artist, "Andruna");
+    // Windows names the app, not sysd, beside the controls.
+    assert_eq!(
+        session.SourceAppUserModelId().unwrap().to_string(),
+        "Andruna.App.org.andruna.media"
+    );
     assert!(playing, "Windows sees it playing");
 
     // Pause from Windows: the session's onPause, then Windows sees it paused.

@@ -632,21 +632,12 @@ impl Supervisor {
         .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
         server.set_notification_handler(Box::new(move |change| notifications.apply(change)));
         // The packages' media sessions on Windows' media transport
-        // controls of their task windows; Windows' buttons go back to the
-        // session as media keys (ADR 0133).
+        // controls; Windows' buttons go back to the session as media keys
+        // (ADR 0133).
         let me = Arc::downgrade(self);
         server.set_media_handler(Box::new(move |update| {
             if let Some(sup) = me.upgrade() {
-                let package = match &update {
-                    crate::framework::MediaUpdate::Session { package, .. }
-                    | crate::framework::MediaUpdate::Art { package, .. }
-                    | crate::framework::MediaUpdate::End { package } => package.clone(),
-                };
-                let window = sup
-                    .windows
-                    .window_of(&package)
-                    .and_then(|w| sup.windows.native_window(w));
-                sup.media().update(update, window);
+                sup.media().update(update);
             }
         }));
         // Text toasts: the bubble over the app's window (ADR 0096).
