@@ -77,11 +77,10 @@ fn choreographer_frames_follow_the_monitor() {
     win::init_thread();
     // The compositor clock's period, the monitor's refresh.
     let vs = andruna_compositor::vsync::VsyncSource::start().expect("vsync source");
-    let Some((clock, ticks)) = andruna_compositor::vsync::measure(&vs.subscribe(), 30) else {
+    let Some((_, ticks)) = andruna_compositor::vsync::measure(&vs.subscribe(), 30) else {
         eprintln!("skipped: the compositor clock does not tick (no display)");
         return;
     };
-    drop(vs);
     let period_ns = ticks[0].period_ns;
 
     let (c, _events) = Compositor::start().expect("compositor");
@@ -110,6 +109,9 @@ fn choreographer_frames_follow_the_monitor() {
     let frames = 240;
     let max = layout.config.window.max_bounds;
     let t0 = Instant::now();
+    // The clock the frames are compared with ticks while the app runs: how
+    // many periods it skips depends on what the machine does meanwhile.
+    let clock_ticks = vs.subscribe();
     let mut child = Command::new(env!("CARGO_BIN_EXE_andruna-app"))
         .arg("--art-root")
         .arg(&root)
@@ -172,6 +174,10 @@ fn choreographer_frames_follow_the_monitor() {
         std::thread::sleep(Duration::from_millis(4));
     };
     let total = t0.elapsed();
+    let clock: Vec<i64> = clock_ticks.try_iter().map(|e| e.timestamp_ns).collect();
+    drop(vs);
+    assert!(clock.len() > 1, "the compositor clock stopped");
+    let clock_mean = (clock[clock.len() - 1] - clock[0]) as f64 / (clock.len() - 1) as f64;
     let out = out_t.join().unwrap();
     let err = err_t.join().unwrap();
     eprintln!("--- stdout\n{out}--- stderr\n{err}");
@@ -187,7 +193,7 @@ fn choreographer_frames_follow_the_monitor() {
         "choreographer: compositor clock {:.3} ms (measured {:.3} ms), Choreographer frame interval {:.3} ms, \
          frame time intervals median {:.3} ms mean {:.3} ms over {frames} frames; process run {:.1} s",
         period_ns as f64 / 1e6,
-        clock.as_secs_f64() * 1000.0,
+        clock_mean / 1e6,
         interval as f64 / 1e6,
         median as f64 / 1e6,
         mean as f64 / 1e6,
@@ -205,7 +211,6 @@ fn choreographer_frames_follow_the_monitor() {
     // throttled or heavily loaded desktop: its measured mean interval is
     // above its period), frames are whole periods apart, at most the
     // clock's measured mean.
-    let clock_mean = clock.as_secs_f64() * 1e9;
     if clock_mean < p * 1.1 {
         assert!((median as f64 - p).abs() < p * 0.1, "{median} vs {p}");
     } else {
