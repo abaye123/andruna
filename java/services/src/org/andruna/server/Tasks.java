@@ -1,19 +1,25 @@
 package org.andruna.server;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 
 /**
  * The tasks and their back stacks: which activity is above which, what
  * shows again when one finishes, and what Back does at the root
- * (docs/plan/activity-process-model.md, stage 1).
+ * (docs/plan/activity-process-model.md, stages 1 and 3).
  *
- * <p>A package's process has one task that takes its new activities (one
- * task window per package, ADR 0088). When everything in it finishes and
- * another activity starts before the window closed, that activity is the
- * root of a new task. An activity counts as finishing from
- * {@link #finish} on, and stays known until {@link #remove}.
+ * <p>The tasks are ordered, the front one last. A task holds activities of
+ * one package, and of others that were started into it (for a result, or
+ * without {@code FLAG_ACTIVITY_NEW_TASK}). Each activity shows in its own
+ * package's window: a window shows the activities of its process, those of
+ * the front task on top ({@link #stack}). Which task an activity goes to is
+ * {@link ActivityStarts}' decision.
+ *
+ * <p>An activity counts as finishing from {@link #finish} on, and stays
+ * known until {@link #remove}. One whose process is not attached yet has
+ * the process {@link #NO_PROCESS}.
  *
  * <p>Not thread-safe: {@link ActivityTaskManagerService} calls it under its
  * lock. Plain Java, so the host tests run it.
@@ -31,6 +37,9 @@ final class Tasks<A> {
     /** {@code Activity.isTaskRoot} and others read any negative id as "no task". */
     static final int INVALID_TASK = -1;
 
+    /** The process of an activity that waits for its process to start. */
+    static final int NO_PROCESS = 0;
+
     /** What an unhandled Back does. */
     enum Back {
         /** The activity finishes. */
@@ -39,40 +48,75 @@ final class Tasks<A> {
         TASK_TO_BACK
     }
 
-    private static final class Entry<A> {
-        final A activity;
-        final String component;
-        final String affinity;
-        boolean finishing;
-
-        Entry(A activity, String component, String affinity) {
-            this.activity = activity;
-            this.component = component;
-            this.affinity = affinity;
-        }
-    }
-
-    private static final class Task<A> {
-        final int id;
+    /** What the tasks know of an activity, from its manifest entry and its intent. */
+    static final class Spec {
         final String packageName;
-        final int pid;
-        /** The component the task was started with. */
-        final String base;
+        /** Package and class; an alias counts as its target. */
+        final String component;
+        /** Compared within the package only (affinities do not cross uids); null for none. */
+        final String affinity;
+        /** {@code ActivityInfo.launchMode}. */
+        final int launchMode;
+        /** Equal for intents that {@code Intent.filterEquals} calls equal. */
+        final Object filter;
         /** Started by the user with the launcher's intent. */
         final boolean fromLauncher;
-        /** Bottom to top. */
-        final List<Entry<A>> stack = new ArrayList<>();
 
-        Task(int id, String packageName, int pid, String base, boolean fromLauncher) {
-            this.id = id;
+        Spec(String packageName, String component, String affinity, int launchMode,
+                Object filter, boolean fromLauncher) {
             this.packageName = packageName;
-            this.pid = pid;
-            this.base = base;
+            this.component = component;
+            this.affinity = affinity;
+            this.launchMode = launchMode;
+            this.filter = filter;
             this.fromLauncher = fromLauncher;
         }
 
-        Entry<A> entry(A a) {
-            for (Entry<A> e : stack) {
+        private boolean sameAffinity(Spec o) {
+            return packageName.equals(o.packageName) && Objects.equals(affinity, o.affinity);
+        }
+    }
+
+    private static final class Entry<A> {
+        final A activity;
+        final Spec spec;
+        int pid;
+        boolean finishing;
+
+        Entry(A activity, Spec spec, int pid) {
+            this.activity = activity;
+            this.spec = spec;
+            this.pid = pid;
+        }
+    }
+
+    /** One task; {@link ActivityStarts} picks and fills them. */
+    static final class Task<A> {
+        final int id;
+        /** What the task was started with. */
+        private Spec mBase;
+        /** The document it shows ({@code FLAG_ACTIVITY_NEW_DOCUMENT}), or null. */
+        private final Object mDocument;
+        /** Bottom to top. */
+        private final List<Entry<A>> mStack = new ArrayList<>();
+
+        private Task(int id, Spec base, Object document) {
+            this.id = id;
+            mBase = base;
+            mDocument = document;
+        }
+
+        Spec base() {
+            return mBase;
+        }
+
+        /** The task is the one of {@code spec} from now on (its root got another intent). */
+        void rebase(Spec spec) {
+            mBase = spec;
+        }
+
+        private Entry<A> entry(A a) {
+            for (Entry<A> e : mStack) {
                 if (e.activity == a) {
                     return e;
                 }
@@ -80,51 +124,210 @@ final class Tasks<A> {
             return null;
         }
 
-        Entry<A> top() {
-            for (int i = stack.size() - 1; i >= 0; i--) {
-                if (!stack.get(i).finishing) {
-                    return stack.get(i);
+        private Entry<A> topEntry() {
+            for (int i = mStack.size() - 1; i >= 0; i--) {
+                if (!mStack.get(i).finishing) {
+                    return mStack.get(i);
                 }
             }
             return null;
         }
 
-        Entry<A> root() {
-            for (Entry<A> e : stack) {
+        private Entry<A> rootEntry() {
+            for (Entry<A> e : mStack) {
                 if (!e.finishing) {
                     return e;
                 }
             }
             return null;
         }
+
+        /** The lowest activity that does not finish, or null. */
+        A root() {
+            Entry<A> e = rootEntry();
+            return e != null ? e.activity : null;
+        }
+
+        /** The number of activities that do not finish. */
+        int size() {
+            int n = 0;
+            for (Entry<A> e : mStack) {
+                n += e.finishing ? 0 : 1;
+            }
+            return n;
+        }
+
+        /** The topmost activity that does not finish, or null. */
+        A top() {
+            Entry<A> e = topEntry();
+            return e != null ? e.activity : null;
+        }
+
+        /** Whether the top one is an instance of {@code component}. */
+        boolean topIs(String component) {
+            Entry<A> e = topEntry();
+            return e != null && e.spec.component.equals(component);
+        }
+
+        /** The topmost instance of {@code component} that does not finish, or null. */
+        A topmost(String component) {
+            for (int i = mStack.size() - 1; i >= 0; i--) {
+                Entry<A> e = mStack.get(i);
+                if (!e.finishing && e.spec.component.equals(component)) {
+                    return e.activity;
+                }
+            }
+            return null;
+        }
+
+        private List<A> finishFrom(int lowest) {
+            List<A> out = new ArrayList<>();
+            for (int i = mStack.size() - 1; i >= lowest; i--) {
+                Entry<A> e = mStack.get(i);
+                if (!e.finishing) {
+                    e.finishing = true;
+                    out.add(e.activity);
+                }
+            }
+            return out;
+        }
     }
 
+    /** Back to front. */
     private final List<Task<A>> mTasks = new ArrayList<>();
     private int mNextId = 1;
 
-    /**
-     * Puts {@code a} on top of the task of {@code packageName}'s process
-     * {@code pid}, a new one when it has no activity left that is not
-     * finishing. {@code fromLauncher} says whether the user started it with
-     * the launcher's intent; it counts for the first activity of a task.
-     * Returns the activity that was on top (to be paused), or null.
-     */
-    A push(String packageName, int pid, A a, String component, String affinity,
-            boolean fromLauncher) {
-        Task<A> t = current(packageName, pid);
-        if (t == null) {
-            t = new Task<>(mNextId++, packageName, pid, component, fromLauncher);
-            mTasks.add(t);
+    // --- where starts put activities ---------------------------------------------
+
+    /** A new task in front, for {@code base}; {@code document}: what it shows, or null. */
+    Task<A> create(Spec base, Object document) {
+        Task<A> t = new Task<>(mNextId++, base, document);
+        mTasks.add(t);
+        return t;
+    }
+
+    /** Puts {@code a} on top of {@code t}. */
+    void add(Task<A> t, A a, Spec spec, int pid) {
+        t.mStack.add(new Entry<>(a, spec, pid));
+    }
+
+    /** {@code a}'s process {@code pid} attached. */
+    void attached(A a, int pid) {
+        Task<A> t = taskOf(a);
+        if (t != null) {
+            t.entry(a).pid = pid;
         }
-        Entry<A> top = t.top();
-        t.stack.add(new Entry<>(a, component, affinity));
-        return top != null ? top.activity : null;
+    }
+
+    /** Brings {@code t} to the front; false when it was there already. */
+    boolean toFront(Task<A> t) {
+        if (mTasks.get(mTasks.size() - 1) == t) {
+            return false;
+        }
+        mTasks.remove(t);
+        mTasks.add(t);
+        return true;
+    }
+
+    /** Brings {@code a} to the top of its task. */
+    void toTop(A a) {
+        Task<A> t = taskOf(a);
+        Entry<A> e = t.entry(a);
+        t.mStack.remove(e);
+        t.mStack.add(e);
     }
 
     /**
-     * {@code a} finishes. Returns the activity that is on top now when
-     * {@code a} was, and null when it was below another one, when nothing
-     * is left, or when it was finishing already.
+     * The task a start of {@code spec} into an existing task goes to: one
+     * that was started with the same activity, else one of its affinity;
+     * the front one of several. A task of a document only for the same
+     * document, and one of a {@code singleInstance} activity never.
+     */
+    Task<A> find(Spec spec, Object document) {
+        Task<A> sameAffinity = null;
+        for (int i = mTasks.size() - 1; i >= 0; i--) {
+            Task<A> t = mTasks.get(i);
+            Entry<A> top = t.topEntry();
+            if (top == null || top.spec.launchMode == ActivityStarts.SINGLE_INSTANCE
+                    || !Objects.equals(t.mDocument, document)) {
+                continue;
+            }
+            if (t.mBase.component.equals(spec.component)) {
+                return t;
+            }
+            if (sameAffinity == null && document == null && spec.affinity != null
+                    && t.mBase.sameAffinity(spec)) {
+                sameAffinity = t;
+            }
+        }
+        return sameAffinity;
+    }
+
+    /** The front task with an instance of {@code component}, or null. */
+    Task<A> holding(String component) {
+        for (int i = mTasks.size() - 1; i >= 0; i--) {
+            if (mTasks.get(i).topmost(component) != null) {
+                return mTasks.get(i);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The tasks that apps of {@code packages} started, the front one first;
+     * those whose activities all finish are gone.
+     */
+    List<Task<A>> ofPackages(Collection<String> packages) {
+        List<Task<A>> out = new ArrayList<>();
+        for (int i = mTasks.size() - 1; i >= 0; i--) {
+            Task<A> t = mTasks.get(i);
+            if (t.top() != null && packages.contains(t.mBase.packageName)) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    /** {@code a}'s task, or null. */
+    Task<A> taskOf(A a) {
+        for (Task<A> t : mTasks) {
+            if (t.entry(a) != null) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    /** The activities of {@code a}'s task, the finishing ones included. */
+    List<A> members(A a) {
+        List<A> out = new ArrayList<>();
+        Task<A> t = taskOf(a);
+        if (t != null) {
+            for (Entry<A> e : t.mStack) {
+                out.add(e.activity);
+            }
+        }
+        return out;
+    }
+
+    /** What is known of {@code a}, or null without a task. */
+    Spec specOf(A a) {
+        Task<A> t = taskOf(a);
+        return t != null ? t.entry(a).spec : null;
+    }
+
+    /** Whether {@code a} finishes, or has no task any more. */
+    boolean isFinishing(A a) {
+        Task<A> t = taskOf(a);
+        return t == null || t.entry(a).finishing;
+    }
+
+    // --- finishing ---------------------------------------------------------------
+
+    /**
+     * {@code a} finishes. Returns the activity that is on top of its task
+     * now when {@code a} was, and null when it was below another one, when
+     * nothing is left, or when it was finishing already.
      */
     A finish(A a) {
         Task<A> t = taskOf(a);
@@ -132,24 +335,26 @@ final class Tasks<A> {
             return null;
         }
         Entry<A> e = t.entry(a);
-        boolean wasTop = t.top() == e;
+        boolean wasTop = t.topEntry() == e;
         e.finishing = true;
-        Entry<A> top = wasTop ? t.top() : null;
-        return top != null ? top.activity : null;
+        return wasTop ? t.top() : null;
+    }
+
+    /** Finishes those above {@code a} in its task, top first. */
+    List<A> finishAbove(A a) {
+        Task<A> t = taskOf(a);
+        return t.finishFrom(t.mStack.indexOf(t.entry(a)) + 1);
     }
 
     /** Finishes the whole task of {@code a}: those that were not finishing, top first. */
     List<A> finishTask(A a) {
-        List<A> out = new ArrayList<>();
         Task<A> t = taskOf(a);
-        for (int i = t != null ? t.stack.size() - 1 : -1; i >= 0; i--) {
-            Entry<A> e = t.stack.get(i);
-            if (!e.finishing) {
-                e.finishing = true;
-                out.add(e.activity);
-            }
-        }
-        return out;
+        return t != null ? finishAll(t) : new ArrayList<>();
+    }
+
+    /** As {@link #finishTask}, for {@code t}, which stays for the next activity. */
+    List<A> finishAll(Task<A> t) {
+        return t.finishFrom(0);
     }
 
     /**
@@ -164,9 +369,9 @@ final class Tasks<A> {
             return out;
         }
         Entry<A> from = t.entry(a);
-        for (int i = t.stack.indexOf(from); i >= 0; i--) {
-            Entry<A> e = t.stack.get(i);
-            if (!Objects.equals(e.affinity, from.affinity)) {
+        for (int i = t.mStack.indexOf(from); i >= 0; i--) {
+            Entry<A> e = t.mStack.get(i);
+            if (!e.spec.sameAffinity(from.spec)) {
                 break;
             }
             if (!e.finishing) {
@@ -177,30 +382,58 @@ final class Tasks<A> {
         return out;
     }
 
+    /**
+     * The window of the process {@code pid} closes: its activities finish,
+     * and in each task what is above the lowest of them, other packages'
+     * activities included. Those that were not finishing, top first.
+     */
+    List<A> finishWindow(int pid) {
+        List<A> out = new ArrayList<>();
+        for (int i = mTasks.size() - 1; i >= 0; i--) {
+            Task<A> t = mTasks.get(i);
+            for (int j = 0; j < t.mStack.size(); j++) {
+                Entry<A> e = t.mStack.get(j);
+                if (e.pid == pid && !e.finishing) {
+                    out.addAll(t.finishFrom(j));
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
     /** {@code a} is gone (destroyed, or it was never created). */
     void remove(A a) {
         Task<A> t = taskOf(a);
         if (t != null) {
-            t.stack.remove(t.entry(a));
-            if (t.stack.isEmpty()) {
+            t.mStack.remove(t.entry(a));
+            if (t.mStack.isEmpty()) {
                 mTasks.remove(t);
             }
         }
     }
 
-    /** The process {@code pid} ended, and its activities with it. */
+    /**
+     * The process {@code pid} ended, and its activities with it; other
+     * processes' activities in the same tasks stay.
+     */
     List<A> processDied(int pid) {
         List<A> out = new ArrayList<>();
         for (Task<A> t : new ArrayList<>(mTasks)) {
-            if (t.pid == pid) {
-                for (Entry<A> e : t.stack) {
+            for (Entry<A> e : new ArrayList<>(t.mStack)) {
+                if (e.pid == pid) {
                     out.add(e.activity);
+                    t.mStack.remove(e);
                 }
+            }
+            if (t.mStack.isEmpty()) {
                 mTasks.remove(t);
             }
         }
         return out;
     }
+
+    // --- one activity ------------------------------------------------------------
 
     /** What an unhandled Back in {@code a} does, as Android's shouldMoveTaskToBack. */
     Back back(A a) {
@@ -211,27 +444,40 @@ final class Tasks<A> {
         Entry<A> e = t.entry(a);
         // Only the activity the task was started with, alone in it: after a
         // splash screen that finished, the next one finishes too.
-        boolean home = t.root() == e && t.top() == e && e.component.equals(t.base)
-                && t.fromLauncher;
+        boolean home = t.rootEntry() == e && t.topEntry() == e
+                && e.spec.component.equals(t.mBase.component) && t.mBase.fromLauncher;
         return home && BACK_AT_ROOT_MOVES_TO_BACK ? Back.TASK_TO_BACK : Back.FINISH;
-    }
-
-    /** The activity the user sees of the process's task, or null. */
-    A top(String packageName, int pid) {
-        Task<A> t = current(packageName, pid);
-        return t != null ? t.top().activity : null;
     }
 
     /** Whether {@code a} is the topmost activity of its task that is not finishing. */
     boolean isTop(A a) {
         Task<A> t = taskOf(a);
-        return t != null && t.top() != null && t.top().activity == a;
+        return t != null && t.top() == a;
     }
 
     /** Whether {@code a} is the lowest activity of its task that is not finishing. */
     boolean isRoot(A a) {
         Task<A> t = taskOf(a);
-        return t != null && t.root() != null && t.root().activity == a;
+        return t != null && t.rootEntry() != null && t.rootEntry().activity == a;
+    }
+
+    /**
+     * Whether another package's activity is above {@code a} in its task:
+     * {@code a} stays paused, though its window may show beside that one's.
+     */
+    boolean underAnotherPackage(A a) {
+        Task<A> t = taskOf(a);
+        if (t == null) {
+            return false;
+        }
+        Entry<A> mine = t.entry(a);
+        for (int i = t.mStack.indexOf(mine) + 1; i < t.mStack.size(); i++) {
+            Entry<A> e = t.mStack.get(i);
+            if (!e.finishing && !e.spec.packageName.equals(mine.spec.packageName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The id of {@code a}'s task, from 1, or {@link #INVALID_TASK}. */
@@ -240,12 +486,14 @@ final class Tasks<A> {
         return t != null ? t.id : INVALID_TASK;
     }
 
-    /** All activities of the process, bottom to top, the finishing ones included. */
+    // --- one window --------------------------------------------------------------
+
+    /** The process's activities, bottom to top, the finishing ones included. */
     List<A> stack(String packageName, int pid) {
         List<A> out = new ArrayList<>();
         for (Task<A> t : mTasks) {
-            if (t.pid == pid && t.packageName.equals(packageName)) {
-                for (Entry<A> e : t.stack) {
+            for (Entry<A> e : t.mStack) {
+                if (e.pid == pid && e.spec.packageName.equals(packageName)) {
                     out.add(e.activity);
                 }
             }
@@ -253,40 +501,33 @@ final class Tasks<A> {
         return out;
     }
 
+    /** The activity on top in the process's window that is not finishing, or null. */
+    A top(String packageName, int pid) {
+        A top = null;
+        for (Task<A> t : mTasks) {
+            for (Entry<A> e : t.mStack) {
+                if (e.pid == pid && !e.finishing && e.spec.packageName.equals(packageName)) {
+                    top = e.activity;
+                }
+            }
+        }
+        return top;
+    }
+
     /** Whether the process has an activity that is not finishing. */
     boolean running(String packageName, int pid) {
-        return current(packageName, pid) != null;
+        return top(packageName, pid) != null;
     }
 
     /** Whether the process still has a finishing activity that is not destroyed. */
     boolean finishing(String packageName, int pid) {
         for (Task<A> t : mTasks) {
-            if (t.pid == pid && t.packageName.equals(packageName)) {
-                for (Entry<A> e : t.stack) {
-                    if (e.finishing) {
-                        return true;
-                    }
+            for (Entry<A> e : t.mStack) {
+                if (e.pid == pid && e.finishing && e.spec.packageName.equals(packageName)) {
+                    return true;
                 }
             }
         }
         return false;
-    }
-
-    private Task<A> current(String packageName, int pid) {
-        for (Task<A> t : mTasks) {
-            if (t.pid == pid && t.packageName.equals(packageName) && t.top() != null) {
-                return t;
-            }
-        }
-        return null;
-    }
-
-    private Task<A> taskOf(A a) {
-        for (Task<A> t : mTasks) {
-            if (t.entry(a) != null) {
-                return t;
-            }
-        }
-        return null;
     }
 }

@@ -16,6 +16,11 @@ uninstall_confirm = Uninstall {app}?\n\nThe app, its Start menu shortcut and its
 keep_data = Keep the app's data (for a later reinstall)
 uninstall_running = {package} could not be closed, so it was not uninstalled. Try again in a moment.
 uninstall_failed = Andruna could not uninstall {package}.\n\n{detail}
+link_invalid = Andruna cannot open this link because it is damaged or too long.
+link_no_app = No app in Andruna opens this link.\n\nThe app may have been removed, or links from the browser are turned off for it on its page in Andruna.
+link_several = More than one app in Andruna opens this link.
+link_choose = Which app should open this link?
+link_failed = Andruna could not open the link.\n\n{detail}
 # The starting window's chrome (ADR 0165), as sysd names it.
 chrome_back = Back
 chrome_back_tip = Back (Alt+Left arrow)

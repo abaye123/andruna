@@ -125,9 +125,15 @@ public final class SystemServer {
         s.put(WindowManagerService.NAME, new WindowManagerService(display, control, hello));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(InputManagerService.NAME, new InputManagerService());
-        s.put(ClipboardService.NAME, new ClipboardService(control));
         s.put(KeystoreService.NAME, new KeystoreService(control));
-        s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control));
+        // Which app was granted which content address (ADR 0196); the
+        // persisted grants are kept across runs in the system server's data.
+        UriGrants uriGrants = new UriGrants(control, packages, new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "uri-grants.txt"));
+        control.addPackageListener(uriGrants::forgetPackage);
+        s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control, uriGrants));
+        atm.setUriGrants(uriGrants);
+        s.put(ClipboardService.NAME, new ClipboardService(control, uriGrants));
         AudioService audio = new AudioService();
         s.put(AudioService.NAME, audio);
         atm.setPickers(new Pickers(control, atm));
@@ -142,8 +148,8 @@ public final class SystemServer {
         control.addRemovalListener(pkg -> java.util.Map.of("android-id",
                 androidIds.forgetPackage(pkg) ? 1 : 0));
         ActivityManagerService am = new ActivityManagerService(control, packages, atm,
-                new SettingsProvider(control, androidIds));
-        AppServices appServices = new AppServices(packages);
+                new SettingsProvider(control, androidIds), uriGrants);
+        AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
         // Which packages' manifest receivers take which broadcasts, kept
         // across runs in the system server's data (ADR 0187).
@@ -215,16 +221,17 @@ public final class SystemServer {
                 Broadcasts.START_TIMEOUT_MS) != null);
         control.addPackageListener(jobs::forgetPackage);
         s.put(JobSchedulerService.NAME, jobs);
-        am.addProvider(new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control));
+        BrokerProvider documents = new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control);
+        documents.setGrants(uriGrants);
+        am.addProvider(documents);
         am.addProvider(new BrokerProvider(BrokerCodec.CLIPBOARD_AUTHORITY, control));
-        am.addProvider(new MediaStoreProvider(control, content));
+        am.addProvider(new MediaStoreProvider(control, content, uriGrants));
         DownloadsProvider downloads = new DownloadsProvider();
         downloads.setBroadcaster(am::sendSystemBroadcast);
         am.addProvider(downloads);
         s.put(ActivityManagerService.NAME, am);
-        // Implicit intents no app handles go to Windows' handlers (ADR 0160).
-        UriHandoff.setControl(control);
-        atm.setOtherApps(am::startPendingActivity);
+        // Links from Windows to apps (ADR 0199).
+        control.setLinks(new Links(packages, atm::startByUser));
         // Windows' proxy changes reach running apps (ADR 0148).
         Control.setProxyListener(() -> {
             connectivity.proxyChanged();
@@ -265,8 +272,26 @@ public final class SystemServer {
         control.addPackageListener(am.broadcasts()::forgetPackage);
         NotificationManagerService nms =
                 new NotificationManagerService(control, packages, am.intentSenders());
+        nms.start(new NotificationStore(new java.io.File(
+                android.os.Environment.getDataSystemDirectory(), "notifications.bin")),
+                authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
+                        Packages.USER, true));
         am.setNotifications(nms);
+        // A click on a notification sends its content intent.
+        nms.setApps(new NotificationManagerService.Apps() {
+            @Override
+            public void touched(int uid) {
+                atm.touched(uid);
+            }
+
+            @Override
+            public void open(String packageName) {
+                atm.openApp(packageName, null, false);
+            }
+        });
+        control.setClickListener(nms::clicked);
         control.addPackageListener(nms::forgetPackage);
+        control.addRemovalListener(nms::packageRemoved);
         s.put(NotificationManagerService.NAME, nms);
         AlarmManagerService alarms = new AlarmManagerService(control, packages);
         control.addPackageListener(alarms::forgetPackage);

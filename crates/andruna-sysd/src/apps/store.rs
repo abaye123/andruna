@@ -165,6 +165,8 @@ pub use andruna_pkg::permissions::RuntimeState;
 pub struct RuntimeInfo {
     /// Every permission its manifest requests.
     pub requested: Vec<String>,
+    /// The requested ones its signature does not give it (ADR 0196).
+    pub refused: Vec<String>,
     /// Whether it gets runtime permissions only from the user (API 23+).
     pub asks_at_runtime: bool,
     pub state: RuntimeState,
@@ -448,7 +450,11 @@ impl DatabaseStore {
 
 /// What the supervisor needs from a database record. An APK's activities
 /// start through the framework entry.
-pub fn from_database(r: &andruna_pkg::db::PackageRecord) -> io::Result<InstalledPackage> {
+/// `permissions` are the ones it holds ([`andruna_pkg::store::Store::granted`]).
+pub fn from_database(
+    r: &andruna_pkg::db::PackageRecord,
+    permissions: Vec<String>,
+) -> io::Result<InstalledPackage> {
     let salt = Salt::parse(&r.install_salt)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", r.package)))?;
     Ok(InstalledPackage {
@@ -456,7 +462,7 @@ pub fn from_database(r: &andruna_pkg::db::PackageRecord) -> io::Result<Installed
         salt,
         launch: Launchable::Framework,
         mode: "jit".into(),
-        permissions: andruna_pkg::permissions::granted(r),
+        permissions,
         uid: Some(r.uid),
     })
 }
@@ -474,7 +480,7 @@ impl PackageStore for DatabaseStore {
 
     fn get_installed(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
         match self.db.get(package) {
-            Some(r) => from_database(&r).map(Some),
+            Some(r) => from_database(&r, self.db.granted(package)).map(Some),
             None => self.records.get(package),
         }
     }
@@ -486,7 +492,9 @@ impl PackageStore for DatabaseStore {
     fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
         if self.db.get(package).is_some() {
             let r = self.visible(package);
-            return r.map(|r| from_database(&r)).transpose();
+            return r
+                .map(|r| from_database(&r, self.db.granted(package)))
+                .transpose();
         }
         self.records.get(package)
     }
@@ -496,6 +504,7 @@ impl PackageStore for DatabaseStore {
         Some(RuntimeInfo {
             asks_at_runtime: andruna_pkg::permissions::asks_at_runtime(&r),
             requested: r.permissions,
+            refused: self.db.refused(package),
             state: r.runtime,
         })
     }

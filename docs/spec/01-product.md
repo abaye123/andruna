@@ -68,7 +68,7 @@ Priority: **M** must for the first public preview, **S** should, **L** later.
 | D-14 | Notifications as Windows toasts: actions, inline reply, images, progress; channels listed in Windows notification settings | M |
 | D-15 | Share: `ACTION_SEND` opens the Windows share sheet; Android apps appear as Windows share targets | S |
 | D-16 | Drag and drop of files and text in both directions | S |
-| D-17 | Deep links and file types from intent filters registered with Windows, only after the user agrees | S |
+| D-17 | Deep links and file types from intent filters registered with Windows, only after the user agrees (links: [ADR 0199](../decisions/0199-links-from-windows-open-the-app.md)) | S |
 | D-18 | Clipboard: text, rich text, images, URIs | M |
 | D-19 | Shared storage maps to the user's Downloads, Pictures, Music, Videos and Documents folders | M |
 

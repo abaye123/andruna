@@ -16,6 +16,11 @@ uninstall_confirm = להסיר את {app}?\n\nהאפליקציה, קיצור ה�
 keep_data = לשמור את נתוני האפליקציה (להתקנה מחדש בעתיד)
 uninstall_running = לא הצלחנו לסגור את {package}, ולכן היא לא הוסרה. נסו שוב בעוד רגע.
 uninstall_failed = Andruna לא הצליחה להסיר את {package}.\n\n{detail}
+link_invalid = Andruna לא יכולה לפתוח את הקישור כי הוא פגום או ארוך מדי.
+link_no_app = אין ב-Andruna אפליקציה שפותחת את הקישור הזה.\n\nייתכן שהאפליקציה הוסרה, או שפתיחת קישורים מהדפדפן כבויה בעמוד שלה ב-Andruna.
+link_several = יותר מאפליקציה אחת ב-Andruna פותחת את הקישור הזה.
+link_choose = איזו אפליקציה תפתח את הקישור?
+link_failed = Andruna לא הצליחה לפתוח את הקישור.\n\n{detail}
 # The starting window's chrome (ADR 0165), as sysd names it.
 chrome_back = חזרה
 chrome_back_tip = חזרה (Alt+חץ שמאלה)

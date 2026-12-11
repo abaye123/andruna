@@ -21,6 +21,8 @@ import org.andruna.server.ActivityLife.State;
  * <li>one below it is stopped, or paused when only translucent ones cover
  *     it;
  * <li>in a minimized window every activity is stopped;
+ * <li>one that does not stay in the history finishes where it would stop
+ *     below another ({@link App#leave});
  * <li>a finishing one is destroyed.
  * </ul>
  *
@@ -107,8 +109,18 @@ final class Lifecycle<A> {
         /** Whether nothing below it shows through. */
         boolean opaque(A a);
 
-        /** Whether it stays paused on top: something of the system is in front of it. */
+        /**
+         * Whether it stays paused on top: something of the system, or another
+         * app's activity it started, is in front of it.
+         */
         boolean held(A a);
+
+        /**
+         * {@code a} is covered and would stop. Finishes it instead, and
+         * returns true, when it does not stay in the history
+         * ({@code FLAG_ACTIVITY_NO_HISTORY}).
+         */
+        boolean leave(A a);
 
         /**
          * Whether the window takes its attributes (orientation, minimum
@@ -135,7 +147,7 @@ final class Lifecycle<A> {
         /** Creates it with its saved state, and resumes or pauses it. */
         boolean launch(A a, boolean resume);
 
-        /** Resumes it with the results it waits for. */
+        /** Resumes it with the results and new intents it waits for. */
         boolean resume(A a);
 
         /** Makes it visible without resuming it. */
@@ -156,7 +168,7 @@ final class Lifecycle<A> {
          */
         boolean configure(A a, boolean resume);
 
-        /** Delivers the results that came while it is resumed. */
+        /** Delivers the results and new intents that came while it is resumed. */
         void deliver(A a);
 
         /** It is no longer there: never created, or not destroyed in time. */
@@ -332,7 +344,11 @@ final class Lifecycle<A> {
                         changed |= keepVisible(a);
                         break;
                     case STOPPED:
-                        stop(a);
+                        if (covered(a) && mApp.leave(a)) {
+                            changed = true;
+                        } else {
+                            stop(a);
+                        }
                         break;
                     default:
                         if (mApp.life(a).state() == State.STOPPED || topShown()) {
@@ -416,6 +432,12 @@ final class Lifecycle<A> {
                 default:
                     return false;
             }
+        }
+
+        /** Whether another activity is there in front of {@code a}, which is to stop. */
+        private boolean covered(A a) {
+            return a != mTop && mTop != null && mApp.life(a).state() == State.PAUSED
+                    && topShown();
         }
 
         private void stop(A a) {

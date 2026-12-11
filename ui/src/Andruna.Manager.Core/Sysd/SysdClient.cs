@@ -48,6 +48,12 @@ public interface ISysdClient
     /// <summary>Changes it (SetInstallerSource, 0x0071); the setting after the change.</summary>
     Task<SysdResult<InstallerSourceInfo>> SetInstallerSourceAsync(string package, InstallerChoice choice, CancellationToken ct = default);
 
+    /// <summary>Whether links in the browser open the app, and which (GetAppLinks, 0x0090, ADR 0199).</summary>
+    Task<SysdResult<AppLinksInfo>> GetAppLinksAsync(string package, CancellationToken ct = default);
+
+    /// <summary>Changes it (SetAppLinks, 0x0091); the state after the change.</summary>
+    Task<SysdResult<AppLinksInfo>> SetAppLinksAsync(string package, LinkChoice choice, CancellationToken ct = default);
+
     /// <summary>Removes a package (UninstallPackage, 0x0008).</summary>
     Task<SysdResult<bool>> UninstallPackageAsync(string package, bool keepData, CancellationToken ct = default);
 
@@ -220,6 +226,18 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
     {
         var r = await RequestAsync(SysdRequest.CancelInstall(install), ct).ConfigureAwait(false);
         return r.Value is SysdResponse.InstallCancelNoted c ? SysdResult<bool>.Ok(c.Cancelling) : Unexpected<bool>(r);
+    }
+
+    public async Task<SysdResult<AppLinksInfo>> GetAppLinksAsync(string package, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.GetAppLinks(package), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.AppLinks s ? SysdResult<AppLinksInfo>.Ok(s.Value) : Unexpected<AppLinksInfo>(r);
+    }
+
+    public async Task<SysdResult<AppLinksInfo>> SetAppLinksAsync(string package, LinkChoice choice, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.SetAppLinks(package, choice), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.AppLinks s ? SysdResult<AppLinksInfo>.Ok(s.Value) : Unexpected<AppLinksInfo>(r);
     }
 
     public async Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default)

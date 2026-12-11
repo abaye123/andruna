@@ -64,9 +64,31 @@ pub struct Notification {
     /// The activity the content intent starts (a class name), empty for
     /// the app's launcher activity.
     pub activity: String,
-    /// The small icon as a PNG, empty when the system server sent none.
+    /// Its logo as a PNG (the app's icons composed, ADR 0200), empty when
+    /// there is none.
     pub icon_png: Vec<u8>,
+    /// What the app adds beside its name (`setSubText`), or empty.
+    pub sub_text: String,
+    /// The big picture as a PNG or JPEG, or empty.
+    pub picture: Vec<u8>,
+    pub progress: Option<Progress>,
+    /// An update of this notification does not alert again
+    /// (`FLAG_ONLY_ALERT_ONCE`).
+    pub alert_once: bool,
 }
+
+/// A notification's progress bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// Work of unknown length.
+    Busy,
+    /// Thousandths done, 0 to 1000.
+    PerMille(u16),
+}
+
+/// [`Progress`] on the wire: thousandths, or one of these.
+const PROGRESS_NONE: u16 = 0xFFFF;
+const PROGRESS_BUSY: u16 = 0xFFFE;
 
 /// Importance of a notification whose encoder did not send one
 /// (`IMPORTANCE_DEFAULT`).
@@ -167,6 +189,14 @@ pub(super) fn write_event(w: &mut Writer, e: &Event) {
             body.u8(n.importance);
             body.str(&n.activity);
             body.bytes(&n.icon_png);
+            body.str(&n.sub_text);
+            body.bytes(&n.picture);
+            body.u16(match n.progress {
+                None => PROGRESS_NONE,
+                Some(Progress::Busy) => PROGRESS_BUSY,
+                Some(Progress::PerMille(p)) => p.min(1000),
+            });
+            body.u8(u8::from(n.alert_once));
             event_type::NOTIFICATION_POSTED
         }
         EventKind::NotificationRemoved { package, id, tag } => {
@@ -227,11 +257,25 @@ pub(super) fn read_events(r: &mut Reader<'_>) -> Result<Vec<Event>, DecodeError>
                     importance: DEFAULT_IMPORTANCE,
                     activity: String::new(),
                     icon_png: Vec::new(),
+                    sub_text: String::new(),
+                    picture: Vec::new(),
+                    progress: None,
+                    alert_once: false,
                 };
                 if !b.0.is_empty() {
                     n.importance = b.u8()?;
                     n.activity = b.str()?;
                     n.icon_png = b.bytes()?;
+                }
+                if !b.0.is_empty() {
+                    n.sub_text = b.str()?;
+                    n.picture = b.bytes()?;
+                    n.progress = match b.u16()? {
+                        PROGRESS_BUSY => Some(Progress::Busy),
+                        p @ 0..=1000 => Some(Progress::PerMille(p)),
+                        _ => None,
+                    };
+                    n.alert_once = b.bool()?;
                 }
                 EventKind::NotificationPosted(n)
             }
@@ -290,6 +334,7 @@ mod tests {
         };
         assert_eq!(n.importance, DEFAULT_IMPORTANCE);
         assert!(n.activity.is_empty() && n.icon_png.is_empty());
+        assert!(n.picture.is_empty() && n.progress.is_none() && !n.alert_once);
         assert_eq!(n.title, "title");
     }
 
@@ -308,6 +353,10 @@ mod tests {
                     importance: 4,
                     activity: "com.example.chat.MainActivity".into(),
                     icon_png: vec![0x89, b'P', b'N', b'G'],
+                    sub_text: "dana@example.com".into(),
+                    picture: vec![0xFF, 0xD8, 0xFF],
+                    progress: Some(Progress::Busy),
+                    alert_once: true,
                 }),
             },
             Event {

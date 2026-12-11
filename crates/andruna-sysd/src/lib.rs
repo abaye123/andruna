@@ -52,14 +52,17 @@ pub mod installer_source;
 pub mod installs;
 pub mod keystore;
 pub mod l10n;
+pub mod links;
 pub mod locales;
 pub mod location;
 pub mod log;
 pub mod media;
 pub mod microg;
 pub mod network;
+pub mod notifications;
 pub mod packages;
 pub mod passkey;
+pub mod pending_resets;
 pub mod permissions;
 pub mod pkg;
 pub mod power;
@@ -776,6 +779,27 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         activity.clone(),
     )?);
     runtime::prepare_in_background(&layout, &store);
+    // Links from Windows to apps (ADR 0199): the registered schemes follow
+    // the installed apps, also what changed while sysd did not run.
+    let app_links = Arc::new(links::AppLinks::new(
+        &layout,
+        store.clone(),
+        links::Classes::for_server(
+            &exe_dir.join("andruna-launch.exe"),
+            &cfg.instance,
+            cfg.root.as_deref(),
+        ),
+    ));
+    supervisor.set_app_links(app_links.clone());
+    {
+        let store = store.clone();
+        let _ = std::thread::Builder::new()
+            .name("app-links".into())
+            .spawn(move || {
+                store.write_missing_links();
+                app_links.reconcile();
+            });
+    }
     // microG as system packages (ADR 0178), from the install folder, off
     // the start path: installed at the first start and after an update
     // that brings a newer version; on by default, hidden from the

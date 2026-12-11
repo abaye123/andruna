@@ -55,6 +55,9 @@ public sealed class InstallViewModel : ObservableObject
     private bool _cancelRequested;
     private bool _cancelling;
     private bool _cancelRefused;
+    private bool _asksLinks;
+    private bool _opensLinks = true;
+    private bool _linksFailed;
 
     /// <summary>How long one WaitInstall waits for a new report; a cancel waits at most this long for its turn on the connection.</summary>
     public uint WaitMs { get; init; } = 500;
@@ -147,6 +150,34 @@ public sealed class InstallViewModel : ObservableObject
     public string ActionText => _strings.Get(Details is { InstalledVersionCode: > 0 } ? "InstallActionUpdate" : "InstallActionInstall");
 
     public IReadOnlyList<PermissionItem> PermissionList => Details is { } d ? Permissions.Describe(d.Permissions, _strings, d.Package) : [];
+
+    /// <summary>
+    /// The choice about links in the browser (ADR 0199) is shown: the app has
+    /// schemes of its own and the user has not chosen for it before.
+    /// </summary>
+    public bool AsksLinks
+    {
+        get => _asksLinks;
+        private set => SetProperty(ref _asksLinks, value);
+    }
+
+    /// <summary>Whether links in the browser may open the app; kept in sysd when the install succeeds.</summary>
+    public bool OpensLinks
+    {
+        get => _opensLinks;
+        set => SetProperty(ref _opensLinks, value);
+    }
+
+    /// <summary>The schemes the choice is about.</summary>
+    public string LinksText => Details is { Links.Count: > 0 } d ? FormatSchemes(d.Links) : string.Empty;
+
+    /// <summary>Scheme names for a line of text: the first ones, each readable in a right-to-left line.</summary>
+    public static string FormatSchemes(IReadOnlyList<string> schemes)
+    {
+        const int shown = 4;
+        var text = string.Join(", ", schemes.Take(shown).Select(s => Ltr(s.Length > 60 ? s[..57] + "..." : s)));
+        return schemes.Count > shown ? text + " ..." : text;
+    }
 
     public InstallOutcome? Outcome
     {
@@ -272,11 +303,24 @@ public sealed class InstallViewModel : ObservableObject
         if (r.IsOk)
         {
             Details = r.Value;
+            AsksLinks = await HasLinksToAskAsync(r.Value!);
             Stage = InstallStage.Confirm;
             return;
         }
 
         Fail(r);
+    }
+
+    private async Task<bool> HasLinksToAskAsync(PackageDetails d)
+    {
+        if (d.Links.Count == 0 || d.InstalledVersionCode == 0)
+        {
+            return d.Links.Count > 0;
+        }
+
+        // An update: the choice made before stays.
+        var before = await _service.Client.GetAppLinksAsync(d.Package);
+        return before.IsOk && before.Value!.Choice == LinkChoice.Undecided;
     }
 
     public async Task InstallAsync()
@@ -297,7 +341,7 @@ public sealed class InstallViewModel : ObservableObject
             var r = await client.InstallPackageAsync(FilePaths);
             if (r.IsOk)
             {
-                Finish(r.Value!);
+                await FinishAsync(r.Value!);
                 return;
             }
 
@@ -344,7 +388,7 @@ public sealed class InstallViewModel : ObservableObject
                     break;
                 case SysdResponse.Installed { Value: var o }:
                     _cancelling = false;
-                    Finish(o);
+                    await FinishAsync(o);
                     return;
             }
         }
@@ -388,8 +432,14 @@ public sealed class InstallViewModel : ObservableObject
         }
     }
 
-    private void Finish(InstallOutcome o)
+    private async Task FinishAsync(InstallOutcome o)
     {
+        if (AsksLinks)
+        {
+            var r = await _service.Client.SetAppLinksAsync(o.Package, OpensLinks ? LinkChoice.On : LinkChoice.Off);
+            _linksFailed = OpensLinks && !r.IsOk;
+        }
+
         Outcome = o;
         Stage = InstallStage.Done;
         OnPropertyChanged(nameof(StatusText));
@@ -413,6 +463,11 @@ public sealed class InstallViewModel : ObservableObject
     private string DoneText(InstallOutcome o)
     {
         var done = _strings.Format(o.Updated ? "InstallDoneUpdated" : "InstallDoneInstalled", Label);
+        if (_linksFailed)
+        {
+            done += " " + _strings.Get("InstallLinksFailed");
+        }
+
         return o.Compile switch
         {
             CompileStatus.Compiled or CompileStatus.NoCode => done,

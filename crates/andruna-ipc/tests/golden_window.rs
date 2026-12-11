@@ -152,6 +152,10 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
         ),
         ("to_app.focus", ToApp::Focus),
         (
+            "to_app.pass_foreground",
+            ToApp::PassForeground { pid: 4242 },
+        ),
+        (
             "to_app.drive_touch",
             ToApp::Drive {
                 id: 1,

@@ -80,7 +80,9 @@ public final class AppServices {
         ProcessRecord ended;
         boolean created;
         /** Its starts, and whether it comes back when its process ends. */
-        final ServiceRestart<Intent> starts = new ServiceRestart<>();
+        final ServiceRestart<Start> starts = new ServiceRestart<>();
+        /** The delivered starts that were granted addresses, until they end. */
+        final List<Start> granted = new ArrayList<>();
         /** The bound intents, by filter equality (IntentBindRecord). */
         final Map<Intent.FilterComparison, IntentBind> binds = new HashMap<>();
 
@@ -107,6 +109,21 @@ public final class AppServices {
 
         boolean runsIn(int uid) {
             return process != null && process.uid == uid;
+        }
+    }
+
+    /**
+     * One start of a service (ServiceRecord.StartItem); it owns the
+     * addresses its intent grants (ADR 0196).
+     */
+    static final class Start {
+        final Intent intent;
+        final UriGrants.Needed grants;
+        int id;
+
+        Start(Intent intent, UriGrants.Needed grants) {
+            this.intent = intent;
+            this.grants = grants;
         }
     }
 
@@ -153,6 +170,7 @@ public final class AppServices {
     }
 
     private final Packages mPackages;
+    private final UriGrants mUriGrants;
     private final Map<String, ProcessRecord> mProcesses = new HashMap<>();
     private final Map<IBinder, Binding> mBindings = new HashMap<>();
     private final Map<ComponentName, Instance> mInstances = new HashMap<>();
@@ -174,8 +192,9 @@ public final class AppServices {
                 return t;
             });
 
-    public AppServices(Packages packages) {
+    public AppServices(Packages packages, UriGrants uriGrants) {
         mPackages = packages;
+        mUriGrants = uriGrants;
     }
 
     /** {@code starter} asks for a package's process when it does not run. */
@@ -289,6 +308,8 @@ public final class AppServices {
             return false;
         }
         inst.created = false;
+        // They ended with the process; a start delivered again gets its own.
+        endGrants(inst, Integer.MAX_VALUE);
         for (IntentBind b : inst.binds.values()) {
             b.binder = null;
             b.received = false;
@@ -502,14 +523,21 @@ public final class AppServices {
         deliverStarts(inst, out);
     }
 
-    /** Delivers the starts that wait (scheduleServiceArgs). Locked. */
-    private static void deliverStarts(Instance inst, List<Call> out) {
+    /** Delivers the starts that wait (scheduleServiceArgs), with their grants. Locked. */
+    private void deliverStarts(Instance inst, List<Call> out) {
         ProcessRecord p = inst.process;
-        for (ServiceRestart.Start<Intent> s : inst.starts.deliver()) {
+        for (ServiceRestart.Start<Start> s : inst.starts.deliver()) {
             int flags = s.flags();
+            Start args = s.intent;
+            if (args != null && args.grants != null) {
+                args.id = s.id;
+                inst.granted.add(args);
+                mUriGrants.give(args.grants, args, p.pid);
+            }
+            Intent intent = args != null ? args.intent : null;
             out.add(() -> p.thread.scheduleServiceArgs(inst.token,
                     new android.content.pm.ParceledListSlice<>(java.util.List.of(
-                            new android.app.ServiceStartArgs(false, s.id, flags, s.intent)))));
+                            new android.app.ServiceStartArgs(false, s.id, flags, intent)))));
         }
     }
 
@@ -525,6 +553,17 @@ public final class AppServices {
                 return;
             }
         }
+    }
+
+    /** The starts of {@code inst} up to {@code startId} are done. Locked. */
+    private void endGrants(Instance inst, int startId) {
+        inst.granted.removeIf(s -> {
+            if (s.id > startId) {
+                return false;
+            }
+            mUriGrants.end(s);
+            return true;
+        });
     }
 
     /** Asks the service to bind {@code b} (requestServiceBindingLocked). Locked. */
@@ -554,6 +593,7 @@ public final class AppServices {
             return;
         }
         mInstances.remove(inst.component);
+        endGrants(inst, Integer.MAX_VALUE);
         ProcessRecord p = inst.process;
         for (IntentBind b : inst.binds.values()) {
             for (Connection c : b.connections) {
@@ -577,14 +617,15 @@ public final class AppServices {
      * having checked the caller may), creating it on its first start; in
      * its package's running process, or pending until the process
      * attaches. The component, or null when there is no such service.
+     * {@code grants} are the addresses the start's intent gives it.
      */
-    public ComponentName start(ComponentName component, Intent intent) {
+    ComponentName start(ComponentName component, Intent intent, UriGrants.Needed grants) {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
         if (info == null) {
             return null;
         }
         List<Call> calls = new ArrayList<>();
-        Intent args = new Intent(intent).setComponent(component);
+        Start args = new Start(new Intent(intent).setComponent(component), grants);
         synchronized (this) {
             Instance inst = instanceFor(component, info, mProcesses.get(
                     component.getPackageName()));
@@ -618,7 +659,13 @@ public final class AppServices {
         synchronized (this) {
             Instance inst = mInstances.get(component);
             if (inst == null || inst.token != token || !inst.runsIn(Binder.getCallingUid())
-                    || !inst.starts.stopSelf(startId)) {
+                    || !inst.starts.started()) {
+                return false;
+            }
+            // Done with the starts up to this one, also when a later one
+            // keeps the service.
+            endGrants(inst, startId < 0 ? Integer.MAX_VALUE : startId);
+            if (!inst.starts.stopSelf(startId)) {
                 return false;
             }
             bringDownIfNeeded(inst, calls);

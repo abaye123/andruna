@@ -1095,6 +1095,12 @@ fn spawn_channel(
         .ok()
 }
 
+/// Longest output line of an app.
+const MAX_OUTPUT_LINE: u64 = 64 * 1024;
+/// Longest line of the system server, whose replies can carry a picture
+/// (crate::notifications).
+const MAX_CONTROL_LINE: u64 = 1024 * 1024;
+
 fn spawn_output(
     h: Arc<HostProcess>,
     stream: &'static str,
@@ -1111,8 +1117,13 @@ fn spawn_output(
             let mut dropped = 0usize;
             loop {
                 line.clear();
-                // A line longer than 64 KiB is cut.
-                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line) {
+                // A longer line is cut.
+                let max = if on_line.is_some() {
+                    MAX_CONTROL_LINE
+                } else {
+                    MAX_OUTPUT_LINE
+                };
+                match (&mut reader).take(max).read_until(b'\n', &mut line) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}
                 }
@@ -1125,8 +1136,15 @@ fn spawn_output(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .push(text);
-                // View dumps of the test automation are data, not log lines.
-                let bulk = text.starts_with("@andruna views ");
+                // View dumps of the test automation are data, not log lines;
+                // what notifications and toasts say is private, and the log
+                // goes into problem reports.
+                let bulk = on_line.is_some()
+                    && ["views", "notify", "unnotify", "toast"].iter().any(|k| {
+                        text.strip_prefix(crate::framework::REPLY_PREFIX)
+                            .and_then(|l| l.strip_prefix(k))
+                            .is_some_and(|l| l.starts_with(' '))
+                    });
                 if bulk {
                     // Not logged.
                 } else if report || logged < max_logged_lines() {

@@ -16,14 +16,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * {@code uri_grants}: the persisted grants of documents an app picked (ADR
- * 0074), which sysd keeps ({@code DocPersist}, {@code DocPersisted}).
- * Grants of other authorities do not exist: no app here grants URIs to
- * another yet.
+ * {@code uri_grants}: the persisted grants. Those of documents an app
+ * picked (ADR 0074) are sysd's ({@code DocPersist}, {@code DocPersisted});
+ * those of apps' own providers are {@link UriGrants}' (ADR 0196).
  *
  * <p>Implemented: takePersistableUriPermission,
- * releasePersistableUriPermission, getUriPermissions (the caller's own,
- * incoming, as ContentResolver.getPersistedUriPermissions asks). Other
+ * releasePersistableUriPermission, getUriPermissions (the caller's own:
+ * ContentResolver.getPersistedUriPermissions and
+ * getOutgoingPersistedUriPermissions). Other
  * methods: Android's unsupported path.
  */
 public final class UriGrantsManagerService extends UnsupportedIUriGrantsManager {
@@ -31,10 +31,12 @@ public final class UriGrantsManagerService extends UnsupportedIUriGrantsManager 
     private static final String TAG = "AndrunaUriGrants";
 
     private final Control mControl;
+    private final UriGrants mUriGrants;
     private final Coverage mCoverage;
 
-    public UriGrantsManagerService(Control control) {
+    public UriGrantsManagerService(Control control, UriGrants uriGrants) {
         mControl = control;
+        mUriGrants = uriGrants;
         mCoverage = new Coverage(NAME, getClass(), IUriGrantsManager.Stub.class);
     }
 
@@ -59,11 +61,15 @@ public final class UriGrantsManagerService extends UnsupportedIUriGrantsManager 
         }
     }
 
-    private void persist(Uri uri, String toPackage, boolean take) {
+    private void persist(Uri uri, int modeFlags, String toPackage, boolean take) {
         if (uri == null || !BrokerCodec.DOCUMENTS_AUTHORITY.equals(uri.getAuthority())) {
-            // As Android: no persistable grant for this URI.
-            throw new SecurityException("No persistable permission grants found for UID "
-                    + android.os.Binder.getCallingUid() + " and Uri " + uri);
+            if (toPackage != null) {
+                // Android: only for holders of FORCE_PERSISTABLE_URI_PERMISSIONS.
+                throw new SecurityException("uid " + android.os.Binder.getCallingUid()
+                        + " may not persist grants of " + toPackage);
+            }
+            mUriGrants.persist(android.os.Binder.getCallingUid(), uri, modeFlags, take);
+            return;
         }
         BrokerCodec.Message c = BrokerCodec.call(BrokerCodec.DOC_PERSIST,
                 Broker.caller(mControl, toPackage));
@@ -75,25 +81,25 @@ public final class UriGrantsManagerService extends UnsupportedIUriGrantsManager 
     @Override
     public void takePersistableUriPermission(Uri uri, int modeFlags, String toPackage,
             int userId) {
-        persist(uri, toPackage, true);
+        persist(uri, modeFlags, toPackage, true);
     }
 
     @Override
     public void releasePersistableUriPermission(Uri uri, int modeFlags, String toPackage,
             int userId) {
-        persist(uri, toPackage, false);
+        persist(uri, modeFlags, toPackage, false);
     }
 
     @Override
     public ParceledListSlice getUriPermissions(String packageName, boolean incoming,
             boolean persistedOnly) {
-        List<UriPermission> out = new ArrayList<>();
+        BrokerCodec.Caller caller = Broker.caller(mControl, packageName);
+        List<UriPermission> out = new ArrayList<>(
+                mUriGrants.persisted(caller.packageName, incoming));
         if (!incoming) {
-            // Grants this package gave others: none.
             return new ParceledListSlice<>(out);
         }
-        BrokerCodec.Message r = ask(BrokerCodec.call(BrokerCodec.DOC_PERSISTED,
-                Broker.caller(mControl, packageName)));
+        BrokerCodec.Message r = ask(BrokerCodec.call(BrokerCodec.DOC_PERSISTED, caller));
         if (r.grants != null) {
             for (BrokerCodec.Grant g : r.grants) {
                 int mode = (g.read ? Intent.FLAG_GRANT_READ_URI_PERMISSION : 0)

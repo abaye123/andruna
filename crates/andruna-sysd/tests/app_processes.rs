@@ -214,6 +214,51 @@ fn a_running_process_gets_a_window() {
     );
 }
 
+/// Another start of the app (a link, a notification) while its running
+/// process gets a window: both activities show, in either order.
+#[test]
+fn a_start_while_the_window_opens_is_not_lost() {
+    let apks = [apk("client"), apk("service")];
+    let Some(env) = Env::new("process-window", "app", &apks, "proc: ") else {
+        return;
+    };
+    let s = env.supervisor.clone();
+    let pid = start_service(&env);
+    let other = "org.andruna.procservice.OtherActivity";
+    for round in 0..4 {
+        let from = env.reports().len();
+        if round % 2 == 0 {
+            s.start(SERVICE).expect("start");
+            s.start_activity(SERVICE, other).expect("start the other");
+        } else {
+            s.start_activity(SERVICE, other).expect("start the other");
+            s.start(SERVICE).expect("start");
+        }
+        env.wait_for(from, &format!("service other in {pid}"), STEP);
+        if round % 2 == 0 {
+            env.wait_for(from, &format!("service activity in {pid} sees "), STEP);
+        }
+        // Both finish; the process goes on.
+        let end = Instant::now() + STEP;
+        while let Some(w) = s.windows().window_of(SERVICE) {
+            assert!(Instant::now() < end, "round {round}: the window stays");
+            for step in [
+                Gesture::Focus(true),
+                Gesture::Key {
+                    code: keycode::F5,
+                    modifiers: vec![],
+                },
+            ] {
+                // The window may be gone before the answer.
+                let _ = s.windows().drive(w, &step);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        assert_eq!(s.host_pid(SERVICE), Some(pid), "round {round}");
+    }
+    assert_no_crash(&env.log_lines());
+}
+
 /// sysd's own compositor cannot give a running process a window: opening
 /// the app starts a new process, and the service comes back in it for its
 /// client.

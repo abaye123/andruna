@@ -100,6 +100,21 @@ announces it to the system server. "Only this time" ends with the app's
 process. An app below API 23 holds them from install, as on Android, and
 sysd asks the user before its first brokered use.
 
+### Permissions and addresses between apps
+
+[ADR 0196](../decisions/0196-signature-permissions-and-uri-grants.md):
+
+- A permission another package declares as `signature` is held only by
+  packages with that package's certificate (Android's rotation and
+  `knownSigner` rules). The platform's signature permissions are held by no
+  package; `SCHEDULE_EXACT_ALARM` is the only exception.
+- An app reaches another app's provider that is not exported, or exported
+  under a permission it does not hold, only at the addresses and in the
+  modes it was granted, until the activity or service start that received
+  them ends or they are revoked (`UriGrants` in the system server). The
+  granter must have the access itself and the provider must allow it.
+- A process can publish only the providers its own package declares.
+
 ### Audio capture
 
 Measured (ADR 0114): neither an AppContainer nor a less privileged

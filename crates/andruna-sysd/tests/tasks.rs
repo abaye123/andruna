@@ -14,6 +14,11 @@
 //! own handler, a new instance from the saved state, a window that changes
 //! while an activity starts, and closing in order.
 //!
+//! And stage 3, one way to start an activity: a click on a notification
+//! with the app running, minimized and closed, opening the running app, a
+//! screen of another app (`tests/tasks-app/other.apk`) with its result, and
+//! the starts that are refused.
+//!
 //! Both window owners (ADR 0172) run the same steps.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
@@ -39,6 +44,8 @@ mod common;
 
 const PACKAGE: &str = "org.andruna.tasks";
 const HOME: &str = "org.andruna.tasks.HomeActivity";
+/// The second app, whose screens the first one opens.
+const OTHER: &str = "org.andruna.other";
 /// How long an ordinary step may take.
 const STEP: Duration = Duration::from_secs(20);
 /// How long a window may stay open after its last activity finished.
@@ -167,9 +174,13 @@ fn setup(test: &str, owner: &str) -> Option<Env> {
             .then(|| std::path::absolute(&system).unwrap()),
         vec!["servicemanager.ready=true".into()],
     ));
-    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\tasks-app\tasks.apk");
-    let report = store.install(&[apk]).expect("install");
-    assert_eq!(report.record.package, PACKAGE);
+    for (apk, package) in [("tasks.apk", PACKAGE), ("other.apk", OTHER)] {
+        let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(r"..\..\tests\tasks-app")
+            .join(apk);
+        let report = store.install(&[apk]).expect("install");
+        assert_eq!(report.record.package, package);
+    }
     let base = std::fs::read_to_string(&log)
         .unwrap_or_default()
         .lines()
@@ -259,6 +270,31 @@ impl Env {
         let name = self.wait(class, "resume");
         self.focus(window);
         (window, pid, name)
+    }
+
+    /// The user clicks the app's notification, on the path the launcher
+    /// takes.
+    fn click_notification(&self) -> (u32, bool) {
+        self.supervisor
+            .click_notification(PACKAGE, 42, "chat", None)
+            .expect("click")
+    }
+
+    /// Waits for the window of `package` and its first frame.
+    fn window(&self, package: &str) -> WindowId {
+        let windows = self.supervisor.windows();
+        let end = Instant::now() + Duration::from_secs(60);
+        let w = loop {
+            if let Some(w) = windows.window_of(package) {
+                break w;
+            }
+            assert!(Instant::now() < end, "{package} gets no window");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        windows
+            .first_frame(w, Duration::from_secs(60))
+            .expect("the first frame");
+        w
     }
 
     /// Android's window focus, without Windows' (ADR 0164).
@@ -596,6 +632,152 @@ fn back_and_finish(owner: &str) {
         "the idle process ends"
     );
     t.assert_healthy();
+}
+
+/// Every step of stage 3 in one run.
+fn one_start_path(owner: &str) {
+    let Some(mut t) = setup("start", owner) else {
+        return;
+    };
+    let (w, pid, home) = t.open(Some(HOME), "home");
+    t.key(w, keycode::P);
+    t.wait("home", "posted 1");
+
+    // A click with the app running: the content intent's activity, with the
+    // intent's extras. Back leaves it for the screen that was open.
+    assert_eq!(t.click_notification(), (pid, true));
+    let thread = t.wait("thread", "word hello there");
+    t.wait("thread", "resume");
+
+    // The same click with that screen on top: the same instance gets the
+    // intent.
+    t.click_notification();
+    assert_eq!(t.wait("thread", "new hello there"), thread);
+    assert_eq!(t.wait("thread", "resume"), thread);
+
+    // With the window minimized it also comes back.
+    t.idle(w);
+    t.minimize(w);
+    t.wait("thread", "stop");
+    t.click_notification();
+    assert_eq!(t.wait("thread", "new hello there"), thread);
+    assert_eq!(t.wait("thread", "resume"), thread);
+    assert!(t.minimized(w, false), "the click restores the window");
+    t.focus(w);
+
+    // Opening the running app shows its task as it is.
+    let seen = t.reports().len();
+    assert_eq!(t.supervisor.start(PACKAGE).expect("start"), (pid, true));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !t.reports()[seen..].iter().any(|l| l.ends_with(" create")),
+        "{:?}",
+        &t.reports()[seen..]
+    );
+    t.key(w, keycode::BACK);
+    assert_eq!(t.back_in("home"), home);
+
+    // A screen of another app, in its own window, with a result.
+    t.key(w, keycode::E);
+    t.wait("answer", "asked question by org.andruna.tasks");
+    t.wait("answer", "resume");
+    let other = t.window(OTHER);
+    assert_ne!(other, w);
+    t.focus(other);
+    t.last_key(other, keycode::F);
+    assert_eq!(t.wait("home", "result 6 9 other"), home);
+    t.focus(w);
+
+    // The same again, its process now without a window: it gets a new one.
+    assert!(t.supervisor.windows().wait_closed(other, CLOSE_LIMIT));
+    t.key(w, keycode::E);
+    t.wait("answer", "resume");
+    let other = t.window(OTHER);
+    t.focus(other);
+    // Closing that window is an answer too.
+    t.click_close(other);
+    assert_eq!(t.wait("home", "result 6 0 -"), home);
+    t.focus(w);
+
+    // Back to the other app with one of its own addresses: there is nothing
+    // to grant, and what the address is the app learns from the system (it
+    // may not open the provider).
+    assert!(t.supervisor.windows().wait_closed(other, CLOSE_LIMIT));
+    t.key(w, keycode::U);
+    t.wait("home", "type text/plain");
+    t.wait("reader", "reads secret of other");
+    t.wait("reader", "resume");
+    let other = t.window(OTHER);
+    t.focus(other);
+    t.last_key(other, keycode::F);
+    t.wait("home", "resume");
+    t.focus(w);
+
+    // An address the other app may read only with a grant (ADR 0196). Here
+    // the grant comes with a second intent for the open screen
+    // (onNewIntent). The answer grants one of the other app's.
+    assert!(t.supervisor.windows().wait_closed(other, CLOSE_LIMIT));
+    t.key(w, keycode::V);
+    let reader = t.wait("reader", "reads denied");
+    t.wait("reader", "resume");
+    let other = t.window(OTHER);
+    assert_eq!(t.wait("reader", "new reads lunch of tasks"), reader);
+    t.focus(other);
+    t.last_key(other, keycode::F);
+    assert_eq!(t.wait("home", "result 7 9 other"), home);
+    assert_eq!(t.wait("home", "reads reply of other"), home);
+    t.focus(w);
+
+    // A screen that is not exported.
+    t.key(w, keycode::X);
+    t.wait("home", "private refused");
+
+    // An app in the background opens nothing over what the user does.
+    assert!(t.supervisor.windows().wait_closed(other, STEP));
+    t.key(w, keycode::K);
+    assert!(t.minimized(w, true), "the window is minimized");
+    t.wait("home", "started behind");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        t.supervisor.windows().window_of(OTHER).is_none(),
+        "a start from the background opened a window"
+    );
+
+    // The app closed: the notification stays, and a click starts the app
+    // with the same intent.
+    t.restore(w);
+    t.click_close(w);
+    assert!(t.supervisor.wait_exit(PACKAGE, pid, STEP).is_some());
+    t.click_notification();
+    t.wait("thread", "word hello there");
+    t.wait("thread", "resume");
+    let w = t.window(PACKAGE);
+    assert_ne!(t.supervisor.host_pid(PACKAGE), Some(pid));
+    t.focus(w);
+    t.key(w, keycode::R);
+    t.wait("thread", "root true task true");
+
+    // The app's own tasks (ActivityManager.AppTask).
+    t.key(w, keycode::D);
+    t.wait("detail", "resume");
+    t.key(w, keycode::I);
+    t.wait("detail", "tasks 1 .DetailActivity .ThreadActivity 2 true");
+    t.last_key(w, keycode::J);
+    assert!(
+        t.supervisor.windows().wait_closed(w, STEP),
+        "finishAndRemoveTask closes the window"
+    );
+    t.assert_healthy();
+}
+
+#[test]
+fn one_start_path_in_app_owned_windows() {
+    one_start_path("app");
+}
+
+#[test]
+fn one_start_path_in_sysd_windows() {
+    one_start_path("sysd");
 }
 
 #[test]

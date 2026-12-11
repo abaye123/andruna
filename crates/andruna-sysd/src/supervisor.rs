@@ -35,6 +35,7 @@ use crate::broker::Broker;
 use crate::clipboard::Clipboard;
 use crate::dialogs::Dialogs;
 use crate::documents::Documents;
+use crate::pending_resets::PendingResets;
 
 use crate::events::Events;
 use crate::exits::{self, End, StopCause};
@@ -64,6 +65,10 @@ const WINDOW_OPEN_LIMIT: Duration = Duration::from_secs(10);
 /// How long [`Supervisor::shutdown`] waits for the apps it killed, and then
 /// for the system server to write their exit records, each.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
+
+/// How long the system server may take to find a link's activity and give
+/// the link to it.
+const LINK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A failed supervision request: the protocol error code and a message.
 #[derive(Debug, PartialEq, Eq)]
@@ -118,6 +123,8 @@ pub struct Supervisor {
     keystore: Arc<crate::keystore::KeystoreService>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
     uri_handoff: Arc<crate::uri::UriHandoff>,
+    /// The links Windows hands to apps (ADR 0199), set by sysd's start.
+    app_links: std::sync::OnceLock<Arc<crate::links::AppLinks>>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
     /// Windows' media controls of the packages' sessions (ADR 0133).
@@ -236,7 +243,17 @@ pub struct StartOrigin<'a> {
     pub client_pid: Option<u32>,
 }
 
+/// The [`StartOrigin`] source of a start the system server asked for.
+const PENDING_INTENT: &str = "pending_intent";
+/// The [`StartOrigin`] source of a link from Windows (ADR 0199).
+pub(crate) const OPEN_LINK: &str = "OpenLink";
+
 impl<'a> StartOrigin<'a> {
+    /// Whether the activity waits in the system server for the process.
+    fn server_has_activity(&self) -> bool {
+        [PENDING_INTENT, OPEN_LINK].contains(&self.source)
+    }
+
     pub fn new(source: &'a str) -> Self {
         Self {
             source,
@@ -321,6 +338,7 @@ impl Supervisor {
             )),
             clipboard_wired: Once::new(),
             uri_handoff: Arc::new(crate::uri::UriHandoff::default()),
+            app_links: std::sync::OnceLock::new(),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
                 layout_root.clone(),
             )),
@@ -485,10 +503,6 @@ impl Supervisor {
         self.host_pid(framework::SYSTEM_PACKAGE).map(|_| s)
     }
 
-    /// Tells the system server, when it runs, to forget `package`'s
-    /// notifications, alarms, jobs, shortcuts, pending intents and
-    /// receivers: its data was cleared, or it was uninstalled (`removed`).
-    /// Without a system server there is nothing to forget.
     /// Gives a running system server the user's installer choice for
     /// `package` (ADR 0174); one started later reads every choice at its
     /// start.
@@ -500,11 +514,39 @@ impl Supervisor {
         }
     }
 
+    /// Tells the system server, when it runs, to forget `package`'s
+    /// notifications, alarms, jobs, shortcuts, pending intents and
+    /// receivers: its data was cleared, or it was uninstalled (`removed`).
+    /// The next system server is told when none runs.
     pub fn reset_package_in_framework(&self, package: &str, removed: bool) {
-        if let Some(s) = self.system_server()
-            && let Err(e) = s.reset_package(package, removed)
-        {
+        let told = match self.system_server() {
+            Some(s) => s.reset_package(package, removed),
+            // What the services keep across runs goes at their next start.
+            None => PendingResets::new(&self.layout.root.join("system")).add(package, removed),
+        };
+        if let Err(e) = told {
             warn!("package_reset_failed", package = package, error = e);
+        }
+        if removed {
+            self.announce_changed_grants();
+        }
+    }
+
+    /// Tells the running system server about the packages whose granted
+    /// permissions changed with another package: one that declares a
+    /// permission they request was installed, updated or removed (ADR
+    /// 0196).
+    fn announce_changed_grants(&self) {
+        let Some(server) = self.system_server() else {
+            return;
+        };
+        for name in self.store.names() {
+            if let Ok(Some(p)) = self.store.get(&name)
+                && server.grants_changed(&name, &p.permissions)
+            {
+                info!("grants_changed", package = name);
+                self.announce_package(&name);
+            }
         }
     }
 
@@ -588,11 +630,20 @@ impl Supervisor {
         // The system server's notifications go to the event stream, which
         // the manager shows as Windows notifications (ADR 0033, 0096).
         let me = Arc::downgrade(self);
-        server.set_notification_handler(Box::new(move |kind| {
-            if let Some(sup) = me.upgrade() {
-                sup.events.publish(kind);
-            }
-        }));
+        let notifications = crate::notifications::Presenter::start(
+            self.layout.app_dir(),
+            self.config
+                .art_root
+                .join("framework")
+                .join("framework-res.apk"),
+            move |event| {
+                if let Some(sup) = me.upgrade() {
+                    sup.events.publish(event);
+                }
+            },
+        )
+        .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
+        server.set_notification_handler(Box::new(move |change| notifications.apply(change)));
         // The packages' media sessions on Windows' media transport
         // controls of their task windows; Windows' buttons go back to the
         // session as media keys (ADR 0133).
@@ -615,8 +666,13 @@ impl Supervisor {
         let me = Arc::downgrade(self);
         server.set_toast_handler(Box::new(move |package, text, ms| {
             if let Some(sup) = me.upgrade() {
-                sup.windows
-                    .show_toast(package, text, Duration::from_millis(ms as u64));
+                match text {
+                    Some(text) => {
+                        sup.windows
+                            .show_toast(package, text, Duration::from_millis(ms as u64))
+                    }
+                    None => sup.windows.cancel_toast(package),
+                }
             }
         }));
         // Pending intents that start an activity of a package whose
@@ -629,12 +685,12 @@ impl Supervisor {
             let _ = std::thread::Builder::new()
                 .name("pending-start".into())
                 .spawn(move || {
-                    if let Some(sup) = me.upgrade()
-                        && let Err(e) = sup.start_from(
-                            &package,
-                            Some(&activity),
-                            &StartOrigin::new("pending_intent"),
-                        )
+                    let Some(sup) = me.upgrade() else {
+                        return;
+                    };
+                    sup.windows.take_foreground();
+                    if let Err(e) =
+                        sup.start_from(&package, Some(&activity), &StartOrigin::new(PENDING_INTENT))
                     {
                         warn!(
                             "pending_intent_start_failed",
@@ -727,6 +783,17 @@ impl Supervisor {
         let system = self.layout.root.join("system");
         for (package, choice) in crate::installer_source::InstallerSources::new(&system).all() {
             let _ = server.set_installer_source(&package, choice);
+        }
+        // Before the packages: one may be installed again.
+        let resets = PendingResets::new(&system);
+        let waiting = resets.all();
+        if !waiting.is_empty() {
+            for (package, removed) in &waiting {
+                let _ = server.reset_package(package, *removed);
+            }
+            if let Err(e) = resets.done(&waiting) {
+                warn!("pending_resets_failed", error = e);
+            }
         }
         for name in self.store.names() {
             if let Ok(Some(p)) = self.store.get(&name)
@@ -1161,6 +1228,15 @@ impl Supervisor {
                             let _ = sup.windows.unplace_child_input(w, id);
                         }
                     }
+                    framework::Request::Focus { package } => {
+                        sup.windows.take_foreground();
+                        let done = sup.windows.focus_package(&package);
+                        info!(
+                            "focus_task",
+                            package = package,
+                            focused = done == Some(true)
+                        );
+                    }
                     framework::Request::TaskToBack { package } => {
                         let done = sup.windows.minimize_package(&package);
                         info!("task_to_back", package = package, minimized = done);
@@ -1174,6 +1250,12 @@ impl Supervisor {
                             for w in emptied {
                                 sup.windows.close(w);
                             }
+                        }
+                    }
+                    framework::Request::ComponentsChanged { package } => {
+                        info!("components_changed", package = package);
+                        if let Some(l) = sup.app_links() {
+                            l.reconcile();
                         }
                     }
                     framework::Request::Caption { package, color } => {
@@ -1330,6 +1412,52 @@ impl Supervisor {
         &self.keystore
     }
 
+    /// Sets up the links from Windows to apps (once, at sysd's start).
+    pub fn set_app_links(&self, links: Arc<crate::links::AppLinks>) {
+        let _ = self.app_links.set(links);
+    }
+
+    pub fn app_links(&self) -> Option<Arc<crate::links::AppLinks>> {
+        self.app_links.get().cloned()
+    }
+
+    /// Gives a link from Windows (ADR 0199; `uri` is checked) to the
+    /// activity of one of `packages` that takes it. A running app gets it
+    /// as Android delivers it, and its window comes to the front; else the
+    /// app starts with that activity. The system server starts first when
+    /// it does not run.
+    pub fn open_link(
+        self: &Arc<Self>,
+        packages: &[String],
+        uri: &str,
+        origin: &StartOrigin<'_>,
+    ) -> Result<crate::links::LinkAnswer, Failure> {
+        use crate::links::LinkAnswer;
+        self.wait_startup(framework::SYSTEM_PACKAGE)?;
+        let fw = self
+            .framework()
+            .ok_or_else(|| Failure::new(ErrorCode::HostStartFailed, "the framework is missing"))?;
+        let server = {
+            let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            self.ensure_system_server(&fw)?
+        };
+        let answer = server
+            .open_link(packages, uri, LINK_TIMEOUT)
+            .map_err(|e| Failure::new(ErrorCode::Internal, e))?;
+        match &answer {
+            LinkAnswer::Delivered { package } => {
+                if let Err(e) = self.focus(package) {
+                    info!("link_not_focused", package = package, reason = e.message);
+                }
+            }
+            LinkAnswer::Start { package, activity } => {
+                self.start_from(package, Some(activity), origin)?;
+            }
+            LinkAnswer::Choose(_) | LinkAnswer::Nobody => {}
+        }
+        Ok(answer)
+    }
+
     /// The URI handoff to Windows' handlers (ADR 0160).
     pub fn uri_handoff(&self) -> &Arc<crate::uri::UriHandoff> {
         &self.uri_handoff
@@ -1428,16 +1556,21 @@ impl Supervisor {
     /// at its start. A system server started later reads the new files
     /// anyway. Returns whether the package was announced.
     pub fn package_installed(&self, package: &str) -> bool {
+        if let Some(l) = self.app_links() {
+            l.reconcile();
+        }
         let Some(server) = self.system_server() else {
             return false;
         };
-        server
+        let announced = server
             .package_changed(package)
             .and_then(|_| self.announce_new_package(&server, package))
             .unwrap_or_else(|e| {
                 warn!("announce_failed", package = package, error = e);
                 false
-            })
+            });
+        self.announce_changed_grants();
+        announced
     }
 
     /// Tells `server` about `package` as at its start: its code directory
@@ -1796,9 +1929,8 @@ impl Supervisor {
             .map(|(name, _)| name.clone())
     }
 
-    /// Starts one activity of `package`. When the package already runs, its
-    /// window is focused; delivering the activity to a running app needs the
-    /// activity manager, which does not exist yet.
+    /// Starts one activity of `package`, also when the package already runs
+    /// (its window is then focused).
     pub fn start_activity(
         self: &Arc<Self>,
         package: &str,
@@ -1807,8 +1939,9 @@ impl Supervisor {
         self.start_from(package, Some(activity), &StartOrigin::new("api"))
     }
 
-    /// Starts `package`, or focuses it when it already runs. Returns the
-    /// host's process id and whether it was already running.
+    /// Starts `package`, or brings its task forward as it is when it already
+    /// runs. Returns the host's process id and whether it was already
+    /// running.
     pub fn start(self: &Arc<Self>, package: &str) -> Result<(u32, bool), Failure> {
         self.start_from(package, None, &StartOrigin::new("api"))
     }
@@ -1831,7 +1964,50 @@ impl Supervisor {
                 format!("`{a}` is not a valid activity name"),
             ));
         }
-        self.start_with(package, activity, false)
+        let (pid, already_running) = self.start_with(package, activity, false)?;
+        if already_running
+            && !origin.server_has_activity()
+            && let Some(server) = self.system_server()
+            && let Err(e) = server.open_activity(package, activity)
+        {
+            warn!("open_activity_failed", package = package, error = e);
+        }
+        Ok((pid, already_running))
+    }
+
+    /// The user clicked the notification `id` with `tag` of `package`: the
+    /// system server sends its content intent, which starts the package or
+    /// brings it forward (ADR 0187). Without a system server the
+    /// notification's intent is gone with it and the package is opened.
+    /// Returns as [`Supervisor::start`]; the process id is 0 while the
+    /// package does not run yet.
+    pub fn click_notification(
+        self: &Arc<Self>,
+        package: &str,
+        id: i32,
+        tag: &str,
+        client_pid: Option<u32>,
+    ) -> Result<(u32, bool), Failure> {
+        if !is_valid_package_name(package) {
+            return Err(Failure::new(
+                ErrorCode::InvalidPackageName,
+                format!("`{package}` is not a valid package name"),
+            ));
+        }
+        if let Some(server) = self.system_server() {
+            match server.notification_clicked(package, id, tag) {
+                Ok(()) => {
+                    info!("notification_click", package = package, id = id);
+                    return Ok((self.host_pid(package).unwrap_or(0), true));
+                }
+                Err(e) => warn!("notification_click_failed", package = package, error = e),
+            }
+        }
+        self.start_from(
+            package,
+            None,
+            &StartOrigin::client("ClickNotification", client_pid),
+        )
     }
 
     /// Starts `package`'s process without a task window, for background
