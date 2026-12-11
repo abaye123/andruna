@@ -307,22 +307,23 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
             return Ok(());
         }
         sys::allow_foreground(client.server_pid());
-        let request = match (&args.activity, handoff.filter(|_| with_window)) {
-            _ if let Some((id, tag)) = notification => Request::ClickNotification {
+        let window = handoff.filter(|_| with_window);
+        let request = match (notification, &args.activity, window) {
+            (Some((id, tag)), _, _) => Request::ClickNotification {
                 package: args.package.clone(),
                 id: *id,
                 tag: tag.clone(),
             },
-            (activity, Some(h)) => Request::StartWithWindow {
+            (None, activity, Some(h)) => Request::StartWithWindow {
                 package: args.package.clone(),
                 activity: activity.clone().unwrap_or_default(),
                 starting_window: h.hwnd as u64,
             },
-            (Some(activity), None) => Request::StartActivity {
+            (None, Some(activity), None) => Request::StartActivity {
                 package: args.package.clone(),
                 activity: activity.clone(),
             },
-            (None, None) => Request::StartPackage {
+            (None, None, None) => Request::StartPackage {
                 package: args.package.clone(),
             },
         };
