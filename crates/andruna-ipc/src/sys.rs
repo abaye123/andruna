@@ -6,8 +6,8 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use windows::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
-    INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
+    HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
@@ -301,11 +301,21 @@ pub fn create_pipe_instance(
 }
 
 /// Waits until a client connects to the server instance `h`.
+///
+/// A client that connected and closed its end before this call counts as
+/// connected (`ERROR_NO_DATA`): reading from it gives the end of the pipe.
+/// As an error it would come back at every further call, since nothing ends
+/// that connection, and the pipe would stay busy for every later client.
 pub fn connect_pipe_instance(h: &OwnedHandle) -> io::Result<()> {
     // SAFETY: `h` is a synchronous pipe server handle; no OVERLAPPED.
     match unsafe { ConnectNamedPipe(handle(h), None) } {
         Ok(()) => Ok(()),
-        Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => Ok(()),
+        Err(e)
+            if e.code() == ERROR_PIPE_CONNECTED.to_hresult()
+                || e.code() == ERROR_NO_DATA.to_hresult() =>
+        {
+            Ok(())
+        }
         Err(e) => Err(to_io(e)),
     }
 }
