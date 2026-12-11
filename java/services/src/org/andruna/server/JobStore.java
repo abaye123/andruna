@@ -1,12 +1,11 @@
 package org.andruna.server;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,7 +15,7 @@ import java.util.List;
  * starts in the system server's data, as Android's JobStore keeps
  * jobs.xml. Each record holds the job's owner, its namespace, its run
  * window in wall-clock time and the JobInfo as its parcel bytes (opaque
- * here). The file is written whole to a temporary file and renamed. Plain
+ * here). The file is a {@link StateFile}. Plain
  * Java, so the host tests run it.
  */
 public final class JobStore {
@@ -50,30 +49,21 @@ public final class JobStore {
         }
     }
 
-    private final File mFile;
+    private final StateFile mFile;
 
     /** The store in {@code file}; null keeps nothing (tests of other parts). */
     public JobStore(File file) {
-        mFile = file;
+        mFile = new StateFile(file);
     }
 
     /** The persisted jobs; none when the file is missing or unreadable. */
     public List<Record> load() {
         List<Record> out = new ArrayList<>();
-        if (mFile == null) {
+        byte[] kept = mFile.read();
+        if (kept == null) {
             return out;
         }
-        File file = mFile;
-        if (!file.isFile()) {
-            // save() ended between removing the old file and renaming the
-            // new one (Windows-backed directories): the new one is whole,
-            // since it was synced before.
-            file = new File(mFile.getPath() + ".new");
-            if (!file.isFile()) {
-                return out;
-            }
-        }
-        try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(kept))) {
             if (in.readInt() != MAGIC || in.readInt() != VERSION) {
                 return out;
             }
@@ -103,10 +93,11 @@ public final class JobStore {
     }
 
     /** Writes {@code records} (all persisted jobs) in place of the file's. */
-    public void save(List<Record> records) throws IOException {
-        if (mFile == null) {
-            return;
-        }
+    public void save(List<Record> records) {
+        mFile.write(() -> bytes(records));
+    }
+
+    private static byte[] bytes(List<Record> records) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
             out.writeInt(MAGIC);
@@ -126,22 +117,7 @@ public final class JobStore {
                 out.write(r.info);
             }
         }
-        File dir = mFile.getParentFile();
-        if (dir != null) {
-            dir.mkdirs();
-        }
-        File tmp = new File(mFile.getPath() + ".new");
-        try (FileOutputStream f = new FileOutputStream(tmp)) {
-            f.write(bytes.toByteArray());
-            f.getFD().sync();
-        }
-        if (!tmp.renameTo(mFile)) {
-            // Windows-backed directories refuse a rename over a file.
-            mFile.delete();
-            if (!tmp.renameTo(mFile)) {
-                throw new IOException("cannot replace " + mFile);
-            }
-        }
+        return bytes.toByteArray();
     }
 
     /** Converts an elapsed-realtime instant to wall-clock time (MAX_VALUE stays). */

@@ -110,7 +110,7 @@ pub use window_state::TaskWindowState;
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long sysd's end waits for placements on their way to disk.
-const PLACEMENTS_WAIT: Duration = Duration::from_secs(2);
+const PLACEMENTS_WAIT: Duration = Duration::from_secs(5);
 
 /// What a task window shows.
 #[derive(Clone, Debug, Default)]

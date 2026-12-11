@@ -2,11 +2,9 @@ package org.andruna.server;
 
 import android.util.Slog;
 
-import java.io.BufferedReader;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -33,6 +31,7 @@ import java.util.Map;
  * close-request &lt;package&gt; &lt;task&gt;
  * start-activity &lt;package&gt; &lt;activity|-&gt; user
  * notification-click &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt;
+ * packages-known   every installed package was told (at the start)
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * start-failed &lt;package&gt; &lt;reason...&gt;
@@ -60,7 +59,8 @@ import java.util.Map;
  * notifications and channels, alarms, jobs, dynamic shortcuts, pending
  * intents and runtime receivers ({@link PackageListener}); a removed
  * package is forgotten here too. Answered with {@code package-reset
- * <package> <what>=<count>...}.
+ * <package> <what>=<count>...}, and with {@code package-kept <package>}
+ * once the files of the services are without it (ADR 0204).
  *
  * <p>{@code package-changed}: sysd installed or updated the package; what
  * was read from its APKs before is read again ({@link Packages#forget}).
@@ -382,8 +382,78 @@ public final class Control {
         mPackageFiles = forget;
     }
 
-    /** Applies {@code package-reset}: the services forget the package; the reply line. */
-    String resetPackage(String packageName, boolean removed) {
+    private boolean mServicesCreated;
+    /** Resets from before the start, until the services are created; whether removed. */
+    private final Map<String, Boolean> mEarlyResets = new java.util.LinkedHashMap<>();
+    private boolean mPackagesKnown;
+
+    /** Every service is created: they hear of the resets that came before. */
+    void servicesCreated() {
+        Map<String, Boolean> early;
+        synchronized (this) {
+            mServicesCreated = true;
+            early = new java.util.LinkedHashMap<>(mEarlyResets);
+            mEarlyResets.clear();
+        }
+        early.forEach((pkg, removed) -> {
+            // Not the package itself: it may be installed again.
+            replyReset(pkg, forget(pkg, removed));
+        });
+    }
+
+    /** Waits until sysd told of every installed package; it does so at the start. */
+    synchronized void awaitPackages() {
+        long end = System.currentTimeMillis() + PACKAGES_MS;
+        while (!mPackagesKnown && System.currentTimeMillis() < end) {
+            try {
+                wait(500);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        if (!mPackagesKnown) {
+            Slog.e(TAG, "sysd did not tell of all packages");
+        }
+    }
+
+    private static final long PACKAGES_MS = 60_000;
+
+    private static void replyReset(String packageName, Map<String, Integer> dropped) {
+        StringBuilder line = new StringBuilder("package-reset ").append(packageName);
+        dropped.forEach((k, v) -> line.append(' ').append(k).append('=').append(v));
+        reply(line.toString());
+        // Until sysd has this, it asks again at the next start.
+        StateWriter.SYSTEM.whenKept(() -> reply("package-kept " + packageName));
+    }
+
+    /** Applies {@code package-reset}: the services forget the package. */
+    private void resetPackage(String packageName, boolean removed) {
+        boolean early;
+        synchronized (this) {
+            early = !mServicesCreated;
+            if (early) {
+                mEarlyResets.merge(packageName, removed, Boolean::logicalOr);
+            }
+        }
+        Map<String, Integer> installer = removed ? forgetInstaller(packageName) : Map.of();
+        if (early) {
+            // servicesCreated() tells the services.
+            return;
+        }
+        Map<String, Integer> dropped = forget(packageName, removed);
+        dropped.putAll(installer);
+        if (removed) {
+            synchronized (this) {
+                mPackages.remove(packageName);
+            }
+            mLaunches.dropIf(l -> l.packageName.equals(packageName));
+            mPackageFiles.accept(packageName);
+        }
+        replyReset(packageName, dropped);
+    }
+
+    /** The services forget the package; how many items of each kind. */
+    private Map<String, Integer> forget(String packageName, boolean removed) {
         List<PackageListener> ls;
         synchronized (mPackageListeners) {
             ls = new ArrayList<>(mPackageListeners);
@@ -399,15 +469,7 @@ public final class Control {
                 Slog.w(TAG, "a service did not forget " + packageName, e);
             }
         }
-        if (removed) {
-            synchronized (this) {
-                mPackages.remove(packageName);
-            }
-            mLaunches.dropIf(l -> l.packageName.equals(packageName));
-        }
-        StringBuilder line = new StringBuilder("package-reset ").append(packageName);
-        dropped.forEach((k, v) -> line.append(' ').append(k).append('=').append(v));
-        return line.toString();
+        return dropped;
     }
 
     /** How long an attaching process waits for the line of its launch. */
@@ -469,13 +531,25 @@ public final class Control {
      * list; set by the system server before the control reader starts.
      */
     private volatile InstallerSources mInstallerSources = new InstallerSources(null);
+    /** Held for changes of the installer sources, so that none goes to the replaced ones. */
+    private final Object mInstallerLock = new Object();
     /** Package to the SHA-256 digests of its signing certificates (sysd's package-signers). */
     private final Map<String, List<String>> mSigners = new HashMap<>();
 
     void setInstallerSources(InstallerSources s) {
-        // The list may have come before the services were created.
-        s.copyListFrom(mInstallerSources);
-        mInstallerSources = s;
+        synchronized (mInstallerLock) {
+            // What came before the services were created: sysd's resets
+            // first, then its list and the user's choices.
+            synchronized (this) {
+                mEarlyResets.forEach((pkg, removed) -> {
+                    if (removed) {
+                        s.forgetPackage(pkg);
+                    }
+                });
+            }
+            s.copyFrom(mInstallerSources);
+            mInstallerSources = s;
+        }
     }
 
     public InstallerSources installerSources() {
@@ -525,7 +599,10 @@ public final class Control {
             } catch (NumberFormatException e) {
                 return false;
             }
-            int n = InstallerAllowlist.parse(json, mInstallerSources);
+            int n;
+            synchronized (mInstallerLock) {
+                n = InstallerAllowlist.parse(json, mInstallerSources);
+            }
             Slog.i(TAG, "installer list: " + n + " entries");
             return n >= 0;
         }
@@ -558,11 +635,8 @@ public final class Control {
             case "default": choice = InstallerSources.FOLLOW_LIST; break;
             default: return false;
         }
-        try {
+        synchronized (mInstallerLock) {
             mInstallerSources.set(w[1], choice);
-        } catch (java.io.IOException e) {
-            // Holds until the system server ends.
-            Slog.w(TAG, "cannot keep the installer source of " + w[1], e);
         }
         reply("installer-source " + w[1] + " " + w[2] + " "
                 + (installedFromPlay(w[1]) ? "applied" : "not-applied"));
@@ -577,8 +651,11 @@ public final class Control {
     }
 
     /** Forgets the installer choice and signers of an uninstalled package. */
-    Map<String, Integer> forgetInstaller(String packageName) {
-        boolean had = mInstallerSources.forgetPackage(packageName);
+    private Map<String, Integer> forgetInstaller(String packageName) {
+        boolean had;
+        synchronized (mInstallerLock) {
+            had = mInstallerSources.forgetPackage(packageName);
+        }
         synchronized (this) {
             mSigners.remove(packageName);
         }
@@ -664,11 +741,14 @@ public final class Control {
             if (w.length != 3 || !(w[2].equals("cleared") || w[2].equals("removed"))) {
                 return false;
             }
-            String dropped = resetPackage(w[1], w[2].equals("removed"));
-            if (w[2].equals("removed")) {
-                mPackageFiles.accept(w[1]);
+            resetPackage(w[1], w[2].equals("removed"));
+            return true;
+        }
+        if (w.length == 1 && w[0].equals("packages-known")) {
+            synchronized (this) {
+                mPackagesKnown = true;
+                notifyAll();
             }
-            reply(dropped);
             return true;
         }
         if (w.length > 0 && w[0].equals("package-changed")) {
@@ -1143,20 +1223,23 @@ public final class Control {
         return mWindowStates.getOrDefault(packageName, Lifecycle.Window.VISIBLE);
     }
 
+    /** How long {@link #end} waits for the disk; less than sysd waits (SERVER_WAIT). */
+    private static final long END_MS = 4_000;
+
+    /** Ends the process once what the services keep is on disk. */
+    static void end(int code) {
+        if (!StateWriter.SYSTEM.flush(END_MS)) {
+            Slog.w(TAG, "the last changes of the services are not on disk");
+        }
+        System.exit(code);
+    }
+
     /** Reads standard input until it closes (sysd ended). */
     public void startReader() {
         Thread t = new Thread(() -> {
-            try (BufferedReader r = new BufferedReader(
-                    new InputStreamReader(new FileInputStream(FileDescriptor.in),
-                            StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    if (!line.isEmpty() && !apply(line)) {
-                        // Only its kind: a line may hold a link with a sign-in code.
-                        Slog.w(TAG, "control line not understood: "
-                                + line.trim().split(" ", 2)[0]);
-                    }
-                }
+            try {
+                ControlLines.read(new FileInputStream(FileDescriptor.in), this::apply,
+                        kind -> Slog.w(TAG, "control line not understood: " + kind));
             } catch (Exception e) {
                 Slog.w(TAG, "control channel failed", e);
             }
@@ -1164,9 +1247,9 @@ public final class Control {
             Slog.i(TAG, "control channel closed");
             ExitRecords exits = mExits;
             if (exits != null) {
-                exits.flush();
+                exits.finishEnded();
             }
-            System.exit(0);
+            end(0);
         }, "andruna-control");
         t.setDaemon(true);
         t.start();

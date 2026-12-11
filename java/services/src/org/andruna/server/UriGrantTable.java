@@ -1,12 +1,9 @@
 package org.andruna.server;
 
 import java.io.File;
-import java.io.IOException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -127,11 +124,11 @@ final class UriGrantTable {
     /** An owner's process: its grants end with it at the latest. */
     private final Map<Object, Integer> mOwnerPids = new IdentityHashMap<>();
     private final Map<Integer, Map<String, Grant>> mGrants = new HashMap<>();
-    private final File mFile;
+    private final StateFile mFile;
 
     /** {@code file} keeps the persisted grants; null keeps none. */
     UriGrantTable(File file) {
-        mFile = file;
+        mFile = new StateFile(file);
         load();
     }
 
@@ -378,9 +375,10 @@ final class UriGrantTable {
     }
 
     private void save() {
-        if (mFile == null) {
-            return;
-        }
+        mFile.write(this::content);
+    }
+
+    private synchronized byte[] content() {
         StringBuilder b = new StringBuilder();
         for (Map<String, Grant> of : mGrants.values()) {
             for (Grant g : of.values()) {
@@ -398,27 +396,18 @@ final class UriGrantTable {
                 b.append('\n');
             }
         }
-        File tmp = new File(mFile.getPath() + ".tmp");
-        try {
-            Files.write(tmp.toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
-            Files.move(tmp.toPath(), mFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
-            System.err.println("AndrunaUriGrants: " + mFile + " was not written: " + e);
-        }
+        return b.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private void load() {
-        if (mFile == null || !mFile.isFile()) {
-            return;
-        }
-        List<String> lines;
-        try {
-            lines = Files.readAllLines(mFile.toPath(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            System.err.println("AndrunaUriGrants: " + mFile + " was not read: " + e);
+        String[] lines = mFile.readLines();
+        if (lines == null) {
             return;
         }
         for (String line : lines) {
+            if (line.isEmpty()) {
+                continue;
+            }
             String[] w = line.split(" ");
             try {
                 int uid = Integer.parseInt(w[2]);

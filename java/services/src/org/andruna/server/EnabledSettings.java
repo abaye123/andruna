@@ -128,13 +128,17 @@ public final class EnabledSettings {
                         s.getEnabledState()));
             }
         }
-        Set<ComponentStates.Change> changed;
-        try {
-            changed = mPackages.componentStates().setAll(Packages.USER, changes);
-        } catch (IOException e) {
-            // The states hold until the system server ends.
-            Slog.w(TAG, "cannot keep the component states", e);
-            changed = new HashSet<>(changes);
+        Set<ComponentStates.Change> changed =
+                mPackages.componentStates().setAll(Packages.USER, changes);
+        if (settings.stream().anyMatch(
+                s -> (s.getEnabledFlags() & PackageManager.SYNCHRONOUS) != 0)) {
+            // The caller asked to return with the states on disk.
+            try {
+                mPackages.componentStates().sync();
+            } catch (IOException e) {
+                // The states hold until the system server ends.
+                Slog.w(TAG, "cannot keep the component states", e);
+            }
         }
         tell(settings, changed);
         // sysd registers the schemes of links by what is enabled (ADR 0199).

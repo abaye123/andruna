@@ -297,6 +297,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
 
     /** Loads the persisted jobs of packages still installed with the same uid. */
     private void restore() {
+        mPackages.awaitKnown();
         long nowElapsed = SystemClock.elapsedRealtime();
         long nowWall = System.currentTimeMillis();
         int n = 0;
@@ -328,7 +329,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         }
     }
 
-    /** Writes the persisted jobs (all of them) to the store. Locked. */
+    /** Gives the store the persisted jobs (all of them) to write. Locked. */
     private void persistLocked() {
         long nowElapsed = SystemClock.elapsedRealtime();
         long nowWall = System.currentTimeMillis();
@@ -349,11 +350,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                     JobStore.toWall(j.earliest, nowElapsed, nowWall),
                     JobStore.toWall(j.deadline, nowElapsed, nowWall), j.failures, bytes));
         }
-        try {
-            mStore.save(out);
-        } catch (java.io.IOException e) {
-            Slog.w(TAG, "cannot write the persisted jobs", e);
-        }
+        mStore.save(out);
     }
 
     public Coverage coverage() {

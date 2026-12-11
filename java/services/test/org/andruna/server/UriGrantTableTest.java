@@ -33,6 +33,12 @@ public final class UriGrantTableTest {
                 authority, Arrays.asList(path));
     }
 
+    /** What a system server finds that starts now. */
+    private static UriGrantTable read(File file) {
+        check(StateWriter.SYSTEM.flush(30_000), "written");
+        return new UriGrantTable(file);
+    }
+
     private static final UriGrantTable.Address PHOTO = at("owner.files", "photos", "a b.jpg");
     private static final UriGrantTable.Address PHOTOS = at("owner.files", "photos");
 
@@ -113,7 +119,7 @@ public final class UriGrantTableTest {
     }
 
     private static void persisted(File file) {
-        UriGrantTable t = new UriGrantTable(file);
+        UriGrantTable t = read(file);
         Object activity = new Object();
         grant(t, PHOTO, READ, activity, 7);
         check(!t.persist(DST_UID, PHOTO, READ, true, 1), "not offered as persistable");
@@ -126,7 +132,7 @@ public final class UriGrantTableTest {
         t.processDied(7);
         check(has(t, PHOTO, READ), "outlives the activity");
 
-        t = new UriGrantTable(file);
+        t = read(file);
         check(t.size() == 2 && has(t, PHOTO, READ), "outlives the system server");
         check(has(t, at("owner.files", "photos", "new.jpg"), READ), "the prefix too");
         List<UriGrantTable.Grant> in = t.persisted(DST, true);
@@ -138,7 +144,7 @@ public final class UriGrantTableTest {
         check(t.persist(DST_UID, PHOTO, READ, false, 0), "released");
         check(!t.persist(DST_UID, PHOTO, READ, true, 0), "and gone with it");
         t.revoke(null, SRC_UID, PHOTOS, READ, true);
-        check(new UriGrantTable(file).size() == 0, "revoking reaches the file");
+        check(read(file).size() == 0, "revoking reaches the file");
 
         for (int i = 0; i < UriGrantTable.MAX_PERSISTED + 2; i++) {
             UriGrantTable.Address a = at("owner.files", "many", "" + i);
@@ -152,13 +158,13 @@ public final class UriGrantTableTest {
     }
 
     private static void packages(File file) {
-        UriGrantTable t = new UriGrantTable(file);
+        UriGrantTable t = read(file);
         check(t.size() == UriGrantTable.MAX_PERSISTED, "kept");
         check(t.forget("org.example.third") == 0, "nothing of it");
         check(t.forget(DST) == UriGrantTable.MAX_PERSISTED, "the receiver is removed");
         grant(t, PHOTO, READ, new Object(), 7);
         check(t.forget(SRC) == 1 && t.size() == 0, "the provider is removed");
-        check(new UriGrantTable(file).size() == 0, "also in the file");
+        check(read(file).size() == 0, "also in the file");
     }
 
     public static void main(String[] args) {

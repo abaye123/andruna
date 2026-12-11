@@ -1,34 +1,38 @@
-//! Packages whose data was cleared, or which were uninstalled, while no
-//! system server ran (ADR 0200).
+//! Packages whose data was cleared, or which were uninstalled, until the
+//! system server has that on disk (ADR 0200, ADR 0204).
 //!
 //! The services keep state of packages across runs (notification channels,
 //! jobs, shortcuts, per-app locales) in the system server's data and forget
-//! a package on sysd's `package-reset` line. Without a system server nobody
-//! hears it, so it is written down in `system\pending-resets.txt` and sent
-//! to the next one before anything else about the package:
+//! a package on sysd's `package-reset` line. Their files follow a moment
+//! later, and without a system server nobody hears the line. So each reset
+//! is written down in `system\pending-resets.txt` until the system server
+//! answers `package-kept`, and what is left there is sent to the next one
+//! before anything else about the package:
 //!
 //! ```text
 //! <package> cleared|removed
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use andruna_ipc::is_valid_package_name;
 
-/// One writer at a time: requests run on threads of their own.
-static WRITE: Mutex<()> = Mutex::new(());
-
 pub struct PendingResets {
     path: PathBuf,
+    /// Resets sent to the running system server and not answered yet, by
+    /// package. Held while the file is written: requests run on threads of
+    /// their own.
+    sent: Mutex<HashMap<String, u32>>,
 }
 
 impl PendingResets {
     pub fn new(system_dir: &Path) -> Self {
         Self {
             path: system_dir.join("pending-resets.txt"),
+            sent: Mutex::new(HashMap::new()),
         }
     }
 
@@ -49,20 +53,45 @@ impl PendingResets {
             .collect()
     }
 
-    /// Notes that `package` is to be reset. An uninstall stays one when the
-    /// package's data is cleared after a new install.
-    pub fn add(&self, package: &str, removed: bool) -> io::Result<()> {
-        let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    /// Notes that `package` is to be reset; `sending` when a running system
+    /// server is told next. An uninstall stays one when the package's data
+    /// is cleared after a new install.
+    pub fn add(&self, package: &str, removed: bool, sending: bool) -> io::Result<()> {
+        let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        if sending {
+            *sent.entry(package.to_string()).or_default() += 1;
+        }
         let mut all = self.all();
+        let known = all.get(package).copied();
         *all.entry(package.to_string()).or_default() |= removed;
+        if all.get(package).copied() == known {
+            return Ok(());
+        }
         self.write(&all)
     }
 
-    /// The system server was told about `sent`; a reset noted since stays.
-    pub fn done(&self, sent: &BTreeMap<String, bool>) -> io::Result<()> {
-        let _one = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    /// The resets a new system server is sent; each is answered once.
+    pub fn resend(&self) -> BTreeMap<String, bool> {
+        let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        let all = self.all();
+        *sent = all.keys().map(|p| (p.clone(), 1)).collect();
+        all
+    }
+
+    /// The system server answered one reset of `package`: its files are
+    /// without it. Another one may still be on its way.
+    pub fn kept(&self, package: &str) -> io::Result<()> {
+        let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(left) = sent.get_mut(package) else {
+            return Ok(());
+        };
+        *left -= 1;
+        if *left > 0 {
+            return Ok(());
+        }
+        sent.remove(package);
         let mut all = self.all();
-        all.retain(|p, removed| sent.get(p) != Some(removed));
+        all.remove(package);
         self.write(&all)
     }
 
@@ -91,30 +120,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resets_wait_until_they_are_sent() {
+    fn resets_stay_until_they_are_answered() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp")
             .join(format!("pending-resets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("pending-resets.txt");
         let r = PendingResets::new(&dir);
         assert!(r.all().is_empty());
-        r.add("com.example.a", true).unwrap();
-        r.add("com.example.a", false).unwrap();
-        r.add("com.example.b", false).unwrap();
-        let sent = r.all();
-        assert_eq!(
-            sent,
-            BTreeMap::from([
-                ("com.example.a".into(), true),
-                ("com.example.b".into(), false)
-            ])
-        );
-        // Uninstalled between reading and sending: told again.
-        r.add("com.example.b", true).unwrap();
-        r.done(&sent).unwrap();
+        // Noted while no system server runs.
+        r.add("com.example.a", true, false).unwrap();
+        r.add("com.example.a", false, false).unwrap();
+        r.add("com.example.b", false, false).unwrap();
+        let noted = BTreeMap::from([
+            ("com.example.a".to_string(), true),
+            ("com.example.b".to_string(), false),
+        ]);
+        assert_eq!(r.all(), noted);
+        // Nothing was sent, so an answer is about nothing.
+        r.kept("com.example.a").unwrap();
+        // The system server ends before it answered: sent again to the
+        // next one, by the next sysd as well.
+        assert_eq!(r.resend(), noted);
+        let r = PendingResets::new(&dir);
+        assert_eq!(r.resend(), noted);
+        r.kept("com.example.a").unwrap();
+        // Uninstalled before the answer to the first reset: the second
+        // counts.
+        r.add("com.example.b", true, true).unwrap();
+        r.kept("com.example.b").unwrap();
         assert_eq!(r.all(), BTreeMap::from([("com.example.b".into(), true)]));
-        r.done(&r.all()).unwrap();
-        assert!(!dir.join("pending-resets.txt").exists());
+        r.kept("com.example.b").unwrap();
+        assert!(!file.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

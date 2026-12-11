@@ -17,7 +17,9 @@
 #   against tests/window-activity/reference (docs/plan/phase3/window-surfaces.md);
 #   real keys reach activities without an editor (tests/window_keys.rs);
 #   then an app starts with every test APK installed (tests/many_packages.rs)
-#   and the system services answer an app (tests/system_services.rs).
+#   and the system services answer an app (tests/system_services.rs), its
+#   notifications and toasts (tests/notification.rs, tests/toast_app.rs) and
+#   the end of its data (tests/package_reset.rs).
 
 name: framework
 
@@ -466,6 +468,52 @@ jobs:
           Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
             Where-Object FullName -like "*system-services*" | Copy-Item -Destination out/many-packages/services
           if ($code -ne 0) { throw "system services test failed" }
+
+      # What apps' notifications become, read from sysd's events: no manager
+      # runs, so Windows shows none and plays no sound.
+      - name: Notifications
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force out/many-packages/notification | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test notification -- --nocapture *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/many-packages/notification/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -like "*notify-*" | Copy-Item -Destination out/many-packages/notification
+          if ($code -ne 0) { throw "notifications test failed" }
+
+      # An app's toasts, on the runner's own desktop.
+      - name: Toasts
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force out/many-packages/toast | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test toast_app -- --nocapture *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/many-packages/toast/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -like "*toast-*" | Copy-Item -Destination out/many-packages/toast
+          if ($code -ne 0) { throw "toasts test failed" }
+
+      # Clear data and uninstall, also past a system server that was killed.
+      - name: Package reset
+        timeout-minutes: 15
+        run: |
+          New-Item -ItemType Directory -Force out/many-packages/package-reset | Out-Null
+          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
+          cargo test -p andruna-sysd --release --test package_reset -- --nocapture *>&1 |
+            ForEach-Object { "$_" } | Tee-Object out/many-packages/package-reset/test.txt
+          $code = $LASTEXITCODE
+          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+            Where-Object FullName -like "*package-reset-*" | Copy-Item -Destination out/many-packages/package-reset
+          if ($code -ne 0) { throw "package reset test failed" }
 
       - uses: actions/upload-artifact@v4
         if: always()
