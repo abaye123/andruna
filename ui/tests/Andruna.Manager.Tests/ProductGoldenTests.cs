@@ -6,17 +6,19 @@ namespace Andruna.Manager.Tests;
 /// <summary>
 /// The manager's codec for the package manager messages (golden file
 /// <c>v1-pkg.txt</c>) and the event and diagnostics messages
-/// (<c>v1-events.txt</c>), both written by the Rust encoder in crates/andruna-ipc.
+/// (<c>v1-events.txt</c>) and those about links (<c>v1-links.txt</c>), written by the Rust encoder in crates/andruna-ipc.
 /// </summary>
 public class ProductGoldenTests
 {
     private static string Fixture(string name, [CallerFilePath] string here = "") => Path.GetFullPath(Path.Combine(
         Path.GetDirectoryName(here)!, "..", "..", "..", "crates", "andruna-ipc", "tests", "golden", name));
 
-    private static readonly Dictionary<string, (uint Id, byte[] Payload)> Golden = new[] { "v1-pkg.txt", "v1-events.txt" }
+    private static readonly Dictionary<string, (uint Id, byte[] Payload)> Golden = new[] { "v1-pkg.txt", "v1-events.txt", "v1-links.txt" }
         .SelectMany(f => File.ReadAllLines(Fixture(f)))
         .Where(l => l.Length > 0 && !l.StartsWith('#'))
         .Select(l => l.Split(' '))
+        // The launcher's part, which the manager does not speak.
+        .Where(f => f[0] is not ("request.open_link" or "response.link_opened" or "response.link_choice"))
         .ToDictionary(f => f[0], f => (uint.Parse(f[1]), Convert.FromHexString(f[2])));
 
     public static TheoryData<string, SysdRequest> Requests => new()
@@ -33,6 +35,8 @@ public class ProductGoldenTests
         { "request.cancel_install", SysdRequest.CancelInstall(0x0102030405060708) },
         { "request.get_installer_source", SysdRequest.GetInstallerSource("com.example.app") },
         { "request.set_installer_source", SysdRequest.SetInstallerSource("com.example.app", InstallerChoice.On) },
+        { "request.get_app_links", SysdRequest.GetAppLinks("com.example.app") },
+        { "request.set_app_links", SysdRequest.SetAppLinks("com.example.app", LinkChoice.On) },
         { "request.wait_events", SysdRequest.WaitEvents(0x0102030405060708, 41, 25_000) },
         { "request.wait_events_now", SysdRequest.WaitEvents(0, ulong.MaxValue, 0) },
         { "request.get_missing_functions", SysdRequest.GetMissingFunctions("com.example.app") },
@@ -44,7 +48,8 @@ public class ProductGoldenTests
         {
             "response.package_details", new SysdResponse.Details(new PackageDetails(
                 "com.example.app", 0x1_0000_0007, "1.0", "דוגמה", 21, 34, string.Concat(Enumerable.Repeat("ab", 32)), 3,
-                ["android.permission.INTERNET"], ["arm64-v8a", "x86_64"], "x86_64", 0, @"C:\a\icon.png"))
+                ["android.permission.INTERNET"], ["arm64-v8a", "x86_64"], "x86_64", 0, @"C:\a\icon.png",
+                ["com.example.app", "fb123"]))
         },
         { "response.installed", new SysdResponse.Installed(new InstallOutcome("com.example.app", 7, "1.0", false, CompileStatus.Unavailable, "andruna-app.exe not found", 1)) },
         { "response.uninstalled", new SysdResponse.Uninstalled() },
@@ -54,6 +59,10 @@ public class ProductGoldenTests
         { "response.install_progress_compiling", new SysdResponse.Progress(new InstallProgress(9, InstallProgressStage.Compiling, 0, 0, true)) },
         { "response.install_cancel_noted", new SysdResponse.InstallCancelNoted(true) },
         { "response.installer_source", new SysdResponse.InstallerSource(new InstallerSourceInfo(InstallerChoice.On, false, 4012, string.Concat(Enumerable.Repeat("ab", 32)))) },
+        {
+            "response.app_links", new SysdResponse.AppLinks(new AppLinksInfo(LinkChoice.On, [
+                new("com.example.app", LinkState.Registered), new("example", LinkState.Taken), new("fb123", LinkState.Off)]))
+        },
         { "response.error_cancelled", new SysdResponse.Error(SysdErrorCode.Cancelled, "the install was cancelled (cancelled)") },
         {
             "response.package_infos", new SysdResponse.PackageInfos([new PackageInfo(
@@ -65,7 +74,8 @@ public class ProductGoldenTests
         {
             "response.events", new SysdResponse.Events(new SysdEventBatch(0x0102030405060708, 44, true, [
                 new SysdEvent.NotificationPosted(42, 1_795_000_000_000, "com.example.chat", 3, string.Empty, "messages", "דנה", "Hello",
-                    4, "com.example.chat.MainActivity", new PngImage([0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a])),
+                    4, "com.example.chat.MainActivity", new PngImage([0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+                    "dana@example.com", new PictureImage([0xFF, 0xD8, 0xFF, 0xE0]), new NotificationProgress(0.425), AlertOnce: true),
                 new SysdEvent.NotificationRemoved(43, 1_795_000_000_500, "com.example.chat", -1, "t"),
                 new SysdEvent.AppCrashed(44, 1_795_000_001_000, "com.example.app", 4242, 0xC0000005, "java.lang.IllegalStateException: boom"),
             ]))

@@ -804,6 +804,12 @@
   <data name="SysdErrorUnknownInstall" xml:space="preserve">
     <value>השירות כבר לא מכיר את ההתקנה הזו. נסו להתקין שוב.</value>
   </data>
+  <data name="InstallLinks" xml:space="preserve">
+    <value>לאפשר לקישורים בדפדפן לפתוח את האפליקציה. כניסה לחשבון דרך הדפדפן צריכה את זה.</value>
+  </data>
+  <data name="InstallLinksFailed" xml:space="preserve">
+    <value>לא ניתן היה להגדיר שקישורים בדפדפן יפתחו אותה. אפשר להפעיל את זה בעמוד האפליקציה.</value>
+  </data>
   <data name="InstallTrustNote" xml:space="preserve">
     <value>התקינו אפליקציות רק ממקורות שאתם סומכים עליהם. &#x2066;Andruna&#x2069; בדקה שהקובץ לא שונה מאז שהמפתח חתם עליו.</value>
   </data>
@@ -1110,6 +1116,9 @@
   <data name="SysdErrorMissingSplits" xml:space="preserve">
     <value>זה רק חלק מהאפליקציה. התקינו את הקובץ המלא, &#x2066;.apks&#x2069; או &#x2066;.xapk&#x2069;.</value>
   </data>
+  <data name="SysdErrorDuplicatePermission" xml:space="preserve">
+    <value>אפליקציה אחרת במחשב, של מפתח אחר, כבר מגדירה הרשאה שהאפליקציה הזו מגדירה. הסירו קודם את האפליקציה האחרת, או הורידו את שתיהן מאותו מקור.</value>
+  </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>לא ניתן היה לשמור את האפליקציה במחשב. בדקו שיש מקום פנוי בדיסק ונסו שוב.</value>
   </data>
@@ -1406,6 +1415,21 @@
   </data>
   <data name="AppSectionInstaller" xml:space="preserve">
     <value>מקור ההתקנה</value>
+  </data>
+  <data name="AppSectionLinks" xml:space="preserve">
+    <value>קישורים</value>
+  </data>
+  <data name="AppLinksOpen" xml:space="preserve">
+    <value>קישורים בדפדפן פותחים את האפליקציה</value>
+  </data>
+  <data name="AppLinksDescription" xml:space="preserve">
+    <value>בכניסה לחשבון דרך הדפדפן, הדף חוזר לאפליקציה בקישור כזה. ייתכן שהדפדפן ישאל לפני שיפתח את האפליקציה.</value>
+  </data>
+  <data name="AppLinksSchemes" xml:space="preserve">
+    <value>קישורים שמתחילים ב: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppLinksTaken" xml:space="preserve">
+    <value>תוכנה אחרת במחשב פותחת את הקישורים האלה, ו-&#x2066;Andruna&#x2069; לא מחליפה אותה: &#x2066;{0}&#x2069;</value>
   </data>
   <data name="AppInstallerFromPlay" xml:space="preserve">
     <value>הגדר כמותקן מ-&#x2066;Google Play&#x2069;</value>

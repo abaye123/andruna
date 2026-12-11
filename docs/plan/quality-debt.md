@@ -338,11 +338,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113)
-- **Activity stacks started at once** - `startActivities` starts only the
-  app's own activities, and of the flags only
-  `FLAG_ACTIVITY_CLEAR_TASK` on the first intent is honored. Proper: the
-  one start path of ADR 0187 (stage 3), with launch modes, `CLEAR_TOP`
-  and `REORDER_TO_FRONT`. (p3-app-scripts, ADR 0122)
 
 - **Synthetic input for test instances** - the app sweep's `InjectTouch`
   and `DumpViews` requests are answered only by a sysd started with
@@ -428,15 +423,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change notifications for power and storage, Windows' idle state. The
   network constraint follows Windows' changes (ADR 0188).
   (JobSchedulerService, p3-app-sweep-headless)
-- **Starting activities** - `startActivity` starts activities of the
-  caller's own package (component or intent filter, first match),
-  in the same task window, on one back stack per process (Tasks, ADR
-  0187 stages 1 and 2). Activities of other packages
-  start only for the implicit intents of ADR 0160, in windows of their
-  own and without a result. Choosers, launch modes and task flags are not
-  implemented. Proper: stages 3 and 4 of
-  [the activity and process model](activity-process-model.md).
-  (p3-app-sweep-headless, ADR 0187)
+- **No chooser** - an implicit intent that activities of several other
+  apps handle is not resolved (`ActivityNotFoundException`), nor is
+  `ACTION_CHOOSER`. Proper: stage 4 of
+  [the activity and process model](activity-process-model.md). (ADR 0187)
+- **Details of starting activities** - `allowTaskReparenting` and the
+  clearing on `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`
+  (`clearTaskOnLaunch`, `finishOnTaskLaunch`) are not followed, the options a
+  start carries (`ActivityOptions`: animations, the sender's opt-in to a
+  background start) are ignored, and `getLaunchedFromUid` and
+  `getLaunchedFromPackage` answer only activities of the same app, not
+  one the caller shares its identity with
+  (`setShareIdentityEnabled`). Proper: carry the options through
+  `ActivityTaskManagerService.Start`. (ActivityStarts, ADR 0187 stage 3)
 - **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
   metrics are ever collected locally (privacy review first). (startup audit)
 - **android.os.Debug** - `dumpNativeHeap`, `dumpNativeMallocInfo`,
@@ -890,8 +889,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `Activity.setTaskDescription` is kept by the activity task service per
   package; its colors reach the title bar (ADR 0166), but its label and
   icon do not: the window's caption and taskbar entry keep the app's label
-  and icon. Calls are counted as
-  `activity_task.client.setTaskDescription.window`.
+  and icon.
   Proper: a sysd control line for the task's label and icon (PNG),
   applied with the compositor's `set_title` and `WM_SETICON`.
   (java/services ActivityClientController, p6-services-missing-calls)
@@ -979,20 +977,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: per-process counts from an ETW network trace in sysd, mapped to
   app uids, and a stored history for NetworkStatsManager.
   (java/services NetworkStatsService, p6-netstats)
-- **Windows to Android URIs** (ADR 0160, part B; spec D-17) - an app's
-  custom schemes (OAuth redirects, `whatsapp:`) are not registered with
-  Windows, so a sign-in that returns through a redirect URI opens in the
-  browser and never comes back. Proper: the HKCU registration with an
-  ownership value, andruna-launch delivering `ACTION_VIEW`, the user's
-  consent at install and per-scheme switches on the app page, removal on
-  uninstall. (crates/andruna-sysd, ui/manager, crates/andruna-launch,
-  p6-view-intent-browser)
+- **Links from Windows** (ADR 0199; spec D-17) - verified `https` App Links
+  do not return to their app: Windows sends a browser's `https` link only
+  to a packaged app that declares the host and that the site names. File
+  types of intent filters are not registered with Windows either (the other
+  half of D-17). A scheme another program gives up is noticed only at
+  sysd's next start or package change. Proper: file types with the same
+  consent; a watch on the registry keys of taken schemes; for `https`
+  nothing is known that does not see all of the user's browsing.
+  (crates/andruna-sysd/src/links.rs)
 - **Handoff details** (ADR 0160, part A) - other apps' `https` filters
-  never win, as there is no domain verification (assetlinks.json); a
-  pending intent of a URI (a notification's content intent) is not handed
-  off; the denylist is a fixed list. Proper: domain verification through
-  sysd, the handoff in
-  `startPendingActivity`, and a denylist kept with Windows' own list of
+  never win, as there is no domain verification (assetlinks.json); the
+  denylist is a fixed list. Proper: domain verification through sysd, and
+  a denylist kept with Windows' own list of
   dangerous protocols. (java/services UriHandoff.java,
   crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
 
@@ -1154,13 +1151,62 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   zip64, but each APK in it keeps Android's rule (no zip64), and a bundle
   is mapped whole to be read, so it needs that much address space, not
   memory. No change planned: Android installs no such APK either.
-- **Toasts** - custom-view toasts (and text toasts from apps targeting
-  Android 10 or older) are not shown; early `cancelToast` is not
-  forwarded. (ADR 0096)
-- **Notification icons** - resource icons are not converted, so most apps
-  show the Andruna logo; actions and inline reply are not mapped.
-- **Notification state** - channels and active notifications live in
-  memory and are lost when the system server restarts.
+- **Toasts with a view need the app's window** (ADR 0200) - a custom-view
+  toast, and every toast of an app that targets Android 10 or older, is a
+  window inside the app's task window. With no task window it is not shown
+  (Android 11 and later refuse it for apps in the background too; for an
+  older target it is counted as missing). Proper: a top-level window for
+  such a toast, like the text bubble's.
+  (java/services/src/org/andruna/server/NotificationManagerService.java)
+- **Notification actions and inline reply** (ADR 0200) - the buttons and
+  the reply field of a notification are not shown, because a press could
+  not reach the app: the click transport of ADR 0187 carries the content
+  intent only. Proper: the actions' titles and reply labels in the
+  notification's line and event, Windows buttons and a text box in the
+  manager, and the pressed action's index and text back on the click's
+  path, sent as the action's PendingIntent with
+  `RemoteInput.addResultsToIntent`.
+  (java/services/src/org/andruna/server/NotificationLine.java,
+  ui/src/Andruna.Manager/Notifications/ToastPresenter.cs)
+- **A dismissed notification stays active for the app** (ADR 0200) - when
+  the user dismisses a notification in Windows, the app's `deleteIntent`
+  is not sent and `getActiveNotifications` still lists it. Windows reports
+  no dismissal to an unpackaged app's notifications. Proper: compare
+  `AppNotificationManager.GetAllAsync` with the active ones now and then,
+  and tell the system server what is gone.
+  (ui/src/Andruna.Manager/Notifications/ToastPresenter.cs)
+- **Notification images from Andruna's own providers** (ADR 0200) - an
+  icon or picture behind a content address is read only from the app's own
+  provider or one exported to it. Addresses of providers the system server
+  itself answers (the media store) give no image, nor does a big picture
+  that names a resource; the notification shows without it.
+  (java/services/src/org/andruna/server/NotificationImages.java)
+- **Services write synced files on the control thread** - clearing or
+  uninstalling a package saves the jobs, the shortcuts and the other kept
+  state with `fsync` on the system server's control thread. Every
+  line of sysd waits for it (launches, window changes). In 3 of 11 runs of
+  `package_reset.rs` the answer to an uninstall did not come within 10 s: the
+  stores' new files were written and not yet renamed. The likely cause is a
+  busy disk (in the same minutes sysd's own deletes took 7 to 20 s, 60 ms
+  otherwise; with a quiet disk 6 of 6 runs passed), but no slow `fsync` was
+  measured directly. Proper: one writer thread for
+  all stores, as the notification service has its own.
+  (java/services/src/org/andruna/server/Control.java, `resetPackage`)
+- **No screen for an app's notification channels** (ADR 0200) - channels
+  are kept, but the user can change none of them: there is only the
+  app-wide switch. Proper: the channels in the manager's app page (D-14).
+- **A click on a notification from before a restart** - the active
+  notifications live in memory: a click on a Windows notification from
+  before the system server restarted opens the app, without the content
+  intent. Proper: keep what a click needs with the notification, as far as
+  its PendingIntent can be made again. (ADR 0187 stage 3)
+- **Pipes between apps** - a pipe or socket pair lives inside one process,
+  and Binder refuses to pass one (ADR 0025), so a provider that answers
+  with a pipe (`ContentProvider.openPipeHelper`,
+  `ParcelFileDescriptor.createPipe`) gives another app's reader a
+  FileNotFoundException; one that answers with a file works. Proper: a pipe
+  on a host object both processes have, made when an end is first passed.
+  (crates/andruna-lx/src/pipe.rs, crates/andruna-binder-device)
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read
@@ -1354,33 +1400,41 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   wait without an end, and uses microG's common WebView profile. Proper: sysd treats every start of microG's sign-in
   activity as a sign-in (its own profile, the limits, the message in a
   dialog). (crates/andruna-sysd/src/gms/signin.rs)
-- **A content provider does not start its app's process** -
-  `ActivityManagerService.getContentProvider` gives only providers that a
-  running process published. A query of an app that does not run (an app's
-  first look at microG's `com.google.android.gms.chimera`, for example)
-  gets null, where Android starts the process and waits for it. Proper:
-  start the provider's process as for a bound service and wait for
-  `publishContentProviders`.
-  (java/services/src/org/andruna/server/ActivityManagerService.java)
-- **Signature permissions are granted to every app that requests them** -
-  an install grants every permission that is not a runtime permission or a
-  special app access; the protection level a package declares is not read.
-  Only microG's settings permissions are kept to its own packages, by name
-  (`MICROG_SIGNATURE`). Proper: keep the permissions each package declares
-  with their level in its record, and grant a `signature` one only to
-  packages of the declaring package's certificate.
-  (crates/andruna-pkg/src/permissions.rs)
-- **Grants of single content addresses are not recorded** -
-  `FLAG_GRANT_READ_URI_PERMISSION`, `FLAG_GRANT_WRITE_URI_PERMISSION` and
-  `Context.grantUriPermission` are not tracked between apps.
-  `ActivityManagerService.checkUriPermission` refuses a caller without the
-  permission of an exported provider, also one its owner granted the
-  address, and allows every caller of a provider that is not exported, also
-  one its owner granted nothing. Proper: record the grants of intents
-  (data, clip data), results and `grantUriPermission` per uid and address,
-  end them with the receiving activity, and answer from them alone.
-  (java/services/src/org/andruna/server/ActivityManagerService.java,
-  UriGrantsManagerService.java)
+- **An app's own dangerous permissions are granted without asking** - a
+  permission that another package declares as `dangerous` is granted at
+  install to every app that requests it, as the platform's dangerous
+  permissions without a dialog of ours are. Proper: the user is asked in
+  sysd's dialog with the declared label and group. (ADR 0196)
+  (crates/andruna-pkg/src/protection.rs)
+- **A job does not keep the addresses of its clip data** -
+  `JobInfo.Builder.setClipData` with grant flags gives nothing of its own:
+  the job reads such an address only while the app still holds the grant it
+  got it with. Proper: give it when the job is scheduled, with the job as
+  the owner, and end it when the job is done. (ADR 0196)
+  (java/services/src/org/andruna/server/JobSchedulerService.java)
+- **Clients of a content provider do not hold its process** - a process
+  that was started for its provider (or has no other work) ends after 30
+  seconds without broadcasts, services and jobs, also when another app
+  still uses the provider, which then gets Android's dead provider and, on
+  its next call, a new process. Providers of a second process of an app
+  (`android:process`) are never published. Proper: count provider
+  connections (`refContentProvider`, `removeContentProvider`) as work of
+  the process. (ADR 0196)
+  (java/services/src/org/andruna/server/Providers.java)
+- **No page to allow drawing over other apps or changing system settings** -
+  an app that requests `SYSTEM_ALERT_WINDOW` or `WRITE_SETTINGS` does not
+  hold it: `Settings.canDrawOverlays` and `Settings.System.canWrite` are
+  false, and `ACTION_MANAGE_OVERLAY_PERMISSION` and
+  `ACTION_MANAGE_WRITE_SETTINGS` fail with `ActivityNotFoundException`, as
+  nothing in Andruna can allow either. An app that insists on one before it
+  goes on stays at that step, or ends when it does not catch the exception;
+  until ADR 0196 both counted as granted. Behind both is nothing to allow
+  yet: an overlay shows only in the app's own window, and written settings
+  are dropped. Proper: overlay windows of their own and a store for
+  `Settings.System`, then both as special app accesses with sysd's dialog,
+  as all files access. (crates/andruna-pkg/src/permissions.rs `SPECIAL`,
+  java/services/src/org/andruna/server/PermissionRequests.java,
+  WindowSession.java, SettingsProvider.java)
 - **Memory of an app's process from the system** -
   `ActivityManager.getProcessMemoryInfo` answers one record for each
   process asked for, with 0 in every figure: the system server is another

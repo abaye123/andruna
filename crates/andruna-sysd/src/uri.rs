@@ -91,7 +91,8 @@ const DENIED: &[&str] = &[
 const DENIED_PREFIXES: &[&str] = &["ms-", "search-", "windows", "microsoft", "shell-", "mshelp"];
 
 /// Programs a handler must not be: they run scripts or commands given on
-/// their command line.
+/// their command line, or hand the link back to an app (Andruna's launcher,
+/// ADR 0199: Android's own resolution already found no app for it).
 const SCRIPT_HOSTS: &[&str] = &[
     "cmd.exe",
     "powershell.exe",
@@ -106,6 +107,7 @@ const SCRIPT_HOSTS: &[&str] = &[
     "conhost.exe",
     "bash.exe",
     "wsl.exe",
+    "andruna-launch.exe",
 ];
 
 /// The scheme of a settings intent: the action without its
@@ -191,7 +193,8 @@ pub fn scheme(uri: &str) -> Option<String> {
     let mut chars = s.chars();
     if !chars.next()?.is_ascii_alphabetic()
         || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        || s.len() > 64
+        // Reversed client ids of sign-in services have about 72 characters.
+        || s.len() > 255
     {
         return None;
     }

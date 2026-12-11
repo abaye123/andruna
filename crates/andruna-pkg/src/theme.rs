@@ -642,6 +642,7 @@ mod tests {
                 activity("a.b.Alias", Some("a.b.Main"), None, vec![launcher.clone()]),
             ],
             permissions: vec![],
+            declared: Vec::new(),
             uses_libraries: vec![],
         };
         // An alias shows its target's theme.

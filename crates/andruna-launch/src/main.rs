@@ -1,6 +1,12 @@
 //! `andruna-launch.exe <package>[/<activity>]`: what Start menu shortcuts
 //! and notification clicks run.
 //!
+//! `andruna-launch.exe [--instance <name>] [--root <dir>] [--quiet] --view
+//! <uri>`: what Windows runs for a link of an app's own URI scheme (ADR
+//! 0199, [`view`]). The URI comes from outside: it is the one argument
+//! after `--view`, the last option, and whatever it holds is never read as
+//! an option, never logged and never part of a message.
+//!
 //! Shows the app's starting window at once (ADR 0165, [`starting`]), asks
 //! andruna-sysd to start the package (or one of its activities), starting
 //! sysd first when it is not running, waits until the app's task window
@@ -25,6 +31,7 @@ mod log;
 mod starting;
 mod sys;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -59,9 +66,14 @@ struct Args {
     /// `--keep-data` with `--quiet --uninstall`.
     keep_data: bool,
     quiet: bool,
+    /// `--notification <id>[:<tag in hex>]`: the user clicked that
+    /// notification of the package (ADR 0187).
+    notification: Option<(i32, String)>,
     /// `--no-starting-window`: start the app without the starting window
     /// (sysd's task window shows its splash itself).
     no_starting_window: bool,
+    /// `--view <uri>`: a link for the app that takes it, without a package.
+    view: Option<String>,
 }
 
 /// A failure, as a resource key with its arguments and an English detail
@@ -86,36 +98,65 @@ impl Failure {
     }
 }
 
-fn parse_args() -> Result<Args, Failure> {
+/// Parses the command line (without the program name).
+fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
+    let usage = || Failure::new("usage", 1);
     let mut package = None;
     let mut instance = DEFAULT_INSTANCE.to_string();
     let mut root = None;
     let mut uninstall = false;
     let mut keep_data = false;
     let mut quiet = false;
+    let mut notification = None;
     let mut no_starting_window = false;
-    let mut it = std::env::args().skip(1);
+    let mut view = None;
+    // Not `std::env::args`, which panics on invalid Unicode.
+    let mut it = args.map(|a| a.into_string());
     while let Some(a) = it.next() {
+        let a = a.map_err(|_| usage())?;
         match a.as_str() {
+            "--view" => {
+                // Exactly one argument follows: a quote in the link that
+                // ended the argument early would leave more than one.
+                match (it.next(), it.next()) {
+                    (Some(Ok(uri)), None) => view = Some(uri),
+                    _ => return Err(Failure::new("link_invalid", 1)),
+                }
+                break;
+            }
             "--quiet" => quiet = true,
             "--no-starting-window" => no_starting_window = true,
             "--uninstall" => uninstall = true,
             "--keep-data" => keep_data = true,
-            "--instance" => instance = it.next().ok_or_else(|| Failure::new("usage", 1))?,
+            "--notification" => {
+                notification = Some(
+                    it.next()
+                        .and_then(Result::ok)
+                        .and_then(|n| parse_notification(&n))
+                        .ok_or_else(usage)?,
+                )
+            }
+            "--instance" => instance = it.next().and_then(Result::ok).ok_or_else(usage)?,
             "--root" => {
                 root = Some(PathBuf::from(
-                    it.next().ok_or_else(|| Failure::new("usage", 1))?,
+                    it.next().and_then(Result::ok).ok_or_else(usage)?,
                 ))
             }
-            s if s.starts_with("--") => return Err(Failure::new("usage", 1)),
-            _ if package.is_some() => return Err(Failure::new("usage", 1)),
+            s if s.starts_with("--") => return Err(usage()),
+            _ if package.is_some() => return Err(usage()),
             _ => package = Some(a),
         }
     }
-    let target: String = package.ok_or_else(|| Failure::new("usage", 1))?;
-    let (package, activity) = split_target(&target);
-    if uninstall && activity.is_some() {
-        return Err(Failure::new("usage", 1));
+    let (package, activity) = if view.is_some() {
+        if package.is_some() || uninstall || keep_data || notification.is_some() {
+            return Err(usage());
+        }
+        (String::new(), None)
+    } else {
+        split_target(&package.ok_or_else(usage)?)
+    };
+    if uninstall && (activity.is_some() || notification.is_some()) {
+        return Err(usage());
     }
     Ok(Args {
         package,
@@ -125,8 +166,23 @@ fn parse_args() -> Result<Args, Failure> {
         uninstall,
         keep_data,
         quiet,
+        notification,
         no_starting_window,
+        view,
     })
+}
+
+/// Splits `<id>[:<tag in hex>]`.
+fn parse_notification(s: &str) -> Option<(i32, String)> {
+    let (id, tag) = s.split_once(':').unwrap_or((s, ""));
+    if !tag.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = (0..tag.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(tag.get(i..i + 2)?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    Some((id.parse().ok()?, String::from_utf8(bytes).ok()?))
 }
 
 /// Splits `<package>[/<activity>]` (Android's component name form). An
@@ -266,6 +322,9 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
     // One retry covers a sysd that was exiting on idle while we connected.
     let mut attempt = 0;
     let mut with_window = handoff.is_some();
+    // With a starting window no sysd ran, so the notification's intent is
+    // gone and the app is opened.
+    let mut notification = args.notification.as_ref().filter(|_| !with_window);
     let (resp, mut client) = loop {
         attempt += 1;
         let mut client = connect(args, &endpoint)?;
@@ -279,21 +338,35 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
             return Ok(());
         }
         sys::allow_foreground(client.server_pid());
-        let request = match (&args.activity, handoff.filter(|_| with_window)) {
-            (activity, Some(h)) => Request::StartWithWindow {
+        let window = handoff.filter(|_| with_window);
+        let request = match (notification, &args.activity, window) {
+            (Some((id, tag)), _, _) => Request::ClickNotification {
+                package: args.package.clone(),
+                id: *id,
+                tag: tag.clone(),
+            },
+            (None, activity, Some(h)) => Request::StartWithWindow {
                 package: args.package.clone(),
                 activity: activity.clone().unwrap_or_default(),
                 starting_window: h.hwnd as u64,
             },
-            (Some(activity), None) => Request::StartActivity {
+            (None, Some(activity), None) => Request::StartActivity {
                 package: args.package.clone(),
                 activity: activity.clone(),
             },
-            (None, None) => Request::StartPackage {
+            (None, None, None) => Request::StartPackage {
                 package: args.package.clone(),
             },
         };
         match client.request(&request) {
+            // A sysd older than notification clicks opens the app.
+            Ok(Response::Error {
+                code: ErrorCode::UnknownRequest,
+                ..
+            }) if notification.is_some() => {
+                notification = None;
+                attempt = 0;
+            }
             // A sysd older than the starting window (ADR 0165): its own
             // task window shows the splash.
             Ok(Response::Error {
@@ -455,6 +528,65 @@ fn report(f: &Failure, quiet: bool) {
     );
 }
 
+/// Gives the link `uri` to the app that takes it (ADR 0199): sysd checks
+/// the link, finds the app and starts it or brings its window forward. When
+/// several apps take it, the user chooses one (with `--quiet` it fails).
+fn view(args: &Args, uri: &str) -> Result<(), Failure> {
+    let endpoint =
+        Endpoint::for_current_user(&args.instance).map_err(|_| Failure::new("usage", 1))?;
+    let failed = |detail: String| Failure::new("link_failed", 3).arg("detail", detail);
+    let mut package = String::new();
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let mut client = connect(args, &endpoint)?;
+        sys::allow_foreground(client.server_pid());
+        let request = Request::OpenLink {
+            package: package.clone(),
+            uri: uri.to_string(),
+        };
+        match client.request(&request) {
+            Ok(Response::LinkOpened { package: p, .. }) if !p.is_empty() => {
+                log::event(log::Level::Info, "link_opened", &[("package", &p)]);
+                ensure_manager(args, &endpoint);
+                return Ok(());
+            }
+            Ok(Response::LinkOpened { apps, .. }) if package.is_empty() && !apps.is_empty() => {
+                if args.quiet {
+                    return Err(Failure::new("link_several", 3));
+                }
+                let lang = Lang::current();
+                let labels: Vec<&str> = apps.iter().map(|a| a.label.as_str()).collect();
+                let chosen = sys::choose(
+                    &l10n::text(lang, "title", &[]),
+                    &l10n::text(lang, "link_choose", &[]),
+                    &labels,
+                    lang.is_rtl(),
+                );
+                let Some(app) = chosen.and_then(|i| apps.get(i)) else {
+                    log::event(log::Level::Info, "link_cancelled", &[]);
+                    return Ok(());
+                };
+                package = app.package.clone();
+                attempt = 0;
+            }
+            Ok(Response::Error { code, message }) => {
+                return Err(match code {
+                    ErrorCode::Malformed => Failure::new("link_invalid", 3),
+                    ErrorCode::NotInstalled => Failure::new("link_no_app", 3),
+                    _ => failed(message),
+                });
+            }
+            // As for a start: sysd was exiting on idle while we connected.
+            Err(andruna_ipc::Error::Closed | andruna_ipc::Error::Io(_)) if attempt < 2 => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(failed(e.to_string())),
+            Ok(_) => return Err(failed("unexpected answer".into())),
+        }
+    }
+}
+
 /// Asks for confirmation (unless `--quiet`), then sends `UninstallPackage`.
 fn uninstall_package(args: &Args) -> Result<(), Failure> {
     let endpoint =
@@ -522,8 +654,18 @@ fn uninstall_package(args: &Args) -> Result<(), Failure> {
 fn main() {
     sys::make_std_handles_private();
     let started = Instant::now();
-    let quiet = std::env::args().any(|a| a == "--quiet");
-    let result = parse_args().and_then(|args| {
+    // What follows `--view` comes from outside and is no option.
+    let quiet = std::env::args_os()
+        .take_while(|a| a != "--view")
+        .any(|a| a == "--quiet");
+    let result = parse_args(std::env::args_os().skip(1)).and_then(|args| {
+        if let Some(uri) = &args.view {
+            if let Some(root) = starting::data_root(args.root.as_deref()) {
+                log::init(&root);
+            }
+            log::event(log::Level::Info, "launch", &[("action", "view")]);
+            return view(&args, uri);
+        }
         if !andruna_ipc::is_valid_package_name(&args.package) {
             return Err(Failure::new("invalid_package", 1).arg("package", args.package.clone()));
         }
@@ -546,6 +688,9 @@ fn main() {
         ];
         if let Some(a) = &args.activity {
             fields.push(("activity", a.clone()));
+        }
+        if let Some((id, _)) = &args.notification {
+            fields.push(("notification", id.to_string()));
         }
         if args.instance != DEFAULT_INSTANCE {
             fields.push(("instance", args.instance.clone()));
@@ -592,5 +737,51 @@ fn main() {
     if let Err(f) = result {
         report(&f, quiet);
         std::process::exit(f.exit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args, &'static str> {
+        parse_args(args.iter().map(OsString::from)).map_err(|f| f.key)
+    }
+
+    #[test]
+    fn what_follows_view_is_never_an_option() {
+        let a = parse(&["--instance", "t", "--quiet", "--view", "myapp://x"]).unwrap();
+        assert_eq!(a.view.as_deref(), Some("myapp://x"));
+        assert!(a.quiet && a.instance == "t" && a.package.is_empty());
+        // The link is data, whatever it looks like.
+        let a = parse(&["--view", "--uninstall"]).unwrap();
+        assert_eq!(a.view.as_deref(), Some("--uninstall"));
+        assert!(!a.uninstall);
+        // A quote in the link that splits the command line.
+        for rest in [
+            &["myapp://x", "--uninstall", "com.example.app"][..],
+            &["myapp://x", "com.example.app"],
+            &[],
+        ] {
+            let mut line = vec!["--view"];
+            line.extend(rest);
+            assert_eq!(parse(&line).err(), Some("link_invalid"), "{rest:?}");
+        }
+        assert_eq!(
+            parse(&["--uninstall", "--view", "myapp://x"]).err(),
+            Some("usage")
+        );
+        assert_eq!(
+            parse(&["com.example.app", "--view", "myapp://x"]).err(),
+            Some("usage")
+        );
+    }
+
+    #[test]
+    fn invalid_unicode_is_refused() {
+        use std::os::windows::ffi::OsStringExt;
+        let bad = OsString::from_wide(&[0x6d, 0xd800]);
+        let r = parse_args([OsString::from("--view"), bad].into_iter());
+        assert_eq!(r.err().map(|f| f.key), Some("link_invalid"));
     }
 }

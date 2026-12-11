@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Andruna.Manager.Core.Localization;
@@ -10,16 +11,24 @@ namespace Andruna.Manager.Core.Events;
 /// tag and group to 64 characters, so they are derived from the Android
 /// identity (package, id, tag) and hashed when longer.
 /// </summary>
-/// <remarks><paramref name="Icon"/> is the app's small icon (shown as the
-/// logo), <paramref name="Silent"/> a notification of a low-importance
-/// channel (no sound, as Android plays none).</remarks>
+/// <remarks><paramref name="Icon"/> is drawn from the notification's icons
+/// (shown as the logo), <paramref name="Silent"/> a notification of a
+/// low-importance channel (no sound, as Android plays none).
+/// <paramref name="Quiet"/> goes to the notification center without popping
+/// up: an update the app does not want to alert again.</remarks>
 public sealed record ToastRequest(string Tag, string Group, string Title, string Text, string Attribution, string Arguments,
-    PngImage? Icon = null, bool Silent = false);
+    PngImage? Icon = null, bool Silent = false, PictureImage? Picture = null, NotificationProgress? Progress = null, bool Quiet = false);
 
 /// <summary>Shows and removes Windows app notifications (the Windows App SDK in the app, a recorder in tests).</summary>
 public interface IToastPresenter
 {
     void Show(ToastRequest toast);
+
+    /// <summary>
+    /// Changes the progress and the text of the notification with the same
+    /// tag and group in place, whose other parts are the same.
+    /// </summary>
+    void UpdateProgress(ToastRequest toast);
 
     void Remove(string tag, string group);
 }
@@ -50,7 +59,16 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
     /// <summary>Most toasts shown per app and minute; Android apps can post far more than Windows should show.</summary>
     public const int MaxToastsPerMinute = 20;
 
+    /// <summary>Most updates per app and minute that do not pop up.</summary>
+    public const int MaxQuietPerMinute = 120;
+
+    /// <summary>Notifications remembered to tell an update from a new one.</summary>
+    private const int MaxRemembered = 64;
+
     private readonly Dictionary<string, Queue<DateTime>> _recent = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Queue<DateTime>> _recentQuiet = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Tag, string Group), ToastRequest> _shown = [];
+    private readonly Queue<(string Tag, string Group)> _shownOrder = new();
 
     /// <summary>Notifications not shown because an app posted too many.</summary>
     public int Throttled { get; private set; }
@@ -66,12 +84,6 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
         switch (e)
         {
             case SysdEvent.NotificationPosted n:
-                if (!Allow(n.Package))
-                {
-                    Throttled++;
-                    return;
-                }
-
                 // IMPORTANCE_NONE: the channel is blocked; Android shows nothing.
                 if (n.Importance == 0)
                 {
@@ -79,17 +91,20 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
                 }
 
                 var label = labelOf(n.Package) ?? n.Package;
-                toasts.Show(new ToastRequest(
+                Post(n, new ToastRequest(
                     TagFor(n.Id, n.Tag),
                     GroupFor(n.Package),
                     string.IsNullOrWhiteSpace(n.Title) ? label : n.Title,
                     n.Text,
-                    label,
-                    OpenArguments(n.Package, n.Activity),
+                    string.IsNullOrWhiteSpace(n.SubText) ? label : $"{label} \u00B7 {n.SubText}",
+                    ClickArguments(n.Package, n.Id, n.Tag),
                     n.Icon,
-                    Silent: n.Importance <= LowImportance));
+                    Silent: n.Importance <= LowImportance,
+                    n.Picture,
+                    n.Progress));
                 break;
             case SysdEvent.NotificationRemoved r:
+                _shown.Remove((TagFor(r.Id, r.Tag), GroupFor(r.Package)));
                 toasts.Remove(TagFor(r.Id, r.Tag), GroupFor(r.Package));
                 break;
             case SysdEvent.AppCrashed c when CrashesFromEvents:
@@ -125,17 +140,35 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
     /// <summary>IMPORTANCE_LOW: shown without sound.</summary>
     public const byte LowImportance = 2;
 
-    /// <summary>The arguments a notification click carries.</summary>
+    /// <summary>The arguments of a click that opens the app.</summary>
     public static string OpenArguments(string package) => $"action=open;package={package}";
 
-    /// <summary>The arguments a notification click carries, with the activity its content intent starts.</summary>
-    public static string OpenArguments(string package, string? activity) =>
-        string.IsNullOrEmpty(activity) || !ActivityNames.IsValid(activity)
-            ? OpenArguments(package)
-            : $"action=open;package={package};activity={activity}";
+    /// <summary>
+    /// The arguments of a click on an Android notification: the notification
+    /// itself, whose content intent the system server sends (ADR 0187). A
+    /// toast's arguments are limited, so one with a very long tag only opens
+    /// its app.
+    /// </summary>
+    public static string ClickArguments(string package, int id, string tag)
+    {
+        var hex = Convert.ToHexStringLower(Encoding.UTF8.GetBytes(tag));
+        var notification = string.Create(CultureInfo.InvariantCulture, $"{OpenArguments(package)};id={id}");
+        return hex.Length switch
+        {
+            0 => notification,
+            <= MaxTagHex => $"{notification};tag={hex}",
+            _ => OpenArguments(package),
+        };
+    }
 
-    /// <summary>The package and activity (null: the launcher activity) a click asks to open, or null.</summary>
-    public static (string Package, string? Activity)? TargetToOpen(string arguments)
+    private const int MaxTagHex = 2048;
+
+    /// <summary>
+    /// The package a click asks to open, or null; with the notification
+    /// that was clicked as andruna-launch takes it (its id, and its tag in
+    /// hex after a colon), null when the click only opens the app.
+    /// </summary>
+    public static (string Package, string? Notification)? TargetToOpen(string arguments)
     {
         var package = PackageToOpen(arguments);
         if (package is null)
@@ -143,8 +176,12 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             return null;
         }
 
-        var activity = Arguments(arguments).GetValueOrDefault("activity");
-        return (package, activity is not null && ActivityNames.IsValid(activity) ? activity : null);
+        var values = Arguments(arguments);
+        var tag = values.GetValueOrDefault("tag", string.Empty);
+        return int.TryParse(values.GetValueOrDefault("id"), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id)
+            && tag.Length % 2 == 0 && tag.All(char.IsAsciiHexDigit)
+            ? (package, string.Create(CultureInfo.InvariantCulture, $"{id}{(tag.Length > 0 ? ":" : string.Empty)}{tag}"))
+            : (package, null);
     }
 
     private static Dictionary<string, string> Arguments(string arguments) =>
@@ -205,13 +242,50 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             details);
     }
 
-    private bool Allow(string package)
+    /// <summary>
+    /// Shows a notification, or updates the one that is there: a progress
+    /// bar moves in place, and an update the app wants quiet, or of a
+    /// channel without sound, does not pop up again.
+    /// </summary>
+    private void Post(SysdEvent.NotificationPosted n, ToastRequest toast)
+    {
+        var key = (toast.Tag, toast.Group);
+        var update = _shown.TryGetValue(key, out var before);
+        if (update && before!.Progress?.Value is not null && toast.Progress?.Value is not null
+            && before with { Progress = toast.Progress, Text = toast.Text } == toast)
+        {
+            _shown[key] = toast;
+            toasts.UpdateProgress(toast);
+            return;
+        }
+
+        var quiet = update && (n.AlertOnce || toast.Silent);
+        if (!(quiet ? Allow(_recentQuiet, n.Package, MaxQuietPerMinute) : Allow(_recent, n.Package, MaxToastsPerMinute)))
+        {
+            Throttled++;
+            return;
+        }
+
+        if (!update)
+        {
+            _shownOrder.Enqueue(key);
+            while (_shownOrder.Count > MaxRemembered)
+            {
+                _shown.Remove(_shownOrder.Dequeue());
+            }
+        }
+
+        _shown[key] = toast;
+        toasts.Show(toast with { Quiet = quiet });
+    }
+
+    private static bool Allow(Dictionary<string, Queue<DateTime>> recent, string package, int most)
     {
         var now = DateTime.UtcNow;
-        if (!_recent.TryGetValue(package, out var times))
+        if (!recent.TryGetValue(package, out var times))
         {
             times = new Queue<DateTime>();
-            _recent[package] = times;
+            recent[package] = times;
         }
 
         while (times.Count > 0 && now - times.Peek() > TimeSpan.FromMinutes(1))
@@ -219,7 +293,7 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
             times.Dequeue();
         }
 
-        if (times.Count >= MaxToastsPerMinute)
+        if (times.Count >= most)
         {
             return false;
         }
@@ -241,14 +315,6 @@ public sealed class NotificationBridge(IToastPresenter toasts, ICrashPresenter c
 }
 
 /// <summary>Android package names (the rule of crates/andruna-ipc is_valid_package_name).</summary>
-/// <summary>A fully qualified activity class name, as the system server sends it.</summary>
-public static class ActivityNames
-{
-    public static bool IsValid(string name) =>
-        name.Length is > 0 and <= 255 && name.Split('.').All(s =>
-            s.Length > 0 && (char.IsAsciiLetter(s[0]) || s[0] is '_' or '$') && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '$'));
-}
-
 public static class PackageNames
 {
     public static bool IsValid(string name)

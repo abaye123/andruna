@@ -1,7 +1,8 @@
-"""Builds tasks.apk from src/ with tests/headless-activity/build.py's steps
+"""Builds tasks.apk from src/ and other.apk (a second app, which the
+first one opens) from other/src/ with tests/headless-activity/build.py's steps
 (aapt2, javac, d8, zipalign, apksigner with a key made for the run). The
-APK is committed so crates/andruna-sysd/tests/tasks.rs needs no
-SDK; rerun this script only to change the app.
+APKs are committed so crates/andruna-sysd/tests/tasks.rs needs no
+SDK; rerun this script only to change the apps.
 
 usage: python tests/tasks-app/build.py
 """
@@ -18,6 +19,7 @@ def main():
     b = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(b)
     b.build(os.path.join(HERE, "src"), os.path.join(HERE, "tasks.apk"), "tasks-app")
+    b.build(os.path.join(HERE, "other", "src"), os.path.join(HERE, "other.apk"), "tasks-app")
 
 
 if __name__ == "__main__":

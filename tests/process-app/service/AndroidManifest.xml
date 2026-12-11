@@ -9,6 +9,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".OtherActivity" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <service android:name=".CounterService" android:exported="true" />
         <receiver android:name=".EventReceiver" android:exported="true" />
     </application>

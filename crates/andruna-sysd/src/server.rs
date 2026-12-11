@@ -333,6 +333,27 @@ impl Context {
                     }
                 }
             }
+            Request::ClickNotification { package, id, tag } => {
+                match self
+                    .supervisor
+                    .click_notification(&package, id, &tag, peer_pid)
+                {
+                    Ok((pid, already_running)) => Response::Started {
+                        pid,
+                        already_running,
+                    },
+                    Err(f) => {
+                        info!(
+                            "click_notification_refused",
+                            package = package,
+                            id = id,
+                            code = format!("{:?}", f.code),
+                            reason = f.message
+                        );
+                        Response::error(f.code, f.message)
+                    }
+                }
+            }
             Request::WaitTaskWindow {
                 package,
                 timeout_ms,
@@ -381,6 +402,9 @@ impl Context {
             Request::SetInstallerSource { package, choice } => {
                 crate::installer_source::handle(self, &package, Some(choice))
             }
+            Request::GetAppLinks { .. }
+            | Request::SetAppLinks { .. }
+            | Request::OpenLink { .. } => crate::links::handle(self, req, peer_pid),
             Request::GetGoogleAccount => self.google(peer_pid, |g| Ok(g.state())),
             Request::BeginGoogleSignIn => self.google(peer_pid, |g| Ok(g.begin_sign_in())),
             Request::CancelGoogleSignIn => self.google(peer_pid, |g| Ok(g.cancel_sign_in())),

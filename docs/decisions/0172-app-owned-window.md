@@ -63,7 +63,9 @@ alternative of the app process owning its window:
   character map itself.
 - **Activation.** sysd (or the launcher) calls `AllowSetForegroundWindow`
   for the app's process while it holds the foreground right; the app takes
-  the foreground on `Focus` and when it replaces a starting window.
+  the foreground on `Focus` and when it replaces a starting window. When
+  an app opens another app's screen (ADR 0187), the process in front first
+  gives sysd that right (`PassForeground`).
 - **Hardening** (task T10): a per-package job nested in the supervisor's
   job with the UI limits the security probe (T1) shows to be safe, at
   least `JOB_OBJECT_UILIMIT_HANDLES` if the IME and WebView2 work under

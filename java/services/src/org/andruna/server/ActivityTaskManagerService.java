@@ -1,5 +1,6 @@
 package org.andruna.server;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.IActivityClientController;
 import android.app.IActivityTaskManager;
@@ -14,6 +15,7 @@ import android.app.servertransaction.ClientTransactionItem;
 import android.app.servertransaction.ConfigurationChangeItem;
 import android.app.servertransaction.DestroyActivityItem;
 import android.app.servertransaction.LaunchActivityItem;
+import android.app.servertransaction.NewIntentItem;
 import android.app.servertransaction.PauseActivityItem;
 import android.app.servertransaction.ResumeActivityItem;
 import android.app.servertransaction.StartActivityItem;
@@ -21,9 +23,12 @@ import android.app.servertransaction.StopActivityItem;
 import android.app.servertransaction.TopResumedActivityChangeItem;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.IIntentSender;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ConfigurationInfo;
+import android.content.pm.ParceledListSlice;
+import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.os.Binder;
@@ -31,6 +36,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.PersistableBundle;
+import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.util.MergedConfiguration;
@@ -39,6 +45,9 @@ import android.view.Display;
 import android.window.ActivityWindowInfo;
 import android.window.SizeConfigurationBuckets;
 
+import com.android.internal.content.ReferrerIntent;
+
+import org.andruna.server.ActivityStarts.Origin;
 import org.andruna.server.gen.UnsupportedIActivityTaskManager;
 
 import java.util.ArrayList;
@@ -50,6 +59,7 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * {@code activity_task}: starts activities in attached app processes the
@@ -72,20 +82,27 @@ import java.util.concurrent.TimeUnit;
  * activities, and all lifecycle transactions go out from here, under this
  * object's lock.
  *
- * <p>Implemented: getActivityClientController, startActivity for the
- * Storage Access Framework's pickers ({@link Pickers}) and for activities of
- * the caller's own package (resolved by component or intent filter; the
- * new one goes on top of the task ({@link Tasks}), and the one below it is
- * resumed, with the result, when it finishes). When the last activity of a
- * process finished, sysd closes its window and the process goes on without
- * one. An implicit intent no installed app handles goes to
- * Windows' handler for its URI's scheme ({@link UriHandoff}, ADR 0160);
- * one another app's exported activity handles starts that activity. Other
- * intents of startActivity are not started yet: the caller gets
+ * <p>Every start goes one way ({@link #start}): the calls of apps
+ * (startActivity, startActivities, startActivityIntentSender), pending
+ * intents ({@link #startPendingIntent}), and what the user starts
+ * ({@link #openApp}, {@link #startByUser}). The intent is resolved, the
+ * start checked (exported, permission, and that the user sees who asks),
+ * and {@link ActivityStarts} picks the task as the launch mode and the
+ * flags say. An activity shows in its own package's window; when that has
+ * no process, sysd starts it, and the activity waits for it. An activity
+ * of another app in the caller's task pauses the caller, and finishing it
+ * brings the caller's window forward with the result.
+ *
+ * <p>Some intents something of the system answers: the Storage Access
+ * Framework's pickers ({@link Pickers}), requests for permissions, the
+ * credential confirmation, and URIs no app handles, which go to Windows'
+ * handler ({@link UriHandoff}, ADR 0160). One that several other apps
+ * handle is not started yet (there is no chooser): the caller gets
  * {@code START_INTENT_NOT_RESOLVED} (ActivityNotFoundException) and the
- * call is counted. The activity of an app sysd started is launched when
- * the process attaches ({@link ActivityManagerService}). Other methods:
- * Android's unsupported path.
+ * call is counted. Other methods: Android's unsupported path.
+ *
+ * <p>When the last activity of a process finished, sysd closes its window
+ * and the process goes on without one.
  */
 public final class ActivityTaskManagerService extends UnsupportedIActivityTaskManager
         implements Control.TaskListener {
@@ -103,6 +120,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * window; sysd ends the process after 3 s without an answer.
      */
     private static final long CLOSE_WAIT_MS = 2000;
+    /** How long an activity waits for its process; then its caller's result is canceled. */
+    private static final long PROCESS_WAIT_MS = 60_000;
+    /** How long an app counts as seen after an activity of it started or finished. */
+    private static final long SEEN_MS = 10_000;
 
     /** The task in sysd's lines: a package has one window (ADR 0088). */
     private static final int WINDOW_TASK = 1;
@@ -112,9 +133,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         public final IBinder token = new Binder();
         public final ComponentName component;
         public final ActivityInfo info;
-        public final int pid;
         public final int uid;
-        public final IApplicationThread app;
+        /** Its process; {@link Tasks#NO_PROCESS} and null until that attached. */
+        public volatile int pid;
+        public volatile IApplicationThread app;
         /**
          * Its state, and the order of what is sent to it.
          */
@@ -143,25 +165,38 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         SizeConfigurationBuckets buckets;
         /** What it is started with. */
         final Intent intent;
+        /** The app that started it; null for the user. */
+        final int launchedFromUid;
+        final String launchedFromPackage;
+        /** It finishes once the user leaves it (FLAG_ACTIVITY_NO_HISTORY). */
+        final boolean noHistory;
+        /** Later intents for it, delivered before it resumes (onNewIntent). */
+        final List<ReferrerIntent> newIntents = new ArrayList<>();
         /** Where a result goes (startActivityForResult), or null. */
         ActivityRecord resultTo;
         String resultWho;
         int requestCode = -1;
         /** Results for this activity, delivered when it resumes. */
         final List<ResultInfo> results = new ArrayList<>();
+        /** The addresses its intents and results grant it, given with their delivery. */
+        final List<UriGrants.Needed> grants = new ArrayList<>();
         /** The orientation the activity asked for (setRequestedOrientation), else its manifest's. */
         int requestedOrientation;
         /** The task description the activity set (title, icon, colors), or null. */
         ActivityManager.TaskDescription taskDescription;
 
-        ActivityRecord(ActivityInfo info, Intent intent, int pid, int uid,
-                IApplicationThread app) {
+        ActivityRecord(ActivityInfo info, Intent intent, int launchedFromUid,
+                String launchedFromPackage, AppProcess process) {
             this.component = new ComponentName(info.packageName, info.name);
             this.info = info;
             this.intent = intent;
-            this.pid = pid;
-            this.uid = uid;
-            this.app = app;
+            this.launchedFromUid = launchedFromUid;
+            this.launchedFromPackage = launchedFromPackage;
+            this.noHistory = (intent.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0
+                    || (info.flags & ActivityInfo.FLAG_NO_HISTORY) != 0;
+            this.uid = info.applicationInfo.uid;
+            this.pid = process != null ? process.pid : Tasks.NO_PROCESS;
+            this.app = process != null ? process.app : null;
             this.requestedOrientation = info.screenOrientation;
             this.opaque = Translucency.opaque(info);
         }
@@ -173,10 +208,28 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /** An attached app process that sysd started with a window. */
+    private static final class AppProcess {
+        final IApplicationThread app;
+        final int pid;
+
+        AppProcess(IApplicationThread app, int pid) {
+            this.app = app;
+            this.pid = pid;
+        }
+    }
+
     /** The activities that are not destroyed, by token. */
     private final Map<IBinder, ActivityRecord> mActivities = new HashMap<>();
     /** The back stacks; with {@code this} held. */
     private final Tasks<ActivityRecord> mTasks = new Tasks<>();
+    private final ActivityStarts<ActivityRecord> mStarts = new ActivityStarts<>(mTasks);
+    /** The processes with a window, by package. */
+    private final Map<String, AppProcess> mProcesses = new HashMap<>();
+    /** The activities sysd was asked to start processes for, by package. */
+    private final Map<String, Set<String>> mRequested = new HashMap<>();
+    /** When an activity of each app was started or finished last, by uid. */
+    private final Map<Integer, Long> mSeen = new HashMap<>();
     /** The window attributes sysd got last for each process's window, by pid. */
     private final Map<Integer, String> mWindowAttributes = new HashMap<>();
     /** The processes whose last activity is gone and whose window closes, by pid. */
@@ -193,6 +246,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Map<String, Integer> mConfigurations = new HashMap<>();
     private final AppSide mApp = new AppSide();
     private final Lifecycle<ActivityRecord> mLifecycle = new Lifecycle<>(mApp);
+    /** Runs {@link #inOrder}. */
+    private final java.util.concurrent.Executor mUserStarts = Executors.newSingleThreadExecutor(
+            r -> new Thread(r, "user-starts"));
     /** Closes windows whose last activity takes long to be destroyed. */
     private final ScheduledExecutorService mTimer = Executors.newSingleThreadScheduledExecutor(
             r -> {
@@ -211,16 +267,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private UriGrants mUriGrants;
     private PermissionRequests mPermissionRequests;
     private ConfirmCredential mConfirmCredential;
     private Packages mPackages;
-    private OtherApps mOtherApps;
     private EmptyProcesses mEmptyProcesses;
-
-    /** Starts another package's activity, starting its process when needed. */
-    interface OtherApps {
-        int start(String creator, Intent intent);
-    }
 
     /** Hears that a process has no activity left and loses its window. */
     interface EmptyProcesses {
@@ -257,11 +308,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mPackages = packages;
     }
 
-    /** Starts other apps' activities for the URI handoff's choices (ADR 0160). */
-    void setOtherApps(OtherApps apps) {
-        mOtherApps = apps;
-    }
-
     /** Keeps the processes whose last activity finished (the activity manager). */
     void setStateListener(Runnable listener) {
         mStateListener = listener;
@@ -269,6 +315,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     void setEmptyProcesses(EmptyProcesses processes) {
         mEmptyProcesses = processes;
+    }
+
+    /** Keeps the addresses intents grant to the activities they start (ADR 0196). */
+    void setUriGrants(UriGrants grants) {
+        mUriGrants = grants;
     }
 
     /** Answers the pickers' intents with sysd's file dialog. */
@@ -300,142 +351,623 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     requestCode);
         }
         int uid = Binder.getCallingUid();
-        ActivityRecord source = caller != null ? sourceOf(caller, resultTo, uid) : null;
-        if (source != null && closing(source.pid)) {
+        ActivityRecord asker = caller != null ? askerOf(caller, resultTo, uid) : null;
+        if (asker != null && closing(asker.pid)) {
             // The user closed the app: it does not come back on its own.
             return ActivityManager.START_ABORTED;
         }
+        ActivityRecord source = ownRecord(resultTo, uid);
+        ActivityRecord result = requestCode >= 0 ? source : null;
         if (mPermissionRequests != null && PermissionRequests.matchesAllFiles(intent)) {
-            ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
-                    : null;
-            return mPermissionRequests.startAllFiles(callingPackage, intent, source,
-                    result != null && result.uid == uid ? result : null, resultWho,
-                    requestCode);
+            return mPermissionRequests.startAllFiles(callingPackage, intent, asker, result,
+                    resultWho, requestCode);
         }
         if (mConfirmCredential != null && ConfirmCredential.matches(intent)) {
-            ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
-                    : null;
-            return mConfirmCredential.start(intent, source,
-                    result != null && result.uid == uid ? result : null, resultWho,
-                    requestCode);
+            return mConfirmCredential.start(intent, asker, result, resultWho, requestCode);
         }
-        ActivityInfo target = source != null && mPackages != null
-                ? mPackages.resolveActivity(source.component.getPackageName(), intent) : null;
-        if (target == null && mPackages != null) {
-            String caller0 = source != null ? source.component.getPackageName() : callingPackage;
-            UriHandoff.Choice choice = UriHandoff.choose(mPackages, caller0, uid, intent);
-            if (choice != null) {
-                return handOff(choice, callingPackage, uid, source, intent, resultTo, resultWho,
-                        requestCode);
+        Callers.checkPackage(mControl, uid, callingPackage);
+        Start s = new Start(Origin.APP, uid, callingPackage, uid, intent, resolvedType);
+        s.source = source;
+        s.result = result;
+        s.resultWho = resultWho;
+        s.requestCode = requestCode;
+        return start(List.of(s));
+    }
+
+    @Override
+    public int startActivityAsUser(IApplicationThread caller, String callingPackage,
+            String callingFeatureId, Intent intent, String resolvedType, IBinder resultTo,
+            String resultWho, int requestCode, int flags, ProfilerInfo profilerInfo,
+            Bundle options, int userId) {
+        // There is one user.
+        return startActivity(caller, callingPackage, callingFeatureId, intent, resolvedType,
+                resultTo, resultWho, requestCode, flags, profilerInfo, options);
+    }
+
+    /**
+     * Starts a stack of activities (TaskStackBuilder), the last one on top:
+     * it is launched and resumed, the ones before it are created when the
+     * user goes back to them. Each is started by the one before it.
+     */
+    @Override
+    public int startActivities(IApplicationThread caller, String callingPackage,
+            String callingFeatureId, Intent[] intents, String[] resolvedTypes, IBinder resultTo,
+            Bundle options, int userId) {
+        int uid = Binder.getCallingUid();
+        if (intents == null || intents.length == 0) {
+            throw new IllegalArgumentException("intents is empty");
+        }
+        Callers.checkPackage(mControl, uid, callingPackage);
+        ActivityRecord asker = caller != null ? askerOf(caller, resultTo, uid) : null;
+        if (asker != null && closing(asker.pid)) {
+            return ActivityManager.START_ABORTED;
+        }
+        List<Start> all = new ArrayList<>();
+        for (int i = 0; i < intents.length; i++) {
+            all.add(new Start(Origin.APP, uid, callingPackage, uid, intents[i],
+                    resolvedTypes != null && i < resolvedTypes.length ? resolvedTypes[i] : null));
+        }
+        all.get(0).source = ownRecord(resultTo, uid);
+        return start(all);
+    }
+
+    /** {@code Activity.startIntentSenderForResult}. */
+    @Override
+    public int startActivityIntentSender(IApplicationThread caller, IIntentSender target,
+            IBinder allowlistToken, Intent fillInIntent, String resolvedType, IBinder resultTo,
+            String resultWho, int requestCode, int flagsMask, int flagsValues, Bundle options) {
+        IntentSenders.Sender sender = IntentSenders.of(target);
+        if (sender == null) {
+            throw new IllegalArgumentException("not a pending intent of this system");
+        }
+        IntentSenders.Caller by = new IntentSenders.Caller(Binder.getCallingUid());
+        by.resultTo = resultTo;
+        by.resultWho = resultWho;
+        by.requestCode = requestCode;
+        by.flagsMask = flagsMask;
+        by.flagsValues = flagsValues;
+        return sender.dispatch(0, fillInIntent, resolvedType, null, null, by);
+    }
+
+    /**
+     * Starts the activities of the pending intent {@code sender}, which
+     * {@code by} sent, as its creator (ADR 0097, ADR 0104).
+     */
+    int startPendingIntent(IntentSenders.Sender sender, Intent[] intents, String resolvedType,
+            IntentSenders.Caller by) {
+        Origin origin = by.user ? Origin.USER : Origin.PENDING_INTENT;
+        List<Start> all = new ArrayList<>();
+        for (int i = 0; i < intents.length; i++) {
+            all.add(new Start(origin, sender.uid, sender.packageName, by.uid, intents[i],
+                    i == intents.length - 1 ? resolvedType : null));
+        }
+        all.get(0).source = ownRecord(by.resultTo, by.uid);
+        if (by.requestCode >= 0) {
+            Start last = all.get(all.size() - 1);
+            last.result = all.get(0).source;
+            last.resultWho = by.resultWho;
+            last.requestCode = by.requestCode;
+        }
+        return start(all);
+    }
+
+    /**
+     * The one entry for what the user opens from outside of Android (a link
+     * in a browser): {@code intent} for the activity {@code target}, which
+     * the caller chose and checked. True when its process runs; false when
+     * the activity waits for sysd to start the process with it. Showing the
+     * window is the caller's.
+     */
+    boolean startByUser(ActivityInfo target, Intent intent) {
+        Start s = new Start(Origin.USER, Process.SHELL_UID, null, Process.SHELL_UID, intent,
+                null);
+        s.info = target;
+        s.shown = true;
+        start(List.of(s));
+        synchronized (this) {
+            return processOf(target.packageName) != null;
+        }
+    }
+
+    /**
+     * The user opens the app {@code packageName}, at {@code activity} or
+     * (null) as it is, at its launcher activity when it shows none.
+     * {@code shown}: its window is in front already. False when it has no
+     * such activity.
+     */
+    boolean openApp(String packageName, String activity, boolean shown) {
+        if (activity == null) {
+            synchronized (this) {
+                AppProcess p = processOf(packageName);
+                if (p != null && mTasks.running(packageName, p.pid)) {
+                    if (!shown) {
+                        focus(packageName);
+                    }
+                    return true;
+                }
             }
         }
-        if (target == null) {
-            // Activities of other packages (another app's process, a chooser)
-            // are not started yet.
-            Missing.count(uid, NAME + ".startActivity");
-            Slog.w(TAG, "startActivity " + intent + " from " + callingPackage + ": not started");
-            return ActivityManager.START_INTENT_NOT_RESOLVED;
+        ComponentName cn = mPackages.resolve(packageName, activity);
+        ActivityInfo info = cn != null ? mPackages.activityInfo(cn, 0) : null;
+        if (info == null) {
+            return false;
         }
-        ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo) : null;
+        Start s = openStart(info, activity == null);
+        s.shown = shown;
+        start(List.of(s));
+        return true;
+    }
+
+    private static Start openStart(ActivityInfo info, boolean launcher) {
+        Intent intent = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(new ComponentName(info.packageName, info.name))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | (launcher ? Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED : 0));
+        Start s = new Start(Origin.USER, Process.SHELL_UID, null, Process.SHELL_UID, intent,
+                null);
+        s.info = info;
+        return s;
+    }
+
+    /**
+     * sysd: the user started {@code packageName}, which runs, at
+     * {@code activity} or (null) as it is. sysd brought its window forward.
+     */
+    @Override
+    public void onStartActivity(String packageName, String activity) {
+        inOrder(() -> {
+            if (!openApp(packageName, activity, true)) {
+                Slog.w(TAG, "the user started " + packageName + "/" + activity
+                        + ": no such activity");
+            }
+        });
+    }
+
+    /**
+     * Runs what sysd says of the windows the user opens, off its reader (a
+     * launch waits for lines it reads) and in the order it said it: what is
+     * opened while a running process gets its window comes after that.
+     */
+    void inOrder(Runnable r) {
+        mUserStarts.execute(r);
+    }
+
+    // --- the start path (docs/plan/activity-process-model.md, stage 3) ------------
+
+    /** One start on its way: who asks for what. */
+    private static final class Start {
+        final Origin origin;
+        /** Whose start it is: the calling app, or the creator of the pending intent. */
+        final int uid;
+        /** That app's package; null for the user. */
+        final String packageName;
+        /** Who asks for it now: the caller, or who sent the pending intent. */
+        final int asker;
+        final Intent intent;
+        final String type;
+        /** The activity that starts it, and the one that gets a result; or null. */
+        ActivityRecord source;
+        ActivityRecord result;
+        String resultWho;
+        int requestCode = -1;
+        /** What it resolved to: an activity, or Windows' handler of a URI. */
+        ActivityInfo info;
+        UriHandoff.Choice handler;
+        /** The addresses the intent grants the activity, or null. */
+        UriGrants.Needed grants;
+        /** Its window is in front already, or comes there with its process. */
+        boolean shown;
+
+        Start(Origin origin, int uid, String packageName, int asker, Intent intent, String type) {
+            this.origin = origin;
+            this.uid = uid;
+            this.packageName = packageName;
+            this.asker = asker;
+            this.intent = intent;
+            this.type = type;
+        }
+    }
+
+    /**
+     * Does the starts {@code all}, each started by the activity before it:
+     * resolve, check, pick the tasks ({@link ActivityStarts}), show. All of
+     * them or none. Returns ActivityManager's code for the last one.
+     */
+    private int start(List<Start> all) {
+        Start last = all.get(all.size() - 1);
         long ident = Binder.clearCallingIdentity();
         try {
-            // As ActivityTaskSupervisor does within one task: the current
-            // activity pauses, then the new one is launched and resumed.
-            ActivityRecord r = record(target, intent, source);
-            if (windowless(source.pid)) {
-                return mOtherApps.start(callingPackage, r.intent);
+            for (Start s : all) {
+                int r = s.info != null ? ActivityManager.START_SUCCESS : resolve(s);
+                if (r == ActivityManager.START_SUCCESS && s.handler != null && all.size() > 1) {
+                    r = ActivityManager.START_INTENT_NOT_RESOLVED;
+                }
+                if (r == ActivityManager.START_INTENT_NOT_RESOLVED) {
+                    Missing.count(s.uid, NAME + ".startActivity");
+                    Slog.w(TAG, "startActivity " + Links.describe(s.intent) + " from " + s.packageName
+                            + ": no activity");
+                }
+                if (r != ActivityManager.START_SUCCESS) {
+                    cancelResult(last);
+                    return r;
+                }
             }
-            r.resultTo = result;
-            r.resultWho = resultWho;
-            r.requestCode = requestCode;
-            start(List.of(r), false);
+            if (!allowed(last)) {
+                // Android blocks these the same way: no exception, nothing
+                // started.
+                Slog.w(TAG, "startActivity " + Links.describe(last.intent) + " from "
+                        + last.packageName
+                        + " in the background: not started");
+                cancelResult(last);
+                return ActivityManager.START_ABORTED;
+            }
+            if (last.handler != null) {
+                return handOff(last);
+            }
+            for (Start s : all) {
+                if (!grant(s)) {
+                    cancelResult(last);
+                    return ActivityManager.START_PERMISSION_DENIED;
+                }
+            }
+            return place(all);
         } finally {
             Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    /**
+     * Finds the activity (or Windows' handler) that {@code s} starts and
+     * checks that its app may start it. An implicit intent goes to the
+     * app's own activity first, a URI intent then as {@link UriHandoff}
+     * chooses, and any other to the one exported activity of another app
+     * that handles it; with several there is no chooser yet.
+     */
+    private int resolve(Start s) {
+        ComponentName cn = s.intent != null ? s.intent.getComponent() : null;
+        if (s.intent == null || mPackages == null) {
+            return ActivityManager.START_INTENT_NOT_RESOLVED;
+        }
+        if (cn != null && !cn.equals(UriHandoff.component())) {
+            s.info = mPackages.resolveActivity(cn.getPackageName(), s.intent);
+        } else {
+            s.info = s.packageName != null
+                    ? mPackages.resolveActivity(s.packageName, s.intent) : null;
+            // What comes from Windows does not go back there.
+            UriHandoff.Choice choice = s.info != null || s.packageName == null ? null
+                    : UriHandoff.choose(mPackages, s.packageName, s.uid, s.intent);
+            if (choice != null && choice.app == null) {
+                s.handler = choice;
+                return ActivityManager.START_SUCCESS;
+            }
+            if (s.info == null) {
+                s.info = choice != null ? choice.app : onlyMatch(s);
+            }
+        }
+        ActivityInfo a = s.info;
+        if (a == null) {
+            return ActivityManager.START_INTENT_NOT_RESOLVED;
+        }
+        String denied = a.applicationInfo != null && a.applicationInfo.uid == s.uid ? null
+                : !a.exported ? "it is not exported"
+                : a.permission != null && Permissions.check(a.permission, s.uid)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED
+                                ? "it requires " + a.permission : null;
+        if (denied != null) {
+            denied = "Permission Denial: starting " + Links.describe(s.intent) + " from "
+                    + s.packageName
+                    + " (uid " + s.uid + "): " + denied;
+            if (s.origin == Origin.APP) {
+                cancelResult(s);
+                throw new SecurityException(denied);
+            }
+            Slog.w(TAG, denied);
+            return ActivityManager.START_PERMISSION_DENIED;
         }
         return ActivityManager.START_SUCCESS;
     }
 
+    /** The one exported activity of other apps that handles {@code s}, or null. */
+    private ActivityInfo onlyMatch(Start s) {
+        ActivityInfo found = null;
+        for (ResolveInfo ri : mPackages.query(s.intent, s.type, 0, false, true)) {
+            ActivityInfo a = ri.activityInfo;
+            if (a == null || !a.exported || a.packageName.equals(s.packageName)) {
+                continue;
+            }
+            if (s.intent.getPackage() != null) {
+                // The intent names the app: its best match.
+                return a;
+            }
+            if (found != null && !(found.packageName.equals(a.packageName)
+                    && found.name.equals(a.name))) {
+                return null;
+            }
+            found = a;
+        }
+        return found;
+    }
+
     /**
-     * Carries out the URI handoff's choice (ADR 0160) for the caller's
-     * activity {@code source}: only while the caller is in the foreground,
-     * as Android lets only visible apps start activities. Windows' handler
-     * and other apps start in tasks of their own, so a result the caller
-     * asked for is RESULT_CANCELED at once, as Android answers a start into
-     * a new task.
+     * Finds the addresses the intent of {@code s} grants its activity (ADR
+     * 0196): of the app whose start it is, for a pending intent its
+     * creator. When that app may not give one, a SecurityException to a
+     * calling app, else false. Not with the lock held: sysd may be asked.
      */
-    private int handOff(UriHandoff.Choice choice, String callingPackage, int uid,
-            ActivityRecord source, Intent intent, IBinder resultTo, String resultWho,
-            int requestCode) {
-        int state = source != null ? activityProcessState(source.pid) : -1;
-        if (state != ActivityManager.PROCESS_STATE_TOP
-                && state != ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND) {
-            // Android blocks background activity starts the same way: no
-            // exception, nothing started.
-            Slog.w(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
-                    + " in the background: not started");
-            return ActivityManager.START_ABORTED;
-        }
-        long ident = Binder.clearCallingIdentity();
+    private boolean grant(Start s) {
         try {
-            if (choice.app != null) {
-                ActivityInfo a = choice.app;
-                if (a.permission != null && Permissions.check(a.permission, uid)
-                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    return ActivityManager.START_PERMISSION_DENIED;
-                }
-                if (a.packageName.equals(source.component.getPackageName())) {
-                    // The caller's own activity: as for an explicit start.
-                    return ActivityManager.START_INTENT_NOT_RESOLVED;
-                }
-                if (mOtherApps == null) {
-                    return ActivityManager.START_INTENT_NOT_RESOLVED;
-                }
-                int r = mOtherApps.start(callingPackage, new Intent(intent)
-                        .setComponent(new ComponentName(a.packageName, a.name))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                if (r != ActivityManager.START_SUCCESS) {
-                    return r;
-                }
-                Slog.i(TAG, intent.getAction() + " from " + callingPackage + " started "
-                        + a.packageName + "/" + a.name);
-            } else {
-                // From before the handler opens: it may take the focus
-                // before sysd answers.
-                Lifecycle.Handoff handoff = new Lifecycle.Handoff();
-                synchronized (this) {
-                    source.handoff = handoff;
-                }
-                try {
-                    UriHandoff.open(new BrokerCodec.Caller(uid,
-                            source.component.getPackageName()), choice.uri);
-                    opened(source, handoff);
-                } catch (java.io.FileNotFoundException | IllegalArgumentException e) {
-                    Slog.w(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
-                            + ": Windows has no handler: " + e.getMessage());
-                    return ActivityManager.START_INTENT_NOT_RESOLVED;
-                } catch (SecurityException e) {
-                    Slog.w(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
-                            + ": " + e.getMessage());
-                    return ActivityManager.START_ABORTED;
-                } catch (java.io.IOException | RuntimeException e) {
-                    Slog.w(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
-                            + ": sysd did not open it: " + e.getMessage());
-                    return ActivityManager.START_ABORTED;
-                }
-                Slog.i(TAG, intent.getAction() + " from " + callingPackage + ": "
-                        + android.net.Uri.parse(choice.uri).getScheme() + " handed to "
-                        + choice.handler);
+            s.grants = mUriGrants.needed(s.uid, s.info.packageName, s.intent);
+            return true;
+        } catch (SecurityException e) {
+            if (s.origin == Origin.APP) {
+                throw e;
             }
-            ActivityRecord result = resultTo != null && requestCode >= 0 ? record(resultTo)
-                    : null;
-            if (result != null && result.uid == uid) {
-                deliverResult(result, resultWho, requestCode,
-                        android.app.Activity.RESULT_CANCELED, null);
-            }
-            return ActivityManager.START_SUCCESS;
-        } finally {
-            Binder.restoreCallingIdentity(ident);
+            Slog.w(TAG, "start of " + s.info.packageName + "/" + s.info.name + " by "
+                    + s.packageName + ": it may not grant an address of the intent");
+            return false;
         }
+    }
+
+    /** Whether {@code s} may start anything now ({@link ActivityStarts#allowed}). */
+    private synchronized boolean allowed(Start s) {
+        boolean own = s.info != null && s.info.applicationInfo != null
+                && s.info.applicationInfo.uid == s.uid;
+        AppProcess p = own ? processOf(s.info.packageName) : null;
+        return ActivityStarts.allowed(s.origin, seen(s.asker), seen(s.uid),
+                p != null && mTasks.running(s.info.packageName, p.pid));
+    }
+
+    /**
+     * Whether the user sees the app {@code uid}, or did until a moment ago:
+     * an activity of it is visible in a window that is not minimized, or
+     * one was started or finished in the last {@link #SEEN_MS}.
+     */
+    private boolean seen(int uid) {
+        for (ActivityRecord r : mActivities.values()) {
+            int state = r.uid == uid ? processStateOf(r) : -1;
+            if (state >= 0 && state <= ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND
+                    && mControl.windowState(r.component.getPackageName())
+                            != Lifecycle.Window.MINIMIZED) {
+                return true;
+            }
+        }
+        Long at = mSeen.get(uid);
+        return at != null && SystemClock.uptimeMillis() - at < SEEN_MS;
+    }
+
+    /** The user just used the app {@code uid} (a click on its notification). */
+    synchronized void touched(int uid) {
+        mSeen.put(uid, SystemClock.uptimeMillis());
+    }
+
+    /** Puts the resolved activities {@code all} in their tasks and shows the last one. */
+    private int place(List<Start> all) {
+        Set<ActivityRecord> changed = new HashSet<>();
+        int code = ActivityManager.START_SUCCESS;
+        synchronized (this) {
+            ActivityRecord before = null;
+            for (Start s : all) {
+                if (before != null) {
+                    s.source = before;
+                }
+                int flags = s.intent.getFlags();
+                if ((flags & Intent.FLAG_ACTIVITY_FORWARD_RESULT) != 0 && s.source != null) {
+                    if (s.requestCode >= 0) {
+                        cancelResult(s);
+                        return ActivityManager.START_FORWARD_AND_REQUEST_CONFLICT;
+                    }
+                    s.result = s.source.resultTo;
+                    s.resultWho = s.source.resultWho;
+                    s.requestCode = s.source.requestCode;
+                    s.source.resultTo = null;
+                }
+                changed.addAll(s.source != null ? mTasks.members(s.source) : List.of());
+                ActivityStarts.Outcome<ActivityRecord> out = place(s, changed);
+                before = out.activity;
+                changed.addAll(mTasks.members(before));
+                code = out.result == ActivityStarts.Result.STARTED ? ActivityManager.START_SUCCESS
+                        : out.result == ActivityStarts.Result.TASK_TO_FRONT
+                                ? ActivityManager.START_TASK_TO_FRONT
+                                : ActivityManager.START_DELIVERED_TO_TOP;
+            }
+            show(all.get(all.size() - 1), before);
+        }
+        reconcile(changed);
+        return code;
+    }
+
+    /** One of {@link #place(List)}; with the lock held. */
+    private ActivityStarts.Outcome<ActivityRecord> place(Start s, Set<ActivityRecord> changed) {
+        ActivityInfo info = s.info;
+        String packageName = info.packageName;
+        Intent intent = new Intent(s.intent)
+                .setComponent(new ComponentName(packageName, info.name));
+        if (s.source == null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        AppProcess p = processOf(packageName);
+        Tasks.Spec spec = new Tasks.Spec(packageName, packageName + "/"
+                + (info.targetActivity != null ? info.targetActivity : info.name),
+                info.taskAffinity, info.launchMode, new Intent.FilterComparison(intent),
+                s.origin == Origin.USER && intent.hasCategory(Intent.CATEGORY_LAUNCHER));
+        ActivityStarts.Outcome<ActivityRecord> out = mStarts.start(
+                new ActivityStarts.Request<>(spec, intent.getFlags(), info.documentLaunchMode,
+                        intent.getData(), s.source, s.result,
+                        p != null ? p.pid : Tasks.NO_PROCESS),
+                () -> new ActivityRecord(info, intent, s.uid, s.packageName, p));
+        boolean created = out.result == ActivityStarts.Result.STARTED;
+        ActivityRecord r = out.activity;
+        if (created) {
+            mActivities.put(r.token, r);
+            if (!out.resultCanceled) {
+                r.resultTo = s.result;
+                r.resultWho = s.resultWho;
+                r.requestCode = s.requestCode;
+            }
+        } else if (out.newIntent) {
+            r.newIntents.add(new ReferrerIntent(intent, s.packageName));
+        }
+        if (s.grants != null && (created || out.newIntent)) {
+            // Given when the activity gets the intent.
+            r.grants.add(s.grants);
+        }
+        if (s.result != null && (out.resultCanceled || !created)) {
+            addResult(s.result, s.resultWho, s.requestCode, Activity.RESULT_CANCELED, null,
+                    null, changed);
+        }
+        finishAll(out.finished, changed);
+        mSeen.put(r.uid, SystemClock.uptimeMillis());
+        Slog.i(TAG, "start of " + r.component.flattenToShortString() + " by "
+                + (s.packageName != null ? s.packageName : "the user") + ": "
+                + out.result.name().toLowerCase(java.util.Locale.ROOT)
+                + (out.newIntent ? ", new intent" : "") + " in task " + mTasks.idOf(r));
+        return out;
+    }
+
+    /**
+     * Makes {@code r}, which {@code s} started, visible: its process starts
+     * when there is none with a window, and its window comes forward when
+     * another app or the user asked for it. With the lock held.
+     */
+    private void show(Start s, ActivityRecord r) {
+        String packageName = r.component.getPackageName();
+        if (r.app == null) {
+            List<ActivityRecord> waiting = new ArrayList<>();
+            for (ActivityRecord a : mActivities.values()) {
+                if (a.app == null && a.component.getPackageName().equals(packageName)) {
+                    waiting.add(a);
+                }
+            }
+            mRequested.computeIfAbsent(packageName, k -> new HashSet<>())
+                    .add(r.component.getClassName());
+            if (!s.shown) {
+                Control.reply("start " + packageName + " " + r.component.getClassName());
+            }
+            mTimer.schedule(() -> notStarted(packageName, waiting), PROCESS_WAIT_MS,
+                    TimeUnit.MILLISECONDS);
+        } else if (!s.shown && (s.origin == Origin.USER || r.uid != s.asker)) {
+            focus(packageName);
+        }
+    }
+
+    private void focus(String packageName) {
+        if (mControl.windowState(packageName) != Lifecycle.Window.FOCUSED) {
+            Control.reply("focus " + packageName + " " + WINDOW_TASK);
+        }
+    }
+
+    /** The process of {@code packageName} that was asked for does not come. */
+    void startFailed(String packageName) {
+        List<ActivityRecord> waiting = new ArrayList<>();
+        synchronized (this) {
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.app == null && r.component.getPackageName().equals(packageName)) {
+                    waiting.add(r);
+                }
+            }
+        }
+        notStarted(packageName, waiting);
+    }
+
+    /** The process for {@code waiting} did not come: the callers get RESULT_CANCELED. */
+    private void notStarted(String packageName, List<ActivityRecord> waiting) {
+        Set<ActivityRecord> changed = new HashSet<>();
+        synchronized (this) {
+            List<ActivityRecord> late = new ArrayList<>();
+            for (ActivityRecord r : waiting) {
+                if (r.app == null && r.life.alive()) {
+                    changed.addAll(mTasks.members(r));
+                    mTasks.finish(r);
+                    late.add(r);
+                }
+            }
+            if (late.isEmpty()) {
+                return;
+            }
+            Slog.w(TAG, "the process of " + packageName + " did not start");
+            mRequested.remove(packageName);
+            finishAll(late, changed);
+        }
+        reconcile(changed);
+    }
+
+    /**
+     * sysd started the process {@code pid} of {@code packageName} with a
+     * window, for {@code named}: the activities that wait for it are
+     * launched. When no start of an app asked for {@code named}, the user
+     * did ({@code launcher}: without naming an activity).
+     */
+    void attached(String packageName, IApplicationThread app, int pid, int uid,
+            ActivityInfo named, boolean launcher) {
+        boolean requested;
+        boolean empty;
+        synchronized (this) {
+            mProcesses.put(packageName, new AppProcess(app, pid));
+            Set<String> asked = mRequested.remove(packageName);
+            requested = !launcher && asked != null && asked.contains(named.name);
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.app == null && r.component.getPackageName().equals(packageName)) {
+                    r.app = app;
+                    r.pid = pid;
+                    mTasks.attached(r, pid);
+                }
+            }
+            empty = mTasks.stack(packageName, pid).isEmpty();
+        }
+        if (!requested) {
+            Start s = openStart(named, launcher);
+            s.shown = true;
+            start(List.of(s));
+        } else if (empty) {
+            // Who asked for it finished meanwhile.
+            closeIfEmpty(packageName, pid, false);
+        } else {
+            reconcile(packageName, pid);
+        }
+    }
+
+    /** The process of {@code packageName} that can show activities, or null; lock held. */
+    private AppProcess processOf(String packageName) {
+        AppProcess p = mProcesses.get(packageName);
+        return p != null && !mEmptied.contains(p.pid) && !mClosing.contains(p.pid) ? p : null;
+    }
+
+    /**
+     * Hands a URI intent to Windows' handler (ADR 0160). It opens outside
+     * of the task, so a result the caller asked for is RESULT_CANCELED at
+     * once, as Android answers a start into a new task.
+     */
+    private int handOff(Start s) {
+        String what = "startActivity " + s.intent.getAction() + " from " + s.packageName;
+        // From before the handler opens: it may take the focus before sysd
+        // answers.
+        Lifecycle.Handoff handoff = new Lifecycle.Handoff();
+        if (s.source != null) {
+            synchronized (this) {
+                s.source.handoff = handoff;
+            }
+        }
+        int r = ActivityManager.START_SUCCESS;
+        try {
+            UriHandoff.open(new BrokerCodec.Caller(s.uid, s.packageName), s.handler.uri);
+            Slog.i(TAG, what + ": " + android.net.Uri.parse(s.handler.uri).getScheme()
+                    + " handed to " + s.handler.handler);
+            if (s.source != null) {
+                opened(s.source, handoff);
+            }
+        } catch (java.io.FileNotFoundException | IllegalArgumentException e) {
+            Slog.w(TAG, what + ": Windows has no handler: " + e.getMessage());
+            r = ActivityManager.START_INTENT_NOT_RESOLVED;
+        } catch (SecurityException e) {
+            Slog.w(TAG, what + ": " + e.getMessage());
+            r = ActivityManager.START_ABORTED;
+        } catch (java.io.IOException | RuntimeException e) {
+            Slog.w(TAG, what + ": sysd did not open it: " + e.getMessage());
+            r = ActivityManager.START_ABORTED;
+        }
+        cancelResult(s);
+        return r;
     }
 
     /** Windows' handler opened for {@code source}, which pauses meanwhile. */
@@ -452,77 +984,32 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }, Lifecycle.Handoff.LIMIT_MS, TimeUnit.MILLISECONDS);
     }
 
-    /**
-     * Starts a stack of the caller's own activities (TaskStackBuilder): the
-     * last intent's activity is launched and resumed; the ones before it
-     * are created when the user goes back to them. With
-     * FLAG_ACTIVITY_CLEAR_TASK on the first intent, the caller's other
-     * activities are finished, as clearing the task does. Activities of
-     * other packages are not started (as startActivity).
-     */
-    @Override
-    public int startActivities(IApplicationThread caller, String callingPackage,
-            String callingFeatureId, Intent[] intents, String[] resolvedTypes, IBinder resultTo,
-            Bundle options, int userId) {
-        int uid = Binder.getCallingUid();
-        if (intents == null || intents.length == 0) {
-            throw new IllegalArgumentException("intents is empty");
+    /** The result {@code s} asked for, if any, is canceled: nothing gives one. */
+    private void cancelResult(Start s) {
+        if (s.result != null) {
+            deliverResult(s.result, s.resultWho, s.requestCode, Activity.RESULT_CANCELED, null);
         }
-        ActivityRecord source = caller != null ? sourceOf(caller, resultTo, uid) : null;
-        ActivityInfo[] targets = new ActivityInfo[intents.length];
-        for (int i = 0; i < intents.length; i++) {
-            targets[i] = source != null && mPackages != null && intents[i] != null
-                    ? mPackages.resolveActivity(source.component.getPackageName(), intents[i])
-                    : null;
-            if (targets[i] == null) {
-                Missing.count(uid, NAME + ".startActivities");
-                Slog.w(TAG, "startActivities " + intents[i] + " from " + callingPackage
-                        + ": not started");
-                return ActivityManager.START_INTENT_NOT_RESOLVED;
-            }
-        }
-        if (closing(source.pid)) {
-            return ActivityManager.START_ABORTED;
-        }
-        boolean clear = (intents[0].getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TASK) != 0;
-        long ident = Binder.clearCallingIdentity();
-        try {
-            if (windowless(source.pid)) {
-                int last = intents.length - 1;
-                return mOtherApps.start(callingPackage,
-                        record(targets[last], intents[last], source).intent);
-            }
-            List<ActivityRecord> stack = new ArrayList<>();
-            for (int i = 0; i < intents.length; i++) {
-                stack.add(record(targets[i], intents[i], source));
-            }
-            synchronized (this) {
-                ActivityRecord top = clear ? mTasks.top(source.component.getPackageName(),
-                        source.pid) : null;
-                if (top != null) {
-                    finishAll(mTasks.finishTask(top));
-                }
-                start(stack, false);
-            }
-        } finally {
-            Binder.restoreCallingIdentity(ident);
-        }
-        return ActivityManager.START_SUCCESS;
+    }
+
+    /** The app {@code uid}'s own activity {@code token}, or null. */
+    private synchronized ActivityRecord ownRecord(IBinder token, int uid) {
+        ActivityRecord r = token != null ? mActivities.get(token) : null;
+        return r != null && r.uid == uid ? r : null;
     }
 
     /**
-     * The calling app's activity a start comes from: {@code resultTo} when
-     * it is one of the caller's, else the one on top of the caller's task,
-     * else one that is finishing.
+     * The calling app's activity something of the system opens for:
+     * {@code resultTo} when it is one of the caller's, else the one on top
+     * in the caller's window, else one that is finishing.
      */
-    private synchronized ActivityRecord sourceOf(IApplicationThread caller, IBinder resultTo,
+    private synchronized ActivityRecord askerOf(IApplicationThread caller, IBinder resultTo,
             int uid) {
-        ActivityRecord r = resultTo != null ? mActivities.get(resultTo) : null;
-        if (r != null && r.uid == uid) {
+        ActivityRecord r = ownRecord(resultTo, uid);
+        if (r != null) {
             return r;
         }
         for (ActivityRecord a : mActivities.values()) {
-            if (a.uid == uid && a.app.asBinder() == caller.asBinder()) {
+            if (a.uid == uid && a.app != null && a.app.asBinder() == caller.asBinder()) {
                 ActivityRecord top = mTasks.top(a.component.getPackageName(), a.pid);
                 return top != null ? top : a;
             }
@@ -530,31 +1017,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return null;
     }
 
-    /** A new activity {@code info} in the process of {@code source}. */
-    private static ActivityRecord record(ActivityInfo info, Intent intent,
-            ActivityRecord source) {
-        return new ActivityRecord(info, new Intent(intent).setComponent(
-                new ComponentName(info.packageName, info.name)), source.pid, source.uid,
-                source.app);
-    }
-
-    /**
-     * Puts {@code stack} (bottom to top, of one process) on the process's
-     * task: the activity on top until now pauses, the new top one is
-     * launched and resumed. The ones between are created when the user goes
-     * back to them, as Android creates the lower activities of a started
-     * stack.
-     */
-    private void start(List<ActivityRecord> stack, boolean fromLauncher) {
-        ActivityRecord first = stack.get(0);
+    /** {@link #reconcile(String, int)} for the processes of {@code changed}. */
+    private void reconcile(Set<ActivityRecord> changed) {
+        Map<Integer, String> processes = new HashMap<>();
         synchronized (this) {
-            for (ActivityRecord r : stack) {
-                mActivities.put(r.token, r);
-                mTasks.push(r.component.getPackageName(), r.pid, r,
-                        r.component.getClassName(), r.info.taskAffinity, fromLauncher);
+            for (ActivityRecord r : changed) {
+                processes.put(r.pid, r.component.getPackageName());
             }
         }
-        reconcile(first.component.getPackageName(), first.pid);
+        processes.remove(Tasks.NO_PROCESS);
+        processes.forEach((pid, packageName) -> reconcile(packageName, pid));
     }
 
     /**
@@ -564,6 +1036,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * from. Nothing for a process without activities.
      */
     private void reconcile(String packageName, int pid) {
+        if (pid == Tasks.NO_PROCESS) {
+            return;
+        }
         boolean gone;
         long ident = Binder.clearCallingIdentity();
         try {
@@ -622,7 +1097,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
         @Override
         public boolean held(ActivityRecord r) {
-            return r.holds > 0 || (r.handoff != null && r.handoff.holds());
+            return r.holds > 0 || (r.handoff != null && r.handoff.holds())
+                    || mTasks.underAnotherPackage(r);
+        }
+
+        @Override
+        public boolean leave(ActivityRecord r) {
+            if (!r.noHistory) {
+                return false;
+            }
+            mTasks.finish(r);
+            finishAll(List.of(r), new HashSet<>());
+            return true;
         }
 
         private boolean send(ActivityRecord r, ClientTransactionItem... items) {
@@ -653,13 +1139,36 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     false /* dontReport */, false /* autoEnteringPip */);
         }
 
-        private List<ResultInfo> takeResults(ActivityRecord r) {
-            if (r.results.isEmpty()) {
+        /** What {@code r} is about to be sent comes with these addresses. */
+        private void giveGrants(ActivityRecord r) {
+            for (UriGrants.Needed n : r.grants) {
+                mUriGrants.give(n, r.token, r.pid);
+            }
+            r.grants.clear();
+        }
+
+        private static <T> List<T> take(List<T> waiting) {
+            if (waiting.isEmpty()) {
                 return null;
             }
-            List<ResultInfo> l = List.copyOf(r.results);
-            r.results.clear();
+            List<T> l = new ArrayList<>(waiting);
+            waiting.clear();
             return l;
+        }
+
+        /** What waits for {@code r}, which is to be resumed after it: results, then intents. */
+        private List<ClientTransactionItem> waiting(ActivityRecord r) {
+            List<ClientTransactionItem> items = new ArrayList<>();
+            giveGrants(r);
+            List<ResultInfo> results = take(r.results);
+            if (results != null) {
+                items.add(new ActivityResultItem(r.token, results));
+            }
+            List<ReferrerIntent> intents = take(r.newIntents);
+            if (intents != null) {
+                items.add(new NewIntentItem(r.token, intents, true /* resume */));
+            }
+            return items;
         }
 
         @Override
@@ -736,11 +1245,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.global = global;
             r.override = override;
             mProcessConfig.put(r.app.asBinder(), global);
+            giveGrants(r);
             LaunchActivityItem launch = new LaunchActivityItem(r.token, r.intent,
                     System.identityHashCode(r), r.info, global, override,
-                    0 /* deviceId */, null /* referrer */, null /* voiceInteractor */,
+                    0 /* deviceId */, r.launchedFromPackage /* referrer */,
+                    null /* voiceInteractor */,
                     ActivityManager.PROCESS_STATE_TOP, r.state, r.persistentState,
-                    takeResults(r), null /* pendingNewIntents */,
+                    take(r.results), take(r.newIntents),
                     null /* sceneTransitionInfo */, true /* isForward */,
                     null /* profilerInfo */, new Binder() /* assistToken */, mClient,
                     new Binder() /* shareableActivityToken */, false /* launchedFromBubble */,
@@ -754,9 +1265,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
         @Override
         public boolean resume(ActivityRecord r) {
-            List<ResultInfo> results = takeResults(r);
-            return results == null ? send(r, resumed(r, false))
-                    : send(r, new ActivityResultItem(r.token, results), resumed(r, false));
+            List<ClientTransactionItem> items = waiting(r);
+            items.add(resumed(r, false));
+            return send(r, items.toArray(new ClientTransactionItem[0]));
         }
 
         @Override
@@ -788,9 +1299,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
         @Override
         public void deliver(ActivityRecord r) {
-            List<ResultInfo> results = takeResults(r);
-            if (results != null) {
-                send(r, new ActivityResultItem(r.token, results));
+            List<ClientTransactionItem> items = waiting(r);
+            if (!items.isEmpty()) {
+                send(r, items.toArray(new ClientTransactionItem[0]));
             }
         }
 
@@ -833,8 +1344,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 // An activity that shows keeps its window until the new
                 // instance draws.
                 boolean preserve = r.life.state() != ActivityLife.State.STOPPED;
+                if (resume) {
+                    giveGrants(r);
+                }
                 sent = send(r, new ActivityRelaunchItem(r.token,
-                        resume ? takeResults(r) : null, null /* pendingNewIntents */, changes,
+                        resume ? take(r.results) : null, resume ? take(r.newIntents) : null,
+                        changes,
                         new MergedConfiguration(global, override), preserve,
                         windowInfo(task), Display.DEFAULT_DISPLAY),
                         resume ? resumed(r, true) : paused(r, false, false));
@@ -859,15 +1374,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
-    /**
-     * Whether the process lost its window with its last activity (one that
-     * is slow in onDestroy can still start another): an activity then
-     * needs a new process, as for a pending intent.
-     */
-    private synchronized boolean windowless(int pid) {
-        return mEmptied.contains(pid);
-    }
-
     /** The process has a window again: its activities start there. */
     synchronized void windowOpened(int pid) {
         mEmptied.remove(pid);
@@ -885,51 +1391,283 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * closes.
      */
     void finish(ActivityRecord r, int resultCode, Intent resultData) {
+        String to;
         synchronized (this) {
+            to = r.resultTo != null ? r.resultTo.component.getPackageName() : null;
+        }
+        // A SecurityException to the app when it may not grant an address of
+        // the result, as on Android. Not with the lock held: sysd may be asked.
+        UriGrants.Needed grants = to != null ? mUriGrants.needed(r.uid, to, resultData) : null;
+        finish(r, () -> {
+            boolean first = !mTasks.isFinishing(r);
             mTasks.finish(r);
-            if (r.resultTo != null && r.requestCode >= 0 && r.life.alive()) {
-                r.resultTo.results.add(new ResultInfo(r.resultWho, r.requestCode, resultCode,
-                        resultData));
+            return first ? List.of(r) : List.of();
+        }, resultCode, resultData, grants);
+    }
+
+    // --- an app's own tasks (AppTasks) ---------------------------------------------
+
+    @Override
+    public List<IBinder> getAppTasks(String callingPackage) {
+        int uid = Binder.getCallingUid();
+        Callers.checkPackage(mControl, uid, callingPackage);
+        List<IBinder> out = new ArrayList<>();
+        synchronized (this) {
+            for (Tasks.Task<ActivityRecord> t : tasksOf(uid)) {
+                out.add(new AppTasks.AppTask(this, t.id, uid).asBinder());
             }
-            finishAll(List.of(r));
         }
-        reconcile(r);
+        return out;
     }
 
-    /** {@code r}'s whole task finishes, without results (finishAndRemoveTask). */
+    /** The caller's own tasks, as for every app without REAL_GET_TASKS. */
+    @Override
+    public List<ActivityManager.RunningTaskInfo> getTasks(int maxNum,
+            boolean filterOnlyVisibleRecents, boolean keepIntentExtra, int displayId) {
+        List<ActivityManager.RunningTaskInfo> out = new ArrayList<>();
+        int uid = Binder.getCallingUid();
+        synchronized (this) {
+            for (Tasks.Task<ActivityRecord> t : tasksOf(uid)) {
+                if (out.size() >= maxNum) {
+                    break;
+                }
+                ActivityManager.RunningTaskInfo info = new ActivityManager.RunningTaskInfo();
+                describe(info, t, keepIntentExtra);
+                info.id = t.id;
+                out.add(info);
+            }
+        }
+        return out;
+    }
+
+    /** As {@link #getTasks}: there is no list of recent tasks beyond the living ones. */
+    @Override
+    public ParceledListSlice<ActivityManager.RecentTaskInfo> getRecentTasks(int maxNum,
+            int flags, int userId) {
+        List<ActivityManager.RecentTaskInfo> all = recentTasksOf(Binder.getCallingUid(),
+                Tasks.INVALID_TASK);
+        return new ParceledListSlice<>(
+                new ArrayList<>(all.subList(0, Math.max(0, Math.min(maxNum, all.size())))));
+    }
+
+    @Override
+    public void moveTaskToFront(IApplicationThread app, String callingPackage, int task,
+            int flags, Bundle options) {
+        int uid = Binder.getCallingUid();
+        if (Permissions.check(android.Manifest.permission.REORDER_TASKS, uid)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException("Permission Denial: moveTaskToFront() from uid " + uid
+                    + " requires android.permission.REORDER_TASKS");
+        }
+        Callers.checkPackage(mControl, uid, callingPackage);
+        taskToFrontOf(uid, task);
+    }
+
+    /** The tasks of the app {@code uid}, the front one first; with the lock held. */
+    private List<Tasks.Task<ActivityRecord>> tasksOf(int uid) {
+        List<String> packages = new ArrayList<>();
+        for (Control.Pkg p : mControl.packagesForUid(uid)) {
+            packages.add(p.name);
+        }
+        return mTasks.ofPackages(packages);
+    }
+
+    /** The task {@code id} if it is one of the app {@code uid}; with the lock held. */
+    private Tasks.Task<ActivityRecord> taskOf(int uid, int id) {
+        for (Tasks.Task<ActivityRecord> t : tasksOf(uid)) {
+            if (t.id == id) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    private void describe(android.app.TaskInfo info, Tasks.Task<ActivityRecord> t,
+            boolean extras) {
+        ActivityRecord top = t.top();
+        String packageName = top.component.getPackageName();
+        int state = processStateOf(top);
+        Lifecycle.Window window = mControl.windowState(packageName);
+        boolean visible = state >= 0
+                && state <= ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND
+                && window != Lifecycle.Window.MINIMIZED;
+        AppTasks.describe(info, t, extras, visible,
+                visible && window == Lifecycle.Window.FOCUSED
+                        && mTasks.top(packageName, top.pid) == top,
+                mTaskDescriptions.get(t.base().packageName));
+    }
+
+    /** The tasks of the app {@code uid}; only {@code id} unless it is INVALID_TASK. */
+    synchronized List<ActivityManager.RecentTaskInfo> recentTasksOf(int uid, int id) {
+        List<ActivityManager.RecentTaskInfo> out = new ArrayList<>();
+        for (Tasks.Task<ActivityRecord> t : tasksOf(uid)) {
+            if (id == Tasks.INVALID_TASK || id == t.id) {
+                ActivityManager.RecentTaskInfo info = new ActivityManager.RecentTaskInfo();
+                describe(info, t, true);
+                info.id = t.id;
+                info.persistentId = t.id;
+                out.add(info);
+            }
+        }
+        return out;
+    }
+
+    /** The task {@code id} of the app {@code uid} finishes; false when there is none. */
+    boolean removeTaskOf(int uid, int id) {
+        ActivityRecord top;
+        synchronized (this) {
+            Tasks.Task<ActivityRecord> t = taskOf(uid, id);
+            if (t == null) {
+                return false;
+            }
+            top = t.top();
+        }
+        finishTask(top);
+        return true;
+    }
+
+    /** The task {@code id} of the app {@code uid} and its window come forward. */
+    void taskToFrontOf(int uid, int id) {
+        Set<ActivityRecord> changed = new HashSet<>();
+        synchronized (this) {
+            Tasks.Task<ActivityRecord> t = taskOf(uid, id);
+            if (t == null) {
+                Slog.w(TAG, "moveTaskToFront: uid " + uid + " has no task " + id);
+                return;
+            }
+            if (!ActivityStarts.allowed(Origin.APP, seen(uid), seen(uid), false)) {
+                Slog.w(TAG, "moveTaskToFront of uid " + uid
+                        + " in the background: not done");
+                return;
+            }
+            if (mTasks.toFront(t)) {
+                changed.addAll(mActivities.values());
+            }
+            ActivityRecord top = t.top();
+            if (top.app != null) {
+                focus(top.component.getPackageName());
+            }
+        }
+        reconcile(changed);
+    }
+
+    /** {@code AppTask.startActivity}: {@code intent} on top of the task {@code id}. */
+    int startInTask(int uid, int id, String packageName, Intent intent, String type) {
+        Callers.checkPackage(mControl, uid, packageName);
+        Start s = new Start(Origin.APP, uid, packageName, uid, intent, type);
+        synchronized (this) {
+            Tasks.Task<ActivityRecord> t = taskOf(uid, id);
+            if (t == null) {
+                throw new IllegalArgumentException("Unable to find task ID " + id);
+            }
+            s.source = t.top();
+        }
+        return start(List.of(s));
+    }
+
+    /** {@code r}'s whole task finishes (finishAndRemoveTask). */
     void finishTask(ActivityRecord r) {
-        synchronized (this) {
-            finishAll(mTasks.finishTask(r));
-        }
-        reconcile(r);
+        finish(r, () -> mTasks.finishTask(r), Activity.RESULT_CANCELED, null,
+                null);
     }
 
-    /** {@code r} and those of its affinity below it finish, without results. */
+    /** {@code r} and those of its affinity below it finish. */
     void finishAffinity(ActivityRecord r) {
-        synchronized (this) {
-            finishAll(mTasks.finishAffinity(r));
-        }
-        reconcile(r);
+        finish(r, () -> mTasks.finishAffinity(r), Activity.RESULT_CANCELED, null, null);
     }
 
     /**
-     * Marks the activities {@code all} of one process, which its task says
-     * finish. When none is left, the window closes once they are destroyed,
-     * or after {@link #DESTROY_WAIT_MS}. With the lock held.
+     * {@code which} finishes activities of {@code r}'s task and returns
+     * them; the result of {@code r} is given with the addresses
+     * {@code grants}, that of the others canceled.
      */
-    private void finishAll(List<ActivityRecord> all) {
+    private void finish(ActivityRecord r, Supplier<List<ActivityRecord>> which, int resultCode,
+            Intent resultData, UriGrants.Needed grants) {
+        Set<ActivityRecord> changed = new HashSet<>();
+        changed.add(r);
+        synchronized (this) {
+            changed.addAll(mTasks.members(r));
+            List<ActivityRecord> finished = which.get();
+            if (finished.contains(r) && r.resultTo != null) {
+                ActivityRecord to = r.resultTo;
+                r.resultTo = null;
+                addResult(to, r.resultWho, r.requestCode, resultCode, resultData, grants,
+                        changed);
+            }
+            finishAll(finished, changed);
+            comeBack(finished);
+        }
+        reconcile(changed);
+    }
+
+    /**
+     * Marks the activities {@code all}, which the tasks say finish, and
+     * cancels the results they owe. When a process has none left, its
+     * window closes once they are destroyed, or after
+     * {@link #DESTROY_WAIT_MS}. {@code changed} gets the activities of
+     * other processes this reaches. With the lock held.
+     */
+    private void finishAll(List<ActivityRecord> all, Set<ActivityRecord> changed) {
         for (ActivityRecord r : all) {
             r.life.finish();
         }
-        if (all.isEmpty()) {
-            return;
+        Map<Integer, String> processes = new HashMap<>();
+        for (ActivityRecord r : all) {
+            if (r.resultTo != null) {
+                ActivityRecord to = r.resultTo;
+                r.resultTo = null;
+                addResult(to, r.resultWho, r.requestCode, Activity.RESULT_CANCELED, null,
+                        null, changed);
+            }
+            changed.add(r);
+            mSeen.put(r.uid, SystemClock.uptimeMillis());
+            if (r.app == null) {
+                // It still waits for its process: there is nothing to destroy.
+                forget(r);
+            } else {
+                processes.put(r.pid, r.component.getPackageName());
+            }
         }
-        String packageName = all.get(0).component.getPackageName();
-        int pid = all.get(0).pid;
-        if (!mTasks.running(packageName, pid)) {
-            mTimer.schedule(() -> closeIfEmpty(packageName, pid, true),
-                    mClosing.contains(pid) ? CLOSE_WAIT_MS : DESTROY_WAIT_MS,
-                    TimeUnit.MILLISECONDS);
+        processes.forEach((pid, packageName) -> {
+            if (!mTasks.running(packageName, pid)) {
+                mTimer.schedule(() -> closeIfEmpty(packageName, pid, true),
+                        mClosing.contains(pid) ? CLOSE_WAIT_MS : DESTROY_WAIT_MS,
+                        TimeUnit.MILLISECONDS);
+            }
+        });
+    }
+
+    /**
+     * When the activities {@code finished} leave another app's on top of
+     * their task, its window comes forward, if the user was in theirs. With
+     * the lock held.
+     */
+    private void comeBack(List<ActivityRecord> finished) {
+        for (ActivityRecord r : finished) {
+            Tasks.Task<ActivityRecord> task = mTasks.taskOf(r);
+            ActivityRecord next = task != null ? task.top() : null;
+            String from = r.component.getPackageName();
+            if (next != null && next.app != null
+                    && !next.component.getPackageName().equals(from)
+                    && mControl.windowState(from) == Lifecycle.Window.FOCUSED) {
+                focus(next.component.getPackageName());
+                return;
+            }
+        }
+    }
+
+    /**
+     * {@code to} gets a result and the addresses it grants (or null), unless
+     * it finishes; with the lock held.
+     */
+    private static void addResult(ActivityRecord to, String who, int requestCode,
+            int resultCode, Intent data, UriGrants.Needed grants, Set<ActivityRecord> changed) {
+        if (to.life.alive()) {
+            to.results.add(new ResultInfo(who, requestCode, resultCode, data));
+            if (grants != null) {
+                to.grants.add(grants);
+            }
+            changed.add(to);
         }
     }
 
@@ -1120,16 +1858,37 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /** The process {@code pid} ended: its activities are gone. */
-    synchronized void processDied(int pid) {
-        for (ActivityRecord r : mTasks.processDied(pid)) {
-            r.life.finish();
-            r.life.destroyed();
-            mActivities.remove(r.token);
-            mProcessConfig.remove(r.app.asBinder());
+    void processDied(int pid) {
+        Set<ActivityRecord> changed = new HashSet<>();
+        synchronized (this) {
+            for (ActivityRecord r : new ArrayList<>(mActivities.values())) {
+                if (r.pid == pid) {
+                    // Those of other apps it shared tasks with.
+                    changed.addAll(mTasks.members(r));
+                }
+            }
+            List<ActivityRecord> gone = mTasks.processDied(pid);
+            for (ActivityRecord r : gone) {
+                r.life.finish();
+                r.life.destroyed();
+                mActivities.remove(r.token);
+                mProcessConfig.remove(r.app.asBinder());
+                mUriGrants.end(r.token);
+            }
+            for (ActivityRecord r : gone) {
+                if (r.resultTo != null) {
+                    addResult(r.resultTo, r.resultWho, r.requestCode, Activity.RESULT_CANCELED,
+                            null, null, changed);
+                    r.resultTo = null;
+                }
+            }
+            changed.removeAll(gone);
+            mProcesses.values().removeIf(p -> p.pid == pid);
+            mEmptied.remove(pid);
+            mClosing.remove(pid);
+            mWindowAttributes.remove(pid);
         }
-        mEmptied.remove(pid);
-        mClosing.remove(pid);
-        mWindowAttributes.remove(pid);
+        reconcile(changed);
     }
 
     /**
@@ -1141,23 +1900,22 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     @Override
     public void onCloseRequest(String packageName) {
-        Set<Integer> pids = new HashSet<>();
+        Set<ActivityRecord> changed = new HashSet<>();
         synchronized (this) {
             for (ActivityRecord r : new ArrayList<>(mActivities.values())) {
-                if (r.component.getPackageName().equals(packageName)
+                if (r.component.getPackageName().equals(packageName) && r.app != null
                         && !mEmptied.contains(r.pid) && mClosing.add(r.pid)) {
-                    pids.add(r.pid);
-                    ActivityRecord top = mTasks.top(packageName, r.pid);
-                    if (top != null) {
-                        finishAll(mTasks.finishTask(top));
-                    }
+                    changed.addAll(mTasks.members(r));
+                    // What it started in other apps' windows goes with it.
+                    List<ActivityRecord> all = mTasks.finishWindow(r.pid);
+                    changed.add(r);
+                    finishAll(all, changed);
+                    comeBack(all);
                 }
             }
         }
         Slog.i(TAG, "the window of " + packageName + " closes");
-        for (int pid : pids) {
-            reconcile(packageName, pid);
-        }
+        reconcile(changed);
     }
 
     /** Windows shows {@code packageName}'s window as {@code state} now. */
@@ -1165,8 +1923,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     public void onWindowState(String packageName, Lifecycle.Window state) {
         synchronized (this) {
             for (ActivityRecord r : mActivities.values()) {
-                if (r.handoff != null && r.component.getPackageName().equals(packageName)) {
-                    r.handoff.window(state);
+                if (r.component.getPackageName().equals(packageName)) {
+                    if (r.handoff != null) {
+                        r.handoff.window(state);
+                    }
+                    if (state == Lifecycle.Window.MINIMIZED) {
+                        // The user left it.
+                        mSeen.remove(r.uid);
+                    }
                 }
             }
         }
@@ -1236,6 +2000,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         r.life.destroyed();
         mActivities.remove(r.token);
         mTasks.remove(r);
+        // Only now: a stopped activity, and one whose instance was released,
+        // keeps its addresses.
+        mUriGrants.end(r.token);
     }
 
     /**
@@ -1285,39 +2052,33 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     synchronized int activityProcessState(int pid) {
         int best = -1;
         for (ActivityRecord a : mActivities.values()) {
-            if (a.pid != pid) {
-                continue;
-            }
-            int st;
-            switch (a.life.state()) {
-                case INITIALIZING:
-                    if (!mTasks.isTop(a)) {
-                        continue;
-                    }
-                    st = ActivityManager.PROCESS_STATE_TOP;
-                    break;
-                case STARTED_LAUNCH:
-                case RESUMING:
-                case RESUMED:
-                    st = ActivityManager.PROCESS_STATE_TOP;
-                    break;
-                case PAUSING:
-                case PAUSED:
-                case STOPPING:
-                case FINISHING:
-                    st = ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND;
-                    break;
-                case STOPPED:
-                    st = ActivityManager.PROCESS_STATE_CACHED_ACTIVITY;
-                    break;
-                default:
-                    continue;
-            }
-            if (best < 0 || st < best) {
+            int st = a.pid == pid ? processStateOf(a) : -1;
+            if (st >= 0 && (best < 0 || st < best)) {
                 best = st;
             }
         }
         return best;
+    }
+
+    /** What {@code a} alone gives its process; -1 for nothing. With the lock held. */
+    private int processStateOf(ActivityRecord a) {
+        switch (a.life.state()) {
+            case INITIALIZING:
+                return a.app != null && mTasks.isTop(a) ? ActivityManager.PROCESS_STATE_TOP : -1;
+            case STARTED_LAUNCH:
+            case RESUMING:
+            case RESUMED:
+                return ActivityManager.PROCESS_STATE_TOP;
+            case PAUSING:
+            case PAUSED:
+            case STOPPING:
+            case FINISHING:
+                return ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND;
+            case STOPPED:
+                return ActivityManager.PROCESS_STATE_CACHED_ACTIVITY;
+            default:
+                return -1;
+        }
     }
 
     /** Whether the process {@code pid} has an activity that is not destroyed. */
@@ -1378,37 +2139,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             w.set(false /* isEmbedded */, task.bounds, task.bounds);
         }
         return w;
-    }
-
-    /**
-     * Launches {@code info} in the attached process {@code app} and asks
-     * it to resume the activity.
-     */
-    public void launch(IApplicationThread app, ActivityInfo info, int pid, int uid) {
-        Intent intent = new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setComponent(new ComponentName(info.packageName, info.name))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        start(List.of(new ActivityRecord(info, intent, pid, uid, app)), true);
-    }
-
-    /**
-     * Starts {@code info} with a pending intent's {@code intent} (ADR 0104)
-     * in its package's attached process, as the own-package startActivity
-     * does: the activity on top of the process's task, if any, pauses and
-     * is resumed again when the new one finishes. False when the process
-     * cannot show it: the user closed its window.
-     */
-    public boolean startPending(IApplicationThread app, ActivityInfo info, int pid, int uid,
-            Intent intent) {
-        if (closing(pid)) {
-            return false;
-        }
-        Intent launched = new Intent(intent)
-                .setComponent(new ComponentName(info.packageName, info.name))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        start(List.of(new ActivityRecord(info, launched, pid, uid, app)), false);
-        return true;
     }
 
     @Override

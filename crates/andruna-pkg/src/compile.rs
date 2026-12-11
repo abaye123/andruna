@@ -391,6 +391,7 @@ mod tests {
             extract_native_libs: true,
             activities: Vec::new(),
             permissions: Vec::new(),
+            declared: Vec::new(),
             uses_libraries: vec!["androidx.window.extensions".into()],
         };
         assert!(shared_library_jars(&m).is_empty());

@@ -10,7 +10,8 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, PROPERTYKEY, WIN32_ERROR,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, PROPERTYKEY,
+    WIN32_ERROR,
 };
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
@@ -26,8 +27,10 @@ use windows::Win32::System::Memory::{
     UnmapViewOfFile,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
+    RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    RegSetValueExW,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
@@ -355,6 +358,91 @@ pub fn read_user_string(key: &str, name: &str) -> io::Result<String> {
         ))?;
     }
     Ok(from_wide(&buf))
+}
+
+/// A registry key open for reading, closed when dropped.
+struct OpenKey(HKEY);
+
+impl OpenKey {
+    fn open(root: HKEY, key: &str) -> io::Result<Self> {
+        let mut h = HKEY::default();
+        // SAFETY: the key path is a NUL-terminated HSTRING alive across the
+        // call; `h` receives a handle that the value owns.
+        win32(unsafe { RegOpenKeyExW(root, &HSTRING::from(key), None, KEY_READ, &mut h) })?;
+        Ok(Self(h))
+    }
+}
+
+impl Drop for OpenKey {
+    fn drop(&mut self) {
+        // SAFETY: the handle is open and owned by this value.
+        let _ = unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// Whether the key exists; an error other than "not found" (for example
+/// access denied) says that it does.
+fn key_exists(root: HKEY, key: &str) -> bool {
+    !matches!(OpenKey::open(root, key), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Whether `HKEY_CURRENT_USER\<key>` exists.
+pub fn user_key_exists(key: &str) -> bool {
+    key_exists(HKEY_CURRENT_USER, key)
+}
+
+/// Whether `HKEY_LOCAL_MACHINE\<key>` exists.
+pub fn machine_key_exists(key: &str) -> bool {
+    key_exists(HKEY_LOCAL_MACHINE, key)
+}
+
+/// The names of the subkeys of `HKEY_CURRENT_USER\<key>`; none when the
+/// key does not exist.
+pub fn user_subkeys(key: &str) -> io::Result<Vec<String>> {
+    let k = match OpenKey::open(HKEY_CURRENT_USER, key) {
+        Ok(k) => k,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    // Key names have at most 255 characters.
+    let mut name = [0u16; 256];
+    for index in 0.. {
+        let mut len = name.len() as u32;
+        // SAFETY: the key is open; `name` holds `len` characters and
+        // receives a NUL-terminated name.
+        let r = unsafe {
+            RegEnumKeyExW(
+                k.0,
+                index,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if r == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        win32(r)?;
+        out.push(String::from_utf16_lossy(&name[..len as usize]));
+    }
+    Ok(out)
+}
+
+/// Deletes the value `name` of `HKEY_CURRENT_USER\<key>`. A missing value
+/// is not an error.
+pub fn delete_user_value(key: &str, name: &str) -> io::Result<()> {
+    // SAFETY: both strings are NUL-terminated HSTRINGs alive across the
+    // call.
+    let r =
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name)) };
+    if r == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    win32(r)
 }
 
 /// Deletes `HKEY_CURRENT_USER\<key>` with its subkeys. A missing key is

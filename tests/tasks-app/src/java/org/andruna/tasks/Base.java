@@ -1,6 +1,11 @@
 package org.andruna.tasks;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -51,6 +56,37 @@ abstract class Base extends Activity {
         if (state != null) {
             report("restored " + state.getString("name"));
         }
+        if (getIntent().hasExtra("word")) {
+            report("word " + getIntent().getStringExtra("word"));
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        report("new " + intent.getStringExtra("word"));
+    }
+
+    /** A notification whose click opens {@link ThreadActivity} with a word. */
+    private void post() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel("messages", "Messages",
+                NotificationManager.IMPORTANCE_LOW));
+        Intent thread = new Intent(this, ThreadActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .putExtra("word", "hello there");
+        nm.notify("chat", 42, new Notification.Builder(this, "messages")
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle("Tasks")
+                .setContentIntent(PendingIntent.getActivity(this, 0, thread,
+                        PendingIntent.FLAG_IMMUTABLE))
+                .build());
+        report("posted " + nm.getActiveNotifications().length);
+    }
+
+    /** An activity of the other test app (tests/tasks-app/other). */
+    private static Intent other(String name) {
+        return new Intent().setClassName("org.andruna.other", "org.andruna.other." + name);
     }
 
     private SharedPreferences prefs() {
@@ -109,6 +145,9 @@ abstract class Base extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         report("result " + request + " " + result + " "
                 + (data != null ? data.getStringExtra("from") : "-"));
+        if (data != null && data.getData() != null) {
+            report("reads " + NotesProvider.read(this, data.getData()));
+        }
     }
 
     @Override
@@ -160,6 +199,59 @@ abstract class Base extends Activity {
             case KeyEvent.KEYCODE_H:
                 report("hangs");
                 SystemClock.sleep(60_000);
+                return true;
+            case KeyEvent.KEYCODE_P:
+                post();
+                return true;
+            case KeyEvent.KEYCODE_E:
+                startActivityForResult(other("AnswerActivity").putExtra("word", "question"), 6);
+                return true;
+            case KeyEvent.KEYCODE_V: {
+                // An address without its grant, and later, to the screen
+                // that is open then, the same one with it.
+                Intent reader = other("ReaderActivity").setData(NotesProvider.note("lunch"));
+                startActivityForResult(reader, 7);
+                getWindow().getDecorView().postDelayed(() -> startActivity(new Intent(reader)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                | Intent.FLAG_GRANT_READ_URI_PERMISSION)), 4_000);
+                return true;
+            }
+            case KeyEvent.KEYCODE_U: {
+                Uri secret = Uri.parse("content://org.andruna.other.notes/secret");
+                report("type " + getContentResolver().getType(secret));
+                startActivity(other("ReaderActivity").setData(secret)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                return true;
+            }
+            case KeyEvent.KEYCODE_X:
+                try {
+                    startActivity(other("PrivateActivity"));
+                    report("private opened");
+                } catch (SecurityException e) {
+                    report("private refused");
+                }
+                return true;
+            case KeyEvent.KEYCODE_K:
+                // Longer than the time Android lets an app that was just
+                // left start another one.
+                moveTaskToBack(true);
+                getWindow().getDecorView().postDelayed(() -> {
+                    startActivity(other("AnswerActivity"));
+                    report("started behind");
+                }, 12_000);
+                return true;
+            case KeyEvent.KEYCODE_I: {
+                ActivityManager am = getSystemService(ActivityManager.class);
+                ActivityManager.RecentTaskInfo t = am.getAppTasks().get(0).getTaskInfo();
+                report("tasks " + am.getAppTasks().size() + " "
+                        + am.getRunningTasks(10).get(0).topActivity.getShortClassName() + " "
+                        + t.baseActivity.getShortClassName() + " " + t.numActivities + " "
+                        + (t.taskId == getTaskId()));
+                return true;
+            }
+            case KeyEvent.KEYCODE_J:
+                getSystemService(ActivityManager.class).getAppTasks().get(0)
+                        .finishAndRemoveTask();
                 return true;
             case KeyEvent.KEYCODE_R:
                 report("root " + isTaskRoot() + " task " + (getTaskId() > 0));

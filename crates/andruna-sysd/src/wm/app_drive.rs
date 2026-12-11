@@ -50,6 +50,9 @@ pub mod picture;
 /// How long sysd waits for the app's answer to one request.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the app in front may take to pass the foreground on.
+const FOREGROUND_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// How often a waiting request checks that the app's channel still runs.
 const POLL: Duration = Duration::from_millis(100);
 
@@ -249,6 +252,32 @@ impl WindowManager {
         }
     }
 
+    /// An app opens another app's screen: when the window in front is one
+    /// its app owns, that process gives sysd the right to the foreground,
+    /// as the launcher does before a start. The answer to the request after
+    /// it says that it is done. A window of sysd needs nothing.
+    pub fn take_foreground(&self) {
+        let Some((hwnd, pid)) = crate::sys::foreground_window() else {
+            return;
+        };
+        let window = self.state().broker.window_of_hwnd(hwnd);
+        if pid != std::process::id()
+            && let Some(w) = window
+            && self.native_window(w) == Some(hwnd)
+        {
+            self.pass_foreground(w);
+        }
+    }
+
+    fn pass_foreground(&self, window: WindowId) {
+        let pid = std::process::id();
+        if self.send(window, ToApp::PassForeground { pid })
+            && let Err(e) = self.ask(window, FOREGROUND_TIMEOUT, |id| ToApp::InputIdle { id })
+        {
+            crate::warn!("pass_foreground_failed", window = window.0, error = e);
+        }
+    }
+
     /// [`WindowManager::screenshot`] for a window the app owns.
     pub(super) fn app_screenshot(&self, window: WindowId) -> io::Result<Image> {
         // Checked again: still a window of the app's process.
@@ -339,6 +368,7 @@ mod tests {
         wm: Weak<WindowManager>,
         window: WindowId,
         steps: Mutex<Vec<proto::Step>>,
+        passed_to: Mutex<Option<u32>>,
     }
 
     fn picture() -> proto::Capture {
@@ -372,6 +402,10 @@ mod tests {
                             error: None,
                         },
                     }
+                }
+                ToApp::PassForeground { pid } => {
+                    *self.passed_to.lock().unwrap() = Some(*pid);
+                    return Ok(());
                 }
                 ToApp::InputIdle { id } => FromApp::Idle {
                     id: *id,
@@ -431,6 +465,7 @@ mod tests {
             wm: Arc::downgrade(&wm),
             window: w,
             steps: Mutex::new(Vec::new()),
+            passed_to: Mutex::new(None),
         });
         wm.connect(w, app.clone()).unwrap();
         let own = crate::sys::TestWindow::new().unwrap();
@@ -464,6 +499,8 @@ mod tests {
         assert_eq!(app.steps.lock().unwrap().len(), 1);
 
         assert!(wm.app_input_idle(w).unwrap());
+        wm.pass_foreground(w);
+        assert_eq!(*app.passed_to.lock().unwrap(), Some(me));
         let img = wm.app_capture_minimized(w).unwrap();
         assert_eq!((img.width, img.height), (2, 1));
         assert_eq!(img.bgra, PICTURE);

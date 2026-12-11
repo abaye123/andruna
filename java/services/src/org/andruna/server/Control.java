@@ -31,12 +31,21 @@ import java.util.Map;
  * task-config &lt;package&gt; &lt;changes&gt; &lt;configuration...&gt; | none
  * window-state &lt;package&gt; &lt;task&gt; focused|visible|minimized
  * close-request &lt;package&gt; &lt;task&gt;
+ * start-activity &lt;package&gt; &lt;activity|-&gt; user
+ * notification-click &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * start-failed &lt;package&gt; &lt;reason...&gt;
  * window-opened &lt;package&gt; &lt;pid&gt; &lt;activity|-&gt;
  * package-changed &lt;package&gt;
  * </pre>
+ *
+ * <p>{@code start-activity}: the user started a package that runs, whose
+ * window sysd brought forward. {@code notification-click}: the user clicked
+ * a notification; its content intent says what starts. The system server
+ * asks for windows with {@code focus <package> <task>} (bring it forward)
+ * and {@code start <package> <activity>} (start the process, for
+ * activities that wait for it).
  *
  * <p>{@code process-exit}: an app process ended. {@code seq} is its
  * {@code launch}'s; the code, the causes and the text are those of sysd's
@@ -337,6 +346,9 @@ public final class Control {
 
         /** The user closed the package's task window. */
         default void onCloseRequest(String packageName) {}
+
+        /** The user started a running package; {@code activity} may be null. */
+        default void onStartActivity(String packageName, String activity) {}
     }
 
     /** Drops what a service holds for a package (its data was cleared, or it was removed). */
@@ -568,6 +580,13 @@ public final class Control {
         return true;
     }
 
+    private volatile Links mLinks;
+
+    /** Who opens the links of {@code open-link} lines (ADR 0199). */
+    void setLinks(Links links) {
+        mLinks = links;
+    }
+
     /** Forgets the installer choice and signers of an uninstalled package. */
     Map<String, Integer> forgetInstaller(String packageName) {
         boolean had = mInstallerSources.forgetPackage(packageName);
@@ -745,7 +764,49 @@ public final class Control {
             }
             return true;
         }
+        if (w.length > 0 && w[0].equals("start-activity")) {
+            if (w.length != 4 || !w[3].equals("user")) {
+                return false;
+            }
+            for (TaskListener l : listeners()) {
+                l.onStartActivity(w[1], w[2].equals("-") ? null : w[2]);
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("notification-click")) {
+            return applyNotificationClick(w);
+        }
         return applyLocked(w);
+    }
+
+    /** Hears which notification the user clicked. */
+    interface ClickListener {
+        void clicked(String packageName, int id, String tag);
+    }
+
+    private volatile ClickListener mClicks;
+
+    void setClickListener(ClickListener l) {
+        mClicks = l;
+    }
+
+    private boolean applyNotificationClick(String[] w) {
+        ClickListener l = mClicks;
+        if (w.length != 4 || l == null) {
+            return false;
+        }
+        int id;
+        String tag;
+        try {
+            id = Integer.parseInt(w[2]);
+            tag = w[3].equals("-") ? null : new String(
+                    java.util.HexFormat.of().parseHex(w[3]), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        // Not on this thread: what starts may ask sysd, whose lines it reads.
+        new Thread(() -> l.clicked(w[1], id, tag), "andruna-notification-click").start();
+        return true;
     }
 
     private boolean applyWindowState(String[] w) {
@@ -924,6 +985,28 @@ public final class Control {
                         Slog.w(TAG, "cannot open the broker channel", e);
                         reply("broker failed " + e.getMessage());
                     }
+                    return true;
+                }
+                case "open-link": {
+                    // Its own thread: the app's process may have to bind first.
+                    final Links links = mLinks;
+                    if (w.length != 4 || links == null) {
+                        return false;
+                    }
+                    final String seq = w[1];
+                    final List<String> pkgs = List.of(w[2].split(","));
+                    final String uri = w[3];
+                    new Thread(() -> {
+                        String answer;
+                        try {
+                            answer = links.open(pkgs, uri);
+                        } catch (RuntimeException e) {
+                            // Without its message, which may have the URI.
+                            Slog.w(TAG, "open-link: " + e.getClass().getName());
+                            answer = "none";
+                        }
+                        reply("link " + seq + " " + answer);
+                    }, "andruna-link").start();
                     return true;
                 }
                 case "dump-views": {
@@ -1105,7 +1188,9 @@ public final class Control {
                 String line;
                 while ((line = r.readLine()) != null) {
                     if (!line.isEmpty() && !apply(line)) {
-                        Slog.w(TAG, "control line not understood: " + line);
+                        // Only its kind: a line may hold a link with a sign-in code.
+                        Slog.w(TAG, "control line not understood: "
+                                + line.trim().split(" ", 2)[0]);
                     }
                 }
             } catch (Exception e) {

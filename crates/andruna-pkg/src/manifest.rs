@@ -27,7 +27,10 @@ pub mod attr {
     pub const ROUND_ICON: u32 = 0x0101_052c;
     pub const VERSION_CODE_MAJOR: u32 = 0x0101_0576;
     pub const THEME: u32 = 0x0101_0000;
+    pub const PROTECTION_LEVEL: u32 = 0x0101_0009;
+    pub const KNOWN_CERTS: u32 = 0x0101_062a;
     pub const VALUE: u32 = 0x0101_0024;
+    pub const SCHEME: u32 = 0x0101_0027;
     pub const IS_SPLIT_REQUIRED: u32 = 0x0101_0591;
     pub const REQUIRED_SPLIT_TYPES: u32 = 0x0101_064e;
     pub const SPLIT_TYPES: u32 = 0x0101_064f;
@@ -38,6 +41,9 @@ pub mod attr {
 pub const META_SPLITS_REQUIRED: &str = "com.android.vending.splits.required";
 
 pub const ACTION_MAIN: &str = "android.intent.action.MAIN";
+pub const ACTION_VIEW: &str = "android.intent.action.VIEW";
+pub const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
+pub const CATEGORY_DEFAULT: &str = "android.intent.category.DEFAULT";
 pub const CATEGORY_LAUNCHER: &str = "android.intent.category.LAUNCHER";
 
 /// A string attribute that may be a literal or a resource reference.
@@ -52,9 +58,12 @@ pub enum ResString {
 pub struct IntentFilter {
     pub actions: Vec<String>,
     pub categories: Vec<String>,
-    /// `scheme://host` pairs and MIME types, kept for later file and link
-    /// association (D-17).
+    /// The literal `android:scheme` values ([`crate::links`]).
     pub schemes: Vec<String>,
+    /// `android:scheme` values that are string resources.
+    #[serde(default)]
+    pub scheme_refs: Vec<u32>,
+    /// MIME types, kept for later file association (D-17).
     pub mime_types: Vec<String>,
 }
 
@@ -95,6 +104,17 @@ pub struct Permission {
     pub max_sdk: Option<u32>,
 }
 
+/// A permission the package declares.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionDeclaration {
+    pub name: String,
+    /// `android:protectionLevel` (default `normal`, 0).
+    pub level: u32,
+    /// `android:knownCerts`: one digest, or a string (array) resource
+    /// ([`crate::apk::declared_permissions`] reads it).
+    pub known_certs: Option<ResString>,
+}
+
 /// The parts of the manifest an installer uses.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -130,6 +150,9 @@ pub struct Manifest {
     pub extract_native_libs: bool,
     pub activities: Vec<Activity>,
     pub permissions: Vec<Permission>,
+    /// The `<permission>` elements.
+    #[serde(default)]
+    pub declared: Vec<PermissionDeclaration>,
     /// The `<uses-library>` names of `<application>`, required or not
     /// (`android:required="false"`), in manifest order.
     pub uses_libraries: Vec<String>,
@@ -231,13 +254,15 @@ fn filter(f: &Element) -> IntentFilter {
             ("action", Some(n)) => out.actions.push(n),
             ("category", Some(n)) => out.categories.push(n),
             ("data", _) => {
-                if let Some(s) = c
+                match c
                     .attrs
                     .iter()
                     .find(|a| a.name == "scheme")
-                    .and_then(|a| a.value.as_str())
+                    .map(|a| &a.value)
                 {
-                    out.schemes.push(s.to_string());
+                    Some(Value::String(s)) => out.schemes.push(s.to_string()),
+                    Some(Value::Reference(r)) => out.scheme_refs.push(*r),
+                    _ => {}
                 }
                 if let Some(m) = c
                     .attrs
@@ -295,6 +320,7 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
         extract_native_libs: true,
         activities: Vec::new(),
         permissions: Vec::new(),
+        declared: Vec::new(),
         uses_libraries: Vec::new(),
     };
     let mut target = None;
@@ -313,6 +339,15 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
                     if !m.permissions.iter().any(|p| p.name == name) {
                         m.permissions.push(Permission { name, max_sdk });
                     }
+                }
+            }
+            "permission" => {
+                if let Some(name) = str_attr(c, attr::NAME, "name") {
+                    m.declared.push(PermissionDeclaration {
+                        name,
+                        level: int_attr(c, attr::PROTECTION_LEVEL, "protectionLevel").unwrap_or(0),
+                        known_certs: res_string(c, attr::KNOWN_CERTS, "knownCerts"),
+                    });
                 }
             }
             "application" => {

@@ -3,7 +3,7 @@
 The tiny executable behind Start menu shortcuts and notification clicks:
 
 ```
-andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] <package>[/<activity>]
+andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] [--notification <id>[:<tag hex>]] <package>[/<activity>]
 ```
 
 - `<package>` starts the package's launcher activity, or brings its window
@@ -12,6 +12,10 @@ andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] <package>[/<acti
   Android's component name form: `com.example.app/.SettingsActivity` or
   `com.example.app/com.example.app.SettingsActivity`. Packages with several
   launcher activities get one shortcut per activity.
+
+- `--notification` says the user clicked that notification of the package
+  (`ClickNotification`): its content intent is sent. When no sysd runs, the
+  notification's intent is gone and the app is opened.
 
 Steps:
 
@@ -49,6 +53,19 @@ What a package's entry in Windows "Installed apps" runs
 `UninstallPackage`. `--quiet` asks nothing and removes the data unless
 `--keep-data` is given. A running app is closed first, as Android does; if
 it does not close, nothing is removed and the user is asked to try again.
+
+## Links
+
+```
+andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] --view <uri>
+```
+
+What Windows runs for a link of an app's own URI scheme
+([ADR 0199](../../docs/decisions/0199-links-from-windows-open-the-app.md)):
+sends `OpenLink`, and sysd gives the link to the app. When several apps take
+it, the user chooses one (`--quiet`: exit code 3). The link comes from
+outside: `--view` is the last option, exactly one argument follows it, and
+it is never read as an option, logged or shown.
 
 ## Shortcuts
 

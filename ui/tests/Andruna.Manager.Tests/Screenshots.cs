@@ -115,17 +115,19 @@ public class Screenshots
             SysdWire.Kind.InspectPackage when req.Paths is [var p] && p == bigApk => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
                 "org.example.travel", 1207, "12.0.7", req.Locale?.StartsWith("he", StringComparison.Ordinal) == true ? "מסלולי טיול" : "Trip Planner", 26, 35,
                 "7c1e9b04d2a65f38e0b7c9a1d4f2e6b80a3c5d7e9f1b2c4d6e8fa0b1c3d5e7f9", 3,
-                manyPermissions, [], string.Empty, 0, travelIcon)), id),
+                manyPermissions, [], string.Empty, 0, travelIcon, ["org.example.travel", "fb1234567890"])), id),
             SysdWire.Kind.ListPackageInfo => TestWire.Encode(new SysdResponse.PackageInfos(apps.Select(a => Info(a, req.Locale ?? "en")).OrderBy(i => i.Package).ToList()), id),
             SysdWire.Kind.InspectPackage when req.Paths is [var p] && p == apk => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
                 "org.example.transit", 412, "5.0.3", req.Locale?.StartsWith("he", StringComparison.Ordinal) == true ? "תחבורה ציבורית" : "Transit", 26, 35,
                 "3f9a1c0e5b7d2a4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5", 3,
                 ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.POST_NOTIFICATIONS", "android.permission.ACCESS_NETWORK_STATE", "org.example.transit.permission.C2D_MESSAGE"],
-                [], string.Empty, 0, transitIcon)), id),
+                [], string.Empty, 0, transitIcon, ["org.example.transit"])), id),
             SysdWire.Kind.InspectPackage => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
                 "com.example.notes", 30, "3.2.1", "Notes", 24, 35, "ab", 2,
                 ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.READ_MEDIA_IMAGES", "android.permission.POST_NOTIFICATIONS", "android.permission.VIBRATE"],
                 [], string.Empty, 30, string.Empty)), id),
+            SysdWire.Kind.GetAppLinks => TestWire.Encode(new SysdResponse.AppLinks(new AppLinksInfo(LinkChoice.On, [
+                new("com.example.notes", LinkState.Registered), new("notes", LinkState.Taken)])), id),
             SysdWire.Kind.WaitEvents when req.After == ulong.MaxValue => TestWire.Encode(new SysdResponse.Events(new SysdEventBatch(7, 3, false, [])), id),
             SysdWire.Kind.WaitEvents when req.Epoch == 7 && req.After == 3 && Interlocked.Exchange(ref crashSent, 1) == 0 => TestWire.Encode(new SysdResponse.Events(new SysdEventBatch(7, 4, false, [
                 new SysdEvent.AppCrashed(4, 1_795_000_000_000, "com.example.notes", 8812, 0xC0000005, string.Empty)])), id),
