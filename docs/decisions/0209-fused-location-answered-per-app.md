@@ -1,6 +1,8 @@
 # 0209 - Fused location answered by Andruna, per app
 
-**Status:** proposed, 2026-12-11. Nothing of this is built.
+**Status:** accepted, 2026-12-11, with the three recommendations below
+(Decisions of 2026-12-11). Stage 1 is built (2026-12-12); stages 2 to 4 are
+not started, except the part of stage 4 that stage 1 needs.
 
 ## Context
 Many apps ask Google Play services for the location, so microG
@@ -40,17 +42,28 @@ a running app, except where stated.
 - Guest test `microg_app.rs`: an app got a place chosen for all apps through
   a freshly started microG, and did not get one chosen for it alone.
 
-### Assumed
+### Checked first in stage 1
 - Google's client library inside apps binds and calls as microG's client code
-  does. The guest test uses microG's client, not Google's.
-- It does not mind that the service's binder is a local object. Stage 1
-  checks both first.
+  does, and it accepts a local binder for the service. Checked on
+  2026-12-12 with the official release of a third-party open source app
+  built with Google's client library (its Play services flavor), run by
+  hand without a window on the maintainer's PC: the library bound the
+  action below with the package `com.google.android.gms`, gave the connect
+  call a local callbacks object, and then called flush (67), callback
+  updates (88, 89), the current location (92, it read the cancel token
+  from the reply) and removeGeofences (98) on the wrapper. With stage 1 the
+  same app's requests reached sysd in its own name.
+- Google's library is under the Android SDK License, which allows it only in
+  apps for compatible Android and forbids redistribution. So no test app is
+  built with it, nothing containing it is in the repository, and CI does not
+  run it: the guest tests use microG's client classes, which make the same
+  calls. The hand check above is repeated when the pin of microG changes.
 
-## Decision (proposed)
+## Decision
 
 ### Where the request is taken over
 In the app's own process, in Andruna's `framework.jar`. The app binds
-`com.google.android.gms.location.internal.GoogleLocationManagerService.START`
+`com.google.android.location.internal.GoogleLocationManagerService.START`
 in `com.google.android.gms`, and microG is bound as today. Before the app's
 `ServiceConnection` gets the binder, the framework wraps it, only for this
 action and only when the package is the genuine microG of
@@ -81,7 +94,40 @@ rule and no new trust.
 
 Andruna never reports success for a request it did not register. An error
 from `LocationManager` becomes the documented status code, a missing
-permission a `SecurityException`.
+permission a `SecurityException`. A call the wrapper cannot read (another
+parcel version, a field missing) and a removal of a request it does not hold
+go to microG as they came, so a request added on one side and removed on the
+other still ends.
+
+### As built in stage 1
+- `ContextImpl.bindServiceCommon` notes a bind of the action in
+  `com.google.android.gms` on its `ServiceDispatcher`, unless the app is
+  microG itself; `ServiceDispatcher.doConnected` asks
+  `android.app.AndrunaFusedLocation` for the binder to hand on. Only
+  microG's component `org.microg.gms.location.manager.GoogleLocationManagerService`
+  in a package that presents Google's certificate (which the system server
+  does only for the genuine microG) is wrapped. Every failure in the wrapper
+  leaves microG's binder as it was.
+- One registry per process, keyed by the binder of the app's callback or
+  listener: several clients in one process have their own requests, a
+  second request for the same binder replaces the first, and each process of
+  an app has its own. When the process ends, `LocationManager` drops its
+  registrations as for any app; unbind and rebind give a new wrapper of the
+  same registry.
+- `flushLocations` is answered at once: positions are delivered as they
+  come, there is no batch.
+- `PendingIntent` forms (types 3, and `updateLocationRequest` with one) and
+  every other call go to microG.
+- The request's granularity is not passed on: an app that holds the precise
+  location and asks for coarse granularity gets the precise position
+  (quality debt).
+
+## Decisions of 2026-12-11
+1. Build it, for every app, without a setting.
+2. Geofencing and activity recognition answer with the documented error, in
+   stage 2.
+3. Updates by `PendingIntent` of an app not in use follow the rule of direct
+   requests, with no background location grant, in stage 3.
 
 ### Finding it, and identity
 Apps find nothing new. The package, its certificate, its version and the
@@ -106,11 +152,12 @@ see that it is local; we do not hide that.
 ### License
 The interface (names, transaction numbers, parcel layouts) is written from
 microG's published source, `play-services-location` and
-`play-services-basement` of the pinned tag, Apache-2.0 (the files we read
-carry that SPDX header), and recorded in `THIRD_PARTY_NOTICES`. Each file's
-header is checked when it is used. Behavior comes from Google's public API
-reference. Google's client library is not decompiled or copied; it is used
-only as a black box in a test.
+`play-services-basement` of the pinned tag, Apache-2.0 (the repository's
+license; most of the files read also carry that SPDX header, the others are
+listed as such), and recorded in `THIRD_PARTY_NOTICES` file by file.
+Behavior comes from Google's public API reference. Google's client library
+is not decompiled or copied; it is used only as a black box, inside a
+third-party app's official release, in a check by hand.
 
 ## Stages
 Sizes are estimates of agent work, including tests and a farm run.
@@ -122,13 +169,22 @@ Sizes are estimates of agent work, including tests and a farm run.
    them after the process ended, with the extras the client library reads.
 4. **Clean-up** (1 day): the picker's notice and the uses sysd remembered
    apply only to what still goes through microG; policy, docs and quality
-   debt are updated.
+   debt are updated. Done with stage 1 as far as stage 1 needs it: what
+   Andruna answers is a direct use, the picker's text names only the
+   updates microG delivers itself, and the microG uses remembered before
+   stage 1 are forgotten once (`location-uses.tsv` got a version line).
 
 **Tests:** host tests of every parcel read and written, against microG's own
 classes; `microg_app.rs` with two apps at once, each with its own place, one
 with approximate location, one without permission; the indicator on each;
 removal and process end; an app built with Google's client library; the app
-sweep.
+sweep. As built: `tests/framework/src/FusedLocationParcels.java` runs in the
+guest with microG's pinned APK on its class path
+(`crates/andruna-app/tests/run.rs`); `microg_app.rs` runs two apps at once
+(precise and approximate, each with its own place, continuous updates
+without a GNSS device, sysd's use and indicator events of each, none after
+their end) and then one without permission. The app built with Google's
+library is the hand check above, not CI.
 
 **Risks:** a client library version with other transactions or parcel
 versions (unknown ones go to microG, so such an app is no worse off than
@@ -136,18 +192,6 @@ today); a request split between both sides, when it is added here and removed
 there (the wrapper keeps its own list); an update of microG that changes the
 interface (the host test fails with the new pin); microG's own map layer may
 get the location another way (not examined).
-
-## Questions for the maintainer
-1. **Build it, for every app?** Recommended: yes, on for all apps without a
-   setting, stage 1 first.
-2. **Geofencing and activity recognition: leave microG's answers, or answer
-   that they are unavailable?** Recommended: answer with the documented error
-   (`GEOFENCE_NOT_AVAILABLE`, or a failed status), in stage 2. This goes
-   beyond location, but today apps wait forever or are told a success that is
-   not true.
-3. **Updates by `PendingIntent` when the app is not in use?** Recommended: the
-   same rule as for an app that asks Andruna itself, with no background
-   location grant.
 
 ## Consequences
 - Each app gets its own place, accuracy and indicator, and Windows' position

@@ -1,0 +1,1179 @@
+Fused location: the location requests apps send to Google Play services
+(microG) are answered by Android's location service, in the app's process.
+
+Under ANDRUNA (docs/decisions/0209, stage 1) a bind of
+com.google.android.location.internal.GoogleLocationManagerService.START in
+com.google.android.gms, whose service is the genuine microG's location
+service, gives the app a local wrapper (android.app.AndrunaFusedLocation).
+The wrapper passes every transaction it does not answer to microG
+unchanged. It answers the last location, the current location, updates to
+a listener or a callback and their removal, the availability and flush
+with LocationManager, as the app itself; the system server and sysd decide
+the permission, approximate location, a chosen place and the indicator as
+for any direct request. Requests with a PendingIntent and everything else
+stay microG's; a request the wrapper cannot read goes to microG as it
+came. The transaction numbers and parcel layouts follow microG's
+published interface definitions (Apache-2.0). The new classes are hidden.
+
+--- a/core/java/android/app/ContextImpl.java
++++ b/core/java/android/app/ContextImpl.java
+@@ -2305,6 +2305,8 @@
+                 flags |= BIND_WAIVE_PRIORITY;
+             }
+             service.prepareToLeaveProcess(this);
++            // ANDRUNA (docs/decisions/0209): Google's location service.
++            LoadedApk.noteBind(sd, service);
+             int res = ActivityManager.getService().bindServiceInstance(
+                     mMainThread.getApplicationThread(), getActivityToken(), service,
+                     service.resolveTypeIfNeeded(getContentResolver()),
+--- a/core/java/android/app/LoadedApk.java
++++ b/core/java/android/app/LoadedApk.java
+@@ -2257,6 +2257,17 @@
+         }
+     }
+ 
++    /** ANDRUNA: notes a bind of Google's location service before it connects. */
++    static void noteBind(IServiceConnection c, Intent service) {
++        if (c instanceof ServiceDispatcher.InnerConnection
++                && AndrunaFusedLocation.isLocationBind(service)) {
++            ServiceDispatcher sd = ((ServiceDispatcher.InnerConnection) c).mDispatcher.get();
++            if (sd != null) {
++                sd.mFusedLocation = true;
++            }
++        }
++    }
++
+     static final class ServiceDispatcher {
+         private final ServiceDispatcher.InnerConnection mIServiceConnection;
+         @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
+@@ -2271,6 +2282,9 @@
+         private RuntimeException mUnbindLocation;
+ 
+         private boolean mForgotten;
++
++        /** ANDRUNA: bound for Google's location service (AndrunaFusedLocation). */
++        volatile boolean mFusedLocation;
+ 
+         private static class ConnectionInfo {
+             IBinder binder;
+@@ -2450,6 +2464,11 @@
+             } else {
+                 // If there is a new viable service, it is now connected.
+                 if (service != null) {
++                    if (mFusedLocation) {
++                        // ANDRUNA (docs/decisions/0209): the app's location
++                        // requests are answered by Android's own service.
++                        service = AndrunaFusedLocation.wrap(mContext, name, service);
++                    }
+                     mConnection.onServiceConnected(name, service, session);
+                 } else {
+                     // The binding machinery worked, but the remote returned null from onBind().
+--- /dev/null
++++ b/core/java/android/app/AndrunaFusedLocation.java
+@@ -0,0 +1,872 @@
++package android.app;
++
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageInfo;
++import android.content.pm.PackageManager;
++import android.content.pm.Signature;
++import android.location.Location;
++import android.location.LocationListener;
++import android.location.LocationManager;
++import android.location.LocationRequest;
++import android.os.Binder;
++import android.os.CancellationSignal;
++import android.os.Handler;
++import android.os.HandlerExecutor;
++import android.os.HandlerThread;
++import android.os.IBinder;
++import android.os.Parcel;
++import android.os.RemoteException;
++import android.os.SystemClock;
++import android.util.Log;
++
++import java.security.MessageDigest;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.WeakHashMap;
++
++/**
++ * Location requests that apps send to Google Play services (microG), answered
++ * by Android's location service in the app's own process, as if the app had
++ * asked it itself (docs/decisions/0209, stage 1). The permission, approximate
++ * location, a place the user chose and the location indicator are then
++ * decided by the system server and sysd as for any direct request; nothing
++ * here is trusted for them.
++ *
++ * <p>Only a bind of {@link #ACTION} in {@link #GMS} whose service is microG's
++ * location service and whose package presents Google's certificate (which
++ * the system server does only for the genuine microG, docs/decisions/0179)
++ * is wrapped. The wrapper passes every transaction it does not answer to
++ * microG unchanged, from this process: the connect call
++ * (IGmsServiceBroker.getService) with its callbacks object replaced, so that
++ * the location service it returns can be wrapped too. Requests with a
++ * PendingIntent, geofencing, activity recognition, the settings check and
++ * everything else stay microG's. A request this class cannot read goes to
++ * microG as it came.
++ *
++ * <p>The transaction numbers and parcel layouts follow microG's published
++ * interface definitions (Apache-2.0, THIRD_PARTY_NOTICES).
++ *
++ * @hide
++ */
++public final class AndrunaFusedLocation {
++    private static final String TAG = "AndrunaFusedLocation";
++    static final String GMS = "com.google.android.gms";
++    static final String ACTION =
++            "com.google.android.location.internal.GoogleLocationManagerService.START";
++    private static final String SERVICE =
++            "org.microg.gms.location.manager.GoogleLocationManagerService";
++    /** SHA-256 of Google's public certificate that microG is presented with. */
++    private static final String GOOGLE_CERT =
++            "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83";
++
++    static final String BROKER = "com.google.android.gms.common.internal.IGmsServiceBroker";
++    static final String CALLBACKS = "com.google.android.gms.common.internal.IGmsCallbacks";
++    static final String LOCATION =
++            "com.google.android.gms.location.internal.IGoogleLocationManagerService";
++    static final String LOCATION_CALLBACK = "com.google.android.gms.location.ILocationCallback";
++    static final String LOCATION_LISTENER = "com.google.android.gms.location.ILocationListener";
++    static final String STATUS_CALLBACK =
++            "com.google.android.gms.location.internal.ILocationStatusCallback";
++    static final String AVAILABILITY_CALLBACK =
++            "com.google.android.gms.location.internal.ILocationAvailabilityStatusCallback";
++    static final String RESULT_CALLBACK = "com.google.android.gms.common.api.internal.IStatusCallback";
++    static final String FUSED_CALLBACK =
++            "com.google.android.gms.location.internal.IFusedLocationProviderCallback";
++    static final String CANCEL_TOKEN = "com.google.android.gms.common.internal.ICancelToken";
++
++    // IGmsServiceBroker.getService and IGmsCallbacks.onPostInitComplete(WithConnectionInfo).
++    static final int GET_SERVICE = 46;
++    static final int POST_INIT = 1;
++    static final int POST_INIT_INFO = 3;
++
++    // IGoogleLocationManagerService (the AIDL id plus one).
++    static final int GET_LAST_LOCATION = 7;
++    static final int REQUEST_WITH_LISTENER = 8;
++    static final int REMOVE_WITH_LISTENER = 10;
++    static final int REQUEST_WITH_PACKAGE = 20;
++    static final int GET_LAST_LOCATION_WITH_PACKAGE = 21;
++    static final int AVAILABILITY_WITH_PACKAGE = 34;
++    static final int REQUEST_INTERNAL_WITH_LISTENER = 52;
++    static final int UPDATE_LOCATION_REQUEST = 59;
++    static final int FLUSH = 67;
++    static final int GET_LAST_LOCATION_WITH = 80;
++    static final int GET_LAST_LOCATION_WITH_REQUEST = 82;
++    static final int GET_CURRENT_LOCATION = 87;
++    static final int REQUEST_WITH_RECEIVER = 88;
++    static final int REMOVE_WITH_RECEIVER = 89;
++    static final int GET_LAST_LOCATION_WITH_RECEIVER = 90;
++    static final int AVAILABILITY_WITH_RECEIVER = 91;
++    static final int GET_CURRENT_LOCATION_WITH_RECEIVER = 92;
++
++    // LocationReceiver types.
++    static final int TYPE_LISTENER = 1;
++    static final int TYPE_CALLBACK = 2;
++    static final int TYPE_STATUS_CALLBACK = 4;
++    static final int TYPE_AVAILABILITY_CALLBACK = 5;
++
++    // CommonStatusCodes.
++    static final int SUCCESS = 0;
++    static final int ERROR = 13;
++    static final int CANCELED = 16;
++
++    private static final WeakHashMap<IBinder, IBinder> sBrokers = new WeakHashMap<>();
++    private static Boolean sGenuine;
++
++    private AndrunaFusedLocation() {
++    }
++
++    /** Whether `service` is a bind of Google's location service by an app other than microG. */
++    public static boolean isLocationBind(Intent service) {
++        if (!ACTION.equals(service.getAction())) {
++            return false;
++        }
++        String target = service.getPackage() != null ? service.getPackage()
++                : service.getComponent() != null ? service.getComponent().getPackageName() : null;
++        return GMS.equals(target) && !GMS.equals(ActivityThread.currentPackageName());
++    }
++
++    /**
++     * The binder to give the app for `service` of `name`: a wrapper when it
++     * is the genuine microG's location service, else `service` unchanged.
++     */
++    public static IBinder wrap(Context context, ComponentName name, IBinder service) {
++        try {
++            if (!GMS.equals(name.getPackageName()) || !SERVICE.equals(name.getClassName())
++                    || !genuine(context)) {
++                return service;
++            }
++            synchronized (sBrokers) {
++                IBinder b = sBrokers.get(service);
++                if (b == null) {
++                    b = new Broker(context.getApplicationContext(), service);
++                    sBrokers.put(service, b);
++                }
++                return b;
++            }
++        } catch (Throwable t) {
++            Log.w(TAG, "microG's location service is used as it is", t);
++            return service;
++        }
++    }
++
++    private static synchronized boolean genuine(Context context) {
++        if (sGenuine == null) {
++            boolean g = false;
++            try {
++                PackageInfo pi = context.getPackageManager().getPackageInfo(GMS,
++                        PackageManager.GET_SIGNING_CERTIFICATES);
++                if (pi.signingInfo != null && !pi.signingInfo.hasMultipleSigners()) {
++                    for (Signature s : pi.signingInfo.getApkContentsSigners()) {
++                        g |= GOOGLE_CERT.equals(sha256(s.toByteArray()));
++                    }
++                }
++            } catch (PackageManager.NameNotFoundException e) {
++                // Not visible to this app: microG answers, as before.
++            } catch (Exception e) {
++                Log.w(TAG, "microG's certificate was not read", e);
++            }
++            sGenuine = g;
++        }
++        return sGenuine;
++    }
++
++    private static String sha256(byte[] b) throws Exception {
++        StringBuilder sb = new StringBuilder();
++        for (byte x : MessageDigest.getInstance("SHA-256").digest(b)) {
++            sb.append(String.format("%02x", x & 0xff));
++        }
++        return sb.toString();
++    }
++
++    /** A local binder that passes every transaction on to `remote`, as it came. */
++    static class Through extends Binder {
++        final IBinder mRemote;
++
++        Through(IBinder remote) {
++            mRemote = remote;
++        }
++
++        @Override
++        public String getInterfaceDescriptor() {
++            try {
++                return mRemote.getInterfaceDescriptor();
++            } catch (RemoteException e) {
++                return null;
++            }
++        }
++
++        @Override
++        public boolean pingBinder() {
++            return mRemote.pingBinder();
++        }
++
++        @Override
++        public boolean isBinderAlive() {
++            return mRemote.isBinderAlive();
++        }
++
++        @Override
++        public void linkToDeath(DeathRecipient recipient, int flags) {
++            try {
++                mRemote.linkToDeath(recipient, flags);
++            } catch (RemoteException e) {
++                recipient.binderDied(this);
++            }
++        }
++
++        @Override
++        public boolean unlinkToDeath(DeathRecipient recipient, int flags) {
++            return mRemote.unlinkToDeath(recipient, flags);
++        }
++
++        @Override
++        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
++                throws RemoteException {
++            data.setDataPosition(0);
++            return mRemote.transact(code, data, reply, flags);
++        }
++    }
++
++    /** microG's broker: the connect call gets callbacks that wrap the service it returns. */
++    static final class Broker extends Through {
++        private final Context mContext;
++
++        Broker(Context context, IBinder remote) {
++            super(remote);
++            mContext = context;
++        }
++
++        @Override
++        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
++                throws RemoteException {
++            if (code != GET_SERVICE) {
++                return super.onTransact(code, data, reply, flags);
++            }
++            Parcel out = Parcel.obtain();
++            try {
++                IBinder callbacks;
++                int rest;
++                try {
++                    data.enforceInterface(BROKER);
++                    callbacks = data.readStrongBinder();
++                    rest = data.dataPosition();
++                } catch (RuntimeException e) {
++                    return super.onTransact(code, data, reply, flags);
++                }
++                if (callbacks == null) {
++                    return super.onTransact(code, data, reply, flags);
++                }
++                out.writeInterfaceToken(BROKER);
++                out.writeStrongBinder(new Callbacks(mContext, callbacks));
++                out.appendFrom(data, rest, data.dataSize() - rest);
++                return mRemote.transact(code, out, reply, flags);
++            } finally {
++                out.recycle();
++            }
++        }
++    }
++
++    /** The app's callbacks of a connect call: the location service in them is wrapped. */
++    static final class Callbacks extends Through {
++        private final Context mContext;
++
++        Callbacks(Context context, IBinder remote) {
++            super(remote);
++            mContext = context;
++        }
++
++        @Override
++        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
++                throws RemoteException {
++            if (code != POST_INIT && code != POST_INIT_INFO) {
++                return super.onTransact(code, data, reply, flags);
++            }
++            Parcel out = Parcel.obtain();
++            try {
++                int status;
++                IBinder service;
++                int rest;
++                try {
++                    data.enforceInterface(CALLBACKS);
++                    status = data.readInt();
++                    service = data.readStrongBinder();
++                    rest = data.dataPosition();
++                } catch (RuntimeException e) {
++                    return super.onTransact(code, data, reply, flags);
++                }
++                if (service == null || !LOCATION.equals(service.getInterfaceDescriptor())) {
++                    return super.onTransact(code, data, reply, flags);
++                }
++                out.writeInterfaceToken(CALLBACKS);
++                out.writeInt(status);
++                out.writeStrongBinder(new Service(mContext, service));
++                out.appendFrom(data, rest, data.dataSize() - rest);
++                return mRemote.transact(code, out, reply, flags);
++            } finally {
++                out.recycle();
++            }
++        }
++    }
++
++    /** A request the wrapper did not read: it goes to microG as it came. */
++    static final class NotOurs extends Exception {
++        NotOurs(String why) {
++            super(why);
++        }
++    }
++
++    /** microG's location service, with the location calls answered here. */
++    static final class Service extends Through {
++        private final Context mContext;
++
++        Service(Context context, IBinder remote) {
++            super(remote);
++            mContext = context;
++        }
++
++        @Override
++        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
++                throws RemoteException {
++            try {
++                if (answer(code, data, reply)) {
++                    return true;
++                }
++            } catch (NotOurs e) {
++                Log.i(TAG, "transaction " + code + " goes to microG: " + e.getMessage());
++            } catch (SecurityException e) {
++                // As microG answers a caller without the location permission.
++                if (reply != null) {
++                    reply.setDataPosition(0);
++                    reply.setDataSize(0);
++                    reply.writeException(e);
++                }
++                return true;
++            } catch (RuntimeException e) {
++                Log.w(TAG, "transaction " + code + " goes to microG", e);
++            }
++            if (reply != null) {
++                reply.setDataPosition(0);
++                reply.setDataSize(0);
++            }
++            return super.onTransact(code, data, reply, flags);
++        }
++
++        /** Answers `code`; false when it is not a location call this class answers. */
++        private boolean answer(int code, Parcel data, Parcel reply)
++                throws NotOurs, RemoteException {
++            Requests r = Requests.get(mContext);
++            switch (code) {
++                case GET_LAST_LOCATION:
++                case GET_LAST_LOCATION_WITH_PACKAGE:
++                case GET_LAST_LOCATION_WITH: {
++                    data.enforceInterface(LOCATION);
++                    Location l = r.last(Long.MAX_VALUE);
++                    reply.writeNoException();
++                    writeArgument(reply, l);
++                    return true;
++                }
++                case GET_LAST_LOCATION_WITH_REQUEST:
++                case GET_LAST_LOCATION_WITH_RECEIVER: {
++                    data.enforceInterface(LOCATION);
++                    AndrunaSafeParcel req = object(data);
++                    IBinder callback = code == GET_LAST_LOCATION_WITH_REQUEST
++                            ? data.readStrongBinder()
++                            : receiver(object(data), TYPE_STATUS_CALLBACK);
++                    if (callback == null) {
++                        throw new NotOurs("no callback");
++                    }
++                    Location l = r.last(req.getLong(1, Long.MAX_VALUE));
++                    reply.writeNoException();
++                    r.post(() -> Requests.status(callback, SUCCESS, l));
++                    return true;
++                }
++                case GET_CURRENT_LOCATION:
++                case GET_CURRENT_LOCATION_WITH_RECEIVER: {
++                    data.enforceInterface(LOCATION);
++                    AndrunaSafeParcel req = object(data);
++                    IBinder callback = code == GET_CURRENT_LOCATION
++                            ? data.readStrongBinder()
++                            : receiver(object(data), TYPE_STATUS_CALLBACK);
++                    if (callback == null) {
++                        throw new NotOurs("no callback");
++                    }
++                    IBinder token = r.current(req.getLong(1, Long.MAX_VALUE),
++                            req.getInt(3, 102), req.getLong(4, Long.MAX_VALUE), callback);
++                    reply.writeNoException();
++                    reply.writeStrongBinder(token);
++                    return true;
++                }
++                case REQUEST_WITH_RECEIVER: {
++                    data.enforceInterface(LOCATION);
++                    AndrunaSafeParcel rec = object(data);
++                    AndrunaSafeParcel req = object(data);
++                    IBinder status = data.readStrongBinder();
++                    int type = rec.getInt(1, 0);
++                    if (type != TYPE_LISTENER && type != TYPE_CALLBACK) {
++                        throw new NotOurs("receiver type " + type);
++                    }
++                    IBinder to = rec.getBinder(3);
++                    if (to == null) {
++                        throw new NotOurs("no receiver");
++                    }
++                    r.add(rec.getBinder(2), to, type == TYPE_CALLBACK, req);
++                    reply.writeNoException();
++                    r.post(() -> Requests.result(status, SUCCESS));
++                    return true;
++                }
++                case REMOVE_WITH_RECEIVER: {
++                    data.enforceInterface(LOCATION);
++                    AndrunaSafeParcel rec = object(data);
++                    IBinder status = data.readStrongBinder();
++                    if (!r.remove(rec.getBinder(3))) {
++                        throw new NotOurs("not registered here");
++                    }
++                    reply.writeNoException();
++                    r.post(() -> Requests.result(status, SUCCESS));
++                    return true;
++                }
++                case REQUEST_WITH_LISTENER:
++                case REQUEST_WITH_PACKAGE: {
++                    data.enforceInterface(LOCATION);
++                    AndrunaSafeParcel req = object(data);
++                    IBinder listener = data.readStrongBinder();
++                    if (listener == null) {
++                        throw new NotOurs("no listener");
++                    }
++                    r.add(null, listener, false, req);
++                    reply.writeNoException();
++                    return true;
++                }
++                case REQUEST_INTERNAL_WITH_LISTENER: {
++                    data.enforceInterface(LOCATION);
++                    AndrunaSafeParcel internal = object(data);
++                    IBinder listener = data.readStrongBinder();
++                    AndrunaSafeParcel req = internal.getObject(1);
++                    if (listener == null || req == null) {
++                        throw new NotOurs("no listener or request");
++                    }
++                    r.add(null, listener, false, req);
++                    reply.writeNoException();
++                    return true;
++                }
++                case REMOVE_WITH_LISTENER: {
++                    data.enforceInterface(LOCATION);
++                    if (!r.remove(data.readStrongBinder())) {
++                        throw new NotOurs("not registered here");
++                    }
++                    reply.writeNoException();
++                    return true;
++                }
++                case UPDATE_LOCATION_REQUEST: {
++                    data.enforceInterface(LOCATION);
++                    AndrunaSafeParcel u = object(data);
++                    if (u.fieldSize(4) > 0) {
++                        throw new NotOurs("a pending intent");
++                    }
++                    IBinder listener = u.getBinder(3);
++                    IBinder callback = u.getBinder(5);
++                    IBinder to = callback != null ? callback : listener;
++                    IBinder result = u.getBinder(6);
++                    int op = u.getInt(1, 0);
++                    if (to == null) {
++                        throw new NotOurs("no receiver");
++                    }
++                    if (op == 1) {
++                        AndrunaSafeParcel internal = u.getObject(2);
++                        AndrunaSafeParcel req = internal == null ? null : internal.getObject(1);
++                        if (req == null) {
++                            throw new NotOurs("no request");
++                        }
++                        r.add(null, to, callback != null, req);
++                    } else if (op != 2 || !r.remove(to)) {
++                        throw new NotOurs("op " + op);
++                    }
++                    reply.writeNoException();
++                    r.post(() -> Requests.fused(result, SUCCESS));
++                    return true;
++                }
++                case AVAILABILITY_WITH_PACKAGE: {
++                    data.enforceInterface(LOCATION);
++                    r.checkPermission();
++                    boolean on = r.available();
++                    reply.writeNoException();
++                    reply.writeInt(1);
++                    AndrunaSafeParcel.writeLocationAvailability(reply, on,
++                            SystemClock.elapsedRealtimeNanos());
++                    return true;
++                }
++                case AVAILABILITY_WITH_RECEIVER: {
++                    data.enforceInterface(LOCATION);
++                    object(data);
++                    IBinder callback = receiver(object(data), TYPE_AVAILABILITY_CALLBACK);
++                    if (callback == null) {
++                        throw new NotOurs("no callback");
++                    }
++                    r.checkPermission();
++                    boolean on = r.available();
++                    reply.writeNoException();
++                    r.post(() -> Requests.availability(callback, on));
++                    return true;
++                }
++                case FLUSH: {
++                    data.enforceInterface(LOCATION);
++                    IBinder callback = data.readStrongBinder();
++                    r.checkPermission();
++                    reply.writeNoException();
++                    // Positions are delivered as they come: there is no batch.
++                    r.post(() -> Requests.fused(callback, SUCCESS));
++                    return true;
++                }
++                default:
++                    return false;
++            }
++        }
++
++        private static AndrunaSafeParcel object(Parcel data) throws NotOurs {
++            AndrunaSafeParcel o = AndrunaSafeParcel.readArgument(data);
++            if (o == null) {
++                throw new NotOurs("a null argument");
++            }
++            return o;
++        }
++
++        private static IBinder receiver(AndrunaSafeParcel rec, int type) throws NotOurs {
++            if (rec.getInt(1, 0) != type) {
++                throw new NotOurs("receiver type " + rec.getInt(1, 0));
++            }
++            return rec.getBinder(3);
++        }
++    }
++
++    static void writeArgument(Parcel p, Location l) {
++        if (l == null) {
++            p.writeInt(0);
++        } else {
++            p.writeInt(1);
++            l.writeToParcel(p, 0);
++        }
++    }
++
++    /** The app's fused location requests of this process, answered by Android's service. */
++    static final class Requests {
++        private static Requests sInstance;
++
++        private final LocationManager mManager;
++        private final Handler mHandler;
++        private final HandlerExecutor mExecutor;
++        private final Map<IBinder, Updates> mUpdates = new HashMap<>();
++
++        private Requests(Context context) {
++            mManager = context.getSystemService(LocationManager.class);
++            HandlerThread t = new HandlerThread("AndrunaFusedLocation");
++            t.start();
++            mHandler = new Handler(t.getLooper());
++            mExecutor = new HandlerExecutor(mHandler);
++        }
++
++        static synchronized Requests get(Context context) {
++            if (sInstance == null) {
++                sInstance = new Requests(context);
++            }
++            return sInstance;
++        }
++
++        void post(Runnable r) {
++            mHandler.post(r);
++        }
++
++        boolean available() {
++            return mManager.isProviderEnabled(LocationManager.FUSED_PROVIDER);
++        }
++
++        /** Throws SecurityException without a location permission, as microG does. */
++        void checkPermission() {
++            mManager.getLastKnownLocation(LocationManager.FUSED_PROVIDER);
++        }
++
++        Location last(long maxAgeMs) {
++            Location l = mManager.getLastKnownLocation(LocationManager.FUSED_PROVIDER);
++            if (l != null && maxAgeMs != Long.MAX_VALUE
++                    && SystemClock.elapsedRealtime() - l.getElapsedRealtimeMillis() > maxAgeMs) {
++                return null;
++            }
++            return l;
++        }
++
++        IBinder current(long maxAgeMs, int priority, long durationMs, IBinder callback) {
++            Location fresh = last(maxAgeMs == Long.MAX_VALUE ? 0 : maxAgeMs);
++            CancellationSignal cancel = new CancellationSignal();
++            boolean[] done = new boolean[1];
++            java.util.function.Consumer<Location> answer = l -> {
++                synchronized (done) {
++                    if (done[0]) {
++                        return;
++                    }
++                    done[0] = true;
++                }
++                status(callback, SUCCESS, l);
++            };
++            if (fresh != null && maxAgeMs != Long.MAX_VALUE) {
++                post(() -> answer.accept(fresh));
++            } else {
++                LocationRequest req = new LocationRequest.Builder(0)
++                        .setQuality(quality(priority))
++                        .setDurationMillis(durationMs > 0 ? durationMs : Long.MAX_VALUE)
++                        .build();
++                mManager.getCurrentLocation(LocationManager.FUSED_PROVIDER, req, cancel,
++                        mExecutor, answer);
++            }
++            return new Binder() {
++                @Override
++                protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
++                    if (code != 1) {
++                        return false;
++                    }
++                    data.enforceInterface(CANCEL_TOKEN);
++                    cancel.cancel();
++                    synchronized (done) {
++                        if (!done[0]) {
++                            done[0] = true;
++                            post(() -> statusCode(callback, CANCELED, null));
++                        }
++                    }
++                    if (reply != null) {
++                        reply.writeNoException();
++                    }
++                    return true;
++                }
++
++                @Override
++                public String getInterfaceDescriptor() {
++                    return CANCEL_TOKEN;
++                }
++            };
++        }
++
++        void add(IBinder old, IBinder to, boolean callback, AndrunaSafeParcel req) {
++            int priority = req.getInt(1, 102);
++            long interval = req.getLong(2, 3_600_000);
++            long min = req.getLong(3, -1);
++            int maxUpdates = req.getInt(6, Integer.MAX_VALUE);
++            float distance = req.getFloat(7, 0);
++            long maxDelay = req.getLong(8, 0);
++            long duration = req.getLong(10, Long.MAX_VALUE);
++            long expiration = req.getLong(5, Long.MAX_VALUE);
++            if (!req.has(10) && expiration != Long.MAX_VALUE) {
++                duration = Math.max(1, expiration - SystemClock.elapsedRealtime());
++            }
++            LocationRequest.Builder b = new LocationRequest.Builder(
++                    priority == 105 ? LocationRequest.PASSIVE_INTERVAL : Math.max(0, interval))
++                    .setQuality(quality(priority))
++                    .setMaxUpdates(Math.max(1, maxUpdates))
++                    .setMinUpdateDistanceMeters(Math.max(0, distance))
++                    .setMaxUpdateDelayMillis(Math.max(0, maxDelay))
++                    .setDurationMillis(duration > 0 ? duration : Long.MAX_VALUE);
++            if (min >= 0 && priority != 105) {
++                b.setMinUpdateIntervalMillis(Math.min(min, Math.max(0, interval)));
++            }
++            Updates u = new Updates(to, callback, maxUpdates);
++            synchronized (mUpdates) {
++                if (old != null) {
++                    remove(old);
++                }
++                remove(to);
++                mManager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, b.build(),
++                        mExecutor, u);
++                mUpdates.put(to, u);
++            }
++            if (callback) {
++                boolean on = available();
++                post(() -> u.availability(on));
++            }
++        }
++
++        boolean remove(IBinder to) {
++            if (to == null) {
++                return false;
++            }
++            Updates u;
++            synchronized (mUpdates) {
++                u = mUpdates.remove(to);
++            }
++            if (u == null) {
++                return false;
++            }
++            mManager.removeUpdates(u);
++            return true;
++        }
++
++        private static int quality(int priority) {
++            switch (priority) {
++                case 100:
++                    return LocationRequest.QUALITY_HIGH_ACCURACY;
++                case 104:
++                case 105:
++                    return LocationRequest.QUALITY_LOW_POWER;
++                default:
++                    return LocationRequest.QUALITY_BALANCED_POWER_ACCURACY;
++            }
++        }
++
++        /** One registration: positions to the app's callback or listener. */
++        final class Updates implements LocationListener {
++            private final IBinder mTo;
++            private final boolean mCallback;
++            private int mLeft;
++
++            Updates(IBinder to, boolean callback, int maxUpdates) {
++                mTo = to;
++                mCallback = callback;
++                mLeft = maxUpdates <= 0 ? Integer.MAX_VALUE : maxUpdates;
++            }
++
++            @Override
++            public void onLocationChanged(Location l) {
++                List<Location> one = new ArrayList<>(1);
++                one.add(l);
++                onLocationChanged(one);
++            }
++
++            @Override
++            public void onLocationChanged(List<Location> ls) {
++                if (mCallback) {
++                    Parcel p = Parcel.obtain();
++                    try {
++                        p.writeInterfaceToken(LOCATION_CALLBACK);
++                        p.writeInt(1);
++                        AndrunaSafeParcel.writeLocationResult(p, ls);
++                        send(mTo, 1, p);
++                    } finally {
++                        p.recycle();
++                    }
++                } else {
++                    for (Location l : ls) {
++                        Parcel p = Parcel.obtain();
++                        try {
++                            p.writeInterfaceToken(LOCATION_LISTENER);
++                            writeArgument(p, l);
++                            send(mTo, 1, p);
++                        } finally {
++                            p.recycle();
++                        }
++                    }
++                }
++                if (mLeft != Integer.MAX_VALUE && (mLeft -= ls.size()) <= 0) {
++                    remove(mTo);
++                }
++            }
++
++            @Override
++            public void onProviderEnabled(String provider) {
++                availability(true);
++            }
++
++            @Override
++            public void onProviderDisabled(String provider) {
++                availability(false);
++            }
++
++            void availability(boolean on) {
++                if (!mCallback) {
++                    return;
++                }
++                Parcel p = Parcel.obtain();
++                try {
++                    p.writeInterfaceToken(LOCATION_CALLBACK);
++                    p.writeInt(1);
++                    AndrunaSafeParcel.writeLocationAvailability(p, on,
++                            SystemClock.elapsedRealtimeNanos());
++                    send(mTo, 2, p);
++                } finally {
++                    p.recycle();
++                }
++            }
++        }
++
++        /** A one-way call to the app's binder; an error of the app's code is not ours. */
++        static void send(IBinder to, int code, Parcel p) {
++            if (to == null) {
++                return;
++            }
++            try {
++                to.transact(code, p, null, IBinder.FLAG_ONEWAY);
++            } catch (Throwable t) {
++                Log.w(TAG, "a location callback failed", t);
++            }
++        }
++
++        private static void call(IBinder to, int code, Parcel p) {
++            if (to == null) {
++                return;
++            }
++            Parcel reply = Parcel.obtain();
++            try {
++                to.transact(code, p, reply, 0);
++            } catch (Throwable t) {
++                Log.w(TAG, "a location callback failed", t);
++            } finally {
++                reply.recycle();
++            }
++        }
++
++        static void status(IBinder callback, int code, Location l) {
++            statusCode(callback, code, l);
++        }
++
++        static void statusCode(IBinder callback, int code, Location l) {
++            Parcel p = Parcel.obtain();
++            try {
++                p.writeInterfaceToken(STATUS_CALLBACK);
++                p.writeInt(1);
++                AndrunaSafeParcel.writeStatus(p, code, code == SUCCESS ? "Success" : null);
++                writeArgument(p, l);
++                call(callback, 1, p);
++            } finally {
++                p.recycle();
++            }
++        }
++
++        static void result(IBinder callback, int code) {
++            Parcel p = Parcel.obtain();
++            try {
++                p.writeInterfaceToken(RESULT_CALLBACK);
++                p.writeInt(1);
++                AndrunaSafeParcel.writeStatus(p, code, code == SUCCESS ? "Success" : null);
++                call(callback, 1, p);
++            } finally {
++                p.recycle();
++            }
++        }
++
++        static void availability(IBinder callback, boolean on) {
++            Parcel p = Parcel.obtain();
++            try {
++                p.writeInterfaceToken(AVAILABILITY_CALLBACK);
++                p.writeInt(1);
++                AndrunaSafeParcel.writeStatus(p, SUCCESS, "Success");
++                p.writeInt(1);
++                AndrunaSafeParcel.writeLocationAvailability(p, on,
++                        SystemClock.elapsedRealtimeNanos());
++                call(callback, 1, p);
++            } finally {
++                p.recycle();
++            }
++        }
++
++        static void fused(IBinder callback, int code) {
++            Parcel p = Parcel.obtain();
++            try {
++                p.writeInterfaceToken(FUSED_CALLBACK);
++                p.writeInt(1);
++                AndrunaSafeParcel.writeFusedResult(p, code);
++                send(callback, 1, p);
++            } finally {
++                p.recycle();
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/core/java/android/app/AndrunaSafeParcel.java
+@@ -0,0 +1,231 @@
++package android.app;
++
++import android.os.IBinder;
++import android.os.Parcel;
++import android.os.Parcelable;
++import android.util.SparseIntArray;
++
++import java.util.List;
++
++/**
++ * The safe parcel format of Google Play services' parcelables, as far as
++ * Andruna's fused location answers need it (docs/decisions/0209): an object
++ * is a header word (field id 0x4F45 in the low half, its size in the high
++ * half, or 0xFFFF and the size in the next word) and fields with the same
++ * kind of header. Written from the format of microG's published
++ * SafeParcelReader and SafeParcelWriter (Apache-2.0, THIRD_PARTY_NOTICES).
++ *
++ * @hide
++ */
++public final class AndrunaSafeParcel {
++    /** The field id of an object's header. */
++    public static final int OBJECT = 0x4F45;
++
++    private final Parcel mParcel;
++    private final SparseIntArray mStart = new SparseIntArray();
++    private final SparseIntArray mSize = new SparseIntArray();
++    private final int mEnd;
++
++    private AndrunaSafeParcel(Parcel p, int end) {
++        mParcel = p;
++        mEnd = end;
++    }
++
++    /**
++     * Reads the object at the parcel's position and leaves the position
++     * after it. Throws IllegalArgumentException when it is not one.
++     */
++    public static AndrunaSafeParcel read(Parcel p) {
++        int header = p.readInt();
++        int size = size(p, header);
++        if ((header & 0xFFFF) != OBJECT) {
++            throw new IllegalArgumentException("not a safe parcel object: 0x"
++                    + Integer.toHexString(header));
++        }
++        int start = p.dataPosition();
++        int end = start + size;
++        if (size < 0 || end > p.dataSize()) {
++            throw new IllegalArgumentException("bad safe parcel size " + size);
++        }
++        AndrunaSafeParcel o = new AndrunaSafeParcel(p, end);
++        while (p.dataPosition() < end) {
++            int h = p.readInt();
++            int s = size(p, h);
++            int at = p.dataPosition();
++            if (s < 0 || at + s > end) {
++                throw new IllegalArgumentException("bad field size " + s);
++            }
++            o.mStart.put(h & 0xFFFF, at);
++            o.mSize.put(h & 0xFFFF, s);
++            p.setDataPosition(at + s);
++        }
++        p.setDataPosition(end);
++        return o;
++    }
++
++    /** An AIDL `in` parcelable argument: a non-zero word, then the object; null for zero. */
++    public static AndrunaSafeParcel readArgument(Parcel p) {
++        return p.readInt() == 0 ? null : read(p);
++    }
++
++    private static int size(Parcel p, int header) {
++        return (header & 0xFFFF0000) == 0xFFFF0000 ? p.readInt() : header >>> 16;
++    }
++
++    /** The size of a field; -1 when it is absent. */
++    public int fieldSize(int field) {
++        return mStart.indexOfKey(field) >= 0 ? mSize.get(field) : -1;
++    }
++
++    public boolean has(int field) {
++        return mStart.indexOfKey(field) >= 0;
++    }
++
++    private boolean at(int field) {
++        int i = mStart.indexOfKey(field);
++        if (i < 0) {
++            return false;
++        }
++        mParcel.setDataPosition(mStart.valueAt(i));
++        return true;
++    }
++
++    public int getInt(int field, int otherwise) {
++        if (!at(field)) {
++            return otherwise;
++        }
++        int v = mParcel.readInt();
++        mParcel.setDataPosition(mEnd);
++        return v;
++    }
++
++    public long getLong(int field, long otherwise) {
++        if (!at(field)) {
++            return otherwise;
++        }
++        long v = mParcel.readLong();
++        mParcel.setDataPosition(mEnd);
++        return v;
++    }
++
++    public float getFloat(int field, float otherwise) {
++        if (!at(field)) {
++            return otherwise;
++        }
++        float v = mParcel.readFloat();
++        mParcel.setDataPosition(mEnd);
++        return v;
++    }
++
++    public boolean getBoolean(int field, boolean otherwise) {
++        return getInt(field, otherwise ? 1 : 0) != 0;
++    }
++
++    /** A binder field; null when absent or written as empty. */
++    public IBinder getBinder(int field) {
++        if (!at(field) || mSize.get(field) == 0) {
++            mParcel.setDataPosition(mEnd);
++            return null;
++        }
++        IBinder b = mParcel.readStrongBinder();
++        mParcel.setDataPosition(mEnd);
++        return b;
++    }
++
++    /** A nested safe parcel object; null when absent or empty. */
++    public AndrunaSafeParcel getObject(int field) {
++        if (!at(field) || mSize.get(field) == 0) {
++            mParcel.setDataPosition(mEnd);
++            return null;
++        }
++        AndrunaSafeParcel o = read(mParcel);
++        mParcel.setDataPosition(mEnd);
++        return o;
++    }
++
++    /** Writing: an object or a field, closed with {@link #end}. */
++    public static int begin(Parcel p, int field) {
++        p.writeInt(0xFFFF0000 | field);
++        p.writeInt(0);
++        return p.dataPosition();
++    }
++
++    public static void end(Parcel p, int start) {
++        int end = p.dataPosition();
++        p.setDataPosition(start - 4);
++        p.writeInt(end - start);
++        p.setDataPosition(end);
++    }
++
++    public static void writeInt(Parcel p, int field, int v) {
++        p.writeInt(4 << 16 | field);
++        p.writeInt(v);
++    }
++
++    public static void writeLong(Parcel p, int field, long v) {
++        p.writeInt(8 << 16 | field);
++        p.writeLong(v);
++    }
++
++    public static void writeString(Parcel p, int field, String v) {
++        if (v == null) {
++            return;
++        }
++        int s = begin(p, field);
++        p.writeString(v);
++        end(p, s);
++    }
++
++    /** Google's `Status` (CommonStatusCodes): version 1, code, message. */
++    public static void writeStatus(Parcel p, int code, String message) {
++        int s = begin(p, OBJECT);
++        writeInt(p, 1, code);
++        writeString(p, 2, message);
++        writeInt(p, 1000, 1);
++        end(p, s);
++    }
++
++    /** Google's `LocationResult`: version 2, the locations as a typed list. */
++    public static void writeLocationResult(Parcel p, List<? extends Parcelable> locations) {
++        int s = begin(p, OBJECT);
++        int f = begin(p, 1);
++        p.writeInt(locations.size());
++        for (Parcelable l : locations) {
++            int before = p.dataPosition();
++            p.writeInt(1);
++            int start = p.dataPosition();
++            l.writeToParcel(p, 0);
++            int after = p.dataPosition();
++            p.setDataPosition(before);
++            p.writeInt(after - start);
++            p.setDataPosition(after);
++        }
++        end(p, f);
++        writeInt(p, 1000, 2);
++        end(p, s);
++    }
++
++    /**
++     * Google's `LocationAvailability`: version 2; available is a location
++     * status below 1000 (`isLocationAvailable`), 1000 is unavailable.
++     */
++    public static void writeLocationAvailability(Parcel p, boolean available, long nowNs) {
++        int s = begin(p, OBJECT);
++        writeInt(p, 1, 1);
++        writeInt(p, 2, 1);
++        writeLong(p, 3, nowNs);
++        writeInt(p, 4, available ? 0 : 1000);
++        writeInt(p, 1000, 2);
++        end(p, s);
++    }
++
++    /** Google's `FusedLocationProviderResult`: version 1 and a status. */
++    public static void writeFusedResult(Parcel p, int code) {
++        int s = begin(p, OBJECT);
++        int f = begin(p, 1);
++        writeStatus(p, code, code == 0 ? "Success" : null);
++        end(p, f);
++        writeInt(p, 1000, 1);
++        end(p, s);
++    }
++}

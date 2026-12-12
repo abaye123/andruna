@@ -1268,19 +1268,32 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   location is never granted instead). `android.hardware.location.gps` is
   never declared, even with a GNSS device. The permission dialog waits for
   Windows' first answer (up to 4 s). Apps that get positions only through
-  Google Play services' fused location get none until microG's location
-  (ADR 0153). Proper: a shared position stream in
-  sysd (`PositionChanged`), the precise switch, foreground tracking from
+  Google Play services' fused location by `PendingIntent` get none until
+  microG's location (ADR 0153; the other forms are Andruna's, ADR 0209).
+  Proper: a shared position stream in sysd (`PositionChanged`), the precise switch, foreground tracking from
   the activity manager, and the broadcasts.
 
-- **A chosen place and microG** (ADR 0145, ADR 0153) - a place the user
-  chose for one app does not reach it when it asks microG, whose own
-  request reaches sysd: the app gets the place of all apps, or the real
-  position. Also a place for all apps reaches microG only when it starts,
-  and never its `gps` requests. `microg_app.rs` pins the first; the picker
-  and the app page say both, once the app was seen to ask through microG
-  (before that, a general sentence). Proper: Andruna answers these requests
-  per app.
+- **A chosen place and microG** (ADR 0145, ADR 0153, ADR 0209) - since
+  ADR 0209 stage 1 Andruna answers the fused location requests an app sends
+  microG, except updates by `PendingIntent`: for those microG's own request
+  reaches sysd, and the app gets the place of all apps, or the real
+  position. A place for all apps reaches microG only when it starts, and
+  never its `gps` requests. The picker and the app page say so once such
+  updates were seen (before that, a general sentence). Proper: ADR 0209
+  stage 3.
+
+- **Fused location answered by Andruna: what stage 1 leaves out** (ADR
+  0209) - the request's granularity is not passed on (an app that holds
+  the precise location and asks for coarse granularity gets the precise
+  position), nor its work source, throttle behavior or `waitForAccurate`;
+  `flushLocations` answers at once. Geofencing, activity recognition, the
+  settings check and `PendingIntent` updates stay microG's (stages 2 and
+  3). The path of Google's client library is checked by hand with a
+  third-party app's official release, not in CI, since that library may
+  not be redistributed; CI uses microG's client classes. Proper: the
+  granularity through `LocationRequest` once the system server honors it
+  per request, stages 2 and 3, and a client library check that may run in
+  CI if one becomes allowed.
 
 - **App ops** - camera, microphone and the other runtime permission ops
   are answered as allowed without looking at the permission (the location

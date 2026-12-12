@@ -43,6 +43,8 @@ use andruna_sysd::{Activity, Layout, Supervisor, microg};
 mod common;
 
 const PACKAGE: &str = "org.andruna.gms";
+/// The same app under another name, which asks only for the location.
+const SECOND: &str = "org.andruna.gms.second";
 
 fn framework_missing(what: &str) {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -133,10 +135,10 @@ impl Drop for Setup {
 }
 
 impl Setup {
-    /// The "gms: " reports of the test app in sysd's log.
-    fn reports(&self) -> Vec<String> {
+    /// The "gms: " reports of `package` in sysd's log.
+    fn reports_of(&self, package: &str) -> Vec<String> {
         let text = std::fs::read_to_string(&self.log).unwrap_or_default();
-        let pkg = format!("package={PACKAGE} ");
+        let pkg = format!("package={package} ");
         text.lines()
             .filter(|l| l.contains("event=app_output") && l.contains(&pkg))
             .filter_map(|l| {
@@ -147,13 +149,15 @@ impl Setup {
             .collect()
     }
 
-    /// How often sysd was told that microG gets the location for the app.
-    fn served(&self) -> usize {
+    /// The lines of sysd's log with `event` for `package`.
+    fn events(&self, event: &str, package: &str) -> Vec<String> {
         let text = std::fs::read_to_string(&self.log).unwrap_or_default();
-        let pkg = format!("package={PACKAGE}");
+        let e = format!("event={event} ");
+        let pkg = format!("package={package} ");
         text.lines()
-            .filter(|l| l.contains("event=location_served_by_other") && l.contains(&pkg))
-            .count()
+            .filter(|l| l.contains(&e) && l.contains(&pkg))
+            .map(str::to_string)
+            .collect()
     }
 
     /// The steps of the sign-ins so far, in sysd's log.
@@ -166,16 +170,53 @@ impl Setup {
     }
 
     fn wait_report(&self, what: &str, timeout: Duration) -> Vec<String> {
+        self.wait_report_of(PACKAGE, what, timeout)
+    }
+
+    fn wait_report_of(&self, package: &str, what: &str, timeout: Duration) -> Vec<String> {
         let end = Instant::now() + timeout;
         loop {
-            let r = self.reports();
+            let r = self.reports_of(package);
             if r.iter().any(|l| l == what) {
                 return r;
             }
-            assert!(Instant::now() < end, "no report {what:?}: {r:?}");
+            assert!(
+                Instant::now() < end,
+                "no report {what:?} of {package}: {r:?}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+
+    /// Waits until `package` reported `n` location updates; returns them.
+    fn wait_updates(&self, package: &str, n: usize, timeout: Duration) -> Vec<String> {
+        let end = Instant::now() + timeout;
+        loop {
+            let u: Vec<String> = self
+                .reports_of(package)
+                .into_iter()
+                .filter(|l| l.starts_with("location update "))
+                .collect();
+            if u.len() >= n {
+                return u;
+            }
+            assert!(
+                Instant::now() < end,
+                "{package}: {} updates: {u:?}",
+                u.len()
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// `(lat, lon)` of a "location ... lat=<x> lon=<y> ..." report.
+fn position(report: &str) -> (f64, f64) {
+    let field = |k: &str| -> f64 {
+        let i = report.find(k).unwrap_or_else(|| panic!("{k} in {report}")) + k.len();
+        report[i..].split(' ').next().unwrap().parse().unwrap()
+    };
+    (field("lat="), field("lon="))
 }
 
 /// sysd with the framework and microG, offline; `None` (reported) when a
@@ -297,14 +338,22 @@ fn apps_load_the_maps_renderer_and_a_sign_in_without_a_network_ends() {
 }
 
 fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {
-    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\gms-app\gms.apk");
-    env.store.install(&[apk]).expect("install");
-    // The location is allowed for both, and chosen by hand: one place for
-    // the app, another one for all apps.
-    for package in [PACKAGE, microg::GMS] {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\gms-app");
+    env.store.install(&[dir.join("gms.apk")]).expect("install");
+    env.store
+        .install(&[dir.join("gms-second.apk")])
+        .expect("install the second app");
+    // The location is chosen by hand: one place for each app, another one
+    // for all apps. The first app may have the precise location, the second
+    // only the approximate one.
+    for (package, kinds) in [
+        (PACKAGE, &["COARSE", "FINE"][..]),
+        (SECOND, &["COARSE"][..]),
+        (microg::GMS, &["COARSE", "FINE", "BACKGROUND"][..]),
+    ] {
         env.store
             .update_runtime(package, |s| {
-                for p in ["COARSE", "FINE", "BACKGROUND"] {
+                for p in kinds {
                     s.grant(&format!("android.permission.ACCESS_{p}_LOCATION"), false);
                 }
                 true
@@ -312,7 +361,7 @@ fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {
             .expect("grant the location");
     }
     let location = env.supervisor.location();
-    for (package, latitude) in [(PACKAGE, 10.0), ("", 20.0)] {
+    for (package, latitude) in [(PACKAGE, 10.0), (SECOND, 40.0), ("", 20.0)] {
         location
             .set_manual(
                 package,
@@ -321,11 +370,13 @@ fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {
             .expect("choose a place");
     }
     env.supervisor.start(PACKAGE).expect("start");
+    env.supervisor.start(SECOND).expect("start the second app");
     let window = env
         .supervisor
         .windows()
         .window_of(PACKAGE)
         .expect("a task window");
+    assert!(env.supervisor.windows().window_of(SECOND).is_some());
     env.wait_report("done", Duration::from_secs(240));
     let r = env.wait_report("map 5 s", Duration::from_secs(60));
     if let Ok(img) = env.supervisor.windows().screenshot(window) {
@@ -342,31 +393,86 @@ fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {
         "service true",
         "settings refused",
         "billing answered 3",
-        // What microG gives an app is asked for by microG: the place of all
-        // apps, not the app's own (docs/plan/quality-debt.md).
-        "location last lat=20.000 lon=30.000 mock=true",
+        // What the app asks of microG's location service is answered by
+        // Andruna as the app's own request (ADR 0209): its own place.
+        "location last lat=10.000 lon=30.000 mock=true",
         "location requested",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
     assert!(r.iter().any(|l| l.starts_with("map view ")), "{r:?}");
     assert!(!r.iter().any(|l| l.contains(" failed ")), "{r:?}");
-    // While microG's op for the app is in progress sysd is told of it again
-    // (the indicator on the app's window, ADR 0145), and no longer after the
-    // app's end.
-    let before = env.served();
-    let end = Instant::now() + Duration::from_secs(60);
-    while env.served() < before + 2 {
-        assert!(Instant::now() < end, "served {} times", env.served());
-        std::thread::sleep(Duration::from_millis(200));
+    // Updates keep coming without a GNSS device, each at the app's place.
+    for u in env.wait_updates(PACKAGE, 3, Duration::from_secs(60)) {
+        assert_eq!(u, "location update lat=10.000 lon=30.000 mock=true");
     }
-    // The picker can say that a place for this app alone does not reach it.
-    assert_eq!(location.uses(PACKAGE), LocationUses::MICROG);
+    // The second app, at the same time: its own place, approximate (a grid
+    // of about 2 km and an offset, so within a few hundredths of a degree).
+    let r2 = env.wait_report_of(SECOND, "done", Duration::from_secs(120));
+    println!("second app: {r2:?}");
+    assert!(r2.iter().any(|l| l == "location requested"), "{r2:?}");
+    let last = r2
+        .iter()
+        .find(|l| l.starts_with("location last lat="))
+        .unwrap_or_else(|| panic!("no last location: {r2:?}"));
+    let near = |(lat, lon): (f64, f64)| (lat - 40.0).abs() < 0.1 && (lon - 30.0).abs() < 0.1;
+    assert!(near(position(last)), "{last}");
+    for u in env.wait_updates(SECOND, 3, Duration::from_secs(60)) {
+        assert!(near(position(&u)), "{u}");
+    }
+    // sysd decided both as direct requests: the access of each, the
+    // indicator on each window (ADR 0145) and what the picker says.
+    let served = |p: &str| env.events("location_served", p);
+    assert!(served(PACKAGE).iter().all(|l| l.contains("access=Fine")));
+    assert!(!served(SECOND).is_empty());
+    assert!(served(SECOND).iter().all(|l| l.contains("access=Coarse")));
+    assert!(env.events("location_served_by_other", PACKAGE).is_empty());
+    assert!(env.events("location_served_by_other", SECOND).is_empty());
+    assert_eq!(location.uses(PACKAGE), LocationUses::DIRECT);
+    assert_eq!(location.uses(SECOND), LocationUses::DIRECT);
+    // While the updates last sysd is asked again for each app, which keeps
+    // its indicator on, and no longer after the app's end.
+    for p in [PACKAGE, SECOND] {
+        let before = served(p).len();
+        let end = Instant::now() + Duration::from_secs(60);
+        while served(p).len() < before + 2 {
+            assert!(Instant::now() < end, "{p} served {} times", served(p).len());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
     let _ = env.supervisor.stop(PACKAGE);
+    let _ = env.supervisor.stop(SECOND);
     std::thread::sleep(Duration::from_secs(10));
-    let after = env.served();
+    let after = (served(PACKAGE).len(), served(SECOND).len());
     std::thread::sleep(Duration::from_secs(12));
-    assert_eq!(env.served(), after, "served after its end");
+    assert_eq!(
+        (served(PACKAGE).len(), served(SECOND).len()),
+        after,
+        "served after the end"
+    );
+    // Without the location permission (taken back as on the app's page in
+    // the manager) the request is refused as microG refuses it, and nothing
+    // is served.
+    env.supervisor
+        .set_permission(SECOND, "android.permission-group.LOCATION", false)
+        .expect("take the location back");
+    let seen = env.reports_of(SECOND).len();
+    let before = served(SECOND).len();
+    env.supervisor
+        .start(SECOND)
+        .expect("start the second app again");
+    let end = Instant::now() + Duration::from_secs(120);
+    let failed = loop {
+        let r = env.reports_of(SECOND);
+        if let Some(l) = r[seen..].iter().find(|l| l.starts_with("location failed ")) {
+            break l.clone();
+        }
+        assert!(Instant::now() < end, "no refusal: {:?}", &r[seen..]);
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(failed.contains("SecurityException"), "{failed}");
+    assert_eq!(served(SECOND).len(), before);
+    let _ = env.supervisor.stop(SECOND);
 }
 
 /// microG's sign-in screen without a network: its "Sign in" button is

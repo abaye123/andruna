@@ -1048,6 +1048,49 @@ microG (GmsCore and its Companion; Google services tier 1, ADR 0178)
   the specific language governing permissions and limitations under the
   License.
 
+microG's interface definitions (fused location answered by Andruna, ADR 0209)
+  Version: tag v0.3.18.252432 of https://github.com/microg/GmsCore
+  License: Apache-2.0 (the repository's LICENSE; full text below)
+  Used for: the interface names, transaction numbers and parcel field
+  layouts written in patches/frameworks/base/0011-fused-location-by-andruna.patch
+  (android.app.AndrunaFusedLocation and android.app.AndrunaSafeParcel in
+  framework.jar). No code was copied; the safe parcel format was written
+  from microG's reader and writer.
+  Shipped in: framework.jar
+  Files read (path in the tag; "SPDX" where the file carries an
+  SPDX-License-Identifier: Apache-2.0 header, else the repository's
+  LICENSE covers it):
+    play-services-basement/src/main/aidl/com/google/android/gms/common/internal/IGmsServiceBroker.aidl
+    play-services-basement/src/main/aidl/com/google/android/gms/common/internal/IGmsCallbacks.aidl (SPDX)
+    play-services-basement/src/main/aidl/com/google/android/gms/common/internal/ICancelToken.aidl
+    play-services-basement/src/main/java/com/google/android/gms/common/api/Status.java
+    play-services-basement/src/main/java/com/google/android/gms/common/internal/safeparcel/SafeParcelReader.java (SPDX)
+    play-services-basement/src/main/java/com/google/android/gms/common/internal/safeparcel/SafeParcelWriter.java (SPDX)
+    play-services-base/src/main/aidl/com/google/android/gms/common/api/internal/IStatusCallback.aidl
+    play-services-base/core/src/main/java/org/microg/gms/AbstractGmsServiceBroker.java
+    play-services-location/src/main/aidl/com/google/android/gms/location/internal/IGoogleLocationManagerService.aidl (SPDX)
+    play-services-location/src/main/aidl/com/google/android/gms/location/ILocationCallback.aidl
+    play-services-location/src/main/aidl/com/google/android/gms/location/ILocationListener.aidl
+    play-services-location/src/main/aidl/com/google/android/gms/location/internal/ILocationStatusCallback.aidl
+    play-services-location/src/main/aidl/com/google/android/gms/location/internal/ILocationAvailabilityStatusCallback.aidl
+    play-services-location/src/main/aidl/com/google/android/gms/location/internal/IFusedLocationProviderCallback.aidl
+    play-services-location/src/main/java/com/google/android/gms/location/LocationRequest.java (SPDX; its
+      notice that portions of its documentation come from Google's work
+      under CC BY 4.0 concerns comments, of which nothing was used)
+    play-services-location/src/main/java/com/google/android/gms/location/CurrentLocationRequest.java (SPDX)
+    play-services-location/src/main/java/com/google/android/gms/location/LastLocationRequest.java (SPDX)
+    play-services-location/src/main/java/com/google/android/gms/location/LocationAvailability.java (SPDX)
+    play-services-location/src/main/java/com/google/android/gms/location/LocationAvailabilityRequest.java (SPDX)
+    play-services-location/src/main/java/com/google/android/gms/location/LocationResult.java (SPDX)
+    play-services-location/src/main/java/com/google/android/gms/location/internal/LocationReceiver.java (SPDX)
+    play-services-location/src/main/java/com/google/android/gms/location/internal/LocationRequestInternal.java (SPDX)
+    play-services-location/src/main/java/com/google/android/gms/location/internal/LocationRequestUpdateData.java (SPDX)
+    play-services-location/src/main/java/com/google/android/gms/location/internal/FusedLocationProviderResult.java
+    play-services-core/src/main/AndroidManifest.xml
+    play-services-location/core/src/main/AndroidManifest.xml (SPDX)
+
+  Copyright (c) microG Project Team
+
 License texts of the runtime
 ----------------------------
 

@@ -243,14 +243,27 @@ struct UseStore {
     entries: HashMap<String, LocationUses>,
 }
 
+/// The first line of `location-uses.tsv` since Andruna answers the fused
+/// location requests apps send to microG as their own (ADR 0209). A file
+/// without it was written before: what microG was seen to get for an app
+/// then is now mostly asked by the app itself, so that way is forgotten and
+/// noted again only when microG still gets the location for it.
+const USES_HEADER: &str = "# location-uses 2";
+
 impl UseStore {
     fn open(file: PathBuf) -> Self {
         let text = writer().load(&file).unwrap_or_default();
+        let current = text.lines().next() == Some(USES_HEADER);
         let entries = text
             .lines()
+            .filter(|l| !l.starts_with('#'))
             .filter_map(|l| {
                 let (package, uses) = l.split_once('\t')?;
-                Some((package.to_string(), LocationUses(uses.parse().ok()?)))
+                let mut u = LocationUses(uses.parse().ok()?);
+                if !current {
+                    u = LocationUses(u.0 & !LocationUses::MICROG.0);
+                }
+                (u != LocationUses::default()).then(|| (package.to_string(), u))
             })
             .collect();
         Self { file, entries }
@@ -263,7 +276,7 @@ impl UseStore {
             .map(|(p, u)| format!("{p}\t{}\n", u.0))
             .collect();
         lines.sort();
-        writer().keep(&self.file, lines.concat());
+        writer().keep(&self.file, format!("{USES_HEADER}\n{}", lines.concat()));
     }
 }
 
@@ -1075,6 +1088,25 @@ mod tests {
         let again = UseStore::open(file).entries;
         assert_eq!(again.len(), 1);
         assert_eq!(again["c.d"], LocationUses::DIRECT);
+    }
+
+    #[test]
+    fn uses_through_microg_from_before_fused_answers_are_forgotten() {
+        let dir =
+            std::env::temp_dir().join(format!("andruna-location-uses-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("location-uses.tsv");
+        // Written before ADR 0209: no header.
+        std::fs::write(&file, "a.b\t2\nc.d\t3\ne.f\t1\n").unwrap();
+        let old = UseStore::open(file.clone()).entries;
+        assert_eq!(old.len(), 2, "{old:?}");
+        assert_eq!(old["c.d"], LocationUses::DIRECT);
+        assert_eq!(old["e.f"], LocationUses::DIRECT);
+        std::fs::write(&file, format!("{USES_HEADER}\na.b\t2\nc.d\t3\n")).unwrap();
+        let now = UseStore::open(file).entries;
+        assert_eq!(now["a.b"], LocationUses::MICROG);
+        assert_eq!(now["c.d"], LocationUses::DIRECT.with(LocationUses::MICROG));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

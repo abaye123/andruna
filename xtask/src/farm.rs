@@ -453,6 +453,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/framework-tests/frameworkinput.dex"),
             Out::File("out/framework-tests/choreographerframes.dex"),
             Out::File("out/framework-tests/configchangescheck.dex"),
+            Out::File("out/framework-tests/fusedlocationparcels.dex"),
         ],
     },
     Stage {

@@ -388,6 +388,46 @@ fn framework_basics(mode: &str, extra: &[&str]) -> Option<Out> {
     Some(o)
 }
 
+/// The parcels of Andruna's fused location answers (ADR 0209) against
+/// microG's own classes, from its pinned APK (`cargo xtask fetch-microg`).
+#[test]
+fn framework_fused_location_parcels() {
+    let Some((root, basics)) = framework_inputs() else {
+        return;
+    };
+    let dex = basics.with_file_name("fusedlocationparcels.dex");
+    let microg = std::env::var_os("ANDRUNA_MICROG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo().join("out/microg"))
+        .join("com.google.android.gms-252432036.apk");
+    if !dex.is_file() || !microg.is_file() {
+        assert!(
+            std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_none(),
+            "{} or {} is missing",
+            dex.display(),
+            microg.display()
+        );
+        eprintln!("skipped: {} or microG is missing", dex.display());
+        return;
+    }
+    let data = scratch("fused-location-parcels");
+    let cp = format!("{};{}", dex.display(), microg.display());
+    let pipe = format!(
+        r"\\.\pipe\andruna-app-fused-location-{}",
+        std::process::id()
+    );
+    let _broker = andruna_binder::host::Server::start(&pipe, Box::new(|_pid| Some(10_000)))
+        .expect("binder broker");
+    let o = app_env(
+        &root,
+        &data,
+        &["--framework", "--classpath", &cp, "FusedLocationParcels"],
+        &[("ANDRUNA_BINDER_PIPE", &pipe)],
+    );
+    assert!(o.stdout.contains("ALL PASSED"), "{}", o.stdout);
+    assert_eq!(o.code, 0);
+}
+
 #[test]
 fn framework_basics_in_the_interpreter() {
     let o = framework_basics("int", &["--no-boot-image"]);

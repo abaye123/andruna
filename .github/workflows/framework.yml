@@ -166,6 +166,12 @@ jobs:
           "## Framework (${{ matrix.arch }})`n`nBoot image extension: $([math]::Round($t.TotalSeconds, 1)) s, $($files.Count) files, $mib MiB`n" |
             Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
+      # microG's pinned APK: the fused location parcel test reads its classes.
+      - name: microG for the framework tests
+        run: |
+          cargo xtask fetch-microg
+          if ($LASTEXITCODE -ne 0) { throw "cargo xtask fetch-microg failed" }
+
       - name: Framework tests
         timeout-minutes: 20
         run: |

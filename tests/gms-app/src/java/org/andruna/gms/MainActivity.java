@@ -42,7 +42,9 @@ import javax.microedition.khronos.egl.EGLSurface;
  * Google Maps renderer from microG's package into this process as the Maps
  * client does (createPackageContext with code, then the renderer's
  * CreatorImpl) and shows its map. It asks microG for the location with the
- * fused location client and keeps listening until it ends. The client library is not used: its
+ * fused location client and keeps listening until it ends, reporting each
+ * update. Built as org.andruna.gms.second it asks only for the location.
+ * The client library is not used: its
  * steps are made by reflection on microG's classes. Reports are at warning
  * level, "gms: ...".
  */
@@ -96,6 +98,13 @@ public class MainActivity extends Activity {
         // The test runs offline without the internet permission, and the
         // renderer's network thread does not catch the SecurityException
         // Android throws then.
+        if (getPackageName().endsWith(".second")) {
+            new Thread(() -> {
+                step("location", this::location);
+                report("done");
+            }).start();
+            return;
+        }
         Thread.UncaughtExceptionHandler end = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
             if (e instanceof SecurityException && t.getName().startsWith("OkHttp")) {
@@ -253,9 +262,7 @@ public class MainActivity extends Activity {
         Location last = (Location) await.invoke(null,
                 client.getClass().getMethod("getLastLocation").invoke(client), 60L,
                 TimeUnit.SECONDS);
-        report("location last " + (last == null ? "none" : String.format(java.util.Locale.ROOT,
-                "lat=%.3f lon=%.3f mock=%b", last.getLatitude(), last.getLongitude(),
-                last.isMock())));
+        report("location last " + (last == null ? "none" : describe(last)));
         Class<?> request = l.loadClass(pkg + "LocationRequest");
         Class<?> builder = l.loadClass(pkg + "LocationRequest$Builder");
         Class<?> listener = l.loadClass(pkg + "LocationListener");
@@ -270,6 +277,9 @@ public class MainActivity extends Activity {
                     return System.identityHashCode(proxy);
                 case "toString":
                     return "listener";
+                case "onLocationChanged":
+                    report("location update " + describe((Location) args[0]));
+                    return null;
                 default:
                     return null;
             }
@@ -278,6 +288,11 @@ public class MainActivity extends Activity {
                 .getMethod("requestLocationUpdates", request, listener, Looper.class)
                 .invoke(client, asked, on, Looper.getMainLooper()), 60L, TimeUnit.SECONDS);
         report("location requested");
+    }
+
+    private static String describe(Location l) {
+        return String.format(java.util.Locale.ROOT, "lat=%.3f lon=%.3f mock=%b",
+                l.getLatitude(), l.getLongitude(), l.isMock());
     }
 
     private void showMap() throws Exception {

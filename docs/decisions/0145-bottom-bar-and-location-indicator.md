@@ -75,7 +75,9 @@ Windows had no precise position, from the permission dialog.
   listeners get it at once too, since ADR 0153 (before that, at their
   next interval).
 - A place chosen for one app does not reach it when microG serves it:
-  microG asks sysd in its own name. A place for all apps reaches microG's
+  microG asks sysd in its own name. Since ADR 0209 stage 1 this holds only
+  for updates by `PendingIntent`; the rest of what an app asks microG for
+  is answered by Andruna as the app's own request. A place for all apps reaches microG's
   last location when microG starts (or was just allowed the location), not
   while it runs, and never its `gps` requests on a PC with a GNSS device.
 - The picker and the app page say so (amendment of 2026-12-11). sysd
@@ -83,6 +85,9 @@ Windows had no precise position, from the permission dialog.
   for it (`system\location-uses.tsv`, until the app's data is cleared), and
   `GetLocationSettings` reports it. For an app microG serves the picker
   chooses neither "this app" nor "all apps" for the user. Before the first
-  use nothing is known, and the text is a general one.
+  use nothing is known, and the text is a general one. Since ADR 0209
+  stage 1 the requests Andruna answers count as the app's own, the texts
+  name only the updates microG delivers itself, and the microG uses
+  remembered before were forgotten once (the file got a version line).
 - Recorded in [quality debt](../plan/quality-debt.md): no keyboard focus
   on chrome buttons, no setting.

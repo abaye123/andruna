@@ -41,11 +41,13 @@ def run(*args):
     subprocess.run([str(a) for a in args], check=True, shell=str(args[0]).endswith(".bat"))
 
 
-def build(src, out, name, extra=()):
+def build(src, out, name, extra=(), link_args=()):
     """Builds `out` from `src` (AndroidManifest.xml, java/, and res/ when it
     exists, whose R class is compiled with the sources); also used by
     tests/notification-app/build.py. `extra` lists (path in the APK, file)
-    pairs added uncompressed, for example native libraries and assets."""
+    pairs added uncompressed, for example native libraries and assets.
+    `link_args` are added to aapt2 link, for example
+    --rename-manifest-package."""
     tools, android_jar = sdk()
     tool = lambda name: os.path.join(tools, name)
     # Inside the checkout's out directory, never outside the repository.
@@ -64,7 +66,7 @@ def build(src, out, name, extra=()):
         run(tool("aapt2.exe"), "link", "-o", linked, "-I", android_jar,
             "--manifest", os.path.join(src, "AndroidManifest.xml"),
             "--min-sdk-version", "26", "--target-sdk-version", "36",
-            "--version-code", "1", "--version-name", "1.0", *link_res)
+            "--version-code", "1", "--version-name", "1.0", *link_args, *link_res)
         classes = os.path.join(work, "classes")
         java = glob.glob(os.path.join(src, "java", "**", "*.java"), recursive=True)
         java += glob.glob(os.path.join(gen, "**", "*.java"), recursive=True)

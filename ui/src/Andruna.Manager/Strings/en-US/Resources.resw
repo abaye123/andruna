@@ -1416,13 +1416,13 @@
     <value>For all apps</value>
   </data>
   <data name="LocationReachUnknown" xml:space="preserve">
-    <value>If this app gets its location through microG, a place chosen only for it does not reach it yet.</value>
+    <value>A place chosen only for this app reaches what it asks for, also through microG, except updates that microG delivers to it on its own, for example in the background.</value>
   </data>
   <data name="LocationReachMicrog" xml:space="preserve">
-    <value>&#x2068;{0}&#x2069; gets its location through microG. A place chosen only for this app does not reach it yet.</value>
+    <value>&#x2068;{0}&#x2069; has microG deliver location updates to it on its own, for example in the background. A place chosen only for this app does not reach those yet.</value>
   </data>
   <data name="LocationReachBoth" xml:space="preserve">
-    <value>&#x2068;{0}&#x2069; gets its location both directly and through microG. A place chosen only for this app works only in part: what comes through microG stays as it was.</value>
+    <value>&#x2068;{0}&#x2069; asks for its location and also has microG deliver updates to it on its own. A place chosen only for this app works only in part: what microG delivers stays as it was.</value>
   </data>
   <data name="LocationReachAll" xml:space="preserve">
     <value>A place for all apps changes the location of every app. microG may take it only when it starts again, for example after the PC restarts.</value>
