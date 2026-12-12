@@ -24,7 +24,8 @@
 //! location foreground service that asks `gps` before `startForeground`
 //! (as a common tracking plugin does) gets into the foreground with a
 //! position instead of timing out. With a GNSS device `gps` serves
-//! satellite fixes only, as before.
+//! satellite fixes, and a location chosen by hand like the others (ADR
+//! 0210, amended 2026-12-13).
 //!
 //! Needs what crates/andruna-sysd/tests/audio_app.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -364,17 +365,13 @@ fn location_is_asked_for_and_served_through_sysd() {
     }
     assert_eq!(field(find(&seen, "update "), "provider"), "network");
     assert_eq!(field(find(&seen, "current "), "provider"), "fused");
-    // gps without satellites: the same coarsened chosen location.
+    // gps, with a GNSS device or not: the same coarsened chosen location.
     let l = find(&seen, "gps update ");
-    if gnss {
-        assert!(!l.contains("mock=true"), "{l}");
-    } else {
-        assert_eq!(field(l, "provider"), "gps", "{l}");
-        assert_eq!(field(l, "mock"), "true", "{l}");
-        assert!(num(l, "acc") >= 3_000.0, "{l}");
-        let d = meters_from(l, &haifa);
-        assert!(d > 0.5 && d < 8_000.0, "{d} m: {l}");
-    }
+    assert_eq!(field(l, "provider"), "gps", "{l}");
+    assert_eq!(field(l, "mock"), "true", "{l}");
+    assert!(num(l, "acc") >= 3_000.0, "{l}");
+    let d = meters_from(l, &haifa);
+    assert!(d > 0.5 && d < 8_000.0, "{d} m: {l}");
     // Only with precise location.
     assert!(!seen.iter().any(|e| e.starts_with("fgs ")), "{seen:?}");
     let rec = store.get(PACKAGE).unwrap();
@@ -442,24 +439,18 @@ fn location_is_asked_for_and_served_through_sysd() {
     assert_eq!(field(providers, "location"), "true", "{providers}");
     assert_eq!(field(providers, "network"), "true", "{providers}");
     assert!(find(&seen, "last ").contains("mock=true"));
-    let mut what = vec!["update ", "current ", "pending "];
-    if !gnss {
-        what.push("gps update ");
-    }
-    for what in what {
+    for what in ["update ", "current ", "pending ", "gps update "] {
         let l = find(&seen, what);
         assert_eq!(field(l, "mock"), "true", "{l}");
         assert_eq!(num(l, "acc"), 500.0, "{l}");
         assert!(meters_from(l, &tlv) < 0.1, "{l}");
     }
-    // The tracking service: in the foreground, and on a PC without GNSS
-    // its gps listener gets the chosen point with its own accuracy.
+    // The tracking service: in the foreground, and its gps listener gets
+    // the chosen point with its own accuracy.
     let fgs = tracker(&seen);
-    if !gnss {
-        assert_eq!(field(fgs, "provider"), "gps", "{fgs}");
-        assert_eq!(num(fgs, "acc"), 500.0, "{fgs}");
-        assert!(meters_from(fgs, &tlv) < 0.1, "{fgs}");
-    }
+    assert_eq!(field(fgs, "provider"), "gps", "{fgs}");
+    assert_eq!(num(fgs, "acc"), 500.0, "{fgs}");
+    assert!(meters_from(fgs, &tlv) < 0.1, "{fgs}");
     assert_eq!(find(&seen, "gnss "), "gnss status=true nmea=true calls=0");
     // The listener had the all-apps point first, then the app's own at
     // once, not after its ten-minute interval.

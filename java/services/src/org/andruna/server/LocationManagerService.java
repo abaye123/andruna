@@ -48,7 +48,8 @@ import java.util.Map;
  *
  * <p>Providers: {@code passive}, {@code gps}, {@code network} and
  * {@code fused} (ADR 0210). When Windows reports a satellite positioning
- * device, {@code gps} serves its satellite fixes only; on a PC without one
+ * device, {@code gps} serves its satellite fixes only (or a location chosen
+ * by hand, which sysd serves on every provider); on a PC without one
  * it serves what the other providers serve (Windows' position with its own
  * accuracy, or a location chosen by hand), and its properties say so: no
  * satellites, coarse accuracy, low power. No satellite status, NMEA or

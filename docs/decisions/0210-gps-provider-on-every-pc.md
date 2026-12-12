@@ -3,6 +3,8 @@
 **Status:** accepted, 2026-12-13, by the maintainer's choice of this option
 (one of three: keep Android's answer, this one, or a warning at install).
 Amends [ADR 0136](0136-location-from-windows-and-chosen-by-hand.md).
+Amended 2026-12-13, by the maintainer's answer: a chosen place reaches
+`gps` on a PC with a GNSS device too.
 
 ## Context
 ADR 0136 offers the `gps` provider only when Windows reports a GNSS device,
@@ -49,9 +51,14 @@ microG also asks `gps` only for its updates (ADR 0209).
   chosen place, the location indicator, Windows' location switch (the
   providers' enabled state), ADR 0209's fused path and the WebView's page
   geolocation.
-- **A PC with a GNSS device is unchanged:** `gps` serves its satellite
-  fixes only, with the properties of a satellite provider, and the feature
-  is declared.
+- **A PC with a GNSS device:** `gps` serves its satellite fixes only
+  (never a Wi-Fi or IP position), with the properties of a satellite
+  provider, and the feature is declared. **A chosen place (amended
+  2026-12-13)** reaches it as it reaches the other providers: the place
+  chosen for the app, else the one for all apps, with its accuracy,
+  marked as mock and coarsened for approximate location. The user chose
+  where the apps are; a satellite fix that says otherwise would undo that
+  choice for the apps that ask `gps`.
 
 ## Consequences
 - Apps that ask `gps` get positions on every PC. The tracking app above
@@ -62,8 +69,11 @@ microG also asks `gps` only for its updates (ADR 0209).
 - An app may read `gps` as satellite-precise without checking the
   accuracy of each fix. It gets the true accuracy, and so the same
   disappointment as on a phone indoors. This is the price of not throwing.
-- On a PC with a GNSS device, a chosen place still does not reach `gps`
-  (ADR 0136); left as it is.
+- A chosen place now reaches every provider on every PC, so microG's
+  `gps` requests get it too (the place for all apps).
 - Verified on the production path by
   `crates/andruna-sysd/tests/location_app.rs`, which adds a location
-  foreground service that asks `gps` before `startForeground`.
+  foreground service that asks `gps` before `startForeground`; the GNSS
+  branch, which CI machines lack, by the unit test
+  `a_chosen_location_reaches_gps_with_gnss` in
+  `crates/andruna-sysd/src/location.rs` (a stand-in GNSS device).

@@ -502,7 +502,8 @@ pub enum Call {
     /// location and, with [`LocationMode::Last`] or
     /// [`LocationMode::Current`], a position (coarsened when the caller
     /// holds only approximate location); `satellite` asks for satellite
-    /// fixes only (the `gps` provider on a PC with GNSS). Answered with
+    /// fixes only (the `gps` provider on a PC with GNSS; a location chosen
+    /// by hand is still served). Answered with
     /// [`Reply::Location`], or [`ErrorCode::Denied`] when the caller
     /// holds no location permission.
     Location {

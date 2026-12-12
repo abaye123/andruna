@@ -69,8 +69,8 @@ The user chooses it for the app or for all apps; the manager's app page
 shows both and changes or removes them. sysd keeps them
 (`system\locations.tsv`) and serves the chosen location instead of
 Windows' position, with its accuracy, marked as a mock location
-(`Location.isMock()`), since it was not measured. The `gps` provider never
-serves it.
+(`Location.isMock()`), since it was not measured. Every provider serves
+it, `gps` included (ADR 0210, amended 2026-12-13).
 
 ## Consequences
 - Apps get a real position when Windows has one, and an honest one when

@@ -22,7 +22,8 @@
 //! manual location enables them for the app it is for. The `gps` provider
 //! exists on every PC (ADR 0210): the system server asks for satellite
 //! fixes only (`satellite`) for it when Windows reports a GNSS device, and
-//! as for the other providers without one. sysd keeps the last Windows position it got, which answers
+//! as for the other providers without one. A location chosen by hand
+//! reaches it either way. sysd keeps the last Windows position it got, which answers
 //! `getLastKnownLocation`; it never asks Windows for a position for that.
 //!
 //! The manual locations are kept in `system\locations.tsv` under sysd's
@@ -553,11 +554,9 @@ impl LocationService {
         timeout: Duration,
     ) -> LocationAnswer {
         let (windows_on, gnss) = self.status();
-        let manual = if satellite {
-            None
-        } else {
-            self.manual_for(package)
-        };
+        // A chosen location reaches every provider, `gps` on a PC with a
+        // GNSS device included (ADR 0210, amended 2026-12-13).
+        let manual = self.manual_for(package);
         let mut a = LocationAnswer {
             enabled: windows_on || manual.is_some(),
             gnss,
@@ -1012,7 +1011,8 @@ mod tests {
             .fix
             .unwrap();
         assert!(f.coarse && f.accuracy_mm == 6_000_000);
-        // The gps provider never serves a manual location.
+        // The gps provider serves it too (ADR 0210, amended 2026-12-13),
+        // also with Windows' location off.
         let a = s.answer(
             "a.b",
             Access::Fine,
@@ -1021,7 +1021,8 @@ mod tests {
             FOREVER,
             FOREVER,
         );
-        assert!(a.fix.is_none() && !a.manual);
+        assert!(a.enabled && a.manual);
+        assert_eq!(a.fix.unwrap().source, fix_source::MANUAL);
         // One app's own choice wins over all apps'; both are listed.
         let hfa = ManualLocation::from_degrees(32.8, 35.0, 9_000, "Haifa").unwrap();
         s.set_manual("a.b", Some(hfa.clone())).unwrap();
@@ -1147,6 +1148,56 @@ mod tests {
             0,
             "no GNSS: Windows is not asked"
         );
+    }
+
+    #[test]
+    fn a_chosen_location_reaches_gps_with_gnss() {
+        // A PC with a GNSS device and a satellite fix: the chosen place
+        // wins, for the app and for all apps, marked as chosen.
+        let (s, calls) = service(Some(haifa(fix_source::SATELLITE)), true, true);
+        let tlv = ManualLocation::from_degrees(32.0853, 34.7818, 500, "Tel Aviv").unwrap();
+        s.set_manual("", Some(tlv.clone())).unwrap();
+        let gps = |pkg: &str| {
+            s.answer(
+                pkg,
+                Access::Fine,
+                LocationMode::Current,
+                true,
+                FOREVER,
+                FOREVER,
+            )
+        };
+        let a = gps("a.b");
+        assert!(a.gnss && a.manual && a.enabled);
+        let f = a.fix.unwrap();
+        assert_eq!(f.source, fix_source::MANUAL);
+        assert_eq!(f.accuracy_mm, 500_000);
+        assert!(meters(degrees(&f), (tlv.latitude(), tlv.longitude())) < 0.1);
+        let hfa = ManualLocation::from_degrees(32.8, 35.0, 900, "Haifa").unwrap();
+        s.set_manual("a.b", Some(hfa.clone())).unwrap();
+        let f = gps("a.b").fix.unwrap();
+        assert_eq!(f.source, fix_source::MANUAL);
+        assert!(meters(degrees(&f), (hfa.latitude(), hfa.longitude())) < 0.1);
+        // Approximate location: coarsened as on the other providers.
+        let c = s
+            .answer(
+                "a.b",
+                Access::Coarse,
+                LocationMode::Current,
+                true,
+                FOREVER,
+                FOREVER,
+            )
+            .fix
+            .unwrap();
+        assert!(c.coarse && c.accuracy_mm >= (COARSE_ACCURACY_M * 1000.0) as u32);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "Windows is not asked");
+        // Without a chosen place: the satellite fix again.
+        s.set_manual("a.b", None).unwrap();
+        s.set_manual("", None).unwrap();
+        let a = gps("a.b");
+        assert!(!a.manual);
+        assert_eq!(a.fix.unwrap().source, fix_source::SATELLITE);
     }
 
     #[test]

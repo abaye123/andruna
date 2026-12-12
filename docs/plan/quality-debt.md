@@ -1288,8 +1288,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Windows' first answer (up to 4 s). Apps that get positions only through
   Google Play services' fused location by `PendingIntent` get none until
   microG's location (ADR 0153; the other forms are Andruna's, ADR 0209).
-  On a PC with a GNSS device a chosen place does not reach `gps` (ADR
-  0210 kept ADR 0136's rule there).
   Proper: a shared position stream in sysd (`PositionChanged`), the precise switch, foreground tracking from
   the activity manager, and the broadcasts.
 
@@ -1298,7 +1296,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   microG, except updates by `PendingIntent`: for those microG's own request
   reaches sysd, and the app gets the place of all apps, or the real
   position. A place for all apps reaches microG only when it starts, and
-  its `gps` requests only on a PC without a GNSS device (ADR 0210). The picker and the app page say so once such
+  its `gps` requests (ADR 0210). The picker and the app page say so once such
   updates were seen (before that, a general sentence). Proper: ADR 0209
   stage 3.
 
