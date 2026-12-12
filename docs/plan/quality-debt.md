@@ -861,13 +861,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   WebView's `InputConnection`, but the IME sees no surrounding text: the
   page's field content is not reported back to it);
   `onCreateWindow` is always told `isDialog` false; page permission
-  requests are denied without calling `onPermissionRequest` or
-  `onGeolocationPermissionsShowPrompt`; Alt+Left inside WebView2's own
+  requests (camera, microphone) are denied without calling
+  `onPermissionRequest`; Alt+Left inside WebView2's own
   window is turned into the back key but no test drives it (it needs real
   keyboard input in the foreground). Proper: stream chosen files from a
   file handle, an IME connection for the WebView view, the permission
   callbacks once WebView device access exists. (p6-webview-followups,
   ADR 0117)
+- **WebView page geolocation by a page script** - `navigator.geolocation`
+  is replaced at document creation by the provider's script
+  (crates/andruna-webview/src/geolocation.js), which asks the app through
+  the bridge origin: its methods are script functions (not native code),
+  `navigator.permissions.query({name: 'geolocation'})` does not reflect
+  the app's decision, a page whose CSP `connect-src` excludes the bridge
+  origin gets `POSITION_UNAVAILABLE`, a frame of another origin is
+  refused even with `allow="geolocation"`, and `watchPosition` long-polls
+  the bridge (one pending request per watch). Proper: the browser's own
+  geolocation fed by the app's positions (a position override per
+  frame that never starts WebView2's Windows provider) with the
+  permission answered through `PermissionRequested`, once a WebView2
+  build lets the embedder supply positions. (crates/andruna-webview,
+  java/webkit, ADR 0117)
 - **WebView user agent version** - the default user agent carries the
   installed WebView2's version, queried once per process. Proper: follow
   runtime updates (NewBrowserVersionAvailable). (p6-webview2, ADR 0117)
@@ -941,10 +955,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `activity.bindServiceInstance.instanceName`. Proper: stage 10 of
   [activity-process-model.md](activity-process-model.md). (AppServices)
 - **Background start rules, the rest** - `startService` by an app that was
-  in the background for a minute throws (API 26, ADR 0187 stage 8). Not
+  in the background for a minute throws (API 26, ADR 0187 stage 8); a
+  location foreground service needs FOREGROUND_SERVICE_LOCATION and a
+  location permission (API 34, ServiceRules.foregroundTypeDenial). Not
   applied: the limits on `startForegroundService` from the background (API
-  31), the permission each foreground service type needs (API 34) and its
-  time limits (API 35). Two cases are more open than a device's: an app in
+  31), the permissions the other foreground service types need (API 34),
+  the while-in-use rule of a location, camera or microphone service
+  started from the background (API 30 and 34) and the time limits (API
+  35). Two cases are more open than a device's: an app in
   its first background minute may start the services of another app that is
   idle, and a service started through a pending intent is not checked.
   Proper: ServiceRules with the caller's state for each of them.

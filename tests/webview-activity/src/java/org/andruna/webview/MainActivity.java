@@ -12,6 +12,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -167,6 +168,14 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedTitle(WebView view, String title) {
                 report("title " + title);
+            }
+
+            /** The page's location request: allowed for this document. */
+            @Override
+            public void onGeolocationPermissionsShowPrompt(String origin,
+                    GeolocationPermissions.Callback callback) {
+                report("geo-prompt " + origin);
+                callback.invoke(origin, true, false);
             }
 
             @Override

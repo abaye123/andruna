@@ -1414,9 +1414,9 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         )?;
         wv.add_WebResourceRequested(
-            &WebResourceRequestedEventHandler::create(Box::new(move |_, a| {
+            &WebResourceRequestedEventHandler::create(Box::new(move |s, a| {
                 if let Some(a) = a {
-                    resource_requested(id, a);
+                    resource_requested(id, s.as_ref(), a);
                 }
                 Ok(())
             })),
@@ -1443,10 +1443,18 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             &hs(&file_chooser_script()),
             &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
         )?;
+        // navigator.geolocation asks the app (onGeolocationPermissionsShowPrompt)
+        // and gets its positions from the app's LocationManager (ADR 0117).
+        wv.AddScriptToExecuteOnDocumentCreated(
+            &hs(&geolocation_script()),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        )?;
         wv.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(move |_, a| {
                 // Android denies a page's permission requests unless the
                 // app grants them (WebChromeClient.onPermissionRequest).
+                // Geolocation never gets here from a page with the script
+                // above; WebView2 never asks Windows for a position.
                 if let Some(a) = a {
                     let _ = a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
                 }
@@ -1603,7 +1611,11 @@ fn read_stream(s: &IStream) -> Vec<u8> {
     out
 }
 
-fn resource_requested(id: u32, a: ICoreWebView2WebResourceRequestedEventArgs) {
+fn resource_requested(
+    id: u32,
+    wv: Option<&ICoreWebView2>,
+    a: ICoreWebView2WebResourceRequestedEventArgs,
+) {
     // SAFETY: getters on the event's arguments.
     let Ok(req) = (unsafe { a.Request() }) else {
         return;
@@ -1622,11 +1634,17 @@ fn resource_requested(id: u32, a: ICoreWebView2WebResourceRequestedEventArgs) {
             .ok()
             .map(|s| read_stream(&s))
             .unwrap_or_default();
-        Some((
-            "jsCall",
-            json!({"id": id, "object": object, "method": method,
-                   "args": String::from_utf8_lossy(&body)}),
-        ))
+        let mut fields = json!({"id": id, "object": object, "method": method,
+                                "args": String::from_utf8_lossy(&body)});
+        if object == "__andruna" {
+            // The provider's own page scripts: the origin of the view's
+            // document, which the page cannot choose (the geolocation
+            // script runs only in frames of that origin).
+            if let Some(o) = wv.and_then(|wv| url::origin(&url::to_app(&get_str!(wv, Source)))) {
+                fields["origin"] = json!(o);
+            }
+        }
+        Some(("jsCall", fields))
     } else {
         let path = url::file_path(&uri);
         let intercept =
@@ -2101,6 +2119,17 @@ fn file_chooser_script() -> String {
          t.dispatchEvent(new Event('change',{{bubbles:true}}));}});}},true);}})();"
     )
 }
+
+/// `navigator.geolocation` through the app (`geolocation.js`): the
+/// permission from its `WebChromeClient`, the positions from its own
+/// `LocationManager` (the reserved object `__andruna`, method
+/// `geolocation`).
+fn geolocation_script() -> String {
+    let b = serde_json::to_string(&format!("{}/__andruna/geolocation", url::BRIDGE_ORIGIN))
+        .unwrap_or_default();
+    include_str!("geolocation.js").replace("@BRIDGE@", &b)
+}
+
 // --- cookies ----------------------------------------------------------------------
 
 fn cookie_manager() -> Option<ICoreWebView2CookieManager> {
@@ -2456,6 +2485,16 @@ mod tests {
         assert!(s.contains("https://bridge.andruna.invalid/__andruna/chooseFile"));
         assert!(s.contains("t.type!=='file'"));
     }
+    #[test]
+    fn geolocation_script_asks_the_reserved_object() {
+        let s = geolocation_script();
+        assert!(s.contains("var B = \"https://bridge.andruna.invalid/__andruna/geolocation\";"));
+        assert!(!s.contains("@BRIDGE@"));
+        for m in ["getCurrentPosition", "watchPosition", "clearWatch"] {
+            assert!(s.contains(&format!("['{m}', {m}]")), "{m}");
+        }
+    }
+
     #[test]
     fn interface_script_names_its_object() {
         let s = interface_script("Android", &["show".into(), "get\"x".into()]);

@@ -10,7 +10,9 @@ document.getElementById("file").addEventListener("change", function (e) {
   f.text().then(function (t) { Android.done("file " + f.name + " " + f.size + " " + t); });
 });
 navigator.geolocation.getCurrentPosition(
-  function () { Android.done("geo granted"); },
+  function (p) {
+    Android.done("geo " + p.coords.latitude.toFixed(2) + " " + p.coords.longitude.toFixed(2));
+  },
   function (err) { Android.done("geo error " + err.code); });
 navigator.mediaDevices.getUserMedia({ video: true }).then(
   function () { Android.done("camera granted"); },

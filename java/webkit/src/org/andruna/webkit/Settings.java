@@ -30,7 +30,7 @@ final class Settings extends WebSettings {
     private boolean mDomStorage;
     private boolean mDatabase;
     private String mDatabasePath = "";
-    private boolean mGeolocation = true;
+    private volatile boolean mGeolocation = true;
     private boolean mMediaGesture = true;
     private boolean mOverview;
     private boolean mWideViewPort;
@@ -526,6 +526,11 @@ final class Settings extends WebSettings {
     @Override
     public void setGeolocationEnabled(boolean flag) {
         mGeolocation = flag;
+    }
+
+    /** setGeolocationEnabled (WebSettings has no getter). */
+    boolean geolocationEnabled() {
+        return mGeolocation;
     }
 
     @Override

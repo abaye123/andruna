@@ -338,6 +338,20 @@ public final class LocationManagerService extends UnsupportedILocationManager {
         return new IllegalArgumentException("provider \"" + provider + "\" does not exist");
     }
 
+    /**
+     * {@link #noProvider} for an app's request, said in the log: an app may
+     * swallow the exception (as one that asks for GPS on a PC without a
+     * GNSS receiver may), and the log then tells why it got no positions.
+     */
+    private static IllegalArgumentException noProvider(String provider,
+            BrokerCodec.Caller caller) {
+        Slog.w(TAG, caller.packageName + " asked for the location provider \"" + provider
+                + "\", which does not exist"
+                + (LocationManager.GPS_PROVIDER.equals(provider)
+                        ? " (this PC has no GNSS receiver)" : ""));
+        return noProvider(provider);
+    }
+
     @Override
     public List<String> getAllProviders() {
         return providers(status(callerOf(null)));
@@ -529,7 +543,7 @@ public final class LocationManagerService extends UnsupportedILocationManager {
         enforceLocationPermission(caller.uid);
         Status s = status(caller);
         if (provider == null || !known(provider, s)) {
-            throw noProvider(provider);
+            throw noProvider(provider, caller);
         }
         ICancellationSignal transport = CancellationSignal.createTransport();
         CancellationSignal cancel = CancellationSignal.fromTransport(transport);
@@ -569,7 +583,7 @@ public final class LocationManagerService extends UnsupportedILocationManager {
         BrokerCodec.Caller caller = callerOf(packageName);
         enforceLocationPermission(caller.uid);
         if (provider == null || !known(provider, status(caller))) {
-            throw noProvider(provider);
+            throw noProvider(provider, caller);
         }
         Reg r = new Reg(provider, request, caller, listener, pendingIntent);
         if (listener != null) {

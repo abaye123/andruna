@@ -23,8 +23,10 @@
 //! text (the WebView's InputConnection) follows with right-to-left
 //! layout, the back key goes back in the WebView's
 //! history, and a features page checks a file input (onShowFileChooser),
-//! a download (DownloadListener), a popup (onCreateWindow, onCloseWindow)
-//! and denied location and camera requests; a dialog over the WebView is
+//! a download (DownloadListener), a popup (onCreateWindow, onCloseWindow),
+//! a location request the app allows (onGeolocationPermissionsShowPrompt)
+//! answered with the location chosen for the app, and a denied camera
+//! request; a dialog over the WebView is
 //! drawn above the page (the occluder cut). The app's WebViewClient
 //! overrides shouldInterceptRequest and onLoadResource: every request is
 //! offered to it off the UI thread; its local server serves
@@ -367,6 +369,26 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
     let report = store.install(&[apk]).expect("install");
     assert_eq!(report.record.package, PACKAGE);
+    // The features page's location: the app holds the permission and a
+    // location is chosen for it (CI runners have no position of their own).
+    supervisor
+        .set_permission(PACKAGE, "android.permission-group.LOCATION", true)
+        .expect("location allowed");
+    supervisor
+        .location()
+        .set_manual(
+            PACKAGE,
+            Some(
+                andruna_ipc::ManualLocation::from_degrees(
+                    32.0853,
+                    34.7818,
+                    500,
+                    "Tel Aviv-Yafo, Israel",
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap();
 
     let start = Instant::now();
     supervisor.start(PACKAGE).expect("start");
@@ -610,8 +632,9 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
 
     // The features page: a file input answered by onShowFileChooser, a
     // download given to the DownloadListener, a popup in a WebView of
-    // onCreateWindow that the page closes, and location and camera
-    // requests denied.
+    // onCreateWindow that the page closes, a location request the app
+    // allows, answered by its own LocationManager (the location chosen for
+    // it, never Windows' through WebView2), and a camera request denied.
     assert_eq!(r.wait_any("chooser ", t), "text/plain mode 0");
     assert_eq!(r.wait_any("js-done file ", t), "pick.txt 11 picked text");
     assert_eq!(
@@ -625,7 +648,8 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         "file:///android_asset/popup.html title=Popup"
     );
     assert_eq!(r.wait_any("close-window ", t), "true");
-    assert_eq!(r.wait_any("js-done geo error ", t), "1");
+    assert_eq!(r.wait_any("geo-prompt ", t), "file:///");
+    assert_eq!(r.wait_any("js-done geo ", t), "32.09 34.78");
     // Denied, or no camera at all (CI runners): WebView2 reports a missing
     // device before it asks for permission. Both are honest answers.
     let camera = r.wait_any("js-done camera error ", t);

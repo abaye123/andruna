@@ -60,6 +60,45 @@ pub fn bridge_call(url: &str) -> Option<(String, String)> {
     Some((percent_decode(object), percent_decode(method)))
 }
 
+/// The origin of an app URL as Android's WebView names it to the app
+/// (`onGeolocationPermissionsShowPrompt`, `GeolocationPermissions`):
+/// `scheme://host[:port]/` without user info or a default port, and
+/// `file:///` for files. `None` for a URL without one (`data:`, `about:`).
+pub fn origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    {
+        return None;
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme == "file" {
+        return Some("file:///".into());
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let mut host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, h)| h)
+        .to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "https" | "wss" => Some(":443"),
+        "http" | "ws" => Some(":80"),
+        _ => None,
+    };
+    if let Some(p) = default_port
+        && host.ends_with(p)
+    {
+        host.truncate(host.len() - p.len());
+    }
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{host}/"))
+}
+
 fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
         Some(&s[prefix.len()..])
@@ -231,6 +270,32 @@ mod tests {
         assert_eq!(bridge_call("https://bridge.andruna.invalid/Android"), None);
         assert_eq!(bridge_call("https://bridge.andruna.invalid/a/b/c"), None);
         assert_eq!(bridge_call("https://example.com/a/b"), None);
+    }
+
+    #[test]
+    fn origins() {
+        assert_eq!(
+            origin("https://localhost/index.html").as_deref(),
+            Some("https://localhost/")
+        );
+        assert_eq!(
+            origin("HTTPS://User@Example.COM:443/a?b#c").as_deref(),
+            Some("https://example.com/")
+        );
+        assert_eq!(
+            origin("http://example.com:8080").as_deref(),
+            Some("http://example.com:8080/")
+        );
+        assert_eq!(
+            origin("file:///android_asset/features.html").as_deref(),
+            Some("file:///")
+        );
+        assert_eq!(
+            origin(&to_app("https://file.andruna.invalid/android_asset/a.html")).as_deref(),
+            Some("file:///")
+        );
+        assert_eq!(origin("data:text/html,x"), None);
+        assert_eq!(origin("about:blank"), None);
     }
 
     #[test]

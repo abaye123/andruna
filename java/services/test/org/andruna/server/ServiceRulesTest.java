@@ -41,6 +41,29 @@ public final class ServiceRulesTest {
         check(ServiceRules.foregroundType(-1, 10) == 10, "all the declared types");
         check(ServiceRules.foregroundType(0, 10) == 0, "no type");
         check(ServiceRules.foregroundType(3, 10) == ServiceRules.BAD_TYPE, "not declared");
+        // Android 14's prerequisites of a location foreground service.
+        final String fgs = "android.permission.FOREGROUND_SERVICE_LOCATION";
+        final String coarse = "android.permission.ACCESS_COARSE_LOCATION";
+        final String fine = "android.permission.ACCESS_FINE_LOCATION";
+        java.util.Set<String> held = new java.util.HashSet<>();
+        java.util.function.Predicate<String> holds = held::contains;
+        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds).contains(fgs),
+                "location without any permission");
+        held.add(fgs);
+        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds).contains(fine),
+                "location without a location permission");
+        held.add(coarse);
+        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds) == null,
+                "approximate location is enough");
+        held.clear();
+        held.add(coarse);
+        held.add(fine);
+        check(ServiceRules.foregroundTypeDenial(8 | 2, 36, "a", holds) != null,
+                "location among other types still needs its own permission");
+        check(ServiceRules.foregroundTypeDenial(8, 33, "a", holds) == null,
+                "not before target SDK 34");
+        check(ServiceRules.foregroundTypeDenial(2, 36, "a", holds) == null,
+                "other types are not checked here");
         System.out.println("ServiceRulesTest: ok");
     }
 }

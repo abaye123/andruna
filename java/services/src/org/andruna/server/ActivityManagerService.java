@@ -1450,6 +1450,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             throw new android.app.MissingForegroundServiceTypeException(
                     "Starting FGS without a type  callerApp=" + pkg + " targetSDK=" + target);
         }
+        String denial = ServiceRules.foregroundTypeDenial(type, target, pkg,
+                p -> Permissions.check(p, uid) == PackageManager.PERMISSION_GRANTED);
+        if (denial != null) {
+            throw new SecurityException(denial);
+        }
         mAppServices.setForeground(className, token, id, type);
         foregroundNotification(pkg, id, notification);
     }

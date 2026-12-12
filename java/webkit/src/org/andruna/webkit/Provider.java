@@ -37,7 +37,7 @@ public final class Provider implements WebViewFactoryProvider {
     private CookieManager mCookies;
     private WebViewDatabase mDatabase;
     private final WebStorage mStorage = new WebStorage();
-    private final GeolocationPermissions mGeolocation = new GeolocationPermissions();
+    private final GeoPermissions mGeolocation = new GeoPermissions();
 
     private Provider(WebViewDelegate delegate) {
         mDelegate = delegate;
@@ -134,6 +134,11 @@ public final class Provider implements WebViewFactoryProvider {
 
     @Override
     public GeolocationPermissions getGeolocationPermissions() {
+        return mGeolocation;
+    }
+
+    /** The geolocation decisions apps retained for origins. */
+    GeoPermissions geolocation() {
         return mGeolocation;
     }
 

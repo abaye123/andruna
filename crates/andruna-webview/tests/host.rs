@@ -3,7 +3,9 @@
 //! from the app's assets and a JavaScript interface; the test answers
 //! the resource and interface requests as `HostBridge`'s Java side does
 //! and checks the events (page started and finished, title, console,
-//! interface call, evaluation result, history, cookies, an error page).
+//! interface call, evaluation result, history, cookies, an error page),
+//! and `navigator.geolocation` answered by the app's side (its permission
+//! and positions, never Windows').
 //!
 //! The view's window stays a top-level window (no compositor here).
 
@@ -36,6 +38,17 @@ struct Driver {
     seen: VecDeque<Value>,
     resources: Vec<String>,
     calls: Vec<(String, String, String)>,
+    /// The provider's geolocation calls: the origin the host gave and the arguments.
+    geo: Vec<(String, Value)>,
+    /// What the app answers a page's geolocation permission request.
+    geo_allow: bool,
+}
+
+/// The position the test's app side gives pages.
+fn geo_position(seq: u64) -> Value {
+    serde_json::json!({"latitude": 32.0853, "longitude": 34.7818, "accuracy": 20.0,
+        "altitude": null, "altitudeAccuracy": null, "heading": null, "speed": null,
+        "timestamp": 1_700_000_000_000u64 + seq, "seq": seq})
 }
 
 impl Driver {
@@ -69,6 +82,35 @@ impl Driver {
                     let c = serde_json::json!({"op": "resource", "token": e["token"],
                         "status": status, "mime": mime, "cors": true});
                     self.send(&c.to_string(), body);
+                }
+                "jsCall" if e["object"] == "__andruna" && e["method"] == "geolocation" => {
+                    // As the Java side's Geolocation answers.
+                    let a: Value = serde_json::from_str(e["args"].as_str().unwrap()).unwrap();
+                    self.geo
+                        .push((e["origin"].as_str().unwrap_or("").into(), a.clone()));
+                    let value = match a[0].as_str().unwrap() {
+                        "permit" => Value::Bool(self.geo_allow),
+                        "get" => geo_position(0),
+                        "watch" => {
+                            // Two positions, then the poll waits (left unanswered).
+                            let seq = a[3].as_u64().unwrap();
+                            if seq < 2 {
+                                geo_position(seq + 1)
+                            } else {
+                                Value::Null
+                            }
+                        }
+                        _ => Value::Null,
+                    };
+                    if !(a[0] == "watch" && value.is_null()) {
+                        self.host.send(
+                            Command::JsReply {
+                                token: e["token"].as_u64().unwrap(),
+                                result: serde_json::json!({ "value": value }).to_string(),
+                            },
+                            Vec::new(),
+                        );
+                    }
                 }
                 "jsCall" => {
                     let args = e["args"].as_str().unwrap().to_string();
@@ -118,6 +160,8 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
         seen: VecDeque::new(),
         resources: Vec::new(),
         calls: Vec::new(),
+        geo: Vec::new(),
+        geo_allow: true,
     };
     let settings = Settings {
         javascript: true,
@@ -251,6 +295,49 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
     d.wait("data finished", |e| {
         e["ev"] == "pageFinished" && e["url"] == "https://example.invalid/app/"
     });
+
+    // navigator.geolocation (a secure page): the app allows it and gives
+    // the position; the page gets a real GeolocationPosition.
+    d.send(
+        r#"{"op":"eval","id":1,"token":30,"script":"navigator.geolocation.getCurrentPosition(function (p) { console.log('geo ' + p.coords.latitude + ' ' + p.coords.longitude + ' ' + p.coords.accuracy + ' ' + (p instanceof GeolocationPosition) + ' ' + (p.coords instanceof GeolocationCoordinates) + ' ' + JSON.stringify(p.toJSON().coords.latitude)); }, function (e) { console.log('geo error ' + e.code); }); 1"}"#,
+        b"",
+    );
+    d.wait("a position", |e| {
+        e["ev"] == "console" && e["message"] == "geo 32.0853 34.7818 20 true true 32.0853"
+    });
+    assert_eq!(d.geo[0].0, "https://example.invalid/", "{:?}", d.geo);
+    assert_eq!(d.geo[0].1[0], "permit");
+    assert_eq!(d.geo[1].1[0], "get");
+    // watchPosition: each new position, then clearWatch.
+    d.send(
+        r#"{"op":"eval","id":1,"token":31,"script":"var n = 0; var w = navigator.geolocation.watchPosition(function (p) { n++; console.log('watch ' + n + ' ' + p.timestamp); if (n == 2) { navigator.geolocation.clearWatch(w); console.log('watch cleared'); } }, null, {enableHighAccuracy: true}); 1"}"#,
+        b"",
+    );
+    d.wait("the second watched position", |e| {
+        e["ev"] == "console" && e["message"] == "watch 2 1700000000002"
+    });
+    d.wait("the watch cleared", |e| {
+        e["ev"] == "console" && e["message"] == "watch cleared"
+    });
+    // The app refuses: the page gets PERMISSION_DENIED, as on Android.
+    d.geo_allow = false;
+    d.send(
+        r#"{"op":"eval","id":1,"token":32,"script":"navigator.geolocation.getCurrentPosition(function () { console.log('geo granted'); }, function (e) { console.log('geo error ' + e.code + ' ' + e.message + ' ' + (e instanceof GeolocationPositionError)); }); 1"}"#,
+        b"",
+    );
+    d.wait("a denial", |e| {
+        e["ev"] == "console" && e["message"] == "geo error 1 User denied Geolocation true"
+    });
+    assert!(
+        d.geo.iter().any(|(_, a)| a[0] == "clear"),
+        "clearWatch reaches the app: {:?}",
+        d.geo
+    );
+    assert!(
+        d.geo.iter().any(|(_, a)| a[0] == "watch" && a[2] == true),
+        "high accuracy reaches the app: {:?}",
+        d.geo
+    );
 
     // Cookies.
     steps();

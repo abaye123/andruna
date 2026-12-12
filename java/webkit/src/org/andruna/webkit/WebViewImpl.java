@@ -90,6 +90,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     private final Context mContext;
     private final int mId;
     private final Settings mSettings;
+    private final Geolocation mGeolocation;
     private final Map<String, Object> mInterfaces = new ConcurrentHashMap<>();
     private final boolean mRequireAnnotation;
 
@@ -134,6 +135,8 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         mContext = webView.getContext();
         mId = HostBridge.newViewId();
         mSettings = new Settings(mContext, this::settingsChanged);
+        mGeolocation = new Geolocation(mContext, mSettings, () -> mChrome,
+                provider.geolocation());
         int target = mContext.getApplicationInfo() == null ? Build.VERSION_CODES.CUR_DEVELOPMENT
                 : mContext.getApplicationInfo().targetSdkVersion;
         mRequireAnnotation = target >= Build.VERSION_CODES.JELLY_BEAN_MR1;
@@ -427,6 +430,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         if (mDestroyed) return;
         send(command("destroy"));
         mDestroyed = true;
+        mGeolocation.destroyed();
         HostBridge.unregister(mId);
     }
 
@@ -1451,6 +1455,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
                 }
                 break;
             case "pageStarted":
+                mGeolocation.documentChanged();
                 mUrl = url;
                 mProgress = 10;
                 mClient.onPageStarted(mWebView, url, null);
@@ -1824,6 +1829,18 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     /** Calls of the provider's own page scripts (object __andruna). */
     private void internalCall(JSONObject e) {
         long token = e.optLong("token");
+        if ("geolocation".equals(e.optString("method"))) {
+            JSONArray geo;
+            try {
+                geo = new JSONArray(e.optString("args", "[]"));
+            } catch (JSONException x) {
+                geo = new JSONArray();
+            }
+            String origin = e.optString("origin", "");
+            mGeolocation.call(origin.isEmpty() ? null : origin, geo,
+                    result -> replyJs(token, result));
+            return;
+        }
         if (!"chooseFile".equals(e.optString("method"))) {
             replyJs(token, "{\"error\":\"unknown\"}");
             return;

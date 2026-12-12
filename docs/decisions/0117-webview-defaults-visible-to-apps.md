@@ -1,7 +1,8 @@
 # 0117 - WebView defaults visible to apps
 
 **Status:** proposed, 2026-12-02; amended 2026-12-02 (new windows, file
-inputs, keys, permissions)
+inputs, keys, permissions); amended 2026-12-12 (page geolocation through
+the app)
 
 ## Context
 WebView2 and Android's WebView differ in defaults that apps and pages can
@@ -35,10 +36,27 @@ behavior an app sees where the two differ.
   to the page as the browser's own key events. Alt+Left, Android's back
   key in a task window, goes to the app's window as `KEYCODE_BACK` in
   both cases.
-- **Permissions requested by pages** (camera, microphone, location,
-  notifications) are denied without asking the app: Andruna gives no
-  WebView device access yet, so a grant could not be honest. Pages see
-  Android's denials (`NotAllowedError`, `PERMISSION_DENIED`).
+- **Permissions requested by pages** (camera, microphone, notifications)
+  are denied without asking the app: Andruna gives no WebView device
+  access yet, so a grant could not be honest. Pages see Android's denials
+  (`NotAllowedError`).
+- **Page geolocation (amended 2026-12-12)** is decided as Android's
+  WebView decides it, and its positions are the app's: a page's
+  `navigator.geolocation` asks the provider (a page script on the
+  reserved bridge object), never WebView2, so Windows is never asked
+  behind sysd's back. Refused when `setGeolocationEnabled(false)`; a
+  decision the app retained (`GeolocationPermissions`, kept in the app's
+  preferences) answers at once; otherwise the app's
+  `WebChromeClient.onGeolocationPermissionsShowPrompt` decides, and
+  without a client that overrides it the page gets `PERMISSION_DENIED`
+  ("User denied Geolocation"). A grant lasts for the document. The
+  positions come from the app's own `LocationManager` (fused provider,
+  high accuracy when asked), so the app's location permission, approximate
+  location, a location chosen for the app and the location indicator
+  apply (ADR 0136, 0145); without the permission the page gets
+  `POSITION_UNAVAILABLE`, as Chromium on Android reports the app's
+  SecurityException. Only secure contexts of the document's own origin
+  ask; another origin's frame is refused.
 - **Downloads** are not saved by WebView2: they go to the app's
   `DownloadListener`, as on Android.
 - **No browser keys or status bar**: WebView2's accelerator keys (find,

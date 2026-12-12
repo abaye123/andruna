@@ -56,6 +56,36 @@ public final class ServiceRules {
         return (asked & declared) == asked ? asked : BAD_TYPE;
     }
 
+    /** {@code ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION}. */
+    static final int TYPE_LOCATION = 8;
+    /** {@code Build.VERSION_CODES.UPSIDE_DOWN_CAKE}. */
+    private static final int API_34 = 34;
+
+    /**
+     * Whether an app targeting {@code targetSdk} may be in the foreground
+     * with {@code type}, as Android 14's foreground service type policy
+     * decides it: a location service needs FOREGROUND_SERVICE_LOCATION and
+     * one of the location permissions ({@code holds} says which the app
+     * holds). The message of the SecurityException Android throws, or null
+     * when it may. Other types' prerequisites are not checked
+     * (docs/plan/quality-debt.md).
+     */
+    static String foregroundTypeDenial(int type, int targetSdk, String pkg,
+            java.util.function.Predicate<String> holds) {
+        if (targetSdk < API_34 || type <= 0 || (type & TYPE_LOCATION) == 0) {
+            return null;
+        }
+        String all = "android.permission.FOREGROUND_SERVICE_LOCATION";
+        String coarse = "android.permission.ACCESS_COARSE_LOCATION";
+        String fine = "android.permission.ACCESS_FINE_LOCATION";
+        if (holds.test(all) && (holds.test(coarse) || holds.test(fine))) {
+            return null;
+        }
+        return "Starting FGS with type location callerApp=" + pkg + " targetSDK=" + targetSdk
+                + " requires permissions: all of the permissions allOf=true [" + all + "]"
+                + "  any of the permissions allOf=false [" + coarse + ", " + fine + "] ";
+    }
+
     /** The message of the SecurityException Android throws for {@code a}. */
     public static String denial(Access a, String component, String permission, int callerUid) {
         switch (a) {
