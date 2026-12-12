@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.location.Criteria;
 import android.location.GnssCapabilities;
+import android.location.IGnssNmeaListener;
+import android.location.IGnssStatusListener;
 import android.location.ILocationCallback;
 import android.location.ILocationListener;
 import android.location.ILocationManager;
@@ -44,11 +46,15 @@ import java.util.Map;
  * position from Windows), sysd serves that one, which arrives here as a
  * mock location.
  *
- * <p>Providers: {@code passive}, {@code network} and {@code fused}, and
- * {@code gps} only when Windows reports a satellite positioning device
- * (it serves satellite fixes only). They are enabled when location is on
- * in Windows' settings (for desktop apps), or when the app has a manual
- * location.
+ * <p>Providers: {@code passive}, {@code gps}, {@code network} and
+ * {@code fused} (ADR 0210). When Windows reports a satellite positioning
+ * device, {@code gps} serves its satellite fixes only; on a PC without one
+ * it serves what the other providers serve (Windows' position with its own
+ * accuracy, or a location chosen by hand), and its properties say so: no
+ * satellites, coarse accuracy, low power. No satellite status, NMEA or
+ * measurements reach an app either way (Windows gives none). The providers
+ * are enabled when location is on in Windows' settings (for desktop apps),
+ * or when the app has a manual location.
  *
  * <p>Updates: one thread asks sysd for each registration at its interval
  * (at least {@link #MIN_INTERVAL_MS}; passive registrations get the last
@@ -67,7 +73,9 @@ import java.util.Map;
  * registerLocationListener, registerLocationPendingIntent,
  * unregisterLocationListener, unregisterLocationPendingIntent,
  * requestListenerFlush, requestPendingIntentFlush, isGeocodeAvailable, getGnssCapabilities,
- * getGnssYearOfHardware, getGnssHardwareModelName. Other methods:
+ * getGnssYearOfHardware, getGnssHardwareModelName, registerGnssStatusCallback,
+ * unregisterGnssStatusCallback, registerGnssNmeaCallback, unregisterGnssNmeaCallback.
+ * Other methods:
  * Android's unsupported path.
  */
 public final class LocationManagerService extends UnsupportedILocationManager {
@@ -301,26 +309,40 @@ public final class LocationManagerService extends UnsupportedILocationManager {
 
     // --- providers -------------------------------------------------------------
 
+    /** Every PC has the four providers (ADR 0210). */
     private static boolean known(String provider, Status s) {
         return LocationManager.FUSED_PROVIDER.equals(provider)
                 || LocationManager.NETWORK_PROVIDER.equals(provider)
                 || LocationManager.PASSIVE_PROVIDER.equals(provider)
-                || (LocationManager.GPS_PROVIDER.equals(provider) && s.gnss);
+                || LocationManager.GPS_PROVIDER.equals(provider);
     }
 
     private static List<String> providers(Status s) {
         List<String> l = new ArrayList<>();
         l.add(LocationManager.PASSIVE_PROVIDER);
-        if (s.gnss) {
-            l.add(LocationManager.GPS_PROVIDER);
-        }
+        l.add(LocationManager.GPS_PROVIDER);
         l.add(LocationManager.NETWORK_PROVIDER);
         l.add(LocationManager.FUSED_PROVIDER);
         return l;
     }
 
-    private static ProviderProperties properties(String provider) {
-        boolean gps = LocationManager.GPS_PROVIDER.equals(provider);
+    /**
+     * Whether {@code provider} serves satellite fixes only: {@code gps} on a
+     * PC with a GNSS device. Without one, {@code gps} serves Windows'
+     * position (or a location chosen by hand) as {@code network} does.
+     */
+    static boolean satellite(String provider, boolean gnss) {
+        return gnss && LocationManager.GPS_PROVIDER.equals(provider);
+    }
+
+    /**
+     * What the provider is: {@code gps} is a satellite provider only on a
+     * PC with a GNSS device; without one it has the properties of what it
+     * serves (Windows' Wi-Fi or IP position: a network, coarse, low power,
+     * no altitude, speed or bearing).
+     */
+    static ProviderProperties properties(String provider, boolean gnss) {
+        boolean gps = satellite(provider, gnss);
         return new ProviderProperties.Builder()
                 .setHasNetworkRequirement(!gps)
                 .setHasSatelliteRequirement(gps)
@@ -365,8 +387,10 @@ public final class LocationManagerService extends UnsupportedILocationManager {
             if (enabledOnly && !s.enabled) {
                 continue;
             }
+            // As Android matches the providers' properties: a gps without
+            // satellites is not fine.
             if (criteria != null && criteria.getAccuracy() == Criteria.ACCURACY_FINE
-                    && !LocationManager.GPS_PROVIDER.equals(p)
+                    && !satellite(p, s.gnss)
                     && !LocationManager.FUSED_PROVIDER.equals(p)) {
                 continue;
             }
@@ -397,7 +421,8 @@ public final class LocationManagerService extends UnsupportedILocationManager {
         if (provider == null || !known(provider, status(callerOf(null)))) {
             throw noProvider(provider);
         }
-        return LocationManager.PASSIVE_PROVIDER.equals(provider) ? null : properties(provider);
+        return LocationManager.PASSIVE_PROVIDER.equals(provider) ? null
+                : properties(provider, status(callerOf(null)).gnss);
     }
 
     @Override
@@ -467,6 +492,30 @@ public final class LocationManagerService extends UnsupportedILocationManager {
         return null;
     }
 
+    /**
+     * Kept and never called, as Android does without a GNSS engine: Windows
+     * reports no satellites, also on a PC with a GNSS device, and none are
+     * made up (ADR 0210).
+     */
+    @Override
+    public void registerGnssStatusCallback(IGnssStatusListener callback, String packageName,
+            String attributionTag, String listenerId) {
+    }
+
+    @Override
+    public void unregisterGnssStatusCallback(IGnssStatusListener callback) {
+    }
+
+    /** As {@link #registerGnssStatusCallback}: no NMEA sentences. */
+    @Override
+    public void registerGnssNmeaCallback(IGnssNmeaListener callback, String packageName,
+            String attributionTag, String listenerId) {
+    }
+
+    @Override
+    public void unregisterGnssNmeaCallback(IGnssNmeaListener callback) {
+    }
+
     // --- positions -------------------------------------------------------------
 
     /** Throws as Android does when the caller holds neither location permission. */
@@ -510,11 +559,11 @@ public final class LocationManagerService extends UnsupportedILocationManager {
     }
 
     /** A position for {@code caller} from sysd, or null. */
-    private static Location fetch(BrokerCodec.Caller caller, String provider, int mode,
+    private Location fetch(BrokerCodec.Caller caller, String provider, int mode,
             long maxAgeMs, long timeoutMs) {
         try {
             BrokerCodec.Message r = call(caller, mode,
-                    LocationManager.GPS_PROVIDER.equals(provider), maxAgeMs, timeoutMs);
+                    satellite(provider, status(caller).gnss), maxAgeMs, timeoutMs);
             return r.fix == null ? null : toLocation(provider, r.fix);
         } catch (SecurityException e) {
             return null;

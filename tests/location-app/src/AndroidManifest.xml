@@ -3,6 +3,9 @@
     package="org.andruna.location">
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="true" />
     <application android:label="Location test" android:hasCode="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
@@ -13,5 +16,7 @@
         </activity>
         <activity android:name=".CoarseActivity" android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name=".TrackerService" android:exported="false"
+            android:foregroundServiceType="location" />
     </application>
 </manifest>

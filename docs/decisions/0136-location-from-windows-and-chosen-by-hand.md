@@ -1,6 +1,7 @@
 # 0136 - Location from Windows, and a location chosen by hand
 
-**Status:** proposed, 2026-12-02
+**Status:** proposed, 2026-12-02; the `gps` provider amended by
+[ADR 0210](0210-gps-provider-on-every-pc.md) (every PC offers it)
 
 ## Context
 ADR 0125 registered `location` with the answer of a device whose location

@@ -10,7 +10,10 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
+import android.location.GnssStatus;
 import android.location.LocationManager;
+import android.location.OnNmeaMessageListener;
+import android.location.provider.ProviderProperties;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -19,6 +22,7 @@ import android.util.Log;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -32,6 +36,14 @@ import java.util.concurrent.atomic.AtomicReference;
  * reports its first update ("push first") and the next one within
  * {@link #PUSH_WAIT_S} seconds ("push second"): only a location chosen by
  * hand in between (sysd's LOCATION_CHANGED notice, ADR 0153) brings one.
+ *
+ * <p>The {@code gps} provider (ADR 0210): on start, whether it exists, the
+ * {@code location.gps} feature and its properties; with the result, the
+ * first update of a {@code gps} listener ("gps update"); with precise
+ * location, whether satellite status and NMEA listeners are taken and
+ * called ("gnss"), and a location foreground service that asks
+ * {@code gps} before {@code startForeground} ({@link TrackerService},
+ * "fgs").
  *
  * <p>Each event is logged as a warning ("location-app: ..."), which sysd's
  * log keeps; crates/andruna-sysd/tests/location_app.rs answers the
@@ -86,6 +98,7 @@ public class MainActivity extends Activity {
                 + " network=" + mLm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
                 + " feature=" + getPackageManager().hasSystemFeature(
                         PackageManager.FEATURE_LOCATION));
+        reportGps();
         try {
             report("last before " + describe(
                     mLm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)));
@@ -93,6 +106,55 @@ public class MainActivity extends Activity {
             report("last before threw SecurityException");
         }
         requestPermissions(permissions(), REQUEST);
+    }
+
+    /** The gps provider: exists, the feature, its properties. */
+    void reportGps() {
+        boolean exists = mLm.getAllProviders().contains(LocationManager.GPS_PROVIDER);
+        StringBuilder s = new StringBuilder("gps exists=" + exists + " feature="
+                + getPackageManager().hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS));
+        if (exists) {
+            ProviderProperties p = mLm.getProviderProperties(LocationManager.GPS_PROVIDER);
+            s.append(" accuracy=").append(p.getAccuracy())
+                    .append(" power=").append(p.getPowerUsage())
+                    .append(" satellite=").append(p.hasSatelliteRequirement())
+                    .append(" network=").append(p.hasNetworkRequirement())
+                    .append(" altitude=").append(p.hasAltitudeSupport())
+                    .append(" speed=").append(p.hasSpeedSupport())
+                    .append(" bearing=").append(p.hasBearingSupport());
+        }
+        report(s.toString());
+    }
+
+    /** Satellite status and NMEA listeners: taken, and how often called in 3 s. */
+    void gnss() {
+        AtomicInteger calls = new AtomicInteger();
+        GnssStatus.Callback status = new GnssStatus.Callback() {
+            @Override
+            public void onSatelliteStatusChanged(GnssStatus s) {
+                calls.incrementAndGet();
+            }
+        };
+        OnNmeaMessageListener nmea = (message, timestamp) -> calls.incrementAndGet();
+        boolean a = mLm.registerGnssStatusCallback(getMainExecutor(), status);
+        boolean b = mLm.addNmeaListener(getMainExecutor(), nmea);
+        SystemClock.sleep(3000);
+        mLm.unregisterGnssStatusCallback(status);
+        mLm.removeNmeaListener(nmea);
+        report("gnss status=" + a + " nmea=" + b + " calls=" + calls.get());
+    }
+
+    /** {@link TrackerService}: foreground, then its first gps update. */
+    void tracker() {
+        TrackerService.sDone = new CountDownLatch(1);
+        TrackerService.sResult = null;
+        startForegroundService(new Intent(this, TrackerService.class));
+        try {
+            boolean done = TrackerService.sDone.await(WAIT_S, TimeUnit.SECONDS);
+            report("fgs " + (done ? TrackerService.sResult : "timeout " + TrackerService.sResult));
+        } catch (InterruptedException e) {
+            report("fgs interrupted");
+        }
     }
 
     @Override
@@ -168,6 +230,25 @@ public class MainActivity extends Activity {
         } catch (InterruptedException e) {
             report("update interrupted");
         }
+        // A gps listener: the first update.
+        CountDownLatch gpsFirst = new CountDownLatch(1);
+        AtomicReference<Location> gpsGot = new AtomicReference<>();
+        LocationListener g = loc -> {
+            gpsGot.compareAndSet(null, loc);
+            gpsFirst.countDown();
+        };
+        try {
+            mLm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, g, ht.getLooper());
+            gpsFirst.await(WAIT_S, TimeUnit.SECONDS);
+            mLm.removeUpdates(g);
+            report("gps update " + describe(gpsGot.get()));
+        } catch (SecurityException e) {
+            report("gps update threw SecurityException");
+        } catch (IllegalArgumentException e) {
+            report("gps update threw IllegalArgumentException");
+        } catch (InterruptedException e) {
+            report("gps update interrupted");
+        }
         // getCurrentLocation.
         CountDownLatch cur = new CountDownLatch(1);
         AtomicReference<Location> current = new AtomicReference<>();
@@ -213,6 +294,11 @@ public class MainActivity extends Activity {
             report("pending interrupted");
         }
         unregisterReceiver(r);
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED) {
+            gnss();
+            tracker();
+        }
         push(ht);
         ht.quitSafely();
         report("done");

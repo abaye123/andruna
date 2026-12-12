@@ -8,8 +8,8 @@
 //!   taps and drags).
 //! - `android.hardware.microphone` when Windows has a default input
 //!   endpoint (capture is brokered by sysd, ADR 0134).
-//! - `android.hardware.location.gps` only with a GNSS device (the location
-//!   service's `gps` provider, ADR 0136).
+//! - `android.hardware.location.gps` only with a GNSS device (ADR 0136;
+//!   the location service's `gps` provider exists on every PC, ADR 0210).
 //! - `android.hardware.type.pc`: always.
 //! - Cameras (ADR 0151): `android.hardware.camera.any` with any camera,
 //!   `android.hardware.camera` and `android.hardware.camera.front` for the

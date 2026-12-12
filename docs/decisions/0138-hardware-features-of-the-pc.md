@@ -22,7 +22,8 @@ They are read once per process, as on Android.
 - **Microphone** when Windows has a default input endpoint (capture is
   brokered by sysd, ADR 0134).
 - **GPS** (`android.hardware.location.gps`) only with a GNSS device, the
-  same test as the location service's `gps` provider (ADR 0136).
+  same test the location service uses to serve satellite fixes from
+  `gps` (ADR 0136; the provider itself exists on every PC, ADR 0210).
 - **`android.hardware.type.pc`**: always.
 - **Not declared** though the PC may have the hardware: a camera (there
   is no camera service yet), a gamepad (controllers do not reach apps
