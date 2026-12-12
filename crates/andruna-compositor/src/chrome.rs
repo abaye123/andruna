@@ -222,10 +222,16 @@ pub fn layout(
 }
 
 /// When the location indicator shows: on while the app asks for positions,
-/// and for [`LOCATION_GRACE`] after the last sign of use.
+/// and for [`LOCATION_GRACE`] after the last sign of use. An app that polls
+/// (its last known position again and again) keeps it on: each position
+/// handed out holds it for the gap since the one before, up to
+/// [`MAX_LOCATION_HOLD`], so it goes out about one gap after the polling
+/// stops.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LocationLight {
     until: Option<Instant>,
+    /// When the app last got a position.
+    last_position: Option<Instant>,
 }
 
 /// What the app did with the location (sysd's location broker reports it).
@@ -247,7 +253,15 @@ impl LocationLight {
         let was = self.is_on(now);
         match u {
             LocationUse::Position { hold } => {
-                let end = now + hold.min(MAX_LOCATION_HOLD) + LOCATION_GRACE;
+                // The gap since the previous position, when the app asks
+                // again within the longest hold: it is polling.
+                let gap = self
+                    .last_position
+                    .map(|t| now.saturating_duration_since(t))
+                    .filter(|g| *g <= MAX_LOCATION_HOLD)
+                    .unwrap_or_default();
+                self.last_position = Some(now);
+                let end = now + hold.max(gap).min(MAX_LOCATION_HOLD) + LOCATION_GRACE;
                 self.until = Some(self.until.filter(|t| *t > end).unwrap_or(end));
             }
             LocationUse::Status => {
@@ -256,7 +270,10 @@ impl LocationLight {
                     self.until = self.until.map(|t| t.max(end));
                 }
             }
-            LocationUse::Stopped => self.until = None,
+            LocationUse::Stopped => {
+                self.until = None;
+                self.last_position = None;
+            }
         }
         was != self.is_on(now)
     }
@@ -373,6 +390,58 @@ mod tests {
         assert_eq!(l.remaining(t), Some(MAX_LOCATION_HOLD + LOCATION_GRACE));
         assert!(l.record(t, LocationUse::Stopped));
         assert!(!l.is_on(t));
+    }
+
+    #[test]
+    fn polling_the_last_position_keeps_the_light_on() {
+        let last = LocationUse::Position {
+            hold: Duration::ZERO,
+        };
+        let t0 = Instant::now();
+        let mut l = LocationLight::default();
+        // One last position alone: the grace only.
+        assert!(l.record(t0, last));
+        assert!(l.is_on(t0 + Duration::from_secs(9)));
+        assert!(!l.is_on(t0 + LOCATION_GRACE));
+        // Asked every 12 s (more than the grace): after the second poll,
+        // which tells the gap, on all the time.
+        let mut t = t0 + Duration::from_secs(12);
+        assert!(l.record(t, last));
+        for _ in 0..10 {
+            let next = t + Duration::from_secs(12);
+            assert!(
+                l.is_on(next - Duration::from_millis(1)),
+                "on until the next poll"
+            );
+            t = next;
+            l.record(t, last);
+        }
+        // Stopped: off one gap and the grace after the last poll.
+        assert!(l.is_on(t + Duration::from_secs(21)));
+        assert!(!l.is_on(t + Duration::from_secs(22)));
+        // Status checks alone do not bring it back or keep it on after it
+        // went out.
+        let later = t + Duration::from_secs(30);
+        assert!(!l.record(later, LocationUse::Status));
+        assert!(!l.is_on(later));
+        // A poll long after (more than the longest hold): a new start.
+        let again = t + Duration::from_secs(120);
+        l.record(again, last);
+        assert_eq!(l.remaining(again), Some(LOCATION_GRACE));
+        // A gap is capped at the longest hold.
+        let slow = again + Duration::from_secs(59);
+        l.record(slow, last);
+        assert_eq!(
+            l.remaining(slow),
+            Some(Duration::from_secs(59) + LOCATION_GRACE)
+        );
+        // The app's end clears what it learned.
+        assert!(l.record(slow, LocationUse::Stopped));
+        l.record(slow + Duration::from_secs(5), last);
+        assert_eq!(
+            l.remaining(slow + Duration::from_secs(5)),
+            Some(LOCATION_GRACE)
+        );
     }
 
     #[test]

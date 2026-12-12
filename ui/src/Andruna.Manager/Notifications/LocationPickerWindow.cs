@@ -33,7 +33,7 @@ internal sealed class LocationPickerWindow : Window
     private readonly TextBlock _chosen = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button _use;
     private readonly RadioButton _thisApp;
-    private readonly RadioButton _allApps = new() { Content = Loc.Get("LocationPickerForAllApps"), GroupName = "scope" };
+    private readonly RadioButton _allApps = new() { Content = Wrapped(Loc.Get("LocationPickerForAllApps")), GroupName = "scope" };
     private readonly TextBlock _reach = new() { TextWrapping = TextWrapping.Wrap };
     private bool _reachKnown;
     private readonly Grid _mapArea = new() { Height = 320, Visibility = Visibility.Collapsed };
@@ -60,24 +60,33 @@ internal sealed class LocationPickerWindow : Window
             p.IsMinimizable = false;
         }
 
-        var root = new StackPanel
+        // The window's content is a grid with the language's direction, as in
+        // the other dialogs: everything in it, the scroller included, takes
+        // the direction from it. A scroller of the other direction around
+        // the panel drew the panel wider than the window and cut it off in
+        // Hebrew. The scroller scrolls up and down only, so the panel has
+        // the window's width and its texts wrap.
+        var root = new Grid
         {
-            Padding = new Thickness(24, 20, 24, 24),
-            Spacing = 12,
             FlowDirection = App.FlowDirection,
             RequestedTheme = DialogTheme.Current,
         };
-        root.Children.Add(new TextBlock
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var body = new StackPanel { Padding = new Thickness(24, 20, 24, 12), Spacing = 12 };
+        var title = new TextBlock
         {
             Text = Loc.Get("LocationPickerTitle"),
+            TextWrapping = TextWrapping.Wrap,
             Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"],
-        });
-        root.Children.Add(new TextBlock { Text = Loc.Get("LocationPickerIntro"), TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
+        };
+        body.Children.Add(title);
+        body.Children.Add(new TextBlock { Text = Loc.Get("LocationPickerIntro"), TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
 
         var search = new TextBox { PlaceholderText = Loc.Get("LocationPickerSearch") };
         AutomationName(search, Loc.Get("LocationPickerSearch"));
         search.TextChanged += (_, _) => Search(search.Text);
-        root.Children.Add(search);
+        body.Children.Add(search);
         _results.SelectionChanged += (_, _) =>
         {
             if (_results.SelectedItem is ListViewItem { Tag: Place place })
@@ -85,7 +94,7 @@ internal sealed class LocationPickerWindow : Window
                 Choose(place.ToLocation(App.IsRightToLeft));
             }
         };
-        root.Children.Add(_results);
+        body.Children.Add(_results);
 
         var mapButton = new Button { Content = Loc.Get("LocationPickerMap") };
         var mapNote = new TextBlock
@@ -100,25 +109,47 @@ internal sealed class LocationPickerWindow : Window
             mapButton.IsEnabled = false;
             await OpenMapAsync();
         };
-        root.Children.Add(mapButton);
-        root.Children.Add(mapNote);
-        root.Children.Add(_mapArea);
-        root.Children.Add(_chosen);
+        body.Children.Add(mapButton);
+        body.Children.Add(mapNote);
+        body.Children.Add(_mapArea);
+        body.Children.Add(_chosen);
 
-        _thisApp = new RadioButton { Content = Loc.Format("LocationPickerForThisApp", appLabel), GroupName = "scope" };
+        // An app's name can be long: the choice's text wraps.
+        _thisApp = new RadioButton { Content = Wrapped(Loc.Format("LocationPickerForThisApp", appLabel)), GroupName = "scope" };
         _thisApp.Checked += (_, _) => UpdateUse();
         _allApps.Checked += (_, _) => UpdateUse();
-        root.Children.Add(_thisApp);
-        root.Children.Add(_allApps);
-        root.Children.Add(_reach);
+        body.Children.Add(_thisApp);
+        body.Children.Add(_allApps);
+        body.Children.Add(_reach);
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        _use = new Button { Content = Loc.Get("LocationPickerUse"), IsEnabled = false, Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        var scroller = new ScrollViewer
+        {
+            Content = body,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        root.Children.Add(scroller);
+
+        // Below the scroller, always in sight: the two buttons share the
+        // width, the one that uses the place first, as in the other dialogs.
+        var buttons = new Grid { ColumnSpacing = 8, Margin = new Thickness(24, 8, 24, 24) };
+        buttons.ColumnDefinitions.Add(new ColumnDefinition());
+        buttons.ColumnDefinitions.Add(new ColumnDefinition());
+        _use = new Button
+        {
+            Content = Loc.Get("LocationPickerUse"),
+            IsEnabled = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Style = (Style)Application.Current.Resources["AccentButtonStyle"],
+        };
         _use.Click += (_, _) => Answer(_choice, _allApps.IsChecked == true);
-        var cancel = new Button { Content = Loc.Get("DialogCancel") };
+        var cancel = new Button { Content = Loc.Get("DialogCancel"), HorizontalAlignment = HorizontalAlignment.Stretch };
         cancel.Click += (_, _) => Answer(null, false);
+        Grid.SetColumn(cancel, 1);
         buttons.Children.Add(_use);
         buttons.Children.Add(cancel);
+        Grid.SetRow(buttons, 1);
         root.Children.Add(buttons);
 
         var escape = new KeyboardAccelerator { Key = VirtualKey.Escape };
@@ -129,14 +160,15 @@ internal sealed class LocationPickerWindow : Window
         };
         root.KeyboardAccelerators.Add(escape);
 
-        Content = new ScrollViewer { Content = root };
+        Content = root;
         Closed += (_, _) => Answer(null, false);
         var scale = NativeWindow.GetScale(this);
         NativeWindow.CenterOverForeground(this, (int)(Width * scale), (int)(690 * scale));
         Activated += (_, _) => search.Focus(FocusState.Programmatic);
         _ = ShowReachAsync(appLabel, settings);
 #if DEBUG
-        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_SNAPSHOT_PICKER")))
+        var layout = Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_LAYOUT_PICKER");
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_SNAPSHOT_PICKER")) || !string.IsNullOrEmpty(layout))
         {
             search.Text = App.IsRightToLeft ? "חיפה" : "Haifa";
             Search(search.Text);
@@ -146,9 +178,44 @@ internal sealed class LocationPickerWindow : Window
             }
 
             DebugSnapshot.ScheduleIfRequested(root, "ANDRUNA_MANAGER_SNAPSHOT_PICKER");
+            if (!string.IsNullOrEmpty(layout))
+            {
+                _ = WriteLayoutAsync(layout, root, [("title", title), ("search", search), ("results", _results), ("map", mapButton),
+                    ("this-app", _thisApp), ("all-apps", _allApps), ("reach", _reach), ("use", _use), ("cancel", cancel)]);
+            }
         }
 #endif
     }
+
+    private static TextBlock Wrapped(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
+
+#if DEBUG
+    /// <summary>
+    /// Debug builds only (ANDRUNA_MANAGER_LAYOUT_PICKER): once the reach is
+    /// shown, where the parts are in the window as it is seen (from its
+    /// top left, whatever the language), for a test on a real desktop. The
+    /// first line is the content's size; each other line a part's name and
+    /// its left, top, right and bottom edges.
+    /// </summary>
+    private async Task WriteLayoutAsync(string path, FrameworkElement root, (string Name, FrameworkElement Element)[] parts)
+    {
+        while (!_reachKnown)
+        {
+            await Task.Delay(100);
+        }
+
+        await Task.Delay(1000);
+        var lines = new List<string> { FormattableString.Invariant($"window {root.ActualWidth} {root.ActualHeight}") };
+        foreach (var (name, e) in parts)
+        {
+            var r = e.TransformToVisual(null).TransformBounds(new Windows.Foundation.Rect(0, 0, e.ActualWidth, e.ActualHeight));
+            lines.Add(FormattableString.Invariant($"{name} {r.Left} {r.Top} {r.Right} {r.Bottom}"));
+        }
+
+        await File.WriteAllLinesAsync(path + ".tmp", lines);
+        File.Move(path + ".tmp", path, overwrite: true);
+    }
+#endif
 
     private static void AutomationName(DependencyObject o, string name) =>
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(o, name);

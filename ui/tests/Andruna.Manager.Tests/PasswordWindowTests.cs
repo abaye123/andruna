@@ -151,15 +151,15 @@ public sealed class PasswordWindowTests
     }
 
     /// <summary>Above the others by its own style (WS_EX_TOPMOST), not by chance, and still after a second.</summary>
-    private static async Task StaysOnTop(nint window, int manager)
+    internal static async Task StaysOnTop(nint window, int manager)
     {
         await Task.Delay(1000);
         Assert.True(Native.IsTopmost(window), "not kept on top; " + Native.Windows(manager));
     }
 
-    private static Task Until(Func<bool> condition, string what) => Until(condition, () => what);
+    internal static Task Until(Func<bool> condition, string what) => Until(condition, () => what);
 
-    private static async Task Until(Func<bool> condition, Func<string> what)
+    internal static async Task Until(Func<bool> condition, Func<string> what)
     {
         var start = DateTime.UtcNow;
         while (!condition())
@@ -174,7 +174,7 @@ public sealed class PasswordWindowTests
     }
 
     /// <summary>What the manager's windows were, whenever it changed: said when the test fails.</summary>
-    private sealed class Trace : IDisposable
+    internal sealed class Trace : IDisposable
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly StringBuilder _said = new();
@@ -222,7 +222,7 @@ public sealed class PasswordWindowTests
     }
 
     /// <summary>A top-level edit control with a thread of its own.</summary>
-    private sealed class AppWindow : IDisposable
+    internal sealed class AppWindow : IDisposable
     {
         private readonly Thread _thread;
         private readonly int _x;
@@ -275,7 +275,7 @@ public sealed class PasswordWindowTests
         }
     }
 
-    private static class Native
+    internal static class Native
     {
         [StructLayout(LayoutKind.Sequential)]
         public struct Msg

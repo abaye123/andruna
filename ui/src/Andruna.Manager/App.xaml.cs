@@ -283,7 +283,12 @@ public partial class App : Application
                 ExitIfIdle();
             }
         });
+        // In front of the app whose indicator was clicked, with the keyboard:
+        // sysd passed this process the right to the foreground with the
+        // click (ADR 0172), as for a permission dialog.
+        NativeWindow.KeepOnTop(picker);
         picker.Activate();
+        NativeWindow.SetForeground(picker);
     }
 
     /// <summary>A notification click: the notification's content intent, or the app (ADR 0187).</summary>

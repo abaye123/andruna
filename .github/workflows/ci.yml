@@ -305,6 +305,21 @@ jobs:
           dotnet test ui/tests/Andruna.Manager.Tests -nologo --filter "FullyQualifiedName~Tests.Screenshots.RenderAllPages"
           if ($code -ne 0 -or $LASTEXITCODE -ne 0) { throw "saved password windows" }
 
+      # The manual location choice as a location indicator opens it (ADR
+      # 0145): in front of the app's window, active, and inside its window
+      # in Hebrew and English; and how it looks, on the screen and rendered.
+      - name: Location picker window
+        timeout-minutes: 20
+        run: |
+          $env:ANDRUNA_TEST_DESKTOP_INPUT = "1"
+          $env:ANDRUNA_SCREENSHOTS = "$PWD\out\manager-e2e\shots"
+          dotnet test ui/tests/Andruna.Manager.Tests -nologo --filter "FullyQualifiedName~LocationPickerWindowTests"
+          $code = $LASTEXITCODE
+          $env:ANDRUNA_TEST_DESKTOP_INPUT = ""
+          $env:ANDRUNA_SCREENSHOTS_ONLY = "location-picker"
+          dotnet test ui/tests/Andruna.Manager.Tests -nologo --filter "FullyQualifiedName~Tests.Screenshots.RenderAllPages"
+          if ($code -ne 0 -or $LASTEXITCODE -ne 0) { throw "location picker window" }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

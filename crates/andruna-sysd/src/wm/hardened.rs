@@ -274,6 +274,17 @@ mod tests {
         assert!(wm.location_indicator(package).unwrap().on);
         wm.location_used(package, LocationUse::Stopped);
         assert!(!wm.location_indicator(package).unwrap().on);
+        // An app that only polls its last known position (what the
+        // supervisor reports for it): on as well.
+        let last = LocationUse::Position {
+            hold: Duration::ZERO,
+        };
+        wm.location_used(package, last);
+        assert!(wm.location_indicator(package).unwrap().on);
+        wm.location_used(package, last);
+        assert!(wm.location_indicator(package).unwrap().on);
+        wm.location_used(package, LocationUse::Stopped);
+        assert!(!wm.location_indicator(package).unwrap().on);
 
         send(&mut to_sysd, FromApp::Destroyed);
         assert!(wm.wait_closed(w, Duration::from_secs(5)));

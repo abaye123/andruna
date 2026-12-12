@@ -42,7 +42,16 @@ Windows had no precise position, from the permission dialog.
   indicator on for its interval (the request's maximum age, at most 60 s)
   plus 10 s; a registered listener's status checks (every 5 s) keep it on;
   a request for the last known position shows it for 10 s. When requests
-  stop, it goes.
+  stop, it goes. An app that polls (amendment of 2026-12-12): each position
+  handed out, the last known one and microG's included, also holds the
+  indicator for the gap since the previous one (up to 60 s), so an app that
+  asks every 10 or 30 s shows it the whole time, and it goes about one gap
+  plus 10 s after the polling stops. The first poll alone still shows it
+  for 10 s; with a gap longer than that, it may go out once until the
+  second poll. Status checks only keep an indicator that is on, and the
+  app's end turns it off at once, so neither keeps it on for an app that
+  stopped. The window manager's two indicators (the compositor's chrome
+  and sysd's indicator over an app-owned window) share this rule.
 - **An app microG gets the location for** (amendment of 2026-12-11). Most
   map apps ask microG, and the request that reaches sysd is microG's. The
   indicator belongs on the window of the app that uses the location. As on
@@ -64,7 +73,13 @@ Windows had no precise position, from the permission dialog.
   0136's location picker for that app (or all apps) and sets the manual
   location through sysd. The picker is the one already used by the app
   page and the permission dialog. The permission dialog keeps offering the
-  choice when Windows has no precise position.
+  choice when Windows has no precise position. The picker comes up in
+  front of the app, with the keyboard (amendment of 2026-12-12): the click
+  is the user's, in the app's window or in sysd's indicator, so sysd passes
+  the right to the foreground on to the manager it starts (and to a
+  manager that runs already), as for a permission dialog (ADR 0172); an
+  app-owned window's app passes it to sysd first. The picker keeps itself
+  above other windows, as the permission dialog does.
 
 ## Consequences
 - Every app's window is 32 DIP shorter for the same client size; layouts
