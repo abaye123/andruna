@@ -271,6 +271,12 @@ public class Screenshots
                 Volatile.Write(ref nextDialog, new DialogBody.Permission(
                     "android.permission-group.LOCATION", ["android.permission.ACCESS_FINE_LOCATION"], true, WindowsLocation.NoPosition));
                 Run(["--background"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT_PICKER", Path.Combine(output, $"location-picker-{suffix}.png"));
+
+                // As a location indicator opens it, for an app with a long name.
+                Run(["--choose-location", "com.example.maps", "--label", language == "hebrew"
+                        ? "ניווט ותחבורה ציבורית בזמן אמת לכל הארץ - גרסה מורחבת לנהגים"
+                        : "Real-time Navigation and Public Transport for the Whole Country - Extended Edition"],
+                    settings, root, "ANDRUNA_MANAGER_SNAPSHOT_PICKER", Path.Combine(output, $"location-picker-long-{suffix}.png"));
             }
         }
 

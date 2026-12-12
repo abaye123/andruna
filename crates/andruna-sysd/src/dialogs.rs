@@ -166,6 +166,20 @@ impl Dialogs {
             || s.last_poll.is_some_and(|t| t.elapsed() < PRESENT_GRACE)
     }
 
+    /// The live manager processes that poll for dialogs now.
+    pub fn hosts(&self) -> Vec<u32> {
+        let s = self.lock();
+        let mut h: Vec<u32> = s
+            .waiting
+            .iter()
+            .copied()
+            .filter(|p| (self.alive)(*p))
+            .collect();
+        h.sort_unstable();
+        h.dedup();
+        h
+    }
+
     fn no_host(&self, last_poll: Option<Instant>) {
         if let Some(f) = &*self.no_host.lock().unwrap_or_else(|e| e.into_inner()) {
             f(last_poll);
@@ -645,6 +659,30 @@ mod tests {
 
     fn all_alive() -> Dialogs {
         Dialogs::new(Box::new(|_| true))
+    }
+
+    /// The managers that poll now, which a location choice from an
+    /// indicator passes the foreground to: live ones only.
+    #[test]
+    fn hosts_are_the_live_pollers() {
+        let d = Arc::new(Dialogs::new(Box::new(|pid| pid != 9)));
+        assert!(d.hosts().is_empty());
+        let polls: Vec<_> = [7, 9]
+            .into_iter()
+            .map(|pid| {
+                let d = d.clone();
+                thread::spawn(move || d.wait(pid, Duration::from_millis(500)))
+            })
+            .collect();
+        let end = Instant::now() + Duration::from_secs(5);
+        while d.hosts().is_empty() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(d.hosts(), vec![7]);
+        for p in polls {
+            p.join().unwrap();
+        }
+        assert!(d.hosts().is_empty());
     }
 
     /// A requester gets the choice of the manager that took the dialog,

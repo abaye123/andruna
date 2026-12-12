@@ -2185,8 +2185,9 @@ impl Supervisor {
         );
         // The task window's location indicator follows the app's use (ADR
         // 0145): a request for a position turns it on for the request's
-        // interval (its maximum age; none for the last known position),
-        // and a registered listener's status checks keep it on.
+        // interval (its maximum age; none for the last known position, where
+        // the light itself learns how often the app polls), and a registered
+        // listener's status checks keep it on.
         let used = match mode {
             LocationMode::Status => LocationUse::Status,
             LocationMode::Last | LocationMode::Served => LocationUse::Position {

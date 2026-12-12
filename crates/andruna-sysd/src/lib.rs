@@ -667,8 +667,9 @@ fn manager_starter(
     })
 }
 
-/// Starts the manager with arguments, for a reason (logged).
-type ManagerOpener = Box<dyn Fn(&[&str], &str) + Send + Sync>;
+/// Starts the manager with arguments, for a reason (logged); the process
+/// id of the manager started.
+type ManagerOpener = Box<dyn Fn(&[&str], &str) -> Option<u32> + Send + Sync>;
 
 /// Starts the manager with `args` for the user (the manual location
 /// choice from a task window's location indicator, ADR 0145); a manager
@@ -688,7 +689,7 @@ fn manager_opener(cfg: &ServerConfig, exe_dir: &std::path::Path) -> ManagerOpene
                 reason = reason,
                 error = "no manager"
             );
-            return;
+            return None;
         };
         let mut cmd = std::process::Command::new(exe);
         cmd.args(args)
@@ -702,8 +703,14 @@ fn manager_opener(cfg: &ServerConfig, exe_dir: &std::path::Path) -> ManagerOpene
             }
         }
         match cmd.spawn() {
-            Ok(c) => info!("manager_started", pid = c.id(), reason = reason),
-            Err(e) => warn!("manager_start_failed", reason = reason, error = e),
+            Ok(c) => {
+                info!("manager_started", pid = c.id(), reason = reason);
+                Some(c.id())
+            }
+            Err(e) => {
+                warn!("manager_start_failed", reason = reason, error = e);
+                None
+            }
         }
     })
 }
@@ -873,14 +880,26 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         .dialogs()
         .set_no_host_handler(manager_starter(cfg, &exe_dir));
     // A task window's location indicator opens the manual location choice
-    // in the manager (ADR 0136, ADR 0145).
+    // in the manager (ADR 0136, ADR 0145). The click is the user's, in the
+    // app's window or sysd's: the right to the foreground goes with it to
+    // the manager, as for a permission dialog (ADR 0172), so the choice
+    // comes up in front of the app. An app-owned window's app passes it to
+    // sysd first; the manager that runs already gets it too, as the new
+    // one hands the request over to it.
     let open_manager = manager_opener(cfg, &exe_dir);
+    let for_choice = supervisor.clone();
     supervisor.windows().set_location_choice_handler(Box::new(
         move |package: &str, label: &str| {
-            open_manager(
+            for_choice.windows().take_foreground();
+            for pid in for_choice.dialogs().hosts() {
+                sys::allow_foreground(pid);
+            }
+            if let Some(pid) = open_manager(
                 &["--choose-location", package, "--label", label],
                 "location_choice",
-            )
+            ) {
+                sys::allow_foreground(pid);
+            }
         },
     ));
     // The background driver (ADR 0164): only when asked for.
