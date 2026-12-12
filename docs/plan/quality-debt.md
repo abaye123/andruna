@@ -1273,6 +1273,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd (`PositionChanged`), the precise switch, foreground tracking from
   the activity manager, and the broadcasts.
 
+- **A chosen place and microG** (ADR 0145, ADR 0153) - a place the user
+  chose for one app does not reach it when it asks microG, whose own
+  request reaches sysd: the app gets the place of all apps, or the real
+  position. Also a place for all apps reaches microG only when it starts,
+  and never its `gps` requests. `microg_app.rs` pins the first; the picker
+  and the app page say both, once the app was seen to ask through microG
+  (before that, a general sentence). Proper: Andruna answers these requests
+  per app.
+
+- **App ops** - camera, microphone and the other runtime permission ops
+  are answered as allowed without looking at the permission (the location
+  ops do), `MODE_FOREGROUND` is never answered, and notes are not kept (no
+  history, no watchers). Proper: each op's mode from its permission, and
+  Android's attributed op history.
+  (java/services/src/org/andruna/server/AppOpsService.java)
+
 - **Window chrome** (ADR 0145) - the bottom bar cannot be hidden (no
   window chrome setting in the manager); its buttons and the caption's
   back button are UI Automation buttons but not keyboard-focusable (Back

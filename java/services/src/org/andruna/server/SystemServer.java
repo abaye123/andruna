@@ -54,7 +54,8 @@ public final class SystemServer {
         PackageManagerService pm = new PackageManagerService(packages, control);
         s.put(PackageManagerService.NAME, pm);
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
-        AppOpsService ops = new AppOpsService(packages);
+        AppOpsService ops = new AppOpsService(packages,
+                pkg -> LocationManagerService.servedByOther(packages.uid(pkg), pkg));
         s.put(AppOpsService.NAME, ops);
         control.addPackageListener(ops::forgetPackage);
         s.put(PermissionCheckerService.NAME, new PermissionCheckerService(ops));

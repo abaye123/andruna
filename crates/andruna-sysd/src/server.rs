@@ -240,6 +240,7 @@ impl Context {
                     gnss,
                     app,
                     all,
+                    uses: l.uses(&package),
                 }
             }
             Request::SetManualLocation { package, location } => {

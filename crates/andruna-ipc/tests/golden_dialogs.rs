@@ -7,8 +7,8 @@
 
 use andruna_ipc::{
     CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog, DialogBody, ErrorCode,
-    FilePickerDialog, ManualLocation, PermissionDialog, PickedDocument, PickerMode, Request,
-    Response, WindowsLocation, choice,
+    FilePickerDialog, LocationUses, ManualLocation, PermissionDialog, PickedDocument, PickerMode,
+    Request, Response, WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -250,6 +250,7 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                 gnss: true,
                 app: Some(haifa()),
                 all: None,
+                uses: LocationUses::DIRECT.with(LocationUses::MICROG),
             },
         ),
         (
@@ -260,6 +261,7 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                 gnss: false,
                 app: None,
                 all: Some(haifa()),
+                uses: LocationUses::default(),
             },
         ),
         (

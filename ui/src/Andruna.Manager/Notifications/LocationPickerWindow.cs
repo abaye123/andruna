@@ -18,7 +18,9 @@ namespace Andruna.Manager.Notifications;
 /// dialog and the app page: a search of the offline city list
 /// (Assets/places.tsv) and, only when the user opens it, a detailed map
 /// (Leaflet in a WebView2, OpenStreetMap's tiles) where a click picks a
-/// point. The result is the location and whether it is for all apps.
+/// point. The result is the location and whether it is for all apps. It says
+/// which of the two reaches the app (ADR 0145); for an app microG serves it
+/// chooses neither for the user.
 /// </summary>
 internal sealed class LocationPickerWindow : Window
 {
@@ -27,18 +29,21 @@ internal sealed class LocationPickerWindow : Window
         PlaceIndex.Load(Path.Combine(AppContext.BaseDirectory, "Assets", "places.tsv")));
 
     private readonly Action<ManualLocation?, bool> _done;
-    private readonly ListView _results = new() { Height = 220, SelectionMode = ListViewSelectionMode.Single };
+    private readonly ListView _results = new() { Height = 180, SelectionMode = ListViewSelectionMode.Single };
     private readonly TextBlock _chosen = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button _use;
-    private readonly RadioButton? _allApps;
+    private readonly RadioButton _thisApp;
+    private readonly RadioButton _allApps = new() { Content = Loc.Get("LocationPickerForAllApps"), GroupName = "scope" };
+    private readonly TextBlock _reach = new() { TextWrapping = TextWrapping.Wrap };
+    private bool _reachKnown;
     private readonly Grid _mapArea = new() { Height = 320, Visibility = Visibility.Collapsed };
     private ManualLocation? _choice;
     private bool _answered;
 
-    /// <param name="appLabel">The app the location is for; null when the scope is fixed by <paramref name="allAppsOnly"/>.</param>
-    /// <param name="allAppsOnly">Whether the location is for all apps, when <paramref name="appLabel"/> is null.</param>
+    /// <param name="appLabel">The app the location is for.</param>
+    /// <param name="settings">What sysd knows of the app's location; null when it did not answer.</param>
     /// <param name="done">The chosen location (null: cancelled) and whether it is for all apps.</param>
-    public LocationPickerWindow(string? appLabel, bool allAppsOnly, Action<ManualLocation?, bool> done)
+    public LocationPickerWindow(string appLabel, Task<LocationSettings?> settings, Action<ManualLocation?, bool> done)
     {
         _done = done;
         Title = Loc.Get("LocationPickerTitle");
@@ -100,17 +105,16 @@ internal sealed class LocationPickerWindow : Window
         root.Children.Add(_mapArea);
         root.Children.Add(_chosen);
 
-        if (appLabel is not null)
-        {
-            var thisApp = new RadioButton { Content = Loc.Format("LocationPickerForThisApp", appLabel), IsChecked = true, GroupName = "scope" };
-            _allApps = new RadioButton { Content = Loc.Get("LocationPickerForAllApps"), GroupName = "scope" };
-            root.Children.Add(thisApp);
-            root.Children.Add(_allApps);
-        }
+        _thisApp = new RadioButton { Content = Loc.Format("LocationPickerForThisApp", appLabel), GroupName = "scope" };
+        _thisApp.Checked += (_, _) => UpdateUse();
+        _allApps.Checked += (_, _) => UpdateUse();
+        root.Children.Add(_thisApp);
+        root.Children.Add(_allApps);
+        root.Children.Add(_reach);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         _use = new Button { Content = Loc.Get("LocationPickerUse"), IsEnabled = false, Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        _use.Click += (_, _) => Answer(_choice, _allApps?.IsChecked == true || (appLabel is null && allAppsOnly));
+        _use.Click += (_, _) => Answer(_choice, _allApps.IsChecked == true);
         var cancel = new Button { Content = Loc.Get("DialogCancel") };
         cancel.Click += (_, _) => Answer(null, false);
         buttons.Children.Add(_use);
@@ -128,8 +132,9 @@ internal sealed class LocationPickerWindow : Window
         Content = new ScrollViewer { Content = root };
         Closed += (_, _) => Answer(null, false);
         var scale = NativeWindow.GetScale(this);
-        NativeWindow.CenterOverForeground(this, (int)(Width * scale), (int)(620 * scale));
+        NativeWindow.CenterOverForeground(this, (int)(Width * scale), (int)(690 * scale));
         Activated += (_, _) => search.Focus(FocusState.Programmatic);
+        _ = ShowReachAsync(appLabel, settings);
 #if DEBUG
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_SNAPSHOT_PICKER")))
         {
@@ -179,7 +184,35 @@ internal sealed class LocationPickerWindow : Window
     {
         _choice = l;
         _chosen.Text = LocationText.Describe(l, Loc.Strings);
-        _use.IsEnabled = true;
+        UpdateUse();
+    }
+
+    /// <summary>A place, for whom, and the text on whom it reaches: then it can be used.</summary>
+    private void UpdateUse() =>
+        _use.IsEnabled = _choice is not null && _reachKnown && (_thisApp.IsChecked == true || _allApps.IsChecked == true);
+
+    /// <summary>Says which choice reaches the app, once sysd answered (a few seconds at most).</summary>
+    private async Task ShowReachAsync(string appLabel, Task<LocationSettings?> settings)
+    {
+        LocationSettings? s = null;
+        try
+        {
+            s = await settings;
+        }
+        catch (Exception e)
+        {
+            // Without an answer the text is the one for any app.
+            System.Diagnostics.Debug.WriteLine($"Andruna: the location settings were not read: {e.Message}");
+        }
+
+        _reach.Text = LocationText.Reach(appLabel, s, Loc.Strings);
+        if (LocationText.StartsWithThisApp(s) && _allApps.IsChecked != true)
+        {
+            _thisApp.IsChecked = true;
+        }
+
+        _reachKnown = true;
+        UpdateUse();
     }
 
     /// <summary>

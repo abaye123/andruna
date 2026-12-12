@@ -555,6 +555,7 @@ impl Supervisor {
     /// The next system server is told when none runs, and again when this
     /// one ends before its services have it on disk.
     pub fn reset_package_in_framework(&self, package: &str, removed: bool) {
+        self.location.forget_uses(package);
         let server = self.system_server();
         if let Err(e) = self.resets.add(package, removed, server.is_some()) {
             warn!("package_reset_not_noted", package = package, error = e);
@@ -2129,6 +2130,22 @@ impl Supervisor {
         use crate::location::Access;
         use andruna_compositor::chrome::LocationUse;
         use andruna_ipc::broker::{ErrorCode, LocationMode, Reply};
+        if mode == LocationMode::Served {
+            // Another app (microG) gets the location for it: the system
+            // server saw the app op and says so again every few seconds
+            // while it lasts. Not a use by the app itself, so nothing here
+            // asks the user or Windows.
+            self.windows.location_used(
+                &caller.package,
+                LocationUse::Position {
+                    hold: Duration::ZERO,
+                },
+            );
+            self.location
+                .note_use(&caller.package, andruna_ipc::LocationUses::MICROG);
+            info!("location_served_by_other", package = caller.package);
+            return Reply::Location(Default::default());
+        }
         let access = if mode == LocationMode::Status {
             // An app that requests location but does not hold it yet will
             // likely ask: the dialog's look at Windows starts now.
@@ -2172,7 +2189,7 @@ impl Supervisor {
         // and a registered listener's status checks keep it on.
         let used = match mode {
             LocationMode::Status => LocationUse::Status,
-            LocationMode::Last => LocationUse::Position {
+            LocationMode::Last | LocationMode::Served => LocationUse::Position {
                 hold: Duration::ZERO,
             },
             LocationMode::Current => LocationUse::Position {
@@ -2181,6 +2198,8 @@ impl Supervisor {
         };
         self.windows.location_used(&caller.package, used);
         if mode != LocationMode::Status {
+            self.location
+                .note_use(&caller.package, andruna_ipc::LocationUses::DIRECT);
             info!(
                 "location_served",
                 package = caller.package,

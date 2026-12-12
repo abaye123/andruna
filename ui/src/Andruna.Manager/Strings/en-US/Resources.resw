@@ -1395,7 +1395,7 @@
     <value>Choose location...</value>
   </data>
   <data name="PermissionChosenLocation" xml:space="preserve">
-    <value>The app gets this location: &#x2068;{0}&#x2069;</value>
+    <value>Chosen location: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="LocationPickerTitle" xml:space="preserve">
     <value>Choose a location</value>
@@ -1414,6 +1414,21 @@
   </data>
   <data name="LocationPickerForAllApps" xml:space="preserve">
     <value>For all apps</value>
+  </data>
+  <data name="LocationReachUnknown" xml:space="preserve">
+    <value>If this app gets its location through microG, a place chosen only for it does not reach it yet.</value>
+  </data>
+  <data name="LocationReachMicrog" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; gets its location through microG. A place chosen only for this app does not reach it yet.</value>
+  </data>
+  <data name="LocationReachBoth" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; gets its location both directly and through microG. A place chosen only for this app works only in part: what comes through microG stays as it was.</value>
+  </data>
+  <data name="LocationReachAll" xml:space="preserve">
+    <value>A place for all apps changes the location of every app. microG may take it only when it starts again, for example after the PC restarts.</value>
+  </data>
+  <data name="LocationReachAllSatellite" xml:space="preserve">
+    <value>A place for all apps changes the location of every app, but microG can still use the real position from this PC's satellite receiver.</value>
   </data>
   <data name="LocationPickerMap" xml:space="preserve">
     <value>Detailed map</value>

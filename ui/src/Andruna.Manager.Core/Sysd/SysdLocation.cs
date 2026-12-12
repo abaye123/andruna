@@ -64,6 +64,22 @@ public sealed record ManualLocation(int LatitudeE7, int LongitudeE7, uint Accura
 
 /// <summary>
 /// GetLocationSettings' answer (0x8040): what Windows can tell, whether it
-/// reports a GNSS device, and the locations chosen for the app and for all apps.
+/// reports a GNSS device, the locations chosen for the app and for all apps,
+/// and how the app was seen to ask (none from an older sysd).
 /// </summary>
-public sealed record LocationSettings(WindowsLocation Windows, bool Gnss, ManualLocation? App, ManualLocation? All);
+public sealed record LocationSettings(
+    WindowsLocation Windows, bool Gnss, ManualLocation? App, ManualLocation? All, LocationUses Uses = LocationUses.None);
+
+/// <summary>The ways an app was seen to ask for its location; unknown bits pass through.</summary>
+[Flags]
+public enum LocationUses : byte
+{
+    /// <summary>It did not ask yet, as far as sysd saw.</summary>
+    None = 0,
+
+    /// <summary>It asked Andruna's location service itself.</summary>
+    Direct = 1,
+
+    /// <summary>microG got the location for it: a place chosen for the app alone does not reach that.</summary>
+    Microg = 2,
+}
