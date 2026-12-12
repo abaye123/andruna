@@ -108,6 +108,14 @@ other still ends.
   in a package that presents Google's certificate (which the system server
   does only for the genuine microG) is wrapped. Every failure in the wrapper
   leaves microG's binder as it was.
+- Two connect calls of `IGmsServiceBroker` get the wrapped callbacks:
+  `getService` (transaction 46), which Google's client library uses, and
+  `getGoogleLocationManagerService` (transaction 8), which microG's own
+  client classes use (found by the first CI run of `microg_app.rs`, whose
+  test app uses them: without it the app was answered by microG). Both take
+  the app's `IGmsCallbacks` first; the rest of the call is passed on as it
+  came. The wrapper says at warning level whether and why it wrapped, which
+  `microg_app.rs` prints and checks.
 - One registry per process, keyed by the binder of the app's callback or
   listener: several clients in one process have their own requests, a
   second request for the same binder replaces the first, and each process of

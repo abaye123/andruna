@@ -149,6 +149,16 @@ impl Setup {
             .collect()
     }
 
+    /// What framework.jar's fused location wrapper said in the apps
+    /// (ADR 0209): whether it wrapped microG's service, and why not.
+    fn wrapper(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(&self.log).unwrap_or_default();
+        text.lines()
+            .filter(|l| l.contains("AndrunaFusedLocation"))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// The lines of sysd's log with `event` for `package`.
     fn events(&self, event: &str, package: &str) -> Vec<String> {
         let text = std::fs::read_to_string(&self.log).unwrap_or_default();
@@ -384,6 +394,19 @@ fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {
         eprintln!("screenshot: {}", env.root.join("map.png").display());
     }
     println!("reports: {r:?}");
+    for l in env.wrapper() {
+        println!("wrapper: {l}");
+    }
+    let w = env.wrapper();
+    for said in [
+        format!("microG's location service is wrapped for {PACKAGE}"),
+        ": microG's location service is wrapped".to_string(),
+    ] {
+        assert!(
+            w.iter().any(|l| l.contains(&said)),
+            "{said:?} missing in {w:?}"
+        );
+    }
     for want in [
         "code com.google.android.gms apk true",
         "code written false",

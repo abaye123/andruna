@@ -70,7 +70,7 @@ published interface definitions (Apache-2.0). The new classes are hidden.
                      // The binding machinery worked, but the remote returned null from onBind().
 --- /dev/null
 +++ b/core/java/android/app/AndrunaFusedLocation.java
-@@ -0,0 +1,872 @@
+@@ -0,0 +1,891 @@
 +package android.app;
 +
 +import android.content.ComponentName;
@@ -114,7 +114,8 @@ published interface definitions (Apache-2.0). The new classes are hidden.
 + * the system server does only for the genuine microG, docs/decisions/0179)
 + * is wrapped. The wrapper passes every transaction it does not answer to
 + * microG unchanged, from this process: the connect call
-+ * (IGmsServiceBroker.getService) with its callbacks object replaced, so that
++ * (IGmsServiceBroker.getService, or getGoogleLocationManagerService of
++ * microG's own client classes) with its callbacks object replaced, so that
 + * the location service it returns can be wrapped too. Requests with a
 + * PendingIntent, geofencing, activity recognition, the settings check and
 + * everything else stay microG's. A request this class cannot read goes to
@@ -151,8 +152,12 @@ published interface definitions (Apache-2.0). The new classes are hidden.
 +            "com.google.android.gms.location.internal.IFusedLocationProviderCallback";
 +    static final String CANCEL_TOKEN = "com.google.android.gms.common.internal.ICancelToken";
 +
-+    // IGmsServiceBroker.getService and IGmsCallbacks.onPostInitComplete(WithConnectionInfo).
++    // The connect calls of IGmsServiceBroker, whose first argument is the
++    // app's IGmsCallbacks: getService (Google's client library) and
++    // getGoogleLocationManagerService (microG's client classes). Then
++    // IGmsCallbacks.onPostInitComplete(WithConnectionInfo).
 +    static final int GET_SERVICE = 46;
++    static final int GET_GOOGLE_LOCATION_MANAGER_SERVICE = 8;
 +    static final int POST_INIT = 1;
 +    static final int POST_INIT_INFO = 3;
 +
@@ -208,8 +213,12 @@ published interface definitions (Apache-2.0). The new classes are hidden.
 +     */
 +    public static IBinder wrap(Context context, ComponentName name, IBinder service) {
 +        try {
-+            if (!GMS.equals(name.getPackageName()) || !SERVICE.equals(name.getClassName())
-+                    || !genuine(context)) {
++            if (!GMS.equals(name.getPackageName()) || !SERVICE.equals(name.getClassName())) {
++                Log.w(TAG, "not wrapped: the location bind connected " + name.flattenToShortString());
++                return service;
++            }
++            if (!genuine(context)) {
++                Log.w(TAG, "not wrapped: " + GMS + " is not the genuine microG");
 +                return service;
 +            }
 +            synchronized (sBrokers) {
@@ -218,6 +227,8 @@ published interface definitions (Apache-2.0). The new classes are hidden.
 +                    b = new Broker(context.getApplicationContext(), service);
 +                    sBrokers.put(service, b);
 +                }
++                Log.w(TAG, "microG's location service is wrapped for "
++                        + context.getPackageName());
 +                return b;
 +            }
 +        } catch (Throwable t) {
@@ -239,6 +250,7 @@ published interface definitions (Apache-2.0). The new classes are hidden.
 +                }
 +            } catch (PackageManager.NameNotFoundException e) {
 +                // Not visible to this app: microG answers, as before.
++                Log.w(TAG, GMS + " is not visible to this app");
 +            } catch (Exception e) {
 +                Log.w(TAG, "microG's certificate was not read", e);
 +            }
@@ -316,7 +328,7 @@ published interface definitions (Apache-2.0). The new classes are hidden.
 +        @Override
 +        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
 +                throws RemoteException {
-+            if (code != GET_SERVICE) {
++            if (code != GET_SERVICE && code != GET_GOOGLE_LOCATION_MANAGER_SERVICE) {
 +                return super.onTransact(code, data, reply, flags);
 +            }
 +            Parcel out = Parcel.obtain();
@@ -328,11 +340,13 @@ published interface definitions (Apache-2.0). The new classes are hidden.
 +                    callbacks = data.readStrongBinder();
 +                    rest = data.dataPosition();
 +                } catch (RuntimeException e) {
++                    Log.w(TAG, "connect call " + code + " goes to microG as it came", e);
 +                    return super.onTransact(code, data, reply, flags);
 +                }
 +                if (callbacks == null) {
 +                    return super.onTransact(code, data, reply, flags);
 +                }
++                Log.w(TAG, "connect call " + code + ": its location service is answered here");
 +                out.writeInterfaceToken(BROKER);
 +                out.writeStrongBinder(new Callbacks(mContext, callbacks));
 +                out.appendFrom(data, rest, data.dataSize() - rest);
@@ -369,11 +383,16 @@ published interface definitions (Apache-2.0). The new classes are hidden.
 +                    service = data.readStrongBinder();
 +                    rest = data.dataPosition();
 +                } catch (RuntimeException e) {
++                    Log.w(TAG, "callback " + code + " goes to the app as it came", e);
 +                    return super.onTransact(code, data, reply, flags);
 +                }
-+                if (service == null || !LOCATION.equals(service.getInterfaceDescriptor())) {
++                String kind = service == null ? null : service.getInterfaceDescriptor();
++                if (!LOCATION.equals(kind)) {
++                    Log.w(TAG, "callback " + code + " status " + status + " brought " + kind
++                            + ": not wrapped");
 +                    return super.onTransact(code, data, reply, flags);
 +                }
++                Log.w(TAG, "callback " + code + ": microG's location service is wrapped");
 +                out.writeInterfaceToken(CALLBACKS);
 +                out.writeInt(status);
 +                out.writeStrongBinder(new Service(mContext, service));
@@ -409,7 +428,7 @@ published interface definitions (Apache-2.0). The new classes are hidden.
 +                    return true;
 +                }
 +            } catch (NotOurs e) {
-+                Log.i(TAG, "transaction " + code + " goes to microG: " + e.getMessage());
++                Log.w(TAG, "transaction " + code + " goes to microG: " + e.getMessage());
 +            } catch (SecurityException e) {
 +                // As microG answers a caller without the location permission.
 +                if (reply != null) {
