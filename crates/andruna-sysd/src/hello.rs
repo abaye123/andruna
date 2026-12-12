@@ -217,26 +217,10 @@ impl HelloService {
             info!("hello_no_window", package = caller.package);
             return hello::NO_WINDOW;
         };
-        let cancel = Arc::new(Cancel::default());
-        {
-            let mut a = self.active.lock().unwrap_or_else(|e| e.into_inner());
-            if a.is_some() {
-                return hello::BUSY;
-            }
-            *a = Some(Active {
-                package: caller.package.clone(),
-                request,
-                cancel: cancel.clone(),
-            });
-        }
         let started = Instant::now();
-        let mut outcome = self.verifier.verify(hwnd, message, &cancel);
-        *self.active.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if cancel.is_canceled() {
-            // Canceled by the app: whatever Windows answered last, the
-            // request ended without a verification.
-            outcome = hello::CANCELED;
-        }
+        let Some(outcome) = self.ask(hwnd, &caller.package, request, message) else {
+            return hello::BUSY;
+        };
         if outcome == hello::VERIFIED {
             match self.keystore.get(OPEN_WAIT) {
                 Ok(ks) => {
@@ -260,6 +244,67 @@ impl HelloService {
             ms = started.elapsed().as_millis()
         );
         outcome
+    }
+
+    /// Shows Windows Hello's dialog over `hwnd` and waits for its outcome;
+    /// `None` while another one shows.
+    fn ask(&self, hwnd: isize, package: &str, request: u32, message: &str) -> Option<u8> {
+        let cancel = Arc::new(Cancel::default());
+        {
+            let mut a = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            if a.is_some() {
+                return None;
+            }
+            *a = Some(Active {
+                package: package.to_string(),
+                request,
+                cancel: cancel.clone(),
+            });
+        }
+        let outcome = self.verifier.verify(hwnd, message, &cancel);
+        *self.active.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // Canceled by the app: whatever Windows answered last, the request
+        // ended without a verification.
+        Some(if cancel.is_canceled() {
+            hello::CANCELED
+        } else {
+            outcome
+        })
+    }
+
+    /// Whether the user has no Windows Hello to be verified with (ADR
+    /// 0208): no PIN, no device, or a policy turned it off. Not when
+    /// Windows does not answer or says two things.
+    pub fn not_set_up(&self) -> bool {
+        match self.status().availability {
+            hello::DEVICE_NOT_PRESENT | hello::DISABLED_BY_POLICY => true,
+            hello::NOT_CONFIGURED => self.verifier.credential_set_up() != Some(true),
+            _ => false,
+        }
+    }
+
+    /// Verifies the user for sysd itself (a saved password, ADR 0208) over
+    /// the window `hwnd`. Not an authentication for the apps' keys: the
+    /// keystore is not told.
+    pub fn verify_over(&self, hwnd: isize, message: &str) -> u8 {
+        let started = Instant::now();
+        // No app's request has the empty package: none can cancel it.
+        let outcome = self.ask(hwnd, "", 0, message).unwrap_or(hello::BUSY);
+        info!(
+            "hello_verification",
+            purpose = "passwords",
+            outcome = outcome,
+            ms = started.elapsed().as_millis()
+        );
+        outcome
+    }
+
+    /// [`Self::verify_over`] the task window of `package`.
+    pub fn verify_for_app(&self, package: &str, message: &str) -> u8 {
+        match (self.window_of)(package) {
+            Some(hwnd) => self.verify_over(hwnd, message),
+            None => hello::NO_WINDOW,
+        }
     }
 
     /// Cancels `caller`'s verification `request` if it is the one

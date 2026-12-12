@@ -133,6 +133,12 @@ public sealed class WindowsFileDialogTests : IDisposable
         dialog.Start();
         var hwnd = await dialog.Shown.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.NotEqual(IntPtr.Zero, hwnd);
+        // The window is there before Windows has given it its texts.
+        for (var i = 0; i < 100 && Win.Text(hwnd) != prompt.Title; i++)
+        {
+            await Task.Delay(50);
+        }
+
         Assert.Equal(prompt.Title, Win.Text(hwnd));
         Assert.Equal("פתיחה", Win.Text(Win.Child(hwnd, 1, "Button")));
         Win.Choose(hwnd, file);
@@ -237,6 +243,10 @@ public sealed class RealSysdPickerTests : IDisposable
 
     private sealed class DrivingPresenter(string choose) : IDialogPresenter
     {
+        public void ShowSignInOffer(DialogSession session, DialogBody.SignInOffer offer) => throw new InvalidOperationException();
+
+        public void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt) => throw new InvalidOperationException();
+
         public FilePickerPrompt? Prompt { get; private set; }
 
         public void ShowPermission(DialogSession session, PermissionPrompt prompt) => session.Finish(DialogChoice.Dismissed);

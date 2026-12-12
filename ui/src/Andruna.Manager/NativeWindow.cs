@@ -11,6 +11,14 @@ internal static class NativeWindow
 {
     private const int GwlExStyle = -20;
     private const long WsExLayoutRtl = 0x00400000;
+    private const long WsExToolWindow = 0x00000080;
+    private const long WsExNoActivate = 0x08000000;
+    private const long WsExTopmost = 0x00000008;
+    private const nint HwndTopmost = -1;
+    private const nint HwndBottom = 1;
+
+    // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE.
+    private const uint KeepPlaceInactive = 0x0013;
     private const uint AnyProcess = 0xFFFFFFFF;
 
     public static nint Handle(Window window) => WindowNative.GetWindowHandle(window);
@@ -52,6 +60,93 @@ internal static class NativeWindow
         {
             p.IsAlwaysOnTop = true;
         }
+
+        MakeTopmost(Handle(window));
+    }
+
+    /// <summary>
+    /// Puts the window above all others, without activating it. Windows
+    /// skips the request, and reports success, when the window is already
+    /// where it would go: the first one below those that are on top, as a
+    /// new window can be after a click in another program. It then is not
+    /// marked as topmost, and the next window covers it. So it is moved
+    /// away first when the request had no effect.
+    /// </summary>
+    private static void MakeTopmost(nint hwnd)
+    {
+        SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, KeepPlaceInactive);
+        if (((long)GetWindowLongPtrW(hwnd, GwlExStyle) & WsExTopmost) == 0)
+        {
+            SetWindowPos(hwnd, HwndBottom, 0, 0, 0, 0, KeepPlaceInactive);
+            SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, KeepPlaceInactive);
+        }
+    }
+
+    /// <summary>Shows a window on top of the others without activating it.</summary>
+    public static void ShowInactive(Window window)
+    {
+        KeepOnTop(window);
+        window.AppWindow.IsShownInSwitchers = false;
+        MakeToolWindow(Handle(window));
+        window.AppWindow.Show(activateWindow: false);
+        RaiseInactive(window);
+    }
+
+    private static void MakeToolWindow(nint hwnd)
+    {
+        var style = (long)GetWindowLongPtrW(hwnd, GwlExStyle);
+        if ((style & WsExToolWindow) == 0)
+        {
+            SetWindowLongPtrW(hwnd, GwlExStyle, (nint)(style | WsExToolWindow));
+        }
+    }
+
+    /// <summary>Puts a window that is shown above all others, without activating it.</summary>
+    public static void RaiseInactive(Window window)
+    {
+        var hwnd = Handle(window);
+        MakeToolWindow(hwnd);
+        MakeTopmost(hwnd);
+    }
+
+    /// <summary>
+    /// Marks the list under an app's sign-in field (ADR 0208): a click in it
+    /// does not activate it, and while it is in the foreground all the same
+    /// sysd counts the app behind it as in front
+    /// (crates/andruna-sysd/src/sys.rs, sign_in_list_in_front).
+    /// </summary>
+    public static void MarkSignInList(Window window)
+    {
+        var hwnd = Handle(window);
+        var style = GetWindowLongPtrW(hwnd, GwlExStyle);
+        SetWindowLongPtrW(hwnd, GwlExStyle, (nint)((long)style | WsExToolWindow | WsExNoActivate));
+        SetPropW(hwnd, "Andruna.SignInList", 1);
+    }
+
+    /// <summary>
+    /// Sizes the window and puts it in the upper corner of the window in the
+    /// foreground, at the end of its lines, as a browser's question.
+    /// </summary>
+    public static void PlaceInCorner(Window window, int width, int height, int margin, bool rightToLeft)
+    {
+        var area = DisplayArea.Primary.WorkArea;
+        var box = area;
+        var fg = GetForegroundWindow();
+        if (fg != 0 && fg != GetShellWindow() && GetWindowRect(fg, out var r) && r.Right - r.Left > 0)
+        {
+            box = new RectInt32(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+            area = DisplayArea.GetFromRect(box, DisplayAreaFallback.Primary).WorkArea;
+        }
+
+        var x = rightToLeft ? box.X + margin : box.X + box.Width - width - margin;
+
+        // Below the app's caption.
+        var y = box.Y + (3 * margin);
+        window.AppWindow.MoveAndResize(new RectInt32(
+            Math.Clamp(x, area.X, Math.Max(area.X, area.X + area.Width - width)),
+            Math.Clamp(y, area.Y, Math.Max(area.Y, area.Y + area.Height - height)),
+            width,
+            height));
     }
 
     /// <summary>
@@ -101,6 +196,9 @@ internal static class NativeWindow
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool SetForegroundWindow(nint hwnd);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool AllowSetForegroundWindow(uint processId);

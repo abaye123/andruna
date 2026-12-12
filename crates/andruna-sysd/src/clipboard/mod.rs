@@ -434,6 +434,25 @@ impl Clipboard {
         }
     }
 
+    /// Puts a saved password on the clipboard for the user, out of the
+    /// clipboard history and the cloud clipboard (ADR 0208). Returns the
+    /// sequence number for [`Clipboard::clear_if`].
+    pub fn copy_secret(&self, text: &str) -> io::Result<u32> {
+        self.backend.write(&Content {
+            text: Some(text.to_string()),
+            sensitive: true,
+            ..Content::default()
+        })
+    }
+
+    /// Empties the clipboard if nothing was copied since `seq`.
+    pub fn clear_if(&self, seq: u32) -> io::Result<()> {
+        if self.backend.sequence() == seq {
+            self.backend.clear()?;
+        }
+        Ok(())
+    }
+
     /// Opens the image of the current clipboard content (its URI from
     /// [`image_uri`]) for reading, for the focused app.
     pub fn open_image(&self, caller: &Caller, uri: &str) -> Result<(File, u64), ClipError> {

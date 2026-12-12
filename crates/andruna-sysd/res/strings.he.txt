@@ -17,3 +17,9 @@ settings_notification_access = האפליקציה מבקשת גישה להתרא
 settings_exact_alarm = האפליקציה מבקשת להגדיר התראות בשעה מדויקת. Andruna עדיין לא יכולה לאשר את זה.
 settings_account_exists = כבר מחובר חשבון Google. כדי להשתמש בחשבון אחר, התנתקו קודם ב-Andruna.
 settings_account_failed = ההתחברות ל-Google לא הצליחה. הסיבה מופיעה בדף Google של Andruna.
+# Saved passwords (ADR 0208): what Windows Hello's dialog says, and the
+# notice when the file could not be written.
+password_verify_fill = {app}: התחברות עם הסיסמה השמורה
+password_verify_show = הצגת הסיסמה השמורה
+password_verify_copy = העתקת הסיסמה השמורה
+password_not_saved = הסיסמה לא נשמרה: Andruna לא הצליחה לכתוב את הקובץ.

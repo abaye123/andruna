@@ -10,7 +10,7 @@ for other users of the PC.
 | `%LOCALAPPDATA%\Programs\Andruna` | The Andruna program and Android's runtime. Removed when you uninstall Andruna. |
 | `%LOCALAPPDATA%\Andruna\app\<package>` | Each app's installed package files and its compiled code. |
 | `%LOCALAPPDATA%\Andruna\data\<package>` | Each app's private data: its settings, sign-ins and files. Other apps cannot open it; you and programs running under your Windows account can. It is not encrypted ([Privacy](privacy.md#app-keys-and-app-data-on-your-disk)). |
-| `%LOCALAPPDATA%\Andruna\system` | The list of installed apps (`packages.json`), the Andruna app's settings (`manager.json`) and the apps' keys (`keystore`, encrypted). |
+| `%LOCALAPPDATA%\Andruna\system` | The list of installed apps (`packages.json`), the Andruna app's settings (`manager.json`), the apps' keys (`keystore`, encrypted) and your saved passwords (`passwords.dat`, encrypted). |
 | `%LOCALAPPDATA%\Andruna\logs` | Logs of the service (`sysd.log`) and of the apps (`host.log`). Each file is rotated at 1 MB; four old files are kept. |
 | `%LOCALAPPDATA%\Andruna\diagnostics` | Counts of missing functions per app (see Diagnostics). |
 | `%LOCALAPPDATA%\Andruna\documents` | The record of which of your files you gave to which app. |
@@ -20,7 +20,8 @@ To open the folder, paste `%LOCALAPPDATA%\Andruna` into File Explorer's
 address bar.
 
 - **Uninstalling an app** removes its `app` folder, and its `data` folder
-  unless you chose to keep the data.
+  unless you chose to keep the data. Its saved passwords stay unless you
+  chose to delete them.
 - **Uninstalling Andruna** asks whether to remove the apps and their data.
   If you answer Yes, the keys the apps kept in Android's keystore are
   removed from your PC too (from the TPM and from Windows' key storage).

@@ -262,6 +262,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private volatile AutofillManagerService mAutofill;
     private UriGrants mUriGrants;
     private PermissionRequests mPermissionRequests;
     private ConfirmCredential mConfirmCredential;
@@ -318,6 +319,22 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /** Answers the pickers' intents with sysd's file dialog. */
+    /** Takes what apps answer to the {@code autofill} service (ADR 0208). */
+    void setAutofill(AutofillManagerService autofill) {
+        mAutofill = autofill;
+    }
+
+    /** An activity's views, which the {@code autofill} service asked for. */
+    @Override
+    public void reportAssistContextExtras(IBinder assistToken, Bundle extras,
+            android.app.assist.AssistStructure structure,
+            android.app.assist.AssistContent content, android.net.Uri referrer) {
+        AutofillManagerService autofill = mAutofill;
+        if (autofill != null) {
+            autofill.onStructure(assistToken, structure);
+        }
+    }
+
     void setPickers(Pickers pickers) {
         mPickers = pickers;
     }

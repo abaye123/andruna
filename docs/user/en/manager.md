@@ -3,8 +3,8 @@
 [עברית](../he/manager.md) | [User guide](README.md)
 
 The Andruna app (in Start: "Andruna") is where you install and manage
-Android apps. It has four pages on the left: **Library**, **Google**,
-**Diagnostics** and **Settings**.
+Android apps. It has five pages on the left: **Library**, **Google**,
+**Passwords**, **Diagnostics** and **Settings**.
 
 Andruna's work is done by a background service, the Andruna service. It
 starts when you open the Andruna app or an Android app, and stops by itself
@@ -40,7 +40,9 @@ does not answer, the pages say so instead of showing an empty list.
 - **Window size**: the size the app's window opens at, and "Reset saved
   size" when Andruna remembered where you left it.
 - **Diagnostics** opens the Diagnostics page for this app.
-- **Uninstall**, with "Keep the app's data".
+- **Uninstall**, with "Keep the app's data". The app's saved passwords
+  stay for a reinstall; tick "Delete the passwords saved for this app too"
+  to remove them.
 - **Graphics processor** shows "Not available yet".
 
 ## Google
@@ -66,6 +68,31 @@ does not answer, the pages say so instead of showing an empty list.
   Andruna, with or without an account, and the page says why. Apps that
   rely on them, most banking and payment apps among them, will refuse to
   run or will offer less.
+
+## Passwords
+
+After you sign in to an app, Andruna asks whether to save the user name and
+the password. The next time, when you are in the app's sign-in field, a
+small list headed "Passwords saved in Andruna" shows the saved user names
+under it. Choose one, confirm with Windows Hello, and both fields are
+filled. For the same app Andruna does not ask for Windows Hello again
+within five minutes. If Windows Hello is not set up, choosing is enough.
+
+- A saved password is offered only to the app it was saved in. An app of
+  the same name from another developer is not offered it.
+- **Save and offer passwords** switches all of this on (as it is at first)
+  or off. Switching it off deletes nothing.
+- **Show** and **Copy** always ask for Windows Hello, and need it set up. A
+  copied password stays out of the clipboard history and is removed from
+  the clipboard after a minute.
+- **Edit** changes what Andruna saved, not your account in the app.
+- **Delete** cannot be undone.
+- **Never asked about** lists the apps you answered "Never for this app";
+  **Ask again** takes one off the list.
+- One-time codes, payment cards and the fields for a new password are not
+  filled. An app can keep its fields out of this, as some banks do: then
+  there is no list and no question to save.
+- Sign-in pages that an app shows as a web page are not filled yet.
 
 ## Diagnostics
 
