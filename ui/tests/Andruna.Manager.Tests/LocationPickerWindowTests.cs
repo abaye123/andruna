@@ -107,7 +107,8 @@ public sealed class LocationPickerWindowTests
             }
 
             Native.PostMessageW(picker, 0x0010, 0, 0);
-            Assert.True(manager.WaitForExit(15_000), "the manager did not end once the picker closed");
+            // The manager itself stays while it polls sysd for dialogs.
+            await PasswordWindowTests.Until(() => !IsWindow(picker), "the picker did not close");
         }
         finally
         {
@@ -230,6 +231,9 @@ public sealed class LocationPickerWindowTests
 
     [DllImport("user32.dll")]
     private static extern bool AllowSetForegroundWindow(uint pid);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(nint hwnd);
 
     [DllImport("user32.dll")]
     private static extern nint GetDC(nint hwnd);
