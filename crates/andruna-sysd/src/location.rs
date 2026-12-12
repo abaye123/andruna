@@ -20,8 +20,9 @@
 //!
 //! Windows' location setting decides whether the providers are enabled; a
 //! manual location enables them for the app it is for. The `gps` provider
-//! exists only when Windows reports a GNSS device, and it serves satellite
-//! fixes only. sysd keeps the last Windows position it got, which answers
+//! exists on every PC (ADR 0210): the system server asks for satellite
+//! fixes only (`satellite`) for it when Windows reports a GNSS device, and
+//! as for the other providers without one. sysd keeps the last Windows position it got, which answers
 //! `getLastKnownLocation`; it never asks Windows for a position for that.
 //!
 //! The manual locations are kept in `system\locations.tsv` under sysd's

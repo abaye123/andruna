@@ -26,9 +26,10 @@ import android.util.ArrayMap;
  *       serves Windows' position, or a location chosen by hand
  *       (docs/decisions/0136). {@code android.hardware.location.gps} is
  *       not declared: the features are read once per process, and a GNSS
- *       device is rare on a PC (the {@code gps} provider exists when
- *       Windows reports one); sysd's {@code features} line adds it when
- *       Windows reports a GNSS device at the system server's start.
+ *       device is rare on a PC (the {@code gps} provider exists on every
+ *       PC and serves satellite fixes only with one, ADR 0210); sysd's
+ *       {@code features} line adds it when Windows reports a GNSS device
+ *       at the system server's start.
  *   <li>sysd's {@code features} line (docs/decisions/0138): touchscreen
  *       and multitouch by the touch points, else faketouch; the
  *       microphone; GNSS; {@code android.hardware.type.pc}.
