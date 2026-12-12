@@ -291,6 +291,20 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/manager-e2e/run.ps1 -BinDir target/x86_64-pc-windows-gnullvm/release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # The list of saved passwords and the question to save (ADR 0208) over
+      # another window, which keeps the foreground; and how they look. Uses
+      # the manager the step before built, the mouse and the keyboard.
+      - name: Saved password windows
+        timeout-minutes: 20
+        run: |
+          $env:ANDRUNA_TEST_DESKTOP_INPUT = "1"
+          dotnet test ui/tests/Andruna.Manager.Tests -nologo --filter "FullyQualifiedName~PasswordWindowTests"
+          $code = $LASTEXITCODE
+          $env:ANDRUNA_SCREENSHOTS = "$PWD\out\manager-e2e\shots"
+          $env:ANDRUNA_SCREENSHOTS_ONLY = "passwords,sign-in-offer,save-password"
+          dotnet test ui/tests/Andruna.Manager.Tests -nologo --filter "FullyQualifiedName~Tests.Screenshots.RenderAllPages"
+          if ($code -ne 0 -or $LASTEXITCODE -ne 0) { throw "saved password windows" }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

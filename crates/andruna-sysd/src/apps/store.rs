@@ -149,6 +149,14 @@ pub trait PackageStore: Send + Sync {
         Vec::new()
     }
 
+    /// Whether the installed package took over the data of one signed with
+    /// `signers`: its signing key was rotated from theirs, which the lineage
+    /// in its signature proves. The default: no.
+    fn rotated_from(&self, package: &str, signers: &[String]) -> bool {
+        let _ = (package, signers);
+        false
+    }
+
     /// Whether the package is only part of an app, installed by an
     /// earlier release without the splits it requires. The default: no.
     fn lacks_required_splits(&self, package: &str) -> bool {
@@ -561,6 +569,18 @@ impl PackageStore for DatabaseStore {
             .get(package)
             .map(|r| r.signing.signers)
             .unwrap_or_default()
+    }
+
+    fn rotated_from(&self, package: &str, signers: &[String]) -> bool {
+        let [old] = signers else {
+            return false;
+        };
+        self.db.get(package).is_some_and(|r| {
+            r.signing.signers.len() == 1
+                && r.signing.lineage.iter().any(|e| {
+                    e.cert_sha256 == *old && e.flags & andruna_pkg::sig::CAP_INSTALLED_DATA != 0
+                })
+        })
     }
 
     fn update_runtime(

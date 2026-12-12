@@ -126,13 +126,30 @@ public class DialogGoldenTests
         Assert.Equal(Convert.ToHexString(payload), Convert.ToHexString(TestWire.Encode(expected, id)));
     }
 
+    /// <summary>
+    /// Answers that an older sysd writes shorter, and how many bytes shorter:
+    /// the decoder takes them (LocationTests checks what it makes of them).
+    /// </summary>
+    private static readonly Dictionary<string, int> OlderForms = new()
+    {
+        // The ways the app asked for its location (ADR 0145, 2026-12-11).
+        ["response.location_settings"] = 1,
+        ["response.location_settings_empty"] = 1,
+    };
+
     [Fact]
     public void Decoder_RejectsEveryTruncation_AndTrailingBytes()
     {
-        foreach (var (_, payload) in Golden.Where(g => g.Key.StartsWith("response.")).Select(g => g.Value))
+        foreach (var (name, payload) in Golden.Where(g => g.Key.StartsWith("response.")).Select(g => (g.Key, g.Value.Payload)))
         {
             for (var cut = 0; cut < payload.Length; cut++)
             {
+                if (OlderForms.TryGetValue(name, out var shorter) && cut == payload.Length - shorter)
+                {
+                    SysdWire.DecodeResponse(payload.AsSpan(0, cut));
+                    continue;
+                }
+
                 Assert.Throws<SysdProtocolException>(() => SysdWire.DecodeResponse(payload.AsSpan(0, cut)));
             }
 
@@ -180,6 +197,26 @@ internal sealed class RecordingDialogs : IDialogPresenter
         lock (this)
         {
             Pickers.Add((session, prompt));
+        }
+    }
+
+    public List<(DialogSession Session, DialogBody.SignInOffer Offer)> Offers { get; } = [];
+
+    public void ShowSignInOffer(DialogSession session, DialogBody.SignInOffer offer)
+    {
+        lock (this)
+        {
+            Offers.Add((session, offer));
+        }
+    }
+
+    public List<(DialogSession Session, SavePasswordPrompt Prompt)> Saves { get; } = [];
+
+    public void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt)
+    {
+        lock (this)
+        {
+            Saves.Add((session, prompt));
         }
     }
 

@@ -81,6 +81,13 @@ stays open.
 | SetPermission | 0x00B1 | `str` package, `str` name, `bool` allowed | Permissions (0x80B0), after the change; not from app processes |
 | ListRunningApps | 0x00C0 | | RunningApps (0x80C0): `u32` count, (`str` package, `u8` state: 1 has a window, 2 works without one, 3 kept without a use) each (ADR 0187); not from app processes |
 | StopApp | 0x00C1 | `str` package | RunningApps (0x80C0), after its process ended; not from app processes |
+| ListPasswords | 0x00D0 | `str` locale | Passwords (0x80D0): `bool` enabled, `u8` Windows Hello availability, `u32` count, (owner, `bytes` user name, `u64` changed, ms since the Unix epoch) each, `u32` count, owner each ("never for this app"). An owner is `u64` id, `str` package, `str` label, `str` icon PNG, `u8` app (0 installed, 1 not installed, 2 signed by someone else). None of 0x00D0..=0x00D6 from app processes (ADR 0208, src/proto/passwords.rs) |
+| SetPasswordsEnabled | 0x00D1 | `bool` enabled | Changed (0x80D1) |
+| RevealPassword | 0x00D2 | `u64` id, `u64` window of the caller | Revealed (0x80D2): `bytes` password, after Windows Hello over that window; or NotVerified (0x80D3): `u8` its outcome |
+| CopyPassword | 0x00D3 | `u64` id, `u64` window of the caller | Changed (sysd put it on the clipboard for a minute), or NotVerified |
+| EditPassword | 0x00D4 | `u64` id, `bytes` user name, `u8` flag, `bytes` password (flag 1) | Changed |
+| DeletePasswords | 0x00D5 | `u32` count, `u64` id each | Changed |
+| AllowSavingPasswords | 0x00D6 | `u64` id of a "never" entry | Changed |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag
@@ -212,6 +219,8 @@ u16 type, u32 body length, body
 | 3 | File picker | `u8` mode (1 open, 2 create, 3 folder), `strs` MIME types, `strs` patterns (empty: all files), `bool` multiple, `str` suggested name, `str` initial folder | 0 dismissed (FinishDialog), 1 picked (only through FinishPicker with the paths: one, or more when multiple) |
 | 4 | Camera source ([ADR 0175](../../docs/decisions/0175-an-image-chosen-in-place-of-a-camera.md)) | `str` the camera's name | 0 dismissed (Cancel), 1 use the camera, 2 choose an image (sysd then queues a file picker) |
 | 5 | Chooser ([ADR 0187](../../docs/decisions/0187-one-activity-service-and-process-model.md)) | `str` the app's title, `bool` "Always" offered, `u32` count of targets, each `str` package (empty: Windows' handler), activity, label, the activity's own label, icon PNG | 0 dismissed, n the target n (from 1), plus 0x8000 for "Always" |
+| 6 | Sign-in offer ([ADR 0208](../../docs/decisions/0208-saved-passwords.md)) | `i32` left, `i32` top, `u32` width, `u32` height (physical screen pixels), `bool` right to left, `strs` user names | 0 closed, n the user name n (from 1) |
+| 7 | Save a password (ADR 0208) | `str` user name, `bool` a saved one is updated | 0 not now, 1 save, 2 never for this app |
 
 Unknown types are skipped and answered 0. RequestDialog is a test
 trigger: sysd accepts it only with `--test-dialogs` (else NotPermitted)

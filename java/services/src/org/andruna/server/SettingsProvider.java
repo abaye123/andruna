@@ -20,7 +20,9 @@ import android.provider.Settings;
 import android.util.Slog;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The {@code settings} provider: Settings.System, Secure, Global and Config
@@ -29,7 +31,8 @@ import java.util.List;
  * Settings.System has the values apps wrote (ADR 0203), one table for all
  * apps: an app writes the public settings once the user let it change
  * system settings, and gets Android's exceptions otherwise. Andruna itself
- * follows none of them yet. Every other read answers "not set" and callers
+ * follows none of them yet. Config has the few flags Andruna sets
+ * ({@link #CONFIG}). Every other read answers "not set" and callers
  * use their defaults, as for a setting a device never wrote; an app that
  * writes Secure or Global settings gets the SecurityException of Android,
  * where only system apps may.
@@ -38,6 +41,15 @@ public final class SettingsProvider extends ContentProvider {
     public static final String AUTHORITY = Settings.AUTHORITY;
     private static final String TAG = "AndrunaSettings";
     private static final String PACKAGE = "com.android.providers.settings";
+
+    /**
+     * The device config flags that are set, as {@code namespace/flag}. All
+     * views are in the structure an app reports for autofill: by default the
+     * fields of a container that excludes them are in it and the container
+     * is not, and the autofill service (ADR 0208) could not respect it.
+     */
+    private static final Map<String, String> CONFIG = Map.of(
+            "autofill/include_all_views_in_assist_structure", "true");
 
     private final ContentProviderHolder mHolder;
     private final Control mControl;
@@ -103,6 +115,8 @@ public final class SettingsProvider extends ContentProvider {
                 return mSystem.get(name);
             case "secure":
                 return Settings.Secure.ANDROID_ID.equals(name) ? androidId() : null;
+            case "config":
+                return CONFIG.get(name);
             default:
                 return null;
         }
@@ -197,6 +211,24 @@ public final class SettingsProvider extends ContentProvider {
                 && Settings.Secure.ANDROID_ID.equals(arg)) {
             Bundle b = new Bundle();
             b.putString(Settings.NameValueTable.VALUE, androidId());
+            return b;
+        }
+        if (Settings.CALL_METHOD_GET_CONFIG.equals(method) && arg != null) {
+            Bundle b = new Bundle();
+            b.putString(Settings.NameValueTable.VALUE, read("config", arg));
+            return b;
+        }
+        if (Settings.CALL_METHOD_LIST_CONFIG.equals(method)) {
+            String prefix = extras != null
+                    ? extras.getString(Settings.CALL_METHOD_PREFIX_KEY) : null;
+            HashMap<String, String> flags = new HashMap<>();
+            for (Map.Entry<String, String> e : CONFIG.entrySet()) {
+                if (prefix == null || e.getKey().startsWith(prefix)) {
+                    flags.put(e.getKey(), e.getValue());
+                }
+            }
+            Bundle b = new Bundle();
+            b.putSerializable(Settings.NameValueTable.VALUE, flags);
             return b;
         }
         if (method != null && method.startsWith("GET_")) {

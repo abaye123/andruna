@@ -93,6 +93,14 @@
     kept in memory for an hour, never written to disk. Nothing else of the
     passkey (its keys, the challenge, your choices) leaves your PC through
     Andruna.
+- **Saved passwords stay on this PC.** When you agree to save what you
+  sign in with, Andruna keeps the app, the user name and the password in
+  one file, encrypted by Windows with your Windows sign-in (DPAPI). They
+  are not sent anywhere, not synchronized, and not written to logs or
+  problem reports. Nothing is kept before you agree. An app is not told
+  which passwords are saved, and gets one only after you choose it. You can
+  see and delete them, or switch all of this off, on the **Passwords** page
+  ([The Andruna app](manager.md#passwords)).
 - **Apps you install** may use the network if they declare Android's
   Internet permission. What they send is up to them and their developer's
   privacy policy. Andruna's isolation keeps them away from your files and
@@ -154,6 +162,12 @@ nothing to set up.
   does not encrypt app files, so that you never lose them; secrets an app
   keeps with its keystore keys stay protected. Only install programs you
   trust.
+- **Saved passwords** are encrypted in the same way as keys without a TPM:
+  a copy of your disk does not give them away, but a program that runs
+  under your own Windows account can ask Windows to decrypt them, also
+  without Windows Hello. If an administrator resets your Windows password,
+  or you move your profile to another PC, Andruna cannot read them any
+  more: it sets the file aside and you save them again.
 - **If the security chip is reset**, or you move your user profile to
   another PC, the apps' keys are gone: apps ask you to sign in again,
   and data an app encrypted with such a key cannot be read any more. App
@@ -183,6 +197,8 @@ encryption; what the user's own processes can read:
 crates/andruna-sysd/tests/appcontainer.rs
 data_at_rest_and_what_the_user_can_still_read); Diagnostics:
 crates/andruna-sysd/src/protection.rs.
+Saved passwords: ADR 0208, crates/andruna-sysd/src/passwords (the store and
+who gets one), crates/andruna-sysd/tests/passwords.rs (no password in any file).
 Network access: docs/spec/04-security.md "Network access", ADR 0100
 (INTERNET gives internetClient and privateNetworkClientServer; without it
 EACCES / UnknownHostException), ADR 0101 (loopback within the package, no
