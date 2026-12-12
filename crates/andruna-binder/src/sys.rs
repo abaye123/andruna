@@ -6,8 +6,9 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use windows::Win32::Foundation::{
-    DUPLICATE_HANDLE_OPTIONS, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_PIPE_CONNECTED,
-    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_EVENT, WAIT_OBJECT_0,
+    DUPLICATE_HANDLE_OPTIONS, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_FILE_NOT_FOUND,
+    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_EVENT, WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
@@ -266,31 +267,58 @@ pub fn create_channel() -> io::Result<(OwnedHandle, OwnedHandle)> {
     Ok((server, client))
 }
 
+/// How long a client waits for a free instance of the broker's pipe.
+const OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Opens the client end of the pipe `name` in message mode, waiting up to
-/// five seconds for a free instance.
+/// [`OPEN_WAIT`] for a free instance. Several processes may wait for the
+/// same instance, and only one gets it; between the broker's instances the
+/// name may not exist at all. Both are tried again until the time is up.
 pub fn open_pipe(name: &[u16]) -> io::Result<OwnedHandle> {
-    // SAFETY: `name` is NUL-terminated.
-    unsafe {
-        let _ = WaitNamedPipeW(PCWSTR(name.as_ptr()), 5000);
-    }
-    // SAFETY: as above; owned at once.
-    let h = unsafe {
-        let h = CreateFileW(
-            PCWSTR(name.as_ptr()),
-            (GENERIC_READ | GENERIC_WRITE).0,
-            FILE_SHARE_NONE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0),
-            None,
-        )
-        .map_err(to_io)?;
-        OwnedHandle::from_raw_handle(h.0)
+    let deadline = std::time::Instant::now() + OPEN_WAIT;
+    let h = loop {
+        // SAFETY: `name` is NUL-terminated.
+        let opened = unsafe {
+            CreateFileW(
+                PCWSTR(name.as_ptr()),
+                (GENERIC_READ | GENERIC_WRITE).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0),
+                None,
+            )
+        };
+        match opened {
+            // SAFETY: a handle just opened, owned at once.
+            Ok(h) => break unsafe { OwnedHandle::from_raw_handle(h.0) },
+            Err(e) => {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if !retried(&e) || left.is_zero() {
+                    return Err(to_io(e));
+                }
+                if e.code() == ERROR_PIPE_BUSY.to_hresult() {
+                    let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1);
+                    // SAFETY: `name` is NUL-terminated.
+                    unsafe {
+                        let _ = WaitNamedPipeW(PCWSTR(name.as_ptr()), ms);
+                    }
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
     };
     let mode = PIPE_READMODE_MESSAGE;
     // SAFETY: a pipe client handle; valid pointer to the mode.
     unsafe { SetNamedPipeHandleState(raw(&h), Some(&mode), None, None).map_err(to_io)? };
     Ok(h)
+}
+
+/// Whether opening the pipe failed only for now: every instance is taken,
+/// or the broker is between two instances.
+fn retried(e: &windows::core::Error) -> bool {
+    e.code() == ERROR_PIPE_BUSY.to_hresult() || e.code() == ERROR_FILE_NOT_FOUND.to_hresult()
 }
 
 /// Writes `req` and reads the reply in one call.
