@@ -44,6 +44,79 @@
     <h1>מה חדש</h1>
     <p class="lead prose">מה השתנה בכל גרסה של Andruna, מהחדשה לישנה. את הגרסה הנוכחית אפשר להוריד בעמוד <a href="../download/">ההורדה</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-4" aria-labelledby="v0-1-0-alpha-4-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.4">v0.1.0-alpha.4</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2026-12-13">13 בדצמבר 2026</time></p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-4-title"><a href="#v0-1-0-alpha-4">Andruna <span class="ltr">0.1.0-alpha.4</span></a></h2>
+    <span class="label label-attention">טרום הפצה</span>
+  </div>
+  <div class="box-body release-body">
+<p>פורסמה ב-13 בדצמבר 2026. התוכן לקוח מ-main ב-<code>COMMIT_PLACEHOLDER</code>, ותוכנית ההתקנה נבנתה ונחתמה מאותו commit.</p>
+<p><strong>מי שמגיע מ-0.1.0-alpha.3 או מגרסה מוקדמת יותר:</strong> הגרסאות האלה לא יודעות להתעדכן לבד. הורידו את תוכנית ההתקנה הזו והפעילו אותה פעם אחת; האפליקציות והנתונים שלהן נשמרים. מהגרסה הזו והלאה Andruna מתעדכנת לבד, אחרי שהיא שואלת אתכם (ראו בהמשך).</p>
+<h3>מה חדש</h3>
+<ul>
+  <li><strong>מיקום לכל אפליקציה בנפרד, גם דרך שירותי Google.</strong> רוב האפליקציות מבקשות את המיקום משירותי Google Play. הבקשות האלה נענות עכשיו על ידי Andruna בשם האפליקציה עצמה, ולא על ידי microG: כל אפליקציה מקבלת את המקום שבחרתם בשבילה, רק מיקום משוער אם זה מה שאישרתם, וסימון מיקום משלה, והמיקום מגיע מ-Windows גם במחשב בלי מקלט GPS. מסך ההרשאות של microG כבר לא קופץ בשבילן. גדרות גאוגרפיות, זיהוי פעילות ועדכונים שאפליקציה מבקשת לקבל כשהיא לא פועלת עדיין עוברים דרך microG (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0209-fused-location-answered-per-app.md">ADR 0209</a>).</li>
+  <li><strong>ספק המיקום <code>gps</code> בכל מחשב.</strong> אפליקציות שנכתבו לטלפון מצפות לו. במחשב בלי מקלט GPS הוא נותן את מה ששירות המיקום של Windows נותן, עם הדיוק האמיתי ש-Windows מדווחת (למשל 60 מטר מ-Wi-Fi): בלי דיוק מומצא ובלי לוויינים מדומים. מקום שבחרתם ידנית מגיע גם אליו, גם במחשב שיש בו מקלט. גם דפי אינטרנט בתוך אפליקציות יכולים לבקש מיקום; הם מבקשים מהאפליקציה, כמו ב-Android (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0210-gps-provider-on-every-pc.md">ADR 0210</a>).</li>
+  <li><strong>חנויות ואפליקציות אחרות יכולות להתקין אפליקציות.</strong> חנויות אפליקציות ואפליקציות שמעדכנות את עצמן יכולות להתקין ולעדכן אפליקציות, ולבקש להסיר אותן. לפני כל התקנה מופיע חלון האישור של Andruna: איזו אפליקציה מבקשת, השם, הסמל והגרסה של האפליקציה החדשה, וההרשאות שהיא מבקשת, כשהחדשות מסומנות. בפעם הראשונה שאפליקציה מבקשת, Andruna שואלת אם לאפשר לה להתקין אפליקציות; המתג נשאר בעמוד של אותה אפליקציה. Andruna בודקת התקנה כזו כמו התקנה שאתם מתחילים בעצמכם (חתימה, אותו מפתח לעדכון, בלי שנמוך לגרסה ישנה). כשהתקנה שאפליקציה התחילה נכשלת, מופיעה הודעה שאומרת את זה ולמה, במקום שפשוט לא יקרה כלום (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0211-apps-that-install-apps.md">ADR 0211</a>).</li>
+  <li><strong>סיסמאות שמורות.</strong> אחרי שנכנסים לחשבון באפליקציה, Andruna מציעה לשמור את שם המשתמש והסיסמה, ובפעם הבאה מציעה אותם מתחת לשדה הכניסה, אחרי אישור ב-Windows Hello כשהוא מוגדר. סיסמה שמורה מוצעת רק לאפליקציה שבה היא נשמרה. בעמוד החדש <strong>סיסמאות</strong> רואים את כולן (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0208-saved-passwords.md">ADR 0208</a>).</li>
+  <li><strong>דפי אינטרנט בתוך אפליקציות: הורדות, בקשות כניסה ותעודות.</strong> קישור שמתחיל הורדה מגיע לאפליקציה כהורדה, ולא כשגיאת "אין חיבור". אתר שמבקש שם משתמש וסיסמה, שגיאת תעודה ובקשה לתעודת לקוח מגיעים עכשיו לאפליקציה, כמו ב-Android, במקום לחלונות של WebView2 עצמה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0214-webview-downloads-credentials-and-certificates.md">ADR 0214</a>).</li>
+  <li><strong>מציאת מכשירים ברשת הביתית.</strong> אפליקציות שמחפשות מדפסות, טלוויזיות, מצלמות או מחשבים למשחק ברשת המקומית (<code>NsdManager</code> של Android) מוצאות אותם דרך שירות הגילוי של Windows עצמה, ויכולות גם להכריז על שירות משלהן. קודם האפליקציות האלה לא מצאו כלום או נסגרו (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0212-network-service-discovery-on-windows-mdns.md">ADR 0212</a>).</li>
+  <li><strong>מפות Google בתוך אפליקציות.</strong> אפליקציות שמציגות מפת Google מציגות עכשיו מפה, ש-microG מציירת כל עוד היא פועלת. המפה והאריחים שלה הם של microG, לא של Google, וחלקים בממשק המפות ש-microG לא מספקת לא עושים כלום (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0192-microgs-code-is-readable-to-every-app.md">ADR 0192</a>).</li>
+  <li><strong>צביטה וגלילה בשתי אצבעות במשטח המגע.</strong> במשטח מגע מדויק (precision touchpad), צביטה מגדילה ומקטינה באפליקציות כמו צביטה בשתי אצבעות בטלפון, במקום להגיע כגלגלת עכבר עם מקש Ctrl, וגלילה בשתי אצבעות זזה עם האצבעות (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0217-touchpad-gestures-through-directmanipulation.md">ADR 0217</a>).</li>
+  <li><strong>עדכונים אוטומטיים.</strong> Andruna בודקת אם יש גרסה חדשה כשהיא עולה ובערך פעם ביום, ושואלת לפני שהיא מורידה משהו. ההורדה רצה ברקע ונבדקת (גודל, SHA-256 והחתימה של הפרויקט) לפני שהיא מותקנת, מיד או כש-Andruna נסגרת (<a href="https://github.com/abaye123/andruna/blob/main/docs/user/he/install.md">התקנת Andruna</a>, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0193-automatic-updates.md">ADR 0193</a>).</li>
+  <li><strong>כניסה לחשבון דרך הדפדפן חוזרת לאפליקציה.</strong> הדפדפן שואל לפני שהוא פותח את האפליקציה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0199-links-from-windows-open-the-app.md">ADR 0199</a>).</li>
+  <li><strong>אפליקציות ממשיכות לעבוד אחרי שסוגרים את החלון</strong> כשהן משמיעות מוזיקה, מנווטות או מורידות קבצים, ו-Andruna מציגה אותן עם כפתור <strong>עצירה</strong>. כפתור החזרה, סגירה ובחירה בין אפליקציות שיכולות לפתוח את אותו דבר מתנהגים כמו בטלפון (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0187-one-activity-service-and-process-model.md">ADR 0187</a>).</li>
+  <li><strong>התראות</strong> מציגות את הכפתורים שלהן, תיבת תשובה כשהאפליקציה מציעה אותה, תמונות והתקדמות (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0200-notification-icons-state-and-toasts.md">ADR 0200</a>, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0207-notification-actions.md">ADR 0207</a>).</li>
+  <li><strong>הרשאות שאפשר לבטל.</strong> בעמוד של אפליקציה יש מתג לכל הרשאה ולכל גישה מיוחדת שהיא מבקשת. ציור מעל אפליקציות אחרות ושינוי הגדרות מערכת דורשים עכשיו אישור, ולא ניתנים בהתקנה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0203-permissions-the-user-allows-and-takes-back.md">ADR 0203</a>).</li>
+</ul>
+<h3>תוקן</h3>
+<ul>
+  <li><strong>הסיבות לקריסות שדיווחתם עליהן.</strong> כל סיבה כאן שוחזרה, ועכשיו נבדקת באפליקציית בדיקה שלנו. את האפליקציות שדווחו עצמן לא הרצנו שוב, ולכן חלק מהן עלולות עדיין להיעצר בשלב מאוחר יותר: - <strong>WhatsApp</strong>: הקריסה בעלייה תוקנה (טוען הספריות שלה חיפש את ספריות המערכת ב-<code>/system/lib64</code>, שלא היה קיים אצל אפליקציות). את WhatsApp עצמה לא ניסינו. - <strong>Microsoft Word</strong>: אפליקציות לא קיבלו מזהה מכשיר (<code>ANDROID_ID</code>) ולא קיבלו את תעודות החתימה שלהן. - <strong>AliExpress</strong>: רשימת ממשקי הרשת נכשלה, ומסך שסוגר את עצמו מיד יכול היה לסגור את האפליקציה. - <strong>Aptoide</strong>: מתקין החבילות של Android היה חסר. - <strong>EarFun</strong>: פתיחת הגדרות ה-Bluetooth של Android סגרה את האפליקציה; בקשות כאלה פותחות עכשיו את העמוד המתאים בהגדרות של Windows. - <strong>Anker</strong>: קריאות מערכת שקוד x64 של האפליקציה עצמה עשה ישירות הגיעו ל-Windows במקום ל-Andruna (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0213-raw-syscall-instructions-in-x86-64-app-code.md">ADR 0213</a>). - <strong>אפליקציה למעקב אחרי נסיעות</strong> נסגרה 30 שניות אחרי העלייה במחשבים בלי GPS (ראו ספק המיקום <code>gps</code> למעלה). - <strong>microG</strong> יכלה להיסגר ברקע כמה דקות אחרי שאפליקציה הפסיקה להשתמש במיקום שלה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0218-background-starts-of-allowlisted-system-packages.md">ADR 0218</a>).</li>
+  <li><strong>אפליקציות arm64 שיוצרות קוד בזמן ריצה</strong> (מהדרי JIT, סקריפטים של מנועי משחק, ספריות שפורסות את עצמן) רצות במחשבי x64, וכך גם קוד שמשתמש בפקודות האטומיות החדשות יותר של ARM (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0216-arm64-code-made-at-run-time.md">ADR 0216</a>).</li>
+  <li><strong>ההסרה מנקה בלי PowerShell.</strong> במחשבים שבהם מדיניות חוסמת סקריפטים של PowerShell, הסרת Andruna השאירה מאחור את הקיצורים בתפריט התחל, את הרשומות ב"אפליקציות מותקנות" ואת רישומי הקישורים של אפליקציות Android. עכשיו השירות של Andruna עצמה מסיר אותם.</li>
+  <li><strong>אפליקציה שלא נפתחת אומרת את זה</strong>, במקום חלון ריק שנשאר פתוח.</li>
+  <li><strong>התחברות ל-Google שלא מצליחה לעבור</strong> (למשל מאחורי שירות סינון) מסתיימת אחרי זמן מה עם הודעה שאומרת מה נכשל, במקום "מתחבר" בלי סוף (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0191-a-sign-in-that-does-not-get-on-ends.md">ADR 0191</a>).</li>
+  <li><strong>אפליקציה שמסיימת את עצמה לא מדווחת כקריסה</strong>, ודוחות קריסה כוללים את הפרטים שאנחנו צריכים כדי למצוא סיבה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0190-what-is-a-crash-and-what-a-report-says.md">ADR 0190</a>).</li>
+  <li>אפליקציות שמבקשות להיות הדפדפן, החייגן או אפליקציית ה-SMS שנקבעו כברירת מחדל, או מנהל מכשיר, מקבלות "לא" במקום להיסגר (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0215-role-and-device-admin-requests-declined.md">ADR 0215</a>).</li>
+  <li>אפליקציות עוקבות אחרי הרשת של Windows כשהיא משתנה (כבל, Wi-Fi, בלי חיבור) (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0188-live-connectivity.md">ADR 0188</a>).</li>
+  <li>אפליקציות שהקוד המקומי שלהן משתמש בספריית המדיה של ה-NDK טוענות אותה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0198-the-ndks-remaining-public-libraries.md">ADR 0198</a>).</li>
+  <li>תיקיות המטמון החיצוניות של אפליקציות קיימות, והמתנה מתוזמנת כבר לא מסתיימת מוקדם מדי, מה שיכול היה להיראות כפסק זמן שגוי באפליקציות שבנויות מדפי אינטרנט (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0197-what-kernel-files-groups-and-attributes-answer.md">ADR 0197</a>).</li>
+  <li>פקדי המדיה של Windows ומקשי המדיה עובדים עם החלונות שאפליקציות מציירות עכשיו בעצמן.</li>
+  <li><strong>אמינות.</strong> דיסק איטי או סריקה של אנטי-וירוס כבר לא מעכבים לכמה שניות פתיחה של אפליקציות ושינויים בחלונות (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0204-one-writer-for-the-services-files.md">ADR 0204</a>, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0206-who-waits-for-the-disk-in-sysd.md">ADR 0206</a>). רקורסיה עמוקה במחשבי x64 מסתיימת בשגיאה של האפליקציה עצמה במקום לסגור את התהליך (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0205-x86-64-stack-overflow-gap.md">ADR 0205</a>). במחשב שהמעבד שלו לא יכול להריץ את סביבת הריצה של Android, האפליקציה אומרת את זה.</li>
+</ul>
+<h3>כדאי לדעת</h3>
+<ul>
+  <li><strong>מנהל ההורדות של Android עדיין לא מוריד.</strong> הורדה שאפליקציה מעבירה אליו נכשלת מיד. חנות שמורידה אפליקציות בדרך הזו לא יכולה להתקין אותן; Andruna מציגה עכשיו הודעה שההתקנה נכשלה.</li>
+  <li><strong>Play Integrity,‏ SafetyNet,‏ Play Billing ו-Widevine</strong> עדיין לא עובדים, ולכן רוב אפליקציות הבנקים והתשלומים שנשענות עליהם מסרבות, כמו ב-0.1.0-alpha.3.</li>
+  <li><strong>המחוות במשטח המגע לא נבדקו על משטח מגע אמיתי</strong> בבדיקות האוטומטיות שלנו, שאין בהן כזה. ייתכן שמהירות הגלילה והצביטה צריכות כוונון: בבקשה דווחו מה אתם רואים.</li>
+  <li><strong>התקנה על ידי אפליקציות, שלב ראשון.</strong> כל התקנה וכל עדכון דורשים את האישור שלכם; עדכון של חלק בלבד מאפליקציה (split בלי הבסיס שלו) נכשל; עדיין אין שלב "הותקן, פתיחה".</li>
+  <li><strong>עדכונים</strong> מורידים את כל תוכנית ההתקנה (בערך 410 MB) וצריכים לרגע מקום פנוי של בערך פי 1.3 מהגודל המותקן של Andruna.</li>
+  <li><strong>רשת ביתית:</strong> הכרזה על תת-סוג, על שם מארח מותאם או על פרטים בינאריים נכשלת, ושירות שנמצא נותן כתובת IPv4 אחת וכתובת IPv6 אחת.</li>
+  <li><strong>דפי אינטרנט בתוך אפליקציות:</strong> אי אפשר להשתמש בתעודת לקוח שהאפליקציה מחזיקה בעצמה, וההתחברות של Windows עצמה לאתרים של ארגון לא מוצעת.</li>
+  <li><strong>סיסמאות שמורות</strong> לא ממולאות בדפי כניסה שמוצגים כדף אינטרנט.</li>
+  <li><strong>מיקום:</strong> אפליקציות שמשתמשות בגדרות גאוגרפיות או בזיהוי פעילות לא מקבלות אירועים.</li>
+  <li><strong>אפליקציות שנסגרו נשמרות</strong> עד עשר דקות, ארבע לכל היותר, כדי שייפתחו מהר יותר; בזמן הזה הן תופסות זיכרון, והן מסתיימות קודם אם חסר זיכרון במחשב.</li>
+  <li>המגבלות של המצלמה ושל Windows Hello כמו ב-0.1.0-alpha.3.</li>
+</ul>
+<h3>פרטיות</h3>
+<p>בהשוואה ל-0.1.0-alpha.3:</p>
+<ul>
+  <li><strong>בדיקת עדכונים (חדש).</strong> האפליקציה Andruna מבקשת מ-GitHub את הרשימה הציבורית של הגרסאות של Andruna כשהיא עולה ובערך פעם ביום. הבקשה אומרת רק שהיא באה ממנגנון העדכון של Andruna: בלי גרסה, בלי מזהה, ושום דבר עליכם, על המחשב או על האפליקציות שלכם. GitHub רואה את כתובת האינטרנט שלכם. תוכנית התקנה יורדת רק אחרי שהסכמתם לאותה גרסה. אפשר לכבות את הבדיקה בהגדרות, תחת עדכונים.</li>
+  <li><strong>מיקום דרך שירותי Google נענה על ידי Andruna.</strong> microG כבר לא מקבלת את הבקשות האלה ולא את המיקומים בשבילן; ההרשאה של האפליקציה עצמה והמקום שבחרתם בשבילה הם שקובעים (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0209-fused-location-answered-per-app.md">ADR 0209</a>). מה שעדיין עובר דרך microG מפורט למעלה.</li>
+  <li><strong>מכשירים ברשת הביתית (חדש).</strong> אפליקציה עם הרשאת האינטרנט של Android יכולה לראות את השירותים שמכשירים ברשת המקומית מכריזים עליהם (שמות, סוגים, כתובות, פורטים והפרטים שלהם), כולל אלה שתוכנות במחשב הזה מכריזות עליהם, כמו שטלפון באותה רשת רואה אותם. אפליקציה יכולה להכריז ברשת שלכם על שירות משלה; ההכרזה מוסרת כשהאפליקציה מסתיימת. Andruna עצמה לא שולחת כלום: שירות הגילוי של Windows עצמה עושה את העבודה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0212-network-service-discovery-on-windows-mdns.md">ADR 0212</a>).</li>
+  <li><strong>סיסמאות שמורות נשארות במחשב הזה</strong>, מוצפנות על ידי Windows עם הכניסה שלכם. הן לא נשלחות לשום מקום, לא מסונכרנות ולא נכתבות ליומנים או לדוחות בעיה.</li>
+  <li><strong>מפות Google בתוך אפליקציות</strong> טוענות את המפה מהשרתים ש-microG משתמשת בהם, מתוך האפליקציה עצמה, שצריכה בשביל זה את הרשאת האינטרנט.</li>
+  <li><strong>דוחות בעיה כוללים יותר פרטים</strong> (גרסת האפליקציה, השגיאה המלאה, מחסניות של קוד מקומי). הם עדיין נשלחים רק כשאתם בוחרים, אחרי שראיתם מה יישלח.</li>
+  <li><strong>ללא שינוי:</strong> microG פועלת כברירת מחדל ופונה אל Google גם בלי חשבון, כמו שתואר ב-0.1.0-alpha.3; בחירה ב<strong>ללא שירותי Google</strong> בעמוד שירותי Google עוצרת אותה. אין טלמטריה.</li>
+  <li>פרטים: <a href="https://github.com/abaye123/andruna/blob/main/docs/user/he/privacy.md">פרטיות</a>.</li>
+</ul>
+  </div>
+  </div>
+</article>
 <article class="release" id="v0-1-0-alpha-3" aria-labelledby="v0-1-0-alpha-3-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.3">v0.1.0-alpha.3</a></p>

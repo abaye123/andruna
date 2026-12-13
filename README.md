@@ -16,7 +16,7 @@ AppContainer. Inside that process run Android's own runtime (ART) and
 framework, built from the Android Open Source Project. Everything between them
 and Windows is Andruna's own code, written in Rust.
 
-> **Status: public alpha, 0.1.0-alpha.3 (2026-12-09).** Expect
+> **Status: public alpha, 0.1.0-alpha.4 (2026-12-13).** Expect
 > problems, and please report them. See
 > [what works and what does not yet](docs/user/en/status.md).
 
@@ -24,16 +24,16 @@ and Windows is Andruna's own code, written in Rust.
 
 | File | For |
 | --- | --- |
-| [`Andruna-0.1.0-alpha.3-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.3/Andruna-0.1.0-alpha.3-setup-arm64-x64.exe) (392 MiB) | Windows 11, x64 and ARM64, one installer |
+| [`Andruna-0.1.0-alpha.4-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.4/Andruna-0.1.0-alpha.4-setup-arm64-x64.exe) (SIZE_PLACEHOLDER MiB) | Windows 11, x64 and ARM64, one installer |
 
-SHA-256: `CB0A569836DEB8984C573962284B2B7E0C21ED0DDE44C6798A484A7DF7A24A15`
+SHA-256: `SHA256_PLACEHOLDER`
 
 The installer is per user and needs no administrator rights. It is signed
 with the project's own certificate, which Windows does not recognize, so
 SmartScreen may warn: compare the SHA-256 first.
 
 ```powershell
-(Get-FileHash .\Andruna-0.1.0-alpha.3-setup-arm64-x64.exe).Hash
+(Get-FileHash .\Andruna-0.1.0-alpha.4-setup-arm64-x64.exe).Hash
 ```
 
 Requirements: Windows 11 (build 22000 or later), x64 or ARM64, at least 8 GB
@@ -56,12 +56,15 @@ Details: [system requirements](docs/user/en/requirements.md).
   with 64-bit ARM code only run through Andruna's translator.
 - **Installing apps.** `.apk`, `.apks`, `.xapk` and `.apkm`, from the
   Andruna app, by drag and drop or from File Explorer, with signature
-  verification and ahead-of-time compilation.
+  verification and ahead-of-time compilation. Stores and other apps can
+  install apps too, after you confirm each install.
 - **Privacy.** No telemetry. Andruna makes no network connections of its
   own (microG, which it runs by default, contacts Google; see below),
-  except two you start yourself: the map you may open to choose a
-  location by hand, and a problem report you review and choose to send
-  ([ADR 0161](docs/decisions/0161-reports-sent-from-the-app.md)).
+  except the update check, which you can turn off, and two you start
+  yourself: the map you may open to choose a location by hand, and a
+  problem report you review and choose to send
+  ([ADR 0161](docs/decisions/0161-reports-sent-from-the-app.md),
+  [ADR 0193](docs/decisions/0193-automatic-updates.md)).
 
 In our tests on x64, all 49 open-source F-Droid apps without native code and
 all 11 with native code that we tried open and keep running.
@@ -74,10 +77,10 @@ PC with Google; you can turn it off on the Google page
 ([privacy](docs/user/en/privacy.md),
 [ADR 0182](docs/decisions/0182-microg-on-by-default.md)).
 
-**Not yet:** Google's own Play services and Play Store, Vulkan, automatic
-updates.
+**Not yet:** Google's own Play services and Play Store, Vulkan, downloads
+through Android's download manager.
 The full list is in [status](docs/user/en/status.md) and the
-[release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.3.md).
+[release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.4.md).
 
 ## Goals
 

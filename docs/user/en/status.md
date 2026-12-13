@@ -20,7 +20,9 @@ accelerometer and the light sensor). microG runs by default, so apps find
 Google Play services: push messages and fused location without an
 account, and Google sign-in and licence checks once you sign in on the
 Google page (you can turn microG off there); Play Integrity, SafetyNet
-and Play Billing do not work. This is an alpha: expect problems.
+and Play Billing do not work. Stores and other apps can install apps
+after you confirm, and Andruna updates itself after asking you. This is
+an alpha: expect problems.
 
 <!-- Installed product: docs/plan/phase4/e2e.md "The framework in the
 installer"; release candidate checks: docs/release/preview-checklist.md.
@@ -80,12 +82,12 @@ DirGo also in ADR 0140. -->
 | Area | What you can do |
 | --- | --- |
 | Installing Andruna | One installer for x64 and ARM64 PCs, per user, without administrator rights. It picks the build for your processor and prepares Android's runtime and framework for your PC while it installs. |
-| Installing apps | `.apk` files and the bundle formats `.apks`, `.xapk`, `.apkm` and `.zip` (not encrypted). Andruna checks the developer's signature, shows the app's name, icon, version, certificate and requested permissions before installing, and compiles the app for your PC. While it installs, the dialog shows each step (copying, checking the signature, native libraries, preparing the app for your PC, finishing) with how far it is; preparing the app shows a moving bar, because that step cannot tell how far it is. Cancel stops the install and removes what it wrote. |
+| Installing apps | `.apk` files and the bundle formats `.apks`, `.xapk`, `.apkm` and `.zip` (not encrypted). Andruna checks the developer's signature, shows the app's name, icon, version, certificate and requested permissions before installing, and compiles the app for your PC. While it installs, the dialog shows each step (copying, checking the signature, native libraries, preparing the app for your PC, finishing) with how far it is; preparing the app shows a moving bar, because that step cannot tell how far it is. Cancel stops the install and removes what it wrote. Stores and other apps can install, update and uninstall apps too: Andruna asks once whether to allow the app to install apps, and then confirms every install with you. |
 | Opening apps | From the Start menu or the Andruna library. Each app opens in its own window with a title bar. A window in the app's colors, with its icon, shows at once while the app starts. |
 | App windows | Every app window can be resized, snapped and maximized. Apps that support it adapt to the new size; apps that do not keep their layout, centered or scaled down. A new window opens in a phone portrait size by default; you can choose another size (phone or tablet, portrait or landscape, or large) for all apps or per app, and Andruna remembers where you last left each app's window. The title bar takes the app's color, with text and buttons chosen for contrast; a setting brings back the Windows look for all apps. |
 | Dialogs and menus | An app's dialogs, pop-up menus and drop-down lists open in its window and take input. |
 | Graphics | Apps that draw through `SurfaceView`, `GLSurfaceView` or `TextureView`, or with OpenGL ES from native code, show their content in the window. |
-| Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. |
+| Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. On a precision touchpad, pinching zooms and two fingers scroll. |
 | Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC, FLAC, Ogg Vorbis and Opus). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; media apps pause or lower their sound for each other as on a phone. |
 | Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC and others when their Windows extension is installed), from files and from the internet; video plays in the app's window. |
 | PDF documents | Apps that show PDF documents in their own viewer (with Android's `PdfRenderer`: invoices, tickets, manuals, statements) show the pages inside the app, rendered on your PC as on a phone. |
@@ -93,7 +95,7 @@ DirGo also in ADR 0140. -->
 | Camera: an image from your PC | When you turn on **Allow choosing an image from the PC instead of taking a photo** (Settings, Camera; off by default), apps that take photos, for example of a cheque or a document, can get an image file you choose instead. Andruna asks when an app starts a camera ("Use the camera", "Choose an image"), and offers one more camera, "Andruna image", also on a PC without a camera. The app gets only the picture, never the file. Some apps check that a live camera is used and will still refuse. |
 | Shared storage | Each app has shared storage of its own, inside its data. An app that asks for access to all files gets it only after you allow it in Andruna's dialog. |
 | Microphone | Apps can record from your PC's microphone after you allow it: Andruna asks with an Android-style dialog ("While using the app", "Only this time", "Don't allow") the first time an app asks. |
-| Location | Apps can ask for your location: Andruna asks with the same kind of dialog, where you can also allow only an approximate location. The position comes from Windows' location service. When Windows has none, you can choose a location by hand, from an offline list of cities or on a map, for one app or for all apps. |
+| Location | Apps can ask for your location: Andruna asks with the same kind of dialog, where you can also allow only an approximate location. The position comes from Windows' location service. When Windows has none, you can choose a location by hand, from an offline list of cities or on a map, for one app or for all apps. Apps that ask Google Play services for the location get it from Andruna in their own name, with the same permission and chosen place. The `gps` provider exists on every PC; without a GPS receiver it gives Windows' position with its true accuracy. |
 | Bluetooth | Apps can use your PC's Bluetooth after you allow "nearby devices": they see the paired devices, scan for Bluetooth Low Energy devices and talk to them. Apps cannot switch Bluetooth on or off; Windows' settings do that. |
 | Media controls | A playing app shows in Windows' media controls with its title, artist and artwork; the media keys and Windows' buttons control it. |
 | Web pages inside apps | Apps that show web pages (Android's WebView) show them through Microsoft Edge WebView2, with scripts, links, cookies, typing (also Hebrew), file choosing and downloads. |
@@ -103,7 +105,7 @@ DirGo also in ADR 0140. -->
 | Native code | Apps with native libraries for x64 run them on x64 PCs. Apps whose native code is only for 64-bit ARM run on x64 PCs through Andruna's translation, which is slower than native code (see below). On ARM64 PCs, 64-bit ARM code runs directly. |
 | Notifications | An app's notifications appear as Windows notifications; clicking one opens the app. Short messages ("toasts") appear as a bubble at the bottom of the app's window. |
 | Alarms and scheduled work | Apps can set alarms and schedule work while Andruna runs. |
-| Internet and Wi-Fi | Apps with Android's Internet permission can reach the network, including HTTPS, using the certificates Windows trusts; certificates you or your organization added to Windows (for example a filtering service's) also count as certificates you added on the phone, and certificates Windows blocks are blocked. Apps use the proxy set in Windows, including a proxy that runs on this PC and automatic proxy configuration. Apps that ask about Wi-Fi see whether your PC is connected and its address (not the network's name). |
+| Internet and Wi-Fi | Apps with Android's Internet permission can reach the network, including HTTPS, using the certificates Windows trusts; certificates you or your organization added to Windows (for example a filtering service's) also count as certificates you added on the phone, and certificates Windows blocks are blocked. Apps use the proxy set in Windows, including a proxy that runs on this PC and automatic proxy configuration. Apps that ask about Wi-Fi see whether your PC is connected and its address (not the network's name). Apps can find services on your local network, such as printers and TVs, and announce their own, through Windows' discovery service. |
 | Staying awake | An app that keeps the screen or the PC awake (a wake lock) keeps Windows awake while it holds it. Battery saver in Windows is power save mode for apps. |
 | App keys | Apps can keep keys with Android's key store; Andruna protects them with your PC's TPM when it has one. |
 | Clipboard and files | Apps use the Windows clipboard, and can ask you to pick a file with the Windows file dialog. |
@@ -114,6 +116,7 @@ DirGo also in ADR 0140. -->
 | Isolation | Every app process runs in its own Windows AppContainer, separate from your files and from other apps. Network access follows the app's Android Internet permission; the microphone is opened by Andruna's service for apps you allowed ([Privacy](privacy.md)). |
 | Problems | A crash dialog that explains what happened, and **Report a problem** / **Suggest a feature**, which show you what will be shared and then send it for you as a public GitHub issue, or prepare one for you to file yourself ([Reporting a problem](reporting-problems.md)). |
 | Background use | An app that plays music, navigates or downloads goes on after its window is closed, and Andruna shows it with a Stop button. Other closed apps are kept for up to ten minutes, four at most, so that they open faster; they are ended earlier when the PC is short of memory. Andruna's service starts with the first app and stops by itself 45 seconds after the last app and the Andruna app were closed, also when closed apps are still kept. |
+| Updating Andruna | From 0.1.0-alpha.4 on, Andruna looks for a newer version and [updates itself](install.md#update-to-a-newer-version) after asking you. From 0.1.0-alpha.3 or earlier, install the newer version over it by hand once; your apps and data stay. |
 | Removing Andruna | A clean uninstall that asks whether to keep your apps and their data. |
 
 <!-- Installer and runtime: installer/README.md; e2e.md "The framework in
@@ -143,7 +146,9 @@ App window below the title bar and its color: ADR 0163, 0166. Links: ADR
 Hello: ADR 0169 (crates/andruna-sysd/tests/hello.rs). Sending a report:
 ADR 0161. Shared storage and all files access: ADR 0146 and its
 amendment. Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
-0174. -->
+0174. Installs by apps: ADR 0211. Touchpad: ADR 0217. Location through
+Google services and the gps provider: ADR 0209, 0210. Network service
+discovery: ADR 0212. Updates: ADR 0193. -->
 
 ## What does not work yet
 
@@ -151,16 +156,16 @@ amendment. Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
 | --- | --- | --- |
 | **Google services: gaps** | Through microG, on by default: push messages and fused location, and with a Google account Google sign-in and licence checks. Without an account microG still registers the PC with Google ([Privacy](privacy.md)). Google's own Play services and Play Store are not offered; Play Integrity, SafetyNet, Play Billing and Widevine do not work, so most banking and payment apps that rely on them refuse. | Later |
 | Camera: gaps | Video recording, autofocus control, flash and zoom are not there yet; pictures carry no orientation information. | Phase 6 |
-| Links: gaps | A sign-in that opens the browser and should return to the app stays in the browser. Links from Windows do not open Android apps. | Later |
+| Links: gaps | Links from Windows open an Android app only through the app's own link scheme (for example the return from a sign-in in the browser), after the browser asks. Web addresses (https) open in the browser, not in the app. | Later |
+| Downloads | Android's download manager does not download yet: a download an app hands to it fails at once. A store that downloads apps that way cannot install them; Andruna says the install failed. | Later |
 | Windows Hello: gaps | Windows' dialog always offers the PIN, so an app that asks for a fingerprint or a face only may get a PIN. Apps that insist on a "strong" biometric are told this PC has none. | Later |
 | Sensors: gaps | Apps get only the sensors Windows reports on your PC (accelerometer, gyroscope, compass, light, orientation, hinge angle, step counter); most PCs have few or none. Sensors Android computes in software (gravity, linear acceleration) and the device posture are not offered. | Later |
 | Bluetooth: gaps | Classic Bluetooth connections (sockets), pairing from an app, advertising and acting as a Bluetooth LE device are not there yet; headphones and speakers work through Windows itself. | Later |
 | Location: gaps | No "Allow all the time": apps get positions only as Android's "while using the app". No address lookup (geocoder), geofences or satellite details. | Later |
-| Other permissions | The microphone, the camera, location, nearby devices and all files access are asked for; other permissions are granted when the app is installed. Revoking a permission in the Andruna app is not there yet. | Later |
-| Native code: gaps | Apps that need Vulkan, or the NDK's media, camera or neural network libraries, do not load their native code. Translated 64-bit ARM code on x64 is several times slower than native code in compute-heavy work (about 4 to 6 times in our measurements); app start is not noticeably slower. | Phase 5 |
+| Other permissions | The microphone, the camera, location, nearby devices, all files access, drawing over other apps and changing system settings are asked for, and can be taken back on the app's page; other permissions are granted when the app is installed. | Later |
+| Native code: gaps | Apps that need Vulkan, or the NDK's camera or neural network libraries, do not load their native code. Translated 64-bit ARM code on x64 is several times slower than native code in compute-heavy work (about 4 to 6 times in our measurements); app start is not noticeably slower. | Phase 5 |
 | Alarms while the PC sleeps or Andruna is closed | An alarm does not wake a sleeping PC; one that came due while the PC slept goes off when it wakes. Alarms set by apps are kept only while Andruna's service runs: they are lost when it stops, which it does by itself 45 seconds after the last app and the Andruna app were closed, and when you sign out or restart the PC. | Later |
 | Graphics processor choice | The app page shows "Not available yet". | Later |
-| Updating Andruna | Version 0.1.0-alpha.3 has no automatic updates: install a newer version over it; your apps and data stay. Later versions [update themselves](install.md#update-to-a-newer-version), after asking you. | Next version |
 | Reinstalling over kept data | If you uninstall Andruna, keep your apps, and install Andruna again, the apps' Start menu entries are not recreated. | Later |
 | Apps that own their window | A preview setting, off by default: the app's own process draws its window. The start window, the first screen taking its place in front, and bringing a running app's window forward work with it; the start window is still drawn by Andruna. | Later |
 | Developer tools (`adb`) | Not available. | Later |
@@ -181,7 +186,9 @@ ui/README.md "App page". Updates: ADR
 0193. Reinstall: e2e.md "Not done / not verified". adb: 01-product.md P-40.
 Apps that own their window: ADR 0172, docs/plan/app-owned-window.md (T7:
 starting window hand-over and foreground; setting window_owner, default
-app since T11, sysd the fallback). -->
+app since T11, sysd the fallback). Links from Windows: ADR 0199.
+Downloads: ADR 0139, docs/plan/quality-debt.md "System services of a PC".
+Taking permissions back: ADR 0203. NDK media library: ADR 0198. -->
 
 ## Known issues
 
@@ -208,10 +215,6 @@ app since T11, sysd the fallback). -->
 - **Tested machines.** x64 was tested on a development PC and on CI
   machines; ARM64 only on CI machines, not on a physical ARM64 PC. The
   app tests above ran on x64.
-- **A mouse click on a button in a web page may not register.** In the
-  web pages of some apps, clicking a button with the mouse may do
-  nothing, while touching it on a touch screen works. A fix is in
-  progress.
 - No `media_metrics` service.
 - This guide has no screenshots yet.
 
