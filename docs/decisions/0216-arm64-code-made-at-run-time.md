@@ -1,6 +1,6 @@
 # 0216 - arm64 code made at run time, and instructions emulated one at a time
 
-**Status:** proposed, 2026-12-13. Amends
+**Status:** accepted, 2026-12-13, by the maintainer. Amends
 [ADR 0118](0118-arm64-translation-architecture.md).
 
 ## Context

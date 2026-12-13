@@ -1,6 +1,6 @@
 # 0214 - WebView downloads, credentials and certificates go to the app
 
-**Status:** proposed, 2026-12-13. Amends
+**Status:** accepted, 2026-12-13, by the maintainer. Amends
 [ADR 0117](0117-webview-defaults-visible-to-apps.md).
 
 ## Context

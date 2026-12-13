@@ -1,6 +1,6 @@
 # 0211 - Apps that install apps
 
-**Status:** proposed, 2026-12-13. Builds on
+**Status:** accepted, 2026-12-13, by the maintainer. Builds on
 [ADR 0070](0070-system-dialogs-hosted-by-the-manager.md),
 [ADR 0172](0172-app-owned-window.md),
 [ADR 0174](0174-installer-of-record-set-by-the-user.md) and
@@ -62,19 +62,20 @@ chose.
    then uninstall through sysd, reporting Android's delete status. A
    package of Andruna's system image is refused.
 
-## Recommendations and questions for the maintainer
-- Q1. Confirm every install, also an update by the app that installed it
-  (no `USER_ACTION_NOT_REQUIRED` yet)? Recommended: yes for now; silent
-  updates by the installer of record are a later step.
-- Q2. Apps below API 26 that do not request `REQUEST_INSTALL_PACKAGES`:
-  refused, or asked each time? Recommended: refused for now (recorded in
-  quality-debt.md); Android asks them.
-- Q3. A system package name `org.andruna.packageinstaller` that apps can
-  see in `resolveActivity`? Recommended: yes, it is what the start does.
-- Q4. Staging limit: at most 4 GiB and 64 files per session, 8 open
-  sessions per app? Recommended: yes.
-- Q5. After an install without `EXTRA_RETURN_RESULT`, show "Installed,
-  Open"? Recommended: later; the app's shortcut appears as for any install.
+## Answers of the maintainer (2026-12-13)
+- Q1. Every install is confirmed, also an update by the app that
+  installed it. Silent updates by the installer of record are a later
+  step.
+- Q2. Apps below API 26 that do not request `REQUEST_INSTALL_PACKAGES`
+  get the same "install unknown apps" grant dialog, as Android before 8
+  asked through its global "unknown sources" setting. They are not
+  refused. (Built after this change; until then they are refused, see
+  quality-debt.md.)
+- Q3. `org.andruna.packageinstaller` is visible to apps.
+- Q4. At most 4 GiB and 64 files per session, 8 open sessions per app.
+- Q5. "Installed, Open" comes later.
+- Q6. `fw.revocable_fd=true` for every app, so a session's writes go to
+  the file staged for it, a mode Android itself has.
 
 ## Consequences
 - Store apps install and update apps; each install needs the user's

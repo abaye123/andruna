@@ -1,6 +1,6 @@
 # 0213 - Raw `syscall` instructions in x86_64 app code
 
-**Status:** proposed, 2026-12-13. Amends
+**Status:** accepted, 2026-12-13, by the maintainer. Amends
 [ADR 0016](0016-guest-bionic-system-calls.md) for code that bionic did not
 build.
 

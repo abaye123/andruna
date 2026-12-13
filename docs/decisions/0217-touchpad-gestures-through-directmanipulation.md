@@ -1,7 +1,7 @@
 # 0217 - Touchpad scroll and pinch through DirectManipulation
 
-**Status:** proposed, 2026-12-13; to be accepted after a test on a
-precision touchpad (CI has none). Implements the touchpad part of
+**Status:** accepted, 2026-12-13, by the maintainer, for a test on his
+precision touchpad in the next installer (CI has none). Implements the touchpad part of
 [ADR 0031](0031-freeform-window-configuration.md) (D-11).
 
 ## Context

@@ -1,6 +1,6 @@
 # 0215 - Requests for a role or device administration are declined
 
-**Status:** proposed, 2026-12-13
+**Status:** accepted, 2026-12-13, by the maintainer
 
 ## Context
 Andruna has no role holders and no role is available

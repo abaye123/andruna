@@ -1,6 +1,6 @@
 # 0212 - Network service discovery on Windows' mDNS responder
 
-**Status:** proposed, 2026-12-13.
+**Status:** accepted, 2026-12-13, by the maintainer.
 
 ## Context
 `getSystemService(NsdManager.class)` returns null on Andruna: the
