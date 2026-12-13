@@ -55,6 +55,7 @@ services = [
     "native_graphics",
     "notification",
     "notification_actions",
+    "nsd_app",
     "pdf_app",
     "platform_services",
     "sensors_app",

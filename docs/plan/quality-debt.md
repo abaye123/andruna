@@ -406,6 +406,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the sticky broadcasts and listeners from it; the feature needs a system
   server restart, as a reboot on Android. (crates/andruna-sysd/src/wifi.rs,
   WifiService)
+- **Network service discovery is limited by Windows' DNS-SD API**
+  (ADR 0212) - advertising a subtype, a custom host name or addresses, a
+  public key or a binary attribute value fails with
+  `FAILURE_INTERNAL_ERROR`; a resolve gives one IPv4 and one IPv6 address
+  (on a PC with Hyper-V possibly the virtual switch's); an attribute
+  `key=` reads back as `key` (null); a name with a dot is withdrawn
+  without a goodbye, so others see it lost only when its record expires;
+  lost services are known only from goodbyes and expired records (a
+  5 s sweep); `onServiceUpdated` comes once per found answer, not for
+  later TXT or address changes. Proper: an mDNS responder of Andruna's
+  own in sysd, which also lifts the rest, if the maintainer accepts a
+  second responder on 5353. (crates/andruna-nsd, NsdService)
 - **No Wi-Fi Direct** - `getSystemService(WIFI_P2P_SERVICE)` is null and
   the feature is not declared, as on an Android device without it; most
   phones have it, so an app may use the manager without a check and end.

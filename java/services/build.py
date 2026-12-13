@@ -110,6 +110,9 @@ INTERFACES = [
     "android.credentials.ICredentialManager",
     # Saved passwords (ADR 0208).
     "android.view.autofill.IAutoFillManager",
+    # Network service discovery (ADR 0212).
+    "android.net.nsd.INsdManager",
+    "android.net.nsd.INsdServiceConnector",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -275,6 +278,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                "media-index"),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
+              ("org.andruna.server.NsdWireTest", ["org/andruna/server/NsdWire.java"],
+               ROOT / "crates" / "andruna-nsd" / "tests" / "golden" / "v1-nsd.txt"),
               ("org.andruna.server.SensorWireTest", ["org/andruna/server/SensorWire.java"],
                ROOT / "crates" / "andruna-sensors" / "tests" / "golden" / "v1-sensors.txt"),
               ("org.andruna.server.MicrogSignatureTest",

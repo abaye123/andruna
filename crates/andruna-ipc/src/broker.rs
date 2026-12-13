@@ -91,6 +91,7 @@ mod kind {
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
+    pub const NSD: u16 = 0x037E;
     pub const URI_HANDOFF: u16 = 0x0360;
     pub const HELLO_STATUS: u16 = 0x0370;
     pub const HELLO_VERIFY: u16 = 0x0371;
@@ -114,6 +115,7 @@ mod kind {
     pub const HELLO_STATE: u16 = 0x038D;
     pub const HELLO_RESULT: u16 = 0x038E;
     pub const SENSOR_REPLY: u16 = 0x038F;
+    pub const NSD_REPLY: u16 = 0x039E;
     pub const PASSKEY_REPLY: u16 = 0x0393;
     pub const ACCOUNT_REPLY: u16 = 0x0394;
     pub const CHOSEN: u16 = 0x0395;
@@ -122,6 +124,7 @@ mod kind {
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
     pub const BLUETOOTH_EVENT: u16 = 0x03C1;
+    pub const NSD_EVENT: u16 = 0x03CE;
     pub const LOCATION_CHANGED: u16 = 0x03C2;
     pub const ACCOUNTS_CHANGED: u16 = 0x03C4;
     pub const PASSWORDS_CHANGED: u16 = 0x03C5;
@@ -521,6 +524,10 @@ pub enum Call {
     /// `request` is an `andruna_sensors::wire::Request`; answered with
     /// [`Reply::Sensor`]. The caller is the app whose connection it is.
     Sensor { caller: Caller, request: Vec<u8> },
+    /// A request of the system server's NsdService (ADR 0212): `request`
+    /// is an `andruna_nsd::wire::Request`; answered with [`Reply::Nsd`].
+    /// The caller is the app the request is for.
+    Nsd { caller: Caller, request: Vec<u8> },
     /// An implicit intent no installed Android app handles, for Windows'
     /// handler of its URI's scheme (ADR 0160). Without `open`, sysd only
     /// says whether Windows has a handler it would use; with `open`, it
@@ -669,6 +676,8 @@ pub enum Reply {
     Bluetooth(Vec<u8>),
     /// An `andruna_sensors::wire::Response`.
     Sensor(Vec<u8>),
+    /// An `andruna_nsd::wire::Response`.
+    Nsd(Vec<u8>),
     /// Windows' handler of a [`Call::UriHandoff`]'s scheme: its display
     /// name (`Google Chrome`, `Outlook`), empty when Windows has none.
     UriHandler {
@@ -715,6 +724,8 @@ pub enum Notice {
     ClipChanged { callers: Vec<Caller> },
     /// An `andruna_bluetooth::wire::Event` (ADR 0135).
     Bluetooth(Vec<u8>),
+    /// An `andruna_nsd::wire::Event` (ADR 0212).
+    Nsd(Vec<u8>),
     /// The location sysd serves `package` changed without a new position
     /// from Windows: the user chose or cleared a location by hand (ADR
     /// 0136, ADR 0153). Empty: every app's. The location service asks
@@ -1169,6 +1180,11 @@ impl Message {
                     w.bytes(request);
                     kind::SENSOR
                 }
+                Call::Nsd { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request);
+                    kind::NSD
+                }
                 Call::UriHandoff { caller, uri, open } => {
                     w.caller(caller);
                     w.str(uri);
@@ -1299,6 +1315,10 @@ impl Message {
                     w.bytes(b);
                     kind::SENSOR_REPLY
                 }
+                Reply::Nsd(b) => {
+                    w.bytes(b);
+                    kind::NSD_REPLY
+                }
                 Reply::UriHandler { app_name } => {
                     w.str(app_name);
                     kind::URI_HANDLER
@@ -1343,6 +1363,10 @@ impl Message {
             Message::Notice(Notice::Bluetooth(b)) => {
                 w.bytes(b);
                 kind::BLUETOOTH_EVENT
+            }
+            Message::Notice(Notice::Nsd(b)) => {
+                w.bytes(b);
+                kind::NSD_EVENT
             }
             Message::Notice(Notice::LocationChanged { package }) => {
                 w.str(package);
@@ -1493,6 +1517,12 @@ impl Message {
                 request: r.bytes()?,
             }),
             kind::SENSOR_REPLY => Message::Reply(Reply::Sensor(r.bytes()?)),
+            kind::NSD => Message::Call(Call::Nsd {
+                caller: r.caller()?,
+                request: r.bytes()?,
+            }),
+            kind::NSD_REPLY => Message::Reply(Reply::Nsd(r.bytes()?)),
+            kind::NSD_EVENT => Message::Notice(Notice::Nsd(r.bytes()?)),
             kind::URI_HANDOFF => Message::Call(Call::UriHandoff {
                 caller: r.caller()?,
                 uri: r.str()?,
@@ -1820,6 +1850,12 @@ mod tests {
             }),
             Message::Reply(Reply::Sensor(vec![0, 0, 0, 0])),
             Message::Notice(Notice::Bluetooth(vec![4, 2])),
+            Message::Call(Call::Nsd {
+                caller: c.clone(),
+                request: vec![2, 7, 0, 0, 0],
+            }),
+            Message::Reply(Reply::Nsd(vec![0, 0, 0, 0])),
+            Message::Notice(Notice::Nsd(vec![2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
             Message::Call(Call::UriHandoff {
                 caller: c.clone(),
                 uri: "https://example.org/a?b=1".into(),

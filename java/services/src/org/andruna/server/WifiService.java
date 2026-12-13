@@ -47,13 +47,18 @@ import java.util.Map;
  *   <li>Hotspot: off; a local-only hotspot fails (ERROR_GENERIC).
  *   <li>Wi-Fi locks: accepted and tracked per token until released or the
  *       holder dies; Windows keeps the adapter's power state.
+ *   <li>Multicast locks (ADR 0212): accepted and tracked the same way. A
+ *       PC's network adapters do not filter multicast as a phone's Wi-Fi
+ *       does to save power, so multicast reaches apps with or without a
+ *       lock.
  *   <li>setWifiEnabled: false (apps targeting Q and later get false on
  *       Android too; Windows owns the radio).
  * </ul>
  *
  * <p>Permissions as Android's: ACCESS_WIFI_STATE to read the state, the
- * connection, scan results and networks; WAKE_LOCK for Wi-Fi locks
- * (SecurityException otherwise).
+ * connection, scan results and networks; WAKE_LOCK for Wi-Fi locks;
+ * CHANGE_WIFI_MULTICAST_STATE for multicast locks (SecurityException
+ * otherwise).
  *
  * <p>Other methods: Android's unsupported path ({@link Coverage}).
  */
@@ -63,6 +68,7 @@ public final class WifiService extends UnsupportedIWifiManager {
     private final Control mControl;
     private final Coverage mCoverage;
     private final Map<IBinder, IBinder.DeathRecipient> mLocks = new HashMap<>();
+    private final Map<IBinder, IBinder.DeathRecipient> mMulticastLocks = new HashMap<>();
 
     public WifiService(Control control) {
         mControl = control;
@@ -264,6 +270,49 @@ public final class WifiService extends UnsupportedIWifiManager {
             }
             lock.unlinkToDeath(r, 0);
             return true;
+        }
+    }
+
+    @Override
+    public void acquireMulticastLock(IBinder lock, String tag, String attributionTag,
+            String packageName) {
+        if (lock == null) {
+            throw new IllegalArgumentException("lock must not be null");
+        }
+        enforce(android.Manifest.permission.CHANGE_WIFI_MULTICAST_STATE);
+        IBinder.DeathRecipient r = () -> {
+            synchronized (mMulticastLocks) {
+                mMulticastLocks.remove(lock);
+            }
+        };
+        synchronized (mMulticastLocks) {
+            try {
+                lock.linkToDeath(r, 0);
+            } catch (RemoteException e) {
+                return;
+            }
+            IBinder.DeathRecipient old = mMulticastLocks.put(lock, r);
+            if (old != null) {
+                lock.unlinkToDeath(old, 0);
+            }
+        }
+    }
+
+    @Override
+    public void releaseMulticastLock(IBinder lock, String tag) {
+        enforce(android.Manifest.permission.CHANGE_WIFI_MULTICAST_STATE);
+        synchronized (mMulticastLocks) {
+            IBinder.DeathRecipient r = mMulticastLocks.remove(lock);
+            if (r != null) {
+                lock.unlinkToDeath(r, 0);
+            }
+        }
+    }
+
+    /** Held multicast locks (tests and dumps). */
+    public int heldMulticastLocks() {
+        synchronized (mMulticastLocks) {
+            return mMulticastLocks.size();
         }
     }
 

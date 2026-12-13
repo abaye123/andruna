@@ -2006,6 +2006,12 @@ impl Supervisor {
                 .with_passkeys(self.passkeys())
                 .with_hello(self.hello().clone())
                 .with_passwords(self.passwords().clone())
+                .with_nsd_ledger(
+                    self.layout
+                        .root
+                        .join("system")
+                        .join("nsd-registrations.txt"),
+                )
                 .with_shared_storage({
                     let layout = self.layout.clone();
                     Box::new(move |package| {

@@ -786,3 +786,83 @@ fn a_restricted_service_refuses_with_its_error() {
     assert_eq!(connect(fd, &a), Err(EACCES));
     close(fd);
 }
+
+/// An mDNS query (RFC 6762) for the A record of `name`, asking for a
+/// multicast answer.
+fn mdns_query(name: &str) -> Vec<u8> {
+    let mut q = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in name.split('.') {
+        q.push(label.len() as u8);
+        q.extend_from_slice(label.as_bytes());
+    }
+    q.extend_from_slice(&[0, 0, 1, 0, 1]);
+    q
+}
+
+/// Raw mDNS through lx beside Windows' own responder (ADR 0212): an app's
+/// UDP socket binds 0.0.0.0:5353 with SO_REUSEADDR, joins 224.0.0.251,
+/// asks for the PC's own name and reads what comes back for 3 s. It
+/// reports whether its own query loops back and whether Windows' responder
+/// (the DNS Client service, which holds 5353 too) answers on the shared
+/// port. Only on CI: a program that binds a port on every interface may
+/// make Windows' firewall ask the user on a desktop.
+#[test]
+fn mdns_port_beside_windows_responder() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        eprintln!("skipped: binds UDP 0.0.0.0:5353 (Windows' firewall may ask); runs on CI");
+        return;
+    }
+    let fd = socket(2, SOCK_DGRAM | SOCK_NONBLOCK);
+    let reuse = setopt(fd, SOL_SOCKET, SO_REUSEADDR, 1);
+    let bound = bind(fd, &v4([0, 0, 0, 0], 5353));
+    let mreq = [224u8, 0, 0, 251, 0, 0, 0, 0];
+    let joined = sys(
+        Sysno::Setsockopt,
+        [
+            i64::from(fd),
+            i64::from(IPPROTO_IP),
+            i64::from(IP_ADD_MEMBERSHIP),
+            p(&mreq),
+            8,
+            0,
+        ],
+    );
+    let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into());
+    let q = mdns_query(&format!("{host}.local"));
+    let sent = sendto(fd, &q, &v4([224, 0, 0, 251], 5353));
+    use std::io::Write as _;
+    let (mut own, mut answer, mut others) = (false, false, 0);
+    let needle = host.to_ascii_lowercase().into_bytes();
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        if poll1(fd, POLLIN, 200) & POLLIN == 0 {
+            continue;
+        }
+        while let Ok((d, _, from)) = recvfrom(fd, 9000, 0) {
+            let lower = d.to_ascii_lowercase();
+            if d == q {
+                own = true;
+            } else if d.len() > 12
+                && d[2] & 0x80 != 0
+                && lower.windows(needle.len()).any(|w| w == needle.as_slice())
+            {
+                answer = true;
+                let _ = writeln!(std::io::stderr(), "mdns-probe: answer from {from}");
+            } else {
+                others += 1;
+            }
+        }
+    }
+    // Straight to stderr, past the test harness's capture: CI's log keeps
+    // the measurement of a passing run.
+    let _ = writeln!(
+        std::io::stderr(),
+        "mdns-probe: reuseaddr={reuse:?} bind={bound:?} join={joined:?} send={sent:?} \
+         own_query={own} responder_answer={answer} other_packets={others}"
+    );
+    close(fd);
+    assert!(
+        reuse.is_ok() && bound.is_ok() && joined.is_ok(),
+        "an app's socket shares 5353 with Windows' responder"
+    );
+}

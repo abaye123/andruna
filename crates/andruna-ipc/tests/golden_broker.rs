@@ -375,6 +375,25 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Bluetooth(vec![4, 2])),
         ),
         (
+            "call.nsd",
+            147,
+            Message::Call(Call::Nsd {
+                caller: c.clone(),
+                // andruna-nsd's StopBrowse request.
+                request: vec![2, 7, 0, 0, 0],
+            }),
+        ),
+        (
+            "reply.nsd",
+            148,
+            Message::Reply(Reply::Nsd(vec![0, 0, 0, 0])),
+        ),
+        (
+            "notice.nsd",
+            0,
+            Message::Notice(Notice::Nsd(vec![2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+        ),
+        (
             "notice.location_changed",
             0,
             Message::Notice(Notice::LocationChanged {
