@@ -93,6 +93,10 @@ mod kind {
     pub const INSTALL_ABANDON: u16 = 0x0334;
     pub const UNINSTALL: u16 = 0x0335;
     pub const INSTALL_FAILED: u16 = 0x0336;
+    pub const DOWNLOAD_START: u16 = 0x0337;
+    pub const DOWNLOAD_CANCEL: u16 = 0x0338;
+    pub const DOWNLOAD_OPEN: u16 = 0x0339;
+    pub const DOWNLOAD_DELETE: u16 = 0x033A;
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
@@ -131,6 +135,7 @@ mod kind {
     pub const CLIP_CHANGED: u16 = 0x03C0;
     pub const BLUETOOTH_EVENT: u16 = 0x03C1;
     pub const NSD_EVENT: u16 = 0x03CE;
+    pub const DOWNLOAD_EVENT: u16 = 0x03CF;
     pub const LOCATION_CHANGED: u16 = 0x03C2;
     pub const ACCOUNTS_CHANGED: u16 = 0x03C4;
     pub const PASSWORDS_CHANGED: u16 = 0x03C5;
@@ -262,6 +267,80 @@ impl LocationMode {
             _ => Err(DecodeError::UnknownKind(u16::from(v))),
         }
     }
+}
+
+/// Where a download's file is (ADR 0220).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadArea {
+    /// The caller's shared storage (its `/sdcard`); the path is relative
+    /// to it (`Download/app.apk`).
+    Shared,
+    /// The download provider's own cache (Android's
+    /// `DESTINATION_CACHE_PARTITION_PURGEABLE`), one directory per
+    /// package that only sysd and the system server open; the path is a
+    /// file name.
+    Cache,
+}
+
+impl DownloadArea {
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Shared => 0,
+            Self::Cache => 1,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Result<Self, DecodeError> {
+        match v {
+            0 => Ok(Self::Shared),
+            1 => Ok(Self::Cache),
+            _ => Err(DecodeError::UnknownKind(u16::from(v))),
+        }
+    }
+}
+
+/// A download the system server's `downloads` provider hands to sysd
+/// (ADR 0220): what the app's `DownloadManager.Request` asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadRequest {
+    /// The provider's row id, which the app knows the download by.
+    pub id: u64,
+    /// An `http` or `https` URL.
+    pub url: String,
+    /// The request's headers, `Name: value` each.
+    pub headers: Vec<String>,
+    pub area: DownloadArea,
+    /// The destination (relative to the area), or for [`DownloadArea::Cache`]
+    /// empty: sysd names the file from the response, as Android does.
+    pub path: String,
+    /// The notification's title (`setTitle`), may be empty.
+    pub title: String,
+    /// `DownloadManager.Request.VISIBILITY_*`.
+    pub visibility: u8,
+    /// The media type the app set (`setMimeType`), may be empty.
+    pub mime_type: String,
+}
+
+/// What became of a download (ADR 0220), as the provider's row keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadEvent {
+    pub id: u64,
+    /// The app whose download it is.
+    pub package: String,
+    /// `Downloads.Impl.STATUS_*`: 190 pending, 192 running, 200 success,
+    /// 198 out of space (paused, not completed), and the error statuses
+    /// (an HTTP status of 400 to 599, or 488 to 499 for Android's own
+    /// errors).
+    pub status: u16,
+    /// Bytes written so far.
+    pub bytes: u64,
+    /// The size from the response, or -1 when it did not say.
+    pub total: i64,
+    /// The file (relative to the request's area) once it is named; empty
+    /// before, and after a failure deleted it.
+    pub path: String,
+    /// The response's media type, empty before the response.
+    pub mime_type: String,
 }
 
 /// Where a position came from.
@@ -631,6 +710,32 @@ pub enum Call {
         status: i32,
         package: String,
     },
+    /// Starts the caller's download (ADR 0220): sysd fetches the URL into
+    /// the destination, outside the app, and tells the system server with
+    /// [`Notice::Download`]. [`Reply::Done`] once it is queued;
+    /// [`ErrorCode::Invalid`] for a URL or path it does not take.
+    DownloadStart {
+        caller: Caller,
+        request: DownloadRequest,
+    },
+    /// Stops the caller's download `id` and deletes its partial file:
+    /// [`Reply::Done`], also when it was not running.
+    DownloadCancel { caller: Caller, id: u64 },
+    /// Opens a downloaded file of the caller in `mode`
+    /// (`ParcelFileDescriptor.parseMode`'s): [`Reply::Handle`].
+    DownloadOpen {
+        caller: Caller,
+        area: DownloadArea,
+        path: String,
+        mode: String,
+    },
+    /// Deletes a downloaded file of the caller: [`Reply::Done`], also when
+    /// there was none.
+    DownloadDelete {
+        caller: Caller,
+        area: DownloadArea,
+        path: String,
+    },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -779,6 +884,8 @@ pub enum Notice {
     Bluetooth(Vec<u8>),
     /// An `andruna_nsd::wire::Event` (ADR 0212).
     Nsd(Vec<u8>),
+    /// A download changed (ADR 0220).
+    Download(DownloadEvent),
     /// The location sysd serves `package` changed without a new position
     /// from Windows: the user chose or cleared a location by hand (ADR
     /// 0136, ADR 0153). Empty: every app's. The location service asks
@@ -1332,6 +1439,41 @@ impl Message {
                     w.str(package);
                     kind::INSTALL_FAILED
                 }
+                Call::DownloadStart { caller, request } => {
+                    w.caller(caller);
+                    w.u64(request.id);
+                    w.str(&request.url);
+                    w.strs(&request.headers);
+                    w.u8(request.area.to_u8());
+                    w.str(&request.path);
+                    w.str(&request.title);
+                    w.u8(request.visibility);
+                    w.str(&request.mime_type);
+                    kind::DOWNLOAD_START
+                }
+                Call::DownloadCancel { caller, id } => {
+                    w.caller(caller);
+                    w.u64(*id);
+                    kind::DOWNLOAD_CANCEL
+                }
+                Call::DownloadOpen {
+                    caller,
+                    area,
+                    path,
+                    mode,
+                } => {
+                    w.caller(caller);
+                    w.u8(area.to_u8());
+                    w.str(path);
+                    w.str(mode);
+                    kind::DOWNLOAD_OPEN
+                }
+                Call::DownloadDelete { caller, area, path } => {
+                    w.caller(caller);
+                    w.u8(area.to_u8());
+                    w.str(path);
+                    kind::DOWNLOAD_DELETE
+                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -1470,6 +1612,16 @@ impl Message {
             Message::Notice(Notice::Nsd(b)) => {
                 w.bytes(b);
                 kind::NSD_EVENT
+            }
+            Message::Notice(Notice::Download(e)) => {
+                w.u64(e.id);
+                w.str(&e.package);
+                w.u16(e.status);
+                w.u64(e.bytes);
+                w.i64(e.total);
+                w.str(&e.path);
+                w.str(&e.mime_type);
+                kind::DOWNLOAD_EVENT
             }
             Message::Notice(Notice::LocationChanged { package }) => {
                 w.str(package);
@@ -1706,6 +1858,43 @@ impl Message {
                 package: r.str()?,
                 message: r.str()?,
             }),
+            kind::DOWNLOAD_START => Message::Call(Call::DownloadStart {
+                caller: r.caller()?,
+                request: DownloadRequest {
+                    id: r.u64()?,
+                    url: r.str()?,
+                    headers: r.strs()?,
+                    area: DownloadArea::from_u8(r.u8()?)?,
+                    path: r.str()?,
+                    title: r.str()?,
+                    visibility: r.u8()?,
+                    mime_type: r.str()?,
+                },
+            }),
+            kind::DOWNLOAD_CANCEL => Message::Call(Call::DownloadCancel {
+                caller: r.caller()?,
+                id: r.u64()?,
+            }),
+            kind::DOWNLOAD_OPEN => Message::Call(Call::DownloadOpen {
+                caller: r.caller()?,
+                area: DownloadArea::from_u8(r.u8()?)?,
+                path: r.str()?,
+                mode: r.str()?,
+            }),
+            kind::DOWNLOAD_DELETE => Message::Call(Call::DownloadDelete {
+                caller: r.caller()?,
+                area: DownloadArea::from_u8(r.u8()?)?,
+                path: r.str()?,
+            }),
+            kind::DOWNLOAD_EVENT => Message::Notice(Notice::Download(DownloadEvent {
+                id: r.u64()?,
+                package: r.str()?,
+                status: r.u16()?,
+                bytes: r.u64()?,
+                total: r.i64()?,
+                path: r.str()?,
+                mime_type: r.str()?,
+            })),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::LOCATION_CHANGED => {
                 Message::Notice(Notice::LocationChanged { package: r.str()? })
@@ -1965,6 +2154,43 @@ mod tests {
                 package: "org.example.notes".into(),
                 message: "downgrade".into(),
             }),
+            Message::Call(Call::DownloadStart {
+                caller: c.clone(),
+                request: DownloadRequest {
+                    id: 7,
+                    url: "https://example.org/a.apk".into(),
+                    headers: vec!["Cookie: a=b".into()],
+                    area: DownloadArea::Shared,
+                    path: "Download/a.apk".into(),
+                    title: "\u{5e9}".into(),
+                    visibility: 1,
+                    mime_type: String::new(),
+                },
+            }),
+            Message::Call(Call::DownloadCancel {
+                caller: c.clone(),
+                id: 7,
+            }),
+            Message::Call(Call::DownloadOpen {
+                caller: c.clone(),
+                area: DownloadArea::Cache,
+                path: "a.apk".into(),
+                mode: "r".into(),
+            }),
+            Message::Call(Call::DownloadDelete {
+                caller: c.clone(),
+                area: DownloadArea::Shared,
+                path: "Download/a.apk".into(),
+            }),
+            Message::Notice(Notice::Download(DownloadEvent {
+                id: 7,
+                package: "com.example.notes".into(),
+                status: 200,
+                bytes: 12,
+                total: -1,
+                path: "a.apk".into(),
+                mime_type: "application/vnd.android.package-archive".into(),
+            })),
             Message::Call(Call::Choose {
                 caller: c.clone(),
                 title: "Share".into(),

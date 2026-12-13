@@ -243,9 +243,14 @@ public final class SystemServer {
                         "media-index.txt"));
         am.addProvider(media);
         control.addPackageListener(media::forgetPackage);
-        DownloadsProvider downloads = new DownloadsProvider();
+        // Downloads through sysd, kept across runs (ADR 0220).
+        DownloadsProvider downloads = new DownloadsProvider(control, content, uriGrants,
+                packages, new java.io.File(android.os.Environment.getDataSystemDirectory(),
+                        "downloads.txt"));
         downloads.setBroadcaster(am::sendSystemBroadcast);
+        downloads.setOpener(atm::startForUser);
         am.addProvider(downloads);
+        control.addPackageListener(downloads::forgetPackage);
         s.put(ActivityManagerService.NAME, am);
         // Links from Windows to apps (ADR 0199).
         control.setLinks(new Links(packages, atm::startByUser));
@@ -294,6 +299,7 @@ public final class SystemServer {
         control.addPackageListener(am.broadcasts()::forgetPackage);
         NotificationManagerService nms =
                 new NotificationManagerService(control, packages, am.intentSenders());
+        nms.setDownloadClicks(downloads::notificationClicked);
         nms.start(new NotificationStore(new java.io.File(
                 android.os.Environment.getDataSystemDirectory(), "notifications.bin")),
                 authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
