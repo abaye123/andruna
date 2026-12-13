@@ -85,6 +85,17 @@ public class DialogGoldenTests
         { "response.pick_result_cancelled", new SysdResponse.PickResult(new PickOutcome(0, [])) },
         { "response.dialogs_camera_source", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(11, "com.example.bank", "Bank", string.Empty, new DialogBody.CameraSource("Integrated Camera")))) },
         { "response.dialogs_chooser", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(12, "com.example.bank", "Bank", string.Empty, Share))) },
+        {
+            "response.dialogs_install", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
+                12, "org.example.store", "Store", @"C:\Andruna\app\org.example.store\icon.png",
+                new DialogBody.Install(
+                    "org.example.notes", "\u05e4\u05ea\u05e7\u05d9\u05dd", @"C:\Andruna\cache\inspect\0a1b\icon.png", "2.1", 21, "2.0", 20,
+                    ["android.permission.INTERNET", "android.permission.CAMERA"], ["android.permission.CAMERA"]))))
+        },
+        {
+            "response.dialogs_uninstall", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
+                13, "org.example.store", "Store", string.Empty, new DialogBody.Uninstall("org.example.notes", "Notes", string.Empty))))
+        },
         { "response.error_no_dialog_host", new SysdResponse.Error(SysdErrorCode.NoDialogHost, "no manager") },
         { "response.error_unknown_dialog", new SysdResponse.Error(SysdErrorCode.UnknownDialog, "x") },
         { "response.error_invalid_choice", new SysdResponse.Error(SysdErrorCode.InvalidChoice, "x") },
@@ -217,6 +228,16 @@ internal sealed class RecordingDialogs : IDialogPresenter
         lock (this)
         {
             Saves.Add((session, prompt));
+        }
+    }
+
+    public List<(DialogSession Session, InstallRequestPrompt Prompt)> Installs { get; } = [];
+
+    public void ShowInstallRequest(DialogSession session, InstallRequestPrompt prompt)
+    {
+        lock (this)
+        {
+            Installs.Add((session, prompt));
         }
     }
 

@@ -12,6 +12,7 @@
 # Starting, ending and sharing: processes, tasks, packages, the runtime.
 apps = [
     "app_data",
+    "app_installs",
     "app_processes",
     "appcontainer",
     "alarm",

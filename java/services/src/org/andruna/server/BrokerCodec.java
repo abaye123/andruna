@@ -143,6 +143,26 @@ public final class BrokerCodec {
     public static final int PASSWORDS_REPLY = 0x0396;
     /** The user switched saved passwords on or off. */
     public static final int PASSWORDS_CHANGED = 0x03C5;
+    /**
+     * A file of the caller's install session (ADR 0211): {@link Message#request} the
+     * session, {@link Message#name} the file's name; HANDLE, open for writing.
+     */
+    public static final int INSTALL_WRITE = 0x0332;
+    /**
+     * Installs what the caller staged in session {@link Message#request} after the
+     * user's "Install"; {@link Message#flag}: from an install intent. INSTALL_RESULT.
+     */
+    public static final int INSTALL_COMMIT = 0x0333;
+    /** Deletes what the caller staged in session {@link Message#request}: DONE. */
+    public static final int INSTALL_ABANDON = 0x0334;
+    /** Uninstalls package {@link Message#name} after the user's "Uninstall": INSTALL_RESULT. */
+    public static final int UNINSTALL = 0x0335;
+    /**
+     * How an install or uninstall ended: {@link Message#status} (Android's legacy
+     * INSTALL_ or DELETE_ code), {@link Message#name} the package,
+     * {@link Message#message}.
+     */
+    public static final int INSTALL_RESULT = 0x0397;
 
     /** Windows Hello availability and outcome codes (andruna_ipc::broker::hello). */
     public static final int HELLO_AVAILABLE = 0;
@@ -359,6 +379,9 @@ public final class BrokerCodec {
         public int enrolled;
         public long secureUserId;
         public int outcome;
+        // INSTALL_RESULT.
+        public int status;
+        public String message;
         // Notices.
         public List<Caller> callers;
     }
@@ -507,6 +530,11 @@ public final class BrokerCodec {
             case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS -> w.caller(m.caller).bytes(m.data);
             case ACCOUNTS_CHANGED, PASSWORDS_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
+            case INSTALL_WRITE -> w.caller(m.caller).u32(m.request).str(m.name);
+            case INSTALL_COMMIT -> w.caller(m.caller).u32(m.request).bool(m.flag);
+            case INSTALL_ABANDON -> w.caller(m.caller).u32(m.request);
+            case UNINSTALL -> w.caller(m.caller).str(m.name);
+            case INSTALL_RESULT -> w.u32(m.status & 0xFFFFFFFFL).str(m.name).str(m.message);
             case CHOOSE -> {
                 w.caller(m.caller).str(m.name).str(m.mode).u32(m.targets.size());
                 for (ChooseTarget t : m.targets) {
@@ -804,6 +832,29 @@ public final class BrokerCodec {
             case PERM_REQUEST -> {
                 m.caller = r.caller();
                 m.permissions = r.strs();
+            }
+            case INSTALL_WRITE -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.name = r.str();
+            }
+            case INSTALL_COMMIT -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.flag = r.bool();
+            }
+            case INSTALL_ABANDON -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+            }
+            case UNINSTALL -> {
+                m.caller = r.caller();
+                m.name = r.str();
+            }
+            case INSTALL_RESULT -> {
+                m.status = (int) r.u32();
+                m.name = r.str();
+                m.message = r.str();
             }
             case CHOOSE -> {
                 m.caller = r.caller();

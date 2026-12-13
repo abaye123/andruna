@@ -88,6 +88,10 @@ mod kind {
     pub const KEYSTORE: u16 = 0x0320;
     pub const PERM_REQUEST: u16 = 0x0330;
     pub const CHOOSE: u16 = 0x0331;
+    pub const INSTALL_WRITE: u16 = 0x0332;
+    pub const INSTALL_COMMIT: u16 = 0x0333;
+    pub const INSTALL_ABANDON: u16 = 0x0334;
+    pub const UNINSTALL: u16 = 0x0335;
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
@@ -118,6 +122,7 @@ mod kind {
     pub const ACCOUNT_REPLY: u16 = 0x0394;
     pub const CHOSEN: u16 = 0x0395;
     pub const PASSWORDS_REPLY: u16 = 0x0396;
+    pub const INSTALL_RESULT: u16 = 0x0397;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -580,6 +585,33 @@ pub enum Call {
     /// (ADR 0208): `request` is a [`crate::passwords::Request`]; answered
     /// with [`Reply::Passwords`], an offer once the user chose.
     Passwords { caller: Caller, request: Secret },
+    /// A file of the caller's install `session` (ADR 0211): sysd creates
+    /// (or truncates) `name` in the session's staging directory and answers
+    /// [`Reply::Handle`] opened for writing. The system server hands it to
+    /// the app (`openWrite`) or copies an intent's APK into it. `name` is
+    /// the app's name for the file (letters, digits, `.`, `-`, `_`).
+    InstallWrite {
+        caller: Caller,
+        session: u32,
+        name: String,
+    },
+    /// Installs what the caller staged in `session` after the user's
+    /// "Install" (and the caller's "install unknown apps" access): answered
+    /// with [`Reply::InstallResult`] once it ended. The staged files are
+    /// gone afterwards, whatever the result. `intent`: the session holds the
+    /// APK of an `ACTION_INSTALL_PACKAGE` or `ACTION_VIEW` intent.
+    InstallCommit {
+        caller: Caller,
+        session: u32,
+        intent: bool,
+    },
+    /// Deletes what the caller staged in `session`: [`Reply::Done`], also
+    /// when there was nothing.
+    InstallAbandon { caller: Caller, session: u32 },
+    /// Uninstalls `package` for the caller after the user's "Uninstall"
+    /// (`ACTION_DELETE`, `PackageInstaller.uninstall`): answered with
+    /// [`Reply::InstallResult`] (`PackageManager.DELETE_*` codes).
+    Uninstall { caller: Caller, package: String },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -690,6 +722,16 @@ pub enum Reply {
     Account(Secret),
     /// A [`crate::passwords::Response`].
     Passwords(Secret),
+    /// How an [`Call::InstallCommit`] or [`Call::Uninstall`] ended: Android's
+    /// legacy code (`PackageManager.INSTALL_SUCCEEDED` (1) or an
+    /// `INSTALL_FAILED_*` / `INSTALL_PARSE_FAILED_*` code; for an uninstall
+    /// `DELETE_SUCCEEDED` (1) or a `DELETE_FAILED_*` code), the package, and
+    /// a message for the app (empty on success).
+    InstallResult {
+        status: i32,
+        package: String,
+        message: String,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -1222,6 +1264,36 @@ impl Message {
                     w.bytes(request.expose());
                     kind::PASSWORDS
                 }
+                Call::InstallWrite {
+                    caller,
+                    session,
+                    name,
+                } => {
+                    w.caller(caller);
+                    w.u32(*session);
+                    w.str(name);
+                    kind::INSTALL_WRITE
+                }
+                Call::InstallCommit {
+                    caller,
+                    session,
+                    intent,
+                } => {
+                    w.caller(caller);
+                    w.u32(*session);
+                    w.bool(*intent);
+                    kind::INSTALL_COMMIT
+                }
+                Call::InstallAbandon { caller, session } => {
+                    w.caller(caller);
+                    w.u32(*session);
+                    kind::INSTALL_ABANDON
+                }
+                Call::Uninstall { caller, package } => {
+                    w.caller(caller);
+                    w.str(package);
+                    kind::UNINSTALL
+                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -1325,6 +1397,16 @@ impl Message {
                 Reply::Passwords(b) => {
                     w.bytes(b.expose());
                     kind::PASSWORDS_REPLY
+                }
+                Reply::InstallResult {
+                    status,
+                    package,
+                    message,
+                } => {
+                    w.u32(*status as u32);
+                    w.str(package);
+                    w.str(message);
+                    kind::INSTALL_RESULT
                 }
                 Reply::Error { code, message } => {
                     w.u16(code.to_u16());
@@ -1544,6 +1626,29 @@ impl Message {
             }),
             kind::PASSWORDS_REPLY => Message::Reply(Reply::Passwords(Secret::new(r.bytes()?))),
             kind::PASSWORDS_CHANGED => Message::Notice(Notice::PasswordsChanged),
+            kind::INSTALL_WRITE => Message::Call(Call::InstallWrite {
+                caller: r.caller()?,
+                session: r.u32()?,
+                name: r.str()?,
+            }),
+            kind::INSTALL_COMMIT => Message::Call(Call::InstallCommit {
+                caller: r.caller()?,
+                session: r.u32()?,
+                intent: r.bool()?,
+            }),
+            kind::INSTALL_ABANDON => Message::Call(Call::InstallAbandon {
+                caller: r.caller()?,
+                session: r.u32()?,
+            }),
+            kind::UNINSTALL => Message::Call(Call::Uninstall {
+                caller: r.caller()?,
+                package: r.str()?,
+            }),
+            kind::INSTALL_RESULT => Message::Reply(Reply::InstallResult {
+                status: r.u32()? as i32,
+                package: r.str()?,
+                message: r.str()?,
+            }),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::LOCATION_CHANGED => {
                 Message::Notice(Notice::LocationChanged { package: r.str()? })
@@ -1775,6 +1880,29 @@ mod tests {
             }),
             Message::Reply(Reply::PermissionResults(vec![true, false])),
             Message::Reply(Reply::PermissionResults(vec![])),
+            Message::Call(Call::InstallWrite {
+                caller: c.clone(),
+                session: 0x7fff_0001,
+                name: "base.apk".into(),
+            }),
+            Message::Call(Call::InstallCommit {
+                caller: c.clone(),
+                session: 3,
+                intent: true,
+            }),
+            Message::Call(Call::InstallAbandon {
+                caller: c.clone(),
+                session: 3,
+            }),
+            Message::Call(Call::Uninstall {
+                caller: c.clone(),
+                package: "org.example.notes".into(),
+            }),
+            Message::Reply(Reply::InstallResult {
+                status: -25,
+                package: "org.example.notes".into(),
+                message: "downgrade".into(),
+            }),
             Message::Call(Call::Choose {
                 caller: c.clone(),
                 title: "Share".into(),

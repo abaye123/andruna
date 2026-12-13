@@ -297,6 +297,15 @@ public final class SystemServer {
                 authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
                         Packages.USER, true));
         am.setNotifications(nms);
+        // Installs and uninstalls apps ask for (ADR 0211): the APK of an
+        // intent is read as the app from its provider.
+        InstallRequests installs = new InstallRequests(control, uriGrants,
+                authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
+                        Packages.USER, true));
+        pm.installer().start(control, installs);
+        atm.setInstallRequests(installs);
+        control.addRemovalListener(installs::forgetPackage);
+        control.addRemovalListener(pm.installer()::forgetPackage);
         // A click on a notification sends its content intent.
         nms.setApps(new NotificationManagerService.Apps() {
             @Override

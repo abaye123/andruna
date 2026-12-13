@@ -1,0 +1,105 @@
+package org.andruna.server;
+
+import java.util.Locale;
+
+/**
+ * The rules of installs and uninstalls that apps ask for (ADR 0211), apart
+ * from the framework so the host tests check them: which started intent is
+ * such a request, and what the activity that asked gets as its result.
+ */
+final class InstallRules {
+    private InstallRules() {
+    }
+
+    /** The system package that stands for the package installer. */
+    static final String PACKAGE = "org.andruna.packageinstaller";
+    /** Its one activity, which every request resolves to. */
+    static final String ACTIVITY = "org.andruna.packageinstaller.InstallActivity";
+
+    static final String ACTION_VIEW = "android.intent.action.VIEW";
+    static final String ACTION_INSTALL_PACKAGE = "android.intent.action.INSTALL_PACKAGE";
+    static final String ACTION_DELETE = "android.intent.action.DELETE";
+    static final String ACTION_UNINSTALL_PACKAGE = "android.intent.action.UNINSTALL_PACKAGE";
+    /** PackageInstaller.ACTION_CONFIRM_INSTALL: a committed session waits for the user. */
+    static final String ACTION_CONFIRM_INSTALL = "android.content.pm.action.CONFIRM_INSTALL";
+    static final String APK_TYPE = "application/vnd.android.package-archive";
+
+    static final int NONE = 0;
+    /** An APK to install, given by its address. */
+    static final int INSTALL = 1;
+    /** A committed session to confirm. */
+    static final int CONFIRM = 2;
+    /** A package to uninstall. */
+    static final int UNINSTALL = 3;
+
+    /**
+     * What a started intent asks: {@code action}, its MIME type (of the
+     * intent or resolved), the scheme of its data, and the package of its
+     * component and the package it is limited to (null when none). An
+     * intent for another package's activity is not a request.
+     */
+    static int kind(String action, String type, String scheme, String componentPackage,
+            String targetPackage) {
+        if (action == null) {
+            return NONE;
+        }
+        if (componentPackage != null && !componentPackage.equals(PACKAGE)) {
+            return NONE;
+        }
+        if (targetPackage != null && !targetPackage.equals(PACKAGE)) {
+            return NONE;
+        }
+        String s = scheme != null ? scheme.toLowerCase(Locale.ROOT) : null;
+        switch (action) {
+            case ACTION_INSTALL_PACKAGE:
+                return s != null ? INSTALL : NONE;
+            case ACTION_VIEW:
+                return s != null && type != null
+                        && APK_TYPE.equals(type.toLowerCase(Locale.ROOT)) ? INSTALL : NONE;
+            case ACTION_CONFIRM_INSTALL:
+                return CONFIRM;
+            case ACTION_DELETE:
+            case ACTION_UNINSTALL_PACKAGE:
+                return "package".equals(s) ? UNINSTALL : NONE;
+            default:
+                return NONE;
+        }
+    }
+
+    /** Whether an APK at an address of {@code scheme} is read: only content addresses. */
+    static boolean readable(String scheme) {
+        return "content".equalsIgnoreCase(scheme);
+    }
+
+    /** Activity.RESULT_OK, RESULT_CANCELED and RESULT_FIRST_USER. */
+    static final int RESULT_OK = -1;
+    static final int RESULT_CANCELED = 0;
+    static final int RESULT_FIRST_USER = 1;
+
+    /** INSTALL_SUCCEEDED and DELETE_SUCCEEDED. */
+    static final int SUCCEEDED = 1;
+    /** INSTALL_FAILED_ABORTED and DELETE_FAILED_ABORTED. */
+    static final int INSTALL_ABORTED = -115;
+    static final int DELETE_ABORTED = -5;
+
+    /**
+     * The result code of the activity that asked for an install
+     * ({@code delete} false) or an uninstall, which ended with Android's
+     * legacy code {@code legacy}: with {@code EXTRA_RETURN_RESULT},
+     * RESULT_OK on success, RESULT_CANCELED when the user cancelled, else
+     * RESULT_FIRST_USER (the code goes in EXTRA_INSTALL_RESULT); without
+     * it, as Android's installer when it closes, RESULT_CANCELED.
+     */
+    static int resultCode(boolean returnResult, boolean delete, int legacy) {
+        if (!returnResult) {
+            return RESULT_CANCELED;
+        }
+        if (legacy == SUCCEEDED) {
+            return RESULT_OK;
+        }
+        if (legacy == (delete ? DELETE_ABORTED : INSTALL_ABORTED)) {
+            return RESULT_CANCELED;
+        }
+        return RESULT_FIRST_USER;
+    }
+}

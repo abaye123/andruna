@@ -628,6 +628,31 @@ internal static class TestWire
                 Str(s.User);
                 b.Add(s.Update ? (byte)1 : (byte)0);
                 break;
+            case DialogBody.Install i:
+                type = SysdWire.DialogType.Install;
+                Str(i.Package);
+                Str(i.Label);
+                Str(i.IconPngPath);
+                Str(i.VersionName);
+                b.AddRange(BitConverter.GetBytes(i.VersionCode));
+                Str(i.InstalledVersionName);
+                b.AddRange(BitConverter.GetBytes(i.InstalledVersionCode));
+                foreach (var list in new[] { i.Permissions, i.NewPermissions })
+                {
+                    b.AddRange(BitConverter.GetBytes((uint)list.Count));
+                    foreach (var s in list)
+                    {
+                        Str(s);
+                    }
+                }
+
+                break;
+            case DialogBody.Uninstall un:
+                type = SysdWire.DialogType.Uninstall;
+                Str(un.Package);
+                Str(un.Label);
+                Str(un.IconPngPath);
+                break;
             case DialogBody.Unknown u:
                 type = u.Type;
                 break;

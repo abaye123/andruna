@@ -48,6 +48,11 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     private final Control mControl;
     private final Coverage mCoverage;
     private final PackageInstallerService mInstaller = new PackageInstallerService();
+
+    /** The installer of app sessions (ADR 0211). */
+    PackageInstallerService installer() {
+        return mInstaller;
+    }
     private final EnabledSettings mEnabled;
 
     public PackageManagerService(Packages packages, Control control) {
@@ -76,6 +81,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         if (UriHandoff.PACKAGE.equals(packageName)) {
             return UriHandoff.packageInfo((int) flags);
         }
+        if (InstallRules.PACKAGE.equals(packageName)) {
+            return InstallRequests.packageInfo((int) flags);
+        }
         return mPackages.packageInfo(packageName, (int) flags);
     }
 
@@ -84,6 +92,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         if (UriHandoff.PACKAGE.equals(packageName)) {
             return UriHandoff.applicationInfo();
         }
+        if (InstallRules.PACKAGE.equals(packageName)) {
+            return InstallRequests.applicationInfo();
+        }
         return mPackages.applicationInfo(packageName, (int) flags);
     }
 
@@ -91,6 +102,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     public ActivityInfo getActivityInfo(ComponentName className, long flags, int userId) {
         if (UriHandoff.component().equals(className)) {
             return UriHandoff.activityInfo(null);
+        }
+        if (InstallRequests.component().equals(className)) {
+            return InstallRequests.activityInfo();
         }
         return mPackages.activityInfo(className, (int) flags);
     }
@@ -101,19 +115,35 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     }
 
     /**
-     * No installer: packages are installed by Andruna from a file the user
-     * chose, as Android answers for a package installed by adb (null),
-     * unless the user set the app as installed from Google Play, or
-     * Andruna's list names it with its signing certificate (ADR 0174):
-     * then {@code com.android.vending}. An unknown package throws, as on
-     * Android.
+     * The installer: {@code com.android.vending} when the user set the app
+     * as installed from Google Play, or Andruna's list names it with its
+     * signing certificate (ADR 0174); else the app that installed it, when
+     * an app did (ADR 0211); else none, as Android answers for a package
+     * installed by adb (Andruna installed it from a file the user chose).
+     * An unknown package throws, as on Android.
      */
     @Override
     public String getInstallerPackageName(String packageName) {
         if (packageName == null || mPackages.get(packageName) == null) {
             throw new IllegalArgumentException("Unknown package: " + packageName);
         }
-        return mControl.installedFromPlay(packageName) ? InstallerSources.PLAY_STORE : null;
+        return mControl.installedFromPlay(packageName) ? InstallerSources.PLAY_STORE
+                : mControl.installerOf(packageName);
+    }
+
+    /**
+     * Whether the calling app may ask to install apps (ADR 0211): it
+     * requests REQUEST_INSTALL_PACKAGES and the user allowed it to install
+     * other apps.
+     */
+    @Override
+    public boolean canRequestPackageInstalls(String packageName, int userId) {
+        int uid = Binder.getCallingUid();
+        Control.Pkg p = mControl.pkg(packageName);
+        if (p == null || (p.uid != uid && uid >= android.os.Process.FIRST_APPLICATION_UID)) {
+            throw new SecurityException("uid " + uid + " is not " + packageName);
+        }
+        return p.ops.contains(android.app.AppOpsManager.OPSTR_REQUEST_INSTALL_PACKAGES);
     }
 
     /**
@@ -130,7 +160,16 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         if (packageName == null || mPackages.get(packageName) == null) {
             throw new IllegalArgumentException("Unknown package: " + packageName);
         }
-        return installSourceInfo(mControl.installedFromPlay(packageName));
+        if (mControl.installedFromPlay(packageName)) {
+            return installSourceInfo(true);
+        }
+        String installer = mControl.installerOf(packageName);
+        if (installer != null) {
+            // Installed by an app (ADR 0211): it initiated and installed it.
+            return new android.content.pm.InstallSourceInfo(installer, null, null, installer,
+                    null, android.content.pm.PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED);
+        }
+        return installSourceInfo(false);
     }
 
     /** The answer of {@link #getInstallSourceInfo} for either state of the setting. */
@@ -254,8 +293,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
             // The platform and the built-in WebView provider (ADR 0144).
             // And the system handler activity of ADR 0160.
             return WebViewPackage.installed()
-                    ? new String[] {Packages.FRAMEWORK, WebViewPackage.NAME, UriHandoff.PACKAGE}
-                    : new String[] {Packages.FRAMEWORK, UriHandoff.PACKAGE};
+                    ? new String[] {Packages.FRAMEWORK, WebViewPackage.NAME, UriHandoff.PACKAGE,
+                        InstallRules.PACKAGE}
+                    : new String[] {Packages.FRAMEWORK, UriHandoff.PACKAGE, InstallRules.PACKAGE};
         }
         List<Control.Pkg> p = mControl.packagesForUid(uid);
         if (p.isEmpty()) {
@@ -278,6 +318,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     public ResolveInfo resolveIntent(Intent intent, String resolvedType, long flags, int userId) {
         if (Chooser.matches(intent)) {
             return Chooser.info(true);
+        }
+        if (InstallRequests.kind(intent, resolvedType) != InstallRules.NONE) {
+            return InstallRequests.resolveInfo(intent, (int) flags);
         }
         intent = Chooser.implicit(intent);
         ComponentName c = intent.getComponent();
@@ -404,6 +447,11 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
             String resolvedType, long flags, int userId) {
         if (Chooser.matches(intent)) {
             return new android.content.pm.ParceledListSlice<>(List.of(Chooser.info(true)));
+        }
+        if (InstallRequests.kind(intent, resolvedType) != InstallRules.NONE) {
+            // What startActivity does with it (ADR 0211).
+            return new android.content.pm.ParceledListSlice<>(
+                    List.of(InstallRequests.resolveInfo(intent, (int) flags)));
         }
         boolean defaultOnly = (flags & android.content.pm.PackageManager.MATCH_DEFAULT_ONLY) != 0;
         List<ResolveInfo> out = mPackages.query(intent, resolvedType, (int) flags, false,

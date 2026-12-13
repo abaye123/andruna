@@ -39,6 +39,12 @@ public static class DialogChoice
     /// <summary>Save a password: never for this app. "Not now" is <see cref="Dismissed"/>.</summary>
     public const ushort PasswordNever = 2;
 
+    /// <summary>Install (ADR 0211): "Install" (or "Update"). "Cancel" is <see cref="Dismissed"/>.</summary>
+    public const ushort Install = 1;
+
+    /// <summary>Uninstall (ADR 0211): "Uninstall". "Cancel" is <see cref="Dismissed"/>.</summary>
+    public const ushort Uninstall = 1;
+
     /// <summary>The list under a sign-in field: the user name at <paramref name="index"/> of it.</summary>
     public static ushort SignIn(int index) => (ushort)(index + 1);
 
@@ -175,6 +181,41 @@ public abstract record DialogBody
     {
         public override string ToString() => $"SavePassword {{ Update = {Update} }}";
     }
+
+    /// <summary>
+    /// Whether the dialog's app (the requester, a store) may install or
+    /// update another app (type 8, ADR 0211): the app to install, its version
+    /// and, for an update, the installed version; the permissions it requests,
+    /// and of those the ones the installed version does not request.
+    /// Answered with <see cref="DialogChoice.Install"/>; closing it is "Cancel".
+    /// </summary>
+    public sealed record Install(
+        string Package,
+        string Label,
+        string IconPngPath,
+        string VersionName,
+        ulong VersionCode,
+        string InstalledVersionName,
+        ulong InstalledVersionCode,
+        IReadOnlyList<string> Permissions,
+        IReadOnlyList<string> NewPermissions) : DialogBody
+    {
+        /// <summary>An installed version is replaced.</summary>
+        public bool IsUpdate => InstalledVersionCode != 0 || InstalledVersionName.Length > 0;
+
+        public bool Equals(Install? other) => other is not null &&
+            (Package, Label, IconPngPath, VersionName, VersionCode, InstalledVersionName, InstalledVersionCode) ==
+            (other.Package, other.Label, other.IconPngPath, other.VersionName, other.VersionCode, other.InstalledVersionName, other.InstalledVersionCode) &&
+            Permissions.SequenceEqual(other.Permissions) && NewPermissions.SequenceEqual(other.NewPermissions);
+
+        public override int GetHashCode() => Package.GetHashCode(StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whether the dialog's app may uninstall another app (type 9, ADR 0211).
+    /// Answered with <see cref="DialogChoice.Uninstall"/>; closing it is "Cancel".
+    /// </summary>
+    public sealed record Uninstall(string Package, string Label, string IconPngPath) : DialogBody;
 
     /// <summary>A type this version does not know; it is answered <see cref="DialogChoice.Dismissed"/>.</summary>
     public sealed record Unknown(ushort Type) : DialogBody;

@@ -344,6 +344,31 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mPermissionRequests = requests;
     }
 
+    private volatile InstallRequests mInstallRequests;
+
+    /** Answers the installs and uninstalls apps ask for (ADR 0211). */
+    void setInstallRequests(InstallRequests requests) {
+        requests.setActivities(new InstallRequests.Activities() {
+            @Override
+            public boolean hold(ActivityRecord page) {
+                return ActivityTaskManagerService.this.hold(page);
+            }
+
+            @Override
+            public void release(ActivityRecord page) {
+                ActivityTaskManagerService.this.release(page);
+            }
+
+            @Override
+            public void deliverResult(ActivityRecord r, String who, int requestCode,
+                    int resultCode, Intent data) {
+                ActivityTaskManagerService.this.deliverResult(r, who, requestCode, resultCode,
+                        data);
+            }
+        });
+        mInstallRequests = requests;
+    }
+
     /** Answers KeyguardManager's credential confirmation with Windows Hello (ADR 0169). */
     void setConfirmCredential(ConfirmCredential confirm) {
         mConfirmCredential = confirm;
@@ -597,6 +622,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         Start last = all.get(all.size() - 1);
         long ident = Binder.clearCallingIdentity();
         try {
+            if (mInstallRequests != null && all.size() == 1 && last.packageName != null
+                    && InstallRequests.kind(last.intent, last.type) != InstallRules.NONE) {
+                return startInstallRequest(last);
+            }
             for (Start s : all) {
                 int r = s.info != null || s.handler != null ? ActivityManager.START_SUCCESS
                         : resolve(s);
@@ -995,6 +1024,23 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             Slog.w(TAG, "start of what was chosen for " + s.packageName + ": " + e.getMessage());
             cancelResult(n);
         }
+    }
+
+    /**
+     * An install or uninstall the app of {@code s} asks for (ADR 0211): the
+     * confirmation opens in front of its activity, which pauses meanwhile.
+     */
+    private int startInstallRequest(Start s) {
+        if (!allowed(s)) {
+            Slog.w(TAG, "startActivity " + Links.describe(s.intent) + " from " + s.packageName
+                    + " in the background: not started");
+            cancelResult(s);
+            return ActivityManager.START_ABORTED;
+        }
+        ActivityRecord page = s.source != null && s.source.uid == s.uid ? s.source
+                : topOf(s.uid);
+        return mInstallRequests.start(s.uid, s.packageName, s.intent, s.type, page, s.result,
+                s.resultWho, s.requestCode);
     }
 
     /**

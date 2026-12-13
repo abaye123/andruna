@@ -124,6 +124,24 @@ public final class BrokerCodecTest {
             if (name.equals("reply.chosen_none")) {
                 check(m.index == -1, name + ": fields");
             }
+            if (name.equals("call.install_write")) {
+                check(m.kind == BrokerCodec.INSTALL_WRITE && m.request == 0x12345678L
+                        && m.name.equals("base.apk"), name + ": fields");
+            }
+            if (name.equals("call.install_commit")) {
+                check(m.kind == BrokerCodec.INSTALL_COMMIT && m.request == 0x12345678L && m.flag,
+                        name + ": fields");
+            }
+            if (name.equals("call.uninstall")) {
+                check(m.kind == BrokerCodec.UNINSTALL && m.name.equals("org.example.notes"),
+                        name + ": fields");
+            }
+            if (name.equals("reply.install_result")) {
+                check(m.kind == BrokerCodec.INSTALL_RESULT && m.status == -25
+                        && m.name.equals("org.example.notes")
+                        && m.message.startsWith("INSTALL_FAILED_VERSION_DOWNGRADE"),
+                        name + ": fields");
+            }
             if (name.equals("reply.error")) {
                 check(m.errorCode == BrokerCodec.E_DENIED, name + ": fields");
             }

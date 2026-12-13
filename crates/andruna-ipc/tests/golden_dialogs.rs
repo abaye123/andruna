@@ -7,8 +7,8 @@
 
 use andruna_ipc::{
     CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog, DialogBody, ErrorCode,
-    FilePickerDialog, LocationUses, ManualLocation, PermissionDialog, PickedDocument, PickerMode,
-    Request, Response, WindowsLocation, choice,
+    FilePickerDialog, InstallDialog, LocationUses, ManualLocation, PermissionDialog,
+    PickedDocument, PickerMode, Request, Response, UninstallDialog, WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -238,6 +238,51 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                         ],
                         one_time: true,
                         windows_location: WindowsLocation::NoPosition,
+                    }),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_install",
+            44,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 12,
+                    package: "org.example.store".into(),
+                    label: "Store".into(),
+                    icon_png: r"C:\Andruna\app\org.example.store\icon.png".into(),
+                    body: DialogBody::Install(InstallDialog {
+                        package: "org.example.notes".into(),
+                        label: "\u{5e4}\u{5ea}\u{5e7}\u{5d9}\u{5dd}".into(),
+                        icon_png: r"C:\Andruna\cache\inspect\0a1b\icon.png".into(),
+                        version_name: "2.1".into(),
+                        version_code: 21,
+                        installed_version_name: "2.0".into(),
+                        installed_version_code: 20,
+                        permissions: vec![
+                            "android.permission.INTERNET".into(),
+                            "android.permission.CAMERA".into(),
+                        ],
+                        new_permissions: vec!["android.permission.CAMERA".into()],
+                    }),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_uninstall",
+            45,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 13,
+                    package: "org.example.store".into(),
+                    label: "Store".into(),
+                    icon_png: String::new(),
+                    body: DialogBody::Uninstall(UninstallDialog {
+                        package: "org.example.notes".into(),
+                        label: "Notes".into(),
+                        icon_png: String::new(),
                     }),
                 }),
             },

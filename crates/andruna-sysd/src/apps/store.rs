@@ -148,6 +148,12 @@ pub trait PackageStore: Send + Sync {
         let _ = package;
         Vec::new()
     }
+    /// The app that installed the package, its installer of record (ADR
+    /// 0211); `None` for an install by the user. The default: none.
+    fn installer(&self, package: &str) -> Option<String> {
+        let _ = package;
+        None
+    }
 
     /// Whether the installed package took over the data of one signed with
     /// `signers`: its signing key was rotated from theirs, which the lineage
@@ -569,6 +575,9 @@ impl PackageStore for DatabaseStore {
             .get(package)
             .map(|r| r.signing.signers)
             .unwrap_or_default()
+    }
+    fn installer(&self, package: &str) -> Option<String> {
+        self.db.get(package).and_then(|r| r.installer)
     }
 
     fn rotated_from(&self, package: &str, signers: &[String]) -> bool {

@@ -47,6 +47,7 @@ public static class Permissions
         ["WRITE_CALENDAR"] = true,
         ["WRITE_SETTINGS"] = false,
         ["SYSTEM_ALERT_WINDOW"] = false,
+        ["REQUEST_INSTALL_PACKAGES"] = false,
         ["QUERY_ALL_PACKAGES"] = false,
         ["INSTALL_SHORTCUT"] = false,
     };

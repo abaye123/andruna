@@ -1823,4 +1823,67 @@
   <data name="AppUninstallPasswordsStay" xml:space="preserve">
     <value>The app was removed, but its saved passwords could not be deleted. You can delete them on the Passwords page.</value>
   </data>
+  <data name="Perm_REQUEST_INSTALL_PACKAGES" xml:space="preserve">
+    <value>Install other apps</value>
+  </data>
+  <data name="PermissionAskInstallApps" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to install other apps?</value>
+  </data>
+  <data name="PermissionInstallAppsDetail" xml:space="preserve">
+    <value>You still confirm each app it installs, updates or removes, and &#x2066;Andruna&#x2069; checks each one as it checks an app you install yourself.</value>
+  </data>
+  <data name="InstallRequestWindowTitle" xml:space="preserve">
+    <value>Install an app</value>
+  </data>
+  <data name="InstallRequestUpdateWindowTitle" xml:space="preserve">
+    <value>Update an app</value>
+  </data>
+  <data name="InstallRequestAsk" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; wants to install &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="InstallRequestAskUpdate" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; wants to update &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="InstallRequestVersion" xml:space="preserve">
+    <value>Version &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="InstallRequestVersionUpdate" xml:space="preserve">
+    <value>Version &#x2068;{0}&#x2069; to &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="InstallRequestPermissions" xml:space="preserve">
+    <value>What it asks for</value>
+  </data>
+  <data name="InstallRequestNoPermissions" xml:space="preserve">
+    <value>It asks for no permissions.</value>
+  </data>
+  <data name="InstallRequestNew" xml:space="preserve">
+    <value>New</value>
+  </data>
+  <data name="InstallRequestNote" xml:space="preserve">
+    <value>&#x2066;Andruna&#x2069; checked this package as it checks any app you install: it is signed and can run on this PC.</value>
+  </data>
+  <data name="InstallRequestUpdateNote" xml:space="preserve">
+    <value>&#x2066;Andruna&#x2069; checked this package as it checks any app you install: it is signed by the same developer as the installed version, and it is not an older version.</value>
+  </data>
+  <data name="InstallRequestInstall" xml:space="preserve">
+    <value>Install</value>
+  </data>
+  <data name="InstallRequestUpdate" xml:space="preserve">
+    <value>Update</value>
+  </data>
+  <data name="InstallRequestCancel" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="UninstallRequestWindowTitle" xml:space="preserve">
+    <value>Uninstall an app</value>
+  </data>
+  <data name="UninstallRequestAsk" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; wants to uninstall &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="UninstallRequestNote" xml:space="preserve">
+    <value>The app and its data are removed from this PC.</value>
+  </data>
+  <data name="UninstallRequestUninstall" xml:space="preserve">
+    <value>Uninstall</value>
+  </data>
 </root>

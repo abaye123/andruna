@@ -1006,8 +1006,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `NATIVE_WINDOW_GET_LAST_QUEUED_BUFFER2` with a hardware buffer of it.
   (andruna-gles `native_window`)
 - **Access that Andruna only explains** (ADR 0202) - battery optimization,
-  usage access, notification listeners, Do Not Disturb access, exact alarms
-  and installs by apps have no switch: the user reads a sentence. Proper:
+  usage access, notification listeners, Do Not Disturb access and exact
+  alarms have no switch: the user reads a sentence (installs by apps have
+  one since ADR 0211). Proper:
   each as a special app access on the manager's page of the app, once there
   is something behind it. (andruna-sysd `uri::settings_notice`)
 - **An app's details page is Windows' list of apps** (ADR 0186) -
@@ -1167,14 +1168,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   signal needs framework code in the app process (Dialog, Activity and
   Toast text). (java/services Control.java, crates/andruna-sysd,
   ui/src/Andruna.Manager, installer-of-record/code)
-- **Apps cannot install or uninstall packages** - `PackageInstaller` has
-  no sessions: `createSession` throws the documented `SecurityException`
-  for "installation services are unavailable", and `uninstall` is counted
-  as missing and sends no status. Store apps start and browse but cannot
-  install. Proper: sessions whose commit hands the APKs to sysd's installer
-  with its own confirmation by the user, and `uninstall` through sysd's
-  confirmation, each reporting Android's status to the app's
-  `IntentSender`. (PackageInstallerService, fix/reported-crashes)
+- **Installs by apps: first stage only** (ADR 0211) - apps install
+  through `ACTION_INSTALL_PACKAGE`, `ACTION_VIEW` of an APK and
+  `PackageInstaller` sessions, and uninstall through `ACTION_DELETE` and
+  `PackageInstaller.uninstall`, each confirmed by the user in sysd's
+  dialog. Not yet: `MODE_INHERIT_EXISTING` (an app's split update without
+  its base fails with `INSTALL_FAILED_INVALID_APK`), `openWrite` from an
+  offset other than 0 and `write` from one (IllegalArgumentException),
+  multi-package and staged sessions and `transfer`, an APK at an address of
+  one of the system's own providers (`INSTALL_FAILED_INVALID_URI`; an app's
+  own or exported provider works), `file://` addresses of apps below API 24
+  (refused), apps below API 26 that do not request
+  `REQUEST_INSTALL_PACKAGES` (refused, Android allows them), sessions
+  across a restart of the system server (sysd deletes their files at its
+  start), the session size limit checked at commit rather than while
+  writing, a progress or "installed, open" window, the start of an install
+  request from a pending intent with several activities, and the install
+  source's package source (`PACKAGE_SOURCE_UNSPECIFIED`). Proper: each as
+  Android has it. (java/services InstallRequests, PackageInstallerService;
+  crates/andruna-sysd `app_installs`)
 
 - **Installer of record: the guest test runs only locally** - no PR job
   compiles `java/services` against the framework or runs

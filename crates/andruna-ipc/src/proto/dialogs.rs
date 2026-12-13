@@ -40,6 +40,11 @@
 //! the app's window. It is a window that does not take the foreground or
 //! the keyboard. A question to save a sign-in (type 7) follows a form. Both
 //! carry user names: their `Debug` does not show them.
+//!
+//! An install (type 8, ADR 0211) asks whether the app the dialog is for
+//! may install or update another app; an uninstall (type 9) whether it may
+//! remove one. The dialog's own package, label and icon are the requesting
+//! app's.
 
 use std::fmt;
 
@@ -54,6 +59,8 @@ mod dialog_type {
     pub const CHOOSER: u16 = 5;
     pub const SIGN_IN_OFFER: u16 = 6;
     pub const SAVE_PASSWORD: u16 = 7;
+    pub const INSTALL: u16 = 8;
+    pub const UNINSTALL: u16 = 9;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -90,6 +97,11 @@ pub mod choice {
     pub const PASSWORD_SAVE: u16 = 1;
     /// Save password: "Never for this app". Closing it is "Not now".
     pub const PASSWORD_NEVER: u16 = 2;
+
+    /// Install (ADR 0211): "Install". Closing it is "Cancel".
+    pub const INSTALL: u16 = 1;
+    /// Uninstall (ADR 0211): "Uninstall". Closing it is "Cancel".
+    pub const UNINSTALL: u16 = 1;
 
     /// Sign-in offer: the user name `index` (its number is one more).
     pub fn sign_in(index: u16) -> u16 {
@@ -306,6 +318,46 @@ impl fmt::Debug for SavePasswordDialog {
     }
 }
 
+/// Whether the requesting app may install or update an app (type 8, ADR
+/// 0211). Answered with [`choice::INSTALL`] or [`choice::DISMISSED`]
+/// ("Cancel").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallDialog {
+    /// The package to install.
+    pub package: String,
+    /// Its label in the first of the user's languages.
+    pub label: String,
+    /// A 256 x 256 PNG of its icon; empty when it has none.
+    pub icon_png: String,
+    pub version_name: String,
+    pub version_code: u64,
+    /// The installed version's, for an update; empty and 0 for a new app.
+    pub installed_version_name: String,
+    pub installed_version_code: u64,
+    /// The permissions the package requests.
+    pub permissions: Vec<String>,
+    /// Of those, the ones the installed version does not request (an
+    /// update only).
+    pub new_permissions: Vec<String>,
+}
+
+impl InstallDialog {
+    pub fn is_update(&self) -> bool {
+        self.installed_version_code != 0 || !self.installed_version_name.is_empty()
+    }
+}
+
+/// Whether the requesting app may uninstall an app (type 9, ADR 0211).
+/// Answered with [`choice::UNINSTALL`] or [`choice::DISMISSED`]
+/// ("Cancel").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UninstallDialog {
+    pub package: String,
+    pub label: String,
+    /// Empty when it has none.
+    pub icon_png: String,
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -323,6 +375,10 @@ pub enum DialogBody {
     SignInOffer(SignInOfferDialog),
     /// Type 7.
     SavePassword(SavePasswordDialog),
+    /// Type 8.
+    Install(InstallDialog),
+    /// Type 9.
+    Uninstall(UninstallDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -348,6 +404,8 @@ impl DialogBody {
                 c,
                 choice::DISMISSED | choice::PASSWORD_SAVE | choice::PASSWORD_NEVER
             ),
+            Self::Install(_) => matches!(c, choice::DISMISSED | choice::INSTALL),
+            Self::Uninstall(_) => matches!(c, choice::DISMISSED | choice::UNINSTALL),
             Self::Unknown(_) => c == choice::DISMISSED,
         }
     }
@@ -430,6 +488,24 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.u8(u8::from(s.update));
             dialog_type::SAVE_PASSWORD
         }
+        DialogBody::Install(d) => {
+            body.str(&d.package);
+            body.str(&d.label);
+            body.str(&d.icon_png);
+            body.str(&d.version_name);
+            body.u64(d.version_code);
+            body.str(&d.installed_version_name);
+            body.u64(d.installed_version_code);
+            body.strs(&d.permissions);
+            body.strs(&d.new_permissions);
+            dialog_type::INSTALL
+        }
+        DialogBody::Uninstall(d) => {
+            body.str(&d.package);
+            body.str(&d.label);
+            body.str(&d.icon_png);
+            dialog_type::UNINSTALL
+        }
         // Never produced by a server; written with an empty body.
         DialogBody::Unknown(t) => *t,
     };
@@ -503,6 +579,22 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
         dialog_type::SAVE_PASSWORD => DialogBody::SavePassword(SavePasswordDialog {
             user: b.str()?,
             update: b.bool()?,
+        }),
+        dialog_type::INSTALL => DialogBody::Install(InstallDialog {
+            package: b.str()?,
+            label: b.str()?,
+            icon_png: b.str()?,
+            version_name: b.str()?,
+            version_code: b.u64()?,
+            installed_version_name: b.str()?,
+            installed_version_code: b.u64()?,
+            permissions: b.strs()?,
+            new_permissions: b.strs()?,
+        }),
+        dialog_type::UNINSTALL => DialogBody::Uninstall(UninstallDialog {
+            package: b.str()?,
+            label: b.str()?,
+            icon_png: b.str()?,
         }),
         t => {
             b.0 = &[];
@@ -776,6 +868,46 @@ mod tests {
         assert!(b.accepts(choice::DISMISSED));
         assert!(b.accepts(2));
         assert!(!b.accepts(3));
+    }
+
+    #[test]
+    fn install_and_uninstall_questions_round_trip() {
+        let install = DialogBody::Install(InstallDialog {
+            package: "org.example.app".into(),
+            label: "App".into(),
+            icon_png: r"C:\x\icon.png".into(),
+            version_name: "2.0".into(),
+            version_code: 2,
+            installed_version_name: "1.0".into(),
+            installed_version_code: 1,
+            permissions: vec![
+                "android.permission.INTERNET".into(),
+                "android.permission.CAMERA".into(),
+            ],
+            new_permissions: vec!["android.permission.CAMERA".into()],
+        });
+        let uninstall = DialogBody::Uninstall(UninstallDialog {
+            package: "org.example.app".into(),
+            label: "App".into(),
+            icon_png: String::new(),
+        });
+        for b in [&install, &uninstall] {
+            let mut w = Writer(Vec::new());
+            write_body(&mut w, b);
+            let mut r = Reader(&w.0);
+            assert_eq!(&read_body(&mut r).unwrap(), b);
+            r.end().unwrap();
+            assert!(b.accepts(choice::DISMISSED));
+            assert!(b.accepts(1));
+            assert!(!b.accepts(2));
+        }
+        let DialogBody::Install(mut d) = install else {
+            unreachable!()
+        };
+        assert!(d.is_update());
+        d.installed_version_code = 0;
+        d.installed_version_name.clear();
+        assert!(!d.is_update());
     }
 
     #[test]

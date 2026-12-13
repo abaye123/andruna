@@ -34,8 +34,8 @@ pub mod running;
 
 pub use dialogs::{
     CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog, DialogBody,
-    FilePickerDialog, PermissionDialog, PickedDocument, PickerMode, SavePasswordDialog,
-    SignInOfferDialog, choice,
+    FilePickerDialog, InstallDialog, PermissionDialog, PickedDocument, PickerMode,
+    SavePasswordDialog, SignInOfferDialog, UninstallDialog, choice,
 };
 pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_NOTIFICATION_ACTIONS, MAX_WAIT_MS,

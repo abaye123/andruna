@@ -9,7 +9,8 @@ namespace Andruna.Manager.Notifications;
 /// <summary>
 /// Shows the system dialogs sysd queues (ADR 0070) as windows of their own
 /// on the UI thread: permission requests, choosers and crash dialogs. Each window
-/// reports its first frame and the user's choice through its session. File
+/// reports its first frame and the user's choice through its session.
+/// Install and uninstall requests of apps (ADR 0211) are windows of their own too. File
 /// pickers are the Windows file dialog, on threads of their own.
 
 /// </summary>
@@ -35,6 +36,9 @@ internal sealed class DialogPresenter(DispatcherQueue dispatcher) : IDialogPrese
 
     public void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt) => dispatcher.TryEnqueue(() =>
         Open(session, new SavePasswordWindow(session, prompt)));
+
+    public void ShowInstallRequest(DialogSession session, InstallRequestPrompt prompt) => dispatcher.TryEnqueue(() =>
+        Open(session, new InstallRequestWindow(session, prompt)));
 
     public void ShowCrash(DialogSession session, CrashReport report) => dispatcher.TryEnqueue(() =>
     {
@@ -122,7 +126,7 @@ internal sealed class DialogPresenter(DispatcherQueue dispatcher) : IDialogPrese
             return;
         }
 
-        if (window is PermissionWindow or ChooserWindow)
+        if (window is PermissionWindow or ChooserWindow or InstallRequestWindow)
         {
             NativeWindow.KeepOnTop(window);
         }
