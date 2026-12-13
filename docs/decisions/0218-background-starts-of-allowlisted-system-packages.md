@@ -1,6 +1,6 @@
 # 0218 - Background service starts follow Android's exemptions
 
-**Status:** proposed, 2026-12-13. Amends ADR 0187 (stage 8).
+**Status:** accepted, 2026-12-13, by the maintainer. Amends ADR 0187 (stage 8).
 
 ## Context
 Since stage 8 of ADR 0187 the system server refuses `startService` of a

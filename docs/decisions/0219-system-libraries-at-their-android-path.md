@@ -1,6 +1,6 @@
 # 0219 - The system's libraries at their Android path
 
-**Status:** proposed, 2026-12-13, for the maintainer's review (issue 95).
+**Status:** accepted, 2026-12-13, by the maintainer (issue 95).
 
 ## Context
 On Android an app finds the system's shared libraries as files in
