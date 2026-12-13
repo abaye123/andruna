@@ -66,13 +66,12 @@ fn answer_install(sup: &Supervisor, package: &str, version: u64, from: u64, with
     finish(sup, id, with);
 }
 
+/// One after the other: two guests at once do not start their apps in
+/// time on a CI runner.
 #[test]
 fn an_app_installs_updates_and_uninstalls_another() {
     run("app-installs", "requester.apk", "org.andruna.installs");
-}
-
-#[test]
-fn an_app_older_than_android_8_is_asked_for_the_same_access() {
+    // An app older than Android 8 is asked for the same access.
     run(
         "app-installs-old",
         "old-requester.apk",
