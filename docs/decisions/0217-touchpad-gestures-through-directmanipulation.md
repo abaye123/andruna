@@ -1,4 +1,4 @@
-# 0211 - Touchpad scroll and pinch through DirectManipulation
+# 0217 - Touchpad scroll and pinch through DirectManipulation
 
 **Status:** proposed, 2026-12-13; to be accepted after a test on a
 precision touchpad (CI has none). Implements the touchpad part of

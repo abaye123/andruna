@@ -25,7 +25,7 @@
 //! - **Touchpad pinch**: two synthetic fingers with
 //!   `CLASSIFICATION_PINCH` and `AXIS_GESTURE_PINCH_SCALE_FACTOR`, as
 //!   Android reports touchpad pinches ([`PinchConverter`]); a touchpad's
-//!   two-finger scroll is `ACTION_SCROLL` ([`TouchpadGestures`], ADR 0211).
+//!   two-finger scroll is `ACTION_SCROLL` ([`TouchpadGestures`], ADR 0217).
 //!
 //! Consecutive moves within one call are merged into one event with
 //! historical samples, as Android batches them.

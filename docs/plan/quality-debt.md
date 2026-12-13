@@ -1073,7 +1073,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (the compositor's vsync), and a test with a hardware touchpad (or
   injected touchpad input, if Windows gains it) on the reference machine.
   (crates/andruna-compositor/src/sys/dmanip.rs, compositor.rs
-  `touchpad_tick`, fix/uninstall-cleanup-and-pinch, ADR 0211)
+  `touchpad_tick`, fix/uninstall-cleanup-and-pinch, ADR 0217)
 - **PowerShell left as a fallback for ending processes** - the installer
   ends the install folder's processes with `andruna-sysd.exe
   --stop-folder`, but falls back to a PowerShell command when no sysd that

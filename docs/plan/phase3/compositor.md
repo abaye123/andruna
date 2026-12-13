@@ -175,7 +175,7 @@ flip and vsync on the display grid: [gl-in-apps.md](gl-in-apps.md).
   `ClientTransaction`. Not wired now because sysd has no activity manager
   and app processes have no framework yet; sysd is unchanged.
 - **Touchpad pinch source.** Done later:
-  [ADR 0211](../../decisions/0211-touchpad-gestures-through-directmanipulation.md)
+  [ADR 0217](../../decisions/0217-touchpad-gestures-through-directmanipulation.md)
   takes touchpad scrolls and pinches through DirectManipulation.
 - **TSF text store** (plan above).
 - **Per-display vsync pacing.** Events carry each display's period and the
