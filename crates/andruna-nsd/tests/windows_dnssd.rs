@@ -236,3 +236,54 @@ fn a_registration_left_by_a_crash_is_withdrawn_by_the_next_run() {
     watcher.reset();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Browses and resolves stopped from other threads while Windows answers
+/// them: Windows keeps pointers to each call's cancel handle and request,
+/// which must stay where it was given them (a handle moved off the stack
+/// let a guest test's process crash when its browses were stopped).
+#[test]
+fn browses_and_resolves_stopped_while_running() {
+    let (s, _rx) = service(None);
+    for round in 0..5u32 {
+        for id in 0..16u32 {
+            assert_eq!(
+                s.answer(Request::Browse {
+                    id: round * 100 + id,
+                    service_type: TYPE.into(),
+                    iface: 0,
+                }),
+                Response::Status(0)
+            );
+        }
+        let resolvers: Vec<_> = (0..8u32)
+            .map(|k| {
+                let s = s.clone();
+                let id = round * 100 + 50 + k;
+                std::thread::spawn(move || {
+                    s.answer(Request::Resolve {
+                        id,
+                        name: format!("Absent {id}"),
+                        service_type: TYPE.into(),
+                        iface: 0,
+                    })
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(50));
+        for k in 0..8u32 {
+            s.answer(Request::StopResolve {
+                id: round * 100 + 50 + k,
+            });
+        }
+        for id in 0..16u32 {
+            s.answer(Request::StopBrowse {
+                id: round * 100 + id,
+            });
+        }
+        for r in resolvers {
+            let r = r.join().expect("a resolver");
+            assert!(matches!(r, Response::Status(e) if e < 0), "{r:?}");
+        }
+    }
+    s.reset();
+}

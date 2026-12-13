@@ -6,8 +6,13 @@
 //! with the context pointer the request gave. The context here is a
 //! number, never a pointer, looked up in a table: a callback that comes
 //! after its owner is gone (a browse's last callback comes after its
-//! cancel) finds nothing and does nothing, so no memory is shared with
-//! Windows' threads beyond each call.
+//! cancel) finds nothing and does nothing.
+//!
+//! What Windows keeps a pointer to (a request, its strings and the cancel
+//! handle, which "must remain valid until the query is canceled") lives on
+//! the heap at a fixed address. When the call has ended or been cancelled
+//! it goes to a list that frees it 30 s later, so a late write or read by
+//! Windows' threads never meets freed memory.
 //!
 //! Registrations belong to the DNS Client service, not to the process
 //! that made them: they stay after the process ends until they are
@@ -19,7 +24,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::NetworkManagement::Dns::{
     DNS_RECORDW, DNS_SERVICE_BROWSE_REQUEST, DNS_SERVICE_BROWSE_REQUEST_0, DNS_SERVICE_CANCEL,
@@ -64,6 +69,24 @@ type BrowseFn = Arc<dyn Fn(u32, Vec<Ptr>) + Send + Sync>;
 struct Table {
     browses: HashMap<usize, BrowseFn>,
     waiters: HashMap<usize, Sender<(u32, Option<Instance>)>>,
+    /// Running resolves' requests and cancel handles.
+    resolves: HashMap<usize, Box<ResolveState>>,
+}
+
+/// Memory Windows had a pointer to, kept a while after its call ended.
+struct Grave(#[allow(dead_code)] Box<dyn std::any::Any>);
+
+// SAFETY: the box only holds requests, handles and strings that no thread
+// of ours reads again; it is moved between threads only to be dropped.
+unsafe impl Send for Grave {}
+
+/// Keeps `b` for 30 s, then frees it (on a later call).
+fn bury(b: Box<dyn std::any::Any>) {
+    static GRAVES: Mutex<Vec<(Instant, Grave)>> = Mutex::new(Vec::new());
+    let mut g = GRAVES.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    g.retain(|(t, _)| now.duration_since(*t) < Duration::from_secs(30));
+    g.push((now, Grave(b)));
 }
 
 fn table() -> &'static Mutex<Table> {
@@ -167,27 +190,44 @@ unsafe extern "system" fn instance_callback(
         // SAFETY: the instance is ours to free.
         unsafe { DnsServiceFreeInstance(instance) };
     }
-    let tx = lock().waiters.remove(&(context as usize));
+    let (tx, state) = {
+        let mut t = lock();
+        let ctx = context as usize;
+        (t.waiters.remove(&ctx), t.resolves.remove(&ctx))
+    };
+    if let Some(state) = state {
+        bury(state);
+    }
     if let Some(tx) = tx {
         let _ = tx.send((status, copy));
     }
 }
 
-/// A running browse; dropping it cancels it.
-pub struct Browse {
-    context: usize,
+/// A browse's request, query and cancel handle, at a fixed address.
+struct BrowseState {
+    request: DNS_SERVICE_BROWSE_REQUEST,
     cancel: DNS_SERVICE_CANCEL,
     _query: HSTRING,
 }
 
-// SAFETY: the cancel handle is an opaque value Windows accepts from any
-// thread.
+/// A running browse; dropping it cancels it.
+pub struct Browse {
+    context: usize,
+    state: Option<Box<BrowseState>>,
+}
+
+// SAFETY: the state holds pointers only Windows uses (to the boxed query);
+// the cancel handle is an opaque value Windows accepts from any thread.
 unsafe impl Send for Browse {}
 
 impl Drop for Browse {
     fn drop(&mut self) {
-        // SAFETY: the handle came from DnsServiceBrowse and is cancelled once.
-        unsafe { DnsServiceBrowseCancel(&self.cancel) };
+        if let Some(state) = self.state.take() {
+            // SAFETY: the handle came from DnsServiceBrowse, at the address
+            // Windows was given, and is cancelled once.
+            unsafe { DnsServiceBrowseCancel(&state.cancel) };
+            bury(state);
+        }
         // Later callbacks (the cancel's own) find nothing.
         lock().browses.remove(&self.context);
     }
@@ -204,27 +244,31 @@ pub fn browse(
     let context = next_context();
     lock().browses.insert(context, Arc::new(on_answer));
     let query = HSTRING::from(query);
-    let request = DNS_SERVICE_BROWSE_REQUEST {
-        Version: QUERY_REQUEST_VERSION1,
-        InterfaceIndex: iface,
-        QueryName: PCWSTR(query.as_ptr()),
-        Anonymous: DNS_SERVICE_BROWSE_REQUEST_0 {
-            pBrowseCallback: Some(browse_callback),
+    let mut state = Box::new(BrowseState {
+        request: DNS_SERVICE_BROWSE_REQUEST {
+            Version: QUERY_REQUEST_VERSION1,
+            InterfaceIndex: iface,
+            QueryName: PCWSTR(query.as_ptr()),
+            Anonymous: DNS_SERVICE_BROWSE_REQUEST_0 {
+                pBrowseCallback: Some(browse_callback),
+            },
+            pQueryContext: context as *mut c_void,
         },
-        pQueryContext: context as *mut c_void,
-    };
-    let mut cancel = DNS_SERVICE_CANCEL::default();
-    // SAFETY: the request and the query string live across the call;
-    // Windows copies what it keeps.
-    let r = unsafe { DnsServiceBrowse(&request, &mut cancel) };
+        cancel: DNS_SERVICE_CANCEL::default(),
+        _query: query,
+    });
+    let st = &mut *state;
+    // SAFETY: the request, its query (on the heap, owned by the box) and
+    // the cancel handle stay at their addresses until the browse is
+    // cancelled and 30 s after (Drop, bury).
+    let r = unsafe { DnsServiceBrowse(&st.request, &mut st.cancel) };
     if r != DNS_REQUEST_PENDING {
         lock().browses.remove(&context);
         return Err(r);
     }
     Ok(Browse {
         context,
-        cancel,
-        _query: query,
+        state: Some(state),
     })
 }
 
@@ -232,27 +276,34 @@ pub fn browse(
 /// [`ERROR_CANCELLED`].
 pub struct Resolve {
     rx: Receiver<(u32, Option<Instance>)>,
+}
+
+/// A resolve's request, name and cancel handle, at a fixed address; in
+/// the table while the resolve runs.
+struct ResolveState {
+    request: DNS_SERVICE_RESOLVE_REQUEST,
+    cancel: DNS_SERVICE_CANCEL,
     _name: HSTRING,
 }
 
+// SAFETY: the state holds pointers only Windows uses (to the boxed name);
+// the cancel handle is an opaque value Windows accepts from any thread.
+unsafe impl Send for ResolveState {}
+
 /// What can stop a running resolve from another thread.
 #[derive(Clone)]
-pub struct ResolveCancel(Arc<Mutex<Option<CancelHandle>>>);
-
-/// A resolve's cancel handle.
-struct CancelHandle(DNS_SERVICE_CANCEL);
-
-// SAFETY: the cancel handle is an opaque value Windows accepts from any
-// thread; it is only used under ResolveCancel's mutex.
-unsafe impl Send for CancelHandle {}
+pub struct ResolveCancel(usize);
 
 impl ResolveCancel {
-    /// Cancels the resolve (once; later calls do nothing).
+    /// Cancels the resolve if it still runs (its callback has not come).
     pub fn cancel(&self) {
-        if let Some(c) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            // SAFETY: the handle came from DnsServiceResolve and its
-            // resolve has not ended (wait takes it when it does).
-            unsafe { DnsServiceResolveCancel(&c.0) };
+        let state = lock().resolves.remove(&self.0);
+        if let Some(state) = state {
+            // SAFETY: the handle came from DnsServiceResolve, at the address
+            // Windows was given; the resolve's callback has not come (it
+            // takes the state first), and the state is kept 30 s more.
+            unsafe { DnsServiceResolveCancel(&state.cancel) };
+            bury(state);
         }
     }
 }
@@ -264,33 +315,46 @@ impl Resolve {
         let (tx, rx) = mpsc::channel();
         lock().waiters.insert(context, tx);
         let name = HSTRING::from(full_name);
-        let request = DNS_SERVICE_RESOLVE_REQUEST {
-            Version: QUERY_REQUEST_VERSION1,
-            InterfaceIndex: iface,
-            QueryName: PWSTR(name.as_ptr() as *mut u16),
-            pResolveCompletionCallback: Some(instance_callback),
-            pQueryContext: context as *mut c_void,
-        };
-        let mut cancel = DNS_SERVICE_CANCEL::default();
-        // SAFETY: the request and the name live across the call; Windows
-        // does not write to the name.
-        let r = unsafe { DnsServiceResolve(&request, &mut cancel) };
+        let mut state = Box::new(ResolveState {
+            request: DNS_SERVICE_RESOLVE_REQUEST {
+                Version: QUERY_REQUEST_VERSION1,
+                InterfaceIndex: iface,
+                QueryName: PWSTR(name.as_ptr() as *mut u16),
+                pResolveCompletionCallback: Some(instance_callback),
+                pQueryContext: context as *mut c_void,
+            },
+            cancel: DNS_SERVICE_CANCEL::default(),
+            _name: name,
+        });
+        let request: *const DNS_SERVICE_RESOLVE_REQUEST = &state.request;
+        let cancel: *mut DNS_SERVICE_CANCEL = &mut state.cancel;
+        // In the table before the call: the callback, which may come at
+        // once, takes the state from there.
+        lock().resolves.insert(context, state);
+        // SAFETY: the boxed request, name and cancel handle keep their
+        // addresses (moving the box does not move what it holds) while
+        // the resolve runs and 30 s after its callback or cancel took the
+        // state (bury), so they are valid whenever Windows uses them.
+        let r = unsafe { DnsServiceResolve(request, cancel) };
         if r != DNS_REQUEST_PENDING {
-            lock().waiters.remove(&context);
+            let state = {
+                let mut t = lock();
+                t.waiters.remove(&context);
+                t.resolves.remove(&context)
+            };
+            if let Some(state) = state {
+                bury(state);
+            }
             return Err(r);
         }
-        let c = ResolveCancel(Arc::new(Mutex::new(Some(CancelHandle(cancel)))));
-        Ok((Self { rx, _name: name }, c))
+        Ok((Self { rx }, ResolveCancel(context)))
     }
 
     /// Waits up to `timeout` for the answer: Windows' status and the
     /// instance. On timeout the resolve is cancelled and `None` returned.
     pub fn wait(self, timeout: Duration, c: &ResolveCancel) -> Option<(u32, Option<Instance>)> {
         match self.rx.recv_timeout(timeout) {
-            Ok(r) => {
-                c.0.lock().unwrap_or_else(|e| e.into_inner()).take();
-                Some(r)
-            }
+            Ok(r) => Some(r),
             Err(_) => {
                 c.cancel();
                 // The cancel's callback (or a late answer) is not awaited.
@@ -371,7 +435,7 @@ fn register_call(
     let context = next_context();
     let (tx, rx) = mpsc::channel();
     lock().waiters.insert(context, tx);
-    let request = DNS_SERVICE_REGISTER_REQUEST {
+    let request = Box::new(RegisterState(DNS_SERVICE_REGISTER_REQUEST {
         Version: QUERY_REQUEST_VERSION1,
         InterfaceIndex: 0,
         pServiceInstance: instance,
@@ -379,27 +443,28 @@ fn register_call(
         pQueryContext: context as *mut c_void,
         hCredentials: Default::default(),
         unicastEnabled: false.into(),
-    };
-    // SAFETY: the request and its instance live until the callback came
-    // or the wait gave up (then the instance is leaked, never freed while
-    // Windows may read it).
+    }));
+    // SAFETY: the boxed request and its instance stay at their addresses
+    // until the callback came and 30 s after (bury), or forever when the
+    // wait gives up (leaked, never freed while Windows may read them).
     let r = unsafe {
         if deregister {
-            DnsServiceDeRegister(&request, None)
+            DnsServiceDeRegister(&request.0, None)
         } else {
-            DnsServiceRegister(&request, None)
+            DnsServiceRegister(&request.0, None)
         }
     } as i32;
     if r != DNS_REQUEST_PENDING {
         lock().waiters.remove(&context);
-        // SAFETY: Windows did not take the request; the instance is ours.
-        unsafe { DnsServiceFreeInstance(instance) };
+        // Windows did not take the request: its drop frees the instance.
+        drop(request);
         return Err(r);
     }
     match rx.recv_timeout(timeout) {
         Ok((status, copy)) => {
-            // SAFETY: the call ended; Windows no longer reads the instance.
-            unsafe { DnsServiceFreeInstance(instance) };
+            // The call ended; Windows' thread may still be returning from
+            // the callback, so the request and instance are kept a while.
+            bury(request);
             if status != 0 {
                 return Err(status as i32);
             }
@@ -410,8 +475,20 @@ fn register_call(
         }
         Err(_) => {
             lock().waiters.remove(&context);
+            std::mem::forget(request);
             Err(-2)
         }
+    }
+}
+
+/// A register or deregister request; dropping it frees its instance.
+struct RegisterState(DNS_SERVICE_REGISTER_REQUEST);
+
+impl Drop for RegisterState {
+    fn drop(&mut self) {
+        // SAFETY: the instance came from DnsServiceConstructInstance and
+        // its call ended (30 s before, see bury).
+        unsafe { DnsServiceFreeInstance(self.0.pServiceInstance) };
     }
 }
 
