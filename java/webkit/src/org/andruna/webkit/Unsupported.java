@@ -6,7 +6,6 @@ package org.andruna.webkit;
 
 import android.webkit.TracingConfig;
 import android.webkit.TracingController;
-import android.webkit.WebViewDatabase;
 
 import java.io.OutputStream;
 import java.util.concurrent.Executor;
@@ -29,40 +28,4 @@ final class Unsupported {
             return false;
         }
     };
-
-    /** WebView2 keeps form and password data itself; none is reported. */
-    static final class Database extends WebViewDatabase {
-        @Override
-        public boolean hasUsernamePassword() {
-            return false;
-        }
-
-        @Override
-        public void clearUsernamePassword() {}
-
-        @Override
-        public boolean hasHttpAuthUsernamePassword() {
-            return false;
-        }
-
-        @Override
-        public void clearHttpAuthUsernamePassword() {}
-
-        @Override
-        public void setHttpAuthUsernamePassword(String host, String realm, String username,
-                String password) {}
-
-        @Override
-        public String[] getHttpAuthUsernamePassword(String host, String realm) {
-            return null;
-        }
-
-        @Override
-        public boolean hasFormData() {
-            return false;
-        }
-
-        @Override
-        public void clearFormData() {}
-    }
 }

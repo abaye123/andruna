@@ -342,6 +342,32 @@ pub enum Command {
     Destroy {
         id: u32,
     },
+    /// The answer to an `httpAuth` event (`HttpAuthHandler`): the
+    /// credentials of `proceed`, or none for `cancel`.
+    HttpAuth {
+        token: u64,
+        #[serde(default)]
+        user: Option<String>,
+        #[serde(default)]
+        password: Option<String>,
+    },
+    /// The answer to an `sslError` event (`SslErrorHandler`).
+    SslError {
+        token: u64,
+        proceed: bool,
+    },
+    /// The answer to a `clientCert` event (`ClientCertRequest`): the
+    /// request continues without a certificate, or with `abort` it fails.
+    ClientCert {
+        token: u64,
+        #[serde(default)]
+        abort: bool,
+    },
+    /// `clearSslPreferences`: certificate errors the app let through are
+    /// asked about again.
+    ClearSsl {
+        id: u32,
+    },
     CookieSet {
         token: u64,
         url: String,
@@ -404,9 +430,110 @@ pub fn android_error(status: i32) -> i32 {
     }
 }
 
+/// Android's `SslError.SSL_*` for a WebView2 certificate error status, as
+/// Chromium on Android maps its own errors (WebView2 reports an issuer
+/// that is not trusted as an invalid certificate).
+pub fn ssl_error(status: i32) -> i32 {
+    // COREWEBVIEW2_WEB_ERROR_STATUS values (WebView2.h).
+    match status {
+        // CERTIFICATE_COMMON_NAME_IS_INCORRECT
+        1 => 2, // SSL_IDMISMATCH
+        // CERTIFICATE_EXPIRED (before or after its validity)
+        2 => 4, // SSL_DATE_INVALID
+        // CERTIFICATE_IS_INVALID: mostly an issuer that is not trusted
+        5 => 3, // SSL_UNTRUSTED
+        // CLIENT_CERTIFICATE_CONTAINS_ERRORS, CERTIFICATE_REVOKED, others
+        _ => 5, // SSL_INVALID
+    }
+}
+
+/// The realm of an HTTP authentication challenge (`Basic
+/// realm="..."`); a challenge without one is taken as the realm itself.
+pub fn realm(challenge: &str) -> String {
+    let lower = challenge.to_ascii_lowercase();
+    let Some(i) = lower.find("realm=") else {
+        return challenge.trim().to_string();
+    };
+    let rest = &challenge[i + "realm=".len()..];
+    if let Some(q) = rest.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = q.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => out.extend(chars.next()),
+                c => out.push(c),
+            }
+        }
+        out
+    } else {
+        rest.split([',', ' ']).next().unwrap_or("").to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realms_of_challenges() {
+        assert_eq!(realm(r#"Basic realm="Andruna Basic""#), "Andruna Basic");
+        assert_eq!(
+            realm(r#"Digest realm="a \"b\" c", qop="auth", nonce="1""#),
+            r#"a "b" c"#
+        );
+        assert_eq!(realm("Basic Realm=plain, charset=UTF-8"), "plain");
+        // WebView2 may give the realm alone.
+        assert_eq!(realm("Just a realm"), "Just a realm");
+        assert_eq!(realm("NTLM"), "NTLM");
+    }
+
+    #[test]
+    fn ssl_errors_are_androids() {
+        assert_eq!(ssl_error(1), 2);
+        assert_eq!(ssl_error(2), 4);
+        assert_eq!(ssl_error(5), 3);
+        assert_eq!(ssl_error(4), 5);
+        assert_eq!(ssl_error(3), 5);
+    }
+
+    #[test]
+    fn answers_parse() {
+        assert_eq!(
+            parse(br#"{"op":"httpAuth","token":4,"user":"u","password":"p"}"#).unwrap(),
+            Command::HttpAuth {
+                token: 4,
+                user: Some("u".into()),
+                password: Some("p".into())
+            }
+        );
+        assert_eq!(
+            parse(br#"{"op":"httpAuth","token":5}"#).unwrap(),
+            Command::HttpAuth {
+                token: 5,
+                user: None,
+                password: None
+            }
+        );
+        assert_eq!(
+            parse(br#"{"op":"sslError","token":6,"proceed":true}"#).unwrap(),
+            Command::SslError {
+                token: 6,
+                proceed: true
+            }
+        );
+        assert_eq!(
+            parse(br#"{"op":"clientCert","token":7}"#).unwrap(),
+            Command::ClientCert {
+                token: 7,
+                abort: false
+            }
+        );
+        assert_eq!(
+            parse(br#"{"op":"clearSsl","id":2}"#).unwrap(),
+            Command::ClearSsl { id: 2 }
+        );
+    }
 
     #[test]
     fn commands_parse() {

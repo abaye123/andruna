@@ -899,6 +899,114 @@ fn a_webview_at_the_top_of_an_immersive_activity_leaves_the_title_bar() {
     supervisor.shutdown();
 }
 
+/// What a page's server asks of the browser goes to the app (ADR 0214),
+/// against the app's own servers on the loopback (`AuthActivity`,
+/// `AuthServers`): a navigation that becomes a download reaches the
+/// DownloadListener with its content disposition and no error; HTTP Basic
+/// authentication reaches onReceivedHttpAuthRequest (canceled: the
+/// server's 401 page; then the credentials the app stored in
+/// WebViewDatabase, read back through the WebView, sign in); a certificate
+/// WebView2 does not trust reaches onReceivedSslError (canceled: no
+/// error; then proceed); a server asking for a client certificate reaches
+/// onReceivedClientCertRequest with its certificate authorities, and
+/// canceled, the page loads without one. No dialog of WebView2's opens:
+/// every step goes on only through the app's answers.
+#[test]
+fn a_webview_asks_the_app_about_downloads_credentials_and_certificates() {
+    let Some(env) = setup("webview-auth") else {
+        return;
+    };
+    let (log, store, supervisor) = (env.log.clone(), env.store.clone(), env.supervisor.clone());
+    let apk =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
+    let report = store.install(&[apk]).expect("install");
+    assert_eq!(report.record.package, PACKAGE);
+    supervisor
+        .start_activity(PACKAGE, "org.andruna.webview.AuthActivity")
+        .expect("start");
+    supervisor
+        .wait_resumed(PACKAGE, Duration::from_secs(180))
+        .expect("the activity resumed");
+    let mut r = Reports {
+        log,
+        seen: 0,
+        base: env.base,
+        package: PACKAGE,
+    };
+    let t = Duration::from_secs(60);
+    let servers = r.wait("auth-servers ", t);
+    let ports: Vec<&str> = servers.split(' ').collect();
+    assert_eq!(ports.len(), 2, "the app's servers: {servers}");
+    let http = format!("http://127.0.0.1:{}", ports[0]);
+    let tls = format!("https://127.0.0.1:{}", ports[1]);
+
+    // The download: the listener, no error, the page it was on stays.
+    assert_eq!(
+        r.wait("auth-finished ", t),
+        format!("{http}/start title=Start")
+    );
+    assert_eq!(
+        r.wait("auth-download ", t),
+        format!(
+            "{http}/report.bin application/octet-stream 4096 attachment; filename=\"report.bin\""
+        )
+    );
+
+    // HTTP Basic: asked; canceled, the 401 page loads as an HTTP error.
+    assert_eq!(
+        r.wait("auth-request ", t),
+        "127.0.0.1 Andruna Basic use-stored=true"
+    );
+    assert_eq!(r.wait("auth-http-error ", t), format!("401 {http}/basic"));
+    assert_eq!(
+        r.wait("auth-finished ", t),
+        format!("{http}/basic title=Refused")
+    );
+    assert_eq!(r.wait("auth-stored ", t), "true");
+    // Asked again; the stored credentials sign in.
+    assert_eq!(
+        r.wait("auth-request ", t),
+        "127.0.0.1 Andruna Basic use-stored=true"
+    );
+    assert_eq!(r.wait("auth-proceed ", t), "andruna");
+    assert_eq!(
+        r.wait("auth-finished ", t),
+        format!("{http}/basic?again=1 title=Signed in")
+    );
+
+    // The untrusted certificate: canceled (no error), then let through;
+    // the client certificate request names the test root and is canceled.
+    assert_eq!(
+        r.wait("ssl-error ", t),
+        format!("3 {tls}/tls issued-to=localhost")
+    );
+    assert_eq!(
+        r.wait("ssl-error ", t),
+        format!("3 {tls}/tls?again=1 issued-to=localhost")
+    );
+    assert_eq!(
+        r.wait("client-cert ", t),
+        format!(
+            "127.0.0.1 {} CN=Andruna Test Root CA,O=Andruna Tests",
+            ports[1]
+        )
+    );
+    assert_eq!(
+        r.wait("auth-finished ", t),
+        format!("{tls}/tls?again=1 title=TLS client=none")
+    );
+    r.wait("auth-done", t);
+
+    // No error was reported for the download or the canceled certificate.
+    let errors: Vec<String> = r
+        .all()
+        .into_iter()
+        .filter(|l| l.starts_with("auth-error "))
+        .collect();
+    assert!(errors.is_empty(), "errors reported: {errors:?}");
+    supervisor.shutdown();
+}
+
 /// The first window of class `class` among the descendants of `parent`.
 fn find_descendant(parent: win::Hwnd, class: &str) -> Option<win::Hwnd> {
     use windows::Win32::Foundation::{HWND, LPARAM};

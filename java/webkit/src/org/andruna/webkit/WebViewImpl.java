@@ -418,11 +418,14 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
 
     @Override
     public void setHttpAuthUsernamePassword(String host, String realm, String username,
-            String password) {}
+            String password) {
+        mProvider.getWebViewDatabase(mContext).setHttpAuthUsernamePassword(host, realm,
+                username, password);
+    }
 
     @Override
     public String[] getHttpAuthUsernamePassword(String host, String realm) {
-        return null;
+        return mProvider.getWebViewDatabase(mContext).getHttpAuthUsernamePassword(host, realm);
     }
 
     @Override
@@ -728,7 +731,9 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     public void clearHistory() {}
 
     @Override
-    public void clearSslPreferences() {}
+    public void clearSslPreferences() {
+        send(command("clearSsl"));
+    }
 
     @Override
     public WebBackForwardList copyBackForwardList() {
@@ -1462,6 +1467,9 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
                 if (mChrome != null) mChrome.onProgressChanged(mWebView, 10);
                 break;
             case "pageFinished":
+                // The page shown (the one it was on when the navigation
+                // became a download).
+                if (url != null) mUrl = url;
                 mProgress = 100;
                 if (mChrome != null) mChrome.onProgressChanged(mWebView, 100);
                 mClient.onPageFinished(mWebView, url);
@@ -1501,9 +1509,19 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
             }
             case "download":
                 if (mDownloads != null) {
-                    mDownloads.onDownloadStart(url, mSettings.getUserAgentString(), "",
-                            e.optString("mime"), e.optLong("length"));
+                    mDownloads.onDownloadStart(url, mSettings.getUserAgentString(),
+                            e.optString("disposition"), e.optString("mime"),
+                            e.optLong("length"));
                 }
+                break;
+            case "httpAuth":
+                Authentication.httpAuth(mWebView, mClient, e);
+                break;
+            case "sslError":
+                Authentication.sslError(mWebView, mClient, e);
+                break;
+            case "clientCert":
+                Authentication.clientCert(mWebView, mClient, e);
                 break;
             case "newWindow":
                 createWindow(e.optLong("token"), e.optBoolean("gesture"));

@@ -173,7 +173,9 @@ final class HostBridge {
 
     private static void dispatch(JSONObject e) {
         String ev = e.optString("ev");
-        if (e.has("token") && !ev.equals("resource") && !ev.equals("jsCall")) {
+        // Answers to the Java side's commands carry its token; events that
+        // ask the Java side carry a token of the host's.
+        if (e.has("token") && !asksJava(ev)) {
             ValueCallback<JSONObject> cb = sWaiting.remove(e.optLong("token"));
             if (cb != null) {
                 cb.onReceiveValue(e);
@@ -198,6 +200,20 @@ final class HostBridge {
             default:
                 sMain.post(() -> view.onEvent(e));
                 break;
+        }
+    }
+
+    private static boolean asksJava(String ev) {
+        switch (ev) {
+            case "resource":
+            case "jsCall":
+            case "newWindow":
+            case "httpAuth":
+            case "sslError":
+            case "clientCert":
+                return true;
+            default:
+                return false;
         }
     }
 
