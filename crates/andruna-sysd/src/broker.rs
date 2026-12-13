@@ -72,6 +72,11 @@ pub struct Broker {
     bluetooth: Mutex<Option<Arc<andruna_bluetooth::service::Service>>>,
     /// The sensor service of the channel being served (ADR 0167).
     sensors: Mutex<Option<Arc<andruna_sensors::service::Service>>>,
+    /// The network service discovery of the channel being served (ADR
+    /// 0212).
+    nsd: Mutex<Option<Arc<andruna_nsd::service::Service>>>,
+    /// Where the NSD service keeps the names it registered.
+    nsd_ledger: Option<std::path::PathBuf>,
     /// A package's shared storage directory, for the media store's files.
     shared_storage: Option<SharedStorage>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
@@ -177,6 +182,8 @@ impl Broker {
             location_changes: None,
             bluetooth: Mutex::new(None),
             sensors: Mutex::new(None),
+            nsd: Mutex::new(None),
+            nsd_ledger: None,
             shared_storage: None,
             uri: None,
             hello: None,
@@ -184,6 +191,13 @@ impl Broker {
             accounts: None,
             passwords: None,
         }
+    }
+
+    /// Keeps the names the NSD service registers in `ledger`, so a later
+    /// run withdraws those a crash left (ADR 0212).
+    pub fn with_nsd_ledger(mut self, ledger: std::path::PathBuf) -> Self {
+        self.nsd_ledger = Some(ledger);
+        self
     }
 
     /// Serves saved passwords too (ADR 0208).
@@ -278,6 +292,7 @@ impl Broker {
             | Call::Location { caller, .. }
             | Call::Bluetooth { caller, .. }
             | Call::Sensor { caller, .. }
+            | Call::Nsd { caller, .. }
             | Call::UriHandoff { caller, .. }
             | Call::HelloStatus { caller }
             | Call::HelloVerify { caller, .. }
@@ -468,6 +483,13 @@ impl Broker {
                     None => Reply::error(ErrorCode::Unsupported, "no sensor service"),
                 }
             }
+            Call::Nsd { caller: _, request } => {
+                let s = self.nsd.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                match s {
+                    Some(s) => Reply::Nsd(s.handle(&request)),
+                    None => Reply::error(ErrorCode::Unsupported, "no NSD service"),
+                }
+            }
             Call::UriHandoff { caller, uri, open } => match &self.uri {
                 Some(u) => u.call(&caller, &uri, open),
                 None => Reply::error(ErrorCode::Unsupported, "no URI handoff in this sysd"),
@@ -557,6 +579,14 @@ impl Broker {
         // with the channel.
         *self.sensors.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(andruna_sensors::service::Service::new());
+        // Network service discovery for this system server; its browses
+        // end and its registrations are withdrawn with the channel.
+        let s7 = sender.clone();
+        let nsd = andruna_nsd::service::Service::new(
+            move |event| s7.send(0, &Message::Notice(Notice::Nsd(event))),
+            self.nsd_ledger.clone(),
+        );
+        *self.nsd.lock().unwrap_or_else(|e| e.into_inner()) = Some(nsd);
         if let Some(accounts) = &self.accounts {
             let s5 = sender.clone();
             accounts.set_accounts_changed_sink(Box::new(move || {
@@ -630,6 +660,9 @@ impl Broker {
                 bt.reset();
             }
             if let Some(s) = me.sensors.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                s.reset();
+            }
+            if let Some(s) = me.nsd.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 s.reset();
             }
             info!("broker_closed");

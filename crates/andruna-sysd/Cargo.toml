@@ -38,6 +38,8 @@ andruna-media = { path = "../andruna-media" }
 andruna-bluetooth = { path = "../andruna-bluetooth" }
 # The PC's sensors for the system server's sensor service (ADR 0167).
 andruna-sensors = { path = "../andruna-sensors" }
+# Network service discovery on Windows' DNS-SD API (ADR 0212).
+andruna-nsd = { path = "../andruna-nsd" }
 
 [dev-dependencies]
 andruna-pkg = { path = "../andruna-pkg", features = ["testkit"] }

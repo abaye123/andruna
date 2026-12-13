@@ -137,6 +137,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "andruna-nsd"
+version = "0.1.0-alpha.3"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "andruna-pkg"
 version = "0.1.0-alpha.3"
 dependencies = [
@@ -184,6 +191,7 @@ dependencies = [
  "andruna-keystore",
  "andruna-lx",
  "andruna-media",
+ "andruna-nsd",
  "andruna-pkg",
  "andruna-sensors",
  "andruna-seqpacket",

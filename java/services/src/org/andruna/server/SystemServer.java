@@ -66,6 +66,8 @@ public final class SystemServer {
         s.put(StorageStatsService.NAME, new StorageStatsService());
         ConnectivityService connectivity = new ConnectivityService(control);
         s.put(ConnectivityService.NAME, connectivity);
+        // Network service discovery on Windows' mDNS responder (ADR 0212).
+        s.put(NsdService.NAME, new NsdService(control, connectivity));
         // Windows' PAC resolution for PacProxySelector (ADR 0148).
         s.put(ProxyService.NAME, new ProxyService());
         s.put(PowerManagerService.NAME, new PowerManagerService(control));
