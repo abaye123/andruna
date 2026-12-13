@@ -43,7 +43,9 @@ import java.util.List;
  * activity's result is {@code RESULT_CANCELED} with no data, as the
  * settings page sets none; the app reads the answer from
  * {@code Environment.isExternalStorageManager},
- * {@code Settings.canDrawOverlays} or {@code Settings.System.canWrite}.
+ * {@code Settings.canDrawOverlays}, {@code Settings.System.canWrite} or
+ * {@code PackageManager.canRequestPackageInstalls} (installing other apps,
+ * ADR 0211).
  */
 public final class PermissionRequests {
     private static final String TAG = "AndrunaPermissions";
@@ -84,6 +86,10 @@ public final class PermissionRequests {
             AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW);
     private static final Access WRITE_SETTINGS = new Access(
             android.Manifest.permission.WRITE_SETTINGS, AppOpsManager.OPSTR_WRITE_SETTINGS);
+    /** Installing other apps (ADR 0211). */
+    private static final Access INSTALL_APPS = new Access(
+            android.Manifest.permission.REQUEST_INSTALL_PACKAGES,
+            AppOpsManager.OPSTR_REQUEST_INSTALL_PACKAGES);
 
     /** The special app access the settings page {@code action} is about, or null. */
     static Access access(String action) {
@@ -98,6 +104,8 @@ public final class PermissionRequests {
                 return OVERLAY;
             case Settings.ACTION_MANAGE_WRITE_SETTINGS:
                 return WRITE_SETTINGS;
+            case Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES:
+                return INSTALL_APPS;
             default:
                 return null;
         }

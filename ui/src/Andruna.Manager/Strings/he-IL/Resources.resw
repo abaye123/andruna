@@ -1809,4 +1809,67 @@
   <data name="AppUninstallPasswordsStay" xml:space="preserve">
     <value>האפליקציה הוסרה, אבל לא ניתן היה למחוק את הסיסמאות השמורות שלה. אפשר למחוק אותן בדף הסיסמאות.</value>
   </data>
+  <data name="Perm_REQUEST_INSTALL_PACKAGES" xml:space="preserve">
+    <value>התקנה של אפליקציות אחרות</value>
+  </data>
+  <data name="PermissionAskInstallApps" xml:space="preserve">
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להתקין אפליקציות אחרות?</value>
+  </data>
+  <data name="PermissionInstallAppsDetail" xml:space="preserve">
+    <value>עדיין תאשרו כל אפליקציה שהיא מתקינה, מעדכנת או מסירה, ו-&#x2066;Andruna&#x2069; בודקת כל אחת מהן כמו אפליקציה שאתם מתקינים בעצמכם.</value>
+  </data>
+  <data name="InstallRequestWindowTitle" xml:space="preserve">
+    <value>התקנת אפליקציה</value>
+  </data>
+  <data name="InstallRequestUpdateWindowTitle" xml:space="preserve">
+    <value>עדכון אפליקציה</value>
+  </data>
+  <data name="InstallRequestAsk" xml:space="preserve">
+    <value>האפליקציה &#x2068;{0}&#x2069; מבקשת להתקין את &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="InstallRequestAskUpdate" xml:space="preserve">
+    <value>האפליקציה &#x2068;{0}&#x2069; מבקשת לעדכן את &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="InstallRequestVersion" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="InstallRequestVersionUpdate" xml:space="preserve">
+    <value>מגרסה &#x2068;{0}&#x2069; לגרסה &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="InstallRequestPermissions" xml:space="preserve">
+    <value>ההרשאות שהיא מבקשת</value>
+  </data>
+  <data name="InstallRequestNoPermissions" xml:space="preserve">
+    <value>היא לא מבקשת הרשאות.</value>
+  </data>
+  <data name="InstallRequestNew" xml:space="preserve">
+    <value>חדש</value>
+  </data>
+  <data name="InstallRequestNote" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; בדקה את החבילה כמו כל אפליקציה שאתם מתקינים: היא חתומה ויכולה לפעול במחשב הזה.</value>
+  </data>
+  <data name="InstallRequestUpdateNote" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; בדקה את החבילה כמו כל אפליקציה שאתם מתקינים: היא חתומה על ידי אותו מפתח כמו הגרסה המותקנת, והיא לא גרסה ישנה יותר.</value>
+  </data>
+  <data name="InstallRequestInstall" xml:space="preserve">
+    <value>התקנה</value>
+  </data>
+  <data name="InstallRequestUpdate" xml:space="preserve">
+    <value>עדכון</value>
+  </data>
+  <data name="InstallRequestCancel" xml:space="preserve">
+    <value>ביטול</value>
+  </data>
+  <data name="UninstallRequestWindowTitle" xml:space="preserve">
+    <value>הסרת אפליקציה</value>
+  </data>
+  <data name="UninstallRequestAsk" xml:space="preserve">
+    <value>האפליקציה &#x2068;{0}&#x2069; מבקשת להסיר את &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="UninstallRequestNote" xml:space="preserve">
+    <value>האפליקציה והנתונים שלה יימחקו מהמחשב הזה.</value>
+  </data>
+  <data name="UninstallRequestUninstall" xml:space="preserve">
+    <value>הסרה</value>
+  </data>
 </root>

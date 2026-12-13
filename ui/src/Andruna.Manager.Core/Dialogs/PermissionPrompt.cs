@@ -17,7 +17,7 @@ public sealed record PromptButton(string Text, ushort Choice);
 /// location is off), <see cref="LocationNote"/> says so and the dialog offers
 /// to choose a location by hand (ADR 0136).
 /// A special app access (all files, ADR 0146; drawing over other apps and
-/// changing system settings, ADR 0203) comes with the permission itself as
+/// changing system settings, ADR 0203; installing other apps, ADR 0211) comes with the permission itself as
 /// its group: one question and what the access covers in Andruna.
 /// </summary>
 public sealed record PermissionPrompt(
@@ -51,6 +51,9 @@ public sealed record PermissionPrompt(
     /// <summary>Changing Android's system settings.</summary>
     public const string WriteSettings = "android.permission.WRITE_SETTINGS";
 
+    /// <summary>Installing other apps ("Install unknown apps", ADR 0211).</summary>
+    public const string InstallApps = "android.permission.REQUEST_INSTALL_PACKAGES";
+
     /// <summary>The prompt for a permission dialog; the label is isolated as its own direction inside the sentence.</summary>
     public static PermissionPrompt For(SysdDialog dialog, IStrings strings)
     {
@@ -77,6 +80,7 @@ public sealed record PermissionPrompt(
             AllFilesAccess => strings.Format("PermissionAskAllFiles", label),
             Overlay => strings.Format("PermissionAskOverlay", label),
             WriteSettings => strings.Format("PermissionAskWriteSettings", label),
+            InstallApps => strings.Format("PermissionAskInstallApps", label),
             _ => null,
         };
 
@@ -86,6 +90,7 @@ public sealed record PermissionPrompt(
             AllFilesAccess => [strings.Format("PermissionAllFilesDetail", label)],
             Overlay => [strings.Format("PermissionOverlayDetail", label)],
             WriteSettings => [strings.Get("PermissionWriteSettingsDetail")],
+            InstallApps => [strings.Get("PermissionInstallAppsDetail")],
             _ when question is null => Permissions.Describe(p.Permissions, strings).Select(i => i.Description).Distinct(StringComparer.Ordinal).ToList(),
             _ => [],
         };

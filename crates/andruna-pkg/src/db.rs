@@ -95,6 +95,11 @@ pub struct PackageRecord {
     /// ([`crate::store::Store::write_missing_links`]).
     #[serde(default)]
     pub links: Option<Vec<crate::links::LinkActivity>>,
+    /// The app that asked for this version to be installed, its installer
+    /// of record (ADR 0211); `None` when the user installed it with the
+    /// manager. Each install writes it again.
+    #[serde(default)]
+    pub installer: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -329,6 +334,7 @@ pub(crate) mod tests {
             runtime: Default::default(),
             system: false,
             links: None,
+            installer: None,
         }
     }
 

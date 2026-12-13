@@ -221,6 +221,8 @@ u16 type, u32 body length, body
 | 5 | Chooser ([ADR 0187](../../docs/decisions/0187-one-activity-service-and-process-model.md)) | `str` the app's title, `bool` "Always" offered, `u32` count of targets, each `str` package (empty: Windows' handler), activity, label, the activity's own label, icon PNG | 0 dismissed, n the target n (from 1), plus 0x8000 for "Always" |
 | 6 | Sign-in offer ([ADR 0208](../../docs/decisions/0208-saved-passwords.md)) | `i32` left, `i32` top, `u32` width, `u32` height (physical screen pixels), `bool` right to left, `strs` user names | 0 closed, n the user name n (from 1) |
 | 7 | Save a password (ADR 0208) | `str` user name, `bool` a saved one is updated | 0 not now, 1 save, 2 never for this app |
+| 8 | Install an app another app asks for ([ADR 0211](../../docs/decisions/0211-apps-that-install-apps.md); the header's package is the app that asks) | `str` package, `str` label, `str` icon PNG path, `str` version name, `u64` version code, `str` installed version name, `u64` installed version code (both empty or 0: not installed), `strs` permissions, `strs` permissions the installed version does not request | 0 dismissed (Cancel), 1 install |
+| 9 | Uninstall an app another app asks for (ADR 0211) | `str` package, `str` label, `str` icon PNG path | 0 dismissed (Cancel), 1 uninstall |
 
 Unknown types are skipped and answered 0. RequestDialog is a test
 trigger: sysd accepts it only with `--test-dialogs` (else NotPermitted)
@@ -271,6 +273,10 @@ the reply has the call's `seq`, notices have `seq` 0.
 | DocPersisted | 0x0317 | Grants (0x0387) |
 | Keystore | 0x0320: `bytes` request (`andruna_keystore::wire`, ADR 0091) | Keystore (0x0388): `bytes` response |
 | Choose | 0x0331: `str` title, `str` what "Always" is about (empty: not offered), `u32` count of targets, each `str` package, activity, label | Chosen (0x0395): `u32` the target from 1, 0 when dismissed |
+| InstallWrite | 0x0332: `u32` session, `str` file name (letters, digits, `.`, `-`, `_`) | Handle, open for writing; sysd created or emptied the file in the caller's session (ADR 0211) |
+| InstallCommit | 0x0333: `u32` session, `bool` from an install intent | InstallResult (0x0397): `u32` Android's legacy code (`INSTALL_SUCCEEDED`, `INSTALL_FAILED_*`), `str` package, `str` message; after the user's answer |
+| InstallAbandon | 0x0334: `u32` session | Done |
+| Uninstall | 0x0335: `str` package | InstallResult with `DELETE_*` codes, after the user's answer |
 | (any) | | Error (0x03FF): `u16` code (1 denied, 2 not found, 3 invalid, 4 no dialog host, 5 I/O, 6 unsupported), `str` message |
 
 Notices sysd sends on its own: ClipChanged (0x03C0), Bluetooth (0x03C1,

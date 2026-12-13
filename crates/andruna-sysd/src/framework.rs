@@ -994,6 +994,11 @@ pub fn package_signers_line(package: &str, signers: &[String]) -> String {
     };
     format!("package-signers {package} {list}\n")
 }
+/// The control line with a package's installer of record (ADR 0211): the
+/// app that installed it, `-` for an install by the user.
+pub fn package_installer_line(package: &str, installer: Option<&str>) -> String {
+    format!("package-installer {package} {}\n", installer.unwrap_or("-"))
+}
 
 /// Why the system server may start a process without a window
 /// (`start-process`).
@@ -2108,6 +2113,10 @@ impl SystemServer {
     pub fn announce_signers(&self, package: &str, signers: &[String]) -> io::Result<()> {
         self.send(&package_signers_line(package, signers))
     }
+    /// Tells the system server who installed `package` (ADR 0211).
+    pub fn announce_installer(&self, package: &str, installer: Option<&str>) -> io::Result<()> {
+        self.send(&package_installer_line(package, installer))
+    }
 
     /// Tells the services to forget `package`: its data was cleared, or it
     /// was removed (`removed`).
@@ -2788,6 +2797,14 @@ mod tests {
             "package com.example.app 10001 android.permission.INTERNET\n"
         );
         assert_eq!(package_line("a.b", 1, &[], &[], &[]), "package a.b 1 -\n");
+        assert_eq!(
+            package_installer_line("a.b", Some("org.example.store")),
+            "package-installer a.b org.example.store\n"
+        );
+        assert_eq!(
+            package_installer_line("a.b", None),
+            "package-installer a.b -\n"
+        );
         assert_eq!(bluetooth_line(None), "bluetooth absent - -\n");
         let a = andruna_bluetooth::Adapter {
             on: true,

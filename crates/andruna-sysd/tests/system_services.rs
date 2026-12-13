@@ -227,13 +227,8 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
     uri_handoff(&r, &opened);
     assert_eq!(
         *told.lock().unwrap(),
-        [
-            "settings_usage_access",
-            "settings_unknown_sources",
-            "settings_battery",
-            "signed in"
-        ]
-        .map(|t| format!("{PACKAGE} {t}"))
+        ["settings_usage_access", "settings_battery", "signed in"]
+            .map(|t| format!("{PACKAGE} {t}"))
     );
     // The answer is kept with the package and announced to a new process.
     let rec = store.get(PACKAGE).expect("installed");
@@ -492,10 +487,16 @@ fn with_inputd(r: &[String]) {
         !r.iter().any(|l| l.contains("Andruna: not built")),
         "a method that is not built was called: {r:?}"
     );
+    // An app's install session (ADR 0211): created, its own, with a
+    // random id.
+    assert!(
+        r.iter()
+            .any(|l| l.starts_with("package_installer all=1 mine=1 create=session ")),
+        "no install session: {r:?}"
+    );
     for want in [
         "stdin open=true",
         "android_id valid=true stable=true",
-        "package_installer all=0 mine=0 create=java.lang.SecurityException",
         "restrictions empty=true provider=false",
         "accessibility enabled=false touch=false services=0 listener=true",
         "layout_inflater ok=true",

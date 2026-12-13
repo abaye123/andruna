@@ -110,6 +110,9 @@ pub const SYSTEM_ALERT_WINDOW: &str = "android.permission.SYSTEM_ALERT_WINDOW";
 /// Changing `Settings.System` (ADR 0203).
 pub const WRITE_SETTINGS: &str = "android.permission.WRITE_SETTINGS";
 
+/// "Install unknown apps": asking to install other apps (ADR 0211).
+pub const REQUEST_INSTALL_PACKAGES: &str = "android.permission.REQUEST_INSTALL_PACKAGES";
+
 /// A special app access: a permission whose protection level is
 /// `signature|appop`, so an app that requests it does not hold it, and
 /// what it guards follows an app op the user allows on a settings page
@@ -139,6 +142,11 @@ pub const SPECIAL: &[SpecialAccess] = &[
     SpecialAccess {
         permission: WRITE_SETTINGS,
         op: "android:write_settings",
+    },
+    // Apps that install apps (ADR 0211).
+    SpecialAccess {
+        permission: REQUEST_INSTALL_PACKAGES,
+        op: "android:request_install_packages",
     },
 ];
 

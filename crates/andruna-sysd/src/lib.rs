@@ -23,6 +23,7 @@
 //!   and is no longer started.
 
 pub mod activity;
+pub mod app_installs;
 pub mod appcontainer;
 pub mod apps;
 pub mod binder;
@@ -892,6 +893,17 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         ),
     ));
     supervisor.set_app_links(app_links.clone());
+    // Installs and uninstalls apps ask for (ADR 0211).
+    supervisor.set_app_installs(Arc::new(app_installs::AppInstalls::new(
+        layout.root.join("system").join("app-installs"),
+        store.clone(),
+        supervisor.dialogs().clone(),
+        Box::new(app_installs::SupervisorHost {
+            supervisor: Arc::downgrade(&supervisor),
+            store: store.clone(),
+            root: layout.root.clone(),
+        }),
+    )));
     {
         let store = store.clone();
         let _ = std::thread::Builder::new()

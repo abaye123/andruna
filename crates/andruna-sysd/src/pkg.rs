@@ -228,6 +228,24 @@ pub fn install_observed(
 }
 
 pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
+    uninstall_with(
+        &ctx.store,
+        &ctx.supervisor,
+        &ctx.layout.root,
+        package,
+        keep_data,
+    )
+}
+
+/// `UninstallPackage` with the store, the supervisor and sysd's root
+/// directory: also for an uninstall an app asked for (ADR 0211).
+pub fn uninstall_with(
+    store: &Store,
+    supervisor: &crate::supervisor::Supervisor,
+    root: &Path,
+    package: &str,
+    keep_data: bool,
+) -> Response {
     if !is_valid_package_name(package) {
         return Response::error(
             ErrorCode::InvalidPackageName,
@@ -235,7 +253,7 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
         );
     }
     // Android refuses for a package of its system image; nothing stops.
-    if ctx.store.get(package).is_some_and(|r| r.system) {
+    if store.get(package).is_some_and(|r| r.system) {
         info!(
             "uninstall_refused",
             package = package,
@@ -247,11 +265,11 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
         );
     }
     // Android stops an app it uninstalls.
-    if let Some(r) = stop_and_wait(ctx, package, "uninstalled", StopCause::Stopped) {
+    if let Some(r) = stop_and_wait_on(supervisor, package, "uninstalled", StopCause::Stopped) {
         return r;
     }
     let started = std::time::Instant::now();
-    match ctx.store.uninstall(package, keep_data) {
+    match store.uninstall(package, keep_data) {
         Ok(_) => {
             info!(
                 "uninstalled",
@@ -261,13 +279,12 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             );
             // Android revokes an uninstalled app's URI grants, and drops
             // what the system services held for it.
-            ctx.supervisor.documents().forget_package(package);
-            ctx.supervisor.reset_package_in_framework(package, true);
+            supervisor.documents().forget_package(package);
+            supervisor.reset_package_in_framework(package, true);
             // Its "installed from Google Play" setting goes on every
             // uninstall (ADR 0174); the system server forgets its copy on
             // the package-reset line above.
-            let sources =
-                crate::installer_source::InstallerSources::new(&ctx.layout.root.join("system"));
+            let sources = crate::installer_source::InstallerSources::new(&root.join("system"));
             if let Err(e) = sources.forget(package) {
                 warn!(
                     "installer_source_not_forgotten",
@@ -276,11 +293,11 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
                 );
             }
             // So do the links it took from Windows (ADR 0199).
-            if let Some(l) = ctx.supervisor.app_links() {
+            if let Some(l) = supervisor.app_links() {
                 l.forget(package);
             }
             // Nothing opens with it by itself any more (ADR 0187).
-            if let Err(e) = ctx.supervisor.defaults().forget(package) {
+            if let Err(e) = supervisor.defaults().forget(package) {
                 warn!(
                     "chooser_defaults_not_forgotten",
                     package = package,
@@ -291,14 +308,14 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
             // a reinstall can still decrypt what the app encrypted), and
             // so do its window size choices (ADR 0109).
             if !keep_data {
-                if let Err(e) = ctx.supervisor.windows().forget_settings(package) {
+                if let Err(e) = supervisor.windows().forget_settings(package) {
                     warn!(
                         "window_settings_not_forgotten",
                         package = package,
                         error = e
                     );
                 }
-                let ks = ctx.supervisor.keystore().clone();
+                let ks = supervisor.keystore().clone();
                 let p = package.to_string();
                 let _ = std::thread::Builder::new()
                     .name("keystore-forget".into())
@@ -331,11 +348,21 @@ pub(crate) fn stop_and_wait(
     what: &str,
     cause: StopCause,
 ) -> Option<Response> {
+    stop_and_wait_on(&ctx.supervisor, package, what, cause)
+}
+
+/// [`stop_and_wait`] with the supervisor alone.
+pub(crate) fn stop_and_wait_on(
+    supervisor: &crate::supervisor::Supervisor,
+    package: &str,
+    what: &str,
+    cause: StopCause,
+) -> Option<Response> {
     // Not running: nothing to stop.
-    ctx.supervisor.host_pid(package)?;
-    let _ = ctx.supervisor.stop_for(package, cause);
+    supervisor.host_pid(package)?;
+    let _ = supervisor.stop_for(package, cause);
     let until = Instant::now() + STOP_WAIT;
-    while ctx.supervisor.host_pid(package).is_some() {
+    while supervisor.host_pid(package).is_some() {
         if Instant::now() > until {
             return Some(Response::error(
                 ErrorCode::Busy,

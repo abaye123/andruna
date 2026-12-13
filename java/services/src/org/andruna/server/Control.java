@@ -576,6 +576,45 @@ public final class Control {
         return s != null ? s : java.util.Collections.emptyList();
     }
 
+    /** The app that installed {@code packageName} (ADR 0211), or null. */
+    public synchronized String installerOf(String packageName) {
+        return mInstallers.get(packageName);
+    }
+
+    /** The installers of record sysd gave, by package. */
+    private final Map<String, String> mInstallers = new HashMap<>();
+    /** How many package-installer lines were applied, and the last one's number per package. */
+    private long mInstallerLines;
+    private final Map<String, Long> mInstallerLineOf = new HashMap<>();
+
+    /** The number of package-installer lines applied so far. */
+    public synchronized long installerLines() {
+        return mInstallerLines;
+    }
+
+    /**
+     * Waits until a package-installer line for {@code packageName} after the
+     * first {@code after} lines was applied: sysd sends it last when it
+     * announces an installed package, so the package's other lines are in
+     * effect. False after {@code timeoutMs}.
+     */
+    public synchronized boolean awaitInstallerLine(String packageName, long after,
+            long timeoutMs) {
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (mInstallerLineOf.getOrDefault(packageName, 0L) <= after) {
+            long left = end - System.currentTimeMillis();
+            if (left <= 0) {
+                return false;
+            }
+            try {
+                wait(left);
+            } catch (InterruptedException e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Whether {@code packageName} is reported as installed from Google Play now. */
     public boolean installedFromPlay(String packageName) {
         return mInstallerSources.applies(packageName, signers(packageName));
@@ -619,6 +658,24 @@ public final class Control {
             }
             Slog.i(TAG, "installer list: " + n + " entries");
             return n >= 0;
+        }
+        if (w[0].equals("package-installer")) {
+            // package-installer <package> <installer|-> (ADR 0211).
+            if (w.length != 3 || !InstallerSources.validPackage(w[1])
+                    || (!w[2].equals("-") && !InstallerSources.validPackage(w[2]))) {
+                return false;
+            }
+            synchronized (this) {
+                if (w[2].equals("-")) {
+                    mInstallers.remove(w[1]);
+                } else {
+                    mInstallers.put(w[1], w[2]);
+                }
+                mInstallerLines++;
+                mInstallerLineOf.put(w[1], mInstallerLines);
+                notifyAll();
+            }
+            return true;
         }
         if (w[0].equals("package-signers")) {
             if (w.length != 3 || !InstallerSources.validPackage(w[1])) {
@@ -672,6 +729,7 @@ public final class Control {
         }
         synchronized (this) {
             mSigners.remove(packageName);
+            mInstallers.remove(packageName);
         }
         return java.util.Map.of("installer-source", had ? 1 : 0);
     }
@@ -727,7 +785,7 @@ public final class Control {
     public boolean apply(String line) {
         String[] w = line.trim().split(" ");
         if (w.length > 0 && (w[0].equals("installer-list") || w[0].equals("package-signers")
-                || w[0].equals("installer-source"))) {
+                || w[0].equals("installer-source") || w[0].equals("package-installer"))) {
             return applyInstaller(w);
         }
         // Listeners run outside the lock (they call into the app).

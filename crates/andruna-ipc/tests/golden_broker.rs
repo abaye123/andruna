@@ -234,6 +234,49 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Reply(Reply::PermissionResults(vec![true, false])),
         ),
         (
+            "call.install_write",
+            90,
+            Message::Call(Call::InstallWrite {
+                caller: c.clone(),
+                session: 0x1234_5678,
+                name: "base.apk".into(),
+            }),
+        ),
+        (
+            "call.install_commit",
+            91,
+            Message::Call(Call::InstallCommit {
+                caller: c.clone(),
+                session: 0x1234_5678,
+                intent: true,
+            }),
+        ),
+        (
+            "call.install_abandon",
+            92,
+            Message::Call(Call::InstallAbandon {
+                caller: c.clone(),
+                session: 0x1234_5678,
+            }),
+        ),
+        (
+            "call.uninstall",
+            93,
+            Message::Call(Call::Uninstall {
+                caller: c.clone(),
+                package: "org.example.notes".into(),
+            }),
+        ),
+        (
+            "reply.install_result",
+            94,
+            Message::Reply(Reply::InstallResult {
+                status: -25,
+                package: "org.example.notes".into(),
+                message: "INSTALL_FAILED_VERSION_DOWNGRADE: 3 is older than 4".into(),
+            }),
+        ),
+        (
             "call.choose",
             63,
             Message::Call(Call::Choose {

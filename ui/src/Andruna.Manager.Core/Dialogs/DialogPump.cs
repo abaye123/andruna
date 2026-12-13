@@ -103,6 +103,9 @@ public interface IDialogPresenter
     /// <summary>Whether to save a password, without taking the foreground.</summary>
     void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt);
 
+    /// <summary>An app's request to install, update or uninstall another app (ADR 0211); the session gets the choice.</summary>
+    void ShowInstallRequest(DialogSession session, InstallRequestPrompt prompt);
+
     /// <summary>sysd cancelled the dialog (its requester gave up): close it without a choice.</summary>
     void Close(ulong id);
 }
@@ -263,6 +266,10 @@ public sealed class DialogPump(
             case DialogBody.SavePassword:
                 Track(session);
                 presenter.ShowSavePassword(session, SavePasswordPrompt.For(d, strings));
+                break;
+            case DialogBody.Install or DialogBody.Uninstall:
+                Track(session);
+                presenter.ShowInstallRequest(session, InstallRequestPrompt.For(d, strings));
                 break;
             default:
                 // A type this manager does not know: closed without a choice.

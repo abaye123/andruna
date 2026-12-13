@@ -140,6 +140,8 @@ pub struct Supervisor {
     uri_handoff: Arc<crate::uri::UriHandoff>,
     /// The links Windows hands to apps (ADR 0199), set by sysd's start.
     app_links: std::sync::OnceLock<Arc<crate::links::AppLinks>>,
+    /// Installs and uninstalls apps ask for (ADR 0211).
+    app_installs: std::sync::OnceLock<Arc<crate::app_installs::AppInstalls>>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
     stopping: AtomicBool,
     /// Windows' media controls of the packages' sessions (ADR 0133).
@@ -368,6 +370,7 @@ impl Supervisor {
             clipboard_wired: Once::new(),
             uri_handoff: Arc::new(crate::uri::UriHandoff::default()),
             app_links: std::sync::OnceLock::new(),
+            app_installs: std::sync::OnceLock::new(),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
                 layout_root.clone(),
             )),
@@ -1585,6 +1588,12 @@ impl Supervisor {
     }
 
     /// Sets up the links from Windows to apps (once, at sysd's start).
+    /// Serves the installs apps ask for (ADR 0211) on the broker channels
+    /// opened from now on.
+    pub fn set_app_installs(&self, i: Arc<crate::app_installs::AppInstalls>) {
+        let _ = self.app_installs.set(i);
+    }
+
     pub fn set_app_links(&self, links: Arc<crate::links::AppLinks>) {
         let _ = self.app_links.set(links);
     }
@@ -1812,6 +1821,7 @@ impl Supervisor {
             &crate::permissions::allowed_ops(&*self.store, &p.name),
         )?;
         server.announce_signers(&p.name, &self.store.signers(&p.name))?;
+        server.announce_installer(&p.name, self.store.installer(&p.name).as_deref())?;
         Ok(true)
     }
 
@@ -1998,8 +2008,13 @@ impl Supervisor {
         let me = Arc::downgrade(self);
         self.uri_handoff
             .set_default_screens(self.settings_screens());
+        let broker = Broker::new(self.clipboard().clone(), self.documents.clone());
+        let broker = match self.app_installs.get() {
+            Some(i) => broker.with_installs(i.clone()),
+            None => broker,
+        };
         Arc::new(
-            Broker::new(self.clipboard().clone(), self.documents.clone())
+            broker
                 .with_keystore(self.keystore.clone())
                 .with_accounts(self.google().clone())
                 .with_uri_handoff(self.uri_handoff.clone())

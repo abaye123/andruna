@@ -80,7 +80,8 @@ public final class EnabledSettings {
     /** The state set for a whole package, else DEFAULT (the manifest's). */
     int get(String packageName) {
         if (packageName == null || (mPackages.uid(packageName) < 0
-                && !UriHandoff.PACKAGE.equals(packageName))) {
+                && !UriHandoff.PACKAGE.equals(packageName)
+                && !InstallRules.PACKAGE.equals(packageName))) {
             throw new IllegalArgumentException("Unknown package: " + packageName);
         }
         return mPackages.componentStates().getPackage(Packages.USER, packageName);

@@ -149,6 +149,8 @@ public static class SysdWire
         public const ushort Chooser = 5;
         public const ushort SignInOffer = 6;
         public const ushort SavePassword = 7;
+        public const ushort Install = 8;
+        public const ushort Uninstall = 9;
     }
 
     /// <summary>Encodes a request payload (without the length prefix).</summary>
@@ -499,6 +501,24 @@ public static class SysdWire
                     type = DialogType.SavePassword;
                     b.Str(s.User);
                     b.U8(s.Update ? (byte)1 : (byte)0);
+                    break;
+                case DialogBody.Install i:
+                    type = DialogType.Install;
+                    b.Str(i.Package);
+                    b.Str(i.Label);
+                    b.Str(i.IconPngPath);
+                    b.Str(i.VersionName);
+                    b.U64(i.VersionCode);
+                    b.Str(i.InstalledVersionName);
+                    b.U64(i.InstalledVersionCode);
+                    b.Strs(i.Permissions);
+                    b.Strs(i.NewPermissions);
+                    break;
+                case DialogBody.Uninstall un:
+                    type = DialogType.Uninstall;
+                    b.Str(un.Package);
+                    b.Str(un.Label);
+                    b.Str(un.IconPngPath);
                     break;
                 case DialogBody.Unknown u:
                     type = u.Type;
@@ -954,6 +974,8 @@ public static class SysdWire
                 DialogType.Chooser => body.ChooserOf(),
                 DialogType.SignInOffer => new DialogBody.SignInOffer(body.I32(), body.I32(), body.U32(), body.U32(), body.Bool(), body.StrList()),
                 DialogType.SavePassword => new DialogBody.SavePassword(body.Str(), body.Bool()),
+                DialogType.Install => new DialogBody.Install(body.Str(), body.Str(), body.Str(), body.Str(), body.U64(), body.Str(), body.U64(), body.StrList(), body.StrList()),
+                DialogType.Uninstall => new DialogBody.Uninstall(body.Str(), body.Str(), body.Str()),
                 _ => new DialogBody.Unknown(type),
             };
             if (d is not DialogBody.Unknown)

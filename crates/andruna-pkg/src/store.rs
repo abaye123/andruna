@@ -786,6 +786,27 @@ impl Store {
             .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))
     }
 
+    /// Records `installer` as the installer of record of the installed
+    /// `package` (ADR 0211), when its version is still `version_code`
+    /// (another install meanwhile wrote its own).
+    pub fn set_installer(
+        &self,
+        package: &str,
+        version_code: u64,
+        installer: Option<&str>,
+    ) -> Result<()> {
+        self.db
+            .update(package, |r| {
+                let change = r.version_code == version_code && r.installer.as_deref() != installer;
+                if change {
+                    r.installer = installer.map(str::to_string);
+                }
+                change
+            })?
+            .map(|_| ())
+            .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))
+    }
+
     /// Parses and verifies an APK set without installing it.
     pub fn inspect(&self, paths: &[PathBuf], locale: &str) -> Result<Inspection> {
         let dir = self
@@ -1122,6 +1143,8 @@ impl Store {
             // Once Andruna's, an update by the user keeps it so.
             system: system || old.as_ref().is_some_and(|o| o.system),
             links: Some(pres.links.clone()),
+            // The caller of an install by an app sets it afterwards.
+            installer: None,
         };
         rec.runtime.retain_requested(&rec.permissions);
         t.mark("record");

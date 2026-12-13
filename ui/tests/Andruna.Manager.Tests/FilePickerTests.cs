@@ -247,6 +247,8 @@ public sealed class RealSysdPickerTests : IDisposable
 
         public void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt) => throw new InvalidOperationException();
 
+        public void ShowInstallRequest(DialogSession session, InstallRequestPrompt prompt) => throw new InvalidOperationException();
+
         public FilePickerPrompt? Prompt { get; private set; }
 
         public void ShowPermission(DialogSession session, PermissionPrompt prompt) => session.Finish(DialogChoice.Dismissed);

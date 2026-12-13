@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using Andruna.Manager.Core.Dialogs;
 using Andruna.Manager.Core.Sysd;
 using Andruna.Manager.Core.ViewModels;
 
@@ -242,6 +243,15 @@ public class Screenshots
                              // The list under a sign-in field and the question to save (ADR 0208).
                              ("sign-in-offer", new DialogBody.SignInOffer(200, 200, 360, 140, language == "hebrew", ["someone@example.org", "second-user"])),
                              ("save-password", new DialogBody.SavePassword("someone@example.org", false)),
+                             // An app that installs, updates and removes apps (ADR 0211).
+                             ("install-request", new DialogBody.Install(
+                                 "org.example.transit", language == "hebrew" ? "תחבורה" : "Transit", transitIcon, "3.2", 32, string.Empty, 0,
+                                 ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.POST_NOTIFICATIONS"], [])),
+                             ("update-request", new DialogBody.Install(
+                                 "org.example.transit", language == "hebrew" ? "תחבורה" : "Transit", transitIcon, "3.3", 33, "3.2", 32,
+                                 ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.CAMERA"], ["android.permission.CAMERA"])),
+                             ("uninstall-request", new DialogBody.Uninstall("org.example.transit", language == "hebrew" ? "תחבורה" : "Transit", transitIcon)),
+                             ("permission-install-apps", new DialogBody.Permission(PermissionPrompt.InstallApps, [PermissionPrompt.InstallApps], false)),
                              ("permission-contacts", new DialogBody.Permission("android.permission-group.CONTACTS", ["android.permission.READ_CONTACTS"], false)),
                          })
                 {

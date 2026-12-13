@@ -89,6 +89,8 @@ pub struct Broker {
     accounts: Option<Arc<crate::gms::GoogleServices>>,
     /// Saved passwords for the `autofill` service (ADR 0208).
     passwords: Option<Arc<crate::passwords::PasswordService>>,
+    /// Installs and uninstalls apps ask for (ADR 0211).
+    installs: Option<Arc<crate::app_installs::AppInstalls>>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -190,6 +192,7 @@ impl Broker {
             passkeys: None,
             accounts: None,
             passwords: None,
+            installs: None,
         }
     }
 
@@ -197,6 +200,12 @@ impl Broker {
     /// run withdraws those a crash left (ADR 0212).
     pub fn with_nsd_ledger(mut self, ledger: std::path::PathBuf) -> Self {
         self.nsd_ledger = Some(ledger);
+        self
+    }
+
+    /// Serves installs and uninstalls apps ask for too (ADR 0211).
+    pub fn with_installs(mut self, i: Arc<crate::app_installs::AppInstalls>) -> Self {
+        self.installs = Some(i);
         self
     }
 
@@ -300,6 +309,10 @@ impl Broker {
             | Call::Passkey { caller, .. }
             | Call::PasskeyCancel { caller, .. } => caller,
             Call::Account { caller, .. } | Call::Passwords { caller, .. } => caller,
+            Call::InstallWrite { caller, .. }
+            | Call::InstallCommit { caller, .. }
+            | Call::InstallAbandon { caller, .. }
+            | Call::Uninstall { caller, .. } => caller,
         }
     }
 
@@ -545,6 +558,32 @@ impl Broker {
             Call::Passwords { caller, request } => match &self.passwords {
                 Some(p) => p.call(&caller, &request),
                 None => Reply::error(ErrorCode::Unsupported, "no saved passwords in this sysd"),
+            },
+            // The caller is the app whose Binder call it is (the uid sysd
+            // assigned); its staging directory is its own.
+            Call::InstallWrite {
+                caller,
+                session,
+                name,
+            } => match &self.installs {
+                Some(i) => handle(i.write(&caller, session, &name)),
+                None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
+            },
+            Call::InstallCommit {
+                caller,
+                session,
+                intent,
+            } => match &self.installs {
+                Some(i) => i.commit(&caller, session, intent),
+                None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
+            },
+            Call::InstallAbandon { caller, session } => match &self.installs {
+                Some(i) => i.abandon(&caller, session),
+                None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
+            },
+            Call::Uninstall { caller, package } => match &self.installs {
+                Some(i) => i.uninstall(&caller, &package),
+                None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
             },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
