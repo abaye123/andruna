@@ -174,10 +174,9 @@ flip and vsync on the display grid: [gl-in-apps.md](gl-in-apps.md).
   and forward `Configuration` events to the activity's
   `ClientTransaction`. Not wired now because sysd has no activity manager
   and app processes have no framework yet; sysd is unchanged.
-- **Touchpad pinch source.** The translation to Android's pinch events is
-  done and tested; precision touchpads report pinches to Win32 windows
-  only through DirectManipulation (or as Ctrl+wheel), which is not wired
-  yet, so pinches arrive as Ctrl+wheel scrolls.
+- **Touchpad pinch source.** Done later:
+  [ADR 0211](../../decisions/0211-touchpad-gestures-through-directmanipulation.md)
+  takes touchpad scrolls and pinches through DirectManipulation.
 - **TSF text store** (plan above).
 - **Per-display vsync pacing.** Events carry each display's period and the
   compositor reports each window's display; Choreographer pacing per
