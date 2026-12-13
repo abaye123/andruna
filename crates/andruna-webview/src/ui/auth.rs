@@ -182,6 +182,15 @@ fn auth_requested(id: u32, a: ICoreWebView2BasicAuthenticationRequestedEventArgs
     }
 }
 
+/// Whether the view waits for the app's answer to a credentials request.
+/// WebView2 completes the navigation with an empty document (the 401)
+/// while it waits; that completion is not the page's.
+pub(super) fn auth_waiting(ui: &Ui, id: u32) -> bool {
+    ui.pending
+        .values()
+        .any(|p| matches!(p, Pending::Auth { id: i, .. } if *i == id))
+}
+
 /// The Java side's answer to `httpAuth`.
 pub(super) fn answer_auth(token: u64, user: Option<String>, password: Option<String>) {
     let Some(Some(Pending::Auth {
@@ -203,13 +212,17 @@ pub(super) fn answer_auth(token: u64, user: Option<String>, password: Option<Str
         }
         _ => None,
     };
-    if credentials.is_some() {
-        with_ui(|ui| {
-            if let Some(v) = ui.views.get_mut(&id) {
+    with_ui(|ui| {
+        if let Some(v) = ui.views.get_mut(&id) {
+            if credentials.is_some() {
                 v.auth_tried.insert(scope);
             }
-        });
-    }
+            // WebView2 loads the page again with the answer (the server's
+            // 401 page, or the request with the credentials): the same
+            // page to the app, not a new one.
+            v.auth_resume = true;
+        }
+    });
     for (a, d) in waiting {
         // SAFETY: setters and the deferral of the event's arguments.
         unsafe {

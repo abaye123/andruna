@@ -132,6 +132,9 @@ struct View {
     /// completed navigation: a new challenge for them means the server
     /// refused them (`HttpAuthHandler.useHttpAuthUsernamePassword`).
     auth_tried: HashSet<String>,
+    /// The app answered a credentials request: WebView2's next navigation
+    /// of the page continues it (no new `onPageStarted`).
+    auth_resume: bool,
     /// A main-frame navigation that ended aborted, held for
     /// [`HELD_MS`] in case WebView2 raises `DownloadStarting` for it next:
     /// the page shown (app URL) and the error status.
@@ -690,6 +693,7 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
                 nav: None,
                 note: auth::NavNote::None,
                 auth_tried: HashSet::new(),
+                auth_resume: false,
                 held: None,
             },
         )
@@ -1617,14 +1621,26 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
         );
         return;
     }
-    with_ui(|ui| {
-        if let Some(v) = ui.views.get_mut(&id) {
-            v.main_nav = Some((browser_url.clone(), redirect.as_bool(), gesture.as_bool()));
-            v.nav = Some(browser_url.clone());
-            v.note = auth::NavNote::None;
+    let resumed = with_ui(|ui| {
+        let v = ui.views.get_mut(&id)?;
+        v.main_nav = Some((browser_url.clone(), redirect.as_bool(), gesture.as_bool()));
+        let resumed = std::mem::take(&mut v.auth_resume)
+            && v.nav
+                .as_deref()
+                .is_some_and(|n| same_document(n, &browser_url));
+        if !resumed {
+            // A new navigation: stored credentials may be offered again.
+            v.auth_tried.clear();
         }
-    });
-    emit("pageStarted", json!({"id": id, "url": app_url}));
+        v.nav = Some(browser_url.clone());
+        v.note = auth::NavNote::None;
+        Some(resumed)
+    })
+    .flatten()
+    .unwrap_or(false);
+    if !resumed {
+        emit("pageStarted", json!({"id": id, "url": app_url}));
+    }
 }
 
 fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationCompletedEventArgs) {
@@ -1641,10 +1657,14 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
         // SAFETY: as above.
         let _ = unsafe { a2.HttpStatusCode(&mut http) };
     }
+    // While the app decides on credentials, WebView2 completes the
+    // navigation with an empty document (the 401): not the page's end.
+    if with_ui(|ui| auth::auth_waiting(ui, id)).unwrap_or(false) {
+        return;
+    }
     let note = with_ui(|ui| {
         let v = ui.views.get_mut(&id)?;
         v.nav = None;
-        v.auth_tried.clear();
         Some(std::mem::take(&mut v.note))
     })
     .flatten()

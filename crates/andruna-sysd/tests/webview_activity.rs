@@ -941,10 +941,7 @@ fn a_webview_asks_the_app_about_downloads_credentials_and_certificates() {
     let tls = format!("https://127.0.0.1:{}", ports[1]);
 
     // The download: the listener, no error, the page it was on stays.
-    assert_eq!(
-        r.wait("auth-finished ", t),
-        format!("{http}/start title=Start")
-    );
+    assert_eq!(r.wait("auth-finished ", t), format!("{http}/start"));
     assert_eq!(
         r.wait("auth-download ", t),
         format!(
@@ -958,10 +955,8 @@ fn a_webview_asks_the_app_about_downloads_credentials_and_certificates() {
         "127.0.0.1 Andruna Basic use-stored=true"
     );
     assert_eq!(r.wait("auth-http-error ", t), format!("401 {http}/basic"));
-    assert_eq!(
-        r.wait("auth-finished ", t),
-        format!("{http}/basic title=Refused")
-    );
+    assert_eq!(r.wait("auth-finished ", t), format!("{http}/basic"));
+    assert_eq!(r.wait("auth-page ", t), "\"Refused\"");
     assert_eq!(r.wait("auth-stored ", t), "true");
     // Asked again; the stored credentials sign in.
     assert_eq!(
@@ -969,10 +964,8 @@ fn a_webview_asks_the_app_about_downloads_credentials_and_certificates() {
         "127.0.0.1 Andruna Basic use-stored=true"
     );
     assert_eq!(r.wait("auth-proceed ", t), "andruna");
-    assert_eq!(
-        r.wait("auth-finished ", t),
-        format!("{http}/basic?again=1 title=Signed in")
-    );
+    assert_eq!(r.wait("auth-finished ", t), format!("{http}/basic?again=1"));
+    assert_eq!(r.wait("auth-page ", t), "\"Signed in\"");
 
     // The untrusted certificate: canceled (no error), then let through;
     // the client certificate request names the test root and is canceled.
@@ -991,10 +984,8 @@ fn a_webview_asks_the_app_about_downloads_credentials_and_certificates() {
             ports[1]
         )
     );
-    assert_eq!(
-        r.wait("auth-finished ", t),
-        format!("{tls}/tls?again=1 title=TLS client=none")
-    );
+    assert_eq!(r.wait("auth-finished ", t), format!("{tls}/tls?again=1"));
+    assert_eq!(r.wait("auth-page ", t), "\"TLS client=none\"");
     r.wait("auth-done", t);
 
     // No error was reported for the download or the canceled certificate.

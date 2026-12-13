@@ -32,6 +32,8 @@ public class AuthActivity extends Activity {
     private int mAuthAsked;
     private int mSslAsked;
     private boolean mDownloaded;
+    /** The steps done: start, download, 401 page, signed in, TLS page. */
+    private int mStep;
 
     private static void report(String s) {
         MainActivity.report(s);
@@ -52,25 +54,37 @@ public class AuthActivity extends Activity {
         mWeb.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
-                String title = view.getTitle();
-                report("auth-finished " + url + " title=" + title);
-                if (url.equals(mHttp + "/start")) {
-                    if (!mDownloaded) view.loadUrl(mHttp + "/report.bin");
-                } else if ("Refused".equals(title)) {
-                    // The app stores the credentials, then loads the page again.
-                    WebViewDatabase.getInstance(AuthActivity.this).setHttpAuthUsernamePassword(
-                            "127.0.0.1", AuthServers.REALM, AuthServers.USER,
-                            AuthServers.PASSWORD);
-                    report("auth-stored "
-                            + WebViewDatabase.getInstance(AuthActivity.this)
-                                    .hasHttpAuthUsernamePassword());
-                    view.loadUrl(mHttp + "/basic?again=1");
-                } else if ("Signed in".equals(title) && mSslAsked == 0) {
-                    // (Again after a canceled certificate error: the page
-                    // stays.)
-                    view.loadUrl(mTls + "/tls");
-                } else if (title != null && title.startsWith("TLS client=")) {
-                    report("auth-done");
+                report("auth-finished " + url);
+                // Each step once: a page that stays (after a download or a
+                // canceled certificate error) finishes again.
+                if (url.equals(mHttp + "/start") && mStep == 0) {
+                    mStep = 1;
+                    view.loadUrl(mHttp + "/report.bin");
+                } else if (url.equals(mHttp + "/basic") && mStep == 1) {
+                    mStep = 2;
+                    // The page shown (the server's 401 page), then the app
+                    // stores the credentials and loads the page again.
+                    view.evaluateJavascript("document.title", t -> {
+                        report("auth-page " + t);
+                        WebViewDatabase.getInstance(AuthActivity.this)
+                                .setHttpAuthUsernamePassword("127.0.0.1", AuthServers.REALM,
+                                        AuthServers.USER, AuthServers.PASSWORD);
+                        report("auth-stored " + WebViewDatabase.getInstance(AuthActivity.this)
+                                .hasHttpAuthUsernamePassword());
+                        view.loadUrl(mHttp + "/basic?again=1");
+                    });
+                } else if (url.equals(mHttp + "/basic?again=1") && mStep == 2) {
+                    mStep = 3;
+                    view.evaluateJavascript("document.title", t -> {
+                        report("auth-page " + t);
+                        view.loadUrl(mTls + "/tls");
+                    });
+                } else if (url.equals(mTls + "/tls?again=1") && mStep == 3) {
+                    mStep = 4;
+                    view.evaluateJavascript("document.title", t -> {
+                        report("auth-page " + t);
+                        report("auth-done");
+                    });
                 }
             }
 
