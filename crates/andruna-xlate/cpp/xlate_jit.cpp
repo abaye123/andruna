@@ -86,6 +86,11 @@ struct XlCallbacks {
     /// address; `pc` is after it), made right away from the JIT's callback;
     /// false when it needs the run loop (the JIT then stops).
     bool (*host_call)(void* ctx, uint64_t pc);
+    /// An instruction at `pc` the JIT has no implementation of. Returns 1
+    /// when the Rust side emulated it (registers and PC set), 0 when it is
+    /// undefined (SIGILL), and for a fault -1 (read), -2 (write) or -3
+    /// (misaligned) with the address in `*fault_addr`.
+    int (*interpret)(void* ctx, uint64_t pc, uint32_t insn, uint64_t* fault_addr);
 };
 
 struct XlConfig {
@@ -106,6 +111,7 @@ struct XlConfig {
 /// What a halt left behind for the Rust side.
 struct XlEvent {
     uint64_t fault_addr;
+    /// 0: none, 1: write, 2: read, 3: misaligned atomic access.
     uint32_t fault_write;
     uint32_t svc;
     uint64_t exception_pc;
@@ -180,7 +186,25 @@ public:
     bool MemoryWriteExclusive128(std::uint64_t a, Vector v, Vector e) override { return Exclusive(a, v, e); }
 
     void InterpreterFallback(std::uint64_t pc, size_t) override {
-        // dynarmic has no implementation of the instruction: SIGILL.
+        // dynarmic has no implementation of the instruction. Its guest
+        // registers and PC are stored (the block ends before it), so the
+        // Rust side may emulate it right here; execution then goes on at
+        // the PC it set.
+        std::uint32_t insn = 0;
+        if (cb.read(cb.ctx, pc, &insn, 4)) {
+            std::uint64_t addr = 0;
+            const int r = cb.interpret(cb.ctx, pc, insn, &addr);
+            if (r == 1) {
+                return;
+            }
+            if (r < 0) {
+                event.fault_addr = addr;
+                event.fault_write = r == -2 ? 1 : r == -1 ? 2 : 3;
+                jit->HaltExecution(kHaltFault);
+                return;
+            }
+        }
+        // Undefined: SIGILL.
         event.exception_pc = pc;
         event.exception = static_cast<std::uint32_t>(Dynarmic::A64::Exception::UnallocatedEncoding);
         jit->HaltExecution(kHaltException);

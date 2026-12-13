@@ -11,7 +11,8 @@
 //!   fault is reported with its guest location and repeated in host code,
 //!   so the process ends the way the host ends any fault (crash report,
 //!   signal exit code).
-//! - `brk` and undefined instructions become SIGTRAP and SIGILL the same way.
+//! - `brk` and undefined instructions become SIGTRAP and SIGILL the same way,
+//!   and a misaligned emulated atomic (ADR 0216) SIGBUS with `BUS_ADRALN`.
 //!
 //! The registers a handler sees are exact at the faulting instruction with
 //! `ANDRUNA_XLATE_PRECISE=1`; otherwise they are those at the start of the
@@ -25,6 +26,7 @@ use crate::{intrinsics, registry};
 
 pub const SIGILL: i32 = 4;
 pub const SIGTRAP: i32 = 5;
+pub const SIGBUS: i32 = 7;
 pub const SIGSEGV: i32 = 11;
 const SA_SIGINFO: u32 = 4;
 const SA_RESETHAND: u32 = 0x8000_0000;
@@ -74,7 +76,9 @@ pub fn signal_override(cpu: &mut Cpu, c: &XlCallRegs) {
     intrinsics::ret(cpu, c, v);
 }
 
-fn sigaction_impl(sig: i32, act: u64, oact: u64) -> i32 {
+/// `sigaction` with bionic's LP64 structures (the same on both
+/// architectures): guest handlers go through [`relay`].
+pub(crate) fn sigaction_impl(sig: i32, act: u64, oact: u64) -> i32 {
     let Some(host) = registry::host_symbol("sigaction") else {
         return -1;
     };
@@ -306,6 +310,31 @@ pub fn guest_fault(cpu: &mut Cpu, addr: u64, write: bool) {
     // The access succeeded after all (the mapping changed): retry.
 }
 
+/// A misaligned atomic access at `addr` (an emulated LSE instruction,
+/// `emulate.rs`): SIGBUS with `BUS_ADRALN`, as Linux on a CPU without
+/// LSE2.
+pub fn guest_alignment_fault(cpu: &mut Cpu, addr: u64) {
+    let state = cpu.state();
+    let mut si = [0u8; 128];
+    si[0..4].copy_from_slice(&SIGBUS.to_ne_bytes());
+    si[8..12].copy_from_slice(&1i32.to_ne_bytes());
+    si[16..24].copy_from_slice(&addr.to_ne_bytes());
+    if let Some(a) = guest_action(SIGBUS) {
+        deliver_in_loop(cpu, SIGBUS, &a, &si, state);
+        return;
+    }
+    report(
+        &state,
+        &format!("SIGBUS: misaligned atomic access at {addr:#x}"),
+    );
+    match registry::host_symbol("raise") {
+        Some(f) => {
+            cpu::call_host_ints(f, &[SIGBUS as u64]);
+        }
+        None => std::process::abort(),
+    }
+}
+
 /// `brk` (SIGTRAP) or an instruction the JIT cannot run (SIGILL).
 pub fn guest_exception(cpu: &mut Cpu, pc: u64, exception: u32) {
     let sig = if exception == ffi::EXC_BREAKPOINT {
@@ -482,7 +511,7 @@ fn windows_module(addr: u64) -> Option<String> {
 
 fn describe(addr: u64) -> String {
     match registry::code_at(addr) {
-        Some(r) => format!("({}+{:#x})", r.name, addr - r.start),
+        Some(r) => format!("({}+{:#x})", r.name, addr - r.origin),
         None => String::new(),
     }
 }
@@ -512,7 +541,7 @@ mod tests {
         si[16..24].copy_from_slice(&0x18u64.to_ne_bytes());
         registry::register_code(0x7000_0000, 0x7000_1000, "libtrace.so");
         let line = relay_line(11, &si, 0x1234, 0x7000_0040, 0x7000_0800);
-        registry::unregister_code(0x7000_0000);
+        registry::remove_code(0x7000_0000, 0x7000_1000);
         assert_eq!(
             line,
             "signal 11 (si_code 1) addr 0x18 at host 0x1234  guest pc 0x70000040 \

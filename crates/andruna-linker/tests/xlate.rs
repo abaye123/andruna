@@ -5,7 +5,10 @@
 //! callbacks, printf with stack arguments, vsnprintf with a `va_list`,
 //! libm and the library's own floating point, NEON, threads with atomics
 //! and TLS, stack bounds from `pthread_getattr_np`, setjmp/longjmp, errno,
-//! `struct stat` and open flags, a SIGSEGV
+//! `struct stat` and open flags, code written at run time (`mmap`,
+//! `mprotect`, `munmap`, `mremap`, cache maintenance), LSE atomics and ID
+//! registers read with `mrs` without asking `AT_HWCAP`, raw `svc` system
+//! calls with converted structures, a SIGSEGV
 //! caught by the library's handler, host function pointers both ways with
 //! stack arguments, JNI_OnLoad, RegisterNatives and native methods called
 //! from x64.
@@ -217,6 +220,8 @@ fn arm64_library_matches_x86_64_build() {
     assert!(oa.contains("signal: ill 4 code 1"), "{oa}");
     assert!(oa.contains("add(4,5) -> 28"), "{oa}");
     assert!(oa.contains("stack bounds main=1 thread=1"), "{oa}");
+    assert!(oa.contains("runtime code: 1 2 3 4 5 5"), "{oa}");
+    assert!(oa.contains("lse: 4 threads counted 80000"), "{oa}");
     assert!(oa.trim_end().ends_with("done"), "{oa}");
     let (lx, la): (Vec<&str>, Vec<&str>) = (ox.lines().collect(), oa.lines().collect());
     for (i, (x, a)) in lx.iter().zip(la.iter()).enumerate() {

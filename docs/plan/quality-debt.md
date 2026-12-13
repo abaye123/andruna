@@ -761,12 +761,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   arguments by value or HFA results, and non-JNI, non-printf calls with
   more than six integer and eight vector arguments interleaved on the
   stack, use the generic mapping (none found in the NDK's system
-  interfaces); guest JIT code is seen only after `__clear_cache` (no
-  `mprotect`/`mmap` tracking of PROT_EXEC); C++ exceptions and `longjmp`
-  across x64 frames are not supported; arm64 `ucontext` registers are
-  those of the block start unless `ANDRUNA_XLATE_PRECISE=1`. Proper:
-  a signature table for these functions,
-  PROT_EXEC tracking, precise faults by default. (ADR 0118, p5-arm64-xlate)
+  interfaces); C++ exceptions and `longjmp` across x64 frames are not
+  supported; arm64 `ucontext` registers are those of the block start
+  unless `ANDRUNA_XLATE_PRECISE=1`. Proper: a signature table for these
+  functions, precise faults by default. (ADR 0118, p5-arm64-xlate)
+- **arm64 code made at run time** - code the guest makes executable is
+  tracked from its own `mmap`/`mprotect`/`munmap`/`mremap`/`madvise`
+  (libc, `syscall()`, `svc`); memory x64 code releases for it (`free` of
+  a heap block the guest made executable) stays registered until a guest
+  mapping of the range replaces it. Such pages, and translated libraries'
+  code, show without `x` in `/proc/self/maps`, since the host maps them
+  non-executable; `/proc/self/auxv` is not served (`getauxval` works).
+  LSE atomics and LDAPR are emulated one instruction at a
+  time (a callback each) instead of translated, and not reported in
+  `AT_HWCAP` yet. Proper: a release hook from
+  andruna-lx's `munmap` to the translator; lx keeping the guest's
+  protection for `maps` apart from the host's; `/proc/self/auxv` with
+  the caller's vector; LSE in the JIT itself.
+  (ADR 0216, crates/andruna-xlate/src/memory.rs, emulate.rs)
 - **Child surface layer properties** - the view natives show a layer's
   position, scale (rotation and skew dropped), crop, alpha, visibility and
   z order; color layers (a SurfaceView's background), corner radius, blur

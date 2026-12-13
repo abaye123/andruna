@@ -29,6 +29,8 @@ pub mod cache;
 #[cfg(xlate_jit)]
 mod cpu;
 #[cfg(xlate_jit)]
+mod emulate;
+#[cfg(xlate_jit)]
 mod entry;
 #[cfg(xlate_jit)]
 mod ffi;
@@ -36,6 +38,8 @@ mod ffi;
 mod intrinsics;
 #[cfg(xlate_jit)]
 mod jni;
+#[cfg(xlate_jit)]
+mod memory;
 #[cfg(xlate_jit)]
 mod overrides;
 #[cfg(xlate_jit)]
@@ -70,19 +74,29 @@ pub enum Disposition {
 }
 
 /// The guest CPU's `AT_HWCAP`: only what the JIT runs (FP, ASIMD, AES,
-/// PMULL, SHA1, SHA2, CRC32; `tests/jit.rs` runs an instruction of each).
+/// PMULL, SHA1, SHA2, CRC32; `tests/jit.rs` runs an instruction of each),
+/// and CPUID (bit 11), which Linux always reports: `mrs` of the EL0-visible
+/// ID registers is emulated with values that describe the same features
+/// (`emulate.rs`, ADR 0216).
 ///
 /// Not reported, because the pinned dynarmic's A64 decoder has no
 /// implementation, or only part of one (an instruction it lacks ends the
-/// process with SIGILL): ATOMICS (bit 8, the ARMv8.1 LSE instructions
-/// LDADD, CAS, SWP and the rest; compiler-rt's outline atomics then take
-/// their LDXR/STXR path), ASIMDRDM (bit 12, SQRDMLAH/SQRDMLSH), FPHP and
-/// ASIMDHP (half precision), ASIMDDP (part of SDOT/UDOT), JSCVT, LRCPC,
-/// FHM, SVE, and CPUID (bit 11: `mrs` of an ID register is not emulated
-/// and raises SIGILL, as on Linux without that bit). SHA3, SHA512, SM3 and
-/// SM4 are decoded but not reported until a test runs them.
-pub const HWCAP: u64 =
-    HWCAP_FP | HWCAP_ASIMD | HWCAP_AES | HWCAP_PMULL | HWCAP_SHA1 | HWCAP_SHA2 | HWCAP_CRC32;
+/// process with SIGILL): ASIMDRDM (bit 12, SQRDMLAH/SQRDMLSH), FPHP and
+/// ASIMDHP (half precision), ASIMDDP (part of SDOT/UDOT), JSCVT, FHM and
+/// SVE. ATOMICS (bit 8, the ARMv8.1 LSE instructions LDADD, CAS, SWP and
+/// the rest) and LRCPC (LDAPR) are emulated one instruction at a time for
+/// code that uses them without asking, but not yet reported: code that
+/// asks (compiler-rt's outline atomics) keeps the LDXR/STXR path it took
+/// before ADR 0216, until reporting them is decided. SHA3, SHA512, SM3
+/// and SM4 are decoded but not reported until a test runs them.
+pub const HWCAP: u64 = HWCAP_FP
+    | HWCAP_ASIMD
+    | HWCAP_AES
+    | HWCAP_PMULL
+    | HWCAP_SHA1
+    | HWCAP_SHA2
+    | HWCAP_CRC32
+    | HWCAP_CPUID;
 /// `AT_HWCAP2`: none of its features (DCPODP, SVE2, FRINT, BTI, ...) is
 /// reported.
 pub const HWCAP2: u64 = 0;
@@ -181,8 +195,9 @@ pub fn register_module(
 ) -> Vec<u64> {
     #[cfg(xlate_jit)]
     {
+        registry::add_module(start, end, name);
         for &(s, e) in code {
-            registry::register_code(s, e, name);
+            registry::register_code_from(s, e, name, start);
         }
         let known = cache::module_loaded(start, end, build_id);
         warm::add(&known.blocks);
@@ -210,16 +225,20 @@ pub fn unregister_module(start: u64, code: &[(u64, u64)]) {
     #[cfg(xlate_jit)]
     {
         for &(s, e) in code {
-            registry::unregister_code(s);
+            registry::remove_code(s, e);
             registry::unregister_functions(s, e);
         }
+        registry::remove_module(start);
         cache::module_unloaded(start);
     }
     #[cfg(not(xlate_jit))]
     let _ = (start, code);
 }
 
-/// Marks `[start, end)` as guest code (code a guest JIT generated).
+/// Marks `[start, end)` as guest code. Code the guest makes executable
+/// itself (`mmap`, `mprotect`) is registered by the translator's own
+/// overrides of those calls (ADR 0216); this is for code placed by other
+/// means.
 pub fn register_code(start: u64, end: u64, name: &str) {
     #[cfg(xlate_jit)]
     registry::register_code(start, end, name);

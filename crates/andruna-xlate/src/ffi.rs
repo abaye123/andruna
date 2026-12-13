@@ -24,6 +24,7 @@ pub struct XlCallbacks {
     pub counter: unsafe extern "C" fn(*mut c_void) -> u64,
     pub block_translated: unsafe extern "C" fn(*mut c_void, u64),
     pub host_call: unsafe extern "C" fn(*mut c_void, u64) -> bool,
+    pub interpret: unsafe extern "C" fn(*mut c_void, u64, u32, *mut u64) -> i32,
 }
 
 #[repr(C)]
@@ -41,7 +42,7 @@ pub struct XlConfig {
 #[derive(Default, Clone, Copy, Debug)]
 pub struct XlEvent {
     pub fault_addr: u64,
-    /// 0: none, 1: write, 2: read.
+    /// 0: none, 1: write, 2: read, 3: misaligned atomic access (SIGBUS).
     pub fault_write: u32,
     pub svc: u32,
     pub exception_pc: u64,
@@ -122,4 +123,5 @@ unsafe extern "C" {
     pub fn xl_jit_precompile(j: *mut c_void, pc: u64);
     pub fn xl_jit_code_range(j: *mut c_void, start: *mut u64, size: *mut u64);
     pub fn xl_jit_get_pc(j: *mut c_void) -> u64;
+    pub fn xl_jit_set_pc(j: *mut c_void, pc: u64);
 }

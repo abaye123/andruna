@@ -15,6 +15,9 @@
 //! - `struct epoll_event`: packed (12 bytes) on x86_64, 16 bytes on arm64.
 //! - `sigaction`, `signal`: guest handlers (signal.rs).
 //! - `syscall`: different system call numbers (syscall.rs).
+//! - `mmap`, `mprotect`, `munmap`, `mremap`, `madvise`: code the guest
+//!   makes executable becomes guest code, never host-executable memory
+//!   (memory.rs).
 //! - `pthread_getattr_np` of the calling thread: guest code runs on the
 //!   guest stack, not on the host thread's stack.
 //! - `va_list` functions (`vsnprintf` family): different `va_list`
@@ -54,6 +57,13 @@ const BY_NAME: &[(&str, Handler)] = &[
     ("__openat_2", open_flags2),
     ("fcntl", fcntl),
     ("fcntl64", fcntl),
+    ("mmap", mmap),
+    ("mmap64", mmap),
+    ("mprotect", mprotect),
+    ("pkey_mprotect", mprotect),
+    ("munmap", munmap),
+    ("mremap", mremap),
+    ("madvise", madvise),
     ("epoll_ctl", epoll_ctl),
     ("epoll_wait", epoll_wait),
     ("epoll_pwait", epoll_wait),
@@ -329,7 +339,7 @@ fn pthread_getattr_np(cpu: &mut Cpu, c: &XlCallRegs) {
 
 // ---- struct stat -----------------------------------------------------------
 
-fn convert_stat(x: &[u8; 144], a: &mut [u8; 128]) {
+pub(crate) fn convert_stat(x: &[u8; 144], a: &mut [u8; 128]) {
     let g64 = |o: usize| u64::from_ne_bytes(x[o..o + 8].try_into().expect("8"));
     let g32 = |o: usize| u32::from_ne_bytes(x[o..o + 4].try_into().expect("4"));
     *a = [0; 128];
@@ -461,6 +471,59 @@ fn fcntl(cpu: &mut Cpu, c: &XlCallRegs) {
     let mut r = forward(cpu, "fcntl", &cc);
     if c.x[1] == F_GETFL && (r.x0 as i32) >= 0 {
         r.x0 = flags_to_guest(r.x0 & 0xffff_ffff);
+    }
+    cpu.set_return(&r, c.lr);
+}
+
+// ---- memory: code made executable at run time (memory.rs) ------------------
+
+/// `MAP_FAILED`.
+const MAP_FAILED: u64 = u64::MAX;
+
+fn mmap(cpu: &mut Cpu, c: &XlCallRegs) {
+    let mut cc = *c;
+    cc.x[2] = crate::memory::host_prot(c.x[2]);
+    let name = registry_name(c, "mmap");
+    let r = forward(cpu, &name, &cc);
+    if r.x0 != MAP_FAILED {
+        crate::memory::mapped(r.x0, c.x[1], c.x[2], c.x[3]);
+    }
+    cpu.set_return(&r, c.lr);
+}
+
+/// `mprotect(addr, len, prot)` and `pkey_mprotect(addr, len, prot, pkey)`.
+fn mprotect(cpu: &mut Cpu, c: &XlCallRegs) {
+    let mut cc = *c;
+    cc.x[2] = crate::memory::host_prot(c.x[2]);
+    let name = registry_name(c, "mprotect");
+    let r = forward(cpu, &name, &cc);
+    if r.x0 as i32 == 0 {
+        crate::memory::protected(c.x[0], c.x[1], c.x[2]);
+    }
+    cpu.set_return(&r, c.lr);
+}
+
+fn munmap(cpu: &mut Cpu, c: &XlCallRegs) {
+    let r = forward(cpu, "munmap", c);
+    if r.x0 as i32 == 0 {
+        crate::memory::unmapped(c.x[0], c.x[1]);
+    }
+    cpu.set_return(&r, c.lr);
+}
+
+fn mremap(cpu: &mut Cpu, c: &XlCallRegs) {
+    let code = crate::memory::was_code(c.x[0], c.x[1]);
+    let r = forward(cpu, "mremap", c);
+    if r.x0 != MAP_FAILED {
+        crate::memory::remapped(c.x[0], c.x[1], r.x0, c.x[2], code);
+    }
+    cpu.set_return(&r, c.lr);
+}
+
+fn madvise(cpu: &mut Cpu, c: &XlCallRegs) {
+    let r = forward(cpu, "madvise", c);
+    if r.x0 as i32 == 0 {
+        crate::memory::advised(c.x[0], c.x[1], c.x[2]);
     }
     cpu.set_return(&r, c.lr);
 }

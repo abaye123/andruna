@@ -22,5 +22,9 @@ features = [
     "Win32_System_Threading",
 ]
 
+[dev-dependencies]
+# The system call table's test checks it against lx's numbering.
+andruna-lx = { path = "../andruna-lx" }
+
 [lints]
 workspace = true

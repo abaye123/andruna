@@ -73,6 +73,7 @@ impl JitParts {
             counter: cb_counter,
             block_translated: cb_block_translated,
             host_call: cb_host_call,
+            interpret: cb_interpret,
         };
         let cfg = ffi::XlConfig {
             processor_id: slot as u64,
@@ -374,7 +375,11 @@ impl Cpu {
             crate::profile::RUNS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             self.last_event = ev;
             if r & ffi::HALT_FAULT != 0 {
-                signal::guest_fault(self, ev.fault_addr, ev.fault_write == 1);
+                if ev.fault_write == 3 {
+                    signal::guest_alignment_fault(self, ev.fault_addr);
+                } else {
+                    signal::guest_fault(self, ev.fault_addr, ev.fault_write == 1);
+                }
                 continue;
             }
             if r & ffi::HALT_EXCEPTION != 0 {
@@ -690,6 +695,39 @@ unsafe extern "C" fn cb_host_call(_: *mut c_void, pc: u64) -> bool {
     }));
     match r {
         Ok(done) => done,
+        Err(_) => std::process::abort(),
+    }
+}
+
+/// An instruction the JIT has no implementation of (`emulate.rs`), from
+/// inside the JIT: its registers and PC are stored, and the JIT goes on at
+/// the PC set here.
+unsafe extern "C" fn cb_interpret(_: *mut c_void, pc: u64, insn: u32, fault: *mut u64) -> i32 {
+    use crate::emulate::{self, Outcome};
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cpu = current();
+        let out = emulate::instruction(cpu, insn, || {
+            // SAFETY: no context is used.
+            unsafe { cb_counter(core::ptr::null_mut()) }
+        });
+        crate::profile::EMULATED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let (code, addr) = match out {
+            Outcome::Done => {
+                // SAFETY: the running JIT of this thread (inside its
+                // callback, where dynarmic reads the PC back).
+                unsafe { ffi::xl_jit_set_pc(cpu.parts.jit, pc + 4) };
+                (1, 0)
+            }
+            Outcome::Undefined => (0, 0),
+            Outcome::Fault { addr, write } => (if write { -2 } else { -1 }, addr),
+            Outcome::Misaligned { addr } => (-3, addr),
+        };
+        // SAFETY: the JIT passes a word to write.
+        unsafe { *fault = addr };
+        code
+    }));
+    match r {
+        Ok(code) => code,
         Err(_) => std::process::abort(),
     }
 }
