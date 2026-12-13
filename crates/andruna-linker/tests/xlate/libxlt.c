@@ -17,7 +17,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysinfo.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 #if defined(__aarch64__)
@@ -329,6 +337,236 @@ void xlt_signal_ill(void) {
         printf("signal: ill %d code %d\n", fault_sig, ill_code);
     }
     sigaction(SIGILL, &old, NULL);
+}
+
+/* ---- code written at run time (ADR 0216) ---- */
+
+typedef int (*xlt_ret_fn)(void);
+
+/* Writes a function that returns n at p, in this build's instructions. */
+static void put_ret(char* p, int n) {
+#if defined(__aarch64__)
+    uint32_t w[2] = {0x52800000u | ((uint32_t)n << 5), /* mov w0, #n */
+                     0xd65f03c0u};                     /* ret */
+    memcpy(p, w, sizeof w);
+#else
+    uint8_t b[6] = {0xb8, 0, 0, 0, 0, 0xc3}; /* mov eax, n; ret */
+    memcpy(b + 1, &n, 4);
+    memcpy(p, b, sizeof b);
+#endif
+    __builtin___clear_cache(p, p + 8);
+}
+
+/* A JIT's life: code written, made executable, run, made writable (W^X),
+   rewritten, run again; unmapped and mapped again; rewritten in place in
+   read-write-execute memory; protected through syscall(); moved by
+   mremap. Every call must run the code written last. */
+void xlt_runtime_code(void) {
+    const size_t len = 8192;
+    int r[6];
+    char* p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) {
+        printf("runtime code: mmap failed\n");
+        return;
+    }
+    put_ret(p, 1);
+    mprotect(p, len, PROT_READ | PROT_EXEC);
+    r[0] = ((xlt_ret_fn)p)();
+    mprotect(p, len, PROT_READ | PROT_WRITE);
+    put_ret(p, 2);
+    mprotect(p, len, PROT_READ | PROT_EXEC);
+    r[1] = ((xlt_ret_fn)p)();
+    munmap(p, len);
+    char* q = mmap(p, len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    put_ret(q, 3);
+    r[2] = ((xlt_ret_fn)q)();
+    put_ret(q, 4);
+    r[3] = ((xlt_ret_fn)q)();
+    syscall(SYS_mprotect, q, len, PROT_READ | PROT_WRITE);
+    put_ret(q + 4096, 5);
+    syscall(SYS_mprotect, q, len, PROT_READ | PROT_EXEC);
+    r[4] = ((xlt_ret_fn)(q + 4096))();
+    char* m = mremap(q, len, 4 * len, MREMAP_MAYMOVE);
+    r[5] = m == MAP_FAILED ? -1 : ((xlt_ret_fn)(m + 4096))();
+    munmap(m == MAP_FAILED ? q : m, m == MAP_FAILED ? len : 4 * len);
+    printf("runtime code: %d %d %d %d %d %d\n", r[0], r[1], r[2], r[3], r[4], r[5]);
+}
+
+/* ---- LSE atomics, used without asking AT_HWCAP ---- */
+
+#if defined(__aarch64__)
+#define XLT_LSE(insn, s, p, out)                                                   \
+    __asm__ volatile(".arch_extension lse\n\t" insn " %x[v], %x[o], [%[a]]"     \
+                     : [o] "=&r"(out)                                           \
+                     : [v] "r"(s), [a] "r"(p)                                   \
+                     : "memory")
+#endif
+
+static uint64_t lse_add(uint64_t* p, uint64_t s) {
+    uint64_t old;
+#if defined(__aarch64__)
+    XLT_LSE("ldaddal", s, p, old);
+#else
+    old = __atomic_fetch_add(p, s, __ATOMIC_SEQ_CST);
+#endif
+    return old;
+}
+
+static uint64_t lse_swap(uint64_t* p, uint64_t s) {
+    uint64_t old;
+#if defined(__aarch64__)
+    XLT_LSE("swpal", s, p, old);
+#else
+    old = __atomic_exchange_n(p, s, __ATOMIC_SEQ_CST);
+#endif
+    return old;
+}
+
+static uint64_t lse_smax(uint64_t* p, uint64_t s) {
+    uint64_t old;
+#if defined(__aarch64__)
+    XLT_LSE("ldsmaxal", s, p, old);
+#else
+    old = *p;
+    while (!__atomic_compare_exchange_n(p, &old, (int64_t)old > (int64_t)s ? old : s, 0,
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    }
+#endif
+    return old;
+}
+
+/* Returns the old value; stores `want` when it was `expect`. */
+static uint64_t lse_cas(uint64_t* p, uint64_t expect, uint64_t want) {
+#if defined(__aarch64__)
+    __asm__ volatile(".arch_extension lse\n\tcasal %x[e], %x[w], [%[a]]"
+                     : [e] "+r"(expect)
+                     : [w] "r"(want), [a] "r"(p)
+                     : "memory");
+#else
+    __atomic_compare_exchange_n(p, &expect, want, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+#endif
+    return expect;
+}
+
+static uint64_t lse_counter;
+
+static void* lse_worker(void* arg) {
+    (void)arg;
+    for (int i = 0; i < 20000; i++) lse_add(&lse_counter, 1);
+    return NULL;
+}
+
+void xlt_lse(void) {
+    uint64_t v = 40;
+    uint64_t a = lse_add(&v, 2);
+    uint64_t c1 = lse_cas(&v, 42, 7);
+    uint64_t c2 = lse_cas(&v, 42, 9);
+    uint64_t s = lse_swap(&v, 11);
+    uint64_t m = lse_smax(&v, (uint64_t)-5);
+    printf("lse: add %llu cas %llu %llu swap %llu smax %llu now %llu\n", (unsigned long long)a,
+           (unsigned long long)c1, (unsigned long long)c2, (unsigned long long)s,
+           (unsigned long long)m, (unsigned long long)v);
+    pthread_t t[4];
+    for (int i = 0; i < 4; i++) pthread_create(&t[i], NULL, lse_worker, NULL);
+    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+    printf("lse: 4 threads counted %llu\n", (unsigned long long)lse_counter);
+}
+
+/* ---- ID registers: HWCAP_CPUID and what they say ---- */
+
+void xlt_cpuid(void) {
+#if defined(__aarch64__)
+    unsigned long hw = getauxval(AT_HWCAP);
+    if (!(hw & (1ul << 11))) {
+        printf("cpuid: no HWCAP_CPUID\n");
+        return;
+    }
+    uint64_t isar0, pfr0, t0, t1;
+    __asm__ volatile("mrs %0, ID_AA64ISAR0_EL1" : "=r"(isar0));
+    __asm__ volatile("mrs %0, ID_AA64PFR0_EL1" : "=r"(pfr0));
+    __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(t0));
+    __asm__ volatile("mrs %0, CNTVCT_EL0" : "=r"(t1));
+#define F(v, s) (((v) >> (s)) & 15)
+    int agree = (F(isar0, 4) >= 1) == !!(hw & (1ul << 3)) && (F(isar0, 4) >= 2) == !!(hw & (1ul << 4)) &&
+                (F(isar0, 8) >= 1) == !!(hw & (1ul << 5)) && (F(isar0, 12) >= 1) == !!(hw & (1ul << 6)) &&
+                (F(isar0, 16) >= 1) == !!(hw & (1ul << 7)) && (F(isar0, 20) >= 2) == !!(hw & (1ul << 8)) &&
+                (F(pfr0, 16) != 15) == !!(hw & 1) && (F(pfr0, 20) != 15) == !!(hw & 2);
+#undef F
+    printf("cpuid: id registers agree with AT_HWCAP %d, counter runs %d\n", agree, t1 >= t0 && t0 > 0);
+#else
+    printf("cpuid: id registers agree with AT_HWCAP 1, counter runs 1\n");
+#endif
+}
+
+/* ---- raw system calls (svc #0 on arm64) ---- */
+
+static long raw_call(long n, long a, long b, long c, long d, long e, long f) {
+#if defined(__aarch64__)
+    register long x8 __asm__("x8") = n;
+    register long x0 __asm__("x0") = a;
+    register long x1 __asm__("x1") = b;
+    register long x2 __asm__("x2") = c;
+    register long x3 __asm__("x3") = d;
+    register long x4 __asm__("x4") = e;
+    register long x5 __asm__("x5") = f;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+    return x0;
+#else
+    long r = syscall(n, a, b, c, d, e, f);
+    return r == -1 ? -errno : r;
+#endif
+}
+
+#define RAW(n, ...) raw_call(n, __VA_ARGS__)
+#define A(x) ((long)(x))
+
+void xlt_raw_syscalls(void) {
+    int dir = open("/", O_RDONLY | O_DIRECTORY);
+    char buf[4096];
+    long n = RAW(SYS_getdents64, dir, A(buf), sizeof buf, 0, 0, 0);
+    struct stat a, b, c;
+    memset(&b, 0, sizeof b);
+    memset(&c, 0, sizeof c);
+    stat("/", &a);
+    long r1 = RAW(SYS_newfstatat, AT_FDCWD, A("/"), A(&b), 0, 0, 0);
+    long r2 = RAW(SYS_fstat, dir, A(&c), 0, 0, 0, 0);
+    printf("raw: getdents64 %d newfstatat %ld same %d fstat %ld same %d\n", n > 0, r1,
+           b.st_ino == a.st_ino && b.st_mode == a.st_mode, r2, c.st_ino == a.st_ino);
+    close(dir);
+
+    struct statfs sf;
+    struct sysinfo si;
+    struct rlimit rl, rl2;
+    long r3 = RAW(SYS_statfs, A("/"), A(&sf), 0, 0, 0, 0);
+    long r4 = RAW(SYS_sysinfo, A(&si), 0, 0, 0, 0, 0);
+    getrlimit(RLIMIT_NOFILE, &rl);
+    long r5 = RAW(SYS_getrlimit, RLIMIT_NOFILE, A(&rl2), 0, 0, 0, 0);
+    printf("raw: statfs %ld bsize %d sysinfo %ld ram %d getrlimit %ld same %d\n", r3, sf.f_bsize > 0, r4,
+           si.totalram > 0, r5, rl.rlim_cur == rl2.rlim_cur);
+
+    int fd = (int)RAW(SYS_memfd_create, A("xlt"), 0, 0, 0, 0, 0);
+    long r6 = RAW(SYS_ftruncate, fd, 1234, 0, 0, 0, 0);
+    fstat(fd, &c);
+    printf("raw: ftruncate %ld size %lld\n", r6, (long long)c.st_size);
+    close(fd);
+
+    int efd = eventfd(0, 0);
+    int ep = (int)RAW(SYS_epoll_create1, 0, 0, 0, 0, 0, 0);
+    struct epoll_event ev, out[2];
+    memset(&ev, 0, sizeof ev);
+    ev.events = EPOLLIN;
+    ev.data.u64 = 0x1122334455667788ull;
+    long r7 = RAW(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, efd, A(&ev), 0, 0);
+    uint64_t one = 1;
+    write(efd, &one, sizeof one);
+    memset(out, 0, sizeof out);
+    long r8 = RAW(SYS_epoll_pwait, ep, A(out), 2, 0, 0, 8);
+    printf("raw: epoll_ctl %ld epoll_pwait %ld data ok %d\n", r7, r8,
+           r8 == 1 && out[0].data.u64 == 0x1122334455667788ull && (out[0].events & EPOLLIN));
+    close(ep);
+    close(efd);
+
+    printf("raw: unknown %ld\n", RAW(4000, 0, 0, 0, 0, 0, 0));
 }
 
 /* ---- an IFUNC: its resolver runs while the library is relocated ---- */

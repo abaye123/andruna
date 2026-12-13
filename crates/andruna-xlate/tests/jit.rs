@@ -1,7 +1,9 @@
 //! The JIT on hand-encoded arm64 code: arithmetic, floating point, calls
 //! into host functions, calls from x64 into guest code (the execute-fault
 //! entry), nesting in both directions, exclusive accesses from several
-//! threads, and loads from the process's memory.
+//! threads, loads from the process's memory, code written at run time
+//! (`mmap`, `mprotect`, `munmap`, cache maintenance), the emulated LSE
+//! atomics and ID registers, and raw system calls.
 //!
 //! Runs on the gnullvm target (`cargo test -p andruna-xlate --target
 //! x86_64-pc-windows-gnullvm`); elsewhere the crate is empty.
@@ -299,6 +301,12 @@ fn every_reported_hwcap_feature_runs() {
     assert_eq!(x, u64::from(crc_update(crc, data, 0x82f6_3b78)));
     tested |= HWCAP_CRC32;
 
+    // CPUID: mrs x0, ID_AA64ISAR0_EL1 is emulated and tells the same
+    // features (AES with PMULL, SHA1, SHA256, CRC32).
+    let (x, _) = run1(0xd538_0600, [0; 2], [[0; 2]; 3]);
+    assert_eq!(x, 0x1_1120);
+    tested |= HWCAP_CPUID;
+
     assert_eq!(
         HWCAP,
         tested,
@@ -306,8 +314,9 @@ fn every_reported_hwcap_feature_runs() {
         HWCAP & !tested
     );
     assert_eq!(HWCAP2, 0, "AT_HWCAP2 bits need instruction tests too");
-    // Not implemented by the JIT, so never reported.
-    for bit in [HWCAP_ATOMICS, HWCAP_ASIMDRDM, HWCAP_CPUID] {
+    // Not implemented by the JIT (or only emulated one instruction at a
+    // time, ATOMICS), so never reported.
+    for bit in [HWCAP_ATOMICS, HWCAP_ASIMDRDM] {
         assert_eq!(HWCAP & bit, 0, "{bit:#x}");
     }
 }
@@ -329,4 +338,365 @@ fn a_failed_cxx_allocation_tells_its_size() {
     let p = unsafe { new_nothrow(huge, &0) };
     assert!(p.is_null());
     assert_eq!(SIZE.load(Ordering::SeqCst), huge);
+}
+
+// ---- code written at run time (ADR 0216) -------------------------------
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+
+const PROT_READ: u64 = 1;
+const PROT_WRITE: u64 = 2;
+const PROT_EXEC: u64 = 4;
+const MAP_PRIVATE_ANON: u64 = 0x22;
+const MAP_FIXED: u64 = 0x10;
+
+/// Set when the host was ever asked for executable memory.
+static HOST_GOT_EXEC: AtomicU64 = AtomicU64::new(0);
+
+fn win_prot(prot: u64) -> windows::Win32::System::Memory::PAGE_PROTECTION_FLAGS {
+    use windows::Win32::System::Memory::*;
+    if prot & PROT_EXEC != 0 {
+        HOST_GOT_EXEC.store(1, Ordering::SeqCst);
+        return PAGE_EXECUTE_READWRITE;
+    }
+    match prot & 3 {
+        0 => PAGE_NOACCESS,
+        1 => PAGE_READONLY,
+        _ => PAGE_READWRITE,
+    }
+}
+
+/// The host's `mmap` in these tests: anonymous memory from Windows (a
+/// stand-in for andruna-lx, which the loader binds in a real process).
+extern "sysv64" fn host_mmap(
+    addr: u64,
+    len: u64,
+    prot: u64,
+    flags: u64,
+    _fd: u64,
+    _off: u64,
+) -> u64 {
+    use windows::Win32::System::Memory::*;
+    // MAP_FIXED: pages of a range an earlier mapping reserved (host_munmap
+    // only decommits, so the range stays the test's).
+    let (hint, kind) = if flags & MAP_FIXED != 0 {
+        (Some(addr as *const core::ffi::c_void), MEM_COMMIT)
+    } else {
+        (None, MEM_RESERVE | MEM_COMMIT)
+    };
+    // SAFETY: a fresh private mapping, or pages of the test's reservation.
+    let p = unsafe { VirtualAlloc(hint, len as usize, kind, win_prot(prot)) };
+    if p.is_null() { u64::MAX } else { p as u64 }
+}
+
+extern "sysv64" fn host_mprotect(addr: u64, len: u64, prot: u64) -> i32 {
+    use windows::Win32::System::Memory::*;
+    let mut old = PAGE_PROTECTION_FLAGS(0);
+    // SAFETY: pages of a mapping made by host_mmap.
+    match unsafe { VirtualProtect(addr as *const _, len as usize, win_prot(prot), &mut old) } {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+extern "sysv64" fn host_munmap(addr: u64, len: u64) -> i32 {
+    use windows::Win32::System::Memory::*;
+    // SAFETY: pages of a mapping made by host_mmap.
+    match unsafe { VirtualFree(addr as *mut _, len as usize, MEM_DECOMMIT) } {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+static ERRNO: AtomicI32 = AtomicI32::new(0);
+
+extern "sysv64" fn host_errno() -> u64 {
+    ERRNO.as_ptr() as u64
+}
+
+/// The last x86_64 number the host's `syscall()` got.
+static LAST_NR: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// The host's `syscall()` in these tests: x86_64 numbers.
+extern "sysv64" fn host_syscall(nr: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
+    LAST_NR.store(nr, Ordering::SeqCst);
+    let fail = |errno: i32| {
+        ERRNO.store(errno, Ordering::SeqCst);
+        -1
+    };
+    match nr {
+        9 => match host_mmap(a, b, c, d, e, f) {
+            u64::MAX => fail(12),
+            p => p as i64,
+        },
+        10 => i64::from(host_mprotect(a, b, c)),
+        11 => i64::from(host_munmap(a, b)),
+        // newfstatat: an x86_64 struct stat with st_mode and st_size.
+        262 => {
+            let buf = c as *mut u8;
+            // SAFETY: the translator passes its 144-byte host buffer.
+            unsafe {
+                (buf.add(24) as *mut u32).write_unaligned(0o100644);
+                (buf.add(48) as *mut u64).write_unaligned(12345);
+            }
+            0
+        }
+        // getdents64 of a closed descriptor.
+        217 => fail(9),
+        _ => fail(38),
+    }
+}
+
+/// Binds the test's host functions as the translator's host symbols.
+fn host_memory() {
+    andruna_xlate::install_handler();
+    andruna_xlate::set_host_symbols(&[
+        ("mmap", host_mmap as usize as u64),
+        ("mprotect", host_mprotect as usize as u64),
+        ("munmap", host_munmap as usize as u64),
+        ("syscall", host_syscall as usize as u64),
+        ("__errno", host_errno as usize as u64),
+    ]);
+}
+
+/// Calls host function `f` from guest code with x0-x5 = `args`.
+fn host_call_from_guest(f: u64, args: &[u64]) -> u64 {
+    static G: OnceLock<u64> = OnceLock::new();
+    // mov x8, x7; stp x29, x30, [sp, #-16]!; mov x29, sp; blr x8;
+    // ldp x29, x30, [sp], #16; ret
+    let g = *G.get_or_init(|| {
+        guest(&[
+            0xaa0703e8, 0xa9bf7bfd, 0x910003fd, 0xd63f0100, 0xa8c17bfd, RET,
+        ])
+    });
+    let mut x = [0u64; 8];
+    x[..args.len()].copy_from_slice(args);
+    x[7] = f;
+    andruna_xlate::call(g, &x, &[[0; 2]; 8]).x0
+}
+
+/// Writes `movz x0, #n; ret` at `p`.
+fn write_returns(p: u64, n: u32) {
+    // SAFETY: a writable page of the test's mapping.
+    unsafe {
+        (p as *mut u32).write_volatile(0xd280_0000 | (n << 5));
+        ((p + 4) as *mut u32).write_volatile(RET);
+    }
+}
+
+/// JIT style: code written into anonymous memory, made executable with
+/// `mprotect`, run, made writable, rewritten, made executable and run
+/// again (the new code runs, not the old translation), called from x64
+/// through the execute fault, unmapped, mapped again at the same address
+/// with other code, and rewritten in place with `ic ivau`.
+#[test]
+fn code_written_at_run_time_runs_and_is_retranslated() {
+    host_memory();
+    let mmap = host_mmap as usize as u64;
+    let mprotect = host_mprotect as usize as u64;
+    let munmap = host_munmap as usize as u64;
+    let len = 8192;
+    let rw = PROT_READ | PROT_WRITE;
+    let rx = PROT_READ | PROT_EXEC;
+
+    let p = host_call_from_guest(mmap, &[0, len, rw, MAP_PRIVATE_ANON, u64::MAX, 0]);
+    assert_ne!(p, u64::MAX);
+    assert!(!andruna_xlate::is_guest_code(p));
+    write_returns(p, 1);
+    assert_eq!(host_call_from_guest(mprotect, &[p, len, rx]), 0);
+    assert!(andruna_xlate::is_guest_code(p) && andruna_xlate::is_guest_code(p + len - 1));
+    assert_eq!(call(p, &[]), 1);
+
+    // W^X: writable (no longer code), rewritten, executable again.
+    assert_eq!(host_call_from_guest(mprotect, &[p, len, rw]), 0);
+    assert!(!andruna_xlate::is_guest_code(p));
+    write_returns(p, 2);
+    assert_eq!(host_call_from_guest(mprotect, &[p, len, rx]), 0);
+    assert_eq!(call(p, &[]), 2, "the rewritten code runs");
+
+    // From x64: the page is not executable for the host, so the call
+    // faults into the translator.
+    // SAFETY: guest code with the System V convention.
+    let f: extern "sysv64" fn() -> u64 = unsafe { core::mem::transmute(p as usize) };
+    assert_eq!(f(), 2);
+
+    // Unmapped, then other code mapped at the same address.
+    assert_eq!(host_call_from_guest(munmap, &[p, len]), 0);
+    assert!(!andruna_xlate::is_guest_code(p));
+    let rwx = rw | PROT_EXEC;
+    let q = host_call_from_guest(
+        mmap,
+        &[p, len, rwx, MAP_PRIVATE_ANON | MAP_FIXED, u64::MAX, 0],
+    );
+    assert_eq!(q, p);
+    assert!(andruna_xlate::is_guest_code(q));
+    write_returns(q, 3);
+    // ic ivau, x0; dsb ish; isb; ret: the guest's cache maintenance.
+    let flush = guest(&[0xd50b7520, 0xd5033b9f, 0xd5033fdf, RET]);
+    call(flush, &[q]);
+    assert_eq!(call(q, &[]), 3);
+
+    // Rewritten in place (read-write-execute) with cache maintenance.
+    write_returns(q, 4);
+    call(flush, &[q]);
+    assert_eq!(call(q, &[]), 4, "ic ivau dropped the old translation");
+
+    assert_eq!(
+        HOST_GOT_EXEC.load(Ordering::SeqCst),
+        0,
+        "the host never got PROT_EXEC"
+    );
+    assert_eq!(host_call_from_guest(munmap, &[q, len]), 0);
+    assert!(!andruna_xlate::is_guest_code(q));
+}
+
+/// `svc #0` with arm64 numbers: mapped to x86_64 ones, `struct stat`
+/// converted, memory calls tracked, an unknown call ENOSYS without
+/// reaching the host; `syscall()` sets errno.
+#[test]
+fn raw_system_calls() {
+    host_memory();
+    // mov x8, x7; svc #0; ret
+    let svc = guest(&[0xaa0703e8, 0xd4000001, RET]);
+    let sys = |nr: u64, a: &[u64]| -> i64 {
+        let mut x = [0u64; 8];
+        x[..a.len()].copy_from_slice(a);
+        x[7] = nr;
+        andruna_xlate::call(svc, &x, &[[0; 2]; 8]).x0 as i64
+    };
+
+    // newfstatat (79 -> 262): the arm64 struct stat (st_mode at 16).
+    let mut st = [0u8; 128];
+    let path = b".\0";
+    let at_fdcwd = (-100i64) as u64;
+    let r = sys(
+        79,
+        &[at_fdcwd, path.as_ptr() as u64, st.as_mut_ptr() as u64, 0],
+    );
+    assert_eq!(r, 0);
+    assert_eq!(LAST_NR.load(Ordering::SeqCst), 262);
+    assert_eq!(u32::from_ne_bytes(st[16..20].try_into().unwrap()), 0o100644);
+    assert_eq!(u64::from_ne_bytes(st[48..56].try_into().unwrap()), 12345);
+
+    // getdents64 (61 -> 217): the host's error as -errno.
+    assert_eq!(sys(61, &[1000, 0, 0]), -9);
+    assert_eq!(LAST_NR.load(Ordering::SeqCst), 217);
+
+    // clone (220) and rt_sigreturn (139): ENOSYS, the host not called.
+    LAST_NR.store(u64::MAX, Ordering::SeqCst);
+    assert_eq!(sys(220, &[]), -38);
+    assert_eq!(sys(139, &[]), -38);
+    assert_eq!(LAST_NR.load(Ordering::SeqCst), u64::MAX);
+
+    // mmap (222) and mprotect (226) with PROT_EXEC: guest code, host
+    // memory without execute.
+    let rw = PROT_READ | PROT_WRITE;
+    let p = sys(222, &[0, 4096, rw, MAP_PRIVATE_ANON, u64::MAX, 0]) as u64;
+    write_returns(p, 7);
+    assert_eq!(sys(226, &[p, 4096, PROT_READ | PROT_EXEC]), 0);
+    assert!(andruna_xlate::is_guest_code(p));
+    assert_eq!(call(p, &[]), 7);
+    assert_eq!(sys(215, &[p, 4096]), 0);
+    assert!(!andruna_xlate::is_guest_code(p));
+    assert_eq!(HOST_GOT_EXEC.load(Ordering::SeqCst), 0);
+
+    // syscall(nr, ...) from guest code: -1 and errno.
+    let r = host_call_from_guest(host_syscall as usize as u64, &[61, 1000, 0, 0]);
+    assert_eq!(r, u64::MAX);
+    assert_eq!(ERRNO.load(Ordering::SeqCst), 9);
+}
+
+/// LSE atomics, which dynarmic does not implement, emulated for code that
+/// uses them without asking `AT_HWCAP`: results, and atomicity against
+/// other threads.
+#[test]
+fn lse_atomics_run_and_are_atomic() {
+    andruna_xlate::install_handler();
+    let cell = Box::leak(Box::new(40u64)) as *mut u64 as u64;
+    // SAFETY: the test's own cell, written by the guest code it runs.
+    let value = || unsafe { (cell as *const u64).read_volatile() };
+    // ldaddal x1, x2, [x0]; mov x0, x2; ret
+    let ldadd = guest(&[0xf8e10002, 0xaa0203e0, RET]);
+    assert_eq!(call(ldadd, &[cell, 2]), 40);
+    assert_eq!(value(), 42);
+
+    // casal x1, x2, [x0]; mov x0, x1; ret
+    let cas = guest(&[0xc8e1fc02, 0xaa0103e0, RET]);
+    assert_eq!(call(cas, &[cell, 42, 7]), 42);
+    assert_eq!(
+        call(cas, &[cell, 42, 9]),
+        7,
+        "no match: the value is returned"
+    );
+    assert_eq!(value(), 7);
+
+    // swpal x1, x2, [x0]; mov x0, x2; ret
+    let swp = guest(&[0xf8e18002, 0xaa0203e0, RET]);
+    assert_eq!(call(swp, &[cell, 11]), 7);
+    assert_eq!(value(), 11);
+
+    // casp x2, x3, x4, x5, [x0]; mov x0, x2; ret (a 16-byte aligned pair)
+    #[repr(align(16))]
+    struct Pair([u64; 2]);
+    let pair = Box::leak(Box::new(Pair([1, 2])));
+    let pp = pair.0.as_mut_ptr() as u64;
+    let casp = guest(&[0x48227c04, 0xaa0203e0, RET]);
+    let mut x = [0u64; 8];
+    x[0] = pp;
+    x[2..6].copy_from_slice(&[1, 2, 30, 40]);
+    assert_eq!(andruna_xlate::call(casp, &x, &[[0; 2]; 8]).x0, 1);
+    // SAFETY: the test's own pair, written by the guest code.
+    assert_eq!(unsafe { (pp as *const [u64; 2]).read_volatile() }, [30, 40]);
+
+    // 4 threads, 20000 times each: stadd (ldaddal x1, xzr, [x0]) counted
+    // down in x2. loop: ldaddal x1, xzr, [x0]; subs x2, x2, #1; b.ne loop
+    let add_loop = guest(&[0xf8e1001f, 0xf1000442, 0x54ffffc1, RET]);
+    let counter = Box::leak(Box::new(0u64)) as *mut u64 as u64;
+    let threads: Vec<_> = (0..4)
+        .map(|_| std::thread::spawn(move || call(add_loop, &[counter, 1, 20_000])))
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    // SAFETY: the threads have finished.
+    assert_eq!(unsafe { (counter as *const u64).read_volatile() }, 80_000);
+}
+
+/// `mrs` of the ID registers and of CNTVCT_EL0.
+#[test]
+fn mrs_reads_id_registers_and_the_virtual_counter() {
+    andruna_xlate::install_handler();
+    let read = |insn: u32| call(guest(&[insn, RET]), &[]);
+    assert_eq!(read(0xd5380600), 0x1_1120, "ID_AA64ISAR0_EL1");
+    assert_eq!(read(0xd5380400), 0x11, "ID_AA64PFR0_EL1");
+    assert_eq!(read(0xd5380000), 0x000f_0000, "MIDR_EL1");
+    assert_eq!(read(0xd53800a0), 1 << 31, "MPIDR_EL1");
+    let a = read(0xd53be040);
+    let b = read(0xd53be040);
+    assert!(a > 0 && b >= a, "CNTVCT_EL0 {a} {b}");
+}
+
+/// The cost of an emulated LSE instruction against the LDXR/STXR loop the
+/// JIT translates (`--ignored --nocapture`).
+#[test]
+#[ignore]
+fn benchmark_emulated_atomics() {
+    andruna_xlate::install_handler();
+    let n = 2_000_000u64;
+    let counter = Box::leak(Box::new(0u64)) as *mut u64 as u64;
+    // loop: ldaddal x1, xzr, [x0]; subs x2, x2, #1; b.ne loop; ret
+    let lse = guest(&[0xf8e1001f, 0xf1000442, 0x54ffffc1, RET]);
+    // loop: ldaxr x3, [x0]; add x3, x3, x1; stlxr w4, x3, [x0];
+    //       cbnz w4, loop; subs x2, x2, #1; b.ne loop; ret
+    let llsc = guest(&[
+        0xc85ffc03, 0x8b010063, 0xc804fc03, 0x35ffffa4, 0xf1000442, 0x54ffff61, RET,
+    ]);
+    for (name, f) in [("ldaxr/stlxr", llsc), ("ldaddal (emulated)", lse)] {
+        call(f, &[counter, 1, 1000]);
+        let t = std::time::Instant::now();
+        call(f, &[counter, 1, n]);
+        let ns = t.elapsed().as_nanos() as f64 / n as f64;
+        println!("{name}: {ns:.1} ns per atomic add");
+    }
 }

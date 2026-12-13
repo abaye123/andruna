@@ -7,41 +7,131 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::ffi;
 
-/// A guest arm64 code range `[start, end)`, with the module it belongs to.
+/// A guest arm64 code range `[start, end)`, with the module it belongs to
+/// and the address its offsets count from (the module's first page, or
+/// the start of code registered on its own). Ranges never overlap.
 #[derive(Clone, Debug)]
 pub struct CodeRange {
     pub start: u64,
     pub end: u64,
-    pub name: String,
+    pub name: Arc<str>,
+    pub origin: u64,
 }
 
+/// Sorted by start, without overlaps.
 static CODE: RwLock<Vec<CodeRange>> = RwLock::new(Vec::new());
 
-/// Registers guest arm64 code; blocks already translated for that range
-/// (as host calls) are dropped.
-pub fn register_code(start: u64, end: u64, name: &str) {
+/// Loaded guest modules (start, end, name): names for code that appears
+/// inside them later (a packer that makes its own pages executable).
+static MODULES: RwLock<Vec<(u64, u64, Arc<str>)>> = RwLock::new(Vec::new());
+
+/// The name of code at `[start, end)` made executable at run time: the
+/// module it lies in, else `anonymous`, with the address its offsets
+/// count from.
+fn run_time_name(start: u64) -> (Arc<str>, u64) {
+    let m = MODULES.read().unwrap_or_else(|e| e.into_inner());
+    match m.iter().find(|(s, e, _)| (*s..*e).contains(&start)) {
+        Some((s, _, n)) => (n.clone(), *s),
+        None => (Arc::from("anonymous"), start),
+    }
+}
+
+pub fn add_module(start: u64, end: u64, name: &str) {
+    let mut m = MODULES.write().unwrap_or_else(|e| e.into_inner());
+    m.retain(|r| r.0 != start);
+    m.push((start, end, Arc::from(name)));
+}
+
+pub fn remove_module(start: u64) {
+    MODULES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|r| r.0 != start);
+}
+
+/// Takes `[start, end)` out of the ranges, cutting those that overlap it;
+/// true when any code was there.
+fn cut(v: &mut Vec<CodeRange>, start: u64, end: u64) -> bool {
+    let mut hit = false;
+    let mut out = Vec::with_capacity(v.len() + 1);
+    for r in v.drain(..) {
+        if r.end <= start || r.start >= end {
+            out.push(r);
+            continue;
+        }
+        hit = true;
+        if r.start < start {
+            out.push(CodeRange {
+                end: start,
+                ..r.clone()
+            });
+        }
+        if r.end > end {
+            out.push(CodeRange { start: end, ..r });
+        }
+    }
+    *v = out;
+    hit
+}
+
+/// Registers guest arm64 code `[start, end)` of module `name` whose
+/// offsets count from `origin`, replacing what was registered there;
+/// translations of the range (as code or as host calls) are dropped.
+pub fn register_code_from(start: u64, end: u64, name: &str, origin: u64) {
+    if end <= start {
+        return;
+    }
     {
         let mut v = CODE.write().unwrap_or_else(|e| e.into_inner());
-        v.push(CodeRange {
-            start,
-            end,
-            name: name.to_string(),
-        });
-        v.sort_by_key(|r| r.start);
+        cut(&mut v, start, end);
+        let i = v.partition_point(|r| r.start < start);
+        v.insert(
+            i,
+            CodeRange {
+                start,
+                end,
+                name: Arc::from(name),
+                origin,
+            },
+        );
     }
     invalidate_all(start, end - start);
 }
 
-/// Unregisters guest code whose range starts at `start`.
-pub fn unregister_code(start: u64) {
-    let removed = {
-        let mut v = CODE.write().unwrap_or_else(|e| e.into_inner());
-        let i = v.iter().position(|r| r.start == start);
-        i.map(|i| v.remove(i))
-    };
-    if let Some(r) = removed {
-        invalidate_all(r.start, r.end - r.start);
+/// Registers guest arm64 code (offsets count from `start`).
+pub fn register_code(start: u64, end: u64, name: &str) {
+    register_code_from(start, end, name, start);
+}
+
+/// Registers code that became executable at run time (a guest `mmap` or
+/// `mprotect` with `PROT_EXEC`), named after the module it lies in.
+pub fn register_run_time_code(start: u64, end: u64) {
+    let (name, origin) = run_time_name(start);
+    register_code_from(start, end, &name, origin);
+}
+
+/// Unregisters the guest code in `[start, end)` and drops its
+/// translations. Returns true when there was any.
+pub fn remove_code(start: u64, end: u64) -> bool {
+    if end <= start {
+        return false;
     }
+    let hit = cut(
+        &mut CODE.write().unwrap_or_else(|e| e.into_inner()),
+        start,
+        end,
+    );
+    if hit {
+        invalidate_all(start, end - start);
+    }
+    hit
+}
+
+/// True when any guest code lies in `[start, end)`.
+pub fn any_code_in(start: u64, end: u64) -> bool {
+    let v = CODE.read().unwrap_or_else(|e| e.into_inner());
+    let i = v.partition_point(|r| r.end <= start);
+    i < v.len() && v[i].start < end
 }
 
 /// The code range containing `addr`.

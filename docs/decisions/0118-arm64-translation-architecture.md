@@ -87,8 +87,8 @@ of time, and that translations are cached and shared.
 - Not covered yet: struct-by-value and
   HFA-returning host functions, functions with more than six integer and
   eight vector arguments mixed on the stack, guest JITs (code written at
-  run time is translated only after `__clear_cache`), C++ exceptions
-  across x64 frames, `longjmp` across host frames.
+  run time; covered since by [ADR 0216](0216-arm64-code-made-at-run-time.md)),
+  C++ exceptions across x64 frames, `longjmp` across host frames.
 - Measured (compute benchmark of `crates/andruna-linker/tests/xlate.rs`,
   20000 rounds, release, the maintainer's shared laptop): native x86_64
   0.44 s, translated 2.5 s (5.7x); per part: hash 2.0x, insertion sort

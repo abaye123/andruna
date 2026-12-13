@@ -212,6 +212,7 @@ dependencies = [
 name = "andruna-xlate"
 version = "0.1.0-alpha.3"
 dependencies = [
+ "andruna-lx",
  "windows",
 ]
 

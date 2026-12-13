@@ -23,6 +23,8 @@ use windows::Win32::System::Threading::{
 
 pub static RUNS: AtomicU64 = AtomicU64::new(0);
 pub static HOST_CALLS: AtomicU64 = AtomicU64::new(0);
+/// Instructions emulated one at a time (`emulate.rs`).
+pub static EMULATED: AtomicU64 = AtomicU64::new(0);
 
 /// The JIT's fixed code (prelude, dispatcher, helpers) lies in the first
 /// bytes of its region; translated blocks follow.
@@ -161,13 +163,14 @@ pub fn report() {
     let total = (s.helpers + s.blocks + s.exe + s.other).max(1);
     let pct = |n: u64| n as f64 * 100.0 / total as f64;
     eprintln!(
-        "[andruna-xlate] profile: {total} samples: translated blocks {:.1}%, JIT helpers (dispatcher) {:.1}%, this executable {:.1}%, elsewhere {:.1}%; {} JIT runs, {} host calls",
+        "[andruna-xlate] profile: {total} samples: translated blocks {:.1}%, JIT helpers (dispatcher) {:.1}%, this executable {:.1}%, elsewhere {:.1}%; {} JIT runs, {} host calls, {} emulated instructions",
         pct(s.blocks),
         pct(s.helpers),
         pct(s.exe),
         pct(s.other),
         RUNS.load(Ordering::Relaxed),
-        HOST_CALLS.load(Ordering::Relaxed)
+        HOST_CALLS.load(Ordering::Relaxed),
+        EMULATED.load(Ordering::Relaxed)
     );
     let mut hot: Vec<_> = s.hot.iter().collect();
     hot.sort_by(|a, b| b.1.cmp(a.1));
