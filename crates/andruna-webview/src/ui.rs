@@ -1658,8 +1658,14 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
         let _ = unsafe { a2.HttpStatusCode(&mut http) };
     }
     // While the app decides on credentials, WebView2 completes the
-    // navigation with an empty document (the 401): not the page's end.
-    if with_ui(|ui| auth::auth_waiting(ui, id)).unwrap_or(false) {
+    // navigation with an empty document (the 401): not the page's end. It
+    // may come just after the app's answer too, before WebView2 loads the
+    // page again.
+    let empty = with_ui(|ui| {
+        auth::auth_waiting(ui, id) || ui.views.get(&id).is_some_and(|v| v.auth_resume)
+    })
+    .unwrap_or(false);
+    if empty {
         return;
     }
     let note = with_ui(|ui| {
