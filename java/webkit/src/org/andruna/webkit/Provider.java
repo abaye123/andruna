@@ -92,6 +92,7 @@ public final class Provider implements WebViewFactoryProvider {
 
         @Override
         public void clearClientCertPreferences(Runnable onCleared) {
+            Authentication.clearClientCertPreferences();
             if (onCleared != null) HostBridge.main().post(onCleared);
         }
 
@@ -175,7 +176,7 @@ public final class Provider implements WebViewFactoryProvider {
 
     @Override
     public synchronized WebViewDatabase getWebViewDatabase(Context context) {
-        if (mDatabase == null) mDatabase = new Unsupported.Database();
+        if (mDatabase == null) mDatabase = new Database();
         return mDatabase;
     }
 

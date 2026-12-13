@@ -2,7 +2,8 @@
 
 **Status:** proposed, 2026-12-02; amended 2026-12-02 (new windows, file
 inputs, keys, permissions); amended 2026-12-12 (page geolocation through
-the app)
+the app); amended 2026-12-13 (downloads, credentials and certificates,
+[ADR 0214](0214-webview-downloads-credentials-and-certificates.md))
 
 ## Context
 WebView2 and Android's WebView differ in defaults that apps and pages can
@@ -58,7 +59,14 @@ behavior an app sees where the two differ.
   SecurityException. Only secure contexts of the document's own origin
   ask; another origin's frame is refused.
 - **Downloads** are not saved by WebView2: they go to the app's
-  `DownloadListener`, as on Android.
+  `DownloadListener` with their content disposition, as on Android; a
+  navigation that becomes a download reports no error (ADR 0214).
+- **Credentials and certificates (amended 2026-12-13, ADR 0214).** HTTP
+  authentication, certificate errors and client certificate requests go
+  to `onReceivedHttpAuthRequest`, `onReceivedSslError` and
+  `onReceivedClientCertRequest`; the defaults cancel, as on Android.
+  WebView2's own dialogs, error page and Windows' certificate picker are
+  never shown. A client certificate the app holds cannot be presented.
 - **No browser keys or status bar**: WebView2's accelerator keys (find,
   print, reload) and status bar are off; developer tools only with
   `WebView.setWebContentsDebuggingEnabled(true)`.

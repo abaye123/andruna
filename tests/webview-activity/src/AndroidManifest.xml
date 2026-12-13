@@ -22,5 +22,9 @@
         <!-- A page that is one big button reporting every press on it. -->
         <activity android:name=".ClickActivity" android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+        <!-- Downloads, HTTP authentication and certificates against the
+             app's own servers on the loopback. -->
+        <activity android:name=".AuthActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
     </application>
 </manifest>

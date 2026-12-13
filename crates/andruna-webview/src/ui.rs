@@ -28,7 +28,7 @@
 //! COM or Win32 call with arguments that live across the call.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -123,7 +123,28 @@ struct View {
     /// redirect and whether a gesture started it (for the request the app
     /// is offered).
     main_nav: Option<(String, bool, bool)>,
+    /// The browser URL of the main frame's navigation in progress, from
+    /// its start to its completion.
+    nav: Option<String>,
+    /// What happened to that navigation that its completion reports.
+    note: auth::NavNote,
+    /// Host and realm the app gave credentials for since the last
+    /// completed navigation: a new challenge for them means the server
+    /// refused them (`HttpAuthHandler.useHttpAuthUsernamePassword`).
+    auth_tried: HashSet<String>,
+    /// The app answered a credentials request: WebView2's next navigation
+    /// of the page continues it (no new `onPageStarted`).
+    auth_resume: bool,
+    /// A main-frame navigation that ended aborted, held for
+    /// [`HELD_MS`] in case WebView2 raises `DownloadStarting` for it next:
+    /// the page shown (app URL) and the error status.
+    held: Option<(String, i32)>,
 }
+
+/// The timer of a held navigation error (see `View::held`).
+const HELD_TIMER: usize = 1;
+/// How long an aborted navigation's error waits for its download.
+const HELD_MS: u32 = 1000;
 
 struct Ui {
     shared: Arc<Shared>,
@@ -153,6 +174,8 @@ struct Ui {
     >,
     /// New windows waiting for their view's controller, by view.
     attach_waiting: HashMap<u32, u64>,
+    /// Authentication and certificate events the Java side answers.
+    pending: HashMap<u64, auth::Pending>,
     next_token: u64,
 }
 
@@ -203,6 +226,8 @@ macro_rules! get_str {
         take_pwstr(p)
     }};
 }
+
+mod auth;
 
 /// The name of a `COREWEBVIEW2_PROCESS_FAILED_KIND`.
 fn failed_kind_name(kind: i32) -> &'static str {
@@ -271,6 +296,16 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
         }
         WM_ADOPTED => {
             adopted(wp.0 as u32, lp.0 != 0);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == HELD_TIMER => {
+            // SAFETY: stops this window's own timer.
+            let _ = unsafe { KillTimer(Some(h), HELD_TIMER) };
+            let id =
+                with_ui(|ui| ui.views.iter().find(|(_, v)| v.hwnd == h).map(|(i, _)| *i)).flatten();
+            if let Some(id) = id {
+                flush_held(id);
+            }
             LRESULT(0)
         }
         // A host window gets focus from a click: give it to the WebView.
@@ -367,6 +402,7 @@ pub(crate) fn run(shared: Arc<Shared>, started: Arc<(Mutex<bool>, Condvar)>) {
             cookie_waiting: Vec::new(),
             new_windows: HashMap::new(),
             attach_waiting: HashMap::new(),
+            pending: HashMap::new(),
             next_token: 1,
         })
     });
@@ -451,6 +487,13 @@ fn command(c: Command, data: Vec<u8>) {
         }
         Command::Destroy { id } => destroy(id),
         Command::NewWindow { token, view } => new_window(token, view),
+        Command::HttpAuth {
+            token,
+            user,
+            password,
+        } => auth::answer_auth(token, user, password),
+        Command::SslError { token, proceed } => auth::answer_ssl(token, proceed),
+        Command::ClientCert { token, abort } => auth::answer_cert(token, abort),
         other => {
             let Some(id) = view_of(&other) else { return };
             // Commands for a view whose controller is not ready wait.
@@ -491,6 +534,7 @@ fn view_of(c: &Command) -> Option<u32> {
         | Command::Key { id, .. }
         | Command::Input { id, .. }
         | Command::Intercept { id, .. }
+        | Command::ClearSsl { id }
         | Command::Create { id, .. }
         | Command::Destroy { id } => *id,
         _ => return None,
@@ -646,6 +690,11 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
                 queued: Vec::new(),
                 intercept: false,
                 main_nav: None,
+                nav: None,
+                note: auth::NavNote::None,
+                auth_tried: HashSet::new(),
+                auth_resume: false,
+                held: None,
             },
         )
     });
@@ -1059,6 +1108,7 @@ fn controller_ready(id: u32, c: ICoreWebView2Controller) {
 }
 
 fn destroy(id: u32) {
+    auth::drop_view(id);
     let v = with_ui(|ui| ui.views.remove(&id)).flatten();
     if let Some(v) = v {
         // SAFETY: COM and Win32 calls on this thread's own objects.
@@ -1281,6 +1331,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                     set_intercept_filter(&wv, on);
                 }
             }
+            Command::ClearSsl { .. } => auth::clear_ssl(&wv),
             _ => {}
         }
     }
@@ -1482,17 +1533,38 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             wv4.add_DownloadStarting(
                 &DownloadStartingEventHandler::create(Box::new(move |_, a| {
                     if let Some(a) = a {
-                        // Downloads go to the app's DownloadListener.
+                        // Downloads go to the app's DownloadListener. A
+                        // navigation that became one ends without an
+                        // error, as on Android.
                         let _ = a.SetCancel(true);
+                        // WebView2 completes the navigation (aborted)
+                        // before it raises this: the held error is
+                        // dropped. Raised first, the completion is noted.
+                        let held = with_ui(|ui| {
+                            let v = ui.views.get_mut(&id)?;
+                            if v.nav.is_some() {
+                                v.note = auth::NavNote::Download;
+                            }
+                            let held = v.held.take()?;
+                            // SAFETY: stops this view's own timer.
+                            let _ = KillTimer(Some(v.hwnd), HELD_TIMER);
+                            Some(held)
+                        })
+                        .flatten();
                         if let Ok(op) = a.DownloadOperation() {
                             let u = url::to_app(&get_str!(op, Uri));
                             let mime = get_str!(op, MimeType);
+                            let disposition = get_str!(op, ContentDisposition);
                             let mut len = 0i64;
                             let _ = op.TotalBytesToReceive(&mut len);
                             emit(
                                 "download",
-                                json!({"id": id, "url": u, "mime": mime, "length": len}),
+                                json!({"id": id, "url": u, "mime": mime, "length": len,
+                                       "disposition": disposition}),
                             );
+                        }
+                        if let Some((page, _)) = held {
+                            emit("pageFinished", json!({"id": id, "url": page}));
                         }
                     }
                     Ok(())
@@ -1502,10 +1574,12 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
         }
         console_messages(id, wv)?;
     }
-    Ok(())
+    auth::add_handlers(id, wv)
 }
 
 fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
+    // An earlier navigation's held error is reported before this one.
+    flush_held(id);
     let browser_url = uri_of_nav_start(a);
     let app_url = url::to_app(&browser_url);
     let mut redirect = BOOL::default();
@@ -1547,12 +1621,26 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
         );
         return;
     }
-    with_ui(|ui| {
-        if let Some(v) = ui.views.get_mut(&id) {
-            v.main_nav = Some((browser_url.clone(), redirect.as_bool(), gesture.as_bool()));
+    let resumed = with_ui(|ui| {
+        let v = ui.views.get_mut(&id)?;
+        v.main_nav = Some((browser_url.clone(), redirect.as_bool(), gesture.as_bool()));
+        let resumed = std::mem::take(&mut v.auth_resume)
+            && v.nav
+                .as_deref()
+                .is_some_and(|n| same_document(n, &browser_url));
+        if !resumed {
+            // A new navigation: stored credentials may be offered again.
+            v.auth_tried.clear();
         }
-    });
-    emit("pageStarted", json!({"id": id, "url": app_url}));
+        v.nav = Some(browser_url.clone());
+        v.note = auth::NavNote::None;
+        Some(resumed)
+    })
+    .flatten()
+    .unwrap_or(false);
+    if !resumed {
+        emit("pageStarted", json!({"id": id, "url": app_url}));
+    }
 }
 
 fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationCompletedEventArgs) {
@@ -1569,6 +1657,24 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
         // SAFETY: as above.
         let _ = unsafe { a2.HttpStatusCode(&mut http) };
     }
+    // While the app decides on credentials, WebView2 completes the
+    // navigation with an empty document (the 401): not the page's end. It
+    // may come just after the app's answer too, before WebView2 loads the
+    // page again.
+    let empty = with_ui(|ui| {
+        auth::auth_waiting(ui, id) || ui.views.get(&id).is_some_and(|v| v.auth_resume)
+    })
+    .unwrap_or(false);
+    if empty {
+        return;
+    }
+    let note = with_ui(|ui| {
+        let v = ui.views.get_mut(&id)?;
+        v.nav = None;
+        Some(std::mem::take(&mut v.note))
+    })
+    .flatten()
+    .unwrap_or_default();
     if http >= 400 || ok.as_bool() {
         progress::report(Progress::Loaded(http));
     }
@@ -1579,9 +1685,45 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
             json!({"id": id, "url": app_url, "status": http}),
         );
     } else if !ok.as_bool() {
+        match note {
+            // Given to the DownloadListener (WebView2 ends the navigation
+            // as aborted), or a certificate error the app canceled: no
+            // error, as on Android.
+            auth::NavNote::Download | auth::NavNote::SslCanceled => {
+                emit("pageFinished", json!({"id": id, "url": app_url}));
+                return;
+            }
+            auth::NavNote::CertAborted => {
+                progress::report(Progress::NotLoaded(status.0));
+                emit(
+                    "error",
+                    json!({"id": id, "url": app_url, "code": -11,
+                           "description": "net::ERR_SSL_CLIENT_AUTH_CERT_NEEDED: \
+                                           the app's own client certificate cannot be used"}),
+                );
+                emit("pageFinished", json!({"id": id, "url": app_url}));
+                return;
+            }
+            auth::NavNote::None => {}
+        }
         if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
             // Canceled for shouldOverrideUrlLoading or by stopLoading.
             return;
+        }
+        if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED {
+            // Also how a navigation that became a download ends, before
+            // DownloadStarting: held until it comes or the timer ends.
+            let held = with_ui(|ui| {
+                let v = ui.views.get_mut(&id)?;
+                v.held = Some((app_url.clone(), status.0));
+                // SAFETY: a timer of this view's own window.
+                unsafe { SetTimer(Some(v.hwnd), HELD_TIMER, HELD_MS, None) };
+                Some(())
+            })
+            .flatten();
+            if held.is_some() {
+                return;
+            }
         }
         progress::report(Progress::NotLoaded(status.0));
         emit(
@@ -1590,6 +1732,29 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
                    "description": format!("net error {}", status.0)}),
         );
     }
+    emit("pageFinished", json!({"id": id, "url": app_url}));
+}
+
+/// Reports a held navigation error (no download came for it), with the
+/// page's end.
+fn flush_held(id: u32) {
+    let held = with_ui(|ui| {
+        let v = ui.views.get_mut(&id)?;
+        let held = v.held.take()?;
+        // SAFETY: stops this view's own timer.
+        let _ = unsafe { KillTimer(Some(v.hwnd), HELD_TIMER) };
+        Some(held)
+    })
+    .flatten();
+    let Some((app_url, status)) = held else {
+        return;
+    };
+    progress::report(Progress::NotLoaded(status));
+    emit(
+        "error",
+        json!({"id": id, "url": app_url, "code": proto::android_error(status),
+               "description": format!("net error {status}")}),
+    );
     emit("pageFinished", json!({"id": id, "url": app_url}));
 }
 

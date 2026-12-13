@@ -854,13 +854,32 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
   as repeated back or forward), DOM storage and database switches, text
   zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
-  (requests are denied), HTTP authentication and SSL error callbacks
-  (WebView2 shows its own), objects returned from JavaScript interface
+  (requests are denied), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
   load from an https origin), a translucent `setBackgroundColor` (shown
   opaque: WebView2 takes only opaque or fully transparent base colors). Proper: implement each on the matching
   WebView2 API (PostWebMessage, CallDevToolsProtocolMethod for find and
   state, ClearBrowsingData). (p6-webview2, ADR 0117)
+- **WebView credentials and certificates** - HTTP authentication,
+  certificate errors and client certificate requests go to the app (ADR
+  0214), with these gaps: `ClientCertRequest.proceed` with the app's own
+  key fails the request (`ERROR_FAILED_SSL_HANDSHAKE`), as WebView2 only
+  presents certificates whose key is in Windows' store; `proceed` with an
+  empty user name and password cancels (WebView2 shows its own dialog for
+  an empty response); a proxy's 407 is reported with the request's host
+  (WebView2 does not tell it from a 401); `CERTIFICATE_IS_INVALID` is
+  reported as `SSL_UNTRUSTED` though WebView2 uses it for other faults
+  too; `getKeyTypes` is null; Digest and NTLM challenges are mapped but
+  only Basic is tested. WebView2 completes a navigation that becomes a
+  download (`CONNECTION_ABORTED`) before it raises `DownloadStarting`, so
+  every aborted main-frame navigation's `onReceivedError` waits up to one
+  second for a download (or the next navigation) before it is reported.
+  Proper: present the app's key through a
+  certificate store of the app's own that WebView2 reads (none exists
+  today) or a TLS client in the provider; read 407 and the precise net
+  error through the DevTools protocol (`Fetch.authRequired`,
+  `Network.loadingFailed`). (crates/andruna-webview/src/ui/auth.rs,
+  java/webkit Authentication.java, ADR 0214)
 - **WebView request interception** - `shouldInterceptRequest`,
   `onLoadResource` and `ServiceWorkerClient` run on WebView2's
   WebResourceRequested with a deferral (p6-webview-intercept). Left:
