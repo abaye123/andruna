@@ -6,7 +6,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.util.Log;
@@ -18,7 +20,9 @@ import android.widget.TextView;
  * binds the counting service, E sends an event to the slow app and then to
  * the service's, B binds the slow app's service, Q asks the service for its
  * process and count, C asks the player for its count and R has it start its
- * service. What comes of it is reported ("proc: client ...").
+ * service. U and W bind the player's BoundService, and let it go 3 s (U) or
+ * 65 s (W), a minute and more, after this activity stopped. What comes of
+ * it is reported ("proc: client ...").
  */
 public class MainActivity extends Activity {
     private static final String SERVICE = "org.andruna.procservice";
@@ -26,6 +30,9 @@ public class MainActivity extends Activity {
     private static final String PLAYER = "org.andruna.procplayer";
 
     private IBinder mService;
+    /** The player's BoundService, bound with the application's context. */
+    private static Connection sBound;
+    private static long sUnbindAfterMs;
 
     private static void report(String what) {
         Log.w("ProcClient", "proc: client " + what);
@@ -37,6 +44,22 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText("Client");
         setContentView(t);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        Connection bound = sBound;
+        if (bound == null) {
+            return;
+        }
+        sBound = null;
+        Context app = getApplicationContext();
+        report("unbinds in " + sUnbindAfterMs);
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            app.unbindService(bound);
+            report("unbound");
+        }, sUnbindAfterMs);
     }
 
     @Override
@@ -94,6 +117,14 @@ public class MainActivity extends Activity {
                 sendBroadcast(to(PLAYER, "EventReceiver")
                         .putExtra("name", code == KeyEvent.KEYCODE_R ? "start" : "count"));
                 return true;
+            case KeyEvent.KEYCODE_U:
+            case KeyEvent.KEYCODE_W: {
+                sUnbindAfterMs = code == KeyEvent.KEYCODE_U ? 3_000 : 65_000;
+                sBound = new Connection("bound");
+                report("bind bound " + getApplicationContext().bindService(
+                        to(PLAYER, "BoundService"), sBound, Context.BIND_AUTO_CREATE));
+                return true;
+            }
             case KeyEvent.KEYCODE_B:
                 report("bind idle " + bindService(to(SLOW, "IdleService"),
                         new Connection("idle"), Context.BIND_AUTO_CREATE));

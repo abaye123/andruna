@@ -60,6 +60,8 @@ public final class ServiceRules {
     static final int TYPE_LOCATION = 8;
     /** {@code Build.VERSION_CODES.UPSIDE_DOWN_CAKE}. */
     private static final int API_34 = 34;
+    /** Build.VERSION_CODES.O, from which background starts are limited. */
+    private static final int API_26 = 26;
 
     /**
      * Whether an app targeting {@code targetSdk} may be in the foreground
@@ -84,6 +86,23 @@ public final class ServiceRules {
         return "Starting FGS with type location callerApp=" + pkg + " targetSDK=" + targetSdk
                 + " requires permissions: all of the permissions allOf=true [" + all + "]"
                 + "  any of the permissions allOf=false [" + coarse + ", " + fine + "] ";
+    }
+
+    /**
+     * Whether {@code startService} of a service that is not started yet is
+     * refused because its app is in the background, as ActivityManagerService's
+     * getAppStartModeLOSP with appServicesRestrictedInBackgroundLOSP decide
+     * it: only for an app that is {@code idle} (its uid was in the background
+     * for BACKGROUND_SETTLE_TIME, a minute), targets API 26 or later, is not
+     * a persistent system app and is not on the power-save allowlist
+     * (DeviceIdleController's, of the system config's
+     * {@code allow-in-power-save} entries and the apps the user exempted).
+     * An older app is let through: its RUN_IN_BACKGROUND app op is allowed
+     * by default.
+     */
+    static boolean backgroundStartRefused(int targetSdk, boolean idle, boolean persistent,
+            boolean onPowerSaveAllowlist) {
+        return idle && !persistent && !onPowerSaveAllowlist && targetSdk >= API_26;
     }
 
     /** The message of the SecurityException Android throws for {@code a}. */

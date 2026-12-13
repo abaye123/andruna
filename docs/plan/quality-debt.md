@@ -1022,8 +1022,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   35). Two cases are more open than a device's: an app in
   its first background minute may start the services of another app that is
   idle, and a service started through a pending intent is not checked.
-  Proper: ServiceRules with the caller's state for each of them.
-  (AppServices, ActivityManagerService.refusedInBackground)
+  The system packages on the power-save allowlist (microG, ADR 0218) may
+  start services from the background, as on Android, but their started
+  services still stop after their minute in the background, which Android
+  does not do for such apps (kept so that sysd still ends when no app is
+  used, ADR 0132). Proper: ServiceRules with the caller's state for each of
+  them, and the allowlist's apps left running once sysd's idle exit does
+  not count a system package's background service.
+  (AppServices, ActivityManagerService.refusedInBackground, stopIdleServices)
+- **Two power-save allowlists** - `deviceidle` answers every app as exempt
+  from battery optimizations (`isIgnoringBatteryOptimizations` true, ADR
+  0125), but the background start rule exempts only Andruna's system
+  packages (ADR 0218); on Android both read one list. An app that checks the
+  exemption and then starts a service after a minute in the background is
+  refused. Proper: one list, either every app (and no background start
+  limit) or the system packages and the apps the user exempts (and the
+  request for the exemption answered). Maintainer decision.
+  (DeviceIdleControllerService, Packages.onSystemPowerSaveAllowlist)
 - **A visible window without the focus counts as the top one** - its
   process is ranked TOP instead of one step lower; neither is ever ended.
   Proper: the focused window from sysd's `window-state`.

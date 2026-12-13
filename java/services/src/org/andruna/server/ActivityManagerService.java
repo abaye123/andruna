@@ -482,7 +482,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 + (ProcessRanking.cached(state) ? "cached" : "used") + " " + state);
     }
 
-    /** The app of {@code pid} is idle: from API 26 on its started services stop. */
+    /**
+     * The app of {@code pid} is idle: from API 26 on its started services
+     * stop, as ActiveServices.stopInBackgroundLocked, but also for the apps on
+     * the power-save allowlist, which Android leaves running: see the debt
+     * "Background start rules, the rest".
+     */
     private void stopIdleServices(int pid) {
         ProcessRecord p = procOf(pid);
         if (p != null && mAppServices != null
@@ -1194,23 +1199,35 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     /**
-     * Whether {@code startService} of {@code cn} is refused: its app
-     * targets API 26 or later and is idle, as ActivityManagerService's
-     * getAppStartMode. A service that is started already gets its intent.
-     * A caller that is not idle itself starts what it wants, also in
-     * another app, where a device may refuse it.
+     * Whether {@code startService} of {@code cn} is refused because its app
+     * is in the background, as ActivityManagerService's getAppStartMode
+     * ({@link ServiceRules#backgroundStartRefused}): its app is idle,
+     * targets API 26 or later, is not persistent and not on the system's
+     * power-save allowlist (ADR 0218). A service that is started already
+     * gets its intent. A caller that is not idle itself starts what it
+     * wants, also in another app, where a device may refuse it.
      */
     private boolean refusedInBackground(ComponentName cn, int callingPid) {
         String pkg = cn.getPackageName();
         if (mPackages.serviceInfo(cn, 0) == null || mAppServices == null
-                || mAppServices.started(cn) || targetSdk(pkg) < Build.VERSION_CODES.O) {
+                || mAppServices.started(cn)) {
             return false;
         }
         if (!mStates.idle(callingPid)) {
             return false;
         }
         ProcessRecord p = process(pkg);
-        return p == null || (mStates.idle(p.pid) && !mBroadcasts.mayStartServices(pkg));
+        boolean idle = p == null
+                || (mStates.idle(p.pid) && !mBroadcasts.mayStartServices(pkg));
+        ApplicationInfo ai = mPackages.applicationInfo(pkg, 0);
+        return ServiceRules.backgroundStartRefused(ai != null ? ai.targetSdkVersion : 0, idle,
+                persistent(ai), mPackages.onSystemPowerSaveAllowlist(pkg));
+    }
+
+    /** PackageManagerInternal.isPackagePersistent: a persistent system app. */
+    private static boolean persistent(ApplicationInfo ai) {
+        return ai != null && (ai.flags & ApplicationInfo.FLAG_PERSISTENT) != 0
+                && (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
     }
 
     /** As Android ends an app that promised a foreground service and did not show it. */

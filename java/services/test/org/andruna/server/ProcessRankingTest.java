@@ -155,6 +155,50 @@ public final class ProcessRankingTest {
         same(r.idle(1), false, "the user hears it");
     }
 
+    /**
+     * The service of an app bound by another app in the foreground: when
+     * the client leaves and lets go, the service's app is not idle for a
+     * minute, and a start of another of its services is not refused then
+     * (ServiceRules.backgroundStartRefused). After the minute it is, unless
+     * the app is on the power-save allowlist or persistent.
+     */
+    private static void backgroundStarts() {
+        ProcessRanking r = new ProcessRanking();
+        Map<Integer, ProcessRanking.Facts> m = new HashMap<>();
+        m.put(1, facts(f -> {
+            f.activities = ProcessRanking.TOP;
+            f.window = true;
+        }));
+        m.put(2, facts(f -> f.clients.add(new ProcessRanking.Client(1, false))));
+        r.update(m, 0);
+        same(r.state(2), ProcessRanking.BOUND_TOP, "bound by the top app");
+        same(r.idle(2), false, "bound by the top app");
+        // The client's window closes; it is cached and still bound.
+        m.get(1).activities = -1;
+        m.get(1).window = false;
+        r.update(m, 1000);
+        same(r.state(2), ProcessRanking.CACHED_EMPTY, "bound by a cached app");
+        // It lets go a few seconds later.
+        m.get(2).clients.clear();
+        r.update(m, 4000);
+        same(ServiceRules.backgroundStartRefused(36, r.idle(2), false, false), false,
+                "a start within the minute");
+        r.update(m, 60_999);
+        same(ServiceRules.backgroundStartRefused(36, r.idle(2), false, false), false,
+                "a start at the end of the minute");
+        r.update(m, 61_000);
+        same(ServiceRules.backgroundStartRefused(36, r.idle(2), false, false), true,
+                "a start after the minute");
+        same(ServiceRules.backgroundStartRefused(36, r.idle(2), false, true), false,
+                "on the power-save allowlist");
+        same(ServiceRules.backgroundStartRefused(36, r.idle(2), true, false), false,
+                "persistent");
+        same(ServiceRules.backgroundStartRefused(25, r.idle(2), false, false), false,
+                "targets API 25");
+        same(ServiceRules.backgroundStartRefused(26, r.idle(3), false, false), true,
+                "an app that does not run");
+    }
+
     private static void memory() {
         ProcessRanking r = new ProcessRanking();
         Map<Integer, ProcessRanking.Facts> m = new HashMap<>();
@@ -196,6 +240,7 @@ public final class ProcessRankingTest {
         states();
         limits();
         idle();
+        backgroundStarts();
         memory();
         System.out.println("ProcessRankingTest: ok");
     }

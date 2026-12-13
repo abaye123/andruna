@@ -473,6 +473,18 @@ public final class Packages {
                 : android.content.pm.SigningDetails.UNKNOWN;
     }
 
+    /**
+     * Whether {@code name} is on the system's power-save allowlist, as the
+     * {@code allow-in-power-save} entries of a device's system config put
+     * the services it ships there (ADR 0218): Andruna's system packages,
+     * microG's Google Play services and Companion (ADR 0178), known by
+     * microG's certificate as for its signature (ADR 0179). A package of
+     * those names signed by another key is not.
+     */
+    boolean onSystemPowerSaveAllowlist(String name) {
+        return MicrogSignature.applies(name, mControl.signers(name));
+    }
+
     /** Google's public certificate in {@code pi}, as {@code flags} ask for it. */
     private static void signAsGoogle(PackageInfo pi, int flags) {
         android.content.pm.Signature sig =

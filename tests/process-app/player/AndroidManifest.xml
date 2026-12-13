@@ -13,6 +13,8 @@
         </activity>
         <service android:name=".PlayerService" android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <service android:name=".HelperService" android:exported="false" />
+        <service android:name=".BoundService" android:exported="true" />
         <receiver android:name=".EventReceiver" android:exported="true" />
     </application>
 </manifest>

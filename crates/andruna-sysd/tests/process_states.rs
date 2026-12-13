@@ -239,3 +239,49 @@ fn processes_are_kept_and_ended(owner: &str) {
     let crash = log.iter().find(|l| l.contains("event=app_crashed"));
     assert!(crash.is_none(), "{crash:?}");
 }
+
+/// The issue of an app that let go of another app's service after it left
+/// the foreground, and whose service then starts a service of its own app
+/// from `onDestroy`: allowed within the minute after the service's app went
+/// to the background (BACKGROUND_SETTLE_TIME), refused after it, as on
+/// Android (ADR 0218).
+#[test]
+fn a_start_from_on_destroy_after_the_client_left() {
+    let apks = [
+        apk(r"process-app\process-client.apk"),
+        apk(r"process-app\process-player.apk"),
+    ];
+    let Some(env) = Env::new("background-grace", "app", &apks, "proc: ") else {
+        return;
+    };
+    for (key, after, said) in [
+        (keycode::U, "3000", "player bound destroyed start allowed"),
+        (
+            keycode::W,
+            "65000",
+            "player bound destroyed start refused BackgroundServiceStartNotAllowedException",
+        ),
+    ] {
+        let from = env.reports().len();
+        let (client, _) = env.open(CLIENT);
+        env.focus(client);
+        env.wait_for(from, "client focus true", STEP);
+        env.key(client, key);
+        env.wait_for(from, "client bind bound true", STEP);
+        env.wait_for(from, "client connected bound", STEP);
+        env.wait_for(from, "player bound created", STEP);
+        // The client leaves the foreground, and lets go later.
+        close(&env, client);
+        env.wait_for(from, &format!("client unbinds in {after}"), STEP);
+        let limit = STEP + Duration::from_millis(after.parse().unwrap());
+        env.wait_for(from, "client unbound", limit);
+        let (got, _) = env.wait_for(from, "player bound destroyed ", STEP);
+        assert_eq!(got, said, "unbound after {after} ms");
+        if key == keycode::U {
+            env.wait_for(from, "player helper started", STEP);
+        }
+    }
+    let log = env.log_lines();
+    let crash = log.iter().find(|l| l.contains("event=app_crashed"));
+    assert!(crash.is_none(), "{crash:?}");
+}

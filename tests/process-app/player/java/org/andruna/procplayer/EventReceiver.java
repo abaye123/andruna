@@ -6,7 +6,7 @@ import android.content.Intent;
 
 /**
  * Reports the service's count and the process's importance, or tries to
- * start the service as one in the background.
+ * start a service as an app in the background.
  */
 public class EventReceiver extends BroadcastReceiver {
     @Override
@@ -15,11 +15,6 @@ public class EventReceiver extends BroadcastReceiver {
             App.report("count " + PlayerService.sCount + " importance " + App.importance());
             return;
         }
-        try {
-            c.startService(new Intent(c, PlayerService.class));
-            App.report("start allowed");
-        } catch (IllegalStateException e) {
-            App.report("start refused " + e.getClass().getSimpleName());
-        }
+        App.report(App.startHelper(c));
     }
 }
