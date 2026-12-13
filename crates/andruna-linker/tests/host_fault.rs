@@ -53,6 +53,7 @@ fn a_host_fault_is_reported_and_ends_the_process_by_its_signal() {
     assert!(err.contains("process terminated by signal 11"), "{err}");
 }
 
+#[cfg(target_arch = "x86_64")]
 const STRAY_CHILD: &str = "ANDRUNA_TEST_STRAY_FAULT_CHILD";
 
 /// Code in memory of its own, as ART's JIT makes it (or garbage a call
