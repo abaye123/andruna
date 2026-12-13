@@ -830,6 +830,7 @@ fn mdns_port_beside_windows_responder() {
     let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into());
     let q = mdns_query(&format!("{host}.local"));
     let sent = sendto(fd, &q, &v4([224, 0, 0, 251], 5353));
+    use std::io::Write as _;
     let (mut own, mut answer, mut others) = (false, false, 0);
     let needle = host.to_ascii_lowercase().into_bytes();
     let end = Instant::now() + Duration::from_secs(3);
@@ -846,13 +847,16 @@ fn mdns_port_beside_windows_responder() {
                 && lower.windows(needle.len()).any(|w| w == needle.as_slice())
             {
                 answer = true;
-                println!("mdns-probe: answer from {from}");
+                let _ = writeln!(std::io::stderr(), "mdns-probe: answer from {from}");
             } else {
                 others += 1;
             }
         }
     }
-    println!(
+    // Straight to stderr, past the test harness's capture: CI's log keeps
+    // the measurement of a passing run.
+    let _ = writeln!(
+        std::io::stderr(),
         "mdns-probe: reuseaddr={reuse:?} bind={bound:?} join={joined:?} send={sent:?} \
          own_query={own} responder_answer={answer} other_packets={others}"
     );
