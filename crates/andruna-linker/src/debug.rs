@@ -298,7 +298,7 @@ pub fn install_handler() {
                 abort_report(sig);
             } else {
                 // SAFETY: lx passes the live records of the fault.
-                unsafe { crash_report(info) }
+                unsafe { fatal_fault_report(info) }
             }
         });
         andruna_lx::fd_history::set_stack_hook(|| {
@@ -376,9 +376,9 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 ///
 /// `info` is null or the exception records Windows passed to a vectored
 /// handler, still live.
-unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) {
+unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) -> bool {
     if info.is_null() {
-        return;
+        return false;
     }
     // SAFETY: valid records (contract).
     let (rec, ctx) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
@@ -418,11 +418,81 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) {
         }
         write_frames(&mut e, &stack::walk(stack::Regs::of(ctx)));
         write_memory(&mut e);
+        true
     } else if fatal && tracing() {
         // A fault in host code (ANDRUNA_TRACE): the guest frames above it
         // are still worth seeing.
         host_fault_report(rec, ctx);
+        true
+    } else {
+        false
     }
+}
+
+/// The report of a fault whose signal ends the process (lx's fatal hook):
+/// [`crash_report`], and when the faulting instruction is in no object
+/// it knows, the report of such a fault ([`stray_fault_report`]), which
+/// said nothing before (issue 94: a SIGSEGV with no frame at all).
+///
+/// # Safety
+///
+/// As for [`crash_report`].
+unsafe fn fatal_fault_report(info: *mut EXCEPTION_POINTERS) {
+    // SAFETY: forwarded from this function's contract.
+    if unsafe { crash_report(info) }
+        || info.is_null()
+        || std::env::var_os("ANDRUNA_NO_CRASH_REPORT").is_some()
+    {
+        return;
+    }
+    // SAFETY: valid records (contract).
+    let (rec, ctx) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
+    stray_fault_report(rec, ctx);
+}
+
+/// A fault at an instruction outside every guest object and host image:
+/// code the app generated (ART's JIT), or a call through a bad or freed
+/// function pointer. Where it was, the address accessed and the frames the
+/// stack still has (the walk takes the return address of a call to an
+/// address that is no code).
+fn stray_fault_report(
+    rec: &windows::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+    ctx: &windows::Win32::System::Diagnostics::Debug::CONTEXT,
+) {
+    let regs = stack::Regs::of(ctx);
+    let pc = regs.pc;
+    let code = rec.ExceptionCode.0 as u32;
+    let mut e = std::io::stderr().lock();
+    let _ = writeln!(
+        e,
+        "[andruna-linker] fault {code:#x} at {pc:#x} outside every loaded object (generated \
+         code, or a call through a bad pointer) on thread {}",
+        thread()
+    );
+    if code == 0xC000_0005 && rec.NumberParameters >= 2 {
+        let _ = writeln!(
+            e,
+            "[andruna-linker]   {} address {:#x}",
+            match rec.ExceptionInformation[0] {
+                1 => "write to",
+                8 => "execute at",
+                _ => "read from",
+            },
+            rec.ExceptionInformation[1]
+        );
+    }
+    let frames = stack::walk(regs);
+    write_frames(&mut e, &frames);
+    if frames.len() < 2
+        && let Some(caller) = stack::walk_from_caller(&regs)
+    {
+        let _ = writeln!(
+            e,
+            "[andruna-linker]   if it faulted at its first instruction, it was called from:"
+        );
+        write_frames(&mut e, &caller);
+    }
+    write_memory(&mut e);
 }
 
 /// The report of a fault in host code: where (image and offset), the

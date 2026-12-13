@@ -153,6 +153,24 @@ pub fn walk(mut regs: Regs) -> Vec<u64> {
     out
 }
 
+/// The frames from the caller of a function that faulted at its first
+/// instruction, as a call through a bad pointer into memory that happens
+/// to be executable does: the return address is at the top of the stack
+/// (x86-64) or in the link register (arm64). `None` when that is no code.
+pub fn walk_from_caller(regs: &Regs) -> Option<Vec<u64>> {
+    let mut n = *regs;
+    #[cfg(target_arch = "x86_64")]
+    {
+        n.pc = read_u64(regs.r[SP])?;
+        n.r[SP] += 8;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        n.pc = regs.r[RA];
+    }
+    is_code(n.pc).then(|| walk(n))
+}
+
 fn step(regs: &Regs, first: bool) -> Option<Regs> {
     // A return address is after the call, which may be the last
     // instruction of its function.

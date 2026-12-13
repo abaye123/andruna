@@ -8,7 +8,8 @@
 //! and sees its metadata. Also: the boot class path loaded by path (a
 //! read-only file of the system), the permission metadata a permission
 //! screen shows (framework-res's and the app's own declarations), and a
-//! launch by package, which opens the app's MAIN/INFO activity first.
+//! launch by package, which opens the app's MAIN/INFO activity first. And
+//! the system's libraries by path at `/system/lib64` (ADR 0219).
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -178,6 +179,12 @@ fn media_apps_get_what_they_ask_at_start() {
         // The boot class path is the system's: readable, not writable, so
         // ART loads it by path for an app of target 36.
         "bootpath /apex/com.android.art/javalib/core-oj.jar readable true writable false loader true",
+        // The system's libraries at their Android path (ADR 0219).
+        concat!(
+            "systemlibs libc.so true libdl.so true libm.so true liblog.so true",
+            " libz.so true libandroid.so true libjnigraphics.so true libEGL.so true",
+            " libGLESv2.so true dir true"
+        ),
         // Permission metadata from framework-res and the app's manifest.
         "permission camera android label true description true dangerous true group android.permission-group.UNDEFINED",
         "permission group android label true icon true all true own true",
