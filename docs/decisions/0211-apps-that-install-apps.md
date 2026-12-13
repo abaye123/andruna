@@ -35,7 +35,8 @@ chose.
    "Cancel"; closing it is "Cancel".
 3. **"Install unknown apps" is a special app access** (ADR 0203):
    `REQUEST_INSTALL_PACKAGES` with the app op
-   `android:request_install_packages`. An app must request the permission;
+   `android:request_install_packages`. An app must request the permission
+   (an app below API 26 need not, see Q2);
    the first install it asks for opens sysd's access dialog before the
    confirmation, and `ACTION_MANAGE_UNKNOWN_APP_SOURCES` opens the same
    dialog. The manager's page of the app has the switch.
@@ -69,8 +70,7 @@ chose.
 - Q2. Apps below API 26 that do not request `REQUEST_INSTALL_PACKAGES`
   get the same "install unknown apps" grant dialog, as Android before 8
   asked through its global "unknown sources" setting. They are not
-  refused. (Built after this change; until then they are refused, see
-  quality-debt.md.)
+  refused.
 - Q3. `org.andruna.packageinstaller` is visible to apps.
 - Q4. At most 4 GiB and 64 files per session, 8 open sessions per app.
 - Q5. "Installed, Open" comes later.

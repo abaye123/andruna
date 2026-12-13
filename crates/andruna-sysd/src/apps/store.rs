@@ -196,6 +196,8 @@ pub struct RuntimeInfo {
     pub refused: Vec<String>,
     /// Whether it gets runtime permissions only from the user (API 23+).
     pub asks_at_runtime: bool,
+    /// The API level it targets.
+    pub target_sdk: u32,
     pub state: RuntimeState,
 }
 
@@ -538,6 +540,7 @@ impl PackageStore for DatabaseStore {
         let r = self.db.get(package)?;
         Some(RuntimeInfo {
             asks_at_runtime: andruna_pkg::permissions::asks_at_runtime(&r),
+            target_sdk: r.target_sdk,
             requested: r.permissions,
             refused: self.db.refused(package),
             state: r.runtime,

@@ -2,7 +2,9 @@
 with tests/headless-activity/build.py's tools: target-1.apk, target-2.apk
 and target-3.apk (org.andruna.installtarget, version codes 1 to 3, one
 signing key), and requester.apk (org.andruna.installs), which carries the
-three as assets and asks Andruna to install them. The APKs are committed so
+three as assets and asks Andruna to install them; old-requester.apk
+(org.andruna.oldinstalls) is the same code for API 25 without
+REQUEST_INSTALL_PACKAGES, as apps written before Android 8. The APKs are committed so
 the test needs no SDK; rerun this script only to change the apps.
 
 usage: python tests/install-requests-app/build.py
@@ -30,16 +32,18 @@ def headless():
     return b
 
 
-def build(b, src, out, version_code, ks, work, assets=()):
+def build(b, src, out, version_code, ks, work, assets=(), manifest=None, target_sdk=36):
     """Builds `out` from `src` with `version_code`, signed with `ks`;
-    `assets` lists (name, file) pairs stored uncompressed below assets/."""
+    `assets` lists (name, file) pairs stored uncompressed below assets/;
+    `manifest` replaces src/AndroidManifest.xml."""
     tools, android_jar = b.sdk()
     tool = lambda name: os.path.join(tools, name)
     w = tempfile.mkdtemp(prefix="apk-", dir=work)
     linked = os.path.join(w, "linked.apk")
     b.run(tool("aapt2.exe"), "link", "-o", linked, "-I", android_jar,
-          "--manifest", os.path.join(src, "AndroidManifest.xml"),
-          "--min-sdk-version", "26", "--target-sdk-version", "36",
+          "--manifest", manifest or os.path.join(src, "AndroidManifest.xml"),
+          "--min-sdk-version", str(min(26, target_sdk)),
+          "--target-sdk-version", str(target_sdk),
           "--version-code", str(version_code), "--version-name", f"{version_code}.0")
     classes = os.path.join(w, "classes")
     java = glob.glob(os.path.join(src, "java", "**", "*.java"), recursive=True)
@@ -51,7 +55,7 @@ def build(b, src, out, version_code, ks, work, assets=()):
           "--output", dex_out, *class_files)
     with zipfile.ZipFile(linked, "a", zipfile.ZIP_DEFLATED) as z:
         z.write(os.path.join(dex_out, "classes.dex"), "classes.dex")
-        source = apk_sources.describe(src)
+        source = apk_sources.describe(os.path.dirname(manifest) if manifest else src)
         if source:
             z.writestr(apk_sources.ENTRY, source)
         for name, path in assets:
@@ -85,6 +89,10 @@ def main():
             targets.append((f"target-{code}.apk", out))
         build(b, os.path.join(HERE, "requester"), os.path.join(HERE, "requester.apk"), 1, ks,
               work, targets)
+        build(b, os.path.join(HERE, "requester"), os.path.join(HERE, "old-requester.apk"), 1,
+              ks, work, targets,
+              manifest=os.path.join(HERE, "old-requester", "AndroidManifest.xml"),
+              target_sdk=25)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -1267,8 +1267,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   multi-package and staged sessions and `transfer`, an APK at an address of
   one of the system's own providers (`INSTALL_FAILED_INVALID_URI`; an app's
   own or exported provider works), `file://` addresses of apps below API 24
-  (refused), apps below API 26 that do not request
-  `REQUEST_INSTALL_PACKAGES` (refused, Android allows them), sessions
+  (refused), sessions
   across a restart of the system server (sysd deletes their files at its
   start), the session size limit checked at commit rather than while
   writing, a progress or "installed, open" window, the start of an install

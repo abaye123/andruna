@@ -113,6 +113,19 @@ pub const WRITE_SETTINGS: &str = "android.permission.WRITE_SETTINGS";
 /// "Install unknown apps": asking to install other apps (ADR 0211).
 pub const REQUEST_INSTALL_PACKAGES: &str = "android.permission.REQUEST_INSTALL_PACKAGES";
 
+/// The API level from which an app must request [`REQUEST_INSTALL_PACKAGES`]
+/// to install apps (Android 8). Older apps are asked for the access as if
+/// they requested it, as Android asked them through its global "unknown
+/// sources" setting (ADR 0211).
+pub const INSTALL_PACKAGES_REQUESTED_FROM: u32 = 26;
+
+/// Whether an app targeting `target_sdk` that requests `requested` may be
+/// asked for the special app access `name`.
+pub fn requests_access(requested: &[String], target_sdk: u32, name: &str) -> bool {
+    requested.iter().any(|p| p == name)
+        || (name == REQUEST_INSTALL_PACKAGES && target_sdk < INSTALL_PACKAGES_REQUESTED_FROM)
+}
+
 /// A special app access: a permission whose protection level is
 /// `signature|appop`, so an app that requests it does not hold it, and
 /// what it guards follows an app op the user allows on a settings page

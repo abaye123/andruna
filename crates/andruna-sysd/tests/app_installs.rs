@@ -7,7 +7,9 @@
 //! older version (refused before anyone is asked), ACTION_VIEW of an APK
 //! the user cancels, and ACTION_DELETE. Each confirmation is answered here
 //! as the manager answers it; the store and the app's results say what
-//! happened.
+//! happened. org.andruna.oldinstalls is the same app for API 25 without
+//! REQUEST_INSTALL_PACKAGES: it is asked the same, as Android before 8
+//! asked such apps through its "unknown sources" setting.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -23,16 +25,15 @@ use andruna_sysd::app_installs::{AppInstalls, SupervisorHost};
 mod common;
 use common::app_world::World;
 
-const PACKAGE: &str = "org.andruna.installs";
 const TARGET: &str = "org.andruna.installtarget";
 
-/// The next dialog for `PACKAGE`; it is reported shown.
-fn next_dialog(sup: &Supervisor) -> (u64, DialogBody) {
+/// The next dialog for `package`; it is reported shown.
+fn next_dialog(sup: &Supervisor, package: &str) -> (u64, DialogBody) {
     let me = std::process::id();
     let t = Instant::now();
     loop {
         if let (_, Some(c)) = sup.dialogs().wait(me, Duration::from_millis(500)) {
-            assert_eq!(c.package, PACKAGE, "{:?}", c.body);
+            assert_eq!(c.package, package, "{:?}", c.body);
             sup.dialogs().shown(me, c.id).unwrap();
             return (c.id, c.body);
         }
@@ -46,8 +47,8 @@ fn finish(sup: &Supervisor, id: u64, with: u16) {
 
 /// Answers the install question, which must be for `version` of the target
 /// (an update from `from`, 0 for none).
-fn answer_install(sup: &Supervisor, version: u64, from: u64, with: u16) {
-    let (id, body) = next_dialog(sup);
+fn answer_install(sup: &Supervisor, package: &str, version: u64, from: u64, with: u16) {
+    let (id, body) = next_dialog(sup, package);
     let DialogBody::Install(d) = &body else {
         panic!("not an install question: {body:?}");
     };
@@ -67,10 +68,26 @@ fn answer_install(sup: &Supervisor, version: u64, from: u64, with: u16) {
 
 #[test]
 fn an_app_installs_updates_and_uninstalls_another() {
-    let Some(world) = World::new("app-installs") else {
+    run("app-installs", "requester.apk", "org.andruna.installs");
+}
+
+#[test]
+fn an_app_older_than_android_8_is_asked_for_the_same_access() {
+    run(
+        "app-installs-old",
+        "old-requester.apk",
+        "org.andruna.oldinstalls",
+    );
+}
+
+fn run(name: &str, apk: &str, package: &str) {
+    let Some(world) = World::new(name) else {
         return;
     };
-    assert_eq!(world.install("install-requests-app/requester.apk"), PACKAGE);
+    assert_eq!(
+        world.install(&format!("install-requests-app/{apk}")),
+        package
+    );
     let supervisor = world.supervisor();
     supervisor.set_app_installs(Arc::new(AppInstalls::new(
         world.root.join("system").join("app-installs"),
@@ -83,21 +100,21 @@ fn an_app_installs_updates_and_uninstalls_another() {
         }),
     )));
 
-    supervisor.start(PACKAGE).expect("start");
+    supervisor.start(package).expect("start");
     // 1. The intent: first the access to install apps, then the install.
-    let (id, body) = next_dialog(&supervisor);
+    let (id, body) = next_dialog(&supervisor, package);
     let DialogBody::Permission(p) = &body else {
         panic!("not the access question: {body:?}");
     };
     assert_eq!(p.group, REQUEST_INSTALL_PACKAGES);
     finish(&supervisor, id, choice::ALLOW);
-    answer_install(&supervisor, 2, 0, choice::INSTALL);
+    answer_install(&supervisor, package, 2, 0, choice::INSTALL);
     // 2. The session's update.
-    answer_install(&supervisor, 3, 2, choice::INSTALL);
+    answer_install(&supervisor, package, 3, 2, choice::INSTALL);
     // 3. The downgrade asks nobody; 4. the user cancels ACTION_VIEW.
-    answer_install(&supervisor, 3, 3, choice::DISMISSED);
+    answer_install(&supervisor, package, 3, 3, choice::DISMISSED);
     // 5. The uninstall.
-    let (id, body) = next_dialog(&supervisor);
+    let (id, body) = next_dialog(&supervisor, package);
     let DialogBody::Uninstall(u) = &body else {
         panic!("not an uninstall question: {body:?}");
     };
@@ -105,14 +122,15 @@ fn an_app_installs_updates_and_uninstalls_another() {
     assert_eq!(u.label, "Install target");
     finish(&supervisor, id, choice::UNINSTALL);
 
-    let all = world.wait_ready(PACKAGE, "installs", 0);
+    let all = world.wait_ready(package, "installs", 0);
+    let installer = format!("can=true installer={package}");
     eprintln!("{all:#?}");
     for want in [
         "start can=false -1",
         "resolves true",
         // RESULT_OK with INSTALL_SUCCEEDED; the installer of record.
         "result 1 -1 1 2",
-        "can=true installer=org.andruna.installs",
+        installer.as_str(),
         "names base.apk mine=1",
         "pending true true",
         // STATUS_SUCCESS.

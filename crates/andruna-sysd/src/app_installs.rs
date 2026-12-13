@@ -10,7 +10,8 @@
 //! the app names outside that directory is ever read.
 //!
 //! [`AppInstalls::commit`] then
-//! 1. checks that the app requests `REQUEST_INSTALL_PACKAGES` and that the
+//! 1. checks that the app requests `REQUEST_INSTALL_PACKAGES` (an app below
+//!    API 26 need not, as on Android before 8) and that the
 //!    user allows it to install apps (the special app access of ADR 0203,
 //!    asked in sysd's dialog when not yet allowed);
 //! 2. verifies the staged APKs with andruna-pkg as a manager install does,
@@ -309,11 +310,13 @@ impl AppInstalls {
                 format!("{} is not installed", caller.package),
             );
         };
-        if !requester
-            .permissions
-            .iter()
-            .any(|p| p == REQUEST_INSTALL_PACKAGES)
-        {
+        // An app below API 26 never had to request it: it is asked for the
+        // access as Android asked it for "unknown sources" (ADR 0211).
+        if !andruna_pkg::permissions::requests_access(
+            &requester.permissions,
+            requester.target_sdk,
+            REQUEST_INSTALL_PACKAGES,
+        ) {
             return result(
                 status::ABORTED,
                 "",
