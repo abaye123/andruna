@@ -223,13 +223,27 @@ FunctionEnd
 ; Ends Andruna processes of this user that run from the install folder (the
 ; manager, sysd and the apps it started), so their files can be replaced or
 ; removed. Processes of other users are not touched.
-; The installer is a 32-bit program, so $SYSDIR is SysWOW64 and this
+; SYSD is an andruna-sysd.exe that knows --stop-folder: the one being
+; installed (in $Target) or the installed one in the uninstaller. It is a
+; signed program of the product, so a policy that blocks PowerShell scripts
+; does not stop it.
+; Only when there is no such sysd (a folder an interrupted installation
+; left, or a version from before --stop-folder) PowerShell is the fallback:
+; a single command, which a script execution policy does not block. The
+; installer is a 32-bit program, so $SYSDIR is SysWOW64 and this
 ; PowerShell is 32-bit: Get-Process gives it no path for 64-bit processes,
 ; so the processes are found by their executable path through CIM
 ; (Win32_Process), which works from either.
-!macro StopAndruna
-  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like \"$INSTDIR\*\" } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
-  Pop $0
+!macro StopAndruna SYSD
+  StrCpy $0 "none"
+  ${If} ${FileExists} "${SYSD}"
+    nsExec::Exec '"${SYSD}" --stop-folder "$INSTDIR"'
+    Pop $0
+  ${EndIf}
+  ${If} $0 != 0
+    nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like \"$INSTDIR\*\" } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
+    Pop $0
+  ${EndIf}
 !macroend
 
 ; Registers the package file types: the ProgID opens the manager's install
@@ -268,7 +282,7 @@ Section "Andruna"
     RMDir /r "$INSTDIR.new"
     RMDir /r "$INSTDIR.old"
   ${Else}
-    !insertmacro StopAndruna
+    !insertmacro StopAndruna "$INSTDIR\andruna-sysd.exe"
     RMDir /r "$INSTDIR\art"
     RMDir /r "$INSTDIR\system"
   ${EndIf}
@@ -293,8 +307,6 @@ Section "Andruna"
     !endif
   ${EndIf}
 
-  ; Run by the uninstaller before it removes this folder.
-  File "uninstall-cleanup.ps1"
   WriteUninstaller "$Target\${UNINSTALLER}"
 
   ; A folder that is a program's current one cannot be renamed.
@@ -318,7 +330,8 @@ Section "Andruna"
       ; Looking for processes takes seconds on a busy PC, so not every time.
       ${If} $1 == 0
       ${OrIf} $1 == 5
-        !insertmacro StopAndruna
+        ; The sysd being installed: the installed one may be older.
+        !insertmacro StopAndruna "$Target\andruna-sysd.exe"
       ${EndIf}
       ClearErrors
       Rename "$INSTDIR" "$INSTDIR.old"
@@ -413,7 +426,7 @@ Var RemoveData
 
 Section "Uninstall"
   SetShellVarContext current
-  !insertmacro StopAndruna
+  !insertmacro StopAndruna "$INSTDIR\andruna-sysd.exe"
 
   ; Installed Android apps, their data and the keystore live in
   ; %LOCALAPPDATA%\Andruna (P-4). They are kept unless the user asks to
@@ -437,9 +450,11 @@ Section "Uninstall"
   ; (ADR 0027) start andruna-launch.exe from this folder; without it they
   ; would be broken, so they go with it (the apps' files and data stay
   ; unless the user removes them below). The manager's notification
-  ; registration, which --unregister leaves, goes too.
-  ${If} ${FileExists} "$INSTDIR\uninstall-cleanup.ps1"
-    nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\uninstall-cleanup.ps1" -InstallDir "$INSTDIR"'
+  ; registration, which --unregister leaves, goes too. sysd does this, not a
+  ; PowerShell script, which a policy on a managed PC may block
+  ; (crates/andruna-sysd/src/uninstall.rs).
+  ${If} ${FileExists} "$INSTDIR\andruna-sysd.exe"
+    nsExec::ExecToLog '"$INSTDIR\andruna-sysd.exe" --remove-registrations "$INSTDIR"'
     Pop $0
   ${EndIf}
   ; With the data go the keys the keystore holds for the apps in the TPM
@@ -449,7 +464,7 @@ Section "Uninstall"
   ; opens the keystore); stopping again covers one started meanwhile.
   ${If} $RemoveData == 1
   ${AndIf} ${FileExists} "$INSTDIR\andruna-sysd.exe"
-    !insertmacro StopAndruna
+    !insertmacro StopAndruna "$INSTDIR\andruna-sysd.exe"
     nsExec::ExecToLog '"$INSTDIR\andruna-sysd.exe" --remove-keystore-keys'
     Pop $0
     ; The AppContainer profiles of the apps live in the registry and in

@@ -80,6 +80,7 @@ pub mod server;
 pub mod state_file;
 pub mod supervisor;
 mod sys;
+pub mod uninstall;
 pub mod uri;
 pub mod wifi;
 pub mod wm;
@@ -191,6 +192,12 @@ pub enum Mode {
     ReconcileProfiles {
         root: Option<PathBuf>,
     },
+    /// Ends this user's processes whose executable is in the folder (the
+    /// installer's and uninstaller's step; [`uninstall::stop_processes_in`]).
+    StopFolder(PathBuf),
+    /// Removes the registrations that point into the install folder (the
+    /// uninstaller's step; [`uninstall::remove_registrations`]).
+    RemoveRegistrations(PathBuf),
 }
 
 #[derive(Debug)]
@@ -222,7 +229,9 @@ usage: andruna-sysd [--instance <name>] [--root <dir>] [--idle-timeout-ms <n>] [
        andruna-sysd --prepare-runtime [--root <dir>]
        andruna-sysd --remove-keystore-keys
        andruna-sysd --remove-profiles [--root <dir>]
-       andruna-sysd --reconcile-profiles [--root <dir>]";
+       andruna-sysd --reconcile-profiles [--root <dir>]
+       andruna-sysd --stop-folder <install dir>
+       andruna-sysd --remove-registrations <install dir>";
 
 /// Parses the command line (without the program name).
 pub fn parse_args(args: &[String]) -> Result<Mode, String> {
@@ -290,6 +299,20 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
                     return Err("--remove-keystore-keys takes no other argument".into());
                 }
                 return Ok(Mode::RemoveKeystoreKeys);
+            }
+            "--stop-folder" | "--remove-registrations" => {
+                if args.len() != 2 {
+                    return Err(format!("{a} takes only the install folder"));
+                }
+                let dir = PathBuf::from(value()?);
+                if !dir.is_absolute() {
+                    return Err(format!("{a} needs an absolute folder"));
+                }
+                return Ok(if a == "--stop-folder" {
+                    Mode::StopFolder(dir)
+                } else {
+                    Mode::RemoveRegistrations(dir)
+                });
             }
             "--test-dialogs" => test_dialogs = true,
             "--drive" => drive = true,
@@ -361,7 +384,68 @@ pub fn main_with_args(args: &[String]) -> i32 {
         Ok(Mode::RemoveKeystoreKeys) => remove_keystore_keys(),
         Ok(Mode::RemoveProfiles { root }) => profiles_command(root, true),
         Ok(Mode::ReconcileProfiles { root }) => profiles_command(root, false),
+        Ok(Mode::StopFolder(dir)) => stop_folder(&dir),
+        Ok(Mode::RemoveRegistrations(dir)) => remove_registrations(&dir),
         Ok(Mode::Server(cfg)) => run_server(cfg),
+    }
+}
+
+/// `--stop-folder <dir>`: run by the installer and the uninstaller before
+/// they replace or remove the install folder. Writes what it did to
+/// stdout; a process that is still there is a failure.
+fn stop_folder(dir: &std::path::Path) -> i32 {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    match uninstall::stop_processes_in(dir) {
+        Ok(r) => {
+            for (pid, image) in &r.stopped {
+                let _ = writeln!(out, "stopped: {pid} {}", image.display());
+            }
+            for (pid, image) in &r.failed {
+                let _ = writeln!(out, "still running: {pid} {}", image.display());
+            }
+            if r.failed.is_empty() {
+                EXIT_OK
+            } else {
+                EXIT_STARTUP_FAILED
+            }
+        }
+        Err(e) => {
+            let _ = writeln!(out, "processes not listed: {e}");
+            EXIT_STARTUP_FAILED
+        }
+    }
+}
+
+/// `--remove-registrations <dir>`: run by the uninstaller before it
+/// removes the install folder. Writes what it removed to stdout; a
+/// registration that cannot be removed is a failure.
+fn remove_registrations(dir: &std::path::Path) -> i32 {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let r = match uninstall::Registrations::for_current_user() {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = writeln!(out, "no Start menu folder: {e}");
+            return EXIT_STARTUP_FAILED;
+        }
+    };
+    let removed = uninstall::remove_registrations(dir, &r);
+    let _ = writeln!(
+        out,
+        "removed: {} uninstall entries, {} link schemes, {} shortcuts, {} notification keys",
+        removed.uninstall_entries.len(),
+        removed.schemes.len(),
+        removed.shortcuts.len(),
+        removed.notification_keys.len()
+    );
+    for f in &removed.failed {
+        let _ = writeln!(out, "not removed: {f}");
+    }
+    if removed.failed.is_empty() {
+        EXIT_OK
+    } else {
+        EXIT_STARTUP_FAILED
     }
 }
 
@@ -1078,6 +1162,22 @@ mod tests {
         ));
         assert!(parse_args(&args(&["--remove-keystore-keys", "--root", "C:\\x"])).is_err());
         assert!(parse_args(&args(&["--root", "C:\\x", "--remove-keystore-keys"])).is_err());
+        match parse_args(&args(&["--stop-folder", "C:\\P\\Andruna"])).unwrap() {
+            Mode::StopFolder(d) => assert_eq!(d, PathBuf::from("C:\\P\\Andruna")),
+            m => panic!("{m:?}"),
+        }
+        match parse_args(&args(&["--remove-registrations", "C:\\P\\Andruna"])).unwrap() {
+            Mode::RemoveRegistrations(d) => assert_eq!(d, PathBuf::from("C:\\P\\Andruna")),
+            m => panic!("{m:?}"),
+        }
+        for bad in [
+            &["--stop-folder"][..],
+            &["--stop-folder", "relative"],
+            &["--stop-folder", "C:\\x", "--root", "C:\\y"],
+            &["--remove-registrations", "C:\\x", "--drive"],
+        ] {
+            assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
+        }
         match parse_args(&args(&["--host", "com.example.app"])).unwrap() {
             Mode::Host { package, .. } => assert_eq!(package, "com.example.app"),
             m => panic!("{m:?}"),

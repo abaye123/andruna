@@ -1167,6 +1167,148 @@ unsafe fn take_blob(
     }
 }
 
+/// A process of this user, open so it can be ended (see
+/// [`processes_of_user_in`]).
+pub struct OwnProcess {
+    pub pid: u32,
+    pub image: PathBuf,
+    handle: OwnedHandle,
+}
+
+impl OwnProcess {
+    /// Ends the process and waits up to `ms` for it to be gone; whether it
+    /// is.
+    pub fn terminate(&self, ms: u32) -> bool {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+        let h = HANDLE(self.handle.as_raw_handle());
+        // SAFETY: a process handle this value owns, opened with
+        // PROCESS_TERMINATE and SYNCHRONIZE. A process that ended meanwhile
+        // makes TerminateProcess fail and the wait succeed.
+        unsafe {
+            let _ = TerminateProcess(h, 1);
+            WaitForSingleObject(h, ms) == WAIT_OBJECT_0
+        }
+    }
+}
+
+/// The user SID of the process behind `process` (open with
+/// PROCESS_QUERY_LIMITED_INFORMATION), as bytes.
+fn process_user(process: HANDLE) -> io::Result<Vec<u8>> {
+    use windows::Win32::Security::{
+        GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows::Win32::System::Threading::OpenProcessToken;
+    let mut token = HANDLE::default();
+    // SAFETY: `process` is a valid handle; the token handle is owned right
+    // after.
+    let token = unsafe {
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).map_err(to_io)?;
+        OwnedHandle::from_raw_handle(token.0)
+    };
+    // u64 elements keep TOKEN_USER aligned; 256 bytes hold it and any SID.
+    let mut buf = vec![0u64; 32];
+    let mut n = 0u32;
+    // SAFETY: the token is open with TOKEN_QUERY; the buffer is aligned and
+    // its size is passed; the SID pointer points into the buffer and the
+    // SID is copied out before the buffer drops.
+    unsafe {
+        GetTokenInformation(
+            HANDLE(token.as_raw_handle()),
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            (buf.len() * 8) as u32,
+            &mut n,
+        )
+        .map_err(to_io)?;
+        let sid = (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid;
+        let len = GetLengthSid(sid) as usize;
+        Ok(std::slice::from_raw_parts(sid.0 as *const u8, len).to_vec())
+    }
+}
+
+/// The processes of this user, other than this one, whose executable is
+/// inside `dir` (compared without regard to case), each open so it can be
+/// ended. Processes of other users, and those this user may not open, are
+/// not listed.
+pub fn processes_of_user_in(dir: &std::path::Path) -> io::Result<Vec<OwnProcess>> {
+    use windows::Win32::System::ProcessStatus::EnumProcesses;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        QueryFullProcessImageNameW,
+    };
+    use windows::core::PWSTR;
+    let prefix = {
+        let mut s = dir.to_string_lossy().trim_end_matches('\\').to_lowercase();
+        s.push('\\');
+        s
+    };
+    // SAFETY: the pseudo handle of this process needs no closing.
+    let me = process_user(unsafe { GetCurrentProcess() })?;
+    // SAFETY: no preconditions.
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let mut pids = vec![0u32; 4096];
+    loop {
+        let mut used = 0u32;
+        // SAFETY: `pids` has room for `pids.len()` ids; `used` receives the
+        // bytes written.
+        unsafe {
+            EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut used).map_err(to_io)?;
+        }
+        let n = used as usize / 4;
+        if n < pids.len() {
+            pids.truncate(n);
+            break;
+        }
+        // The list may have been cut: ask again with more room.
+        pids = vec![0u32; pids.len() * 2];
+    }
+    let mut out = Vec::new();
+    let mut buf = vec![0u16; 32768];
+    for pid in pids {
+        if pid == 0 || pid == own_pid {
+            continue;
+        }
+        // SAFETY: no memory preconditions; the handle is owned at once.
+        let handle = match unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+                false,
+                pid,
+            )
+        } {
+            // SAFETY: a fresh process handle owned by nothing else.
+            Ok(h) => unsafe { OwnedHandle::from_raw_handle(h.0) },
+            Err(_) => continue,
+        };
+        let h = HANDLE(handle.as_raw_handle());
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` holds `len` characters; the call writes the path
+        // and its length.
+        if unsafe {
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+        }
+        .is_err()
+        {
+            continue;
+        }
+        let image = String::from_utf16_lossy(&buf[..len as usize]);
+        if !image.to_lowercase().starts_with(&prefix) {
+            continue;
+        }
+        if process_user(h).ok().as_ref() != Some(&me) {
+            continue;
+        }
+        out.push(OwnProcess {
+            pid,
+            image: PathBuf::from(image),
+            handle,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

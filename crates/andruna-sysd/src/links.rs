@@ -833,21 +833,17 @@ mod tests {
         )
         .register(&elsewhere)
         .unwrap();
-        let script =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\installer\uninstall-cleanup.ps1");
-        let status = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-            ])
-            .arg("-File")
-            .arg(script)
-            .args(["-InstallDir", r"C:\x", "-Classes", &root.0])
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let programs =
+            std::env::temp_dir().join(format!("andruna-links-unit-{}", std::process::id()));
+        let removed = crate::uninstall::remove_registrations(
+            Path::new(r"C:\x"),
+            &crate::uninstall::Registrations {
+                classes: root.0.clone(),
+                uninstall_root: format!(r"{}\Uninstall", root.0),
+                programs,
+            },
+        );
+        assert!(removed.failed.is_empty(), "{:?}", removed.failed);
         let mut left = registry::user_subkeys(&root.0).unwrap();
         left.sort();
         assert_eq!(left, [scheme, elsewhere]);

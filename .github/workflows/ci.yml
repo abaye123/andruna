@@ -271,11 +271,15 @@ jobs:
         run: ./installer/build.ps1 -Unsigned -NoRuntime
 
       # What the installer does over an installed Andruna (ADR 0193), with
-      # stand-in programs and registry keys of its own. NSIS is there from
-      # the installer step.
-      - name: Installer update tests
+      # stand-in programs and registry keys of its own, and the real
+      # andruna-sysd.exe the installer step built; then the uninstall with
+      # PowerShell scripts blocked by policy. NSIS is there from the
+      # installer step.
+      - name: Installer update and uninstall tests
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/installer/run.ps1
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/installer/run.ps1 -Sysd target/x86_64-pc-windows-gnullvm/release/andruna-sysd.exe -BlockScripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # After the installer step, so RealSysdTests runs against the
       # andruna-sysd.exe it built.
