@@ -370,6 +370,7 @@ fn framework_basics(mode: &str, extra: &[&str]) -> Option<Out> {
         "RuntimeInit http.agent",
         "MimeTypeMap png",
         "Process.setArgV0",
+        "Process.setArgV0 /proc/self/cmdline",
         "ClassLoaderFactory namespace",
         "ApplicationSharedMemory",
         "Audio attributes of a legacy stream",

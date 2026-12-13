@@ -25,6 +25,10 @@
 //! kernel (a futex, a sleep, blocking I/O) is `S`, one waiting for paging
 //! I/O `D`, a suspended one `T`, all others `R`.
 //!
+//! `cmdline` is read from the argument strings in the process's memory
+//! ([`crate::process::cmdline`]), so an app's is its process's name once
+//! the framework renamed it (`Process.setArgV0`), as on Android.
+//!
 //! Files are generated when opened and read from that snapshot, as Linux
 //! does for most of `/proc`. Thread names (`comm`) are the Windows thread
 //! descriptions; writing `comm` of the calling process's threads sets

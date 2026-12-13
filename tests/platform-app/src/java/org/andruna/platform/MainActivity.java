@@ -247,6 +247,21 @@ public class MainActivity extends Activity {
             report(b.toString());
         });
 
+        // The process's name as many apps' start-up code finds it, to
+        // initialize only in the main process: the first line of
+        // /proc/<pid>/cmdline, trimmed. Android names an app's process
+        // there; an app that found another name skipped its start-up and
+        // crashed later (issue 97).
+        step("process", () -> {
+            String name;
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(
+                    "/proc/" + android.os.Process.myPid() + "/cmdline"))) {
+                name = r.readLine().trim();
+            }
+            report("process " + name + " main " + name.equals(getPackageName())
+                    + " application " + android.app.Application.getProcessName());
+        });
+
         // What an app's permission screen shows: the platform's
         // declarations from framework-res, and the app's own.
         step("permissions", () -> {

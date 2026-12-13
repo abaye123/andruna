@@ -202,13 +202,86 @@ pub fn exe_path() -> Option<Vec<u8>> {
     crate::util::read(&crate::fs::mount::MOUNTS).unresolve(&w)
 }
 
-/// `argv`, each argument followed by a NUL, as `/proc/self/cmdline`.
+/// Where the program's argument and environment strings lie in the
+/// process's memory: `[start, arg_end)` holds `argv`'s strings and
+/// `[arg_end, env_end)` the environment's, as the kernel's `arg_start`,
+/// `arg_end` and `env_end` of the process's memory descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArgArea {
+    pub start: u64,
+    pub arg_end: u64,
+    pub env_end: u64,
+}
+
+static ARG_AREA: RwLock<Option<ArgArea>> = RwLock::new(None);
+
+/// Records where the host put `argv`'s strings (the start-up block on the
+/// main thread's stack), so that `/proc/self/cmdline` reads them from
+/// memory as Linux does: a program that rewrites them (Android's
+/// `Process.setArgV0`, which names an app's process after the app) is seen
+/// under its new name.
+pub fn set_arg_area(area: ArgArea) {
+    *crate::util::write(&ARG_AREA) = Some(area);
+}
+
+/// `/proc/self/cmdline`: the argument strings as they are now in memory
+/// ([`set_arg_area`]), else `argv` as recorded ([`set_program`]), each
+/// argument followed by a NUL.
 pub fn cmdline() -> Vec<u8> {
+    if let Some(area) = *crate::util::read(&ARG_AREA) {
+        return area_cmdline(area, |at, buf| crate::sys::mem::read_own(at as usize, buf));
+    }
     let g = crate::util::read(&PROGRAM);
     let mut out = Vec::new();
     for a in g.as_ref().map(|p| p.1.as_slice()).unwrap_or_default() {
         out.extend_from_slice(a.as_bytes());
         out.push(0);
+    }
+    out
+}
+
+/// Linux's `get_mm_cmdline`: the whole argument area, NULs included, when
+/// its last byte is a NUL; otherwise the program wrote over it
+/// (`setproctitle`), and the title runs from the start to the first NUL,
+/// which may lie in the environment's strings (included). `read` copies
+/// memory and fails on an unreadable range, which ends the result there.
+fn area_cmdline(area: ArgArea, read: impl Fn(u64, &mut [u8]) -> bool) -> Vec<u8> {
+    let ArgArea {
+        start,
+        arg_end,
+        mut env_end,
+    } = area;
+    if arg_end <= start {
+        return Vec::new();
+    }
+    if env_end < arg_end {
+        env_end = arg_end;
+    }
+    let mut last = [0u8];
+    if !read(arg_end - 1, &mut last) {
+        return Vec::new();
+    }
+    let (end, title) = if last[0] != 0 {
+        (env_end, true)
+    } else {
+        (arg_end, false)
+    };
+    // Read a page at a time, so that an unreadable page ends the result.
+    const STEP: u64 = 4096;
+    let mut out = Vec::new();
+    let mut at = start;
+    while at < end {
+        let n = (STEP - at % STEP).min(end - at);
+        let mut page = vec![0u8; n as usize];
+        if !read(at, &mut page) {
+            break;
+        }
+        if title && let Some(nul) = page.iter().position(|&b| b == 0) {
+            out.extend_from_slice(&page[..=nul]);
+            return out;
+        }
+        out.extend_from_slice(&page);
+        at += n;
     }
     out
 }
@@ -251,6 +324,84 @@ pub fn in_group(g: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads `mem`, which stands for memory at address 0x1000.
+    fn reader(mem: &[u8]) -> impl Fn(u64, &mut [u8]) -> bool + '_ {
+        move |at, buf| {
+            let Some(off) = (at as usize).checked_sub(0x1000) else {
+                return false;
+            };
+            match mem.get(off..off + buf.len()) {
+                Some(src) => {
+                    buf.copy_from_slice(src);
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+
+    fn area(args: usize, all: usize) -> ArgArea {
+        ArgArea {
+            start: 0x1000,
+            arg_end: 0x1000 + args as u64,
+            env_end: 0x1000 + all as u64,
+        }
+    }
+
+    #[test]
+    fn cmdline_is_the_argument_area_as_it_is_now() {
+        let mut mem = b"/bin/app_process\0--application\0Main\0PATH=/bin\0".to_vec();
+        let args = 17 + 14 + 5;
+        assert_eq!(
+            area_cmdline(area(args, mem.len()), reader(&mem)),
+            b"/bin/app_process\0--application\0Main\0"
+        );
+        // Android's setArgv0: the block cleared, then the process's name.
+        mem[..args].fill(0);
+        mem[..14].copy_from_slice(b"com.example.ok");
+        let got = area_cmdline(area(args, mem.len()), reader(&mem));
+        assert_eq!(got.len(), args, "the whole area, as Linux gives it");
+        assert!(got.starts_with(b"com.example.ok\0"));
+        assert!(got[14..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn cmdline_after_setproctitle_runs_to_the_first_nul() {
+        // The title overwrote the argument area's last NUL and runs into
+        // the environment.
+        let mut mem = b"prog\0-x\0HOME=/h\0".to_vec();
+        mem[..9].copy_from_slice(b"title tex");
+        assert_eq!(
+            area_cmdline(area(8, mem.len()), reader(&mem)),
+            b"title texOME=/h\0"
+        );
+    }
+
+    #[test]
+    fn cmdline_of_unreadable_or_empty_area_is_empty() {
+        let mem = b"a\0".to_vec();
+        assert!(area_cmdline(area(0, 0), reader(&mem)).is_empty());
+        let far = ArgArea {
+            start: 0x9000,
+            arg_end: 0x9002,
+            env_end: 0x9002,
+        };
+        assert!(area_cmdline(far, reader(&mem)).is_empty());
+    }
+
+    #[test]
+    fn cmdline_reads_this_process_memory() {
+        let block = b"com.example.app\0\0\0\0".to_vec();
+        let start = block.as_ptr() as u64;
+        let a = ArgArea {
+            start,
+            arg_end: start + block.len() as u64,
+            env_end: start + block.len() as u64,
+        };
+        let got = area_cmdline(a, |at, buf| crate::sys::mem::read_own(at as usize, buf));
+        assert_eq!(got, block);
+    }
 
     #[test]
     fn ids() {
