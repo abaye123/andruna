@@ -3774,12 +3774,18 @@ fn touchpad_contact(m: Msg) -> Option<isize> {
     if !dmanip::is_touchpad(id) {
         return None;
     }
+    let (sx, sy) = dmanip::cursor_pos();
     let handed = with_state(|s| {
-        s.wins
-            .get(&m.hwnd.0)
-            .and_then(|w| w.touchpad.as_ref())
-            .is_some_and(|t| t.set_contact(id).is_ok())
+        let w = s.wins.get(&m.hwnd.0)?;
+        let (ox, oy) = w.origin;
+        // Over the caption or the bottom bar the gesture stays Windows'
+        // (whose wheel messages do not reach the app there).
+        if w.chrome.in_bar(sx - ox, sy - oy) {
+            return Some(false);
+        }
+        w.touchpad.as_ref().map(|t| t.set_contact(id).is_ok())
     })
+    .flatten()
     .unwrap_or(false);
     if !handed {
         return None;
