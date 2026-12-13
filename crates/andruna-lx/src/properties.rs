@@ -92,6 +92,11 @@ pub fn defaults() -> Vec<(String, String)> {
         // telephony on a PC) rather than the framework's legacy
         // voice- and data-capable resources (ADR 0139).
         ("ro.vendor.api_level", "202604"),
+        // PackageInstaller.Session.openWrite hands the app the descriptor of
+        // the file sysd staged (Android's revocable descriptor mode) rather
+        // than a socket bridge, which cannot cross Andruna's binder between
+        // two descriptors of one process (ADR 0211).
+        ("fw.revocable_fd", "true"),
     ]
     .iter()
     .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))

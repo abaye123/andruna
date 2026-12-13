@@ -10,7 +10,6 @@ import android.content.pm.PackageManager;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.VersionedPackage;
 import android.os.Binder;
-import android.os.FileBridge;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteCallbackList;
@@ -35,8 +34,8 @@ import org.andruna.server.gen.UnsupportedIPackageInstallerSession;
 /**
  * The installer behind {@code PackageManager.getPackageInstaller()}
  * (ADR 0211). An app's session is kept here; its files are staged by sysd
- * ({@code INSTALL_WRITE}), written by the app through a {@link FileBridge}
- * as on Android. A commit answers {@code STATUS_PENDING_USER_ACTION} with
+ * ({@code INSTALL_WRITE}) and written by the app through their descriptor
+ * (Android's {@code fw.revocable_fd} mode). A commit answers {@code STATUS_PENDING_USER_ACTION} with
  * the intent that confirms it; when the app starts that intent,
  * {@link InstallRequests} asks sysd to install ({@code INSTALL_COMMIT}),
  * which shows the confirmation, and the status receiver gets the final
@@ -90,7 +89,6 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
         final PackageInstaller.SessionParams params;
         final long created = System.currentTimeMillis();
         final Set<String> names = new LinkedHashSet<>();
-        final List<FileBridge> bridges = new ArrayList<>();
         float progress;
         IntentSender receiver;
         boolean committed;
@@ -152,16 +150,10 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
                 throw new IllegalArgumentException("Writing from offset " + offsetBytes
                         + " is not supported");
             }
-            ParcelFileDescriptor target = stage(name);
-            // The app's PackageInstaller.Session writes through a bridge (a
-            // socket), as Android's installer hands it out.
-            FileBridge bridge = new FileBridge();
-            bridge.setTargetFile(target);
-            bridge.start();
-            synchronized (this) {
-                bridges.add(bridge);
-            }
-            return bridge.getClientSocket();
+            // The file sysd staged, which the app writes itself: Android's
+            // revocable descriptor mode (fw.revocable_fd, set for every app;
+            // the socket of a FileBridge cannot cross Andruna's binder).
+            return stage(name);
         }
 
         @Override
@@ -226,11 +218,6 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
                 }
                 committed = true;
                 receiver = statusReceiver;
-            }
-            for (FileBridge b : bridgesOf(this)) {
-                if (!b.isClosed()) {
-                    b.forceClose();
-                }
             }
             Intent confirm = new Intent(InstallRules.ACTION_CONFIRM_INSTALL)
                     .setPackage(InstallRules.PACKAGE)
@@ -311,12 +298,6 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
             i.packageSource = params.packageSource;
             i.pendingUserActionReason = PackageInstaller.REASON_CONFIRM_PACKAGE_CHANGE;
             return i;
-        }
-    }
-
-    private synchronized List<FileBridge> bridgesOf(Session s) {
-        synchronized (s) {
-            return new ArrayList<>(s.bridges);
         }
     }
 
@@ -442,9 +423,6 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
         }
         synchronized (s) {
             s.finished = true;
-        }
-        for (FileBridge b : bridgesOf(s)) {
-            b.forceClose();
         }
         long ident = Binder.clearCallingIdentity();
         try {

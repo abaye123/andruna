@@ -227,13 +227,8 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
     uri_handoff(&r, &opened);
     assert_eq!(
         *told.lock().unwrap(),
-        [
-            "settings_usage_access",
-            "settings_unknown_sources",
-            "settings_battery",
-            "signed in"
-        ]
-        .map(|t| format!("{PACKAGE} {t}"))
+        ["settings_usage_access", "settings_battery", "signed in"]
+            .map(|t| format!("{PACKAGE} {t}"))
     );
     // The answer is kept with the package and announced to a new process.
     let rec = store.get(PACKAGE).expect("installed");

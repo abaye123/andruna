@@ -1846,10 +1846,10 @@
     <value>חדש</value>
   </data>
   <data name="InstallRequestNote" xml:space="preserve">
-    <value>&#x2066;Andruna&#x2069; בדקה את החבילה כמו כל אפליקציה שאתם מתקינים: היא חתומה ויכולה לפעול במחשב הזה.</value>
+    <value>&#x200F;&#x2066;Andruna&#x2069; בדקה את החבילה כמו כל אפליקציה שאתם מתקינים: היא חתומה ויכולה לפעול במחשב הזה.</value>
   </data>
   <data name="InstallRequestUpdateNote" xml:space="preserve">
-    <value>&#x2066;Andruna&#x2069; בדקה את החבילה כמו כל אפליקציה שאתם מתקינים: היא חתומה על ידי אותו מפתח כמו הגרסה המותקנת, והיא לא גרסה ישנה יותר.</value>
+    <value>&#x200F;&#x2066;Andruna&#x2069; בדקה את החבילה כמו כל אפליקציה שאתם מתקינים: היא חתומה על ידי אותו מפתח כמו הגרסה המותקנת, והיא לא גרסה ישנה יותר.</value>
   </data>
   <data name="InstallRequestInstall" xml:space="preserve">
     <value>התקנה</value>

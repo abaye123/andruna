@@ -23,7 +23,8 @@ chose.
    ends as on Android for an app targeting API 24 or later. A
    `PackageInstaller` session is the other way: `createSession`,
    `openWrite` (a file sysd creates in its staging directory; the app
-   writes through the handle), `commit`. Both end in the same sysd commit.
+   writes through its descriptor, Android's `fw.revocable_fd` mode, which
+   is set for every app), `commit`. Both end in the same sysd commit.
 2. **The user confirms every install.** A session's `commit` answers
    `STATUS_PENDING_USER_ACTION` with an intent to the same system activity;
    when the app starts it, sysd asks. The confirmation window is the
