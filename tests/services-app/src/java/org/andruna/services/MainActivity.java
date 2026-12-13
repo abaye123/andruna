@@ -336,18 +336,24 @@ public class MainActivity extends Activity {
         probe(Context.CAMERA_SERVICE, o -> "cameras=" + ((CameraManager) o).getCameraIdList().length);
         probe(Context.DOWNLOAD_SERVICE, o -> {
             DownloadManager m = (DownloadManager) o;
+            // Nothing listens at the address, so no internet is used; the
+            // download is known until it is removed (download_app.rs
+            // downloads for real).
             long id = m.enqueue(new DownloadManager.Request(
-                    android.net.Uri.parse("https://example.org/file.txt")));
+                    android.net.Uri.parse("http://127.0.0.1:9/file.txt")));
             android.database.Cursor c = m.query(new DownloadManager.Query().setFilterById(id));
-            String status = "none";
-            if (c != null && c.moveToFirst()) {
-                status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) + "/"
-                        + c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
-            }
+            boolean known = c != null && c.moveToFirst();
             if (c != null) {
                 c.close();
             }
-            return "enqueued=" + (id > 0) + " status=" + status;
+            int removed = m.remove(id);
+            c = m.query(new DownloadManager.Query().setFilterById(id));
+            int left = c != null ? c.getCount() : -1;
+            if (c != null) {
+                c.close();
+            }
+            return "enqueued=" + (id > 0) + " known=" + known + " removed=" + removed
+                    + " left=" + left;
         });
         probe(Context.MEDIA_ROUTER_SERVICE, o -> {
             MediaRouter m = (MediaRouter) o;
