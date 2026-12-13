@@ -1,6 +1,6 @@
 # 0192 - microG's code is readable to every app (Google Maps)
 
-**Status:** proposed, 2026-12-10
+**Status:** accepted, 2026-12-13, by the maintainer
 
 ## Context
 Apps that show a Google map failed ("Unable to load maps module, maps

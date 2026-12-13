@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "andruna-app"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-binder",
  "andruna-binder-device",
@@ -29,14 +29,14 @@ dependencies = [
 
 [[package]]
 name = "andruna-binder"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "andruna-binder-device"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-binder",
  "andruna-lx",
@@ -45,14 +45,14 @@ dependencies = [
 
 [[package]]
 name = "andruna-bluetooth"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "andruna-compat"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-pkg",
  "serde_json",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "andruna-compositor"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-gles",
  "andruna-seqpacket",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "andruna-gles"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-linker",
  "andruna-lx",
@@ -82,21 +82,21 @@ dependencies = [
 
 [[package]]
 name = "andruna-ipc"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "andruna-keystore"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "andruna-launch"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-compositor",
  "andruna-ipc",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "andruna-linker"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-binder-device",
  "andruna-lx",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "andruna-lx"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-seqpacket",
  "windows",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "andruna-media"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-linker",
  "andruna-lx",
@@ -139,14 +139,14 @@ dependencies = [
 
 [[package]]
 name = "andruna-nsd"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "andruna-pkg"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-pkg",
  "crc32fast",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "andruna-sensors"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-seqpacket",
  "windows",
@@ -176,14 +176,14 @@ dependencies = [
 
 [[package]]
 name = "andruna-seqpacket"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "andruna-sysd"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-binder",
  "andruna-bluetooth",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "andruna-webview"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-compositor",
  "andruna-linker",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "andruna-xlate"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-lx",
  "windows",
@@ -1274,7 +1274,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "andruna-ipc",
  "png",
