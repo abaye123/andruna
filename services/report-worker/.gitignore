@@ -1,0 +1,2 @@
+# Wrangler local cache (may hold Cloudflare account info)
+.wrangler/
