@@ -846,7 +846,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (WebView2 does not tell it from a 401); `CERTIFICATE_IS_INVALID` is
   reported as `SSL_UNTRUSTED` though WebView2 uses it for other faults
   too; `getKeyTypes` is null; Digest and NTLM challenges are mapped but
-  only Basic is tested. Proper: present the app's key through a
+  only Basic is tested. WebView2 completes a navigation that becomes a
+  download (`CONNECTION_ABORTED`) before it raises `DownloadStarting`, so
+  every aborted main-frame navigation's `onReceivedError` waits up to one
+  second for a download (or the next navigation) before it is reported.
+  Proper: present the app's key through a
   certificate store of the app's own that WebView2 reads (none exists
   today) or a TLS client in the provider; read 407 and the precise net
   error through the DevTools protocol (`Fetch.authRequired`,
