@@ -151,6 +151,7 @@ public static class SysdWire
         public const ushort SavePassword = 7;
         public const ushort Install = 8;
         public const ushort Uninstall = 9;
+        public const ushort InstallFailed = 10;
     }
 
     /// <summary>Encodes a request payload (without the length prefix).</summary>
@@ -519,6 +520,13 @@ public static class SysdWire
                     b.Str(un.Package);
                     b.Str(un.Label);
                     b.Str(un.IconPngPath);
+                    break;
+                case DialogBody.InstallFailed f:
+                    type = DialogType.InstallFailed;
+                    b.Str(f.Package);
+                    b.Str(f.Label);
+                    b.Str(f.IconPngPath);
+                    b.U32(unchecked((uint)f.Status));
                     break;
                 case DialogBody.Unknown u:
                     type = u.Type;
@@ -976,6 +984,7 @@ public static class SysdWire
                 DialogType.SavePassword => new DialogBody.SavePassword(body.Str(), body.Bool()),
                 DialogType.Install => new DialogBody.Install(body.Str(), body.Str(), body.Str(), body.Str(), body.U64(), body.Str(), body.U64(), body.StrList(), body.StrList()),
                 DialogType.Uninstall => new DialogBody.Uninstall(body.Str(), body.Str(), body.Str()),
+                DialogType.InstallFailed => new DialogBody.InstallFailed(body.Str(), body.Str(), body.Str(), body.I32()),
                 _ => new DialogBody.Unknown(type),
             };
             if (d is not DialogBody.Unknown)

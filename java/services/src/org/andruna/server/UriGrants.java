@@ -108,6 +108,11 @@ public final class UriGrants {
         mSystem.put(p.authority(), p);
     }
 
+    /** The system's provider of {@code authority}, or null. */
+    SystemProvider systemProvider(String authority) {
+        return authority != null ? mSystem.get(authority) : null;
+    }
+
     static UriGrantTable.Address address(Uri uri) {
         return new UriGrantTable.Address(uri.toString(), uri.getAuthority(),
                 uri.getPathSegments());

@@ -2,6 +2,9 @@ package org.andruna.server;
 
 import android.app.ContentProviderHolder;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+
+import java.io.FileNotFoundException;
 
 /**
  * A content provider the system server serves itself (the documents and
@@ -19,4 +22,16 @@ public interface SystemProvider {
      * this provider keeps itself (ADR 0196).
      */
     boolean holds(Uri uri, int uid, int modeFlags);
+
+    /**
+     * Opens {@code uri} for reading for the app {@code caller}, with the
+     * access the app has itself (its own items, or what was granted to it),
+     * as the app's own call would: the package installer reads the APK of
+     * an install intent this way (ADR 0211). The caller's access to the
+     * address was checked before.
+     */
+    default ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri)
+            throws FileNotFoundException {
+        throw new FileNotFoundException(authority() + " has no file for " + uri);
+    }
 }

@@ -61,6 +61,11 @@ public final class InstallRulesTest {
                 "uninstall cancelled");
         check(InstallRules.resultCode(true, true, -1), InstallRules.RESULT_FIRST_USER,
                 "uninstall failed");
+        check(InstallRules.toldToUser(false, -25), true, "a failure is told");
+        check(InstallRules.toldToUser(false, -3), true, "an unreadable APK is told");
+        check(InstallRules.toldToUser(true, -25), false, "the app takes the result");
+        check(InstallRules.toldToUser(false, 1), false, "an install is not");
+        check(InstallRules.toldToUser(false, -115), false, "a cancel is not");
 
         System.out.println(sFailures == 0 ? "install rules: all passed"
                 : "install rules: " + sFailures + " failures");

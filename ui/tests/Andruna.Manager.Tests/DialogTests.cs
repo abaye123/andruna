@@ -96,6 +96,10 @@ public class DialogGoldenTests
             "response.dialogs_uninstall", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
                 13, "org.example.store", "Store", string.Empty, new DialogBody.Uninstall("org.example.notes", "Notes", string.Empty))))
         },
+        {
+            "response.dialogs_install_failed", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
+                14, "org.example.store", "Store", string.Empty, new DialogBody.InstallFailed("org.example.notes", "Notes", string.Empty, 5))))
+        },
         { "response.error_no_dialog_host", new SysdResponse.Error(SysdErrorCode.NoDialogHost, "no manager") },
         { "response.error_unknown_dialog", new SysdResponse.Error(SysdErrorCode.UnknownDialog, "x") },
         { "response.error_invalid_choice", new SysdResponse.Error(SysdErrorCode.InvalidChoice, "x") },

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The requester's code as an app for API 25 (Android 7.1) that, written
+     before Android 8, does not request REQUEST_INSTALL_PACKAGES (ADR 0211).
+     Built from ../requester/java by ../build.py. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.oldinstalls">
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <application android:label="Old install requests" android:hasCode="true">
+        <activity android:name="org.andruna.installs.MainActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <provider android:name="org.andruna.installs.ApkProvider"
+            android:authorities="org.andruna.installs.apks"
+            android:exported="false" android:grantUriPermissions="true" />
+    </application>
+</manifest>

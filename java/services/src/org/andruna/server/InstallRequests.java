@@ -200,7 +200,7 @@ final class InstallRequests {
     }
 
     /** How a call to sysd ended: Android's legacy code, the package, a message. */
-    static final class Outcome {
+    static class Outcome {
         final int legacy;
         final String packageName;
         final String message;
@@ -212,6 +212,21 @@ final class InstallRequests {
         }
     }
 
+    /**
+     * An intent's APK that was not staged (Android's aborted staging): the
+     * app gets RESULT_FIRST_USER with the code also without
+     * EXTRA_RETURN_RESULT; {@code told}: the user is told too (a file that
+     * cannot be opened, Android's "problem parsing the package").
+     */
+    static final class NotStaged extends Outcome {
+        final boolean told;
+
+        NotStaged(int legacy, String message, boolean told) {
+            super(legacy, null, message);
+            this.told = told;
+        }
+    }
+
     // --- installs by intent ----------------------------------------------------------
 
     private void installIntent(Request r) {
@@ -220,8 +235,9 @@ final class InstallRequests {
         if (!InstallRules.readable(uri.getScheme())) {
             // Android 7 and later throw FileUriExposedException in the app
             // before the intent leaves it; older apps' files are not read.
-            o = new Outcome(PackageManager.INSTALL_FAILED_INVALID_URI, null,
-                    "only content:// addresses are installed from, not " + uri.getScheme());
+            o = new NotStaged(PackageManager.INSTALL_FAILED_INVALID_URI,
+                    "only content:// addresses are installed from, not " + uri.getScheme(),
+                    false);
         } else {
             int session = newId();
             try {
@@ -236,10 +252,39 @@ final class InstallRequests {
         log(r.caller, "install of " + uri, o);
         boolean returnResult = r.intent.getBooleanExtra(Intent.EXTRA_RETURN_RESULT, false);
         Intent data = null;
-        if (returnResult) {
+        int resultCode;
+        if (o instanceof NotStaged n) {
+            if (n.told) {
+                tell(r.caller, n);
+            }
             data = new Intent().putExtra(Intent.EXTRA_INSTALL_RESULT, o.legacy);
+            resultCode = InstallRules.RESULT_FIRST_USER;
+        } else {
+            if (InstallRules.toldToUser(returnResult, o.legacy)) {
+                tell(r.caller, o);
+            }
+            if (returnResult) {
+                data = new Intent().putExtra(Intent.EXTRA_INSTALL_RESULT, o.legacy);
+            }
+            resultCode = InstallRules.resultCode(returnResult, false, o.legacy);
         }
-        deliver(r, InstallRules.resultCode(returnResult, false, o.legacy), data);
+        deliver(r, resultCode, data);
+    }
+
+    /**
+     * Tells the user that the install failed (the manager's "App not
+     * installed"), and returns once the user closed the message.
+     */
+    private static void tell(BrokerCodec.Caller caller, Outcome o) {
+        BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.INSTALL_FAILED, caller);
+        m.status = PackageManager.installStatusToPublicStatus(o.legacy);
+        m.name = o.packageName;
+        try {
+            broker().call(m, 0);
+        } catch (IOException | RuntimeException e) {
+            Slog.w(TAG, "the failed install of " + caller.packageName + " was not shown: "
+                    + e.getMessage());
+        }
     }
 
     /**
@@ -247,42 +292,68 @@ final class InstallRequests {
      * {@code session}; null when it was copied, else why not.
      */
     private Outcome copy(BrokerCodec.Caller caller, Uri uri, int session) {
+        // As Android's installer, whose read of an address the app may not
+        // read fails with a SecurityException: not staged, not told.
         if (uri.getAuthority() == null
                 || !mUriGrants.checkFull(uri, caller.uid, Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
-            return new Outcome(PackageManager.INSTALL_FAILED_INVALID_URI, null,
-                    caller.packageName + " may not read " + uri);
+            return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK,
+                    caller.packageName + " may not read " + uri, false);
+        }
+        AssetFileDescriptor opened;
+        try {
+            opened = open(caller, uri);
+        } catch (IOException | RuntimeException | android.os.RemoteException e) {
+            // Android's installer tells the user when the file cannot be
+            // opened ("problem parsing the package").
+            Slog.w(TAG, "cannot open " + uri + " for " + caller.packageName + ": " + e);
+            return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK,
+                    "cannot open " + uri + ": " + e.getMessage(), !(e instanceof SecurityException));
+        }
+        if (opened == null) {
+            return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK,
+                    uri + " opened nothing", true);
+        }
+        try (AssetFileDescriptor fd = opened;
+                InputStream in = fd.createInputStream();
+                ParcelFileDescriptor out = write(caller, session, "base.apk");
+                OutputStream os = new FileOutputStream(out.getFileDescriptor())) {
+            in.transferTo(os);
+            os.flush();
+            return null;
+        } catch (IOException | RuntimeException e) {
+            Slog.w(TAG, "cannot read " + uri + " for " + caller.packageName + ": " + e);
+            return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK,
+                    "cannot read " + uri + ": " + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * Opens {@code uri} for reading as {@code caller} would: an app's
+     * provider is called by the system server, whose read the app's own
+     * access was checked for; the system's providers (media, documents,
+     * downloads), which answer as the caller of each call, are asked for
+     * the caller's file with the caller's access.
+     */
+    private AssetFileDescriptor open(BrokerCodec.Caller caller, Uri uri)
+            throws IOException, android.os.RemoteException {
+        SystemProvider system = mUriGrants.systemProvider(uri.getAuthority());
+        if (system != null) {
+            ParcelFileDescriptor pfd = system.openFor(caller, uri);
+            return new AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH);
         }
         ContentProviderHolder h = mProviders.apply(uri.getAuthority());
         if (h == null || h.provider == null || h.info == null || h.info.applicationInfo == null) {
-            return new Outcome(PackageManager.INSTALL_FAILED_INVALID_URI, null,
-                    "no provider runs for " + uri.getAuthority());
+            throw new java.io.FileNotFoundException("no provider runs for " + uri.getAuthority());
         }
         if (h.info.applicationInfo.uid < Process.FIRST_APPLICATION_UID) {
-            // The system's providers answer as the caller of each call: the
-            // system server would read with its own access.
+            // A system provider that cannot open for an app (none yet).
             Missing.count(caller.uid, "install.intent.systemProvider");
-            return new Outcome(PackageManager.INSTALL_FAILED_INVALID_URI, null,
-                    "installs from " + uri.getAuthority() + " are not supported yet");
+            throw new java.io.FileNotFoundException(
+                    "installs from " + uri.getAuthority() + " are not supported");
         }
         AttributionSource self = new AttributionSource.Builder(Process.myUid())
                 .setPackageName(Packages.FRAMEWORK).build();
-        try (AssetFileDescriptor fd = h.provider.openAssetFile(self, uri, "r", null)) {
-            if (fd == null) {
-                return new Outcome(PackageManager.INSTALL_FAILED_INVALID_URI, null,
-                        uri + " opened nothing");
-            }
-            try (InputStream in = fd.createInputStream();
-                    ParcelFileDescriptor out = write(caller, session, "base.apk");
-                    OutputStream os = new FileOutputStream(out.getFileDescriptor())) {
-                in.transferTo(os);
-                os.flush();
-            }
-            return null;
-        } catch (IOException | RuntimeException | android.os.RemoteException e) {
-            Slog.w(TAG, "cannot read " + uri + " for " + caller.packageName + ": " + e);
-            return new Outcome(PackageManager.INSTALL_FAILED_INTERNAL_ERROR, null,
-                    "cannot read " + uri + ": " + e.getMessage());
-        }
+        return h.provider.openAssetFile(self, uri, "r", null);
     }
 
     // --- sysd ------------------------------------------------------------------------

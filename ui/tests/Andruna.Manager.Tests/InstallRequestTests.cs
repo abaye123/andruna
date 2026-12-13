@@ -86,6 +86,30 @@ public sealed class InstallRequestTests
     }
 
     [Fact]
+    public void AFailedInstall_SaysWhy_AndIsOnlyClosed()
+    {
+        var p = InstallRequestPrompt.For(Dialog(new DialogBody.InstallFailed("org.example.notes", "Notes", @"C:\notes.png", 5)), Strings);
+        Assert.Equal("InstallFailedWindowTitle", p.WindowTitle);
+        Assert.Equal("InstallFailedApp:Notes", p.Question);
+        Assert.Equal(("Notes", @"C:\notes.png"), (p.AppLabel, p.AppIconPngPath));
+        Assert.Equal("InstallFailedConflict", p.Note);
+        Assert.Empty(p.Permissions);
+        Assert.Equal(string.Empty, p.PermissionsHeader);
+        Assert.Equal([new PromptButton("InstallFailedOk", DialogChoice.Dismissed)], p.Buttons);
+
+        // An APK that was not read: no app, the requester is named.
+        var unread = InstallRequestPrompt.For(Dialog(new DialogBody.InstallFailed(string.Empty, string.Empty, string.Empty, 4)), Strings);
+        Assert.Equal("InstallFailedFrom:Store", unread.Question);
+        Assert.Equal(string.Empty, unread.AppLabel);
+        Assert.Equal("InstallFailedInvalid", unread.Note);
+
+        // Each public failure status has its reason; others are general.
+        Assert.Equal(
+            ["InstallFailedBlocked", "InstallFailedStorage", "InstallFailedIncompatible", "InstallFailedOther", "InstallFailedOther"],
+            new[] { 2, 6, 7, 1, 8 }.Select(s => InstallRequestPrompt.For(Dialog(new DialogBody.InstallFailed("a.b", "B", string.Empty, s)), Strings).Note));
+    }
+
+    [Fact]
     public void InstallingOtherApps_IsASpecialAccess()
     {
         var dialog = Dialog(new DialogBody.Permission(PermissionPrompt.InstallApps, [PermissionPrompt.InstallApps], false));

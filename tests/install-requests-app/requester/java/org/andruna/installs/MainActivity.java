@@ -1,8 +1,11 @@
 package org.andruna.installs;
 
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -11,6 +14,7 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.util.Log;
 
 import java.io.IOException;
@@ -30,6 +34,11 @@ import java.io.OutputStream;
  * <li>A session with target-1.apk: a downgrade, refused.</li>
  * <li>ACTION_VIEW of target-3.apk, cancelled by the user.</li>
  * <li>ACTION_DELETE of the target, for a result.</li>
+ * <li>ACTION_INSTALL_PACKAGE of target-2.apk saved in the media store's
+ * Downloads, for a result: installed from the system's provider.</li>
+ * <li>ACTION_INSTALL_PACKAGE of a DownloadManager download that has no
+ * file (Andruna does not download yet), without asking for the result:
+ * the user is told, and the app gets INSTALL_FAILED_INVALID_APK.</li>
  * </ol>
  */
 public class MainActivity extends Activity {
@@ -119,8 +128,29 @@ public class MainActivity extends Activity {
                         Uri.parse("package:" + TARGET))
                         .putExtra(Intent.EXTRA_RETURN_RESULT, true), 3);
                 break;
-            default:
+            case 5: {
                 say("gone " + version());
+                Uri saved = saveToDownloads("target-2.apk");
+                if (saved == null) {
+                    say("ready");
+                    break;
+                }
+                startActivityForResult(new Intent(Intent.ACTION_INSTALL_PACKAGE, saved)
+                        .putExtra(Intent.EXTRA_RETURN_RESULT, true), 4);
+                break;
+            }
+            case 6: {
+                long id = getSystemService(DownloadManager.class).enqueue(
+                        new DownloadManager.Request(
+                                Uri.parse("http://127.0.0.1:9/target-3.apk")));
+                // Downloads.Impl.ALL_DOWNLOADS_CONTENT_URI, as
+                // getUriForDownloadedFile gives it for a finished download.
+                Uri download = ContentUris.withAppendedId(
+                        Uri.parse("content://downloads/all_downloads"), id);
+                startActivityForResult(new Intent(Intent.ACTION_INSTALL_PACKAGE, download), 5);
+                break;
+            }
+            default:
                 say("ready");
                 break;
         }
@@ -136,6 +166,29 @@ public class MainActivity extends Activity {
                     + pm.getInstallerPackageName(TARGET));
         }
         next();
+    }
+
+    /** The asset {@code name} saved in the media store's Downloads, or null. */
+    private Uri saveToDownloads(String name) {
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        v.put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive");
+        v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        try {
+            Uri item = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            try (InputStream in = getAssets().open(name);
+                    OutputStream out = getContentResolver().openOutputStream(item)) {
+                in.transferTo(out);
+            }
+            v.clear();
+            v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            getContentResolver().update(item, v, null, null);
+            say("saved " + item.getAuthority());
+            return item;
+        } catch (IOException | RuntimeException e) {
+            say("failed save " + name + ": " + e);
+            return null;
+        }
     }
 
     /** Installs the asset {@code name} through a session. */

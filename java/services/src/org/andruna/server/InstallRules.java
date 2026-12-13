@@ -102,4 +102,14 @@ final class InstallRules {
         }
         return RESULT_FIRST_USER;
     }
+
+    /**
+     * Whether the user is told that an install by intent ended with
+     * {@code legacy} ("App not installed"), when the app did not ask for
+     * the result: as Android's installer, for every failure but the user's
+     * own cancel (or refusal of the access to install apps).
+     */
+    static boolean toldToUser(boolean returnResult, int legacy) {
+        return !returnResult && legacy != SUCCEEDED && legacy != INSTALL_ABORTED;
+    }
 }

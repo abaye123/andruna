@@ -12,7 +12,8 @@ using Windows.System;
 namespace Andruna.Manager.Notifications;
 
 /// <summary>
-/// An app's request to install, update or uninstall another app (ADR 0211):
+/// An app's request to install, update or uninstall another app, or the
+/// message that an install it asked for failed (ADR 0211):
 /// the requesting app's icon and the question, then the app it is about
 /// with its icon, version and the permissions it requests (new ones marked),
 /// what Andruna checked, and the answers. No button is the default, so Enter
@@ -63,8 +64,8 @@ internal sealed class InstallRequestWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
         });
 
-        // The app the request is about.
-        var app = new Grid { ColumnSpacing = 12 };
+        // The app the request is about (none for an APK that was not read).
+        var app = new Grid { ColumnSpacing = 12, Visibility = prompt.AppLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed };
         app.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         app.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         app.Children.Add(Icon(prompt.AppIconPngPath, 48, HorizontalAlignment.Left));
@@ -85,7 +86,7 @@ internal sealed class InstallRequestWindow : Window
         app.Children.Add(names);
         root.Children.Add(app);
 
-        if (!prompt.IsUninstall)
+        if (prompt.PermissionsHeader.Length > 0)
         {
             root.Children.Add(new TextBlock
             {

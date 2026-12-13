@@ -217,6 +217,14 @@ public abstract record DialogBody
     /// </summary>
     public sealed record Uninstall(string Package, string Label, string IconPngPath) : DialogBody;
 
+    /// <summary>
+    /// An install the dialog's app asked for by intent failed (type 10, ADR 0211):
+    /// a message whose one answer is <see cref="DialogChoice.Dismissed"/> ("OK").
+    /// <see cref="Package"/> is empty when the APK could not be read; <see cref="Status"/>
+    /// is PackageInstaller's public STATUS_FAILURE_* code.
+    /// </summary>
+    public sealed record InstallFailed(string Package, string Label, string IconPngPath, int Status) : DialogBody;
+
     /// <summary>A type this version does not know; it is answered <see cref="DialogChoice.Dismissed"/>.</summary>
     public sealed record Unknown(ushort Type) : DialogBody;
 }

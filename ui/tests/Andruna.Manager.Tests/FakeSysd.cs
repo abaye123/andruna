@@ -653,6 +653,13 @@ internal static class TestWire
                 Str(un.Label);
                 Str(un.IconPngPath);
                 break;
+            case DialogBody.InstallFailed f:
+                type = SysdWire.DialogType.InstallFailed;
+                Str(f.Package);
+                Str(f.Label);
+                Str(f.IconPngPath);
+                b.AddRange(BitConverter.GetBytes(f.Status));
+                break;
             case DialogBody.Unknown u:
                 type = u.Type;
                 break;

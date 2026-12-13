@@ -1004,7 +1004,12 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         if (t == null || t.id < 0) {
             throw new FileNotFoundException("no media item " + uri);
         }
-        List<Row> rows = rows(uidFor(uri, t, modeFlags), t, null, MediaStore.MATCH_INCLUDE,
+        return row(uri, t, uidFor(uri, t, modeFlags));
+    }
+
+    /** The item {@code t} of {@code uri} as the app {@code uid} sees it. */
+    private Row row(Uri uri, Target t, int uid) throws FileNotFoundException {
+        List<Row> rows = rows(uid, t, null, MediaStore.MATCH_INCLUDE,
                 MediaStore.MATCH_INCLUDE);
         if (rows.isEmpty()) {
             throw new FileNotFoundException("no media item " + uri);
@@ -1072,6 +1077,17 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             }
         }
         return pfd;
+    }
+
+    @Override
+    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri)
+            throws FileNotFoundException {
+        Target t = parse(uri);
+        if (t == null || t.id < 0) {
+            throw new FileNotFoundException("no media item " + uri);
+        }
+        BrokerCodec.Caller c = mGrants.via(caller, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return open(c, row(uri, t, c.uid).path(), "r");
     }
 
     @Override

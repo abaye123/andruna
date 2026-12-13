@@ -13,6 +13,7 @@
 apps = [
     "app_data",
     "app_installs",
+    "app_installs_old",
     "app_processes",
     "appcontainer",
     "alarm",

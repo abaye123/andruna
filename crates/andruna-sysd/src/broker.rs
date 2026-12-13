@@ -312,7 +312,8 @@ impl Broker {
             Call::InstallWrite { caller, .. }
             | Call::InstallCommit { caller, .. }
             | Call::InstallAbandon { caller, .. }
-            | Call::Uninstall { caller, .. } => caller,
+            | Call::Uninstall { caller, .. }
+            | Call::InstallFailed { caller, .. } => caller,
         }
     }
 
@@ -583,6 +584,14 @@ impl Broker {
             },
             Call::Uninstall { caller, package } => match &self.installs {
                 Some(i) => i.uninstall(&caller, &package),
+                None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
+            },
+            Call::InstallFailed {
+                caller,
+                status,
+                package,
+            } => match &self.installs {
+                Some(i) => i.failed(&caller, status, &package),
                 None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
             },
             Call::Keystore { caller, request } => match &self.keystore {

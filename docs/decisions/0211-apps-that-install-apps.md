@@ -35,7 +35,8 @@ chose.
    "Cancel"; closing it is "Cancel".
 3. **"Install unknown apps" is a special app access** (ADR 0203):
    `REQUEST_INSTALL_PACKAGES` with the app op
-   `android:request_install_packages`. An app must request the permission;
+   `android:request_install_packages`. An app must request the permission
+   (an app below API 26 need not, see Q2);
    the first install it asks for opens sysd's access dialog before the
    confirmation, and `ACTION_MANAGE_UNKNOWN_APP_SOURCES` opens the same
    dialog. The manager's page of the app has the switch.
@@ -69,23 +70,40 @@ chose.
 - Q2. Apps below API 26 that do not request `REQUEST_INSTALL_PACKAGES`
   get the same "install unknown apps" grant dialog, as Android before 8
   asked through its global "unknown sources" setting. They are not
-  refused. (Built after this change; until then they are refused, see
-  quality-debt.md.)
+  refused.
 - Q3. `org.andruna.packageinstaller` is visible to apps.
 - Q4. At most 4 GiB and 64 files per session, 8 open sessions per app.
 - Q5. "Installed, Open" comes later.
 - Q6. `fw.revocable_fd=true` for every app, so a session's writes go to
   the file staged for it, a mode Android itself has.
 
+## Amendment (2026-12-13, issue 96)
+- An APK at an address of the system's own providers (the media store,
+  the documents of the file picker, the download manager's provider) is
+  read the same way: with the access the app has itself (its own items,
+  or a grant), never the system server's. A download has no file yet
+  (ADR 0139), so its address cannot be installed from.
+- An APK that cannot be read ends as Android's installer ends a staging
+  that failed: `RESULT_FIRST_USER` with `INSTALL_FAILED_INVALID_APK` in
+  `EXTRA_INSTALL_RESULT`, also without `EXTRA_RETURN_RESULT`. An address
+  the app may not read is not told to the user; a file that cannot be
+  opened is.
+- The user is told when an install by intent fails and the app did not
+  ask for the result, as Android's "App not installed": a message in the
+  manager's window (dialog type 10) with the app when it is known and the
+  reason by the public `STATUS_FAILURE_*` status, closed with "OK".
+  "Cancel" is not told.
+
 ## Consequences
 - Store apps install and update apps; each install needs the user's
   "Install". `canRequestPackageInstalls` stops being always false.
-- New broker calls (install write, commit, abandon, uninstall) and two
-  dialog types; staged files are deleted at abandon, after the commit and
+- New broker calls (install write, commit, abandon, uninstall, failed
+  install) and three dialog types; staged files are deleted at abandon, after the commit and
   when sysd starts.
 - Not yet: `MODE_INHERIT_EXISTING`, session transfer, staged (APEX) and
   multi-package sessions, `file://` for apps below API 24 (each answers as
   Android does when it is unavailable; quality-debt.md).
 - Tests on the production path: tests/install-requests-app installs a
   second app by intent and by session, updates it and is refused a
-  downgrade (`crates/andruna-sysd/tests/app_installs.rs`).
+  downgrade, installs from the media store's Downloads and is told of a
+  download it cannot install (`crates/andruna-sysd/tests/app_installs.rs`).

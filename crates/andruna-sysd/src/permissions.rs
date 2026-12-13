@@ -155,11 +155,18 @@ fn holds(info: &RuntimeInfo, name: &str) -> bool {
     info.state.is_granted(name)
 }
 
+/// Whether the package may be asked for `name`: it requests it, or `name`
+/// is the access to install apps and the app is older than API 26 (ADR
+/// 0211).
+fn requests(info: &RuntimeInfo, name: &str) -> bool {
+    rt::requests_access(&info.requested, info.target_sdk, name)
+}
+
 /// Whether `name` is granted for a request's result: held, or a special
 /// app access whose app op the user allowed.
 fn allowed(info: &RuntimeInfo, name: &str) -> bool {
     match rt::special(name) {
-        Some(s) if info.requested.iter().any(|p| p == name) && info.state.op_allowed(s.op) => true,
+        Some(s) if requests(info, name) && info.state.op_allowed(s.op) => true,
         _ => holds(info, name),
     }
 }
@@ -206,7 +213,7 @@ pub fn request(
     // The groups to ask, in the order of their first permission.
     let mut groups: Vec<(&'static RuntimePermission, Vec<String>)> = Vec::new();
     for name in asked {
-        if holds(&info, name) || !info.requested.contains(name) {
+        if holds(&info, name) || !requests(&info, name) {
             continue;
         }
         if let Some(sp) = rt::special(name) {
@@ -380,7 +387,7 @@ pub fn allowed_ops(store: &dyn PackageStore, package: &str) -> Vec<String> {
     };
     rt::SPECIAL
         .iter()
-        .filter(|s| info.requested.iter().any(|p| p == s.permission))
+        .filter(|s| requests(&info, s.permission))
         .filter(|s| info.state.op_allowed(s.op))
         .map(|s| s.op.to_string())
         .collect()
@@ -432,7 +439,11 @@ pub fn settings(info: &RuntimeInfo) -> Vec<PermissionSetting> {
         });
     }
     for s in rt::SPECIAL {
-        if info.requested.iter().any(|p| p == s.permission) && !holds(info, s.permission) {
+        // An access an old app is asked for without requesting it (ADR
+        // 0211) is on the page once allowed, so the user can take it back.
+        let listed = info.requested.iter().any(|p| p == s.permission)
+            || (requests(info, s.permission) && info.state.op_allowed(s.op));
+        if listed && !holds(info, s.permission) {
             out.push(PermissionSetting {
                 name: s.permission.to_string(),
                 state: if info.state.op_allowed(s.op) {
@@ -587,6 +598,7 @@ mod tests {
                         .map(|s| s.to_string())
                         .collect(),
                     asks_at_runtime: asks,
+                    target_sdk: if asks { 34 } else { 22 },
                     state: RuntimeState::default(),
                 }),
             }
@@ -836,6 +848,58 @@ mod tests {
         // No "don't ask again": the settings page can always be opened.
         assert_eq!(*n.lock().unwrap(), 3);
         assert_eq!(s.state(), RuntimeState::default());
+    }
+
+    #[test]
+    fn installing_apps_is_asked_of_old_apps_that_do_not_request_it() {
+        const INSTALL: &str = rt::REQUEST_INSTALL_PACKAGES;
+        let d = dialogs();
+        let n = Arc::new(Mutex::new(0));
+        let (d2, n2) = (d.clone(), n.clone());
+        let t = std::thread::spawn(move || {
+            for _ in 0..20 {
+                if let (_, Some(c)) = d2.wait(77, Duration::from_millis(100)) {
+                    let DialogBody::Permission(p) = &c.body else {
+                        panic!("{:?}", c.body)
+                    };
+                    assert_eq!(p.group, INSTALL);
+                    d2.shown(77, c.id).unwrap();
+                    d2.finish(77, c.id, choice::ALLOW).unwrap();
+                    *n2.lock().unwrap() += 1;
+                }
+            }
+        });
+        let ask = |s: &Fake| {
+            request(
+                s,
+                &d,
+                "org.example.a",
+                &[INSTALL.into()],
+                &no_note,
+                Duration::from_secs(5),
+            )
+        };
+        // API 34 without the permission: not asked, not allowed.
+        let new = Fake::new(true, &[NET]);
+        assert_eq!(ask(&new).results, vec![false]);
+        assert!(settings(&new.info.lock().unwrap()).is_empty());
+        // API 22 without it: asked as Android asked for "unknown sources".
+        let old = Fake::new(false, &[NET]);
+        let r = ask(&old);
+        assert_eq!(r.results, vec![true]);
+        assert!(r.changed);
+        assert_eq!(
+            allowed_ops(&old, "org.example.a"),
+            vec!["android:request_install_packages".to_string()]
+        );
+        // The manager's page has its switch.
+        assert!(
+            settings(&old.info.lock().unwrap())
+                .iter()
+                .any(|s| s.name == INSTALL && s.state == PermissionState::On)
+        );
+        t.join().unwrap();
+        assert_eq!(*n.lock().unwrap(), 1);
     }
 
     #[test]
