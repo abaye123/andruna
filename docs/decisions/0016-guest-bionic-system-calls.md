@@ -43,6 +43,9 @@ raw `clone`.
 - Every system call costs one call into the host (S8: about 0.45 ns over a
   direct call), no trap.
 - Raw `syscall(SYS_clone, ...)`, `fork` and `vfork` fail with `ENOSYS`.
+- The `syscall` instruction in code bionic did not build (an app's own
+  x86_64 libraries) is trapped and sent the same way
+  ([ADR 0213](0213-raw-syscall-instructions-in-x86-64-app-code.md)).
 - Unicode classification follows Windows' Unicode version, which can differ
   from Android's for recently added characters.
 - The bridge and the patches must be refreshed with every AOSP tag change.

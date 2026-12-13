@@ -169,6 +169,14 @@ fn step(regs: &Regs, first: bool) -> Option<Regs> {
         }
         return by_frame_pointer(regs);
     }
+    #[cfg(target_arch = "x86_64")]
+    if crate::rawsys::is_trap_entry(at) {
+        // The guest code's stack pointer is above the red zone the trap
+        // kept (ADR 0213).
+        let mut n = by_frame_pointer(regs)?;
+        n.r[SP] += 128;
+        return Some(n);
+    }
     if crate::syscall::is_entry(at) {
         let mut n = by_frame_pointer(regs)?;
         // The entry's frame has the one other register it changes.

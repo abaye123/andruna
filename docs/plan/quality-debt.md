@@ -1075,6 +1075,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change. (crates/andruna-app/src/display.rs,
   crates/andruna-compositor/src/vsync.rs, fix/triage-small, ADR 0087
   amendment of 2026-12-06)
+- **Raw `syscall` instructions only in code present at load** - the
+  loader scans and traps each x86_64 object's code once, after
+  relocation; code an app generates or decrypts at run time is not
+  scanned, so its raw system calls still reach the NT kernel. Each trapped
+  call also costs an exception instead of a call. Proper: scan a range
+  when lx makes it executable (`mprotect`/`mmap` with `PROT_EXEC`), with
+  the same rules; and for hot sites, a jump to a per-site stub instead of
+  the trap where the instruction's neighbours allow it. The scan is
+  repeated at every load (up to tens of milliseconds for a large library
+  whose `0f 05` pairs lie outside its `.eh_frame` functions); proper: keep
+  each library's sites by build id beside its other installed data.
+  (crates/andruna-linker/src/rawsys.rs, fix/raw-syscall-anker, ADR 0213)
 
 ## Performance
 
