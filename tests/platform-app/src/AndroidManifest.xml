@@ -3,12 +3,25 @@
     package="org.andruna.platform">
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <permission-group android:name="org.andruna.platform.group.PROBE"
+        android:label="Probe group" />
+    <permission android:name="org.andruna.platform.PROBE"
+        android:label="Probe permission"
+        android:permissionGroup="org.andruna.platform.group.PROBE"
+        android:protectionLevel="signature" />
     <application android:label="Platform" android:hasCode="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".InfoActivity" android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.INFO" />
             </intent-filter>
         </activity>
     </application>

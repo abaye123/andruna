@@ -252,15 +252,32 @@ pub fn truncate(path: &[u8], len: i64) -> SysResult<()> {
 /// First uid of Android's application range (`Process.FIRST_APPLICATION_UID`).
 const FIRST_APPLICATION_UID: u32 = 10_000;
 
+/// The trees that belong to the system on Android: the installed
+/// packages, and the read-only partitions and APEX modules (the boot class
+/// path is `/apex/com.android.art/javalib/*.jar`, `root:root 0644`).
+const SYSTEM_OWNED: &[&[u8]] = &[
+    b"/data/app/",
+    b"/system/",
+    b"/system_ext/",
+    b"/product/",
+    b"/vendor/",
+    b"/apex/",
+];
+
 /// Whether `path` (absolute) is in a tree that the system owns on Android
-/// (`/data/app`, `/system`) and the process is an app.
-fn system_owned_for_app(path: &[u8]) -> bool {
-    if crate::process::uid() < FIRST_APPLICATION_UID {
-        return false;
+/// ([`SYSTEM_OWNED`]) and `uid` is an app's.
+fn system_owned_for(uid: u32, path: &[u8]) -> bool {
+    uid >= FIRST_APPLICATION_UID && SYSTEM_OWNED.iter().any(|p| path.starts_with(p))
+}
+
+/// The `rwx` bits of `mode` that apply to a process of `uid` for `path`:
+/// the other bits where the system owns the file, else the owner's.
+fn access_bits(uid: u32, path: &[u8], mode: u32) -> u32 {
+    if system_owned_for(uid, path) {
+        mode & 7
+    } else {
+        (mode >> 6) & 7
     }
-    [&b"/data/app/"[..], &b"/system/"[..]]
-        .iter()
-        .any(|p| path.starts_with(p))
 }
 
 /// `faccessat` / `faccessat2`.
@@ -272,18 +289,54 @@ pub fn faccessat(dirfd: i32, path: &[u8], mode: i32, flags: u32) -> SysResult<()
     }
     let st = fstatat(dirfd, path, flags & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH))?;
     // The owner's bits apply: lx's files belong to the process's ids,
-    // except the installed packages and the system partition, which belong
-    // to the system on Android: an app process gets their other bits there
-    // (an APK is 0644 system:system, so an app may read it but not write
-    // it, which ART checks before it loads the app's code).
-    let bits = if system_owned_for_app(path) {
-        st.mode & 7
-    } else {
-        (st.mode >> 6) & 7
-    };
+    // except the installed packages, the system partitions and the APEX
+    // modules, which belong to the system on Android: an app process gets
+    // their other bits there (an APK or a boot class path jar is 0644, so
+    // an app may read it but not write it, which ART checks before it
+    // loads code from a path for an app that targets API 34 or later).
+    let bits = access_bits(crate::process::uid(), path, st.mode);
     let want = mode as u32;
     if want & bits != want {
         return Err(Errno::EACCES);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: u32 = 10_123;
+
+    #[test]
+    fn the_boot_class_path_is_not_writable_by_an_app() {
+        let jar = b"/apex/com.android.art/javalib/core-oj.jar";
+        // 0644: read, not write, as ART checks with access(W_OK).
+        assert_eq!(access_bits(APP, jar, 0o100644), 4);
+        assert_eq!(
+            access_bits(APP, b"/data/app/org.example/base.apk", 0o644),
+            4
+        );
+        assert_eq!(
+            access_bits(APP, b"/system/framework/framework.jar", 0o644),
+            4
+        );
+        assert_eq!(access_bits(APP, b"/system_ext/etc/x", 0o644), 4);
+        assert_eq!(access_bits(APP, b"/product/etc/x", 0o644), 4);
+        assert_eq!(access_bits(APP, b"/vendor/etc/x", 0o644), 4);
+        // Directories keep their other bits.
+        assert_eq!(access_bits(APP, b"/apex/com.android.art/", 0o40755), 5);
+    }
+
+    #[test]
+    fn the_apps_own_files_and_system_processes_get_the_owner_bits() {
+        assert_eq!(access_bits(APP, b"/data/user/0/org.example/f", 0o600), 6);
+        // Only a whole component counts.
+        assert_eq!(access_bits(APP, b"/apexdata/f", 0o644), 6);
+        assert_eq!(access_bits(APP, b"/data/application/f", 0o644), 6);
+        // The system server and the shell own what they open.
+        let jar = b"/apex/com.android.art/javalib/core-oj.jar";
+        assert_eq!(access_bits(1000, jar, 0o644), 6);
+        assert_eq!(access_bits(2000, jar, 0o644), 6);
+    }
 }

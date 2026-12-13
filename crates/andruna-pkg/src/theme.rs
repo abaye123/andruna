@@ -169,11 +169,11 @@ pub fn pick_label(labels: &[(String, String)], lang: &str) -> Option<String> {
         .filter(|l| !l.is_empty())
 }
 
-/// The theme of the activity a launch shows first: the first launcher
-/// activity's (an alias's target activity's), else the application's; 0
-/// for none.
+/// The theme of the activity a launch shows first
+/// ([`crate::manifest::Manifest::launch_activity`]; an alias's target
+/// activity's), else the application's; 0 for none.
 pub fn launcher_theme(m: &crate::manifest::Manifest) -> u32 {
-    let first = m.launcher_activities().next();
+    let first = m.launch_activity();
     let target = first.and_then(|a| {
         a.target
             .as_ref()
@@ -647,6 +647,19 @@ mod tests {
         };
         // An alias shows its target's theme.
         assert_eq!(launcher_theme(&m), 0x7f0a_0002);
+        // A MAIN/INFO activity is what a launch by package opens.
+        let info = IntentFilter {
+            actions: vec![crate::manifest::ACTION_MAIN.into()],
+            categories: vec![crate::manifest::CATEGORY_INFO.into()],
+            ..Default::default()
+        };
+        m.activities
+            .push(activity("a.b.Info", None, Some(0x7f0a_0003), vec![info]));
+        assert_eq!(m.launch_activity().unwrap().name, "a.b.Info");
+        assert_eq!(launcher_theme(&m), 0x7f0a_0003);
+        m.activities[2].enabled = false;
+        assert_eq!(m.launch_activity().unwrap().name, "a.b.Alias");
+        m.activities.pop();
         m.activities[0].theme = None;
         assert_eq!(launcher_theme(&m), 0x7f0a_0001);
         m.theme = None;

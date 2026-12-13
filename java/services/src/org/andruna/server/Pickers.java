@@ -86,11 +86,15 @@ public final class Pickers {
         return m;
     }
 
-    /** The result intent for the documents sysd granted. */
+    /**
+     * The result intent for the documents sysd granted: one document is
+     * the data, several are the ClipData alone, as DocumentsUI answers.
+     */
     static Intent resultData(List<BrokerCodec.Doc> docs) {
         Intent data = new Intent();
-        data.setData(Uri.parse(docs.get(0).uri));
-        if (docs.size() > 1) {
+        if (docs.size() == 1) {
+            data.setData(Uri.parse(docs.get(0).uri));
+        } else {
             ClipData clip = new ClipData(new ClipDescription("documents",
                     new String[] {ClipDescription.MIMETYPE_TEXT_URILIST}),
                     new ClipData.Item(Uri.parse(docs.get(0).uri)));

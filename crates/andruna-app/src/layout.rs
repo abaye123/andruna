@@ -164,6 +164,10 @@ const DIRS: &[&str] = &[
     "proc",
     "system/bin",
     "system/framework",
+    // Android's system_ext partition (empty here). ART requires it when it
+    // opens a dex file below /apex by path (the odex it looks for there,
+    // file_utils.cc GetSystemExtRoot): without it, it aborts the process.
+    "system_ext",
     "data/local/tmp",
     "data/app",
     "apex/com.android.art",

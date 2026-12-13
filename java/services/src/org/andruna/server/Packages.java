@@ -628,22 +628,32 @@ public final class Packages {
 
     /**
      * The activity {@code name} names in {@code pkg} ({@code .Main},
-     * {@code Main} or a full class name), or its launcher activity
-     * (MAIN/LAUNCHER) when {@code name} is null.
+     * {@code Main} or a full class name), or, when {@code name} is null,
+     * the activity a launch by package opens: the first MAIN/INFO activity,
+     * else the first MAIN/LAUNCHER one, as
+     * {@code PackageManager.getLaunchIntentForPackage} picks it.
      */
     public ComponentName resolve(String pkg, String name) {
+        if (name != null) {
+            return named(pkg, name);
+        }
+        ComponentName info = withCategory(pkg, Intent.CATEGORY_INFO);
+        return info != null ? info : withCategory(pkg, Intent.CATEGORY_LAUNCHER);
+    }
+
+    /**
+     * The category of the intent that opens {@code cn}, which
+     * {@link #resolve}{@code (pkg, null)} picked: INFO or LAUNCHER.
+     */
+    public String launchCategory(ComponentName cn) {
+        return cn.equals(withCategory(cn.getPackageName(), Intent.CATEGORY_INFO))
+                ? Intent.CATEGORY_INFO : Intent.CATEGORY_LAUNCHER;
+    }
+
+    /** The first enabled activity of {@code pkg} with a MAIN filter of {@code category}. */
+    public ComponentName withCategory(String pkg, String category) {
         PackageParser.Package p = get(pkg);
         if (p == null) {
-            return null;
-        }
-        if (name != null) {
-            String cls = name.startsWith(".") ? pkg + name
-                    : name.contains(".") ? name : pkg + "." + name;
-            for (PackageParser.Activity a : p.activities) {
-                if (a.info.name.equals(cls)) {
-                    return new ComponentName(pkg, cls);
-                }
-            }
             return null;
         }
         for (PackageParser.Activity a : p.activities) {
@@ -653,9 +663,24 @@ public final class Packages {
                 continue;
             }
             for (PackageParser.ActivityIntentInfo f : a.intents) {
-                if (f.hasAction(Intent.ACTION_MAIN) && f.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+                if (f.hasAction(Intent.ACTION_MAIN) && f.hasCategory(category)) {
                     return new ComponentName(pkg, a.info.name);
                 }
+            }
+        }
+        return null;
+    }
+
+    private ComponentName named(String pkg, String name) {
+        PackageParser.Package p = get(pkg);
+        if (p == null) {
+            return null;
+        }
+        String cls = name.startsWith(".") ? pkg + name
+                : name.contains(".") ? name : pkg + "." + name;
+        for (PackageParser.Activity a : p.activities) {
+            if (a.info.name.equals(cls)) {
+                return new ComponentName(pkg, cls);
             }
         }
         return null;

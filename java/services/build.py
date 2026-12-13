@@ -262,6 +262,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                None),
               ("org.andruna.server.InstallRulesTest", ["org/andruna/server/InstallRules.java"],
                None),
+              ("org.andruna.server.PermissionRulesTest",
+               ["org/andruna/server/PermissionRules.java"], None),
               ("org.andruna.server.ActivityStartsTest",
                ["org/andruna/server/ActivityStarts.java", "org/andruna/server/Tasks.java"], None),
               ("org.andruna.server.LaunchesTest", ["org/andruna/server/Launches.java"], None),

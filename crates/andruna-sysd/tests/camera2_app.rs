@@ -310,6 +310,12 @@ fn camera2_lists_previews_and_captures_through_sysd() {
         results.contains("ae=1 af=0"),
         "AE on, AF inactive: {results}"
     );
+    // A stream the repeating request uses is not deleted, as
+    // Camera3Device::deleteStream refuses it; the capture goes on.
+    assert_eq!(
+        find(&seen, "delete "),
+        "delete refused CameraAccessException"
+    );
     let still = find(&seen, "still ");
     assert!(still.contains("soi=true"), "a JPEG picture: {still}");
     assert!(num(still, "jpeg") > 1000, "{still}");

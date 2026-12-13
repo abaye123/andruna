@@ -481,6 +481,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   one the caller shares its identity with
   (`setShareIdentityEnabled`). Proper: carry the options through
   `ActivityTaskManagerService.Start`. (ActivityStarts, ADR 0187 stage 3)
+- **Declined role and device admin requests: startActivity only** - a
+  request for a role or for device administration is answered
+  `RESULT_CANCELED` without a screen (ADR 0215) when it comes through
+  `startActivity`; through a pending intent or `startActivities` it still
+  finds no activity. Proper: decide it in `ActivityTaskManagerService.start`,
+  the one path of every start. (ActivityTaskManagerService.declined)
+- **Owner of a permission declared twice** - the permission manager's
+  metadata (`getPermissionInfo` and the others) takes the platform's
+  declaration first, then the first among the packages in the order sysd
+  lists them, where andruna-pkg's registry takes the system packages first,
+  then the one installed first (ADR 0196); the two differ only for a name
+  that two packages of the same signer declare. Proper: sysd sends the
+  owner of each declared permission with the packages.
+  (PermissionManagerService, PermissionRules)
 - **Statsd** - `libstats_jni` drops every atom. Proper: decide whether
   metrics are ever collected locally (privacy review first). (startup audit)
 - **android.os.Debug** - `dumpNativeHeap`, `dumpNativeMallocInfo`,

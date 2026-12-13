@@ -1,8 +1,11 @@
 package org.andruna.clipfiles;
 
 import android.app.Activity;
+import android.app.admin.DevicePolicyManager;
+import android.app.role.RoleManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -17,7 +20,9 @@ import java.nio.charset.StandardCharsets;
  * onCreate it copies Hebrew text with ClipboardManager and pastes it back,
  * then asks for a text document with ACTION_OPEN_DOCUMENT. The picker's
  * result arrives in onActivityResult; the document is read through the
- * ContentResolver and the activity finishes. Each step is a warning in the
+ * ContentResolver. Then it asks for several documents (EXTRA_ALLOW_MULTIPLE),
+ * for a role (RoleManager) and to become a device administrator, reports
+ * each result, and finishes. Each step is a warning in the
  * log (sysd logs it with the host's standard error), starting with
  * "clipfiles: ".
  *
@@ -28,6 +33,9 @@ public class MainActivity extends Activity {
     private static final String TAG = "ClipFiles";
     static final String HEBREW = "שלום, עולם";
     private static final int PICK = 7;
+    private static final int PICK_MANY = 8;
+    private static final int ROLE = 9;
+    private static final int ADMIN = 10;
 
     private static void say(String s) {
         System.out.println("clipfiles: " + s);
@@ -71,22 +79,63 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        Uri uri = data != null ? data.getData() : null;
-        say("picker result " + requestCode + " " + resultCode + " " + (uri != null ? uri : "-"));
-        if (resultCode == RESULT_OK && uri != null) {
-            try (InputStream in = getContentResolver().openInputStream(uri)) {
-                ByteArrayOutputStream b = new ByteArrayOutputStream();
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    b.write(buf, 0, n);
-                }
-                say("document " + new String(b.toByteArray(), StandardCharsets.UTF_8));
-            } catch (Exception e) {
-                say("document failed " + e);
+        if (requestCode == PICK) {
+            Uri uri = data != null ? data.getData() : null;
+            say("picker result " + requestCode + " " + resultCode + " "
+                    + (uri != null ? uri : "-"));
+            if (resultCode == RESULT_OK && uri != null) {
+                say("document " + read(uri));
             }
+            // Several documents: the result has them as ClipData only, as
+            // DocumentsUI answers.
+            next(PICK_MANY, new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true));
+        } else if (requestCode == PICK_MANY) {
+            ClipData clip = data != null ? data.getClipData() : null;
+            StringBuilder docs = new StringBuilder();
+            for (int i = 0; clip != null && i < clip.getItemCount(); i++) {
+                docs.append(' ').append(read(clip.getItemAt(i).getUri()));
+            }
+            say("many result " + resultCode + " data "
+                    + (data != null && data.getData() != null ? "set" : "-") + " clip "
+                    + (clip != null ? clip.getItemCount() : 0) + docs);
+            // A role, which no device here offers: declined without a screen.
+            next(ROLE, getSystemService(RoleManager.class)
+                    .createRequestRoleIntent(RoleManager.ROLE_BROWSER));
+        } else if (requestCode == ROLE) {
+            say("role result " + resultCode);
+            next(ADMIN, new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                    .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN,
+                            new ComponentName(this, MainActivity.class)));
+        } else {
+            say("admin result " + resultCode);
+            finish();
         }
-        finish();
+    }
+
+    private void next(int request, Intent intent) {
+        try {
+            startActivityForResult(intent, request);
+        } catch (RuntimeException e) {
+            say("request " + request + " failed " + e);
+            finish();
+        }
+    }
+
+    private String read(Uri uri) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                b.write(buf, 0, n);
+            }
+            return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "failed " + e;
+        }
     }
 
     @Override
