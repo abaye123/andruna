@@ -23,6 +23,7 @@
 //! - [`vdso`]: the clock functions bionic calls without a system call.
 //! - [`process`]: starting a program; [`debug`], [`unwind`]: crash
 //!   reports, debugger registration and Windows unwind tables;
+//!   [`rawsys`] (x64): raw `syscall` instructions in app code (ADR 0213);
 //!   [`profile`]: `ANDRUNA_PROFILE`.
 
 /// The function-pointer type of a guest function: `gty!(fn(i32) -> i32)`.
@@ -68,6 +69,8 @@ pub mod namespace;
 pub mod object;
 pub mod process;
 pub mod profile;
+#[cfg(target_arch = "x86_64")]
+pub mod rawsys;
 pub mod reloc;
 pub mod stack;
 pub mod syscall;

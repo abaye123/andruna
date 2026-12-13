@@ -44,7 +44,7 @@ pub fn register(_o: &Object) -> Result<usize, String> {
 }
 
 #[cfg(target_arch = "x86_64")]
-pub use x64::register;
+pub use x64::{functions, register};
 
 /// Removes the object's table, if one was registered.
 pub fn unregister(o: &Object) {
@@ -433,19 +433,39 @@ mod x64 {
         v
     }
 
-    pub fn register(o: &Object) -> Result<usize, String> {
+    /// The whole object span (code and read-only data).
+    fn image_bytes(o: &Object) -> &[u8] {
+        // SAFETY: the object stays mapped while it exists, and its whole
+        // span is readable (code and read-only data).
+        unsafe { core::slice::from_raw_parts(o.image.base as *const u8, o.image.size as usize) }
+    }
+
+    /// The functions the object's `.eh_frame` describes, as runtime
+    /// `(start, end)` ranges; empty without `.eh_frame_hdr`.
+    pub fn functions(o: &Object) -> Vec<(u64, u64)> {
+        fdes(o, image_bytes(o))
+            .map(|v| {
+                v.into_iter()
+                    .filter(|f| f.2 != 0)
+                    .map(|f| (f.1, f.1.wrapping_add(f.2)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// One FDE: its CIE, start address, length and CFA program.
+    type Fde<'a> = (Cie, u64, u64, &'a [u8]);
+
+    /// The FDEs of the object's `.eh_frame_hdr` table.
+    fn fdes<'a>(o: &Object, mem: &'a [u8]) -> Result<Vec<Fde<'a>>, String> {
         let hdr = o
             .headers
             .find(PT_GNU_EH_FRAME)
             .ok_or("no PT_GNU_EH_FRAME")?;
         let base = o.image.base;
-        let size = o.image.size;
         // .eh_frame_hdr: version, eh_frame_ptr_enc, fde_count_enc,
         // table_enc, eh_frame_ptr, fde_count, table[(initial_loc, fde)].
         let h = o.image.bias + hdr.p_vaddr;
-        // SAFETY: the header segment is mapped; the whole object span is
-        // readable (code and read-only data).
-        let mem = unsafe { core::slice::from_raw_parts(base as *const u8, size as usize) };
         let off = (h - base) as usize;
         let mut r = Reader {
             d: mem,
@@ -463,9 +483,7 @@ mod x64 {
         if tab_enc != 0x3b {
             return Err(format!("unexpected table encoding {tab_enc:#x}"));
         }
-        let mut entries: Vec<IMAGE_RUNTIME_FUNCTION_ENTRY> = vec![];
-        let mut infos: Vec<Vec<u8>> = vec![];
-        let mut skipped: std::collections::HashMap<&'static str, usize> = Default::default();
+        let mut out = vec![];
         for _ in 0..count {
             let _loc = (r.u32().ok_or("tab")? as i32 as i64 + h as i64) as u64;
             let fde = (r.u32().ok_or("tab")? as i32 as i64 + h as i64) as u64;
@@ -483,6 +501,19 @@ mod x64 {
             let alen = f.uleb().ok_or("aug")? as usize;
             f.p += alen;
             let insns = &mem[f.p..start + len];
+            out.push((cie, pc_begin, pc_range, insns));
+        }
+        Ok(out)
+    }
+
+    pub fn register(o: &Object) -> Result<usize, String> {
+        let base = o.image.base;
+        let size = o.image.size;
+        let mem = image_bytes(o);
+        let mut entries: Vec<IMAGE_RUNTIME_FUNCTION_ENTRY> = vec![];
+        let mut infos: Vec<Vec<u8>> = vec![];
+        let mut skipped: std::collections::HashMap<&'static str, usize> = Default::default();
+        for (cie, pc_begin, pc_range, insns) in fdes(o, mem)? {
             match translate(&cie, insns, pc_range) {
                 Ok((ops, _)) if ops.is_empty() => {
                     // A leaf: Windows' default (return address at [rsp]).

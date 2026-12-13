@@ -1049,6 +1049,29 @@ impl Linker {
         if self.config.unwind_tables && self.runs_code() && !self.is_translated(o.machine) {
             let _ = crate::unwind::register(o);
         }
+        #[cfg(target_arch = "x86_64")]
+        if self.runs_code() && !self.is_translated(o.machine) {
+            // Raw `syscall` instructions of app code (ADR 0213), before any
+            // of it runs; the initializers are entry points too.
+            let mut roots = vec![];
+            if let Some(f) = o.dynamic.init {
+                roots.push(o.addr(f));
+            }
+            for (a, sz) in [
+                o.dynamic.init_array,
+                o.dynamic.fini_array,
+                o.dynamic.preinit_array,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                roots.extend(read_fn_array(o, a, sz).unwrap_or_default());
+            }
+            if let Some(f) = o.dynamic.fini {
+                roots.push(o.addr(f));
+            }
+            crate::rawsys::trap_object(o, &roots);
+        }
         let syms = std::mem::take(&mut self.obj_mut(id).local_symbols);
         crate::debug::register(self.obj(id), syms);
         self.pass_library_symbols(id);
@@ -1717,6 +1740,8 @@ impl Linker {
             }
             self.tlsdesc_args.remove(&id);
             crate::unwind::unregister(&o);
+            #[cfg(target_arch = "x86_64")]
+            crate::rawsys::forget(o.image.base, o.image.base + o.image.size);
             o.image.unmap();
         }
     }

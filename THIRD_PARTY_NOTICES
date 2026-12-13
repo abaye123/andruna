@@ -977,6 +977,18 @@ andruna-webview dependencies (WebView2, ADR 0116)
   THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
   (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+andruna-linker's x86-64 instruction decoder (ADR 0213)
+  Linked into: andruna-app, andruna-elf and every other host of guest code
+  (through andruna-linker, x64 builds)
+
+  iced-x86 1.22.0
+  Source: https://crates.io/crates/iced-x86
+  License: MIT, with the MIT text given above for the windows crates
+  Copyright (C) 2018-present iced project and contributors.
+
+  lazy_static 1.5.1, also listed above for andruna-pkg.
+
 Leaflet (the location picker's detailed map, ADR 0136)
   Version: 1.9.4 (leaflet.js and leaflet.css, unmodified)
   Source: https://unpkg.com/leaflet@1.9.4/dist/

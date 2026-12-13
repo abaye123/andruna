@@ -336,6 +336,16 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         crate::profile::exception(crate::profile::Exception::Restore);
         return EXCEPTION_CONTINUE_EXECUTION;
     }
+    #[cfg(target_arch = "x86_64")]
+    if code == 0xC000_001D {
+        // A raw `syscall` the loader replaced (ADR 0213).
+        // SAFETY: the system passes a valid, writable context record.
+        let ctx = unsafe { &mut *(*info).ContextRecord };
+        if crate::rawsys::enter(ctx) {
+            crate::profile::exception(crate::profile::Exception::Emulated);
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+    }
     #[cfg(target_arch = "aarch64")]
     if code == 0xC000_001D {
         // SAFETY: the system passes a valid, writable context record.

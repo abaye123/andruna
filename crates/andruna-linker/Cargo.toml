@@ -19,6 +19,10 @@ andruna-binder-device = { path = "../andruna-binder-device" }
 andruna-lx = { path = "../andruna-lx" }
 andruna-xlate = { path = "../andruna-xlate" }
 
+# The x86-64 instruction decoder of the raw system call scan (ADR 0213).
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info"] }
+
 [dependencies.windows]
 version = "0.62"
 features = [

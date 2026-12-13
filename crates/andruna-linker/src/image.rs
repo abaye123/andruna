@@ -502,6 +502,17 @@ impl Image {
         }
     }
 
+    /// The protection [`Self::protect`] gave the page at `page`: the union
+    /// of the segments touching it (`RELRO` pages hold no code).
+    pub fn page_prot(&self, h: &Headers, page: u64) -> u32 {
+        h.loads()
+            .filter(|p| {
+                page_down(self.bias + p.p_vaddr) <= page
+                    && page < page_up(self.bias + p.p_vaddr + p.p_memsz)
+            })
+            .fold(PROT_NONE, |a, p| a | prot_of(p.p_flags))
+    }
+
     pub fn contains(&self, addr: u64) -> bool {
         addr >= self.base && addr < self.base + self.size
     }

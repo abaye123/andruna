@@ -138,6 +138,27 @@ stderr:
     }
 }
 
+/// A program that executes `syscall` itself (ADR 0213): the loader traps
+/// each instruction and the calls get lx's Linux results.
+#[test]
+fn raw_syscall_instructions_reach_lx() {
+    let Some(exe) = object(arch(), "raw_syscall_test") else {
+        return;
+    };
+    let (code, out, err) = run(&exe);
+    assert!(
+        code == 0 && out.contains("raw_syscall_test passed"),
+        "exit {code}\nstdout:\n{out}\nstderr:\n{err}"
+    );
+    if cfg!(target_arch = "x86_64") {
+        assert!(out.contains("raw write reached lx"), "{out}");
+        assert!(
+            err.contains("raw system call instructions trapped"),
+            "{err}"
+        );
+    }
+}
+
 #[test]
 fn exit_status_and_missing_library() {
     let Some(exe) = object(arch(), "linker_test") else {
