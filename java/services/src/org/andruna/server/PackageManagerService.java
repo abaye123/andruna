@@ -282,9 +282,14 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         intent = Chooser.implicit(intent);
         ComponentName c = intent.getComponent();
         if (c == null && intent.getPackage() != null
-                && Intent.ACTION_MAIN.equals(intent.getAction())
-                && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
-            c = mPackages.resolve(intent.getPackage(), null);
+                && Intent.ACTION_MAIN.equals(intent.getAction())) {
+            // The package's first activity of the category, as the queries
+            // getLaunchIntentForPackage makes (INFO, then LAUNCHER) find it.
+            if (intent.hasCategory(Intent.CATEGORY_INFO)) {
+                c = mPackages.withCategory(intent.getPackage(), Intent.CATEGORY_INFO);
+            } else if (intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+                c = mPackages.withCategory(intent.getPackage(), Intent.CATEGORY_LAUNCHER);
+            }
         }
         if (c == null || c.equals(UriHandoff.component())) {
             // What startActivity will do: the one activity that handles it,

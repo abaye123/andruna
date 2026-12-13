@@ -6,7 +6,8 @@
 //!
 //! `tests/tasks-app/tasks.apk` (`org.andruna.tasks`): a splash that starts
 //! the home screen and finishes, a detail screen with a result, a login
-//! screen in the middle of the stack that finishes, and a started service.
+//! screen in the middle of the stack that finishes, a detail screen whose
+//! Up goes to the home screen (`parentActivityName`), and a started service.
 //! The app reports its callbacks ("tasks: home#2 resume"), which sysd logs.
 //!
 //! And stage 2, the states that follow the window: stopped when it is
@@ -578,6 +579,8 @@ impl Env {
                 "getTaskForActivity",
                 "moveActivityTaskToBack",
                 "finishActivityAffinity",
+                "navigateUpTo",
+                "shouldUpRecreateTask",
             ] {
                 assert!(
                     !l.contains(&format!("activity_task.client.{m}")),
@@ -649,6 +652,31 @@ fn back_and_finish(owner: &str) {
     assert_ne!(next, home);
     t.key(w, keycode::R);
     assert_eq!(t.wait("home", "root true task true"), next);
+
+    // Up from a screen whose parent (parentActivityName) is below it in
+    // its task: it finishes, and a new instance of the parent replaces the
+    // old one (standard launch mode), as Task.navigateUpTo does.
+    t.key(w, keycode::D);
+    t.wait("detail", "resume");
+    t.key(w, keycode::NUM_9);
+    t.wait("detail", "up recreate false");
+    t.wait("detail", "up true");
+    let from = t.seen;
+    t.wait_all(&[
+        ("home", "create"),
+        ("home", "destroy finishing=true"),
+        ("detail", "destroy finishing=true"),
+        ("home", "focus true"),
+    ]);
+    assert!(
+        t.said_by(&next, from)
+            .contains(&"destroy finishing=true".to_string()),
+        "the old parent finished: {:?}",
+        t.said_by(&next, from)
+    );
+    t.key(w, keycode::R);
+    let up = t.wait("home", "root true task true");
+    assert_ne!(up, next, "a new instance of the parent");
 
     // finishAffinity: the whole stack goes, and the window with it. The
     // started service keeps the process and goes on counting.

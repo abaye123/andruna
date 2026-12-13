@@ -45,6 +45,7 @@ pub const ACTION_VIEW: &str = "android.intent.action.VIEW";
 pub const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 pub const CATEGORY_DEFAULT: &str = "android.intent.category.DEFAULT";
 pub const CATEGORY_LAUNCHER: &str = "android.intent.category.LAUNCHER";
+pub const CATEGORY_INFO: &str = "android.intent.category.INFO";
 
 /// A string attribute that may be a literal or a resource reference.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +73,13 @@ impl IntentFilter {
         self.actions.iter().any(|a| a == ACTION_MAIN)
             && self.categories.iter().any(|c| c == CATEGORY_LAUNCHER)
     }
+
+    /// MAIN/INFO: the activity that describes the package, which a launch
+    /// by package prefers (`PackageManager.getLaunchIntentForPackage`).
+    pub fn is_info(&self) -> bool {
+        self.actions.iter().any(|a| a == ACTION_MAIN)
+            && self.categories.iter().any(|c| c == CATEGORY_INFO)
+    }
 }
 
 /// An activity or activity alias.
@@ -94,6 +102,10 @@ pub struct Activity {
 impl Activity {
     pub fn is_launcher(&self) -> bool {
         self.enabled && self.filters.iter().any(IntentFilter::is_launcher)
+    }
+
+    pub fn is_info(&self) -> bool {
+        self.enabled && self.filters.iter().any(IntentFilter::is_info)
     }
 }
 
@@ -162,6 +174,16 @@ impl Manifest {
     /// The activities (and aliases) a launcher shows, in manifest order.
     pub fn launcher_activities(&self) -> impl Iterator<Item = &Activity> {
         self.activities.iter().filter(|a| a.is_launcher())
+    }
+
+    /// The activity a launch by package opens, as
+    /// `PackageManager.getLaunchIntentForPackage` picks it: the first
+    /// MAIN/INFO activity, else the first MAIN/LAUNCHER one.
+    pub fn launch_activity(&self) -> Option<&Activity> {
+        self.activities
+            .iter()
+            .find(|a| a.is_info())
+            .or_else(|| self.launcher_activities().next())
     }
 }
 

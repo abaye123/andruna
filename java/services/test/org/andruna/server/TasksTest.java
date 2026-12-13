@@ -55,6 +55,7 @@ public final class TasksTest {
         processes();
         otherPackages();
         severalTasks();
+        up();
         if (sFailures > 0) {
             System.out.println(sFailures + " failures");
             System.exit(1);
@@ -219,5 +220,53 @@ public final class TasksTest {
         same(t.ofPackages(List.of(P)), List.of(second), "a finished one is gone");
         same(first.size(), 0, "nothing in it");
         same(first.root(), null, "no root");
+    }
+
+    private static void up() {
+        Tasks<String> t = new Tasks<>();
+        launch(t, "home");
+        push(t, "list");
+        push(t, "login");
+        push(t, "detail");
+        t.finish("login");
+        same(t.below("detail"), List.of("list", "home"), "below, nearest first, not finishing");
+        same(t.below("home"), List.of(), "nothing below the root");
+        same(t.finishDownTo("detail", "home"), List.of("detail", "list"),
+                "down to the parent, which stays; the finishing one skipped");
+        check(t.isTop("home"), "the parent is on top");
+        same(t.finishDownTo("home", null), List.of("home"), "without a parent: the root alone");
+        same(t.finishDownTo("nobody", null), List.of(), "no task");
+
+        Tasks<String> u = new Tasks<>();
+        launch(u, "main");
+        push(u, "child");
+        check(!u.shouldUpRecreate("child", P), "the task's own affinity");
+        check(u.shouldUpRecreate("child", "elsewhere"), "another affinity");
+        check(u.shouldUpRecreate("child", null), "no affinity");
+        // Started into another package's task: that task's affinity is not its own.
+        u.add(u.taskOf("child"), "share", spec(Q, "share", Q, false), 8);
+        check(u.shouldUpRecreate("share", Q), "in another package's task");
+        check(!u.shouldUpRecreate("nobody", P), "an unknown activity");
+        // A task without an affinity.
+        Tasks<String> w = new Tasks<>();
+        push(w, P, 7, "bare", null, true);
+        check(w.shouldUpRecreate("bare", P), "a task without an affinity");
+
+        // The root of a document's task: what is behind it decides.
+        Tasks<String> d = new Tasks<>();
+        launch(d, "inbox");
+        Tasks.Spec doc = spec(P, "doc", P, false);
+        Tasks.Task<String> task = d.create(doc, "data");
+        d.add(task, "doc", doc, 7);
+        check(!d.shouldUpRecreate("doc", P), "the app's own task is behind");
+        d.finish("inbox");
+        check(d.shouldUpRecreate("doc", P), "nothing behind it");
+        Tasks<String> e = new Tasks<>();
+        push(e, Q, 8, "other", Q, true);
+        Tasks.Task<String> task2 = e.create(doc, "data");
+        e.add(task2, "doc", doc, 7);
+        check(e.shouldUpRecreate("doc", P), "another app behind it");
+        push(e, "page");
+        check(!e.shouldUpRecreate("page", P), "not the root of the document");
     }
 }

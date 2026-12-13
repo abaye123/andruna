@@ -8,6 +8,9 @@
 //! as the manager would; the activity gets the document's URI in
 //! onActivityResult and reads the file through the documents provider (the
 //! handle sysd opened, adopted in the system server and passed by Binder).
+//! Then it picks two documents at once (their result is ClipData only, as
+//! DocumentsUI answers), asks for a role and to become a device
+//! administrator, which Andruna declines without a screen (ADR 0215).
 //!
 //! The app shows no window, so the focus rule of the clipboard is given the
 //! package here (a test stand-in for its window having the focus).
@@ -34,6 +37,8 @@ const PACKAGE: &str = "org.andruna.clipfiles";
 const HEBREW: &str = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}, \u{5e2}\u{5d5}\u{5dc}\u{5dd}";
 const DOCUMENT: &str =
     "\u{5de}\u{5e1}\u{5de}\u{5da} \u{5de}\u{5d4}\u{5d1}\u{5d3}\u{5d9}\u{5e7}\u{5d4}";
+/// The second document of the picker of several.
+const SECOND: &str = "second";
 
 fn framework_missing(what: &str) -> bool {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -167,35 +172,43 @@ fn copy_paste_and_open_a_document_from_an_app() {
     // clipboard's read rule.
     supervisor.clipboard().set_focus(Box::new(|p| p == PACKAGE));
 
-    // The manager: answers the app's picker with the document.
+    let second = docs.join("second.txt");
+    std::fs::write(&second, SECOND).unwrap();
+
+    // The manager: answers the app's picker with the document, then its
+    // picker of several documents with both.
     let dialogs = supervisor.dialogs().clone();
     let path = file.display().to_string();
+    let path2 = second.display().to_string();
     let manager = std::thread::spawn(move || {
         let me = std::process::id();
         let end = Instant::now() + Duration::from_secs(240);
-        // Other dialogs (a crash report) are not the manager's test here.
-        let claimed = loop {
-            let left = end.saturating_duration_since(Instant::now());
-            let (_, claimed) = dialogs.wait(me, left);
-            let claimed = claimed.expect("the app's picker reached the dialog queue");
-            if matches!(claimed.body, DialogBody::FilePicker(_)) {
-                break claimed;
-            }
-            eprintln!("not a picker: {:?}", claimed.body);
-        };
-        let DialogBody::FilePicker(p) = &claimed.body else {
-            unreachable!()
-        };
-        assert_eq!(claimed.package, PACKAGE);
-        assert_eq!(p.mime_types, ["text/plain"]);
-        assert!(
-            p.patterns.contains(&"*.txt".to_string()),
-            "{:?}",
-            p.patterns
-        );
-        dialogs
-            .finish_picked(me, claimed.id, vec![path])
-            .expect("picker answered");
+        for (multiple, answer) in [(false, vec![path.clone()]), (true, vec![path, path2])] {
+            // Other dialogs (a crash report) are not the manager's test here.
+            let claimed = loop {
+                let left = end.saturating_duration_since(Instant::now());
+                let (_, claimed) = dialogs.wait(me, left);
+                let claimed = claimed.expect("the app's picker reached the dialog queue");
+                if matches!(claimed.body, DialogBody::FilePicker(_)) {
+                    break claimed;
+                }
+                eprintln!("not a picker: {:?}", claimed.body);
+            };
+            let DialogBody::FilePicker(p) = &claimed.body else {
+                unreachable!()
+            };
+            assert_eq!(claimed.package, PACKAGE);
+            assert_eq!(p.mime_types, ["text/plain"]);
+            assert_eq!(p.multiple, multiple);
+            assert!(
+                p.patterns.contains(&"*.txt".to_string()),
+                "{:?}",
+                p.patterns
+            );
+            dialogs
+                .finish_picked(me, claimed.id, answer)
+                .expect("picker answered");
+        }
     });
 
     store.install(&[apk()]).expect("install");
@@ -236,6 +249,26 @@ fn copy_paste_and_open_a_document_from_an_app() {
     assert_eq!(
         wait_line(&log, "document", Duration::from_secs(60)),
         format!("document {DOCUMENT}")
+    );
+    // Several documents: ClipData only, no data, as DocumentsUI answers.
+    assert_eq!(
+        wait_line(&log, "many result ", Duration::from_secs(60)),
+        format!("many result -1 data - clip 2 {DOCUMENT} {SECOND}")
+    );
+    // A role and a device administrator: declined without a screen
+    // (ADR 0215), as on a device that offers neither.
+    assert_eq!(
+        wait_line(&log, "role result ", Duration::from_secs(60)),
+        "role result 0"
+    );
+    assert_eq!(
+        wait_line(&log, "admin result ", Duration::from_secs(60)),
+        "admin result 0"
+    );
+    assert!(
+        !app_lines(&log).iter().any(|l| l.starts_with("request ")),
+        "{:?}",
+        app_lines(&log)
     );
     wait_line(&log, "onDestroy", Duration::from_secs(60));
     supervisor.shutdown();

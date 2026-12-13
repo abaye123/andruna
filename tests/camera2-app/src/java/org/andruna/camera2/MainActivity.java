@@ -28,11 +28,14 @@ import android.provider.MediaStore;
 import android.util.Log;
 import android.util.Range;
 import android.util.Size;
+import android.util.SparseArray;
 import android.view.Surface;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -341,6 +344,8 @@ public class MainActivity extends Activity {
             texture.release();
             return false;
         }
+        // A stream the repeating request uses cannot be deleted.
+        report("delete " + deleteInUse(d));
         s.stopRepeating();
         synchronized (yuvTimes) {
             report("preview yuv=" + yuvTimes.size() + " all=" + all
@@ -378,6 +383,29 @@ public class MainActivity extends Activity {
         texture.release();
         if (j != null) report("saved " + save(j));
         return true;
+    }
+
+    /**
+     * Asks the device to delete the first configured stream while the
+     * repeating request targets it, as the framework never does: through
+     * the device's hidden fields, which only a test reaches for. The camera
+     * service refuses it as Camera3Device::deleteStream does.
+     */
+    static String deleteInUse(CameraDevice d) {
+        try {
+            Field outputs = d.getClass().getDeclaredField("mConfiguredOutputs");
+            outputs.setAccessible(true);
+            int stream = ((SparseArray<?>) outputs.get(d)).keyAt(0);
+            Field remote = d.getClass().getDeclaredField("mRemoteDevice");
+            remote.setAccessible(true);
+            Object user = remote.get(d);
+            user.getClass().getMethod("deleteStream", int.class).invoke(user, stream);
+            return "done";
+        } catch (InvocationTargetException e) {
+            return "refused " + e.getCause().getClass().getSimpleName();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return "unreachable " + e;
+        }
     }
 
     static boolean increasing(List<Long> t) {

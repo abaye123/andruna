@@ -349,6 +349,27 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mConfirmCredential = confirm;
     }
 
+    /** {@code RoleManager.ACTION_REQUEST_ROLE}. */
+    static final String ACTION_REQUEST_ROLE = "android.app.role.action.REQUEST_ROLE";
+
+    /**
+     * Whether {@code intent} asks for what Andruna declines without a
+     * screen (ADR 0215): a role (none is available, ADR 0139) and becoming
+     * a device administrator (Andruna has no device policy). Only as the
+     * system's screen is asked for: by action, without a component or a
+     * package that is installed.
+     */
+    boolean declined(Intent intent) {
+        String action = intent.getAction();
+        if (!ACTION_REQUEST_ROLE.equals(action)
+                && !android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN.equals(action)) {
+            return false;
+        }
+        String pkg = intent.getPackage();
+        return intent.getComponent() == null
+                && (pkg == null || mPackages == null || mPackages.uid(pkg) < 0);
+    }
+
     @Override
     public int startActivity(IApplicationThread caller, String callingPackage,
             String callingFeatureId, Intent intent, String resolvedType, IBinder resultTo,
@@ -377,6 +398,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord result = requestCode >= 0 ? source : null;
         if (mConfirmCredential != null && ConfirmCredential.matches(intent)) {
             return mConfirmCredential.start(intent, asker, result, resultWho, requestCode);
+        }
+        if (declined(intent)) {
+            // ADR 0215: as the screen of a device that declines finishes
+            // at once, without being shown.
+            Slog.i(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
+                    + ": declined, RESULT_CANCELED");
+            if (result != null) {
+                deliverResult(result, resultWho, requestCode, Activity.RESULT_CANCELED, null);
+            }
+            return ActivityManager.START_SUCCESS;
         }
         Callers.checkPackage(mControl, uid, callingPackage);
         Start s = new Start(Origin.APP, uid, callingPackage, uid, intent, resolvedType);
@@ -511,9 +542,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return true;
     }
 
-    private static Start openStart(ActivityInfo info, boolean launcher) {
+    /**
+     * The user's start of {@code info}; {@code launcher}: opened by
+     * package, with the intent getLaunchIntentForPackage makes (MAIN with
+     * the INFO or LAUNCHER category the activity was picked by).
+     */
+    private Start openStart(ActivityInfo info, boolean launcher) {
+        String category = launcher && mPackages != null
+                ? mPackages.launchCategory(new ComponentName(info.packageName, info.name))
+                : Intent.CATEGORY_LAUNCHER;
         Intent intent = new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .addCategory(category)
                 .setComponent(new ComponentName(info.packageName, info.name))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                         | (launcher ? Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED : 0));
@@ -1483,18 +1522,96 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * closes.
      */
     void finish(ActivityRecord r, int resultCode, Intent resultData) {
+        finish(r, alone(r), resultCode, resultData, resultGrants(r, resultData));
+    }
+
+    /**
+     * The addresses {@code resultData} of {@code r} grants the activity that
+     * gets its result, or null. A SecurityException to the app when it may
+     * not grant one, as on Android. Not with the lock held: sysd may be
+     * asked.
+     */
+    private UriGrants.Needed resultGrants(ActivityRecord r, Intent resultData) {
         String to;
         synchronized (this) {
             to = r.resultTo != null ? r.resultTo.component.getPackageName() : null;
         }
-        // A SecurityException to the app when it may not grant an address of
-        // the result, as on Android. Not with the lock held: sysd may be asked.
-        UriGrants.Needed grants = to != null ? mUriGrants.needed(r.uid, to, resultData) : null;
-        finish(r, () -> {
+        return to != null ? mUriGrants.needed(r.uid, to, resultData) : null;
+    }
+
+    /** For {@link #finish}: {@code r} alone finishes. */
+    private Supplier<List<ActivityRecord>> alone(ActivityRecord r) {
+        return () -> {
             boolean first = !mTasks.isFinishing(r);
             mTasks.finish(r);
             return first ? List.of(r) : List.of();
-        }, resultCode, resultData, grants);
+        };
+    }
+
+    /**
+     * Up from {@code r} to {@code dest} ({@code Activity.navigateUpTo}), as
+     * {@code Task.navigateUpTo} does it: {@code r} finishes with its result,
+     * and so do the activities below it down to the parent, the topmost
+     * instance of {@code dest}'s component in the task (with
+     * RESULT_CANCELED); without one, only {@code r} finishes. Then
+     * {@code dest} is started on the parent as the app's start: a
+     * {@code singleTop} parent or {@code FLAG_ACTIVITY_CLEAR_TOP} gets it
+     * as a new intent, otherwise a new instance replaces the parent, which
+     * finishes. Returns whether the parent was in the task and got the
+     * intent.
+     */
+    boolean navigateUpTo(ActivityRecord r, Intent dest, String resolvedType, int resultCode,
+            Intent resultData) {
+        UriGrants.Needed grants = resultGrants(r, resultData);
+        ActivityRecord parent = null;
+        boolean found = false;
+        synchronized (this) {
+            if (r.app == null || !r.life.alive() || mTasks.taskOf(r) == null) {
+                return false;
+            }
+            List<ActivityRecord> below = mTasks.below(r);
+            ComponentName cn = dest.getComponent();
+            for (ActivityRecord a : below) {
+                if (cn != null && a.component.equals(cn)) {
+                    parent = a;
+                    found = true;
+                    break;
+                }
+            }
+            if (parent == null && !below.isEmpty()) {
+                parent = below.get(0);
+            }
+        }
+        ActivityRecord stop = parent;
+        // Nothing is brought to its state until the parent got the intent:
+        // the parent does not resume in between.
+        Set<ActivityRecord> changed = finishMarked(r, () -> mTasks.finishDownTo(r, stop),
+                resultCode, resultData, grants);
+        if (found) {
+            Start s = new Start(Origin.APP, r.uid, r.component.getPackageName(), r.uid,
+                    new Intent(dest), resolvedType);
+            s.source = parent;
+            int res;
+            try {
+                res = start(List.of(s));
+            } catch (RuntimeException e) {
+                reconcile(changed);
+                throw e;
+            }
+            found = res >= ActivityManager.START_SUCCESS
+                    && res < ActivityManager.START_SUCCESS + 100;
+            if (res == ActivityManager.START_SUCCESS) {
+                changed.addAll(finishMarked(parent, alone(parent), Activity.RESULT_CANCELED,
+                        null, null));
+            }
+        }
+        reconcile(changed);
+        return found;
+    }
+
+    /** Whether Up from {@code r} needs a new task ({@link Tasks#shouldUpRecreate}). */
+    synchronized boolean shouldUpRecreateTask(ActivityRecord r, String destAffinity) {
+        return mTasks.shouldUpRecreate(r, destAffinity);
     }
 
     // --- an app's own tasks (AppTasks) ---------------------------------------------
@@ -1675,6 +1792,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     private void finish(ActivityRecord r, Supplier<List<ActivityRecord>> which, int resultCode,
             Intent resultData, UriGrants.Needed grants) {
+        reconcile(finishMarked(r, which, resultCode, resultData, grants));
+    }
+
+    /**
+     * {@link #finish} without bringing the activities to their states:
+     * returns those to {@link #reconcile}.
+     */
+    private Set<ActivityRecord> finishMarked(ActivityRecord r,
+            Supplier<List<ActivityRecord>> which, int resultCode, Intent resultData,
+            UriGrants.Needed grants) {
         Set<ActivityRecord> changed = new HashSet<>();
         changed.add(r);
         synchronized (this) {
@@ -1689,7 +1816,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             finishAll(finished, changed);
             comeBack(finished);
         }
-        reconcile(changed);
+        return changed;
     }
 
     /**

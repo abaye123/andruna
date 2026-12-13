@@ -1,7 +1,15 @@
 package org.andruna.platform;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ContentResolver;
+import android.content.Intent;
+import android.content.pm.PermissionGroupInfo;
+import android.content.pm.PermissionInfo;
+import android.content.pm.ResolveInfo;
+import android.text.TextUtils;
+
+import dalvik.system.PathClassLoader;
 import android.content.ContentValues;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -29,6 +37,7 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -40,8 +49,11 @@ import java.util.concurrent.TimeUnit;
  */
 public class MainActivity extends Activity {
     private static final String TAG = "PlatformTest";
+    /** The permission and the group the app declares. */
+    private static final String PROBE = "org.andruna.platform.PROBE";
+    private static final String PROBE_GROUP = "org.andruna.platform.group.PROBE";
 
-    private static void report(String s) {
+    static void report(String s) {
         Log.w(TAG, "platform: " + s);
     }
 
@@ -201,6 +213,73 @@ public class MainActivity extends Activity {
             report("session play " + gotPlay + " metadata " + gotMeta + " title " + title
                     + " state " + c.getPlaybackState().getState() + " listed " + listed);
             s.release();
+        });
+
+        // The boot class path loaded by path, as HiddenApiBypass does: a
+        // file of the system, which the app may read and not write (ART
+        // refuses a writable dex file to an app that targets API 34+).
+        step("bootpath", () -> {
+            String jar = null;
+            for (String p : System.getProperty("java.boot.class.path").split(":")) {
+                if (p.endsWith("/core-oj.jar")) {
+                    jar = p;
+                }
+            }
+            File f = new File(jar);
+            ClassLoader loader = new PathClassLoader(jar, null);
+            report("bootpath " + jar + " readable " + f.canRead() + " writable " + f.canWrite()
+                    + " loader " + (loader != null));
+        });
+
+        // What an app's permission screen shows: the platform's
+        // declarations from framework-res, and the app's own.
+        step("permissions", () -> {
+            PackageManager pm = getPackageManager();
+            PermissionInfo camera = pm.getPermissionInfo(Manifest.permission.CAMERA, 0);
+            report("permission camera " + camera.packageName + " label "
+                    + !TextUtils.isEmpty(camera.loadLabel(pm)) + " description "
+                    + !TextUtils.isEmpty(camera.loadDescription(pm)) + " dangerous "
+                    + (camera.getProtection() == PermissionInfo.PROTECTION_DANGEROUS)
+                    + " group " + camera.group);
+            PermissionGroupInfo group = pm.getPermissionGroupInfo(
+                    "android.permission-group.CAMERA", 0);
+            List<PermissionGroupInfo> all = pm.getAllPermissionGroups(0);
+            boolean listed = false;
+            for (PermissionGroupInfo g : all) {
+                listed |= g.name.equals(PROBE_GROUP);
+            }
+            report("permission group " + group.packageName + " label "
+                    + !TextUtils.isEmpty(group.loadLabel(pm)) + " icon "
+                    + (group.icon != 0 && group.loadIcon(pm) != null) + " all "
+                    + (all.size() >= 10) + " own " + listed);
+            PermissionInfo own = pm.getPermissionInfo(PROBE, 0);
+            List<PermissionInfo> members = pm.queryPermissionsByGroup(PROBE_GROUP, 0);
+            String unknown;
+            try {
+                pm.getPermissionInfo(getPackageName() + ".NOBODY", 0);
+                unknown = "found";
+            } catch (PackageManager.NameNotFoundException e) {
+                unknown = "not found";
+            }
+            report("permission own " + own.packageName + " label " + own.loadLabel(pm)
+                    + " signature "
+                    + (own.getProtection() == PermissionInfo.PROTECTION_SIGNATURE)
+                    + " group " + own.group + " members " + members.size() + " unknown "
+                    + unknown);
+        });
+
+        // A launch by package: MAIN/INFO before MAIN/LAUNCHER, as
+        // getLaunchIntentForPackage picks it; the launcher's query finds its
+        // own activity.
+        step("launch", () -> {
+            PackageManager pm = getPackageManager();
+            Intent launch = pm.getLaunchIntentForPackage(getPackageName());
+            ResolveInfo launcher = pm.resolveActivity(new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER).setPackage(getPackageName()), 0);
+            report("launch " + launch.getComponent().getShortClassName() + " info "
+                    + launch.hasCategory(Intent.CATEGORY_INFO) + " launcher "
+                    + launcher.activityInfo.name.substring(
+                            launcher.activityInfo.name.lastIndexOf('.')));
         });
         report("done");
     }

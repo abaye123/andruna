@@ -383,6 +383,80 @@ final class Tasks<A> {
     }
 
     /**
+     * Finishes {@code a} and the ones below it down to {@code stop}, which
+     * stays, or down to the root without one: those that were not
+     * finishing, top first. Up does this ({@code Task.navigateUpTo}).
+     */
+    List<A> finishDownTo(A a, A stop) {
+        List<A> out = new ArrayList<>();
+        Task<A> t = taskOf(a);
+        if (t == null) {
+            return out;
+        }
+        for (int i = t.mStack.indexOf(t.entry(a)); i >= 0; i--) {
+            Entry<A> e = t.mStack.get(i);
+            if (e.activity == stop) {
+                break;
+            }
+            if (!e.finishing) {
+                e.finishing = true;
+                out.add(e.activity);
+            }
+        }
+        return out;
+    }
+
+    /** The activities below {@code a} in its task that do not finish, the nearest first. */
+    List<A> below(A a) {
+        List<A> out = new ArrayList<>();
+        Task<A> t = taskOf(a);
+        if (t == null) {
+            return out;
+        }
+        for (int i = t.mStack.indexOf(t.entry(a)) - 1; i >= 0; i--) {
+            Entry<A> e = t.mStack.get(i);
+            if (!e.finishing) {
+                out.add(e.activity);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Whether Up from {@code a} to an activity of the affinity
+     * {@code destAffinity} needs a new task ({@code Activity.shouldUpRecreateTask},
+     * as {@code Task.shouldUpRecreateTaskLocked} decides): the task has
+     * another affinity, or none; or {@code a} is the root of a document's
+     * task and the task behind it has another affinity, or there is none.
+     */
+    boolean shouldUpRecreate(A a, String destAffinity) {
+        Task<A> t = taskOf(a);
+        if (t == null) {
+            return false;
+        }
+        Entry<A> e = t.entry(a);
+        if (!sameAffinity(t, e.spec.packageName, destAffinity)) {
+            return true;
+        }
+        if (t.rootEntry() == e && t.mDocument != null) {
+            Task<A> behind = null;
+            for (int i = mTasks.indexOf(t) - 1; i >= 0 && behind == null; i--) {
+                if (mTasks.get(i).top() != null) {
+                    behind = mTasks.get(i);
+                }
+            }
+            return behind == null || !sameAffinity(behind, e.spec.packageName, destAffinity);
+        }
+        return false;
+    }
+
+    /** Whether {@code t} has the affinity {@code affinity} of {@code packageName}. */
+    private static boolean sameAffinity(Task<?> t, String packageName, String affinity) {
+        return t.mBase.affinity != null && t.mBase.packageName.equals(packageName)
+                && t.mBase.affinity.equals(affinity);
+    }
+
+    /**
      * The window of the process {@code pid} closes: its activities finish,
      * and in each task what is above the lowest of them, other packages'
      * activities included. Those that were not finishing, top first.

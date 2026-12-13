@@ -1,24 +1,37 @@
 package org.andruna.server;
 
 import android.content.AttributionSourceState;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageParser;
+import android.content.pm.ParceledListSlice;
+import android.content.pm.PermissionGroupInfo;
+import android.content.pm.PermissionInfo;
 import android.content.pm.permission.SplitPermissionInfoParcelable;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.RemoteException;
+import android.os.UserHandle;
 import android.permission.IPermissionManager;
 
 import org.andruna.server.gen.UnsupportedIPermissionManager;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * {@code permissionmgr}: permission checks ({@link Permissions}).
  *
  * <p>Implemented: checkPermission, checkUidPermission, getSplitPermissions,
- * shouldShowRequestPermissionRationale, registerAttributionSource.
+ * shouldShowRequestPermissionRationale, registerAttributionSource, and the
+ * declarations of permissions and groups (getPermissionInfo,
+ * getPermissionGroupInfo, getAllPermissionGroups, queryPermissionsByGroup):
+ * the platform's from framework-res's manifest ({@link PlatformPermissions}),
+ * then the installed packages' from theirs, the first declaration of a name
+ * being its owner's ({@link PermissionRules}).
  * Other methods (grants, flags, listeners): Android's unsupported path.
  */
 public final class PermissionManagerService extends UnsupportedIPermissionManager {
@@ -81,6 +94,113 @@ public final class PermissionManagerService extends UnsupportedIPermissionManage
     public boolean shouldShowRequestPermissionRationale(String packageName,
             String permissionName, int deviceId, int userId) {
         return Permissions.rationale(packageName, permissionName);
+    }
+
+    // --- declared permissions and groups -------------------------------------------
+
+    /**
+     * The declaration of the permission's owner, or null when nobody
+     * declares it ({@code NameNotFoundException} in the app). An app that
+     * targets an API level below 26 is told the base protection level
+     * only, as Android tells it.
+     */
+    @Override
+    public PermissionInfo getPermissionInfo(String permissionName, String packageName,
+            int flags) {
+        PermissionRules.Declared<PermissionInfo> d = permissions(flags).get(permissionName);
+        if (d == null) {
+            return null;
+        }
+        PermissionInfo out = new PermissionInfo(d.info);
+        out.protectionLevel = PermissionRules.levelFor(d.info.protectionLevel,
+                callerTargetSdk(packageName));
+        return out;
+    }
+
+    @Override
+    public PermissionGroupInfo getPermissionGroupInfo(String groupName, int flags) {
+        PermissionRules.Declared<PermissionGroupInfo> d = groups(flags).get(groupName);
+        return d != null ? new PermissionGroupInfo(d.info) : null;
+    }
+
+    @Override
+    public ParceledListSlice<PermissionGroupInfo> getAllPermissionGroups(int flags) {
+        List<PermissionGroupInfo> out = new ArrayList<>();
+        for (PermissionRules.Declared<PermissionGroupInfo> d : groups(flags).values()) {
+            out.add(new PermissionGroupInfo(d.info));
+        }
+        return new ParceledListSlice<>(out);
+    }
+
+    /** The permissions of a group, or of none (null); null for an unknown group. */
+    @Override
+    public ParceledListSlice<PermissionInfo> queryPermissionsByGroup(String groupName,
+            int flags) {
+        List<PermissionInfo> found = PermissionRules.inGroup(permissions(flags).values(),
+                groups(flags), groupName);
+        if (found == null) {
+            return null;
+        }
+        List<PermissionInfo> out = new ArrayList<>();
+        for (PermissionInfo p : found) {
+            out.add(new PermissionInfo(p));
+        }
+        return new ParceledListSlice<>(out);
+    }
+
+    /**
+     * The target SDK of {@code packageName}, which asks: the current one
+     * for the system's own callers and for a package that is not known,
+     * as {@code getPermissionInfoCallingTargetSdkVersion}.
+     */
+    private int callerTargetSdk(String packageName) {
+        int appId = UserHandle.getAppId(Binder.getCallingUid());
+        if (appId == Process.ROOT_UID || appId == Process.SYSTEM_UID
+                || appId == Process.SHELL_UID || packageName == null) {
+            return Build.VERSION_CODES.CUR_DEVELOPMENT;
+        }
+        ApplicationInfo ai = mPackages.applicationInfo(packageName, 0);
+        return ai != null ? ai.targetSdkVersion : Build.VERSION_CODES.CUR_DEVELOPMENT;
+    }
+
+    /** The declared permissions by name, each its owner's: the platform's, then the packages'. */
+    private Map<String, PermissionRules.Declared<PermissionInfo>> permissions(int flags) {
+        List<List<PermissionRules.Declared<PermissionInfo>>> all = new ArrayList<>();
+        all.add(PlatformPermissions.get().permissions);
+        for (String name : mPackages.names()) {
+            PackageParser.Package p = Packages.FRAMEWORK.equals(name) ? null : mPackages.get(name);
+            if (p == null) {
+                continue;
+            }
+            List<PermissionRules.Declared<PermissionInfo>> one = new ArrayList<>();
+            for (PackageParser.Permission perm : p.permissions) {
+                if (!perm.tree) {
+                    PermissionInfo pi = PackageParser.generatePermissionInfo(perm, flags);
+                    one.add(new PermissionRules.Declared<>(pi.name, pi.group, pi));
+                }
+            }
+            all.add(one);
+        }
+        return PermissionRules.owners(all);
+    }
+
+    /** The declared permission groups by name, as {@link #permissions}. */
+    private Map<String, PermissionRules.Declared<PermissionGroupInfo>> groups(int flags) {
+        List<List<PermissionRules.Declared<PermissionGroupInfo>>> all = new ArrayList<>();
+        all.add(PlatformPermissions.get().groups);
+        for (String name : mPackages.names()) {
+            PackageParser.Package p = Packages.FRAMEWORK.equals(name) ? null : mPackages.get(name);
+            if (p == null) {
+                continue;
+            }
+            List<PermissionRules.Declared<PermissionGroupInfo>> one = new ArrayList<>();
+            for (PackageParser.PermissionGroup g : p.permissionGroups) {
+                PermissionGroupInfo gi = PackageParser.generatePermissionGroupInfo(g, flags);
+                one.add(new PermissionRules.Declared<>(gi.name, null, gi));
+            }
+            all.add(one);
+        }
+        return PermissionRules.owners(all);
     }
 
     /** A split-permission entry without targetSdk applies to every app. */

@@ -305,6 +305,14 @@ abstract class Base extends Activity {
             case KeyEvent.KEYCODE_R:
                 report("root " + isTaskRoot() + " task " + (getTaskId() > 0));
                 return true;
+            case KeyEvent.KEYCODE_9: {
+                // Up to the parent the manifest names, as NavUtils does it.
+                Intent up = getParentActivityIntent();
+                report("up recreate " + shouldUpRecreateTask(up));
+                setResult(RESULT_OK, new Intent().putExtra("from", "up"));
+                report("up " + navigateUpTo(up));
+                return true;
+            }
             default:
                 return super.onKeyDown(code, event);
         }

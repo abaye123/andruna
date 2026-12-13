@@ -32,7 +32,8 @@ import org.andruna.server.gen.UnsupportedIActivityClientController;
  * activityRelaunched, activityLocalRelaunch, releaseActivityInstance,
  * convertToTranslucent, convertFromTranslucent, willActivityBeVisible
  * ({@link Lifecycle}),
- * finishActivity, finishActivityAffinity, onBackPressed,
+ * finishActivity, finishActivityAffinity, navigateUpTo, shouldUpRecreateTask,
+ * onBackPressed,
  * moveActivityTaskToBack, getTaskForActivity, isTopOfTask ({@link Tasks}),
  * getCallingActivity, getCallingPackage (who gets the result),
  * getLaunchedFromUid, getLaunchedFromPackage (told only to the same app),
@@ -202,6 +203,37 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
             Binder.restoreCallingIdentity(ident);
         }
         return true;
+    }
+
+    /**
+     * Up ({@code Activity.navigateUpTo}): finishes down to the parent in
+     * the task and gives it the intent, or finishes the activity alone when
+     * the parent is not there ({@link ActivityTaskManagerService#navigateUpTo}).
+     */
+    @Override
+    public boolean navigateUpTo(IBinder token, Intent destIntent, String resolvedType,
+            int resultCode, Intent resultData) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        if (r == null || destIntent == null) {
+            return false;
+        }
+        if (destIntent.hasFileDescriptors()
+                || (resultData != null && resultData.hasFileDescriptors())) {
+            throw new IllegalArgumentException("File descriptors passed in Intent");
+        }
+        long ident = Binder.clearCallingIdentity();
+        try {
+            return mAtm.navigateUpTo(r, destIntent, resolvedType, resultCode, resultData);
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    /** Whether Up needs a new task: by the affinity of the activity's task. */
+    @Override
+    public boolean shouldUpRecreateTask(IBinder token, String destAffinity) {
+        ActivityTaskManagerService.ActivityRecord r = own(token);
+        return r != null && mAtm.shouldUpRecreateTask(r, destAffinity);
     }
 
     @Override
