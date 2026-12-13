@@ -1,6 +1,6 @@
 # Andruna 0.1.0-alpha.4: release notes
 
-Released on 2026-12-13. Contents are from main at `COMMIT_PLACEHOLDER`; the
+Released on 2026-12-13. Contents are from main at `5185445`; the
 installer was built and signed from that commit.
 
 **Coming from 0.1.0-alpha.3 or earlier:** those versions cannot update
