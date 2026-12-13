@@ -30,6 +30,10 @@
 //!
 //! [`AppInstalls::uninstall`] asks the user (dialog type 9) and then
 //! uninstalls as the manager does.
+//!
+//! [`AppInstalls::failed`] tells the user that an install the app asked
+//! for by intent failed (dialog type 10), as Android's "App not installed"
+//! does when the app did not ask for the result.
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -38,7 +42,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use andruna_ipc::broker::{Caller, ErrorCode as BrokerError, Reply};
-use andruna_ipc::{DialogBody, ErrorCode, InstallDialog, Response, UninstallDialog, choice};
+use andruna_ipc::{
+    DialogBody, ErrorCode, InstallDialog, InstallFailedDialog, Response, UninstallDialog, choice,
+};
 use andruna_pkg::permissions::REQUEST_INSTALL_PACKAGES;
 use andruna_pkg::store::Store;
 
@@ -525,6 +531,43 @@ impl AppInstalls {
             );
         }
         r
+    }
+
+    /// `InstallFailed` (see the module documentation): [`Reply::Done`] once
+    /// the user closed the message, or at once when no manager shows it.
+    pub fn failed(&self, caller: &Caller, status: i32, package: &str) -> Reply {
+        // The app is named only when Andruna knows it: a package the APK
+        // claimed but that is not installed is shown by its name.
+        let package = if andruna_ipc::is_valid_package_name(package) {
+            package
+        } else {
+            ""
+        };
+        let (label, icon_png) = if !package.is_empty() && self.store.get(package).is_some() {
+            crate::pkg::label_and_icon(&self.store, package, "")
+        } else {
+            (String::new(), String::new())
+        };
+        info!(
+            "app_install_failure_shown",
+            requester = caller.package,
+            package = package,
+            status = status
+        );
+        let body = DialogBody::InstallFailed(InstallFailedDialog {
+            package: package.to_string(),
+            label,
+            icon_png,
+            status,
+        });
+        if let Err(e) = self.dialogs.request(&caller.package, body, DIALOG_TIMEOUT) {
+            warn!(
+                "app_install_failure_not_shown",
+                requester = caller.package,
+                error = format!("{e:?}")
+            );
+        }
+        Reply::Done
     }
 }
 

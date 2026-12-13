@@ -176,16 +176,32 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
             ICancellationSignal signal) throws FileNotFoundException {
         checked(uri);
         String m = mode == null || mode.isEmpty() ? "r" : mode;
+        return open(documents() ? caller(as, uri, UriGrants.modeFlags(m)) : caller(as), uri, m);
+    }
+
+    @Override
+    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri)
+            throws FileNotFoundException {
+        checked(uri);
+        UriGrants grants = mGrants;
+        BrokerCodec.Caller c = documents() && grants != null
+                ? grants.via(caller, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) : caller;
+        return open(c, uri, "r");
+    }
+
+    /** Opens the document or clipboard item {@code uri} as {@code c} in mode {@code m}. */
+    private ParcelFileDescriptor open(BrokerCodec.Caller c, Uri uri, String m)
+            throws FileNotFoundException {
         BrokerCodec.Message call;
         if (documents()) {
-            call = BrokerCodec.call(BrokerCodec.DOC_OPEN, caller(as, uri, UriGrants.modeFlags(m)));
+            call = BrokerCodec.call(BrokerCodec.DOC_OPEN, c);
             call.uri = uri.toString();
             call.mode = m;
         } else {
             if (!m.equals("r")) {
                 throw new FileNotFoundException("clipboard content is read-only");
             }
-            call = BrokerCodec.call(BrokerCodec.CLIP_OPEN, caller(as));
+            call = BrokerCodec.call(BrokerCodec.CLIP_OPEN, c);
             call.uri = uri.toString();
         }
         try {

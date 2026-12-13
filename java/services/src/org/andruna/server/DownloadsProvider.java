@@ -296,6 +296,13 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
                 : PackageManager.PERMISSION_DENIED;
     }
 
+    /** No download has a file (see the class documentation). */
+    @Override
+    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri)
+            throws FileNotFoundException {
+        throw new FileNotFoundException("download " + uri + " has no file");
+    }
+
     /** An app has its own requests. */
     @Override
     public boolean holds(Uri uri, int uid, int modeFlags) {

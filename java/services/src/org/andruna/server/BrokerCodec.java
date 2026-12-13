@@ -162,6 +162,12 @@ public final class BrokerCodec {
     /** Uninstalls package {@link Message#name} after the user's "Uninstall": INSTALL_RESULT. */
     public static final int UNINSTALL = 0x0335;
     /**
+     * Tells the user that an install by intent failed ("App not installed"):
+     * {@link Message#status} PackageInstaller's public STATUS_FAILURE_* code,
+     * {@link Message#name} the package or "". DONE once the user closed it.
+     */
+    public static final int INSTALL_FAILED = 0x0336;
+    /**
      * How an install or uninstall ended: {@link Message#status} (Android's legacy
      * INSTALL_ or DELETE_ code), {@link Message#name} the package,
      * {@link Message#message}.
@@ -540,6 +546,7 @@ public final class BrokerCodec {
             case INSTALL_COMMIT -> w.caller(m.caller).u32(m.request).bool(m.flag);
             case INSTALL_ABANDON -> w.caller(m.caller).u32(m.request);
             case UNINSTALL -> w.caller(m.caller).str(m.name);
+            case INSTALL_FAILED -> w.caller(m.caller).u32(m.status & 0xFFFFFFFFL).str(m.name);
             case INSTALL_RESULT -> w.u32(m.status & 0xFFFFFFFFL).str(m.name).str(m.message);
             case CHOOSE -> {
                 w.caller(m.caller).str(m.name).str(m.mode).u32(m.targets.size());
@@ -855,6 +862,11 @@ public final class BrokerCodec {
             }
             case UNINSTALL -> {
                 m.caller = r.caller();
+                m.name = r.str();
+            }
+            case INSTALL_FAILED -> {
+                m.caller = r.caller();
+                m.status = (int) r.u32();
                 m.name = r.str();
             }
             case INSTALL_RESULT -> {

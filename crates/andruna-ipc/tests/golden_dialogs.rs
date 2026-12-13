@@ -7,8 +7,9 @@
 
 use andruna_ipc::{
     CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog, DialogBody, ErrorCode,
-    FilePickerDialog, InstallDialog, LocationUses, ManualLocation, PermissionDialog,
-    PickedDocument, PickerMode, Request, Response, UninstallDialog, WindowsLocation, choice,
+    FilePickerDialog, InstallDialog, InstallFailedDialog, LocationUses, ManualLocation,
+    PermissionDialog, PickedDocument, PickerMode, Request, Response, UninstallDialog,
+    WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -283,6 +284,25 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                         package: "org.example.notes".into(),
                         label: "Notes".into(),
                         icon_png: String::new(),
+                    }),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_install_failed",
+            45,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 14,
+                    package: "org.example.store".into(),
+                    label: "Store".into(),
+                    icon_png: String::new(),
+                    body: DialogBody::InstallFailed(InstallFailedDialog {
+                        package: "org.example.notes".into(),
+                        label: "Notes".into(),
+                        icon_png: String::new(),
+                        status: 5,
                     }),
                 }),
             },

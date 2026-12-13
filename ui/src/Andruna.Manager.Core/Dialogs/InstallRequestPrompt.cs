@@ -8,7 +8,8 @@ namespace Andruna.Manager.Core.Dialogs;
 public sealed record InstallPermissionLine(string Name, string Description, bool IsNew);
 
 /// <summary>
-/// An app's request to install, update or uninstall another app (ADR 0211)
+/// An app's request to install, update or uninstall another app (ADR 0211),
+/// or the message that an install it asked for failed,
 /// as the user reads it: which app asks (<see cref="RequesterLabel"/>,
 /// <see cref="RequesterIconPngPath"/>), the app it is about with its icon and
 /// version, the permissions it requests (new ones marked, for an update),
@@ -38,7 +39,7 @@ public sealed record InstallRequestPrompt(
 
     public override int GetHashCode() => Question.GetHashCode(StringComparison.Ordinal);
 
-    /// <summary>The prompt for an install or uninstall dialog (types 8 and 9).</summary>
+    /// <summary>The prompt for an install, uninstall or failed install dialog (types 8, 9 and 10).</summary>
     public static InstallRequestPrompt For(SysdDialog dialog, IStrings strings)
     {
         var requester = string.IsNullOrWhiteSpace(dialog.Label) ? dialog.Package : dialog.Label;
@@ -65,6 +66,8 @@ public sealed record InstallRequestPrompt(
                         new(strings.Get("InstallRequestCancel"), DialogChoice.Dismissed),
                     ],
                     true);
+            case DialogBody.InstallFailed f:
+                return ForFailure(dialog, requester, f, strings);
             default:
                 throw new ArgumentException("not an install or uninstall dialog", nameof(dialog));
         }
@@ -102,6 +105,45 @@ public sealed record InstallRequestPrompt(
             ],
             false);
     }
+
+    /// <summary>
+    /// "App not installed", with why by PackageInstaller's public status, as
+    /// Android's installer says it. The app is shown only when it is known.
+    /// </summary>
+    private static InstallRequestPrompt ForFailure(SysdDialog dialog, string requester, DialogBody.InstallFailed f, IStrings strings)
+    {
+        var app = string.IsNullOrWhiteSpace(f.Label) ? f.Package : f.Label;
+        var why = f.Status switch
+        {
+            StatusBlocked => "InstallFailedBlocked",
+            StatusInvalid => "InstallFailedInvalid",
+            StatusConflict => "InstallFailedConflict",
+            StatusStorage => "InstallFailedStorage",
+            StatusIncompatible => "InstallFailedIncompatible",
+            _ => "InstallFailedOther",
+        };
+        return new InstallRequestPrompt(
+            strings.Get("InstallFailedWindowTitle"),
+            app.Length > 0 ? strings.Format("InstallFailedApp", app) : strings.Format("InstallFailedFrom", requester),
+            requester,
+            dialog.IconPngPath,
+            app,
+            f.IconPngPath,
+            string.Empty,
+            string.Empty,
+            [],
+            string.Empty,
+            strings.Get(why),
+            [new(strings.Get("InstallFailedOk"), DialogChoice.Dismissed)],
+            false);
+    }
+
+    /// <summary>PackageInstaller.STATUS_FAILURE_BLOCKED and the other public failure codes.</summary>
+    public const int StatusBlocked = 2;
+    public const int StatusInvalid = 4;
+    public const int StatusConflict = 5;
+    public const int StatusStorage = 6;
+    public const int StatusIncompatible = 7;
 
     /// <summary>The permissions as the app page names them, without the app's own.</summary>
     private static IReadOnlyList<PermissionItem> DescribePermissions(DialogBody.Install i, IStrings strings) =>

@@ -44,7 +44,9 @@
 //! An install (type 8, ADR 0211) asks whether the app the dialog is for
 //! may install or update another app; an uninstall (type 9) whether it may
 //! remove one. The dialog's own package, label and icon are the requesting
-//! app's.
+//! app's. A failed install (type 10) tells the user that an install the
+//! app asked for by intent did not happen, as Android's "App not
+//! installed" does.
 
 use std::fmt;
 
@@ -61,6 +63,7 @@ mod dialog_type {
     pub const SAVE_PASSWORD: u16 = 7;
     pub const INSTALL: u16 = 8;
     pub const UNINSTALL: u16 = 9;
+    pub const INSTALL_FAILED: u16 = 10;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -358,6 +361,21 @@ pub struct UninstallDialog {
     pub icon_png: String,
 }
 
+/// An install the requesting app asked for by intent failed (type 10,
+/// ADR 0211): a message with one answer, [`choice::DISMISSED`] ("OK").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallFailedDialog {
+    /// The app it was; empty when its APK could not be read.
+    pub package: String,
+    /// Empty when it is not known.
+    pub label: String,
+    /// Empty when it has none.
+    pub icon_png: String,
+    /// `PackageInstaller`'s public `STATUS_FAILURE_*` code, which says
+    /// why (blocked, conflict, incompatible, invalid, storage, other).
+    pub status: i32,
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -379,6 +397,8 @@ pub enum DialogBody {
     Install(InstallDialog),
     /// Type 9.
     Uninstall(UninstallDialog),
+    /// Type 10.
+    InstallFailed(InstallFailedDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -406,6 +426,7 @@ impl DialogBody {
             ),
             Self::Install(_) => matches!(c, choice::DISMISSED | choice::INSTALL),
             Self::Uninstall(_) => matches!(c, choice::DISMISSED | choice::UNINSTALL),
+            Self::InstallFailed(_) => c == choice::DISMISSED,
             Self::Unknown(_) => c == choice::DISMISSED,
         }
     }
@@ -506,6 +527,13 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.str(&d.icon_png);
             dialog_type::UNINSTALL
         }
+        DialogBody::InstallFailed(d) => {
+            body.str(&d.package);
+            body.str(&d.label);
+            body.str(&d.icon_png);
+            body.u32(d.status as u32);
+            dialog_type::INSTALL_FAILED
+        }
         // Never produced by a server; written with an empty body.
         DialogBody::Unknown(t) => *t,
     };
@@ -595,6 +623,12 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             package: b.str()?,
             label: b.str()?,
             icon_png: b.str()?,
+        }),
+        dialog_type::INSTALL_FAILED => DialogBody::InstallFailed(InstallFailedDialog {
+            package: b.str()?,
+            label: b.str()?,
+            icon_png: b.str()?,
+            status: b.u32()? as i32,
         }),
         t => {
             b.0 = &[];
@@ -901,6 +935,18 @@ mod tests {
             assert!(b.accepts(1));
             assert!(!b.accepts(2));
         }
+        let failed = DialogBody::InstallFailed(InstallFailedDialog {
+            package: String::new(),
+            label: String::new(),
+            icon_png: String::new(),
+            status: 4,
+        });
+        let mut w = Writer(Vec::new());
+        write_body(&mut w, &failed);
+        let mut r = Reader(&w.0);
+        assert_eq!(read_body(&mut r).unwrap(), failed);
+        assert!(failed.accepts(choice::DISMISSED));
+        assert!(!failed.accepts(1));
         let DialogBody::Install(mut d) = install else {
             unreachable!()
         };

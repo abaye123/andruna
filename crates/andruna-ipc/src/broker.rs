@@ -92,6 +92,7 @@ mod kind {
     pub const INSTALL_COMMIT: u16 = 0x0333;
     pub const INSTALL_ABANDON: u16 = 0x0334;
     pub const UNINSTALL: u16 = 0x0335;
+    pub const INSTALL_FAILED: u16 = 0x0336;
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
@@ -620,6 +621,16 @@ pub enum Call {
     /// (`ACTION_DELETE`, `PackageInstaller.uninstall`): answered with
     /// [`Reply::InstallResult`] (`PackageManager.DELETE_*` codes).
     Uninstall { caller: Caller, package: String },
+    /// Tells the user that the caller's install by intent failed (Android's
+    /// "App not installed"), when the caller did not ask for the result:
+    /// [`Reply::Done`] once the user closed the message or no manager
+    /// showed it. `status` is `PackageInstaller`'s public `STATUS_FAILURE_*`
+    /// code, `package` the app it was (empty when the APK was not read).
+    InstallFailed {
+        caller: Caller,
+        status: i32,
+        package: String,
+    },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -1311,6 +1322,16 @@ impl Message {
                     w.str(package);
                     kind::UNINSTALL
                 }
+                Call::InstallFailed {
+                    caller,
+                    status,
+                    package,
+                } => {
+                    w.caller(caller);
+                    w.u32(*status as u32);
+                    w.str(package);
+                    kind::INSTALL_FAILED
+                }
             },
             Message::Reply(r) => match r {
                 Reply::Done => kind::DONE,
@@ -1675,6 +1696,11 @@ impl Message {
                 caller: r.caller()?,
                 package: r.str()?,
             }),
+            kind::INSTALL_FAILED => Message::Call(Call::InstallFailed {
+                caller: r.caller()?,
+                status: r.u32()? as i32,
+                package: r.str()?,
+            }),
             kind::INSTALL_RESULT => Message::Reply(Reply::InstallResult {
                 status: r.u32()? as i32,
                 package: r.str()?,
@@ -1928,6 +1954,11 @@ mod tests {
             Message::Call(Call::Uninstall {
                 caller: c.clone(),
                 package: "org.example.notes".into(),
+            }),
+            Message::Call(Call::InstallFailed {
+                caller: c.clone(),
+                status: 4,
+                package: String::new(),
             }),
             Message::Reply(Reply::InstallResult {
                 status: -25,

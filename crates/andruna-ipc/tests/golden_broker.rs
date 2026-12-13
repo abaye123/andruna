@@ -277,6 +277,15 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             }),
         ),
         (
+            "call.install_failed",
+            95,
+            Message::Call(Call::InstallFailed {
+                caller: c.clone(),
+                status: 4,
+                package: "org.example.notes".into(),
+            }),
+        ),
+        (
             "call.choose",
             63,
             Message::Call(Call::Choose {

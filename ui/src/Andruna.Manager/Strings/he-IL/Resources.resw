@@ -1872,4 +1872,34 @@
   <data name="UninstallRequestUninstall" xml:space="preserve">
     <value>הסרה</value>
   </data>
+  <data name="InstallFailedWindowTitle" xml:space="preserve">
+    <value>האפליקציה לא הותקנה</value>
+  </data>
+  <data name="InstallFailedApp" xml:space="preserve">
+    <value>האפליקציה &#x2068;{0}&#x2069; לא הותקנה.</value>
+  </data>
+  <data name="InstallFailedFrom" xml:space="preserve">
+    <value>האפליקציה ש-&#x2068;{0}&#x2069; ניסתה להתקין לא הותקנה.</value>
+  </data>
+  <data name="InstallFailedInvalid" xml:space="preserve">
+    <value>לא ניתן היה לקרוא את החבילה, או שהיא לא אפליקציה תקינה.</value>
+  </data>
+  <data name="InstallFailedConflict" xml:space="preserve">
+    <value>היא מתנגשת באפליקציה שכבר מותקנת: זו גרסה ישנה יותר, או שהיא חתומה על ידי מפתח אחר.</value>
+  </data>
+  <data name="InstallFailedIncompatible" xml:space="preserve">
+    <value>היא לא יכולה לפעול במחשב הזה.</value>
+  </data>
+  <data name="InstallFailedStorage" xml:space="preserve">
+    <value>אין מספיק מקום פנוי במחשב הזה.</value>
+  </data>
+  <data name="InstallFailedBlocked" xml:space="preserve">
+    <value>ההתקנה שלה נחסמה.</value>
+  </data>
+  <data name="InstallFailedOther" xml:space="preserve">
+    <value>משהו השתבש בזמן ההתקנה.</value>
+  </data>
+  <data name="InstallFailedOk" xml:space="preserve">
+    <value>אישור</value>
+  </data>
 </root>

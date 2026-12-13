@@ -136,6 +136,10 @@ public final class BrokerCodecTest {
                 check(m.kind == BrokerCodec.UNINSTALL && m.name.equals("org.example.notes"),
                         name + ": fields");
             }
+            if (name.equals("call.install_failed")) {
+                check(m.kind == BrokerCodec.INSTALL_FAILED && m.status == 4
+                        && m.name.equals("org.example.notes"), name + ": fields");
+            }
             if (name.equals("reply.install_result")) {
                 check(m.kind == BrokerCodec.INSTALL_RESULT && m.status == -25
                         && m.name.equals("org.example.notes")

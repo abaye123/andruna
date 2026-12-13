@@ -1886,4 +1886,34 @@
   <data name="UninstallRequestUninstall" xml:space="preserve">
     <value>Uninstall</value>
   </data>
+  <data name="InstallFailedWindowTitle" xml:space="preserve">
+    <value>App not installed</value>
+  </data>
+  <data name="InstallFailedApp" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; was not installed.</value>
+  </data>
+  <data name="InstallFailedFrom" xml:space="preserve">
+    <value>The app that &#x2068;{0}&#x2069; tried to install was not installed.</value>
+  </data>
+  <data name="InstallFailedInvalid" xml:space="preserve">
+    <value>The package could not be read, or it is not a valid app.</value>
+  </data>
+  <data name="InstallFailedConflict" xml:space="preserve">
+    <value>It conflicts with an app already installed: it is an older version, or it is signed by another developer.</value>
+  </data>
+  <data name="InstallFailedIncompatible" xml:space="preserve">
+    <value>It cannot run on this PC.</value>
+  </data>
+  <data name="InstallFailedStorage" xml:space="preserve">
+    <value>There is not enough free space on this PC.</value>
+  </data>
+  <data name="InstallFailedBlocked" xml:space="preserve">
+    <value>It was blocked from being installed.</value>
+  </data>
+  <data name="InstallFailedOther" xml:space="preserve">
+    <value>Something went wrong while installing it.</value>
+  </data>
+  <data name="InstallFailedOk" xml:space="preserve">
+    <value>OK</value>
+  </data>
 </root>

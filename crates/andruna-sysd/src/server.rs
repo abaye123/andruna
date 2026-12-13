@@ -820,6 +820,7 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::SavePassword(_) => "save_password",
         andruna_ipc::DialogBody::Install(_) => "install",
         andruna_ipc::DialogBody::Uninstall(_) => "uninstall",
+        andruna_ipc::DialogBody::InstallFailed(_) => "install_failed",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }
