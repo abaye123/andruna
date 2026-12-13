@@ -487,10 +487,16 @@ fn with_inputd(r: &[String]) {
         !r.iter().any(|l| l.contains("Andruna: not built")),
         "a method that is not built was called: {r:?}"
     );
+    // An app's install session (ADR 0211): created, its own, with a
+    // random id.
+    assert!(
+        r.iter()
+            .any(|l| l.starts_with("package_installer all=1 mine=1 create=session ")),
+        "no install session: {r:?}"
+    );
     for want in [
         "stdin open=true",
         "android_id valid=true stable=true",
-        "package_installer all=0 mine=0 create=java.lang.SecurityException",
         "restrictions empty=true provider=false",
         "accessibility enabled=false touch=false services=0 listener=true",
         "layout_inflater ok=true",

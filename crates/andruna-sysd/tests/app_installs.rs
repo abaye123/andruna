@@ -117,8 +117,9 @@ fn an_app_installs_updates_and_uninstalls_another() {
         "pending true true",
         // STATUS_SUCCESS.
         "session 0 1 org.andruna.installtarget 3",
-        // STATUS_FAILURE_INCOMPATIBLE with INSTALL_FAILED_VERSION_DOWNGRADE.
-        "session 7 -25 org.andruna.installtarget 3",
+        // STATUS_FAILURE_INVALID with INSTALL_FAILED_VERSION_DOWNGRADE, as
+        // the framework's installStatusToPublicStatus maps it.
+        "session 4 -25 org.andruna.installtarget 3",
         // RESULT_CANCELED with INSTALL_FAILED_ABORTED.
         "result 2 0 -115 3",
         // RESULT_OK with DELETE_SUCCEEDED.
