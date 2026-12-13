@@ -53,6 +53,63 @@ fn a_host_fault_is_reported_and_ends_the_process_by_its_signal() {
     assert!(err.contains("process terminated by signal 11"), "{err}");
 }
 
+#[cfg(target_arch = "x86_64")]
+const STRAY_CHILD: &str = "ANDRUNA_TEST_STRAY_FAULT_CHILD";
+
+/// Code in memory of its own, as ART's JIT makes it (or garbage a call
+/// through a freed function pointer lands on): `mov rax, [0x18]; ret`.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn stray_fault_child() {
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
+    };
+    if std::env::var_os(STRAY_CHILD).is_none() {
+        return;
+    }
+    andruna_linker::debug::install_handler();
+    const CODE: [u8; 9] = [0x48, 0x8b, 0x04, 0x25, 0x18, 0, 0, 0, 0xc3];
+    // SAFETY: a fresh private page, written before it runs; the read
+    // faults on purpose, which is what this child is for.
+    let v = unsafe {
+        let p = VirtualAlloc(None, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        assert!(!p.is_null());
+        std::ptr::copy_nonoverlapping(CODE.as_ptr(), p.cast::<u8>(), CODE.len());
+        let f: extern "C" fn() -> u64 = std::mem::transmute(p);
+        std::hint::black_box(f)()
+    };
+    println!("not reached: {v}");
+}
+
+/// Issue 94: a SIGSEGV at an instruction in no loaded object ended the
+/// app with no word of where. It is reported with the address it read and
+/// the caller.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_fault_outside_every_object_is_reported_with_its_caller() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["stray_fault_child", "--exact", "--nocapture"])
+        .env(STRAY_CHILD, "1")
+        .env_remove("ANDRUNA_NO_CRASH_REPORT")
+        .env_remove("ANDRUNA_TRACE")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("not reached"));
+    assert_eq!(
+        out.status.code().map(|c| c as u32),
+        Some(andruna_lx::signal::signal_exit_code(
+            andruna_lx::linux::signal::SIGSEGV
+        )),
+        "{err}"
+    );
+    assert!(err.contains("outside every loaded object"), "{err}");
+    assert!(err.contains("read from address 0x18"), "{err}");
+    // The caller: this test executable.
+    assert!(err.contains(" host host_fault-"), "{err}");
+    assert!(err.contains("process terminated by signal 11"), "{err}");
+}
+
 const ABORT_CHILD: &str = "ANDRUNA_TEST_HOST_ABORT_CHILD";
 
 unsafe extern "C" {

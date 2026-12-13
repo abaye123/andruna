@@ -245,6 +245,27 @@ pub fn prepare(start: &Start, data: &Path) -> Result<(), String> {
 /// andruna-webkit.jar searches it).
 pub const HOST_LIBS: &str = "/system/lib64/andruna";
 
+/// Where an app finds the system's libraries by path, as on Android.
+pub const SYSTEM_LIBS: &str = "/system/lib64";
+
+/// Shows the directories the linker searches (`search`, in its order) at
+/// [`SYSTEM_LIBS`] (ADR 0219): an app that looks for `libdl.so` or
+/// `libz.so` there by path, as a native library loader resolving
+/// dependencies itself does, finds the library the linker loads for that
+/// name. [`HOST_LIBS`] below it stays a mount of its own.
+pub fn mount_system_libs(search: &[PathBuf]) -> Result<(), String> {
+    let dirs: Vec<&Path> = search
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|d| d.is_dir())
+        .collect();
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    andruna_lx::fs::mount::mount_search(SYSTEM_LIBS, &dirs)
+        .map_err(|e| format!("mount {SYSTEM_LIBS}: errno {}", e.0))
+}
+
 /// The mounts a framework process gets besides the layout's: the system
 /// fonts at `/system/fonts` (ADR 0046) and the guest GLES libraries at
 /// [`HOST_LIBS`].

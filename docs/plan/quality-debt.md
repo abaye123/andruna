@@ -9,6 +9,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **`/system/lib64` lists one directory** - the search mount of ADR 0219
+  resolves each name through every linker search directory, but
+  `getdents` on `/system/lib64` lists only the first (the system root's
+  `lib64`); the ART root's and the GLES libraries are found by name, not
+  listed. Proper: a merged listing for search mounts in lx's directory
+  reader. (crates/andruna-lx/src/fs/mount.rs, ADR 0219)
+
 - **Boot image fixup without libart at a fixed address** - sysd writes
   the ArtMethods' final `data_` (code item pointers into the `.vdex` files
   it places in the view) and, on x86_64, the oat file's

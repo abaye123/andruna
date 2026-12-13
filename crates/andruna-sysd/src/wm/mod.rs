@@ -1993,9 +1993,7 @@ impl WindowManager {
                 let r = broker::serve(from_app, |m| {
                     me.upgrade().is_some_and(|wm| wm.app_message(window, m))
                 });
-                let closed = me
-                    .upgrade()
-                    .is_none_or(|wm| !wm.state().tasks.contains_key(&window));
+                let closed = me.upgrade().is_none_or(|wm| wm.app_window_closed(window));
                 match r {
                     Ok(()) => info!("app_window_channel_closed", window = window.0, pid = pid),
                     Err(_) if closed => {
@@ -2019,6 +2017,16 @@ impl WindowManager {
         if let Err(e) = spawned {
             warn!("app_window_failed", window = window.0, pid = pid, error = e);
         }
+    }
+
+    /// Whether sysd closed the app-owned `window` or is closing it: the
+    /// broker forgets it first ([`WindowManager::close`]), the task goes
+    /// right after. A message of the app in between is no violation (issue
+    /// 94's log said "the app broke the window protocol" for every app
+    /// whose last activity finished).
+    fn app_window_closed(&self, window: WindowId) -> bool {
+        let g = self.state();
+        !g.tasks.contains_key(&window) || !g.broker.contains(window)
     }
 
     /// Connects the app's side of `window`: `link` carries what sysd sends
@@ -2046,7 +2054,7 @@ impl WindowManager {
     /// ([`andruna_ipc::window::FromApp::decode_untrusted`]). False when the
     /// window was cut off: the wiring ends its channel.
     pub fn app_message(&self, window: WindowId, m: FromApp) -> bool {
-        if !self.state().tasks.contains_key(&window) {
+        if self.app_window_closed(window) {
             // Sent before the app heard that its window was closed.
             return false;
         }
@@ -2064,6 +2072,11 @@ impl WindowManager {
             .broker
             .handle(window, m, Instant::now(), &Win32);
         let o = self.take_input_replies(window, o);
+        if o.refused == Some(broker::Refusal::NoSuchWindow) {
+            // sysd closed the window meanwhile ([`WindowManager::close`]):
+            // the app is not at fault, and its channel ends with the window.
+            return false;
+        }
         if let Some(r) = &o.refused {
             let package = self.state().tasks.get(&window).map(|t| t.package.clone());
             warn!(
@@ -2591,6 +2604,37 @@ mod tests {
         wm.close_package("org.example.evil", None);
         assert_eq!(wm.count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A message the app sent while sysd closes its window (the broker
+    /// forgot the window, the task is not gone yet) ends the channel as a
+    /// closed window's, not as a violation (issue 94).
+    #[test]
+    fn a_message_while_the_window_closes_is_no_violation() {
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let wm = WindowManager::new();
+        let package = "org.example.closing";
+        let w = wm
+            .open_task(&TaskSpec {
+                package: package.into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .window;
+        wm.connect(w, Arc::new(ScriptedLink::default())).unwrap();
+        wm.attach_app_process(w, std::process::id()).unwrap();
+        assert!(!wm.app_window_closed(w));
+        // The first half of `close`.
+        let effects = wm.state().broker.remove(w, Instant::now()).unwrap();
+        assert!(wm.app_window_closed(w));
+        assert!(!wm.app_message(w, FromApp::Shown));
+        assert!(!wm.state().broker.contains(w));
+        // The second half.
+        wm.apply_effects(w, effects);
+        assert!(wm.app_window_closed(w));
+        assert_eq!(wm.window_of(package), None);
     }
 
     /// An app is opened again at once: the new process's window is not one

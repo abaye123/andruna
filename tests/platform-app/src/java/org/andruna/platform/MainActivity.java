@@ -231,6 +231,22 @@ public class MainActivity extends Activity {
                     + " loader " + (loader != null));
         });
 
+        // The system's libraries by path, where Android has them: a native
+        // library loader that resolves dependencies itself looks for each
+        // one in /system/lib64 and fails without it (ADR 0219). The C
+        // library, the NDK's own and GLES; the directory itself lists.
+        step("systemlibs", () -> {
+            StringBuilder b = new StringBuilder("systemlibs");
+            for (String n : new String[] {"libc.so", "libdl.so", "libm.so", "liblog.so",
+                    "libz.so", "libandroid.so", "libjnigraphics.so", "libEGL.so",
+                    "libGLESv2.so"}) {
+                File f = new File("/system/lib64/" + n);
+                b.append(' ').append(n).append(' ').append(f.isFile() && f.canRead());
+            }
+            b.append(" dir ").append(new File("/system/lib64").isDirectory());
+            report(b.toString());
+        });
+
         // What an app's permission screen shows: the platform's
         // declarations from framework-res, and the app's own.
         step("permissions", () -> {

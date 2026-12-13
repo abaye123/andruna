@@ -27,6 +27,10 @@ struct Mount {
     /// Absolute Windows directory in `\\?\` form, without a trailing
     /// separator (except a drive root, `\\?\C:\`).
     windows: Vec<u16>,
+    /// More directories of a search mount ([`mount_search`]), in the same
+    /// form: a name directly below the mount point is taken from the first
+    /// of `windows` and these that has it.
+    more: Vec<Vec<u16>>,
 }
 
 /// A set of mounts.
@@ -41,6 +45,16 @@ pub static MOUNTS: RwLock<MountTable> = RwLock::new(MountTable::new());
 /// Adds or replaces a mount in the process's table.
 pub fn mount(linux_dir: &str, windows_dir: &Path) -> SysResult<()> {
     util::write(&MOUNTS).add(linux_dir, windows_dir)
+}
+
+/// Adds or replaces a search mount in the process's table: the Linux
+/// directory shows, by name, the entries of several Windows directories,
+/// the first that has a name winning, as a library search path finds a
+/// library. `/system/lib64` is one: the system's libraries are in the
+/// directories the linker searches, and apps look for them there by path
+/// (ADR 0219).
+pub fn mount_search(linux_dir: &str, windows_dirs: &[&Path]) -> SysResult<()> {
+    util::write(&MOUNTS).add_search(linux_dir, windows_dirs)
 }
 
 /// Converts an absolute Windows path to the `\\?\` form with backslashes.
@@ -107,10 +121,28 @@ impl MountTable {
         if !linux_dir.starts_with('/') {
             return Err(Errno::EINVAL);
         }
+        self.add_search(linux_dir, &[windows_dir])
+    }
+
+    /// [`MountTable::add`] for a search mount ([`mount_search`]):
+    /// `windows_dirs` in the order they are searched; at least one.
+    pub fn add_search(&mut self, linux_dir: &str, windows_dirs: &[&Path]) -> SysResult<()> {
+        if !linux_dir.starts_with('/') {
+            return Err(Errno::EINVAL);
+        }
         let linux = normalize(b"/", linux_dir.as_bytes())?.components;
-        let windows = verbatim(windows_dir)?;
+        let (first, rest) = windows_dirs.split_first().ok_or(Errno::EINVAL)?;
+        let windows = verbatim(first)?;
+        let more = rest
+            .iter()
+            .map(|d| verbatim(d))
+            .collect::<SysResult<Vec<_>>>()?;
         self.mounts.retain(|m| m.linux != linux);
-        self.mounts.push(Mount { linux, windows });
+        self.mounts.push(Mount {
+            linux,
+            windows,
+            more,
+        });
         // Longest prefix first.
         self.mounts
             .sort_by_key(|m| core::cmp::Reverse(m.linux.len()));
@@ -134,6 +166,9 @@ impl MountTable {
         let m = self
             .mounts
             .iter()
+            // A search mount's files have their own places, by which they
+            // are named (ADR 0219).
+            .filter(|m| m.more.is_empty())
             .filter(|m| {
                 let mw = &m.windows;
                 windows.len() >= mw.len()
@@ -195,8 +230,29 @@ impl MountTable {
             .iter()
             .find(|m| path.components.starts_with(&m.linux))
             .ok_or(Errno::ENOENT)?;
-        let mut out = m.windows.clone();
-        for c in &path.components[m.linux.len()..] {
+        let rest = &path.components[m.linux.len()..];
+        let mut out = match rest.first() {
+            Some(name) if !m.more.is_empty() => {
+                let has = |dir: &Vec<u16>| {
+                    let mut p = dir.clone();
+                    if p.last() != Some(&u16::from(b'\\')) {
+                        p.push(u16::from(b'\\'));
+                    }
+                    p.extend(encode_component(name));
+                    p.push(0);
+                    crate::sys::file::attributes(&p).is_some()
+                };
+                // The first directory that has the name; else the first,
+                // where a new name would go.
+                std::iter::once(&m.windows)
+                    .chain(m.more.iter())
+                    .find(|d| has(d))
+                    .unwrap_or(&m.windows)
+                    .clone()
+            }
+            _ => m.windows.clone(),
+        };
+        for c in rest {
             if out.last() != Some(&u16::from(b'\\')) {
                 out.push(u16::from(b'\\'));
             }
@@ -258,5 +314,56 @@ mod tests {
         assert_eq!(t.add("/", Path::new("relative")), Err(Errno::EINVAL));
         assert_eq!(t.add("/", Path::new("C:rel")), Err(Errno::EINVAL));
         assert_eq!(t.add("rel", Path::new(r"C:\x")), Err(Errno::EINVAL));
+    }
+
+    /// A search mount (`/system/lib64`, ADR 0219): a name below it is the
+    /// first directory's that has it, as the linker's search finds it; a
+    /// name none has resolves into the first. Paths of its files are not
+    /// named through it.
+    #[test]
+    fn a_search_mount_takes_each_name_from_the_first_directory_that_has_it() {
+        let base = std::env::temp_dir().join(format!("andruna-lx-search-{}", std::process::id()));
+        let (a, b) = (base.join("system"), base.join("art"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(b.join("sub")).unwrap();
+        std::fs::write(a.join("libc.so"), b"a").unwrap();
+        std::fs::write(b.join("libc.so"), b"b").unwrap();
+        std::fs::write(b.join("libz.so"), b"b").unwrap();
+        let w = |p: &Path| {
+            verbatim(p)
+                .map(|v| String::from_utf16(&v).unwrap())
+                .unwrap()
+        };
+        let mut t = MountTable::new();
+        t.add("/", Path::new(r"C:\r")).unwrap();
+        t.add_search("/system/lib64", &[a.as_path(), b.as_path()])
+            .unwrap();
+        t.add("/system/lib64/andruna", Path::new(r"C:\g")).unwrap();
+        assert_eq!(
+            resolve(&t, "/system/lib64/libc.so").unwrap(),
+            format!(r"{}\libc.so", w(&a))
+        );
+        assert_eq!(
+            resolve(&t, "/system/lib64/libz.so").unwrap(),
+            format!(r"{}\libz.so", w(&b))
+        );
+        assert_eq!(
+            resolve(&t, "/system/lib64/sub/x").unwrap(),
+            format!(r"{}\sub\x", w(&b))
+        );
+        assert_eq!(
+            resolve(&t, "/system/lib64/libnone.so").unwrap(),
+            format!(r"{}\libnone.so", w(&a))
+        );
+        assert_eq!(resolve(&t, "/system/lib64").unwrap(), w(&a));
+        // A mount below it stays its own.
+        assert_eq!(
+            resolve(&t, "/system/lib64/andruna/libEGL.so").unwrap(),
+            r"\\?\C:\g\libEGL.so"
+        );
+        // The files keep the names of their own places.
+        assert_eq!(t.unresolve(&verbatim(&a.join("libc.so")).unwrap()), None);
+        assert_eq!(t.add_search("/x", &[]), Err(Errno::EINVAL));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

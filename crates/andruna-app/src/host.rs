@@ -632,6 +632,7 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
     let p = framework::plan(&start, &layout, system.as_ref()).map_err(unavailable)?;
     framework::prepare(&start, &layout.data)?;
     layout.install_with(&[], &mounts)?;
+    framework::mount_system_libs(&p.search)?;
     // The system server's standard input is sysd's control pipe.
     keep_std_streams(!matches!(a.entry, Entry::System))?;
     connect_window(a.window.as_deref())?;
