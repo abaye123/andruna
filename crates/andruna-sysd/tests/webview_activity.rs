@@ -215,6 +215,13 @@ impl Drop for Setup {
 /// of the binary write to it too.
 static SYSD_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// Held by the long tests of `org.andruna.webview` for their whole run:
+/// two sysd instances that run the package at once share its container;
+/// with both running, the first test's page location request was refused
+/// (CI run 49051746118), most likely answered by the other instance,
+/// which grants the package no location.
+static LONG_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Starts what the WebView tests need; `None` (reported) when a part is
 /// not built or staged.
 fn setup(name: &str) -> Option<Setup> {
@@ -356,6 +363,7 @@ fn setup_with(name: &str, window_owner: Option<&str>) -> Option<Setup> {
 
 #[test]
 fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
+    let _run = LONG_RUN.lock().unwrap_or_else(|e| e.into_inner());
     let Some(env) = setup("webview") else {
         return;
     };
@@ -913,6 +921,7 @@ fn a_webview_at_the_top_of_an_immersive_activity_leaves_the_title_bar() {
 /// every step goes on only through the app's answers.
 #[test]
 fn a_webview_asks_the_app_about_downloads_credentials_and_certificates() {
+    let _run = LONG_RUN.lock().unwrap_or_else(|e| e.into_inner());
     let Some(env) = setup("webview-auth") else {
         return;
     };
