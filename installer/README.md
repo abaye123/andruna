@@ -54,7 +54,8 @@ SHA-256, or taken from `ANDRUNA_NSIS` (a folder with `makensis.exe`).
   notification registration (`Andruna.Manager.exe --unregister`, and the
   `AppUserModelId\<manager path>` key Windows keeps after it), the Start
   menu shortcuts and "Installed apps" entries of Android apps that start
-  this folder's `andruna-launch.exe` (ADR 0027), the program folder, the
+  this folder's `andruna-launch.exe` (ADR 0027) and the link schemes of
+  Android apps it registered (ADR 0199), the program folder, the
   shortcut, the file types (only values it added) and the uninstall
   registration. When the user chose to remove the data, it first runs
   `andruna-sysd.exe --remove-keystore-keys` (hidden, before the program
@@ -62,6 +63,14 @@ SHA-256, or taken from `ANDRUNA_NSIS` (a folder with `makensis.exe`).
   software key storage providers (ADR 0091), and removes
   `%LOCALAPPDATA%\Andruna` at the end. Kept data keeps the keys.
   The updater's folder in it (`updates`) always goes.
+- Ending the processes and removing what points into the program folder
+  are done by the signed `andruna-sysd.exe` (`--stop-folder <dir>`,
+  `--remove-registrations <dir>`, `crates/andruna-sysd/src/uninstall.rs`),
+  not by a PowerShell script: a policy that blocks scripts on a managed PC
+  does not stop them. Only when no sysd that knows `--stop-folder` is at
+  hand (a folder an interrupted installation left, or one of a version
+  from before it) the processes are ended by a single PowerShell command,
+  which a script execution policy does not block.
 - `/S` installs or uninstalls silently.
 
 ## Updates

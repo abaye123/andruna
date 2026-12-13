@@ -37,7 +37,9 @@ administrator rights). Steps, each timed and recorded:
     entries and files are gone; installs one again and leaves it for the
     Andruna uninstaller.
  8. Uninstalls Andruna silently and checks the cleanup, including the
-    Android app's shortcut and entry.
+    Android app's shortcut and entry and a link scheme registered as sysd
+    does; with -BlockScriptsForUninstall, with PowerShell scripts blocked
+    by policy.
  9. Restores the backup and compares the profile with the snapshot of
     step 1. This runs even when a step failed.
 
@@ -66,7 +68,13 @@ param(
     [switch] $StopRunning,
     [switch] $SkipNetwork,
     [switch] $Unsigned,
-    [switch] $ScreenshotsOptional
+    [switch] $ScreenshotsOptional,
+    # Uninstalls with PowerShell scripts turned off by the user's Group
+    # Policy (EnableScripts=0 under HKCU\Software\Policies, which
+    # -ExecutionPolicy Bypass does not override), as on a managed PC. Needs
+    # a process that may write the policy key (CI runners); the key is
+    # removed right after the uninstall.
+    [switch] $BlockScriptsForUninstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -95,6 +103,10 @@ Import-Module (Join-Path $PSScriptRoot 'SysdPipe.psm1') -Force
 $DataRoot = Join-Path $env:LOCALAPPDATA 'Andruna'
 $Programs = [Environment]::GetFolderPath('Programs')
 $UninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+# A link scheme of this run only (step 8).
+$TestScheme = 'andrunae2e' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+$ScriptPolicyKey = 'HKCU:\Software\Policies\Microsoft\Windows\PowerShell'
+$script:policySet = $false
 $ClassKeys = @('.apk', '.apks', '.xapk', '.apkm', 'Andruna.Package', 'Applications\Andruna.Manager.exe')
 # The machine's architecture, also when this PowerShell runs emulated.
 $MachineArch = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
@@ -770,15 +782,43 @@ try {
     Stop-TestProcesses
 
     # 8. Uninstall Andruna.
-    Test-Step 'uninstall Andruna (silent)' {
-        $un = Join-Path $InstallDir 'Uninstall Andruna.exe'
-        $p = Start-Process $un -ArgumentList '/S' -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "uninstaller exit code $($p.ExitCode)" }
-        # The uninstaller runs from a copy in %TEMP%; wait for it to finish.
-        $deadline = (Get-Date).AddSeconds(120)
-        while ((Test-Path $InstallDir) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-        if (Test-Path $InstallDir) { throw "$InstallDir is still there" }
-        'install folder removed'
+    # A link scheme as sysd registers it for an app whose links the user
+    # let open the app (ADR 0199); the uninstaller removes it.
+    Test-Step 'a link scheme of an app, registered as sysd does' {
+        $key = "HKCU:\Software\Classes\$TestScheme"
+        $command = "`"$launchExe`" --view `"%1`""
+        New-Item -Force "$key\shell\open\command" | Out-Null
+        Set-ItemProperty "$key\shell\open\command" -Name '(default)' -Value $command
+        Set-ItemProperty $key -Name 'AndrunaCommand' -Value $command
+        $TestScheme
+    }
+    if ($BlockScriptsForUninstall) {
+        Test-Step 'PowerShell scripts blocked by policy' {
+            if (Test-Path $ScriptPolicyKey) { throw "$ScriptPolicyKey exists; this test does not change a policy it did not set" }
+            New-Item -Force $ScriptPolicyKey | Out-Null
+            $script:policySet = $true
+            Set-ItemProperty $ScriptPolicyKey -Name 'EnableScripts' -Value 0 -Type DWord
+            $probe = Join-Path $Work 'policy-probe.ps1'
+            Set-Content -Path $probe -Value "'ran'" -Encoding ASCII
+            $r = Invoke-Native 'powershell.exe' @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $probe)
+            if ($r.Output -contains 'ran') { throw "a script still runs with -ExecutionPolicy Bypass: $($r.Output -join ' ')" }
+            'EnableScripts=0; a script with -ExecutionPolicy Bypass is refused'
+        }
+    }
+    try {
+        Test-Step 'uninstall Andruna (silent)' {
+            $un = Join-Path $InstallDir 'Uninstall Andruna.exe'
+            $p = Start-Process $un -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "uninstaller exit code $($p.ExitCode)" }
+            # The uninstaller runs from a copy in %TEMP%; wait for it to finish.
+            $deadline = (Get-Date).AddSeconds(120)
+            while ((Test-Path $InstallDir) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+            if (Test-Path $InstallDir) { throw "$InstallDir is still there" }
+            if ($BlockScriptsForUninstall) { 'install folder removed, with scripts blocked by policy' } else { 'install folder removed' }
+        }
+    }
+    finally {
+        if ($script:policySet) { Remove-Item -Recurse -Force $ScriptPolicyKey -ErrorAction SilentlyContinue; $script:policySet = $false }
     }
     Test-Step 'cleanup after uninstall' {
         $left = @()
@@ -790,6 +830,7 @@ try {
             if ((Test-Path $p) -and ((Get-Item $p).GetValueNames() -contains 'Andruna.Package')) { $left += "$e OpenWithProgids" }
         }
         try { Test-PackageDesktop 'org.andruna.fixture' $false | Out-Null } catch { $left += $_.Exception.Message }
+        if (Test-Path "HKCU:\Software\Classes\$TestScheme") { $left += "link scheme $TestScheme" }
         $aumid = @(Get-ChildItem 'HKCU:\Software\Classes\AppUserModelId' -ErrorAction SilentlyContinue | Where-Object {
                 $_.PSChildName -like "*$(($InstallDir.ToLowerInvariant() -replace '\\', '.'))*" -or [string]$_.GetValue('IconUri') -like "$InstallDir\*"
             })
@@ -806,6 +847,8 @@ catch {
 finally {
     if ($conn) { $conn.Close() }
     Stop-TestProcesses
+    if (Test-Path "HKCU:\Software\Classes\$TestScheme") { Remove-Item -Recurse -Force "HKCU:\Software\Classes\$TestScheme" }
+    if ($script:policySet) { Remove-Item -Recurse -Force $ScriptPolicyKey -ErrorAction SilentlyContinue }
     if (Test-Path (Join-Path $InstallDir 'Uninstall Andruna.exe')) {
         Start-Process (Join-Path $InstallDir 'Uninstall Andruna.exe') -ArgumentList '/S' -Wait | Out-Null
         $deadline = (Get-Date).AddSeconds(60)
@@ -819,7 +862,18 @@ finally {
         Remove-Item -Recurse -Force
     Get-ChildItem $Programs -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { (Get-ShortcutInfo $_.FullName).Target -like "$InstallDir\*" } | Remove-Item -Force
     if ($snapshotExeDir -and -not $snapshotExeRegistered) {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'installer\uninstall-cleanup.ps1') -InstallDir $snapshotExeDir
+        # As andruna-sysd.exe --remove-registrations does for an install
+        # folder: the keys Windows App SDK keeps after UnregisterAll.
+        $aumids = 'HKCU:\Software\Classes\AppUserModelId'
+        Get-ChildItem $aumids -ErrorAction SilentlyContinue |
+            Where-Object { ([string]$_.GetValue('IconUri')).StartsWith($snapshotExeDir + '\', 'OrdinalIgnoreCase') } |
+            ForEach-Object {
+                $activator = [string]$_.GetValue('CustomActivator')
+                if ($activator -match '^\{[0-9A-Fa-f-]{36}\}$') { Remove-Item -Recurse -Force "HKCU:\Software\Classes\CLSID\$activator" -ErrorAction SilentlyContinue }
+                Remove-Item -Recurse -Force $_.PSPath
+            }
+        $byPath = (Join-Path $snapshotExeDir 'Andruna.Manager.exe').ToLowerInvariant().Replace('\', '.')
+        Remove-Item -Recurse -Force (Join-Path $aumids $byPath) -ErrorAction SilentlyContinue
     }
     # A package the Andruna uninstaller kept (a silent uninstall keeps app
     # data) still has its AppContainer profile; the restore drops its files,

@@ -29,6 +29,8 @@ features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_DirectComposition",
+    # Precision touchpad scrolls and pinches (src/sys/dmanip.rs).
+    "Win32_Graphics_DirectManipulation",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",

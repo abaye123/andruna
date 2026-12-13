@@ -24,7 +24,8 @@
 //!   button is `BUTTON_STYLUS_PRIMARY`.
 //! - **Touchpad pinch**: two synthetic fingers with
 //!   `CLASSIFICATION_PINCH` and `AXIS_GESTURE_PINCH_SCALE_FACTOR`, as
-//!   Android reports touchpad pinches ([`PinchConverter`]).
+//!   Android reports touchpad pinches ([`PinchConverter`]); a touchpad's
+//!   two-finger scroll is `ACTION_SCROLL` ([`TouchpadGestures`], ADR 0217).
 //!
 //! Consecutive moves within one call are merged into one event with
 //! historical samples, as Android batches them.
@@ -650,6 +651,135 @@ impl PinchConverter {
     }
 }
 
+/// What Windows reports for a precision touchpad's two-finger gestures
+/// (through DirectManipulation, `sys::dmanip`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TouchpadUpdate {
+    /// The content transform: the scale, and the translation in window
+    /// pixels (positive: the fingers moved right or down), since a start
+    /// the transform was reset to.
+    Transform { scale: f32, x: f32, y: f32 },
+    /// The gesture and its inertia ended; the transform is reset.
+    End,
+}
+
+/// The change of scale since the gesture's start that makes it a pinch:
+/// below it, a two-finger movement is a scroll (Windows reports small scale
+/// changes while two fingers scroll).
+pub const PINCH_START: f32 = 0.02;
+
+/// Android's scroll factor: content scrolls this many dp per detent of
+/// `AXIS_VSCROLL` or `AXIS_HSCROLL` (`config_verticalScrollFactor`).
+pub const SCROLL_DP_PER_DETENT: f32 = 64.0;
+
+/// Turns a touchpad's two-finger gestures into what Android apps get from
+/// a touchpad: a scroll as `ACTION_SCROLL` (smooth, in fractions of a
+/// detent, as the wheel; the content follows the fingers), a pinch as the
+/// two synthetic fingers of [`PinchConverter`]. A gesture that starts as a
+/// scroll becomes a pinch when its scale changes by [`PINCH_START`]; a
+/// pinch stays one until the fingers lift.
+#[derive(Debug, Default)]
+pub struct TouchpadGestures {
+    /// The transform last turned into events; `None` until the first one
+    /// after a start, which only sets it.
+    last: Option<(f32, f32, f32)>,
+    /// The scale at the start of the gesture.
+    base_scale: f32,
+    pinching: bool,
+    pinch: PinchConverter,
+}
+
+impl TouchpadGestures {
+    pub fn set_raw_offset(&mut self, x: f32, y: f32) {
+        self.pinch.set_raw_offset(x, y);
+    }
+
+    /// Whether a pinch is in progress.
+    pub fn pinching(&self) -> bool {
+        self.pinching
+    }
+
+    /// The events for `update`. `at` is the pointer's position in the
+    /// app's window, the pinch's focus and where a scroll goes;
+    /// `px_per_detent` the window pixels of one scroll detent; `scroll`
+    /// builds the scroll event (the mouse's, as the wheel's).
+    pub fn update(
+        &mut self,
+        update: TouchpadUpdate,
+        time_ns: i64,
+        at: (f32, f32),
+        px_per_detent: f32,
+        meta: i32,
+        scroll: &dyn Fn(f32, f32) -> MotionEvent,
+    ) -> Vec<InputEvent> {
+        let mut out = Vec::new();
+        match update {
+            TouchpadUpdate::End => {
+                if self.pinching {
+                    self.pinching = false;
+                    out.extend(
+                        self.pinch
+                            .pinch(PinchPhase::End, time_ns, at, 1.0, meta)
+                            .into_iter()
+                            .map(InputEvent::Motion),
+                    );
+                }
+                self.last = None;
+            }
+            TouchpadUpdate::Transform { scale, x, y } => {
+                if !(scale.is_finite() && scale > 0.0 && x.is_finite() && y.is_finite()) {
+                    return out;
+                }
+                let Some((last_scale, last_x, last_y)) = self.last else {
+                    self.last = Some((scale, x, y));
+                    self.base_scale = scale;
+                    return out;
+                };
+                if !self.pinching && (scale / self.base_scale - 1.0).abs() >= PINCH_START {
+                    self.pinching = true;
+                    out.extend(
+                        self.pinch
+                            .pinch(PinchPhase::Begin, time_ns, at, 1.0, meta)
+                            .into_iter()
+                            .map(InputEvent::Motion),
+                    );
+                    // The scale so far, not only since the last update.
+                    out.extend(
+                        self.pinch
+                            .pinch(
+                                PinchPhase::Update,
+                                time_ns,
+                                at,
+                                scale / self.base_scale,
+                                meta,
+                            )
+                            .into_iter()
+                            .map(InputEvent::Motion),
+                    );
+                } else if self.pinching {
+                    if scale != last_scale {
+                        out.extend(
+                            self.pinch
+                                .pinch(PinchPhase::Update, time_ns, at, scale / last_scale, meta)
+                                .into_iter()
+                                .map(InputEvent::Motion),
+                        );
+                    }
+                } else if px_per_detent > 0.0 && (x != last_x || y != last_y) {
+                    // Fingers moving down move the content down: the view
+                    // scrolls up (positive AXIS_VSCROLL); moving right
+                    // scrolls left (negative AXIS_HSCROLL).
+                    let v = (y - last_y) / px_per_detent;
+                    let h = -(x - last_x) / px_per_detent;
+                    out.push(InputEvent::Motion(scroll(v, h)));
+                }
+                self.last = Some((scale, x, y));
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1000,5 +1130,139 @@ mod tests {
         let span = mv.current()[1].x() - mv.current()[0].x();
         assert_eq!(span, PINCH_INITIAL_SPAN * 1.5);
         assert_eq!(ev[4].pointers.len(), 1);
+    }
+
+    /// Feeds touchpad updates as Windows reports them, with 32 window pixels
+    /// per detent and the pointer at (50, 60).
+    fn touchpad(g: &mut TouchpadGestures, updates: &[TouchpadUpdate]) -> Vec<MotionEvent> {
+        let mouse = PointerTracker::new(PointerKind::Mouse);
+        let mut out = Vec::new();
+        for (i, u) in updates.iter().enumerate() {
+            let t = 100 + i as i64;
+            let scroll = |v: f32, h: f32| mouse.scroll(t, 50.0, 60.0, v, h, 0);
+            for e in g.update(*u, t, (50.0, 60.0), 32.0, 0, &scroll) {
+                match e {
+                    InputEvent::Motion(m) => out.push(m),
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+        out
+    }
+
+    fn tf(scale: f32, x: f32, y: f32) -> TouchpadUpdate {
+        TouchpadUpdate::Transform { scale, x, y }
+    }
+
+    #[test]
+    fn touchpad_two_finger_scroll_is_smooth_scrolling() {
+        let mut g = TouchpadGestures::default();
+        // The first transform after a reset is the start; then the
+        // fingers move down 16 px, then right 8 px with Windows' scale
+        // jitter, then lift.
+        let ev = touchpad(
+            &mut g,
+            &[
+                tf(1.0, 0.0, 0.0),
+                tf(1.0, 0.0, 16.0),
+                tf(1.003, 8.0, 16.0),
+                TouchpadUpdate::End,
+            ],
+        );
+        assert_eq!(ev.len(), 2);
+        assert!(ev.iter().all(|e| e.action == ACTION_SCROLL));
+        assert_eq!(ev[0].current()[0].get(AXIS_VSCROLL), 0.5);
+        assert_eq!(ev[0].current()[0].get(AXIS_HSCROLL), 0.0);
+        assert_eq!(ev[1].current()[0].get(AXIS_VSCROLL), 0.0);
+        assert_eq!(ev[1].current()[0].get(AXIS_HSCROLL), -0.25);
+        assert_eq!(
+            (ev[0].current()[0].x(), ev[0].current()[0].y()),
+            (50.0, 60.0)
+        );
+        assert!(!g.pinching());
+    }
+
+    #[test]
+    fn touchpad_pinch_is_two_fingers_with_the_scale_so_far() {
+        let mut g = TouchpadGestures::default();
+        let ev = touchpad(
+            &mut g,
+            &[
+                tf(1.0, 0.0, 0.0),
+                // A little scroll first.
+                tf(1.0, 0.0, 4.0),
+                // The scale reaches the threshold: a pinch with the whole
+                // change so far.
+                tf(1.25, 0.0, 4.0),
+                // Further moves of a pinch do not scroll.
+                tf(1.5, 30.0, 10.0),
+                tf(1.5, 40.0, 10.0),
+                TouchpadUpdate::End,
+            ],
+        );
+        let actions: Vec<_> = ev.iter().map(|e| e.action).collect();
+        assert_eq!(
+            actions,
+            vec![
+                ACTION_SCROLL,
+                ACTION_DOWN,
+                with_index(ACTION_POINTER_DOWN, 1),
+                ACTION_MOVE,
+                ACTION_MOVE,
+                with_index(ACTION_POINTER_UP, 1),
+                ACTION_UP
+            ]
+        );
+        assert!(
+            ev[1..]
+                .iter()
+                .all(|e| e.classification == CLASSIFICATION_PINCH)
+        );
+        assert_eq!(
+            ev[3].current()[0].get(AXIS_GESTURE_PINCH_SCALE_FACTOR),
+            1.25
+        );
+        assert_eq!(ev[4].current()[0].get(AXIS_GESTURE_PINCH_SCALE_FACTOR), 1.2);
+        let span = |e: &MotionEvent| e.current()[1].x() - e.current()[0].x();
+        assert!((span(&ev[4]) - PINCH_INITIAL_SPAN * 1.5).abs() < 1e-3);
+        // Centered on the pointer.
+        let c = &ev[4].current();
+        assert_eq!(((c[0].x() + c[1].x()) / 2.0, c[0].y()), (50.0, 60.0));
+        assert!(!g.pinching());
+    }
+
+    #[test]
+    fn touchpad_gestures_start_again_after_the_end() {
+        let mut g = TouchpadGestures::default();
+        let ev = touchpad(
+            &mut g,
+            &[
+                tf(1.0, 0.0, 0.0),
+                tf(0.5, 0.0, 0.0),
+                TouchpadUpdate::End,
+                // The reset to identity after the end: no event.
+                tf(1.0, 0.0, 0.0),
+                tf(1.0, -32.0, 0.0),
+                TouchpadUpdate::End,
+                // An end without a gesture, and nonsense, are nothing.
+                TouchpadUpdate::End,
+                tf(f32::NAN, 0.0, 0.0),
+                tf(0.0, 0.0, 0.0),
+            ],
+        );
+        let actions: Vec<_> = ev.iter().map(|e| e.action).collect();
+        assert_eq!(
+            actions,
+            vec![
+                ACTION_DOWN,
+                with_index(ACTION_POINTER_DOWN, 1),
+                ACTION_MOVE,
+                with_index(ACTION_POINTER_UP, 1),
+                ACTION_UP,
+                ACTION_SCROLL
+            ]
+        );
+        assert_eq!(ev[2].current()[0].get(AXIS_GESTURE_PINCH_SCALE_FACTOR), 0.5);
+        assert_eq!(ev[5].current()[0].get(AXIS_HSCROLL), 1.0);
     }
 }

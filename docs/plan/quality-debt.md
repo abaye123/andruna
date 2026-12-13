@@ -1087,6 +1087,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   whose `0f 05` pairs lie outside its `.eh_frame` functions); proper: keep
   each library's sites by build id beside its other installed data.
   (crates/andruna-linker/src/rawsys.rs, fix/raw-syscall-anker, ADR 0213)
+- **Touchpad gestures pulled by a timer, not tested on a touchpad** - the
+  compositor pulls DirectManipulation's updates with a window timer
+  (Windows' resolution, about 64 Hz) while a touchpad gesture runs, and
+  stops after 500 ms without activity when no end was reported. No CI
+  runner has a touchpad, so the scroll speed (64 dp per detent), the 2%
+  pinch threshold and the reset between gestures are checked only by the
+  unit tests of their logic. Proper: updates on the display's frames
+  (the compositor's vsync), and a test with a hardware touchpad (or
+  injected touchpad input, if Windows gains it) on the reference machine.
+  (crates/andruna-compositor/src/sys/dmanip.rs, compositor.rs
+  `touchpad_tick`, fix/uninstall-cleanup-and-pinch, ADR 0217)
+- **PowerShell left as a fallback for ending processes** - the installer
+  ends the install folder's processes with `andruna-sysd.exe
+  --stop-folder`, but falls back to a PowerShell command when no sysd that
+  knows it is at hand (a folder an interrupted installation left, or a
+  version from before it). A command is not stopped by a script policy,
+  but PowerShell itself may be blocked on a managed PC. Proper: drop the
+  fallback once every installed version has `--stop-folder`, or ship a
+  small signed helper in the installer itself.
+  (installer/andruna.nsi `StopAndruna`, fix/uninstall-cleanup-and-pinch)
 
 ## Performance
 

@@ -234,7 +234,9 @@ installer removes `art\` before copying, which covers it).
 - The uninstaller left the manager's notification registration:
   `Andruna.Manager.exe --unregister` (Windows App SDK `UnregisterAll`)
   leaves the `AppUserModelId` keys and the COM activator class. The
-  uninstaller now removes them (`installer/uninstall-cleanup.ps1`).
+  uninstaller now removes them (`andruna-sysd.exe --remove-registrations`,
+  which replaced a PowerShell script that a policy blocking scripts
+  stopped).
 - The uninstaller left the Start menu shortcuts and Installed apps entries
   of Android apps, which pointed at the removed `andruna-launch.exe`
   (the ADR 0027 follow-up). Now removed with Andruna.

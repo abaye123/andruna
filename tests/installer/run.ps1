@@ -8,6 +8,13 @@ registry keys, a shortcut and a data folder of its own, so it never touches
 an installed Andruna. Then it installs, updates, updates with a file in use,
 with an app open and with a file that cannot be written, and checks that the
 installed version is always either the old or the new one, as a whole.
+With a built andruna-sysd.exe (-Sysd) it then uninstalls, optionally with
+PowerShell scripts blocked by policy (-BlockScripts), and checks that a
+program of the folder was ended and that the "Installed apps" entry, link
+scheme and Start menu shortcut of an Android app that pointed into the
+folder are gone, and those of another folder stay. These few
+registrations are in the user's real keys and Start menu, under names of
+the run only.
 
 Everything is in a temporary folder and in
 HKCU\Software\AndrunaInstallerTest, and is removed at the end.
@@ -16,10 +23,27 @@ NSIS is taken from ANDRUNA_NSIS (a folder containing makensis.exe) or from
 .cache\nsis-3.11, where installer\build.ps1 puts it.
 #>
 [CmdletBinding()]
-param()
+param(
+    # A built andruna-sysd.exe to put into the installers (the default: the
+    # x64 release build in target\, when there). With it the installers end
+    # processes through it, and the uninstall test runs.
+    [string] $Sysd,
+    # Turns off PowerShell scripts by the user's Group Policy
+    # (EnableScripts=0 under HKCU\Software\Policies, which
+    # -ExecutionPolicy Bypass does not override) for the uninstall, as on a
+    # managed PC. Needs a process that may write the policy key (CI
+    # runners); the key is removed at the end.
+    [switch] $BlockScripts
+)
 
 $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if (-not $Sysd) {
+    $built = Join-Path $Repo 'target\x86_64-pc-windows-gnullvm\release\andruna-sysd.exe'
+    if (Test-Path $built) { $Sysd = $built }
+}
+if ($BlockScripts -and -not $Sysd) { throw '-BlockScripts needs andruna-sysd.exe (-Sysd)' }
+if ($Sysd) { $Sysd = (Resolve-Path $Sysd).Path }
 $makensis = if ($env:ANDRUNA_NSIS) { Join-Path $env:ANDRUNA_NSIS 'makensis.exe' } else { Join-Path $Repo '.cache\nsis-3.11\nsis-3.11\makensis.exe' }
 if (-not (Test-Path $makensis)) { throw "no makensis.exe at $makensis (run installer\build.ps1 once, or set ANDRUNA_NSIS)" }
 
@@ -28,6 +52,18 @@ $Key = 'HKCU:\Software\AndrunaInstallerTest'
 $Install = Join-Path $Work 'programs\Andruna test'
 $Downloads = Join-Path $Work 'downloads'
 $script:failed = 0
+# The uninstall test's registrations, in the user's real keys and Start menu
+# under names of this run only.
+$id = Split-Path -Leaf $Work
+$UninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+$AppEntry = "Andruna.App.org.andruna.$($id -replace '-', '')"
+$Scheme = $id -replace '-', ''
+$Programs = [Environment]::GetFolderPath('Programs')
+$Lnk = Join-Path $Programs "$id.lnk"
+$LnkOther = Join-Path $Programs "$id other.lnk"
+$PolicyKey = 'HKCU:\Software\Policies\Microsoft\Windows\PowerShell'
+$script:policySet = $false
+$waiter = $null
 
 function Assert([bool]$Condition, [string]$What) {
     if ($Condition) { Write-Host "  ok    $What" }
@@ -53,6 +89,7 @@ function New-TestInstaller([string]$Version, [string[]]$Files) {
     $stage = Join-Path $Work "stage-$Version"
     New-Item -ItemType Directory -Force (Join-Path $stage 'art\lib64') | Out-Null
     Copy-Item (Join-Path $Work 'manager.exe') (Join-Path $stage 'Andruna.Manager.exe')
+    if ($Sysd) { Copy-Item $Sysd (Join-Path $stage 'andruna-sysd.exe') }
     foreach ($f in @('version.txt', 'art\lib64\libart.so') + $Files) {
         Set-Content -Path (Join-Path $stage $f) -Value $Version -Encoding ASCII
     }
@@ -167,9 +204,69 @@ try {
     Assert ((Get-Result) -eq 'ok') 'reports ok'
     Assert (Wait-File $started) 'starts the manager'
     Assert (-not (Test-Leftovers)) 'leaves no other folder, also not the one of the failed try'
+
+    if ($Sysd) {
+        Write-Host 'Uninstall, with PowerShell scripts blocked by policy'
+        if ($BlockScripts) {
+            if (Test-Path $PolicyKey) { throw "$PolicyKey exists; this test does not change a policy it did not set" }
+            New-Item -Force $PolicyKey | Out-Null
+            $script:policySet = $true
+            Set-ItemProperty $PolicyKey -Name 'EnableScripts' -Value 0 -Type DWord
+            $probe = Join-Path $Work 'probe.ps1'
+            Set-Content $probe "'ran'" -Encoding ASCII
+            $o = cmd /c "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$probe`" 2>&1"
+            Assert (@($o) -notcontains 'ran') 'a script is refused even with -ExecutionPolicy Bypass'
+        }
+        # What sysd registers for an installed app (ADR 0027, ADR 0199), in
+        # the user's real keys and Start menu but under names of this test,
+        # pointing into the test's install folder; and the same pointing
+        # elsewhere, which must stay.
+        $launch = Join-Path $Install 'andruna-launch.exe'
+        $elsewhere = Join-Path $Work 'elsewhere\andruna-launch.exe'
+        foreach ($t in @(@{ name = $AppEntry; exe = $launch }, @{ name = "$AppEntry.other"; exe = $elsewhere })) {
+            New-Item -Force "$UninstallRoot\$($t.name)" | Out-Null
+            Set-ItemProperty "$UninstallRoot\$($t.name)" -Name 'UninstallString' -Value "`"$($t.exe)`" --uninstall org.example"
+        }
+        foreach ($t in @(@{ name = $Scheme; exe = $launch }, @{ name = "$Scheme-other"; exe = $elsewhere })) {
+            $command = "`"$($t.exe)`" --view `"%1`""
+            New-Item -Force "HKCU:\Software\Classes\$($t.name)\shell\open\command" | Out-Null
+            Set-ItemProperty "HKCU:\Software\Classes\$($t.name)\shell\open\command" -Name '(default)' -Value $command
+            Set-ItemProperty "HKCU:\Software\Classes\$($t.name)" -Name 'AndrunaCommand' -Value $command
+        }
+        $shell = New-Object -ComObject WScript.Shell
+        foreach ($t in @(@{ path = $Lnk; exe = $launch }, @{ path = $LnkOther; exe = $elsewhere })) {
+            $s = $shell.CreateShortcut($t.path)
+            $s.TargetPath = $t.exe
+            $s.Arguments = 'org.example'
+            $s.Save()
+        }
+        # A program of the install folder that runs (an app's host).
+        Copy-Item "$env:SystemRoot\System32\PING.EXE" (Join-Path $Install 'waiter.exe')
+        $waiter = Start-Process (Join-Path $Install 'waiter.exe') -ArgumentList '-n 120 127.0.0.1' -WindowStyle Hidden -PassThru
+
+        $p = Start-Process (Join-Path $Install 'Uninstall Andruna.exe') -ArgumentList '/S' -PassThru
+        $null = $p.Handle
+        $p.WaitForExit(60000) | Out-Null
+        # The uninstaller runs from a copy in %TEMP%; wait for it to finish.
+        for ($i = 0; $i -lt 240 -and (Test-Path $Install); $i++) { Start-Sleep -Milliseconds 500 }
+        Assert (-not (Test-Path $Install)) 'removes the install folder'
+        Assert ($waiter.HasExited) 'ends the program that ran from it'
+        Assert (-not (Test-Path "$UninstallRoot\$AppEntry")) "removes the app's Installed apps entry"
+        Assert (-not (Test-Path "HKCU:\Software\Classes\$Scheme")) "removes the app's link scheme"
+        Assert (-not (Test-Path $Lnk)) "removes the app's Start menu shortcut"
+        Assert ((Test-Path "$UninstallRoot\$AppEntry.other") -and (Test-Path "HKCU:\Software\Classes\$Scheme-other") -and (Test-Path $LnkOther)) 'keeps those of another folder'
+        Assert (-not (Test-Path "$Key\Uninstall")) 'removes its own Installed apps entry'
+        Assert (-not (Test-Path "$Key\Classes\AndrunaTest.Package")) 'removes its file type'
+    }
 }
 finally {
     Start-Sleep -Milliseconds 500
+    if ($script:policySet) { Remove-Item $PolicyKey -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($waiter -and -not $waiter.HasExited) { $waiter.Kill() }
+    foreach ($k in "$UninstallRoot\$AppEntry", "$UninstallRoot\$AppEntry.other", "HKCU:\Software\Classes\$Scheme", "HKCU:\Software\Classes\$Scheme-other") {
+        Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Remove-Item $Lnk, $LnkOther -Force -ErrorAction SilentlyContinue
     Remove-Item $Key -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
 }

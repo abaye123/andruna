@@ -32,7 +32,10 @@ use crate::drive::{Point, Step};
 use crate::geom::{Rect, Size};
 use crate::input::kcm::{self, Mods};
 use crate::input::keys::{self, KeyTracker, SCAN_PAUSE, system_back};
-use crate::input::pointer::{PointerFrame, PointerKind, PointerSample, PointerTracker};
+use crate::input::pointer::{
+    PointerFrame, PointerKind, PointerSample, PointerTracker, SCROLL_DP_PER_DETENT,
+    TouchpadGestures, TouchpadUpdate,
+};
 use crate::input::{ImeEvent, InputEvent};
 use crate::sys::gfx::{
     Bar, Caption, GLYPH_BACK, GLYPH_BACK_RTL, GLYPH_LOCATION, Gfx, Glyph, Image, Layer, Rgb,
@@ -41,7 +44,7 @@ use crate::sys::gfx::{
 use crate::sys::shm::EventWatch;
 use crate::sys::toast::Tooltip;
 use crate::sys::win::{self, Hwnd, Msg};
-use crate::sys::{capture, ime, pointer, shell, uia, vsync};
+use crate::sys::{capture, dmanip, ime, pointer, shell, uia, vsync};
 use crate::wire::{ChildGeometry, SurfaceMessage, WireConfiguration};
 
 pub use crate::sys::vsync::TargetId;
@@ -360,6 +363,15 @@ const STARTING_POLL_MS: u32 = 100;
 const STARTING_REVEAL_TIMER: usize = 6;
 /// How long a hidden task window waits for the app's first frame.
 pub const STARTING_REVEAL_MS: u32 = 20_000;
+/// Pulls a touchpad gesture's updates while it runs.
+const TOUCHPAD_TIMER: usize = 7;
+/// About a frame; Windows' timers round it up to their resolution.
+const TOUCHPAD_UPDATE_MS: u32 = 8;
+/// How long a touchpad contact may show nothing before the pulling stops.
+const TOUCHPAD_IDLE: Duration = Duration::from_millis(500);
+/// Set to `0`, touchpad gestures stay Windows' wheel messages (a pinch is
+/// then Ctrl+wheel, a scroll to the app).
+pub const TOUCHPAD_GESTURES_ENV: &str = "ANDRUNA_TOUCHPAD_GESTURES";
 
 /// The handle to the compositor thread.
 pub struct Compositor {
@@ -820,6 +832,13 @@ struct Win {
     mouse: PointerTracker,
     touch: PointerTracker,
     pen: PointerTracker,
+    /// Touchpad scrolls and pinches through DirectManipulation; `None`
+    /// when it could not be set up (they come as wheel messages then).
+    touchpad: Option<dmanip::Touchpad>,
+    gestures: TouchpadGestures,
+    /// When the touchpad last showed activity (a contact, an update, a
+    /// running gesture), while its updates are pulled.
+    touchpad_seen: Option<Instant>,
     keys: KeyTracker,
     /// Keys of the virtual keyboard a driver holds down (ADR 0164), with
     /// their down times.
@@ -2195,6 +2214,9 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 mouse: PointerTracker::new(PointerKind::Mouse),
                 touch: PointerTracker::new(PointerKind::Touch),
                 pen: PointerTracker::new(PointerKind::Pen),
+                touchpad: touchpad_viewport(hwnd),
+                gestures: TouchpadGestures::default(),
+                touchpad_seen: None,
                 keys: KeyTracker::new(),
                 virtual_keys: Vec::new(),
                 last_touch_frame: None,
@@ -2424,6 +2446,7 @@ fn relayout(h: Hwnd) {
             for t in [&mut w.mouse, &mut w.touch, &mut w.pen] {
                 t.set_raw_offset(raw.0, raw.1);
             }
+            w.gestures.set_raw_offset(raw.0, raw.1);
         }
         if w.dpi != dpi || w.monitor != mon.handle {
             w.dpi = dpi;
@@ -3446,6 +3469,11 @@ fn handle_message(m: Msg) -> Option<isize> {
         wm::WM_POINTERWHEEL | wm::WM_POINTERHWHEEL | wm::WM_MOUSEWHEEL | wm::WM_MOUSEHWHEEL => {
             wheel(m)
         }
+        dmanip::DM_POINTERHITTEST => touchpad_contact(m),
+        wm::WM_TIMER if m.wparam == TOUCHPAD_TIMER => {
+            touchpad_tick(m.hwnd);
+            Some(0)
+        }
         wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN | wm::WM_KEYUP | wm::WM_SYSKEYUP => key_message(m),
         wm::WM_CHAR => char_message(m),
         wm::WM_SYSCHAR if m.wparam != ' ' as usize => Some(0),
@@ -3720,6 +3748,112 @@ fn tooltip_timer(h: Hwnd) {
             win::set_timer(h, TOOLTIP_TIMER, timer_ms(chrome::TOOLTIP_TIMEOUT));
         }
     });
+}
+
+/// The DirectManipulation viewport for a new window's touchpad gestures,
+/// unless turned off ([`TOUCHPAD_GESTURES_ENV`]) or not available.
+fn touchpad_viewport(hwnd: Hwnd) -> Option<dmanip::Touchpad> {
+    if std::env::var(TOUCHPAD_GESTURES_ENV).is_ok_and(|v| v == "0") {
+        return None;
+    }
+    match dmanip::Touchpad::new(hwnd) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            eprintln!("andruna-compositor: touchpad gestures: {e}");
+            None
+        }
+    }
+}
+
+/// A contact starts on the window (`DM_POINTERHITTEST`): a touchpad's goes
+/// to the window's DirectManipulation viewport, whose updates are pulled
+/// from then on ([`touchpad_tick`]). Other contacts go on as pointer
+/// messages.
+fn touchpad_contact(m: Msg) -> Option<isize> {
+    let id = lo(m.wparam);
+    if !dmanip::is_touchpad(id) {
+        return None;
+    }
+    let (sx, sy) = dmanip::cursor_pos();
+    let handed = with_state(|s| {
+        let w = s.wins.get(&m.hwnd.0)?;
+        let (ox, oy) = w.origin;
+        // Over the caption or the bottom bar the gesture stays Windows'
+        // (whose wheel messages do not reach the app there).
+        if w.chrome.in_bar(sx - ox, sy - oy) {
+            return Some(false);
+        }
+        w.touchpad.as_ref().map(|t| t.set_contact(id).is_ok())
+    })
+    .flatten()
+    .unwrap_or(false);
+    if !handed {
+        return None;
+    }
+    with_state(|s| {
+        if let Some(w) = s.wins.get_mut(&m.hwnd.0) {
+            w.touchpad_seen = Some(Instant::now());
+        }
+    });
+    win::set_timer(m.hwnd, TOUCHPAD_TIMER, TOUCHPAD_UPDATE_MS);
+    Some(0)
+}
+
+/// Pulls the touchpad gesture's updates and delivers them; stops pulling
+/// when the gesture and its inertia ended.
+fn touchpad_tick(hwnd: Hwnd) {
+    let (sx, sy) = dmanip::cursor_pos();
+    let time = clock::uptime_ns();
+    let ended = with_state(|s| {
+        let mut w = s.wins.remove(&hwnd.0)?;
+        let updates = match w.touchpad.as_ref() {
+            Some(t) => {
+                t.update();
+                let mut u = t.take();
+                let now = Instant::now();
+                if !u.is_empty() || !t.idle() {
+                    w.touchpad_seen = Some(now);
+                } else if w
+                    .touchpad_seen
+                    .is_none_or(|at| now.duration_since(at) >= TOUCHPAD_IDLE)
+                {
+                    // A contact that started no gesture (a tap), or an end
+                    // that was not reported: stop pulling.
+                    u.push(TouchpadUpdate::End);
+                }
+                u
+            }
+            None => vec![TouchpadUpdate::End],
+        };
+        let (ox, oy) = w.origin;
+        let (content, scale, density) = w.layout.map_or((Rect::default(), 1.0, 160), |l| {
+            (l.content, l.scale, l.config.density_dpi)
+        });
+        let at = (
+            (sx - ox - content.left) as f32 / scale,
+            (sy - oy - content.top) as f32 / scale,
+        );
+        // Window pixels of one detent: the content follows the fingers.
+        let px_per_detent = SCROLL_DP_PER_DETENT * density as f32 / 160.0 * scale;
+        let meta = w.keys.meta_state(win::locks());
+        let mut ended = false;
+        for u in updates {
+            ended = u == TouchpadUpdate::End;
+            let mouse = &w.mouse;
+            let scroll = |v: f32, h: f32| mouse.scroll(time, at.0, at.1, v, h, meta);
+            let events = w.gestures.update(u, time, at, px_per_detent, meta, &scroll);
+            for e in events {
+                deliver(s, &mut w, e);
+            }
+        }
+        s.wins.insert(hwnd.0, w);
+        Some(ended)
+    })
+    .flatten()
+    .unwrap_or(true);
+    if ended {
+        win::kill_timer(hwnd, TOUCHPAD_TIMER);
+    }
 }
 
 fn wheel(m: Msg) -> Option<isize> {

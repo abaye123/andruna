@@ -210,7 +210,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP 'andruna-e2e\Programs\Andruna'
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\e2e\run.ps1 -Unsigned -ScreenshotsOptional -InstallDir $dir -OutDir out\e2e
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\e2e\run.ps1 -Unsigned -ScreenshotsOptional -BlockScriptsForUninstall -InstallDir $dir -OutDir out\e2e
           if ($LASTEXITCODE -ne 0) { throw "end-to-end test failed (exit $LASTEXITCODE)" }
 
       - name: Summary

@@ -2,6 +2,7 @@
 //! tree, in small modules with a `SAFETY` comment on every block.
 
 pub mod capture;
+pub mod dmanip;
 pub mod gfx;
 pub mod ime;
 pub mod inject;
