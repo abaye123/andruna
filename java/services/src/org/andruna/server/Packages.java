@@ -774,7 +774,9 @@ public final class Packages {
     /**
      * The providers of {@code ai}'s package that run in its process, which
      * bindApplication installs before Application.onCreate (as
-     * ActivityManagerService's generateApplicationProvidersLocked).
+     * ActivityManagerService's generateApplicationProvidersLocked), highest
+     * {@code initOrder} first as the package manager sorts them
+     * ({@link ProviderOrder}).
      */
     public List<ProviderInfo> processProviders(ApplicationInfo ai, int flags) {
         List<ProviderInfo> out = new ArrayList<>();
@@ -791,6 +793,10 @@ public final class Packages {
                 }
             }
         }
+        // Without the sort an app's own provider that uses Firebase ran
+        // before FirebaseInitProvider (initOrder 100): "Default FirebaseApp
+        // is not initialized in this process" (issues 129, 139).
+        ProviderOrder.sort(out, pi -> pi.initOrder);
         return out;
     }
 

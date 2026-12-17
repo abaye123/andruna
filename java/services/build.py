@@ -207,6 +207,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
                None),
               ("org.andruna.server.NativeAbiTest", ["org/andruna/server/NativeAbi.java"], None),
+              ("org.andruna.server.ProviderOrderTest", ["org/andruna/server/ProviderOrder.java"],
+               None),
               ("org.andruna.server.BiometricRulesTest",
                ["org/andruna/server/BiometricRules.java", "org/andruna/server/BrokerCodec.java"],
                os.environ.get("ANDRUNA_HELLO_STATE")),

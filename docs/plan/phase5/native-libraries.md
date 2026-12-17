@@ -13,7 +13,9 @@ libraries" and "NativeActivity games run".
 - **Install.** andruna-pkg selects the ABI (x86_64 first; arm64-v8a on x64
   recorded for translation) and extracts the libraries to
   `lib/<instruction set>` when `extractNativeLibs` is true; with false it
-  leaves them in the APK (stored, page aligned, which it already checked).
+  leaves them in the APK (stored, page aligned, which it already checked),
+  except for a translated ABI (arm64-v8a on x64), which it extracts all
+  the same (ADR 0112, amended 2026-12-18).
   The system server's packages give `primaryCpuAbi` and `nativeLibraryDir`
   as Android's package manager does, so the class loader's library path is
   `lib/x86_64` and `base.apk!/lib/x86_64`.
@@ -50,7 +52,8 @@ libraries" and "NativeActivity games run".
   archive).
 - `cargo test -p andruna-pkg --test install`: an arm64-only app installs
   on x64 with arm64-v8a recorded and its libraries in `lib/arm64`;
-  `extractNativeLibs="false"` leaves them in the APK.
+  `extractNativeLibs="false"` leaves x86_64 libraries in the APK and
+  extracts arm64 ones.
 - `crates/andruna-sysd/tests/native_app.rs` (release build, the farm's
   art, boot image and hwui stages, the framework stage of this branch
   built with `cargo xtask guest-dev framework`, ANGLE on the laptop's

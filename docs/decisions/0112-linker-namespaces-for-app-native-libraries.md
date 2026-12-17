@@ -66,6 +66,19 @@ libraries in the APK, and the class loader's path names
   mapped from the APK or were arm64. What the system server read from a
   package's APKs is dropped when sysd installs, updates or removes it (the
   `package-changed` and `package-reset` control lines).
+- **A translated ABI is always extracted (amended 2026-12-18).** With
+  `extractNativeLibs="false"`, andruna-pkg still extracts the libraries
+  when their ABI is not the machine's first (arm64-v8a on x64). Loaders
+  that read the APK themselves look under `Build.SUPPORTED_ABIS[0]`
+  (SoLoader's `<apk>!/lib/x86_64`), so an arm64 app's libraries left in
+  the APK were found only by the class loader: React Native's
+  `libreactnative.so` was not found at all (issue 111), its
+  `nativeLibraryDir` not existing. Extracted, they are where every loader
+  looks, as on a phone whose first ABI is the app's. The app's flag
+  (`FLAG_EXTRACT_NATIVE_LIBS`) stays as it declared; the class loader's
+  path still names `<apk>!/lib/<abi>` after `nativeLibraryDir`. The
+  machine's own ABI is still mapped from the APK. Cost: the libraries'
+  size on disk once more.
 
 ## Consequences
 - An app's JNI libraries load with their dependencies, isolated from the

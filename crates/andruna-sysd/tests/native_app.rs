@@ -97,7 +97,10 @@ struct Case {
     package: &'static str,
     /// What the library's path ends with.
     path: &'static str,
+    /// Whether the libraries are in `lib/<isa>` (extracted at install).
     extracted: bool,
+    /// The app's `extractNativeLibs` (ApplicationInfo.FLAG_EXTRACT_NATIVE_LIBS).
+    extract_flag: bool,
     /// The installed ABI and its directory under lib/.
     abi: &'static str,
     isa: &'static str,
@@ -286,6 +289,7 @@ fn native_libraries_jni_and_native_activity() {
             package: "org.andruna.nativeapp",
             path: "/data/app/org.andruna.nativeapp/lib/x86_64/libnativetest.so",
             extracted: true,
+            extract_flag: true,
             abi: "x86_64",
             isa: "x86_64",
             set: Set::Whole,
@@ -295,6 +299,7 @@ fn native_libraries_jni_and_native_activity() {
             package: "org.andruna.nativeapp.mapped",
             path: "/data/app/org.andruna.nativeapp.mapped/base.apk!/lib/x86_64/libnativetest.so",
             extracted: false,
+            extract_flag: false,
             abi: "x86_64",
             isa: "x86_64",
             set: Set::Whole,
@@ -304,6 +309,7 @@ fn native_libraries_jni_and_native_activity() {
             package: "org.andruna.nativeapp",
             path: "/data/app/org.andruna.nativeapp/lib/x86_64/libnativetest.so",
             extracted: true,
+            extract_flag: true,
             abi: "x86_64",
             isa: "x86_64",
             set: Set::Split,
@@ -313,6 +319,7 @@ fn native_libraries_jni_and_native_activity() {
             package: "org.andruna.nativeapp.mapped",
             path: "/data/app/org.andruna.nativeapp.mapped/split_config.x86_64.apk!/lib/x86_64/libnativetest.so",
             extracted: false,
+            extract_flag: false,
             abi: "x86_64",
             isa: "x86_64",
             set: Set::Split,
@@ -325,27 +332,22 @@ fn native_libraries_jni_and_native_activity() {
         package: "org.andruna.nativeapp.arm64",
         path: "/data/app/org.andruna.nativeapp.arm64/lib/arm64/libnativetest.so",
         extracted: true,
+        extract_flag: true,
         abi: "arm64-v8a",
         isa: "arm64",
         set,
     });
-    // The same mapped from the APK or its ABI split: how a browser's
-    // libraries come.
-    let arm64_mapped = [
-        (
-            Set::Whole,
-            "/data/app/org.andruna.nativeapp.arm64.mapped/base.apk!/lib/arm64-v8a/libnativetest.so",
-        ),
-        (
-            Set::Split,
-            "/data/app/org.andruna.nativeapp.arm64.mapped/split_config.arm64_v8a.apk!/lib/arm64-v8a/libnativetest.so",
-        ),
-    ]
-    .map(|(set, path)| Case {
+    // The same with extractNativeLibs="false" in the APK or its ABI split
+    // (how a browser's or a React Native app's libraries come): a
+    // translated ABI's libraries are extracted all the same, since loaders
+    // that read the APK look under x86_64 only (andruna-pkg, issue 111).
+    // The flag stays the app's.
+    let arm64_mapped = [Set::Whole, Set::Split].map(|set| Case {
         apk: "native-arm64-mapped.apk",
         package: "org.andruna.nativeapp.arm64.mapped",
-        path,
-        extracted: false,
+        path: "/data/app/org.andruna.nativeapp.arm64.mapped/lib/arm64/libnativetest.so",
+        extracted: true,
+        extract_flag: false,
         abi: "arm64-v8a",
         isa: "arm64",
         set,
@@ -571,7 +573,7 @@ fn run_case(
     ];
     let want_prefix = [
         format!("native-app: path {}", case.path),
-        format!("native-app: extract {}", case.extracted),
+        format!("native-app: extract {}", case.extract_flag),
         "native-app: private refused: ".to_string(),
         "native-activity: onCreate sdk ".to_string(),
         "native-activity: window created ".to_string(),
