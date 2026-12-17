@@ -1,4 +1,4 @@
-# 0220 - Bounded boot image compilation and an installer space check
+# 0221 - Bounded boot image compilation and an installer space check
 
 **Status:** accepted, 2026-12-18, by the maintainer.
 

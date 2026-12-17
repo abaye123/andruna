@@ -99,7 +99,7 @@ pub const BOOT_IMAGE_BASE: &str = "0x60000000";
 /// Most compiler threads of one dex2oat run. dex2oat starts one per
 /// processor by default, and each holds its own compiler memory; on a PC
 /// with many processors that multiplies what a compilation commits
-/// (ADR 0220).
+/// (ADR 0221).
 pub const DEX2OAT_MAX_THREADS: usize = 4;
 
 /// dex2oat's `-j`: the processors, at most [`DEX2OAT_MAX_THREADS`].
@@ -1195,7 +1195,7 @@ mod tests {
         assert!(p.exe.ends_with("dex2oat"));
         let has = |x: &str| p.argv.iter().any(|a| a == x);
         assert!(has("--dex-file=/system/framework/framework.jar"));
-        // The compiler threads are bounded (ADR 0220).
+        // The compiler threads are bounded (ADR 0221).
         assert!(has(&format!("-j{}", dex2oat_threads())));
         assert!((1..=DEX2OAT_MAX_THREADS).contains(&dex2oat_threads()));
         assert!(has("--dex-file=/system/framework/framework-telecom.jar"));

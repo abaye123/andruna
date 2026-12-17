@@ -142,7 +142,7 @@ LicenseLangString TermsFile ${LANG_HEBREW} "${__FILEDIR__}\lang\terms-he-IL.rtf"
 ; What preparing the runtime needs on the install drive after unpacking: the
 ; boot image and the framework's extension written on the PC (64 and 256 MiB
 ; at most) and the 1 GiB andruna-sysd keeps free while it writes them
-; (crates/andruna-sysd/src/runtime.rs, ADR 0220).
+; (crates/andruna-sysd/src/runtime.rs, ADR 0221).
 !define RUNTIME_SPACE_MB 1344
 ; andruna-sysd --prepare-runtime's exit codes for too little disk space and
 ; too little memory (EXIT_NO_SPACE, EXIT_NO_MEMORY in
@@ -157,7 +157,7 @@ Var IfIdle
 ; Where the files are unpacked: the install folder, or a folder next to it.
 Var Target
 
-; The installer's step log (ADR 0220): a timestamped line per step with the
+; The installer's step log (ADR 0221): a timestamped line per step with the
 ; free space on the install drive and on the drive of $TEMP, so a report
 ; shows where an installation stopped. One line is opened, written and
 ; closed at a time, so the lines before a crash or a full disk stay. Past
@@ -539,7 +539,7 @@ Section "Andruna"
     ; boot image, written on this PC (ADR 0043). If this fails, sysd does it
     ; again in the background when it starts. andruna-sysd bounds the time,
     ; memory and disk space it takes and logs each step to
-    ; %LOCALAPPDATA%\Andruna\logs\sysd.log (ADR 0220). Too little space or
+    ; %LOCALAPPDATA%\Andruna\logs\sysd.log (ADR 0221). Too little space or
     ; memory is something the user can change, so it is said; an update
     ; started by the manager does not stop to say it.
     DetailPrint "$(PreparingRuntime)"

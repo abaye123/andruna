@@ -17,7 +17,7 @@
 //!   that starts and finds no boot image (a failed or interrupted install
 //!   step) builds it in the background.
 //!
-//! Every compilation is bounded ([ADR 0220](../../../docs/decisions/0220-bounded-boot-image-compilation.md)):
+//! Every compilation is bounded ([ADR 0221](../../../docs/decisions/0221-bounded-boot-image-compilation.md)):
 //! it starts only with enough free disk space and commit, runs in a job
 //! that limits the memory it may commit, keeps a capped part of its output,
 //! and is stopped when it runs too long, writes too much or the disk runs

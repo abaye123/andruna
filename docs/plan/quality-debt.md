@@ -18,7 +18,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `sysd.log`, `peak_memory_mib`) on x64 and arm64 and set the limits
   from it; start andruna-app suspended inside the job. (crates/andruna-sysd/src/runtime.rs,
   crates/andruna-app/src/lib.rs `DEX2OAT_MAX_THREADS`, branch
-  fix/installer-disk-use, ADR 0220)
+  fix/installer-disk-use, ADR 0221)
 
 - **`/system/lib64` lists one directory** - the search mount of ADR 0219
   resolves each name through every linker search directory, but
