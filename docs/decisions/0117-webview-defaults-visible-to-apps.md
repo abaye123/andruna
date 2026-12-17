@@ -3,7 +3,8 @@
 **Status:** proposed, 2026-12-02; amended 2026-12-02 (new windows, file
 inputs, keys, permissions); amended 2026-12-12 (page geolocation through
 the app); amended 2026-12-13 (downloads, credentials and certificates,
-[ADR 0214](0214-webview-downloads-credentials-and-certificates.md))
+[ADR 0214](0214-webview-downloads-credentials-and-certificates.md));
+amended 2026-12-18 (back/forward list, androidx.webkit features)
 
 ## Context
 WebView2 and Android's WebView differ in defaults that apps and pages can
@@ -76,6 +77,20 @@ behavior an app sees where the two differ.
 - **HTTP errors** of the main document reach `onReceivedHttpError` and the
   page still finishes; network errors reach `onReceivedError` with
   Android's `ERROR_*` codes, then `onPageFinished`.
+- **Back/forward list (amended 2026-12-18).** `copyBackForwardList` is
+  the view's session history as WebView2 has it (DevTools
+  `Page.getNavigationHistory` after each history change: URLs, titles,
+  the current index), never null; empty with index -1 before the first
+  page commits, as on Android. Items have no favicon.
+- **androidx.webkit (amended 2026-12-18).** The provider answers
+  androidx.webkit's lookup of its factory, so a feature that needs the
+  WebView's side is supported exactly when the provider implements it.
+  The only one so far is `ALGORITHMIC_DARKENING`: the setting is kept per
+  WebView and reported back (also through the framework's
+  `WebSettings`), but the page is not darkened, since WebView2 cannot
+  darken one view's content (quality debt). Before this, every such
+  feature was missing and `WebSettingsCompat.setAlgorithmicDarkeningAllowed`
+  threw `UnsupportedOperationException`.
 
 ## Consequences
 - What an app observes matches Android's WebView for these points; where

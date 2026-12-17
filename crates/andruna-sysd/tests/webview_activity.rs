@@ -10,11 +10,14 @@
 //! styles itself from an asset, logs to the console, calls the
 //! `Android` interface and shows its answer; the activity then runs
 //! evaluateJavascript, lets the page follow a link (offered to
-//! shouldOverrideUrlLoading), goes back, loads a document with
+//! shouldOverrideUrlLoading), goes back (reading copyBackForwardList
+//! before and after), loads a document with
 //! loadDataWithBaseURL and sets and reads a cookie. Before and after it
 //! creates the WebView it reads the provider package
 //! (`WebView.getCurrentWebViewPackage`, `PackageManager.getPackageInfo`) and
-//! makes a hybrid framework's minimum version check. The app reports every
+//! makes a hybrid framework's minimum version check, and it looks up the
+//! provider's androidx.webkit factory as androidx does and sets algorithmic
+//! darkening through it. The app reports every
 //! callback at warning level ("webview: ..."), which sysd logs; the test
 //! checks the reports and a screenshot of the task window (the header's
 //! color above, the page's below). Then, without the foreground, keys
@@ -430,6 +433,13 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         .and_then(|v| v.split(' ').next())
         .unwrap_or_default()
         .to_string();
+    // androidx.webkit finds the provider's factory and only the features
+    // the provider implements; algorithmic darkening is kept per WebView
+    // through it and through the framework's WebSettings alike.
+    assert_eq!(
+        r.wait("androidx ", t),
+        "features=ALGORITHMIC_DARKENING darkening=false,true,true"
+    );
 
     // The provider package (ADR 0144): before and after the WebView loads,
     // WebView.getCurrentWebViewPackage names it with WebView2's version,
@@ -514,12 +524,21 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         "file:///android_asset/second.html title=Second"
     );
     assert_eq!(r.wait("can-go-back ", t), "true");
+    // copyBackForwardList: both pages, the second shown.
+    assert_eq!(
+        r.wait("history ", t),
+        "2 1 file:///android_asset/second.html"
+    );
     // Back.
     assert_eq!(
         r.wait("finished ", t),
         "file:///android_asset/index.html title=Andruna WebView"
     );
     r.wait("back-done", t);
+    assert_eq!(
+        r.wait("history ", t),
+        "2 0 file:///android_asset/index.html"
+    );
     // loadDataWithBaseURL: relative URLs resolve against the asset base.
     assert_eq!(
         r.wait("finished ", t),

@@ -91,6 +91,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     private final int mId;
     private final Settings mSettings;
     private final Geolocation mGeolocation;
+    private final History mHistory = new History();
     private final Map<String, Object> mInterfaces = new ConcurrentHashMap<>();
     private final boolean mRequireAnnotation;
 
@@ -737,7 +738,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
 
     @Override
     public WebBackForwardList copyBackForwardList() {
-        return null;
+        return mHistory.copy();
     }
 
     @Override
@@ -1476,13 +1477,18 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
                 break;
             case "title":
                 mTitle = e.optString("title");
+                mHistory.title(mTitle);
                 if (mChrome != null) mChrome.onReceivedTitle(mWebView, mTitle);
                 break;
             case "history":
                 mCanGoBack = e.optBoolean("back");
                 mCanGoForward = e.optBoolean("forward");
                 if (url != null) mUrl = url;
+                mHistory.changed(url, mCanGoBack, mCanGoForward);
                 mClient.doUpdateVisitedHistory(mWebView, url, false);
+                break;
+            case "historyList":
+                mHistory.list(e);
                 break;
             case "error":
                 mClient.onReceivedError(mWebView, new Request(url, false, false),

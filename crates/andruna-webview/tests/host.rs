@@ -283,6 +283,16 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
     d.wait("back to the first page", |e| {
         e["ev"] == "pageFinished" && e["url"] == "file:///android_asset/index.html"
     });
+    // The list behind copyBackForwardList: both pages, the first current.
+    let l = d.wait("the history list after going back", |e| {
+        e["ev"] == "historyList"
+            && e["index"] == 0
+            && e["entries"].as_array().is_some_and(|a| a.len() == 2)
+    });
+    assert_eq!(l["id"], 1);
+    assert_eq!(l["entries"][0]["url"], "file:///android_asset/index.html");
+    assert_eq!(l["entries"][0]["title"], "Andruna page");
+    assert_eq!(l["entries"][1]["url"], "file:///android_asset/second.html");
 
     // loadDataWithBaseURL: the document is served as the base URL.
     d.send(
