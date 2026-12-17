@@ -9,6 +9,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Boot image bounds not measured** - the boot image step runs dex2oat
+  in a job with a 4 GiB memory limit, at most 4 compiler threads, 1 GiB
+  of output and 10 minutes; none of these numbers is measured against
+  dex2oat's real peak, and the child is put into the job a few
+  milliseconds after it starts (std's `Command` cannot start it
+  suspended). Proper: measure the peak committed memory (now in
+  `sysd.log`, `peak_memory_mib`) on x64 and arm64 and set the limits
+  from it; start andruna-app suspended inside the job. (crates/andruna-sysd/src/runtime.rs,
+  crates/andruna-app/src/lib.rs `DEX2OAT_MAX_THREADS`, branch
+  fix/installer-disk-use, ADR 0220)
+
 - **`/system/lib64` lists one directory** - the search mount of ADR 0219
   resolves each name through every linker search directory, but
   `getdents` on `/system/lib64` lists only the first (the system root's

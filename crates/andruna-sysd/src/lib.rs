@@ -111,6 +111,12 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_ALREADY_RUNNING: i32 = 3;
 pub const EXIT_STARTUP_FAILED: i32 = 4;
+/// `--prepare-runtime`: too little free disk space for the boot image
+/// (installer/andruna.nsi shows `RuntimeNoSpace`).
+pub const EXIT_NO_SPACE: i32 = 5;
+/// `--prepare-runtime`: too little memory to write the boot image
+/// (installer/andruna.nsi shows `RuntimeNoMemory`).
+pub const EXIT_NO_MEMORY: i32 = 6;
 
 /// Set by [`Layout::forbid_current_user`].
 static CURRENT_USER_FORBIDDEN: std::sync::atomic::AtomicBool =
@@ -557,12 +563,22 @@ fn prepare_runtime(root: Option<PathBuf>) -> i32 {
         );
         return EXIT_STARTUP_FAILED;
     };
-    match runtime::prepare(&rt, &layout) {
+    match runtime::prepare(&rt, &layout, runtime::Origin::Installer) {
         Ok(()) => EXIT_OK,
         Err(e) => {
             error!("prepare_runtime_failed", error = e);
-            EXIT_STARTUP_FAILED
+            prepare_exit_code(&e)
         }
+    }
+}
+
+/// The exit code of `--prepare-runtime` for a failure: the installer tells
+/// the user about space and memory, which they can do something about.
+fn prepare_exit_code(e: &runtime::PrepareError) -> i32 {
+    match e {
+        runtime::PrepareError::NoSpace(_) => EXIT_NO_SPACE,
+        runtime::PrepareError::NoMemory(_) => EXIT_NO_MEMORY,
+        _ => EXIT_STARTUP_FAILED,
     }
 }
 
@@ -1208,5 +1224,22 @@ mod tests {
         ] {
             assert!(parse_args(&args(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn prepare_runtime_exit_codes_name_space_and_memory() {
+        use runtime::PrepareError as E;
+        assert_eq!(prepare_exit_code(&E::NoSpace(String::new())), EXIT_NO_SPACE);
+        assert_eq!(
+            prepare_exit_code(&E::NoMemory(String::new())),
+            EXIT_NO_MEMORY
+        );
+        assert_eq!(prepare_exit_code(&E::Busy), EXIT_STARTUP_FAILED);
+        assert_eq!(
+            prepare_exit_code(&E::Failed(String::new())),
+            EXIT_STARTUP_FAILED
+        );
+        // installer/andruna.nsi compares these numbers.
+        assert_eq!((EXIT_NO_SPACE, EXIT_NO_MEMORY), (5, 6));
     }
 }

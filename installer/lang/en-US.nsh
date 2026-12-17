@@ -7,6 +7,11 @@ LangString InstallVerb ${LANG_ENGLISH} "Install with Andruna"
 LangString RemoveDataQuestion ${LANG_ENGLISH} "Also remove the Android apps you installed with Andruna, and their data?$\r$\n$\r$\nChoose No to keep them for when you install Andruna again."
 LangString PreparingRuntime ${LANG_ENGLISH} "Preparing the Android runtime..."
 LangString PrepareRuntimeFailed ${LANG_ENGLISH} "The Android runtime could not be prepared now. Andruna prepares it again when it starts."
+; $R0: MiB needed, $R1: the drive, $R2: MiB free.
+LangString NotEnoughSpace ${LANG_ENGLISH} "There is not enough free space on drive $R1 to install Andruna: it needs about $R0 MB, and $R2 MB are free. Nothing was changed.$\r$\n$\r$\nFree some space on the drive, then run the installer again."
+LangString InstallerRunning ${LANG_ENGLISH} "Andruna's installer is already running. Wait for it to finish, then run this one again if you still need to."
+LangString RuntimeNoSpace ${LANG_ENGLISH} "Andruna is installed, but the disk is too full to prepare the Android runtime, so apps would run slowly.$\r$\n$\r$\nFree about 2 GB on the drive, then open Andruna: it prepares the runtime again. Details are in %LOCALAPPDATA%\Andruna\logs\sysd.log."
+LangString RuntimeNoMemory ${LANG_ENGLISH} "Andruna is installed, but too little memory is free to prepare the Android runtime now, so apps would run slowly.$\r$\n$\r$\nClose some programs, then open Andruna: it prepares the runtime again. Details are in %LOCALAPPDATA%\Andruna\logs\sysd.log."
 LangString FilesInUse ${LANG_ENGLISH} "Some of Andruna's files are in use, so it was not updated. The version you have still works.$\r$\n$\r$\nClose Andruna and its apps, then choose Retry."
 LangString TermsTitle ${LANG_ENGLISH} "Terms of use"
 ; The window title of the terms page (NSIS says "License Agreement" by default).

@@ -838,6 +838,8 @@ foreach ($a in $Arch) {
     if ($leaked.Count -gt 0) { throw "debug files in the installer's stage: $($leaked.FullName -join ', ')" }
 
     $defines += "!define STAGE_$($a.ToUpperInvariant()) `"$stage`""
+    # The unpacked size, for the installer's free space check (MiB, rounded up).
+    $defines += "!define STAGE_$($a.ToUpperInvariant())_MB $([int64][Math]::Ceiling((Get-DirSize $stage) / 1MB))"
     $sizes += [pscustomobject]@{
         Arch = $a
         Staged = Format-MiB (Get-DirSize $stage)

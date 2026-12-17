@@ -96,6 +96,19 @@ pub const BOOT_IMAGE: &str = "/apex/com.android.art/javalib/boot.art";
 /// below it Windows leaves the address space free.
 pub const BOOT_IMAGE_BASE: &str = "0x60000000";
 
+/// Most compiler threads of one dex2oat run. dex2oat starts one per
+/// processor by default, and each holds its own compiler memory; on a PC
+/// with many processors that multiplies what a compilation commits
+/// (ADR 0220).
+pub const DEX2OAT_MAX_THREADS: usize = 4;
+
+/// dex2oat's `-j`: the processors, at most [`DEX2OAT_MAX_THREADS`].
+pub fn dex2oat_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, DEX2OAT_MAX_THREADS)
+}
+
 /// How compiled code is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -618,6 +631,7 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
             // The heap's region space is reserved below 4 GB at twice the
             // heap size, so the heap stays at the primary image's 512 MB.
             argv.extend(runtime(&["-Xms64m", "-Xmx512m"]));
+            argv.push(format!("-j{}", dex2oat_threads()));
             for j in FRAMEWORK_JARS {
                 argv.push(format!("--dex-file={SYSTEM_FRAMEWORK}/{j}"));
                 argv.push(format!("--dex-location={SYSTEM_FRAMEWORK}/{j}"));
@@ -654,6 +668,7 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
             let out = format!("{JAVALIB}/{ISA}");
             let mut argv = vec![format!("{ART_APEX}/bin/dex2oat")];
             argv.extend(runtime(&["-Xms64m", "-Xmx512m"]));
+            argv.push(format!("-j{}", dex2oat_threads()));
             for j in BOOT_JARS {
                 argv.push(format!("--dex-file={JAVALIB}/{j}"));
                 argv.push(format!("--dex-location={JAVALIB}/{j}"));
@@ -724,6 +739,7 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
             };
             let mut argv = vec![format!("{ART_APEX}/bin/dex2oat")];
             argv.extend(runtime(&["-Xms64m", "-Xmx256m"]));
+            argv.push(format!("-j{}", dex2oat_threads()));
             argv.extend([
                 format!("--dex-file={dex}"),
                 format!("--dex-location={dex}"),
@@ -1179,6 +1195,9 @@ mod tests {
         assert!(p.exe.ends_with("dex2oat"));
         let has = |x: &str| p.argv.iter().any(|a| a == x);
         assert!(has("--dex-file=/system/framework/framework.jar"));
+        // The compiler threads are bounded (ADR 0220).
+        assert!(has(&format!("-j{}", dex2oat_threads())));
+        assert!((1..=DEX2OAT_MAX_THREADS).contains(&dex2oat_threads()));
         assert!(has("--dex-file=/system/framework/framework-telecom.jar"));
         assert!(has("--boot-image=/apex/com.android.art/javalib/boot.art"));
         assert!(has(&format!("--image=/system/framework/{ISA}/boot.art")));

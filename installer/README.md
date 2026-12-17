@@ -157,8 +157,27 @@ the framework, its boot image extension with `andruna-app --framework
 --compile-boot` into `art\framework\<isa>\`. The
 program folder is new in every update, so an update never keeps the
 previous runtime's boot image. If the step fails the install still succeeds; sysd
-grants again and writes a missing boot image in the background at every
-start.
+grants again and writes a missing boot image in the background at a
+start, up to three failures per runtime build.
+
+The step is bounded (ADR 0220): it needs free disk space and memory to
+start, runs in a job with a memory limit, keeps a capped part of the
+compiler's output and is stopped when it writes too much, the disk runs
+low or it takes more than 10 minutes. Each step is logged with its timing
+and sizes to `%LOCALAPPDATA%\Andruna\logs\sysd.log`. `--prepare-runtime`
+ends with 5 for too little disk space and 6 for too little memory, which
+the installer tells the user. Before it changes anything, the installer
+checks that the install drive has room for the unpacked files
+(`STAGE_<ARCH>_MB`, written by `build.ps1`) and the runtime step; if not,
+it ends with 3 and reports `no-space` in `result.ini`.
+
+The installer logs each step with a timestamp and the free space on the
+install drive and the drive of `$TEMP` to
+`%LOCALAPPDATA%\Andruna\logs\installer.log` (one older copy,
+`installer.1.log`, past 256 KiB): start, space check, unpacking and its
+size, every external command with its exit code, the swap and the end.
+Only one installer runs at a time; a second one ends with 4 and reports
+`busy-installer` (ADR 0220).
 
 ## Slots for the Rust executables
 
