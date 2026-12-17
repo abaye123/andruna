@@ -666,7 +666,8 @@ fn a_failed_or_refused_update_keeps_the_previous_files() {
 /// An app with arm64 code only installs on x64 with its ABI recorded (for
 /// translation, ADR 0112) and its libraries in `lib/arm64`, Android's
 /// instruction set directory; extractNativeLibs="false" leaves them in
-/// the APK.
+/// the APK, except for a translated ABI, whose libraries are extracted
+/// all the same (issue 111: SoLoader looks in the APK under x86_64 only).
 #[test]
 fn native_libraries_go_to_the_instruction_set_directory() {
     let env = Env::new("isa");
@@ -698,6 +699,50 @@ fn native_libraries_go_to_the_instruction_set_directory() {
         "{:?}",
         files(&app)
     );
+
+    // arm64 code kept in the APK, as React Native apps ship it: extracted
+    // to nativeLibraryDir, since loaders that read the APK look under the
+    // machine's first ABI.
+    let mut translated = ApkSpec::new("org.example.mappedarm");
+    translated.native_abis = vec!["arm64-v8a".into()];
+    translated.extract_native_libs = false;
+    let r = env
+        .store
+        .install(&[env.apk("mappedarm.apk", &translated, key())])
+        .unwrap();
+    assert_eq!(r.record.abi.as_deref(), Some("arm64-v8a"));
+    let app = env.store.app_dir("org.example.mappedarm");
+    let got = files(&app);
+    assert!(got.contains(&"lib/arm64/libtest.so".to_string()), "{got:?}");
+    let apk = std::fs::read(app.join("base.apk")).unwrap();
+    let lib = std::fs::read(app.join("lib/arm64/libtest.so")).unwrap();
+    assert!(
+        apk.windows(lib.len()).any(|w| w == lib.as_slice()),
+        "the extracted library is the APK's, byte for byte"
+    );
+}
+
+/// An arm64 app in a base APK and an ABI config split with
+/// extractNativeLibs="false" (the split layout of issues 104 and 111): the
+/// split's libraries are extracted to `lib/arm64`.
+#[test]
+fn translated_libraries_of_a_config_split_are_extracted() {
+    let env = Env::new("isasplit");
+    let mut base = ApkSpec::new("org.example.splitarm");
+    base.extract_native_libs = false;
+    let mut split = ApkSpec::split_of(&base, "config.arm64_v8a");
+    split.native_abis = vec!["arm64-v8a".into()];
+    split.extract_native_libs = false;
+    let r = env
+        .store
+        .install(&[
+            env.apk("base.apk", &base, key()),
+            env.apk("split.apk", &split, key()),
+        ])
+        .unwrap();
+    assert_eq!(r.record.abi.as_deref(), Some("arm64-v8a"));
+    let got = files(&env.store.app_dir("org.example.splitarm"));
+    assert!(got.contains(&"lib/arm64/libtest.so".to_string()), "{got:?}");
 }
 
 #[test]

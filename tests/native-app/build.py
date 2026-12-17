@@ -11,8 +11,9 @@
                      on x64 they run through the arm64 translator
                      (andruna-xlate, ADR 0118)
   native-arm64-mapped.apk  org.andruna.nativeapp.arm64.mapped, the same with
-                     the arm64 libraries mapped from the APK, as browsers
-                     ship them (ADR 0198)
+                     extractNativeLibs="false", as browsers ship their arm64
+                     libraries (ADR 0198); andruna-pkg extracts a translated
+                     ABI's libraries all the same (ADR 0112)
 
 The first two hold lib/x86_64/libnativetest.so (JNI_OnLoad, RegisterNatives, a
 dependency on libnativedep.so and liblog.so), libnativedep.so and

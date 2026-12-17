@@ -407,6 +407,22 @@ fn library_bytes(apk: &Path, abi: &str) -> Result<u64> {
         .sum())
 }
 
+/// Whether the install extracts the native libraries of `abi` to
+/// `lib/<instruction set>` (ADR 0112): when the app asks for it
+/// (`extractNativeLibs`, true by default), and always for an ABI this PC
+/// runs translated (any but the first of `machine_abis`, arm64-v8a on x64).
+///
+/// Loaders that find libraries in the APK themselves (SoLoader's
+/// `<apk>!/lib/<abi>` source, ReLinker) look under the device's first ABI,
+/// `Build.SUPPORTED_ABIS[0]`, which is x86_64 here: an arm64 app's
+/// libraries left in the APK are then found only by the class loader, and
+/// React Native's `libreactnative.so` not at all (issue 111). Extracted,
+/// they are in `nativeLibraryDir`, where every loader looks, as on a phone
+/// whose first ABI is the app's.
+fn extracts_libraries(extract_requested: bool, abi: &str, machine_abis: &[String]) -> bool {
+    extract_requested || machine_abis.first().is_some_and(|first| first != abi)
+}
+
 /// Extracts `lib/<abi>/*.so` of `apk` into `dir`, each library's bytes
 /// reported to `t`.
 fn extract_libs(apk: &Path, abi: &str, dir: &Path, t: &mut Tracker<'_>) -> Result<u64> {
@@ -1059,7 +1075,7 @@ impl Store {
         verify.check()?;
         // Native libraries.
         if let Some(abi) = &set.abi
-            && set.base.manifest.extract_native_libs
+            && extracts_libraries(set.base.manifest.extract_native_libs, abi, &self.cfg.abis)
         {
             let mut total = 0;
             for a in set.all() {
