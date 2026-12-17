@@ -1,7 +1,9 @@
 //! The machine-level pieces, all in assembly in this one module:
 //!
 //! - [`call_host`]: calls a host (x64, System V) function with the
-//!   arguments of an AAPCS64 call (`xlate_call_host`).
+//!   arguments of an AAPCS64 call (`xlate_call_host`). A call whose host
+//!   function faulted can be abandoned from the signal path
+//!   (`xlate_call_host_abandoned`, see `signal.rs`).
 //! - `xlate_enter_guest`: where an x64 call into arm64 code is redirected
 //!   (see `entry.rs`); it saves the System V argument registers and calls
 //!   `xlate_enter_rust`.
@@ -20,7 +22,9 @@ pub struct HostFrame {
     pub gpr: [u64; 6],
     pub nstack: u64,
     pub stack: u64,
-    pub pad: u64,
+    /// The trampoline's frame pointer while the host function runs (0
+    /// before): what [`abandon`] needs to return from the call.
+    pub frame: u64,
     pub xmm: [[u64; 2]; 8],
     pub rax: u64,
     pub rdx: u64,
@@ -31,6 +35,7 @@ pub struct HostFrame {
 const _: () = {
     assert!(core::mem::offset_of!(HostFrame, nstack) == 56);
     assert!(core::mem::offset_of!(HostFrame, stack) == 64);
+    assert!(core::mem::offset_of!(HostFrame, frame) == 72);
     assert!(core::mem::offset_of!(HostFrame, xmm) == 80);
     assert!(core::mem::offset_of!(HostFrame, rax) == 208);
     assert!(core::mem::offset_of!(HostFrame, rdx) == 216);
@@ -71,16 +76,26 @@ global_asm!(
     ".p2align 4",
     ".seh_proc xlate_call_host",
     "xlate_call_host:",
+    // Every callee-saved register is saved here, so that a call abandoned
+    // in the middle of the host function (`xlate_call_host_abandoned`)
+    // still returns them intact to the caller.
     "push rbp",
     ".seh_pushreg rbp",
     "push rbx",
     ".seh_pushreg rbx",
     "push r12",
     ".seh_pushreg r12",
-    "lea rbp, [rsp + 16]",
-    ".seh_setframe rbp, 16",
+    "push r13",
+    ".seh_pushreg r13",
+    "push r14",
+    ".seh_pushreg r14",
+    "push r15",
+    ".seh_pushreg r15",
+    "lea rbp, [rsp + 32]",
+    ".seh_setframe rbp, 32",
     ".seh_endprologue",
     "mov rbx, rdi",
+    "mov [rbx + 72], rbp",
     "mov rcx, [rbx + 56]",
     "lea rax, [rcx*8 + 15]",
     "and rax, -16",
@@ -118,7 +133,26 @@ global_asm!(
     "mov [rbx + 216], rdx",
     "movdqu [rbx + 224], xmm0",
     "movdqu [rbx + 240], xmm1",
-    "lea rsp, [rbp - 16]",
+    "lea rsp, [rbp - 32]",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbx",
+    "pop rbp",
+    "ret",
+    // The host function faulted and its frames were given up (`abandon`):
+    // the thread resumes here with rbp the trampoline's frame and rbx its
+    // HostFrame, as they were at the call. The results read as zero.
+    ".globl xlate_call_host_abandoned",
+    "xlate_call_host_abandoned:",
+    "xor eax, eax",
+    "mov [rbx + 208], rax",
+    "mov [rbx + 216], rax",
+    "lea rsp, [rbp - 32]",
+    "pop r15",
+    "pop r14",
+    "pop r13",
     "pop r12",
     "pop rbx",
     "pop rbp",
@@ -295,6 +329,7 @@ global_asm!(
 
 unsafe extern "sysv64" {
     fn xlate_call_host(frame: *mut HostFrame);
+    fn xlate_call_host_abandoned();
     pub fn xlate_enter_guest();
 }
 
@@ -312,12 +347,75 @@ unsafe extern "C" {
 ///
 /// # Safety
 ///
-/// `frame.func` is a host function that can be called with the registers
-/// and `frame.nstack` words at `frame.stack` as its arguments.
-pub unsafe fn call_host(frame: &mut HostFrame) {
-    // SAFETY: the caller guarantees the callee; the trampoline reads only
-    // the frame and the stack words it names.
+/// `frame` is a valid HostFrame for the duration of the call, and
+/// `frame.func` a host function that can be called with the registers and
+/// `frame.nstack` words at `frame.stack` as its arguments.
+pub unsafe fn call_host(frame: *mut HostFrame) {
+    // SAFETY: the caller guarantees the frame and the callee; the
+    // trampoline reads only the frame and the stack words it names.
     unsafe { xlate_call_host(frame) }
+}
+
+/// Linux x86_64 `ucontext_t`: `uc_mcontext.gregs` starts at byte 40.
+const GREGS: usize = 40;
+const REG_RBP: usize = 10;
+const REG_RBX: usize = 11;
+const REG_RSP: usize = 15;
+const REG_RIP: usize = 16;
+/// How far below its trampoline a host function's stack pointer may be
+/// for a fault to count as the function's own (a larger distance is
+/// another stack).
+const HOST_CALL_STACK: u64 = 256 << 20;
+
+/// Reads register `reg` of a Linux x86_64 `ucontext_t`.
+///
+/// # Safety
+///
+/// `uc` points to a readable `ucontext_t` (andruna-lx's signal frame).
+pub(crate) unsafe fn greg(uc: *const u8, reg: usize) -> u64 {
+    // SAFETY: gregs lie inside the ucontext (contract).
+    unsafe { uc.add(GREGS + reg * 8).cast::<u64>().read_unaligned() }
+}
+
+/// Points the interrupted context `uc` of a fault inside the host call
+/// `frame` at the call's return: when the signal handler that has `uc`
+/// returns, the host function's frames are given up and
+/// [`call_host`] returns with zero results, its caller's registers
+/// intact. Returns false, changing nothing, when the interrupted stack
+/// pointer is not below the call's trampoline on its stack (the fault is
+/// not the host function's).
+///
+/// # Safety
+///
+/// `uc` is the writable `ucontext_t` of a signal frame of the calling
+/// thread, and `frame` the HostFrame of a call made with [`call_host`]
+/// that is still in progress on this thread.
+pub(crate) unsafe fn abandon(uc: *mut u8, frame: *const HostFrame) -> bool {
+    // SAFETY: a live HostFrame (contract).
+    let rbp = unsafe { (*frame).frame };
+    // SAFETY: a readable ucontext (contract).
+    let rsp = unsafe { greg(uc, REG_RSP) };
+    if rbp == 0 || rsp >= rbp || rbp - rsp > HOST_CALL_STACK {
+        return false;
+    }
+    let set = |reg: usize, v: u64| {
+        // SAFETY: gregs lie inside the writable ucontext (contract).
+        unsafe { uc.add(GREGS + reg * 8).cast::<u64>().write_unaligned(v) }
+    };
+    set(REG_RBP, rbp);
+    set(REG_RBX, frame as u64);
+    set(REG_RSP, rbp - 32);
+    set(REG_RIP, xlate_call_host_abandoned as usize as u64);
+    true
+}
+
+/// The interrupted instruction of a Linux x86_64 `ucontext_t`, 0 for none.
+pub(crate) fn interrupted_pc(uc: *const u8) -> u64 {
+    if uc.is_null() {
+        return 0;
+    }
+    // SAFETY: the host passes its ucontext, which holds gregs.
+    unsafe { greg(uc, REG_RIP) }
 }
 
 /// Reads `size` (1, 2, 4, 8, 16) bytes of guest memory; false on a fault.

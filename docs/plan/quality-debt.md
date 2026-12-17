@@ -796,8 +796,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stack, use the generic mapping (none found in the NDK's system
   interfaces); C++ exceptions and `longjmp` across x64 frames are not
   supported; arm64 `ucontext` registers are those of the block start
-  unless `ANDRUNA_XLATE_PRECISE=1`. Proper: a signature table for these
-  functions, precise faults by default. (ADR 0118, p5-arm64-xlate)
+  unless `ANDRUNA_XLATE_PRECISE=1`. A fault inside an x64 function that
+  guest code called (`strlen` of a bad pointer) gives the function up and
+  runs the guest handler at the call (issue 136): a handler that returns
+  makes the whole call again, where Linux resumes at the faulting
+  instruction of arm64 libc, and its `ucontext` PC is the x64 function's
+  address. A handler run from x64 code for any other signal (an
+  asynchronous one, or a fault of x64 code the guest did not call) is a
+  nested call: leaving it with `longjmp` keeps the x64 frames below it,
+  which the translator says once per process. Proper: a signature table
+  for these functions, precise faults by default, x64 frames unwound on a
+  `longjmp` out of a nested handler. (ADR 0118, p5-arm64-xlate,
+  crates/andruna-xlate/src/signal.rs)
 - **arm64 code made at run time** - code the guest makes executable is
   tracked from its own `mmap`/`mprotect`/`munmap`/`mremap`/`madvise`
   (libc, `syscall()`, `svc`); memory x64 code releases for it (`free` of

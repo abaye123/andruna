@@ -13,6 +13,18 @@
 //!   signal exit code).
 //! - `brk` and undefined instructions become SIGTRAP and SIGILL the same way,
 //!   and a misaligned emulated atomic (ADR 0216) SIGBUS with `BUS_ADRALN`.
+//! - A fault inside a host function that guest code called (x64 `memcpy`
+//!   or `strlen` given a bad pointer) reaches [`relay`] through the host's
+//!   signal path. The host function's frames are given up
+//!   ([`abandon_host_call`]) and the guest handler runs in the run loop,
+//!   as for a fault of translated code, with the registers of the call
+//!   and the PC at the host function. A handler that leaves with
+//!   `siglongjmp` (crash reporters and memory probes do) then leaves
+//!   nothing behind; run as a nested call it left the host frames of the
+//!   fault and a parked JIT on the thread's stack each time, until the
+//!   stack ran out and Windows ended the process with
+//!   `STATUS_ACCESS_VIOLATION` and no report (issue 136). A handler that
+//!   returns makes the call again.
 //!
 //! The registers a handler sees are exact at the faulting instruction with
 //! `ANDRUNA_XLATE_PRECISE=1`; otherwise they are those at the start of the
@@ -143,11 +155,82 @@ extern "sysv64" fn relay(sig: i32, info: *const u8, uc: *mut u8) {
         if tracing() {
             trace_relay(sig, &si, host_pc(uc), cpu.pc(), &a);
         }
+        // SAFETY: `uc` is null or the ucontext of the host's signal frame
+        // of this thread, which the host resumes from when this returns.
+        if unsafe { abandon_host_call(cpu, sig, &si, uc, &a) } {
+            return;
+        }
         deliver_nested(cpu, sig, &a, &si);
     });
     if r.is_err() {
         std::process::abort();
     }
+}
+
+/// The signal of a fault in a host function that guest code called, to
+/// be delivered at the call once the function's frames are given up.
+pub(crate) struct Abandoned {
+    sig: i32,
+    si: [u8; 128],
+    action: SigAction,
+}
+
+/// Whether siginfo `si` of signal `sig` is a fault of the interrupted
+/// instruction (sent by the kernel with a positive `si_code`), not a
+/// signal sent with `kill`, `tgkill` or `sigqueue`.
+fn is_fault(sig: i32, si: &[u8; 128]) -> bool {
+    const SIGFPE: i32 = 8;
+    let code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
+    matches!(sig, SIGSEGV | SIGBUS | SIGILL | SIGFPE | SIGTRAP) && code > 0
+}
+
+/// For a fault inside a host function that guest code called on this
+/// thread: makes the host resume at the call's return instead of at the
+/// fault (the function's frames are given up, as a `siglongjmp` out of
+/// the handler would give them up on Linux) and records the signal for
+/// the run loop, which delivers it at the call ([`deliver_abandoned`]).
+/// Returns false, changing nothing, for any other signal.
+///
+/// # Safety
+///
+/// `uc` is null or the writable ucontext of the host's signal frame of
+/// the calling thread.
+unsafe fn abandon_host_call(
+    cpu: &mut Cpu,
+    sig: i32,
+    si: &[u8; 128],
+    uc: *mut u8,
+    a: &SigAction,
+) -> bool {
+    if uc.is_null() || !is_fault(sig, si) || registry::in_jit_code(host_pc(uc)) {
+        return false;
+    }
+    let Some(frame) = cpu.host_call_in_progress() else {
+        return false;
+    };
+    // SAFETY: `uc` as in this function's contract; `frame` is the host
+    // call in progress on this thread.
+    if !unsafe { crate::asm::abandon(uc, frame) } {
+        return false;
+    }
+    if tracing() {
+        eprintln!(
+            "[andruna-xlate] signal {sig} in a host function called from guest code: the call \
+             is given up and the guest handler runs at it"
+        );
+    }
+    cpu.abandoned = Some(Abandoned {
+        sig,
+        si: *si,
+        action: *a,
+    });
+    true
+}
+
+/// Delivers the signal of an abandoned host call with the guest registers
+/// `state` of the call (PC at the host function).
+pub(crate) fn deliver_abandoned(cpu: &mut Cpu, a: Abandoned, state: XlState) {
+    deliver_in_loop(cpu, a.sig, &a.action, &a.si, state);
 }
 
 /// Runs the guest handler `a` for an asynchronous signal (from the host):
@@ -164,8 +247,32 @@ fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
     x[0] = sig as u64;
     x[1] = sp;
     x[2] = sp + 128;
-    // The handler's stack starts below the frame.
+    // The handler's stack starts below the frame. A longjmp out of it is
+    // noticed by the longjmp override (`left_nested_handler`).
+    let outer = core::mem::replace(&mut cpu.nested_signal_sp, sp);
     let _ = cpu.call_below(a.handler, &x, &[[0; 2]; 8], &[], Some(sp));
+    cpu.nested_signal_sp = outer;
+}
+
+/// Called by the longjmp override with the guest stack pointer it goes
+/// to: a jump above the frame of a handler run as a nested call
+/// ([`deliver_nested`]) leaves that handler without returning, so the
+/// host frames below it stay on the thread's stack and the guest code
+/// goes on inside the nested call. Not supported (docs/plan/quality-debt.md,
+/// "arm64 translation gaps"); said once per process, since a thread that
+/// does it repeatedly runs out of stack and ends with no report.
+pub(crate) fn left_nested_handler(cpu: &Cpu, target_sp: u64) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if cpu.nested_signal_sp != 0
+        && target_sp > cpu.nested_signal_sp
+        && !TOLD.swap(true, Ordering::Relaxed)
+    {
+        eprintln!(
+            "[andruna-xlate] a guest signal handler run from host code left with longjmp: \
+             the host frames below it stay on the stack"
+        );
+    }
 }
 
 /// Sets up the guest handler `a` for a synchronous signal of the code the
@@ -447,11 +554,7 @@ fn tracing() -> bool {
 /// the Linux x86_64 ucontext (gregs at byte 40, RIP is register 16), as
 /// andruna-lx writes it.
 fn host_pc(uc: *const u8) -> u64 {
-    if uc.is_null() {
-        return 0;
-    }
-    // SAFETY: the host passes its ucontext, which is larger than 176 bytes.
-    unsafe { uc.add(40 + 16 * 8).cast::<u64>().read_unaligned() }
+    crate::asm::interrupted_pc(uc)
 }
 
 /// The ANDRUNA_TRACE line of a host signal relayed to a guest handler:

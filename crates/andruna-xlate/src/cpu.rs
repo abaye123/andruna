@@ -121,6 +121,17 @@ pub struct Cpu {
     /// The guest frame of the host call in progress (setjmp needs the
     /// caller's callee-saved registers).
     pub(crate) last_event: XlEvent,
+    /// The innermost host call guest code made on this thread
+    /// ([`Self::call_host_with`]) and the call depth it was made at (null
+    /// outside one).
+    host_call: (*const HostFrame, u32),
+    /// The signal of a fault in that call's host function, whose frames
+    /// were given up for the guest's handler (`signal::abandon_host_call`):
+    /// the run loop delivers it at the call.
+    pub(crate) abandoned: Option<signal::Abandoned>,
+    /// The guest stack pointer of the signal frame of a handler run as a
+    /// nested call (`signal::deliver_nested`), 0 outside one.
+    pub(crate) nested_signal_sp: u64,
 }
 
 thread_local! {
@@ -213,6 +224,9 @@ impl Cpu {
             parked: Vec::new(),
             spares: Vec::new(),
             last_event: XlEvent::default(),
+            host_call: (core::ptr::null(), 0),
+            abandoned: None,
+            nested_signal_sp: 0,
         })
     }
 
@@ -226,6 +240,37 @@ impl Cpu {
     pub fn set_state(&mut self, s: &XlState) {
         // SAFETY: a live JIT, not running.
         unsafe { ffi::xl_jit_set_state(self.parts.jit, s) };
+    }
+
+    /// The host call a fault on this thread interrupts, if it is one guest
+    /// code made: the innermost such call, provided no guest code was
+    /// entered since (that code's own calls would be the innermost).
+    pub(crate) fn host_call_in_progress(&self) -> Option<*const HostFrame> {
+        let (f, depth) = self.host_call;
+        (!f.is_null() && depth == self.depth).then_some(f)
+    }
+
+    /// The registers at the guest's call of host function `f` with the
+    /// call registers `c` (taken before the call): the state a signal of
+    /// the call's fault reports, at `f` itself, so that a handler that
+    /// returns makes the call again.
+    fn state_at_call(&self, f: u64, c: &XlCallRegs) -> XlState {
+        let mut s = self.state();
+        s.x[..8].copy_from_slice(&c.x);
+        s.x[8] = c.x8;
+        s.x[30] = c.lr;
+        s.sp = c.sp;
+        s.v[..16].copy_from_slice(&c.v);
+        s.pc = f;
+        s
+    }
+
+    /// Delivers the signal of an abandoned host call (see
+    /// [`Self::abandoned`]) with the guest registers `s` of the call.
+    fn deliver_abandoned(&mut self, s: XlState) {
+        if let Some(a) = self.abandoned.take() {
+            signal::deliver_abandoned(self, a, s);
+        }
     }
 
     pub fn reg(&self, i: u32) -> u64 {
@@ -392,12 +437,25 @@ impl Cpu {
                     if site == intrinsics::return_address() {
                         return;
                     }
-                    if let Some(f) = intrinsics::at(site) {
-                        let c = self.call_regs();
-                        f(self, &c);
+                    if self.abandoned.is_some() {
+                        // A host call from inside the JIT faulted
+                        // (`cb_host_call`): the registers are still
+                        // those of the call.
+                        let mut s = self.state();
+                        s.pc = site;
+                        self.deliver_abandoned(s);
                         continue;
                     }
-                    self.host_call(site);
+                    let c = self.call_regs();
+                    if let Some(f) = intrinsics::at(site) {
+                        f(self, &c);
+                    } else {
+                        self.host_call(site, &c);
+                    }
+                    if self.abandoned.is_some() {
+                        let s = self.state_at_call(site, &c);
+                        self.deliver_abandoned(s);
+                    }
                 } else {
                     crate::syscall::raw_svc(self, ev.svc);
                 }
@@ -408,23 +466,24 @@ impl Cpu {
     /// Calls the host function `f` with the generic argument mapping:
     /// x0-x5 to rdi..r9, x6, x7 and the guest's stack words to the stack,
     /// v0-v7 to xmm0-xmm7; results from rax, rdx, xmm0, xmm1.
-    fn host_call(&mut self, f: u64) {
+    fn host_call(&mut self, f: u64, c: &XlCallRegs) {
         crate::profile::HOST_CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        let c = self.call_regs();
         match target(f, c.x[0]) {
             Target::Override(h, name) => {
-                crate::overrides::run_handler(self, h, name, &c);
+                crate::overrides::run_handler(self, h, name, c);
                 return;
             }
             Target::Jni(idx) => {
-                if crate::jni::run_index(self, f, idx, &c) {
+                if crate::jni::run_index(self, f, idx, c) {
                     return;
                 }
             }
             Target::Plain => {}
         }
-        let ret = self.call_host_with(f, &c);
-        self.set_return(&ret, c.lr);
+        let ret = self.call_host_with(f, c);
+        if self.abandoned.is_none() {
+            self.set_return(&ret, c.lr);
+        }
     }
 
     /// The generic host call of `f` with the guest call registers `c`.
@@ -478,10 +537,15 @@ impl Cpu {
             xmm,
             ..HostFrame::default()
         };
+        // The signal path may give up the host function's frames if it
+        // faults (`signal::abandon_host_call`): it finds the call here.
+        let p: *mut HostFrame = &mut hf;
+        let outer = core::mem::replace(&mut self.host_call, (p.cast_const(), self.depth));
         // SAFETY: guest code called `f`, which is not guest code: a host
         // function with the System V convention, given the arguments of the
-        // guest call.
-        unsafe { asm::call_host(&mut hf) };
+        // guest call; `p` is the frame above, live for the call.
+        unsafe { asm::call_host(p) };
+        self.host_call = outer;
         GuestRet {
             x0: hf.rax,
             x1: hf.rdx,
@@ -690,6 +754,11 @@ unsafe extern "C" fn cb_host_call(_: *mut c_void, pc: u64) -> bool {
         cpu.inline_depth += 1;
         let ret = cpu.call_host_with(site, &c);
         cpu.inline_depth -= 1;
+        if cpu.abandoned.is_some() {
+            // The host function faulted and was given up: the run loop
+            // delivers the signal, with the registers of the call.
+            return false;
+        }
         cpu.set_return(&ret, c.lr);
         true
     }));

@@ -307,6 +307,41 @@ void xlt_signal(void) {
     sigaction(SIGSEGV, &old, NULL);
 }
 
+/* ---- faults inside a host function, caught by the library's handler ---- */
+
+static volatile int host_faults;
+
+static void on_segv_count(int sig, siginfo_t* si, void* uc) {
+    (void)sig;
+    (void)si;
+    (void)uc;
+    host_faults++;
+    siglongjmp(fault_jb, 1);
+}
+
+/* strlen of a bad pointer faults inside libc, which the translator runs as
+   x64 code; the handler leaves with siglongjmp every time. Enough rounds
+   to run out of stack if each one left frames behind (issue 136). */
+void xlt_signal_host_fault(void) {
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_segv_count;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, &old);
+    /* Through a volatile pointer, so that the call stays a call. */
+    size_t (*volatile len)(const char*) = strlen;
+    volatile int rounds = 0;
+    for (volatile int i = 0; i < 2000; i++) {
+        if (sigsetjmp(fault_jb, 1) == 0) {
+            len((const char*)(uintptr_t)0x10);
+            printf("signal: no host fault\n");
+        }
+        rounds++;
+    }
+    printf("signal: host faults %d of %d\n", host_faults, rounds);
+    sigaction(SIGSEGV, &old, NULL);
+}
+
 /* ---- an undefined instruction: SIGILL with si_code ILL_ILLOPC ---- */
 
 static int ill_code;
