@@ -1,6 +1,6 @@
 # 0220 - Bounded boot image compilation and an installer space check
 
-**Status:** proposed, 2026-12-18
+**Status:** accepted, 2026-12-18, by the maintainer.
 
 ## Context
 A user of 0.1.0-alpha.4 (x64) reported that while the installer ran, the
