@@ -581,7 +581,11 @@ fn write_stray_code(
             hex_spaced(insn)
         );
         if at > 0 {
-            let _ = writeln!(e, "[andruna-linker]   bytes before it {}", hex_spaced(&w[..at]));
+            let _ = writeln!(
+                e,
+                "[andruna-linker]   bytes before it {}",
+                hex_spaced(&w[..at])
+            );
         }
         if let Some(site) = crate::rawsys::copied_site(w, at, read_bytes) {
             let _ = writeln!(
