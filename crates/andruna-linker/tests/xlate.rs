@@ -9,7 +9,8 @@
 //! `mprotect`, `munmap`, `mremap`, cache maintenance), LSE atomics and ID
 //! registers read with `mrs` without asking `AT_HWCAP`, raw `svc` system
 //! calls with converted structures, a SIGSEGV
-//! caught by the library's handler, host function pointers both ways with
+//! caught by the library's handler, SIGSEGVs of a host function the
+//! library called, each left with `siglongjmp`, host function pointers both ways with
 //! stack arguments, JNI_OnLoad, RegisterNatives and native methods called
 //! from x64.
 //!
@@ -218,6 +219,7 @@ fn arm64_library_matches_x86_64_build() {
     assert!(oa.contains("signal: caught 11 at 0x10"), "{oa}");
     assert!(oa.contains("signal: usr1 handled 10"), "{oa}");
     assert!(oa.contains("signal: ill 4 code 1"), "{oa}");
+    assert!(oa.contains("signal: host faults 2000 of 2000"), "{oa}");
     assert!(oa.contains("add(4,5) -> 28"), "{oa}");
     assert!(oa.contains("stack bounds main=1 thread=1"), "{oa}");
     assert!(oa.contains("runtime code: 1 2 3 4 5 5"), "{oa}");
@@ -240,6 +242,7 @@ fn arm64_library_runs_with_precise_faults() {
     let (c, o, e) = run(&b, &b.arm64, &[], &[("ANDRUNA_XLATE_PRECISE", "1")]);
     assert_eq!(c, 0, "{o}\n{e}");
     assert!(o.contains("signal: caught 11 at 0x10"), "{o}");
+    assert!(o.contains("signal: host faults 2000 of 2000"), "{o}");
 }
 
 /// The compute benchmark, translated against native: prints the ratio

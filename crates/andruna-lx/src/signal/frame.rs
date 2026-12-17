@@ -61,6 +61,8 @@ const RED_ZONE: u64 = 128;
 const RED_ZONE: u64 = 0;
 
 thread_local! {
+    /// The thread's latest fault given to a handler ([`last_fault`]).
+    static LAST_FAULT: Cell<Option<FaultNote>> = const { Cell::new(None) };
     /// Set while lx writes a frame: a fault then is fatal, not a signal.
     static IN_FRAME: Cell<bool> = const { Cell::new(false) };
     /// Consecutive retried faults on one page with no `MADV_DONTNEED`
@@ -349,8 +351,67 @@ unsafe fn handle(ep: *mut EXCEPTION_POINTERS, no_commit: bool) -> bool {
     }
     let info = SigInfo::fault(fault.sig, fault.code, fault.addr);
     let mem = fault.mem.map(|(w, p)| (fault.addr, w, p));
+    LAST_FAULT.with(|n| {
+        n.set(Some(FaultNote {
+            sig: fault.sig,
+            code: fault.code,
+            addr: fault.addr,
+            write: fault.mem.is_some_and(|(w, _)| w),
+            pc,
+            regs: arch::fault_registers(ctx),
+            at: std::time::Instant::now(),
+        }))
+    });
     // SAFETY: `ctx` is the exception context (contract).
     unsafe { setup(ctx, &info, act, mask, mem) }
+}
+
+/// A fault lx gave to a handler of the app's, kept for the report of an
+/// end that follows: a crash reporter's or a signal multiplexer's handler
+/// often takes the fault, finds nothing to do and raises the signal
+/// again, and the end's report then shows only that raise (issue 105).
+#[derive(Clone, Copy, Debug)]
+pub struct FaultNote {
+    pub sig: i32,
+    pub code: i32,
+    /// The address accessed (memory faults) or of the instruction.
+    pub addr: u64,
+    pub write: bool,
+    /// The faulting instruction.
+    pub pc: u64,
+    /// General registers at the fault, named by [`FAULT_REGISTERS`].
+    pub regs: [u64; 16],
+    pub at: std::time::Instant,
+}
+
+/// The names of [`FaultNote::regs`].
+#[cfg(target_arch = "x86_64")]
+pub const FAULT_REGISTERS: [&str; 16] = [
+    "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12", "r13",
+    "r14", "r15",
+];
+#[cfg(target_arch = "aarch64")]
+pub const FAULT_REGISTERS: [&str; 16] = [
+    "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "fp",
+    "sp",
+];
+
+/// The calling thread's latest fault that lx gave to a handler.
+pub fn last_fault() -> Option<FaultNote> {
+    LAST_FAULT.with(Cell::get)
+}
+
+/// The 16 bytes of code at `pc`, when they are readable: what the report
+/// of a fault shows of the instruction.
+pub fn code_at(pc: u64) -> Option<[u8; 16]> {
+    if !accessible(pc, false) || !accessible(pc.saturating_add(15), false) {
+        return None;
+    }
+    let mut b = [0u8; 16];
+    // SAFETY: both ends of the range are committed and readable (checked
+    // above), so the whole range is (it spans at most two pages).
+    unsafe { core::ptr::copy_nonoverlapping(pc as *const u8, b.as_mut_ptr(), 16) };
+    Some(b)
 }
 
 /// Whether `pc` lies in a Windows image (the host executable or a DLL):
@@ -661,6 +722,14 @@ mod arch {
         c.Rsp
     }
 
+    /// The registers of a [`super::FaultNote`].
+    pub fn fault_registers(c: &CONTEXT) -> [u64; 16] {
+        [
+            c.Rax, c.Rbx, c.Rcx, c.Rdx, c.Rsi, c.Rdi, c.Rbp, c.Rsp, c.R8, c.R9, c.R10, c.R11,
+            c.R12, c.R13, c.R14, c.R15,
+        ]
+    }
+
     /// The frame below `top`: (stack pointer at handler entry, ucontext).
     /// At entry `rsp + 8` is 16-byte aligned, as after a call.
     pub fn layout(top: u64) -> (u64, u64) {
@@ -819,6 +888,17 @@ mod arch {
 
     pub fn sp(c: &CONTEXT) -> u64 {
         c.Sp
+    }
+
+    /// The registers of a [`super::FaultNote`]: x0-x13, fp, sp.
+    pub fn fault_registers(c: &CONTEXT) -> [u64; 16] {
+        // SAFETY: the X array view of the ARM64 context's register union.
+        let x = unsafe { c.Anonymous.X };
+        let mut r = [0u64; 16];
+        r[..14].copy_from_slice(&x[..14]);
+        r[14] = x[29];
+        r[15] = c.Sp;
+        r
     }
 
     /// The frame below `top`: (stack pointer at handler entry, ucontext).

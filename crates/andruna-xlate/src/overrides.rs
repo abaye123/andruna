@@ -276,6 +276,7 @@ fn longjmp(cpu: &mut Cpu, c: &XlCallRegs) {
         eprintln!("[andruna-xlate] longjmp with a jmp_buf not from setjmp");
         std::process::abort();
     }
+    crate::signal::left_nested_handler(cpu, w[15]);
     if w[1] != 0
         && let Some(f) = registry::host_symbol("sigprocmask")
     {

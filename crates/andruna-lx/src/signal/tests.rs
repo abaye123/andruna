@@ -231,6 +231,15 @@ fn segv_on_alternate_stack_and_resume() {
         assert_eq!(v, 42);
         assert_eq!(SEGV_ADDR.load(Ordering::SeqCst), page as u64 + 8);
         assert_eq!(SEGV_CODE.load(Ordering::SeqCst), SEGV_ACCERR);
+        // The fault is kept for the report of an end that may follow,
+        // with the code at the faulting instruction.
+        let n = super::last_fault().expect("the fault is noted");
+        assert_eq!(
+            (n.sig, n.code, n.addr, n.write),
+            (SIGSEGV, SEGV_ACCERR, page as u64 + 8, true)
+        );
+        assert!(super::code_at(n.pc).is_some(), "code at {:#x}", n.pc);
+        assert_eq!(super::code_at(0), None, "unmapped");
         let hsp = SEGV_HANDLER_SP.load(Ordering::SeqCst);
         assert!(
             hsp > alt as u64 && hsp < alt as u64 + (64 << 10),

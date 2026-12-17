@@ -585,11 +585,72 @@ fn abort_report(sig: i32) {
         "[andruna-linker] guest abort (signal {sig}) on thread {}",
         thread()
     );
+    // The fault a handler of the app's took before it raised the signal
+    // again: where first (the summary of a crash keeps its first lines),
+    // the code and registers after the frames.
+    let fault = andruna_lx::signal::last_fault().filter(|f| {
+        f.sig == sig && f.at.elapsed() < std::time::Duration::from_secs(FAULT_NOTE_SECS)
+    });
+    if let Some(f) = &fault {
+        write_fault_where(&mut e, f);
+    }
     write_frames(&mut e, &frames[guest_start(&frames)..]);
     write_memory(&mut e);
+    if let Some(f) = &fault {
+        write_fault_detail(&mut e, f);
+    }
     let fd = FDSAN_FD.load(std::sync::atomic::Ordering::Relaxed);
     if fd >= 0 {
         write_fd_history(&mut e, fd);
+    }
+}
+
+/// How recent a fault the app's handler took must be to be shown with the
+/// abort of the same signal on the same thread.
+const FAULT_NOTE_SECS: u64 = 30;
+
+/// The fault an abort followed (issue 105: a handler took a SIGSEGV and
+/// raised it again, and the report showed only the raise): where and the
+/// address. [`write_fault_detail`] adds the code at the instruction and
+/// the registers, so that the operation that faulted can be read from a
+/// report alone.
+fn write_fault_where(e: &mut impl std::io::Write, f: &andruna_lx::signal::FaultNote) {
+    use andruna_lx::linux::signal::{SIGBUS, SIGSEGV};
+    let what = match (f.sig, f.write) {
+        (SIGSEGV | SIGBUS, true) => "write to",
+        (SIGSEGV | SIGBUS, false) => "read from",
+        _ => "at",
+    };
+    let _ = writeln!(
+        e,
+        "[andruna-linker]   after a fault the app's handler took {:.3} s before: signal {} \
+         code {} at {:#x} {}, {what} address {:#x}",
+        f.at.elapsed().as_secs_f64(),
+        f.sig,
+        f.code,
+        f.pc,
+        describe_frame(f.pc),
+        f.addr
+    );
+}
+
+/// The code at the faulting instruction and the registers of the fault
+/// [`write_fault_where`] named.
+fn write_fault_detail(e: &mut impl std::io::Write, f: &andruna_lx::signal::FaultNote) {
+    if let Some(b) = andruna_lx::signal::code_at(f.pc) {
+        let hex: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
+        let _ = writeln!(e, "[andruna-linker]   fault code: {}", hex.join(" "));
+    }
+    for (names, values) in andruna_lx::signal::FAULT_REGISTERS
+        .chunks(4)
+        .zip(f.regs.chunks(4))
+    {
+        let line: Vec<String> = names
+            .iter()
+            .zip(values)
+            .map(|(n, v)| format!("{n} {v:016x}"))
+            .collect();
+        let _ = writeln!(e, "[andruna-linker]   fault {}", line.join(" "));
     }
 }
 
@@ -1115,5 +1176,55 @@ mod tests {
         assert!(d.contains(" pdb-id="), "{d}");
         assert!(d.contains(" path="), "{d}");
         assert_eq!(describe_frame(8), "(host)");
+    }
+
+    /// The fault an abort followed: where, the address, the code at the
+    /// instruction and every register, on lines the crash report keeps
+    /// (indented under the abort's).
+    #[test]
+    fn fault_note_shows_the_operation() {
+        let pc = fault_note_shows_the_operation as usize as u64;
+        let mut regs = [0u64; 16];
+        regs[0] = 1;
+        regs[5] = 0xdead;
+        let f = andruna_lx::signal::FaultNote {
+            sig: andruna_lx::linux::signal::SIGSEGV,
+            code: 1,
+            addr: 0,
+            write: false,
+            pc,
+            regs,
+            at: std::time::Instant::now(),
+        };
+        let mut out = Vec::new();
+        write_fault_where(&mut out, &f);
+        write_fault_detail(&mut out, &f);
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].starts_with("[andruna-linker]   after a fault the app's handler took "),
+            "{text}"
+        );
+        assert!(
+            lines[0].contains(&format!("signal 11 code 1 at {pc:#x} ")),
+            "{text}"
+        );
+        assert!(lines[0].ends_with("read from address 0x0"), "{text}");
+        // The code of this function is readable: 16 bytes.
+        let code = lines[1]
+            .strip_prefix("[andruna-linker]   fault code: ")
+            .expect(&text);
+        assert_eq!(code.split(' ').count(), 16, "{text}");
+        // 16 registers, four a line, after the code.
+        assert_eq!(lines.len(), 2 + 4, "{text}");
+        let r = andruna_lx::signal::FAULT_REGISTERS;
+        assert!(
+            lines[2].contains(&format!("fault {} 0000000000000001", r[0])),
+            "{text}"
+        );
+        assert!(
+            lines[3].contains(&format!("{} 000000000000dead", r[5])),
+            "{text}"
+        );
     }
 }

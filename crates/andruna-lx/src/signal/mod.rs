@@ -59,7 +59,8 @@ use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use frame::{
-    DELIVERED, LX_SIGNAL, commit_on_access, handle_exception, install_handler, sigreturn,
+    DELIVERED, FAULT_REGISTERS, FaultNote, LX_SIGNAL, code_at, commit_on_access, handle_exception,
+    install_handler, last_fault, sigreturn,
 };
 
 use windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS;
