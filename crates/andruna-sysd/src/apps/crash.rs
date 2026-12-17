@@ -197,6 +197,69 @@ pub struct Output {
     memory: Vec<String>,
     /// Which of the two its next indented lines belong to.
     in_memory: bool,
+    /// The runtime's abort lines ([`is_fatal`]): the first ones of the last
+    /// abort, which say why (`JNI FatalError called: ...`, a failed
+    /// check), and the last ones. Between them the runtime dumps every
+    /// thread, often more lines than [`TAIL_LINES`].
+    fatal: Fatal,
+    /// Lines taken so far.
+    lines: u64,
+}
+
+/// Lines of an abort kept from its start.
+const FATAL_HEAD: usize = 3;
+
+/// The runtime's abort lines, as [`Output`] keeps them.
+#[derive(Debug, Default)]
+struct Fatal {
+    head: Vec<String>,
+    recent: VecDeque<String>,
+    /// Abort lines of this abort so far.
+    count: usize,
+    /// The number of the line that was the last abort line.
+    last: Option<u64>,
+}
+
+impl Fatal {
+    /// Takes abort line number `n`. One that follows the last by more
+    /// than [`TAIL_LINES`] lines starts another abort: what was before
+    /// (`Log.wtf`, an abort of a child) did not end the process.
+    fn push(&mut self, line: &str, n: u64) {
+        if self.last.is_none_or(|l| n - l > TAIL_LINES as u64) {
+            *self = Fatal::default();
+        }
+        self.last = Some(n);
+        self.count += 1;
+        if self.head.len() < FATAL_HEAD {
+            self.head.push(line.to_string());
+        }
+        if self.recent.len() == STACK_LINES {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(line.to_string());
+    }
+
+    /// The first and the last lines of the abort, once each, with `...`
+    /// where lines were left out; empty when the last abort line is more
+    /// than [`TAIL_LINES`] lines before line `now`.
+    fn lines(&self, now: u64) -> Vec<String> {
+        if self.last.is_none_or(|l| now - l > TAIL_LINES as u64) {
+            return Vec::new();
+        }
+        // Lines in both: the head's last ones are the recent's first ones.
+        let shared = (self.head.len() + self.recent.len()).saturating_sub(self.count);
+        let mut out = self.head.clone();
+        if self.count > self.head.len() + self.recent.len() {
+            out.push("...".to_string());
+        }
+        out.extend(self.recent.iter().skip(shared).cloned());
+        out
+    }
+}
+
+/// Whether a line is one of the runtime's abort lines.
+fn is_fatal(line: &str) -> bool {
+    line.starts_with("F/") || line.contains("Runtime aborting")
 }
 
 const LINKER: &str = "[andruna-linker] ";
@@ -219,6 +282,11 @@ impl Output {
     fn push_at(&mut self, line: &str, now: Instant) -> bool {
         let line = line.trim_end_matches(['\r', '\n']);
         self.tail.push(line);
+        self.lines += 1;
+        let trimmed = line.trim();
+        if is_fatal(trimmed) {
+            self.fatal.push(trimmed, self.lines);
+        }
         if let Some(l) = line.strip_prefix(LINKER) {
             if FAULTS.iter().any(|f| l.starts_with(f)) {
                 self.fault = vec![l.to_string()];
@@ -395,16 +463,10 @@ impl Output {
     }
 
     /// The runtime's abort: its `F/` lines (a failed check, `Runtime
-    /// aborting`), nothing else.
+    /// aborting`), nothing else; the first ones, which say why, and the
+    /// last ones.
     fn fatal_lines(&self) -> String {
-        let fatal: Vec<&str> = self
-            .tail
-            .0
-            .iter()
-            .map(|l| l.trim())
-            .filter(|l| l.starts_with("F/") || l.contains("Runtime aborting"))
-            .collect();
-        fatal[fatal.len().saturating_sub(STACK_LINES)..].join("\n")
+        self.fatal.lines(self.lines).join("\n")
     }
 
     /// All that is known about a crash, for a report about it: the first
@@ -747,6 +809,74 @@ mod tests {
             crash(o.ending(0xC000_0409, None, None)).summary,
             "the process ended with status 0xc0000409\nout of memory: 64 bytes asked for on thread 8"
         );
+    }
+
+    /// An abort through JNI's FatalError as reported on 2026-12-15: the
+    /// reason comes first, then the runtime dumps every thread, more lines
+    /// than the tail keeps. The reason is in the summary and the report.
+    #[test]
+    fn an_abort_keeps_its_reason_before_a_long_thread_dump() {
+        let p = "F/android.app.ActivityThread(3328): ";
+        let mut s = format!(
+            "{p}Log.wtf long before, not part of the abort\n\
+             W/x(1): between\n"
+        );
+        for i in 0..100 {
+            s.push_str(&format!("W/noise(1): {i}\n"));
+        }
+        s.push_str(&format!(
+            "{p}jni_internal.cc:778] JNI FatalError called: tampering detected\n\
+             {p}runtime.cc:761] Runtime aborting...\n\
+             {p}runtime.cc:761] Aborting thread:\n"
+        ));
+        for i in 0..150 {
+            s.push_str(&format!("{p}runtime.cc:761]   frame {i}\n"));
+        }
+        s.push_str(
+            "[andruna-linker] guest abort (signal 6) on thread 3328 (main)\n\
+             [andruna-linker]   #0 0x1 libc.so+0x1\n\
+             [andruna-lx] process terminated by signal 6\n",
+        );
+        let o = output(&s);
+        let c = crash(o.ending(0xE0A0_0086, None, None));
+        assert_eq!(c.kind, CrashKind::Abort);
+        let l: Vec<&str> = c.summary.lines().collect();
+        assert_eq!(
+            l[0],
+            format!("{p}jni_internal.cc:778] JNI FatalError called: tampering detected")
+        );
+        assert_eq!(l[2], format!("{p}runtime.cc:761] Aborting thread:"));
+        assert_eq!(l[3], "...");
+        assert_eq!(l.len(), FATAL_HEAD + 1 + STACK_LINES);
+        assert_eq!(
+            *l.last().unwrap(),
+            format!("{p}runtime.cc:761]   frame 149")
+        );
+        assert!(!c.summary.contains("Log.wtf"), "{}", c.summary);
+        let r = o.report();
+        assert!(r.starts_with(&l[0]), "{r}");
+        assert!(r.contains("guest abort (signal 6)"), "{r}");
+    }
+
+    /// A short abort is reported once, without a gap or a line twice.
+    #[test]
+    fn a_short_abort_has_each_line_once() {
+        for n in 1..=(FATAL_HEAD + STACK_LINES + 2) {
+            let mut s = String::new();
+            for i in 0..n {
+                s.push_str(&format!("F/art(1): line {i}\n"));
+            }
+            let c = crash(output(&s).ending(0xE0A0_0086, None, None));
+            let l: Vec<&str> = c.summary.lines().collect();
+            if n <= FATAL_HEAD + STACK_LINES {
+                let want: Vec<String> = (0..n).map(|i| format!("F/art(1): line {i}")).collect();
+                assert_eq!(l, want, "{n}");
+            } else {
+                assert_eq!(l[FATAL_HEAD], "...", "{n}");
+                assert_eq!(l.len(), FATAL_HEAD + 1 + STACK_LINES, "{n}");
+                assert_eq!(*l.last().unwrap(), format!("F/art(1): line {}", n - 1));
+            }
+        }
     }
 
     #[test]

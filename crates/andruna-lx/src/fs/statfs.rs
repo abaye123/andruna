@@ -18,7 +18,9 @@
 //!   uses.
 //! - `f_flags` are `ST_NOSUID | ST_NODEV` (lx has neither set-user-id
 //!   files nor device files on disk), plus `ST_RDONLY` for a read-only
-//!   volume; the same options appear in `/proc/mounts`.
+//!   volume and, for an app, on the trees Android mounts read-only
+//!   (`/system`, `/vendor`, `/apex` and the like); the same options
+//!   appear in `/proc/mounts`.
 
 use super::*;
 use crate::linux::stat::*;
@@ -46,8 +48,9 @@ pub fn disk_flags(read_only: bool) -> i64 {
     ST_NOSUID | ST_NODEV | if read_only { ST_RDONLY } else { 0 }
 }
 
-/// `statfs` of an open Windows file or directory handle.
-fn of_handle(h: windows::Win32::Foundation::HANDLE) -> SysResult<Statfs> {
+/// `statfs` of an open Windows file or directory handle, opened by the
+/// Linux path `path` when that is known.
+fn of_handle(h: windows::Win32::Foundation::HANDLE, path: Option<&[u8]>) -> SysResult<Statfs> {
     let v = volume::query(h)?;
     let dev = os::info(h)?.volume;
     let (_, magic) = fs_type(&v.fs_name);
@@ -63,7 +66,11 @@ fn of_handle(h: windows::Win32::Foundation::HANDLE) -> SysResult<Statfs> {
         f_fsid: [dev as u32 as i32, (dev >> 32) as u32 as i32],
         f_namelen: i64::from(if v.max_name == 0 { 255 } else { v.max_name }),
         f_frsize: unit as i64,
-        f_flags: ST_VALID | disk_flags(v.read_only),
+        f_flags: ST_VALID
+            | disk_flags(
+                v.read_only
+                    || path.is_some_and(|p| super::names::read_only_for(crate::process::uid(), p)),
+            ),
         f_spare: [0; 4],
     })
 }
@@ -116,17 +123,17 @@ pub fn statfs(path: &[u8]) -> SysResult<Statfs> {
     if r.linux.trailing_slash && !info.directory {
         return Err(Errno::ENOTDIR);
     }
-    of_handle(h.raw())
+    of_handle(h.raw(), Some(&r.linux.to_bytes()))
 }
 
 /// `fstatfs`.
 pub fn fstatfs(fd: i32) -> SysResult<Statfs> {
     let f = FDS.get(fd)?;
     if let Some(r) = f.downcast::<RegularFile>() {
-        return of_handle(r.raw_handle());
+        return of_handle(r.raw_handle(), crate::fd::FileOps::path(r).as_deref());
     }
     if let Some(d) = f.downcast::<Directory>() {
-        return of_handle(d.raw_handle());
+        return of_handle(d.raw_handle(), crate::fd::FileOps::path(d).as_deref());
     }
     if f.downcast::<proc::ProcDir>().is_some() {
         return Ok(pseudo(PROC_SUPER_MAGIC, PROC_FLAGS));

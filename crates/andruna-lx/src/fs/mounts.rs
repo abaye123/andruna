@@ -12,9 +12,12 @@
 //!
 //! # Deviations from Linux
 //!
-//! - Options are `rw` or `ro` (a read-only volume) and `nosuid,nodev`
-//!   (lx has no set-user-id files or device files on disk); access time
-//!   behavior is Windows' and is not stated.
+//! - Options are `rw` or `ro` and `nosuid,nodev` (lx has no set-user-id
+//!   files or device files on disk); access time behavior is Windows' and
+//!   is not stated. `ro` is a read-only volume, and for an app the trees
+//!   Android mounts read-only (`/system`, `/vendor`, `/apex` and the
+//!   like), which its container may not write either (ADR 0036). A write
+//!   there fails with `EACCES` where Linux says `EROFS`.
 //! - A mount whose Windows directory cannot be opened is left out (its
 //!   volume cannot be described).
 //! - Mount ids are positions in the table (the root is 20, its parent 1
@@ -91,11 +94,12 @@ fn describe() -> Vec<Described> {
             continue;
         };
         let (source, root) = split_volume(&windows);
+        let read_only = vol.read_only || super::names::read_only_for(crate::process::uid(), &point);
         v.push(Described {
             point,
             source,
             fstype: super::statfs::fs_type(&vol.fs_name).0,
-            read_only: vol.read_only,
+            read_only,
             dev: info.volume,
             root,
         });
@@ -234,6 +238,66 @@ mod tests {
         assert!(n > 0 && b[..n].ends_with(b"0 0\n"));
         close(fd).unwrap();
         let fd = openat(AT_FDCWD, b"/proc/self/mountinfo", O_RDONLY, 0).unwrap();
+        close(fd).unwrap();
+    }
+
+    /// An app's process sees `/system` read-only, as on Android, in
+    /// `/proc/mounts`, `mountinfo` and `statfs`; its data stays writable.
+    /// The ids are the process's, so the test runs alone.
+    #[test]
+    fn system_is_read_only_for_an_app() {
+        const CHILD: &str = "ANDRUNA_LX_TEST_RO_SYSTEM";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "fs::mounts::tests::system_is_read_only_for_an_app",
+                    "--exact",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let d = super::super::tests::test_dir("ro-system");
+        let system =
+            std::env::temp_dir().join(format!("andruna-lx-test-system-{}", std::process::id()));
+        std::fs::create_dir_all(system.join("bin")).unwrap();
+        super::super::mount::mount("/system", &system).unwrap();
+        let options = |text: &str, point: &str| -> String {
+            text.lines()
+                .find(|l| l.split(' ').nth(1) == Some(point))
+                .unwrap_or_else(|| panic!("{point}: {text}"))
+                .split(' ')
+                .nth(3)
+                .unwrap()
+                .to_string()
+        };
+        // Not an app: what the volume allows.
+        let m = String::from_utf8(proc_mounts()).unwrap();
+        assert!(options(&m, "/system").starts_with("rw,"), "{m}");
+        crate::process::set_ids(10_123, 10_123);
+        let m = String::from_utf8(proc_mounts()).unwrap();
+        assert_eq!(options(&m, "/system"), "ro,nosuid,nodev", "{m}");
+        assert_eq!(options(&m, "/"), "rw,nosuid,nodev", "{m}");
+        let mi = String::from_utf8(proc_mountinfo()).unwrap();
+        let line = mi
+            .lines()
+            .find(|l| l.split(' ').nth(4) == Some("/system"))
+            .unwrap_or_else(|| panic!("{mi}"));
+        assert!(
+            line.contains(" ro,nosuid,nodev - ") && line.ends_with(" ro"),
+            "{line}"
+        );
+        use crate::linux::stat::ST_RDONLY;
+        let ro = |p: &[u8]| super::super::statfs(p).unwrap().f_flags & ST_RDONLY != 0;
+        assert!(ro(b"/system"));
+        assert!(ro(b"/system/bin"));
+        assert!(!ro(d.as_bytes()));
+        let fd = openat(AT_FDCWD, b"/system/bin", O_RDONLY | O_DIRECTORY, 0).unwrap();
+        assert_ne!(super::super::fstatfs(fd).unwrap().f_flags & ST_RDONLY, 0);
         close(fd).unwrap();
     }
 }
