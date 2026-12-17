@@ -64,17 +64,21 @@ fn stray_fault_child() {
     use windows::Win32::System::Memory::{
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
     };
-    if std::env::var_os(STRAY_CHILD).is_none() {
+    let Some(how) = std::env::var_os(STRAY_CHILD) else {
         return;
-    }
+    };
     andruna_linker::debug::install_handler();
     const CODE: [u8; 9] = [0x48, 0x8b, 0x04, 0x25, 0x18, 0, 0, 0, 0xc3];
+    // jmp over a syscall byte pair; ud2: an illegal instruction in
+    // generated code (reports #106 and #108).
+    const UD2_CODE: [u8; 6] = [0xeb, 0x02, 0x0f, 0x05, 0x0f, 0x0b];
+    let code: &[u8] = if how == "ud2" { &UD2_CODE } else { &CODE };
     // SAFETY: a fresh private page, written before it runs; the read
-    // faults on purpose, which is what this child is for.
+    // (or the ud2) faults on purpose, which is what this child is for.
     let v = unsafe {
         let p = VirtualAlloc(None, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
         assert!(!p.is_null());
-        std::ptr::copy_nonoverlapping(CODE.as_ptr(), p.cast::<u8>(), CODE.len());
+        std::ptr::copy_nonoverlapping(code.as_ptr(), p.cast::<u8>(), code.len());
         let f: extern "C" fn() -> u64 = std::mem::transmute(p);
         std::hint::black_box(f)()
     };
@@ -108,6 +112,38 @@ fn a_fault_outside_every_object_is_reported_with_its_caller() {
     // The caller: this test executable.
     assert!(err.contains(" host host_fault-"), "{err}");
     assert!(err.contains("process terminated by signal 11"), "{err}");
+}
+
+/// Reports #106 and #108: an illegal instruction in generated code is
+/// reported with the instruction, its bytes, the memory it lies in, the
+/// syscall byte pairs there and the registers, and ends the process by
+/// SIGILL.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn an_illegal_instruction_outside_every_object_shows_its_bytes() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["stray_fault_child", "--exact", "--nocapture"])
+        .env(STRAY_CHILD, "ud2")
+        .env_remove("ANDRUNA_NO_CRASH_REPORT")
+        .env_remove("ANDRUNA_TRACE")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("not reached"));
+    assert_eq!(
+        out.status.code().map(|c| c as u32),
+        Some(andruna_lx::signal::signal_exit_code(
+            andruna_lx::linux::signal::SIGILL
+        )),
+        "{err}"
+    );
+    assert!(err.contains("fault 0xc000001d"), "{err}");
+    assert!(err.contains("outside every loaded object"), "{err}");
+    assert!(err.contains("instruction Ud2, bytes 0f 0b"), "{err}");
+    assert!(err.contains("(pc at +0x4)"), "{err}");
+    assert!(err.contains("1 byte pairs 0f 05"), "{err}");
+    assert!(err.contains("rax "), "{err}");
+    assert!(err.contains("process terminated by signal 4"), "{err}");
 }
 
 const ABORT_CHILD: &str = "ANDRUNA_TEST_HOST_ABORT_CHILD";

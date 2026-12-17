@@ -257,12 +257,32 @@ fn run(nr: u64, mut args: [u64; 6]) -> i64 {
         return -ENOSYS;
     };
     let guest_prot = args[2];
+    if nr == nr::MPROTECT {
+        // One host call per run of pages that hold x64 code or not, as the
+        // `mprotect` override does.
+        let pieces = memory::protect_pieces(args[0], args[1]);
+        let mut r = 0;
+        let mut done = 0;
+        for p in &pieces {
+            let mut a = args;
+            a[0] = p.addr;
+            a[1] = p.len;
+            a[2] = p.host_prot(guest_prot);
+            r = host_raw(h, &a);
+            if !ok(r) {
+                break;
+            }
+            done += 1;
+        }
+        memory::protected_pieces(&pieces[..done], guest_prot);
+        return r;
+    }
     let code = nr == nr::MREMAP && memory::was_code(args[0], args[1]);
     match nr {
         nr::OPENAT => args[2] = flags_to_host(args[2] & 0xffff_ffff),
         nr::PIPE2 => args[1] = flags_to_host(args[1] & 0xffff_ffff),
         nr::FCNTL if args[1] & 0xffff_ffff == F_SETFL => args[2] = flags_to_host(args[2]),
-        nr::MMAP | nr::MPROTECT => args[2] = memory::host_prot(args[2]),
+        nr::MMAP => args[2] = memory::host_prot(args[2]),
         _ => {}
     }
     let r = host_raw(h, &args);
@@ -274,7 +294,6 @@ fn run(nr: u64, mut args: [u64; 6]) -> i64 {
             return flags_to_guest(r as u64 & 0xffff_ffff) as i64;
         }
         nr::MMAP => memory::mapped(r as u64, args[1], guest_prot, args[3]),
-        nr::MPROTECT => memory::protected(args[0], args[1], guest_prot),
         nr::MUNMAP => memory::unmapped(args[0], args[1]),
         nr::MREMAP => memory::remapped(args[0], args[1], r as u64, args[2], code),
         nr::MADVISE => memory::advised(args[0], args[1], args[2]),

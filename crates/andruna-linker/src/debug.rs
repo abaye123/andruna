@@ -492,7 +492,245 @@ fn stray_fault_report(
         );
         write_frames(&mut e, &caller);
     }
+    #[cfg(target_arch = "x86_64")]
+    if matches!(code, 0xC000_001D | 0xC000_0096) {
+        write_stray_code(&mut e, pc, ctx);
+    }
     write_memory(&mut e);
+}
+
+/// `len` bytes at `addr`, when every page of them is committed and
+/// readable (a crash report reads memory it knows nothing about).
+#[cfg(target_arch = "x86_64")]
+fn read_bytes(addr: u64, len: usize) -> Option<Vec<u8>> {
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+        PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+        VirtualQuery,
+    };
+    let readable = PAGE_READONLY.0
+        | PAGE_READWRITE.0
+        | PAGE_WRITECOPY.0
+        | PAGE_EXECUTE_READ.0
+        | PAGE_EXECUTE_READWRITE.0
+        | PAGE_EXECUTE_WRITECOPY.0;
+    let end = addr.checked_add(len as u64)?;
+    let mut a = addr;
+    while a < end {
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: queries the address; writes only `mbi`.
+        let n = unsafe {
+            VirtualQuery(
+                Some(a as *const core::ffi::c_void),
+                &mut mbi,
+                core::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if n == 0
+            || mbi.State != MEM_COMMIT
+            || mbi.Protect.0 & readable == 0
+            || mbi.Protect.0 & PAGE_GUARD.0 != 0
+        {
+            return None;
+        }
+        let region_end = (mbi.BaseAddress as u64).saturating_add(mbi.RegionSize as u64);
+        if region_end <= a {
+            return None;
+        }
+        a = region_end;
+    }
+    // SAFETY: every page of the range is committed and readable (above).
+    Some(unsafe { core::slice::from_raw_parts(addr as *const u8, len) }.to_vec())
+}
+
+/// The bytes before the faulting instruction that a crash report shows
+/// and compares with trapped sites.
+#[cfg(target_arch = "x86_64")]
+const STRAY_BEFORE: usize = 16;
+
+/// What a report of an illegal or privileged instruction outside every
+/// object adds (reports #106 and #108, a packer's generated code): the
+/// instruction and its bytes, whether it is a copy of a trapped raw
+/// system call, the memory it lies in (Windows' view and lx's
+/// `/proc/self/maps` line, an ELF header at the allocation's start, the
+/// `0f 05` byte pairs the loader never scanned there), the registers,
+/// and the raw system calls trapped last.
+#[cfg(target_arch = "x86_64")]
+fn write_stray_code(
+    e: &mut impl std::io::Write,
+    pc: u64,
+    ctx: &windows::Win32::System::Diagnostics::Debug::CONTEXT,
+) {
+    use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+
+    let before = pc
+        .checked_sub(STRAY_BEFORE as u64)
+        .and_then(|a| read_bytes(a, STRAY_BEFORE + 16));
+    let (window, at) = match before {
+        Some(w) => (Some(w), STRAY_BEFORE),
+        None => (read_bytes(pc, 16), 0),
+    };
+    if let Some(w) = &window {
+        let insn = &w[at..];
+        let mut d = iced_x86::Decoder::with_ip(64, insn, pc, iced_x86::DecoderOptions::NONE);
+        let decoded = d.decode();
+        let _ = writeln!(
+            e,
+            "[andruna-linker]   instruction {:?}, bytes {}",
+            decoded.code(),
+            hex(insn)
+        );
+        if at > 0 {
+            let _ = writeln!(e, "[andruna-linker]   bytes before it {}", hex(&w[..at]));
+        }
+        if let Some(site) = crate::rawsys::copied_site(w, at, read_bytes) {
+            let _ = writeln!(
+                e,
+                "[andruna-linker]   the same bytes surround the trapped raw system call at \
+                 {site:#x} {}: code the app copied after the loader trapped it (ADR 0213)",
+                describe(site).unwrap_or_default()
+            );
+        }
+    } else {
+        let _ = writeln!(e, "[andruna-linker]   the instruction is not readable");
+    }
+
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries the address; writes only `mbi`.
+    let n = unsafe {
+        VirtualQuery(
+            Some(pc as *const core::ffi::c_void),
+            &mut mbi,
+            core::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if n != 0 {
+        let base = mbi.AllocationBase as u64;
+        let _ = writeln!(
+            e,
+            "[andruna-linker]   code memory: allocation {base:#x} (pc at +{:#x}), region {:#x}+{:#x} \
+             protect {:#x} type {:#x}",
+            pc - base,
+            mbi.BaseAddress as u64,
+            mbi.RegionSize,
+            mbi.Protect.0,
+            mbi.Type.0
+        );
+        if read_bytes(base, 4).as_deref() == Some(&b"\x7fELF"[..]) {
+            let _ = writeln!(
+                e,
+                "[andruna-linker]   an ELF header starts the allocation: an object the app \
+                 loaded itself, not through the loader"
+            );
+        }
+        let (pairs, scanned) = syscall_pairs(base);
+        let _ = writeln!(
+            e,
+            "[andruna-linker]   {pairs} byte pairs 0f 05 (syscall, if they are code) in the \
+             {scanned} readable bytes of the allocation, none scanned by the loader"
+        );
+    }
+    if let Some(line) = maps_line(pc) {
+        let _ = writeln!(e, "[andruna-linker]   maps: {line}");
+    }
+
+    let _ = writeln!(
+        e,
+        "[andruna-linker]   rax {:016x} rbx {:016x} rcx {:016x} rdx {:016x}",
+        ctx.Rax, ctx.Rbx, ctx.Rcx, ctx.Rdx
+    );
+    let _ = writeln!(
+        e,
+        "[andruna-linker]   rsi {:016x} rdi {:016x} rbp {:016x} rsp {:016x}",
+        ctx.Rsi, ctx.Rdi, ctx.Rbp, ctx.Rsp
+    );
+    let _ = writeln!(
+        e,
+        "[andruna-linker]   r8  {:016x} r9  {:016x} r10 {:016x} r11 {:016x}",
+        ctx.R8, ctx.R9, ctx.R10, ctx.R11
+    );
+    let _ = writeln!(
+        e,
+        "[andruna-linker]   r12 {:016x} r13 {:016x} r14 {:016x} r15 {:016x}",
+        ctx.R12, ctx.R13, ctx.R14, ctx.R15
+    );
+
+    let recent = crate::rawsys::recent();
+    if !recent.is_empty() {
+        let _ = writeln!(
+            e,
+            "[andruna-linker]   raw system calls trapped last (oldest first):"
+        );
+        for [site, nr, a0, a1, a2, tid] in recent {
+            let _ = writeln!(
+                e,
+                "[andruna-linker]     {nr}({a0:#x}, {a1:#x}, {a2:#x}) at {site:#x} {} on thread {tid}",
+                describe(site).unwrap_or_default()
+            );
+        }
+    }
+}
+
+/// Lowercase hexadecimal bytes separated by spaces.
+#[cfg(target_arch = "x86_64")]
+fn hex(b: &[u8]) -> String {
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The `0f 05` byte pairs in the committed, readable regions of the
+/// allocation at `base` (at most 64 MiB of it), and the bytes looked at.
+#[cfg(target_arch = "x86_64")]
+fn syscall_pairs(base: u64) -> (usize, u64) {
+    use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    const LIMIT: u64 = 64 << 20;
+    let (mut pairs, mut scanned) = (0, 0u64);
+    let mut a = base;
+    while a - base < LIMIT {
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: queries the address; writes only `mbi`.
+        let n = unsafe {
+            VirtualQuery(
+                Some(a as *const core::ffi::c_void),
+                &mut mbi,
+                core::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if n == 0 || mbi.AllocationBase as u64 != base || mbi.RegionSize == 0 {
+            break;
+        }
+        let size = (mbi.RegionSize as u64).min(LIMIT - (a - base));
+        if let Some(b) = read_bytes(a, size as usize) {
+            pairs += b
+                .windows(2)
+                .filter(|w| w[0] == 0x0f && w[1] == 0x05)
+                .count();
+            scanned += size;
+        }
+        a = mbi.BaseAddress as u64 + mbi.RegionSize as u64;
+    }
+    (pairs, scanned)
+}
+
+/// lx's `/proc/self/maps` line of the mapping that holds `addr`.
+#[cfg(target_arch = "x86_64")]
+fn maps_line(addr: u64) -> Option<String> {
+    let maps = andruna_lx::mem::maps();
+    let text = String::from_utf8_lossy(&maps);
+    text.lines()
+        .find(|l| {
+            let range = l.split_whitespace().next().unwrap_or("");
+            let Some((s, t)) = range.split_once('-') else {
+                return false;
+            };
+            match (u64::from_str_radix(s, 16), u64::from_str_radix(t, 16)) {
+                (Ok(s), Ok(t)) => (s..t).contains(&addr),
+                _ => false,
+            }
+        })
+        .map(str::to_string)
 }
 
 /// The report of a fault in host code: where (image and offset), the

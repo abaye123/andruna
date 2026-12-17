@@ -21,6 +21,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use andruna_lx::linux::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction};
@@ -417,6 +418,75 @@ pub fn trap_object(o: &Object, roots: &[u64]) {
     ));
 }
 
+/// How many trapped calls [`recent`] keeps.
+const RECENT: usize = 16;
+
+/// One trapped call: the site, the number, the first three arguments and
+/// the thread (0: the slot is empty).
+struct Recent {
+    words: [AtomicU64; 6],
+}
+
+static RECENT_CALLS: [Recent; RECENT] = [const {
+    Recent {
+        words: [const { AtomicU64::new(0) }; 6],
+    }
+}; RECENT];
+static RECENT_NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// Records a trapped call for [`recent`]; lock-free, as it runs in the
+/// exception handler. A slot that two threads fill at once may mix their
+/// words, which costs a crash report one confused line at most.
+fn record(words: [u64; 6]) {
+    let i = RECENT_NEXT.fetch_add(1, Ordering::Relaxed) % RECENT;
+    for (w, v) in RECENT_CALLS[i].words.iter().zip(words) {
+        w.store(v, Ordering::Relaxed);
+    }
+}
+
+/// The last trapped calls, oldest first: `[site, number, arg0, arg1,
+/// arg2, thread]`. A crash report shows what an app's own system calls
+/// did before it ended (reports #106 and #108: a packer that ended on an
+/// illegal instruction in code it generated).
+pub fn recent() -> Vec<[u64; 6]> {
+    let next = RECENT_NEXT.load(Ordering::Relaxed);
+    (0..RECENT)
+        .map(|k| (next + k) % RECENT)
+        .map(|i| {
+            let mut w = [0u64; 6];
+            for (o, a) in w.iter_mut().zip(&RECENT_CALLS[i].words) {
+                *o = a.load(Ordering::Relaxed);
+            }
+            w
+        })
+        .filter(|w| w[0] != 0)
+        .collect()
+}
+
+/// The trapped site that the bytes `window` around an illegal instruction
+/// copy: `window[at..at + 2]` is a `ud2`, and the same bytes surround a
+/// recorded site (read with `read(addr, len)`). Code that an app copied
+/// from its own library after the loader trapped a `syscall` there, and
+/// now runs at an address no site is recorded at.
+pub fn copied_site(
+    window: &[u8],
+    at: usize,
+    read: impl Fn(u64, usize) -> Option<Vec<u8>>,
+) -> Option<u64> {
+    if window.get(at..at + 2) != Some(&UD2[..]) {
+        return None;
+    }
+    let sites: Vec<u64> = SITES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .copied()
+        .collect();
+    sites
+        .into_iter()
+        .find(|&s| s >= at as u64 && read(s - at as u64, window.len()).is_some_and(|b| b == window))
+}
+
 /// Called by the vectored handler for an illegal instruction: at a trapped
 /// site, makes the thread continue in [`trap_entry`] with the address after
 /// the site on its stack, below the red zone. Returns false elsewhere.
@@ -424,6 +494,14 @@ pub fn enter(ctx: &mut windows::Win32::System::Diagnostics::Debug::CONTEXT) -> b
     if !is_site(ctx.Rip) {
         return false;
     }
+    record([
+        ctx.Rip,
+        ctx.Rax,
+        ctx.Rdi,
+        ctx.Rsi,
+        ctx.Rdx,
+        u64::from(andruna_lx::process::gettid() as u32),
+    ]);
     let sp = ctx.Rsp - RED_ZONE - 8;
     // SAFETY: the thread's stack below its red zone is free, as for a
     // signal frame; a first touch of a lazily committed page faults and is
@@ -739,6 +817,44 @@ mod tests {
         let pid = unsafe { crate::syscall::dispatch(39, [0; 6]) };
         assert!(pid > 0);
         assert_eq!(raw(39, 0, 0, 0, 0, 0), pid, "getpid");
+        // The crash report's list of recent trapped calls has it.
+        assert!(
+            recent()
+                .iter()
+                .any(|w| w[0] == found.sites[0] && w[1] == 39),
+            "{:x?}",
+            recent()
+        );
+
+        // The trapped code copied elsewhere (as a packer copies its own
+        // code): the copy's ud2 is recognized as the site's.
+        let copy = andruna_lx::mem::mmap(
+            0,
+            PAGE as usize,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+        .unwrap() as u64;
+        // SAFETY: both mappings are a readable page; the copy is writable.
+        unsafe { core::ptr::copy_nonoverlapping(m as *const u8, copy as *mut u8, PAGE as usize) };
+        let read = |a: u64, n: usize| -> Option<Vec<u8>> {
+            let inside = |base: u64| a >= base && a + n as u64 <= base + PAGE;
+            if !inside(m) && !inside(copy) {
+                return None;
+            }
+            // SAFETY: inside one of the two readable mappings (checked).
+            Some(unsafe { core::slice::from_raw_parts(a as *const u8, n) }.to_vec())
+        };
+        let site = found.sites[0];
+        let at = ((site - m) as usize).min(16);
+        let copied_pc = copy + (site - m);
+        let window = read(copied_pc - at as u64, 32).unwrap();
+        assert_eq!(copied_site(&window, at, read), Some(site));
+        // Not a ud2 at `at`: no site.
+        assert_eq!(copied_site(&window, at + 1, read), None);
+        andruna_lx::mem::munmap(copy as usize, PAGE as usize).unwrap();
 
         // mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE |
         // MAP_ANONYMOUS, -1, 0): an address, not an NTSTATUS.
