@@ -9,7 +9,8 @@
 //! read-only file of the system), the permission metadata a permission
 //! screen shows (framework-res's and the app's own declarations), and a
 //! launch by package, which opens the app's MAIN/INFO activity first. And
-//! the system's libraries by path at `/system/lib64` (ADR 0219).
+//! the system's libraries by path at `/system/lib64` (ADR 0219), and a
+//! protected broadcast of the platform refused to the app.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -192,10 +193,20 @@ fn media_apps_get_what_they_ask_at_start() {
             "permission own org.andruna.platform label Probe permission signature true",
             " group org.andruna.platform.group.PROBE members 1 unknown not found"
         ),
+        // framework-res's protected broadcasts are refused to an app.
+        "protected boot refused yes own sent true",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
     assert!(!r.iter().any(|l| l.contains(" failed ")), "{r:?}");
+    // The platform package is described, never parsed: the legacy parser
+    // refuses framework-res, and an app's broadcast once made it try (and
+    // log the refusal) on every broadcast.
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        !text.contains("cannot parse /system/framework/framework-res.apk"),
+        "the system server parsed framework-res"
+    );
 
     supervisor.shutdown();
     drop(_inputd);

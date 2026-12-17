@@ -12,7 +12,10 @@ import com.android.internal.pm.pkg.component.AconfigFlags;
 import org.xmlpull.v1.XmlPullParser;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The permissions and permission groups of the platform package
@@ -20,8 +23,10 @@ import java.util.List;
  * package parser reads them (the legacy PackageParser the system server
  * uses refuses that manifest, {@link PlatformPackage}): name, label,
  * description, icon, group, protection level and flags, the background
- * permission and the request texts. An element behind a feature flag that
- * is off is left out, as {@code AconfigFlags.skipCurrentElement} decides.
+ * permission and the request texts. Also the platform's protected
+ * broadcasts ({@code <protected-broadcast>}), the actions only the system
+ * may send. An element behind a feature flag that is off is left out, as
+ * {@code AconfigFlags.skipCurrentElement} decides.
  */
 final class PlatformPermissions {
     private static final String TAG = "AndrunaPermissions";
@@ -30,6 +35,9 @@ final class PlatformPermissions {
 
     final List<PermissionRules.Declared<PermissionInfo>> permissions = new ArrayList<>();
     final List<PermissionRules.Declared<PermissionGroupInfo>> groups = new ArrayList<>();
+    /** The actions of framework-res's {@code <protected-broadcast>} elements. */
+    private final Set<String> mProtectedBroadcasts = new HashSet<>();
+    final Set<String> protectedBroadcasts = Collections.unmodifiableSet(mProtectedBroadcasts);
 
     private PlatformPermissions() {}
 
@@ -43,7 +51,8 @@ final class PlatformPermissions {
                 Slog.w(TAG, "cannot read the platform's permissions", e);
             }
             Slog.i(TAG, "platform: " + sRead.permissions.size() + " permissions, "
-                    + sRead.groups.size() + " groups");
+                    + sRead.groups.size() + " groups, " + sRead.protectedBroadcasts.size()
+                    + " protected broadcasts");
         }
         return sRead;
     }
@@ -153,6 +162,14 @@ final class PlatformPermissions {
         int type;
         while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
             if (type != XmlPullParser.START_TAG || p.getDepth() != 2) {
+                continue;
+            }
+            if ("protected-broadcast".equals(p.getName())) {
+                // As Android's parser: the name only, also behind a flag.
+                String action = skipped(p) ? null : p.getAttributeValue(ANDROID, "name");
+                if (action != null) {
+                    mProtectedBroadcasts.add(action.intern());
+                }
                 continue;
             }
             boolean permission = "permission".equals(p.getName());
