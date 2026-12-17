@@ -243,6 +243,99 @@ impl Job {
             let _ = TerminateJobObject(handle(&self.0), code);
         }
     }
+
+    /// A kill-on-close job whose processes together may commit at most
+    /// `bytes` of memory (`JOB_OBJECT_LIMIT_JOB_MEMORY`): Windows refuses
+    /// a commit past it, as it refuses one past the commit limit, so a
+    /// runaway process fails instead of growing the page file.
+    pub fn with_memory_limit(bytes: u64) -> io::Result<Self> {
+        use windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_JOB_MEMORY;
+        // SAFETY: an unnamed job; the handle is owned right after, and the
+        // info struct is a valid, fully initialized value.
+        unsafe {
+            let h = CreateJobObjectW(None, PCWSTR::null()).map_err(to_io)?;
+            let job = OwnedHandle::from_raw_handle(h.0);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.JobMemoryLimit = usize::try_from(bytes).unwrap_or(usize::MAX);
+            SetInformationJobObject(
+                handle(&job),
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const c_void,
+                std::mem::size_of_val(&info) as u32,
+            )
+            .map_err(to_io)?;
+            Ok(Self(job))
+        }
+    }
+
+    /// The most memory the job's processes committed together so far
+    /// (`PeakJobMemoryUsed`); `None` when Windows does not answer.
+    pub fn peak_memory(&self) -> Option<u64> {
+        use windows::Win32::System::JobObjects::QueryInformationJobObject;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // SAFETY: the job handle is valid; `info` is a writable structure
+        // of the size passed.
+        unsafe {
+            QueryInformationJobObject(
+                Some(handle(&self.0)),
+                JobObjectExtendedLimitInformation,
+                &mut info as *mut _ as *mut c_void,
+                std::mem::size_of_val(&info) as u32,
+                None,
+            )
+        }
+        .ok()?;
+        Some(info.PeakJobMemoryUsed as u64)
+    }
+}
+
+/// Free bytes on the volume of `path` that the current user may use
+/// (`GetDiskFreeSpaceExW`, which honors quotas). `path` need not exist:
+/// its nearest existing ancestor is asked.
+pub fn disk_free(path: &std::path::Path) -> io::Result<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let existing = path
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no existing ancestor"))?;
+    let w: Vec<u16> = {
+        use std::os::windows::ffi::OsStrExt as _;
+        existing.as_os_str().encode_wide().chain(Some(0)).collect()
+    };
+    let mut free = 0u64;
+    // SAFETY: `w` is NUL-terminated and outlives the call; `free` is a
+    // valid out location; the other outputs are not asked for.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free as *mut u64), None, None) }
+        .map_err(to_io)?;
+    Ok(free)
+}
+
+/// The PC's memory as Windows accounts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryStatus {
+    pub total_phys: u64,
+    pub avail_phys: u64,
+    /// What can still be committed before the commit limit (physical
+    /// memory and page file, as the page file is now).
+    pub avail_commit: u64,
+}
+
+/// [`MemoryStatus`] now (`GlobalMemoryStatusEx`).
+pub fn memory_status() -> Option<MemoryStatus> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `m` is a valid, writable structure with its length set.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+    Some(MemoryStatus {
+        total_phys: m.ullTotalPhys,
+        avail_phys: m.ullAvailPhys,
+        avail_commit: m.ullAvailPageFile,
+    })
 }
 
 /// Whether a named mutex exists in this session.

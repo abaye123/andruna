@@ -131,6 +131,25 @@ LicenseLangString TermsFile ${LANG_ENGLISH} "${__FILEDIR__}\lang\terms-en-US.txt
 ; texts the same.
 LicenseLangString TermsFile ${LANG_HEBREW} "${__FILEDIR__}\lang\terms-he-IL.rtf"
 
+; The unpacked size of each stage in MiB (build.ps1); 0 skips the files'
+; part of the free space check.
+!ifndef STAGE_X64_MB
+  !define STAGE_X64_MB 0
+!endif
+!ifndef STAGE_ARM64_MB
+  !define STAGE_ARM64_MB 0
+!endif
+; What preparing the runtime needs on the install drive after unpacking: the
+; boot image and the framework's extension written on the PC (64 and 256 MiB
+; at most) and the 1 GiB andruna-sysd keeps free while it writes them
+; (crates/andruna-sysd/src/runtime.rs, ADR 0220).
+!define RUNTIME_SPACE_MB 1344
+; andruna-sysd --prepare-runtime's exit codes for too little disk space and
+; too little memory (EXIT_NO_SPACE, EXIT_NO_MEMORY in
+; crates/andruna-sysd/src/lib.rs).
+!define PREPARE_NO_SPACE 5
+!define PREPARE_NO_MEMORY 6
+
 ; 1 with /UPDATE, /RESTART and /IFIDLE.
 Var Update
 Var Restart
@@ -270,6 +289,27 @@ FunctionEnd
 
 Section "Andruna"
   SetShellVarContext current
+  ; Enough free space for the files and the runtime, checked before anything
+  ; changes, so a full disk leaves the installed version as it is.
+  ${If} ${IsNativeARM64}
+    StrCpy $R0 ${STAGE_ARM64_MB}
+  ${Else}
+    StrCpy $R0 ${STAGE_X64_MB}
+  ${EndIf}
+  !ifdef RUNTIME
+    IntOp $R0 $R0 + ${RUNTIME_SPACE_MB}
+  !endif
+  ${GetRoot} "$INSTDIR" $R1
+  ClearErrors
+  ${DriveSpace} "$R1\" "/D=F /S=M" $R2
+  ${IfNot} ${Errors}
+  ${AndIf} $R2 < $R0
+    MessageBox MB_OK|MB_ICONSTOP "$(NotEnoughSpace)" /SD IDOK
+    !insertmacro Result "no-space"
+    SetErrorLevel 3
+    Call RestartManager
+    Quit
+  ${EndIf}
   ; Over an installed Andruna everything is unpacked next to it, and then the
   ; two folders change places. Until then the installed version stays whole
   ; and works, and nothing of it stays in the new one (a boot image written
@@ -390,11 +430,21 @@ Section "Andruna"
   !ifdef RUNTIME
     ; The andrunaRuntime capability on the install folder (ADR 0036) and the
     ; boot image, written on this PC (ADR 0043). If this fails, sysd does it
-    ; again in the background when it starts.
+    ; again in the background when it starts. andruna-sysd bounds the time,
+    ; memory and disk space it takes and logs each step to
+    ; %LOCALAPPDATA%\Andruna\logs\sysd.log (ADR 0220). Too little space or
+    ; memory is something the user can change, so it is said; an update
+    ; started by the manager does not stop to say it.
     DetailPrint "$(PreparingRuntime)"
     nsExec::Exec '"$INSTDIR\andruna-sysd.exe" --prepare-runtime'
     Pop $0
-    ${If} $0 != 0
+    ${If} $0 == ${PREPARE_NO_SPACE}
+    ${AndIf} $Update == 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(RuntimeNoSpace)" /SD IDOK
+    ${ElseIf} $0 == ${PREPARE_NO_MEMORY}
+    ${AndIf} $Update == 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(RuntimeNoMemory)" /SD IDOK
+    ${ElseIf} $0 != 0
       DetailPrint "$(PrepareRuntimeFailed)"
     ${EndIf}
   !endif
