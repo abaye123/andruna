@@ -220,7 +220,7 @@ pub fn protect_pieces(addr: u64, len: u64) -> Vec<Piece> {
         len,
         host_code: false,
     }];
-    if addr % PAGE != 0 || end <= addr {
+    if !addr.is_multiple_of(PAGE) || end <= addr {
         return whole;
     }
     let mut host = host_executable(addr, end);

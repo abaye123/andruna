@@ -578,10 +578,10 @@ fn write_stray_code(
             e,
             "[andruna-linker]   instruction {:?}, bytes {}",
             decoded.code(),
-            hex(insn)
+            hex_spaced(insn)
         );
         if at > 0 {
-            let _ = writeln!(e, "[andruna-linker]   bytes before it {}", hex(&w[..at]));
+            let _ = writeln!(e, "[andruna-linker]   bytes before it {}", hex_spaced(&w[..at]));
         }
         if let Some(site) = crate::rawsys::copied_site(w, at, read_bytes) {
             let _ = writeln!(
@@ -673,7 +673,7 @@ fn write_stray_code(
 
 /// Lowercase hexadecimal bytes separated by spaces.
 #[cfg(target_arch = "x86_64")]
-fn hex(b: &[u8]) -> String {
+fn hex_spaced(b: &[u8]) -> String {
     b.iter()
         .map(|x| format!("{x:02x}"))
         .collect::<Vec<_>>()

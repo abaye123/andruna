@@ -854,7 +854,7 @@ mod tests {
         );
         assert!(!c.summary.contains("Log.wtf"), "{}", c.summary);
         let r = o.report();
-        assert!(r.starts_with(&l[0]), "{r}");
+        assert!(r.starts_with(l[0]), "{r}");
         assert!(r.contains("guest abort (signal 6)"), "{r}");
     }
 
