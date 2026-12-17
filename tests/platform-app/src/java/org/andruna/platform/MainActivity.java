@@ -312,6 +312,21 @@ public class MainActivity extends Activity {
                     + launcher.activityInfo.name.substring(
                             launcher.activityInfo.name.lastIndexOf('.')));
         });
+        // A protected broadcast of the platform (framework-res's
+        // <protected-broadcast>) is refused to an app, as Android refuses
+        // it; an action of the app's own goes out.
+        step("protected", () -> {
+            String refused;
+            try {
+                sendBroadcast(new Intent(Intent.ACTION_BOOT_COMPLETED)
+                        .setPackage(getPackageName()));
+                refused = "no";
+            } catch (SecurityException e) {
+                refused = "yes";
+            }
+            sendBroadcast(new Intent(getPackageName() + ".PING").setPackage(getPackageName()));
+            report("protected boot refused " + refused + " own sent true");
+        });
         report("done");
     }
 

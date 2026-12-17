@@ -20,7 +20,6 @@ import android.util.Slog;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -224,7 +223,6 @@ public final class Broadcasts {
     private final Map<IBinder, Registered> mRegistered = new HashMap<>();
     /** The sticky intents kept (the battery's is not: it is read when asked). */
     private final List<Intent> mSticky = new ArrayList<>();
-    private volatile Set<String> mProtected;
     private final BroadcastQueues<ProcessRecord> mQueues =
             new BroadcastQueues<>(new Delivery(), FINISH_TIMEOUT_MS);
     /** The actions of the packages' manifest receivers; in memory until {@link #setIndexFile}. */
@@ -419,21 +417,14 @@ public final class Broadcasts {
         poke();
     }
 
-    /** The framework manifest's protected broadcast actions (empty until it is readable). */
-    private Set<String> protectedActions() {
-        Set<String> p = mProtected;
-        if (p != null) {
-            return p;
-        }
-        PackageParser.Package fw = mPackages.get(Packages.FRAMEWORK);
-        if (fw == null) {
-            // Not cached: framework-res may be readable later.
-            return Collections.emptySet();
-        }
-        p = fw.protectedBroadcasts != null ? new HashSet<>(fw.protectedBroadcasts)
-                : Collections.emptySet();
-        mProtected = p;
-        return p;
+    /**
+     * The framework manifest's protected broadcast actions, read from
+     * framework-res's manifest ({@link PlatformPermissions}): the legacy
+     * PackageParser refuses that manifest, so the platform package is never
+     * parsed (empty when framework-res cannot be read).
+     */
+    private static Set<String> protectedActions() {
+        return PlatformPermissions.get().protectedBroadcasts;
     }
 
     /**

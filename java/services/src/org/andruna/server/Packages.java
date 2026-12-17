@@ -243,17 +243,17 @@ public final class Packages {
         if (p != null) {
             return p;
         }
+        // The platform package is not parsed: the legacy PackageParser
+        // refuses framework-res's manifest (its permissions use protection
+        // levels it does not know), so PlatformPackage and
+        // PlatformPermissions describe it.
+        if (FRAMEWORK.equals(name) || mControl.pkg(name) == null) {
+            return null;
+        }
         // An app is parsed from its code directory, the base APK with every
         // installed split, as Android's package manager parses it: the
         // splits' names, paths and components are part of the package.
-        String apk;
-        if (FRAMEWORK.equals(name)) {
-            apk = FRAMEWORK_RES;
-        } else if (mControl.pkg(name) != null) {
-            apk = codeDir(name);
-        } else {
-            return null;
-        }
+        String apk = codeDir(name);
         try {
             p = new PackageParser().parsePackage(new File(apk), 0);
         } catch (PackageParser.PackageParserException e) {

@@ -368,6 +368,14 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     }
 
     @Override
+    public boolean isProtectedBroadcast(String actionName) {
+        // The platform's <protected-broadcast> actions, those the activity
+        // manager refuses from apps (Broadcasts.checkSender).
+        return actionName != null
+                && PlatformPermissions.get().protectedBroadcasts.contains(actionName);
+    }
+
+    @Override
     public android.content.pm.ParceledListSlice queryIntentServices(Intent intent,
             String resolvedType, long flags, int userId) {
         return new android.content.pm.ParceledListSlice<>(
