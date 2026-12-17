@@ -2228,7 +2228,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /** OpenGL ES 3.0: what ANGLE gives on Direct3D 11 (ADR 0029). */
-    private static final int GL_ES_VERSION = 0x00030000;
+    static final int GL_ES_VERSION = 0x00030000;
 
     /**
      * The device's input hardware and its OpenGL ES version, from the

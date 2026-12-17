@@ -9,7 +9,8 @@
 //! read-only file of the system), the permission metadata a permission
 //! screen shows (framework-res's and the app's own declarations), and a
 //! launch by package, which opens the app's MAIN/INFO activity first. And
-//! the system's libraries by path at `/system/lib64` (ADR 0219).
+//! the system's libraries by path at `/system/lib64` (ADR 0219), and the
+//! system's shared libraries and features as a store app reads them.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -176,6 +177,9 @@ fn media_apps_get_what_they_ask_at_start() {
         // A launch by package opens the MAIN/INFO activity first.
         "opened InfoActivity info true",
         "launch .InfoActivity info true launcher .MainActivity",
+        // The system's shared libraries and features, the OpenGL ES
+        // version as getDeviceConfigurationInfo gives it.
+        "system libraries [org.apache.http.legacy] webview true gles 30000 same true",
         // The boot class path is the system's: readable, not writable, so
         // ART loads it by path for an app of target 36.
         "bootpath /apex/com.android.art/javalib/core-oj.jar readable true writable false loader true",

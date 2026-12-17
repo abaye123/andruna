@@ -297,6 +297,26 @@ public class MainActivity extends Activity {
                     + launcher.activityInfo.name.substring(
                             launcher.activityInfo.name.lastIndexOf('.')));
         });
+        // What a store app sends about the device: the system's shared
+        // libraries (never null, as on Android) and its features, the
+        // OpenGL ES version among them.
+        step("system", () -> {
+            PackageManager pm = getPackageManager();
+            String[] libs = pm.getSystemSharedLibraryNames();
+            boolean webview = false;
+            int gles = -1;
+            for (android.content.pm.FeatureInfo f : pm.getSystemAvailableFeatures()) {
+                if (f.name == null) {
+                    gles = f.reqGlEsVersion;
+                } else if (f.name.equals(PackageManager.FEATURE_WEBVIEW)) {
+                    webview = true;
+                }
+            }
+            android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+            report("system libraries " + Arrays.toString(libs) + " webview " + webview
+                    + " gles " + Integer.toHexString(gles) + " same "
+                    + (gles == am.getDeviceConfigurationInfo().reqGlEsVersion));
+        });
         report("done");
     }
 

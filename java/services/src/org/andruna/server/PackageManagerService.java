@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.FeatureInfo;
 import android.content.pm.IPackageManager;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -17,7 +18,10 @@ import android.util.Slog;
 
 import org.andruna.server.gen.UnsupportedIPackageManager;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * {@code package}: package queries from the packages sysd announced, parsed
@@ -32,7 +36,9 @@ import java.util.List;
  * resolveIntent (explicit components, a package's launcher activity, and
  * the intents {@link UriHandoff} hands to Windows' handlers, which
  * queryIntentActivities lists too; ADR 0160),
- * hasSystemFeature (the features of {@link SystemFeatures}),
+ * hasSystemFeature and getSystemAvailableFeatures (the features of
+ * {@link SystemFeatures}), getSystemSharedLibraryNames and
+ * getSystemSharedLibraryNamesAndPaths ({@link SharedLibraries}),
  * getComponentEnabledSetting and setComponentEnabledSetting
  * ({@link ComponentStates}), queryIntentContentProviders,
  * queryIntentReceivers, checkSignatures, checkUidSignatures,
@@ -365,6 +371,36 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         // Only what Andruna backs (docs/spec/06-compatibility-policy.md,
         // rule 3): see SystemFeatures.
         return SystemFeatures.has(name, version);
+    }
+
+    /**
+     * The declared features and, as Android adds it, one without a name
+     * that carries the OpenGL ES version (getDeviceConfigurationInfo's).
+     */
+    @Override
+    public android.content.pm.ParceledListSlice<FeatureInfo> getSystemAvailableFeatures() {
+        List<FeatureInfo> out = new ArrayList<>(SystemFeatures.declared().values());
+        FeatureInfo gles = new FeatureInfo();
+        gles.reqGlEsVersion = ActivityTaskManagerService.GL_ES_VERSION;
+        out.add(gles);
+        return new android.content.pm.ParceledListSlice<>(out);
+    }
+
+    /**
+     * The built-in shared libraries ({@link SharedLibraries}). Android's
+     * answer is never null on a device: it always has some, and apps (store
+     * apps describing the device) use it without a check.
+     */
+    @Override
+    public String[] getSystemSharedLibraryNames() {
+        return new String[] {SharedLibraries.APACHE_HTTP};
+    }
+
+    @Override
+    public Map<String, String> getSystemSharedLibraryNamesAndPaths() {
+        Map<String, String> m = new HashMap<>();
+        m.put(SharedLibraries.APACHE_HTTP, SharedLibraries.APACHE_HTTP_JAR);
+        return m;
     }
 
     @Override
