@@ -171,6 +171,14 @@ checks that the install drive has room for the unpacked files
 (`STAGE_<ARCH>_MB`, written by `build.ps1`) and the runtime step; if not,
 it ends with 3 and reports `no-space` in `result.ini`.
 
+The installer logs each step with a timestamp and the free space on the
+install drive and the drive of `$TEMP` to
+`%LOCALAPPDATA%\Andruna\logs\installer.log` (one older copy,
+`installer.1.log`, past 256 KiB): start, space check, unpacking and its
+size, every external command with its exit code, the swap and the end.
+Only one installer runs at a time; a second one ends with 4 and reports
+`busy-installer` (ADR 0220).
+
 ## Slots for the Rust executables
 
 Each architecture's staging folder gets, next to the manager:

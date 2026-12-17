@@ -154,6 +154,10 @@ try {
     Assert ($null -eq (Get-Result)) 'writes no result without /UPDATE'
     Assert ((Get-ItemProperty "$Key\Uninstall").DisplayVersion -eq '0.1.0-alpha.1') 'registers the version'
     Assert (-not (Test-Path $started)) 'does not start the manager'
+    $installerLog = Join-Path $Work 'data\logs\installer.log'
+    $logText = if (Test-Path $installerLog) { Get-Content -Raw $installerLog } else { '' }
+    Assert ($logText -match 'start: ' -and $logText -match 'unpacked: ' -and $logText -match 'end: ok') 'logs its steps to installer.log'
+    Assert ($logText -match 'free=\d+ MB') 'logs the free space'
 
     Write-Host 'An update when nothing is open (silent)'
     Assert ((Invoke-Installer $two '/UPDATE /S /IFIDLE /LANG=1037') -eq 0) 'ends with 0'
@@ -193,6 +197,7 @@ try {
     Assert ((Invoke-Installer $huge '/UPDATE /S /RESTART') -eq 3) 'ends with 3'
     Assert ((Get-Versions) -eq '0.1.0-alpha.2') 'keeps the installed version as a whole'
     Assert ((Get-Result) -eq 'no-space') 'reports no-space'
+    Assert ((Get-Content -Raw $installerLog) -match 'end: not enough space') 'logs why it ended'
     Assert (Wait-File $started) 'starts the installed version again'
     Assert (-not (Test-Leftovers)) 'leaves no other folder'
     Remove-Item $started -ErrorAction SilentlyContinue

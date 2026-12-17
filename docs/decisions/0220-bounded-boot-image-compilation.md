@@ -76,3 +76,31 @@ runtime step; otherwise it says how much is needed and free, writes
   numbers are tuned from it (docs/plan/quality-debt.md).
 - A runtime build that fails three times in the background is not tried
   again until the next install or update.
+
+## Amendment (2026-12-18): the step was not reached; an installer log
+The user then sent `sysd.log` and `sysd.1.log` (2026-12-10 to
+2026-12-15). They hold no line from 2026-12-13, the day of the failed
+installation, and 0.1.0-alpha.3 was still installed afterwards. So the
+failed installation never ran `--prepare-runtime` and never started sysd:
+the disk filled before the two folders changed places, while the
+installer stopped Andruna or unpacked into `<install folder>.new`. The
+unpacked files are 500 to 640 MB, so unpacking them alone does not
+explain 30 GB, and no other step before the swap is known to write more.
+The cause is still open. The bounds above stay: the step they bound had
+the same unbounded paths.
+
+Decided in addition:
+- **Installer log.** The installer writes a timestamped line per step to
+  `%LOCALAPPDATA%\Andruna\logs\installer.log`: its start (path,
+  parameters, install folder, `$TEMP`), the space check, the removal of
+  leftovers, unpacking and its result (MB, files), each external command
+  with its exit code (`--stop-folder`, the PowerShell fallback,
+  `--may-update`, `--prepare-runtime`), the swap and how it ended. Every
+  line carries the free space on the install drive and on the drive of
+  `$TEMP`, so the next report shows where the space went. Each line is
+  opened, written and closed alone, so a crash or a full disk keeps the
+  lines before it. Past 256 KiB the log becomes `installer.1.log`.
+- **One installer at a time** (a `Local\AndrunaSetup` mutex). A second
+  one says so, reports `busy-installer` in `result.ini` and ends with 4;
+  before, two installers unpacked into the same folder and removed each
+  other's files.

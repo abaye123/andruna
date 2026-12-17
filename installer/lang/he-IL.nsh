@@ -11,6 +11,7 @@ LangString PreparingRuntime ${LANG_HEBREW} "מכינים את סביבת ההר�
 LangString PrepareRuntimeFailed ${LANG_HEBREW} "לא הצלחנו להכין עכשיו את סביבת ההרצה של Android. Andruna תכין אותה שוב כשהיא תופעל."
 ; $R0: MiB needed, $R1: the drive, $R2: MiB free.
 LangString NotEnoughSpace ${LANG_HEBREW} "אין מספיק מקום פנוי בכונן $R1 כדי להתקין את Andruna: צריך בערך $R0 MB, ופנויים $R2 MB. שום דבר לא שונה.$\r$\n$\r$\nפנו מקום בכונן והפעילו שוב את תוכנית ההתקנה."
+LangString InstallerRunning ${LANG_HEBREW} "תוכנית ההתקנה של Andruna כבר פועלת. המתינו שתסתיים, ואם צריך, הפעילו את זו שוב."
 LangString RuntimeNoSpace ${LANG_HEBREW} "${U+200F}Andruna הותקנה, אבל הדיסק מלא מדי כדי להכין את סביבת ההרצה של Android, ולכן אפליקציות יפעלו לאט.$\r$\n$\r$\nפנו בערך 2 GB בכונן ופתחו את Andruna: היא תכין את סביבת ההרצה שוב. הפרטים נמצאים בקובץ %LOCALAPPDATA%\Andruna\logs\sysd.log."
 LangString RuntimeNoMemory ${LANG_HEBREW} "${U+200F}Andruna הותקנה, אבל אין עכשיו מספיק זיכרון פנוי כדי להכין את סביבת ההרצה של Android, ולכן אפליקציות יפעלו לאט.$\r$\n$\r$\nסגרו כמה תוכניות ופתחו את Andruna: היא תכין את סביבת ההרצה שוב. הפרטים נמצאים בקובץ %LOCALAPPDATA%\Andruna\logs\sysd.log."
 LangString FilesInUse ${LANG_HEBREW} "חלק מהקבצים של Andruna נמצאים בשימוש, ולכן היא לא עודכנה. הגרסה הקיימת ממשיכה לפעול.$\r$\n$\r$\nסגרו את Andruna ואת האפליקציות שלה ונסו שוב."

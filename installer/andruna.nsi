@@ -157,6 +157,80 @@ Var IfIdle
 ; Where the files are unpacked: the install folder, or a folder next to it.
 Var Target
 
+; The installer's step log (ADR 0220): a timestamped line per step with the
+; free space on the install drive and on the drive of $TEMP, so a report
+; shows where an installation stopped. One line is opened, written and
+; closed at a time, so the lines before a crash or a full disk stay. Past
+; INSTALLER_LOG_MAX bytes the log becomes installer.1.log (one older copy).
+!define INSTALLER_LOG_DIR "${DATA_DIR}\logs"
+!define INSTALLER_LOG "${INSTALLER_LOG_DIR}\installer.log"
+!define INSTALLER_LOG_MAX 262144
+
+!macro Log TEXT
+  Push `${TEXT}`
+  Call WriteLog
+!macroend
+
+; Writes the text on the stack as one line. Keeps every register.
+Function WriteLog
+  Exch $R9
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $R7
+  Push $R8
+  ClearErrors
+  CreateDirectory "${INSTALLER_LOG_DIR}"
+  ; The size check: the log as it is now, from its end.
+  ClearErrors
+  FileOpen $R8 "${INSTALLER_LOG}" a
+  ${IfNot} ${Errors}
+    FileSeek $R8 0 END $R7
+    FileClose $R8
+    ${If} $R7 > ${INSTALLER_LOG_MAX}
+      Delete "${INSTALLER_LOG_DIR}\installer.1.log"
+      Rename "${INSTALLER_LOG}" "${INSTALLER_LOG_DIR}\installer.1.log"
+    ${EndIf}
+  ${EndIf}
+  ; Free MiB on the install drive ($R7) and on the drive of $TEMP ($R8).
+  ${GetRoot} "$INSTDIR" $0
+  ClearErrors
+  ${DriveSpace} "$0\" "/D=F /S=M" $R7
+  ${If} ${Errors}
+    StrCpy $R7 "?"
+  ${EndIf}
+  ${GetRoot} "$TEMP" $0
+  ClearErrors
+  ${DriveSpace} "$0\" "/D=F /S=M" $R8
+  ${If} ${Errors}
+    StrCpy $R8 "?"
+  ${EndIf}
+  StrCpy $6 "free=$R7 MB, temp-free=$R8 MB"
+  ${GetTime} "" "L" $0 $1 $2 $3 $4 $5 $R7
+  ClearErrors
+  FileOpen $R8 "${INSTALLER_LOG}" a
+  ${IfNot} ${Errors}
+    FileSeek $R8 0 END
+    FileWrite $R8 "$2-$1-$0 $4:$5:$R7 ${VERSION} [$6] $R9$\r$\n"
+    FileClose $R8
+  ${EndIf}
+  ClearErrors
+  Pop $R8
+  Pop $R7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+  Pop $R9
+FunctionEnd
+
 ; How the update ended, for the manager that started it (ADR 0193).
 !macro Result STATUS
   ${If} $Update == 1
@@ -188,6 +262,7 @@ Function RestartManager
 FunctionEnd
 
 Function .onInstSuccess
+  !insertmacro Log "end: ok"
   Call RestartManager
 FunctionEnd
 
@@ -195,6 +270,7 @@ FunctionEnd
 ; to the install folder are of no use any more; the installed version is as
 ; it was. result.ini still says "started", which the manager takes as failed.
 Function .onInstFailed
+  !insertmacro Log "end: failed (a file could not be written, or the user cancelled); removing $Target"
   ${If} $Target != ""
   ${AndIf} $Target != $INSTDIR
     SetOutPath "$TEMP"
@@ -217,6 +293,19 @@ Function .onInit
     ${EndIf}
   ${EndIf}
   !insertmacro Result "started"
+  !insertmacro Log "start: $EXEPATH, parameters [$R0], to $INSTDIR, temp $TEMP"
+
+  ; One installer at a time: two would unpack into the same folder and
+  ; remove each other's files.
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\AndrunaSetup") p .r1 ?e'
+  Pop $0
+  ${If} $0 == 183
+    !insertmacro Log "end: another installer runs"
+    MessageBox MB_OK|MB_ICONSTOP "$(InstallerRunning)" /SD IDOK
+    !insertmacro Result "busy-installer"
+    SetErrorLevel 4
+    Quit
+  ${EndIf}
 
   ${IfNot} ${AtLeastBuild} 22000
     MessageBox MB_OK|MB_ICONSTOP "$(NeedsWindows11)" /SD IDOK
@@ -258,10 +347,16 @@ FunctionEnd
   ${If} ${FileExists} "${SYSD}"
     nsExec::Exec '"${SYSD}" --stop-folder "$INSTDIR"'
     Pop $0
+    !ifndef __UNINSTALL__
+      !insertmacro Log "stop-folder by ${SYSD}: exit $0"
+    !endif
   ${EndIf}
   ${If} $0 != 0
     nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like \"$INSTDIR\*\" } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
     Pop $0
+    !ifndef __UNINSTALL__
+      !insertmacro Log "stop by PowerShell: exit $0"
+    !endif
   ${EndIf}
 !macroend
 
@@ -300,10 +395,12 @@ Section "Andruna"
     IntOp $R0 $R0 + ${RUNTIME_SPACE_MB}
   !endif
   ${GetRoot} "$INSTDIR" $R1
+  !insertmacro Log "space check: $R0 MB needed on $R1"
   ClearErrors
   ${DriveSpace} "$R1\" "/D=F /S=M" $R2
   ${IfNot} ${Errors}
   ${AndIf} $R2 < $R0
+    !insertmacro Log "end: not enough space ($R2 MB free)"
     MessageBox MB_OK|MB_ICONSTOP "$(NotEnoughSpace)" /SD IDOK
     !insertmacro Result "no-space"
     SetErrorLevel 3
@@ -319,6 +416,10 @@ Section "Andruna"
   StrCpy $Target "$INSTDIR"
   ${If} ${FileExists} "$INSTDIR\${UNINSTALLER}"
     StrCpy $Target "$INSTDIR.new"
+    ${If} ${FileExists} "$INSTDIR.new\*.*"
+    ${OrIf} ${FileExists} "$INSTDIR.old\*.*"
+      !insertmacro Log "removing what an earlier installation left"
+    ${EndIf}
     RMDir /r "$INSTDIR.new"
     RMDir /r "$INSTDIR.old"
   ${Else}
@@ -326,6 +427,7 @@ Section "Andruna"
     RMDir /r "$INSTDIR\art"
     RMDir /r "$INSTDIR\system"
   ${EndIf}
+  !insertmacro Log "unpacking into $Target"
   SetOutPath "$Target"
 
   ; Files of the matching architecture. Slots filled by build.ps1:
@@ -348,6 +450,8 @@ Section "Andruna"
   ${EndIf}
 
   WriteUninstaller "$Target\${UNINSTALLER}"
+  ${GetSize} "$Target" "/S=0M" $R3 $R4 $R5
+  !insertmacro Log "unpacked: $R3 MB, $R4 files"
 
   ; A folder that is a program's current one cannot be renamed.
   SetOutPath "$TEMP"
@@ -356,6 +460,7 @@ Section "Andruna"
       ; Something may have been opened while the files were unpacked: the
       ; installed manager looks (exit code 10), and the update waits again.
       ExecWait '"$INSTDIR\${MANAGER_EXE}" --may-update' $0
+      !insertmacro Log "may-update: exit $0"
       ${If} $0 == 10
         RMDir /r "$Target"
         !insertmacro Result "busy"
@@ -400,6 +505,7 @@ Section "Andruna"
       ${EndIf}
     ${EndIf}
     ${If} $1 >= 10
+      !insertmacro Log "swap failed: the folder is in use"
       ${If} $Update == 0
         MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(FilesInUse)" /SD IDCANCEL IDRETRY swap
       ${EndIf}
@@ -409,6 +515,7 @@ Section "Andruna"
       Call RestartManager
       Quit
     ${EndIf}
+    !insertmacro Log "swapped after $1 tries; removing the previous version"
     RMDir /r "$INSTDIR.old"
   ${EndIf}
   CreateShortcut "${SHORTCUT}" "$INSTDIR\${MANAGER_EXE}"
@@ -436,8 +543,10 @@ Section "Andruna"
     ; memory is something the user can change, so it is said; an update
     ; started by the manager does not stop to say it.
     DetailPrint "$(PreparingRuntime)"
+    !insertmacro Log "prepare-runtime"
     nsExec::Exec '"$INSTDIR\andruna-sysd.exe" --prepare-runtime'
     Pop $0
+    !insertmacro Log "prepare-runtime: exit $0"
     ${If} $0 == ${PREPARE_NO_SPACE}
     ${AndIf} $Update == 0
       MessageBox MB_OK|MB_ICONEXCLAMATION "$(RuntimeNoSpace)" /SD IDOK
