@@ -608,7 +608,7 @@ fn write_stray_code(
         let base = mbi.AllocationBase as u64;
         let _ = writeln!(
             e,
-            "[andruna-linker]   memory: allocation {base:#x} (pc at +{:#x}), region {:#x}+{:#x} \
+            "[andruna-linker]   code memory: allocation {base:#x} (pc at +{:#x}), region {:#x}+{:#x} \
              protect {:#x} type {:#x}",
             pc - base,
             mbi.BaseAddress as u64,
@@ -616,7 +616,7 @@ fn write_stray_code(
             mbi.Protect.0,
             mbi.Type.0
         );
-        if read_bytes(base, 4).as_deref() == Some(b"\x7fELF") {
+        if read_bytes(base, 4).as_deref() == Some(&b"\x7fELF"[..]) {
             let _ = writeln!(
                 e,
                 "[andruna-linker]   an ELF header starts the allocation: an object the app \
