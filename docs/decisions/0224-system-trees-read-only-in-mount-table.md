@@ -1,6 +1,6 @@
 # 0224 - The system's trees are read-only mounts for an app
 
-**Status:** proposed, 2026-12-18 (issue 103).
+**Status:** accepted, 2026-12-18, by the maintainer.
 
 ## Context
 Android mounts `/system`, `/system_ext`, `/product`, `/vendor` and the
