@@ -521,6 +521,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
+     * Starts {@code intent} for the user on behalf of the app {@code uid}
+     * ({@code packageName}), as its own start would resolve and check it:
+     * what a notification the system shows for the app opens (a finished
+     * download, ADR 0220). Android's start result.
+     */
+    int startForUser(int uid, String packageName, Intent intent, String resolvedType) {
+        Start s = new Start(Origin.USER, uid, packageName, uid, intent, resolvedType);
+        return start(List.of(s));
+    }
+
+    /**
      * The one entry for what the user opens from outside of Android (a link
      * in a browser): {@code intent} for the activity {@code target}, which
      * the caller chose and checked. True when its process runs; false when

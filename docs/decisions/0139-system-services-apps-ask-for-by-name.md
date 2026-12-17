@@ -53,7 +53,8 @@ as a device without the hardware where the PC lacks it:
   A); RoleManager and its AIDL are compiled into framework.jar.
 - `download`: the `downloads` provider records a request and fails it at
   once (`STATUS_FAILED`, `ERROR_UNKNOWN`), telling the app with
-  `ACTION_DOWNLOAD_COMPLETE`, as a download that fails.
+  `ACTION_DOWNLOAD_COMPLETE`, as a download that fails. Superseded by
+  [ADR 0220](0220-download-manager-through-sysd.md): sysd downloads.
 - `camera`: the camera AIDL is compiled in, so CameraManager answers an
   empty camera list (no camera service runs), as on a device without
   cameras.
@@ -67,7 +68,7 @@ as a device without the hardware where the PC lacks it:
   branches.
 - Not done, recorded in docs/plan/quality-debt.md: `media_metrics` (its
   AIDL is not in the pinned framework sources; the manager stays null,
-  which media libraries check), real downloads, printing through Windows,
+  which media libraries check), real downloads (done by ADR 0220), printing through Windows,
   Windows' assistive technology, sensors from Windows, the battery
   broadcast on change (the sticky intent is current when read).
 - Verified on the production path by

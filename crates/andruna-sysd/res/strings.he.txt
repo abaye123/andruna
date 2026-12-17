@@ -23,3 +23,9 @@ password_verify_fill = {app}: התחברות עם הסיסמה השמורה
 password_verify_show = הצגת הסיסמה השמורה
 password_verify_copy = העתקת הסיסמה השמורה
 password_not_saved = הסיסמה לא נשמרה: Andruna לא הצליחה לכתוב את הקובץ.
+# Notifications of downloads apps ask DownloadManager for (ADR 0220).
+download_untitled = <ללא שם>
+download_running = מוריד
+download_percent = {percent}%
+download_complete = ההורדה הושלמה
+download_failed = ההורדה נכשלה

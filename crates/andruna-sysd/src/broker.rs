@@ -91,6 +91,8 @@ pub struct Broker {
     passwords: Option<Arc<crate::passwords::PasswordService>>,
     /// Installs and uninstalls apps ask for (ADR 0211).
     installs: Option<Arc<crate::app_installs::AppInstalls>>,
+    /// Downloads apps ask DownloadManager for (ADR 0220).
+    downloads: Option<Arc<crate::downloads::Downloads>>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -193,6 +195,7 @@ impl Broker {
             accounts: None,
             passwords: None,
             installs: None,
+            downloads: None,
         }
     }
 
@@ -206,6 +209,12 @@ impl Broker {
     /// Serves installs and uninstalls apps ask for too (ADR 0211).
     pub fn with_installs(mut self, i: Arc<crate::app_installs::AppInstalls>) -> Self {
         self.installs = Some(i);
+        self
+    }
+
+    /// Serves the downloads of the `downloads` provider too (ADR 0220).
+    pub fn with_downloads(mut self, d: Arc<crate::downloads::Downloads>) -> Self {
+        self.downloads = Some(d);
         self
     }
 
@@ -314,6 +323,10 @@ impl Broker {
             | Call::InstallAbandon { caller, .. }
             | Call::Uninstall { caller, .. }
             | Call::InstallFailed { caller, .. } => caller,
+            Call::DownloadStart { caller, .. }
+            | Call::DownloadCancel { caller, .. }
+            | Call::DownloadOpen { caller, .. }
+            | Call::DownloadDelete { caller, .. } => caller,
         }
     }
 
@@ -594,6 +607,30 @@ impl Broker {
                 Some(i) => i.failed(&caller, status, &package),
                 None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
             },
+            // The caller is the app whose download it is, checked by the
+            // system server (its own rows); the files are in that app's
+            // places only.
+            Call::DownloadStart { caller, request } => match &self.downloads {
+                Some(d) => d.start(&caller, request),
+                None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
+            },
+            Call::DownloadCancel { caller, id } => match &self.downloads {
+                Some(d) => d.cancel(&caller, id),
+                None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
+            },
+            Call::DownloadOpen {
+                caller,
+                area,
+                path,
+                mode,
+            } => match &self.downloads {
+                Some(d) => handle(d.open(&caller, area, &path, &mode)),
+                None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
+            },
+            Call::DownloadDelete { caller, area, path } => match &self.downloads {
+                Some(d) => d.delete(&caller, area, &path),
+                None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
+            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),
@@ -646,6 +683,12 @@ impl Broker {
             passwords.set_changed_sink(Box::new(move || {
                 s6.send(0, &Message::Notice(Notice::PasswordsChanged));
             }));
+        }
+        if let Some(downloads) = &self.downloads {
+            let s8 = sender.clone();
+            downloads.set_sink(Some(Arc::new(move |event| {
+                s8.send(0, &Message::Notice(Notice::Download(event)));
+            })));
         }
         if let Some(watch) = &self.location_changes {
             let s4 = sender.clone();
@@ -712,6 +755,12 @@ impl Broker {
             }
             if let Some(s) = me.nsd.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 s.reset();
+            }
+            // The system server that asked is gone; the next one starts
+            // again what did not end.
+            if let Some(d) = &me.downloads {
+                d.set_sink(None);
+                d.reset();
             }
             info!("broker_closed");
         })

@@ -206,6 +206,8 @@ pub struct Supervisor {
     /// The saved passwords (ADR 0208), made on first use
     /// ([`Supervisor::passwords`]).
     passwords: std::sync::OnceLock<Arc<crate::passwords::PasswordService>>,
+    /// Downloads apps ask DownloadManager for (ADR 0220).
+    downloads: std::sync::OnceLock<Arc<crate::downloads::Downloads>>,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -408,6 +410,7 @@ impl Supervisor {
             google: std::sync::OnceLock::new(),
             hello: std::sync::OnceLock::new(),
             passwords: std::sync::OnceLock::new(),
+            downloads: std::sync::OnceLock::new(),
         })
     }
 
@@ -2003,6 +2006,28 @@ impl Supervisor {
         })
     }
 
+    /// The downloads of the `downloads` provider (ADR 0220): into the
+    /// apps' shared storage or the provider's cache in sysd's data, with
+    /// their notifications through the system server's presenter.
+    pub fn downloads(self: &Arc<Self>) -> &Arc<crate::downloads::Downloads> {
+        self.downloads.get_or_init(|| {
+            let layout = self.layout.clone();
+            let me = Arc::downgrade(self);
+            crate::downloads::Downloads::new(
+                Box::new(move |package| {
+                    crate::appcontainer::data_dir(&layout, package)
+                        .join(crate::documents::shared::DIR)
+                }),
+                self.layout.root.join("system").join("downloads"),
+                Box::new(move |change| {
+                    if let Some(server) = me.upgrade().and_then(|s| s.system_server()) {
+                        server.notification(change);
+                    }
+                }),
+            )
+        })
+    }
+
     /// The services of the broker channel to the system server.
     pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
         let me = Arc::downgrade(self);
@@ -2021,6 +2046,7 @@ impl Supervisor {
                 .with_passkeys(self.passkeys())
                 .with_hello(self.hello().clone())
                 .with_passwords(self.passwords().clone())
+                .with_downloads(self.downloads().clone())
                 .with_nsd_ledger(
                     self.layout
                         .root

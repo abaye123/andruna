@@ -7,9 +7,10 @@
 
 use andruna_ipc::account;
 use andruna_ipc::broker::{
-    Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, ErrorCode, Fix, Grant,
-    HelloState, LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, Secret,
-    decode_single, doc_flags, fix_source, hello, passkey,
+    Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, DownloadArea,
+    DownloadEvent, DownloadRequest, ErrorCode, Fix, Grant, HelloState, LocationAnswer,
+    LocationMode, Message, Notice, PickAction, Reply, Secret, decode_single, doc_flags, fix_source,
+    hello, passkey,
 };
 use andruna_ipc::passwords;
 
@@ -284,6 +285,63 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 status: 4,
                 package: "org.example.notes".into(),
             }),
+        ),
+        (
+            "call.download_start",
+            96,
+            Message::Call(Call::DownloadStart {
+                caller: c.clone(),
+                request: DownloadRequest {
+                    id: 12,
+                    url: "https://example.org/app.apk".into(),
+                    headers: vec!["Cookie: s=1".into(), "X-Token: \u{5d0}".into()],
+                    area: DownloadArea::Shared,
+                    path: "Download/app.apk".into(),
+                    title: "\u{5d0}\u{5e4}\u{5dc}\u{5d9}\u{5e7}\u{5e6}\u{5d9}\u{5d4}".into(),
+                    visibility: 1,
+                    mime_type: "application/vnd.android.package-archive".into(),
+                },
+            }),
+        ),
+        (
+            "call.download_cancel",
+            97,
+            Message::Call(Call::DownloadCancel {
+                caller: c.clone(),
+                id: 12,
+            }),
+        ),
+        (
+            "call.download_open",
+            98,
+            Message::Call(Call::DownloadOpen {
+                caller: c.clone(),
+                area: DownloadArea::Cache,
+                path: "app.apk".into(),
+                mode: "r".into(),
+            }),
+        ),
+        (
+            "call.download_delete",
+            99,
+            Message::Call(Call::DownloadDelete {
+                caller: c.clone(),
+                area: DownloadArea::Shared,
+                path: "Download/app.apk".into(),
+            }),
+        ),
+        (
+            "notice.download",
+            0,
+            Message::Notice(Notice::Download(DownloadEvent {
+                id: 12,
+                package: "com.example.notes".into(),
+                status: 404,
+                bytes: 0x1_0000_0001,
+                total: -1,
+                path: String::new(),
+                mime_type: "text/html".into(),
+            })),
         ),
         (
             "call.choose",

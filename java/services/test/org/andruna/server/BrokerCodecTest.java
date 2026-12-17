@@ -124,6 +124,26 @@ public final class BrokerCodecTest {
             if (name.equals("reply.chosen_none")) {
                 check(m.index == -1, name + ": fields");
             }
+            if (name.equals("call.download_start")) {
+                check(m.kind == BrokerCodec.DOWNLOAD_START && m.downloadId == 12
+                        && m.uri.equals("https://example.org/app.apk")
+                        && m.headers.size() == 2 && m.headers.get(1).equals("X-Token: \u05d0")
+                        && m.area == BrokerCodec.AREA_SHARED
+                        && m.path.equals("Download/app.apk") && m.title.length() == 8
+                        && m.visibility == 1
+                        && m.mimeType.equals("application/vnd.android.package-archive"),
+                        name + ": fields");
+            }
+            if (name.equals("call.download_open")) {
+                check(m.area == BrokerCodec.AREA_CACHE && m.path.equals("app.apk")
+                        && m.mode.equals("r"), name + ": fields");
+            }
+            if (name.equals("notice.download")) {
+                check(m.kind == BrokerCodec.DOWNLOAD_EVENT && m.downloadId == 12
+                        && m.name.equals("com.example.notes") && m.status == 404
+                        && m.bytes == 0x1_0000_0001L && m.total == -1 && m.path.isEmpty()
+                        && m.mimeType.equals("text/html"), name + ": fields");
+            }
             if (name.equals("call.install_write")) {
                 check(m.kind == BrokerCodec.INSTALL_WRITE && m.request == 0x12345678L
                         && m.name.equals("base.apk"), name + ": fields");

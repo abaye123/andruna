@@ -1,5 +1,6 @@
 package org.andruna.server;
 
+import android.Manifest;
 import android.app.ContentProviderHolder;
 import android.app.DownloadManager;
 import android.content.AttributionSource;
@@ -18,58 +19,111 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.ICancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.RemoteCallback;
+import android.os.UserHandle;
 import android.provider.Downloads;
+import android.util.Slog;
 
+import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
- * The download manager's provider ({@code downloads}, ADR 0139), which
- * DownloadManager writes requests to and queries. Andruna has no download
- * service yet: a request is recorded and fails at once, honestly, with
- * Android's "unknown error" status ({@code STATUS_FAILED},
- * {@code ERROR_UNKNOWN}), and the app is told with
- * {@code ACTION_DOWNLOAD_COMPLETE}, as when a download fails. Queries list
- * the caller's own requests (by uid); removing them deletes them. Files
- * are never opened (there is none). A real download through sysd into the
- * app's storage is recorded as quality debt.
+ * The download manager's provider ({@code downloads}, ADR 0139, ADR 0220):
+ * Android's DownloadProvider, which DownloadManager writes requests to
+ * and queries.
+ *
+ * <p>The rows are kept here, across runs ({@link DownloadRows}); sysd
+ * fetches each download outside the app (crates/andruna-sysd
+ * {@code downloads}), so it goes on when the app ends, and tells how it
+ * goes ({@code DOWNLOAD_EVENT}). As Android's provider:
+ * <ul>
+ * <li>{@code insert} (enqueue) needs {@code INTERNET}; the destination is
+ * the app's shared storage (a {@code file://} URI below its own app
+ * directories or a standard public directory; an app before Android 10
+ * may name any with {@code WRITE_EXTERNAL_STORAGE}) or, by default, the
+ * provider's own cache; {@code VISIBILITY_HIDDEN} needs
+ * {@code DOWNLOAD_WITHOUT_NOTIFICATION}. A download that wants an
+ * unmetered network (Wi-Fi only, or not metered) or no roaming waits,
+ * pending, until the PC's network is such.</li>
+ * <li>{@code query} answers the caller's own downloads with
+ * DownloadManager's selections and orders ({@link DownloadQuery}); the
+ * status, bytes, total, file and media type are sysd's; DownloadManager
+ * works out the reason and local URI from them.</li>
+ * <li>{@code delete} (remove) stops the download and deletes its file.</li>
+ * <li>{@code openFile} opens the finished (or partial) file for its app,
+ * or an app it was granted to; {@link #openFor} for the package
+ * installer.</li>
+ * <li>{@code ACTION_DOWNLOAD_COMPLETE} goes to the app when a download
+ * completed (succeeded or failed); a click on its notification (sysd's)
+ * opens a finished file, or sends {@code ACTION_NOTIFICATION_CLICKED}.</li>
+ * </ul>
+ * Downloads that did not end when the system server stopped start again
+ * from the beginning when it starts.
  */
 public final class DownloadsProvider extends ContentProviderNative implements SystemProvider {
+    private static final String TAG = "AndrunaDownloads";
     private static final String PACKAGE = "com.android.providers.downloads";
     static final String AUTHORITY = Downloads.Impl.AUTHORITY;
+    /** The tag of sysd's download notifications (crates/andruna-sysd downloads). */
+    static final String NOTIFICATION_TAG = "andruna.download";
+    /** Lets an app hide a download's notification (VISIBILITY_HIDDEN). */
+    static final String DOWNLOAD_WITHOUT_NOTIFICATION =
+            "android.permission.DOWNLOAD_WITHOUT_NOTIFICATION";
+    /** DownloadManager.Request.NETWORK_WIFI. */
+    private static final int NETWORK_WIFI = 2;
+    /** Environment.STANDARD_DIRECTORIES, the public directories a download may go to. */
+    private static final Set<String> PUBLIC_DIRS = Set.of("Music", "Podcasts", "Ringtones",
+            "Alarms", "Notifications", "Pictures", "Movies", "Download", "DCIM", "Documents",
+            "Audiobooks", "Recordings");
 
-    private final ContentProviderHolder mHolder;
-    private final Map<Long, Row> mRows = new LinkedHashMap<>();
-    private long mNextId = 1;
-    private volatile Consumer<Intent> mBroadcaster;
-
-    /** A request: its owner and what it asked. */
-    private static final class Row {
-        final long id;
-        final int uid;
-        final String packageName;
-        final ContentValues values;
-        final long time;
-
-        Row(long id, int uid, String packageName, ContentValues values) {
-            this.id = id;
-            this.uid = uid;
-            this.packageName = packageName;
-            this.values = values;
-            this.time = System.currentTimeMillis();
-        }
+    /** Starts an activity for the user on behalf of an app (a finished download's click). */
+    public interface Opener {
+        int open(int uid, String packageName, Intent intent, String resolvedType);
     }
 
-    public DownloadsProvider() {
+    private final ContentProviderHolder mHolder;
+    private final Control mControl;
+    private final ContentService mContent;
+    private final UriGrants mGrants;
+    private final Packages mPackages;
+    private final DownloadRows mRows;
+    /** The downloads handed to sysd in this run. */
+    private final Set<Long> mHanded = new HashSet<>();
+    /** Calls to sysd and its events, in order and off the Binder threads. */
+    private final ExecutorService mWork = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "AndrunaDownloads");
+        t.setDaemon(true);
+        return t;
+    });
+    private volatile Consumer<Intent> mBroadcaster;
+    private volatile Opener mOpener;
+    private Broker mNoticeSource;
+
+    public DownloadsProvider(Control control, ContentService content, UriGrants grants,
+            Packages packages, File rows) {
+        mControl = control;
+        mContent = content;
+        mGrants = grants;
+        mPackages = packages;
+        mRows = new DownloadRows(rows);
         ApplicationInfo ai = new ApplicationInfo();
         ai.packageName = PACKAGE;
         ai.uid = Process.SYSTEM_UID;
@@ -86,11 +140,18 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         mHolder = new ContentProviderHolder(pi);
         mHolder.provider = this;
         mHolder.noReleaseNeeded = true;
+        mWork.execute(this::resume);
+        control.addNetworkListener(n -> mWork.execute(this::startWaiting));
     }
 
     /** Where {@code ACTION_DOWNLOAD_COMPLETE} goes (the activity manager's broadcasts). */
     void setBroadcaster(Consumer<Intent> broadcaster) {
         mBroadcaster = broadcaster;
+    }
+
+    /** What opens a finished download for the user. */
+    void setOpener(Opener opener) {
+        mOpener = opener;
     }
 
     @Override
@@ -108,38 +169,6 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         return AUTHORITY;
     }
 
-    /** A column of a row, as DownloadManager's underlying columns name them. */
-    private static Object value(Row r, String column) {
-        switch (column) {
-            case DownloadManager.COLUMN_ID:
-                return r.id;
-            case DownloadManager.COLUMN_TITLE:
-                return r.values.getAsString(Downloads.Impl.COLUMN_TITLE);
-            case DownloadManager.COLUMN_DESCRIPTION:
-                return r.values.getAsString(Downloads.Impl.COLUMN_DESCRIPTION);
-            case DownloadManager.COLUMN_URI:
-                return r.values.getAsString(Downloads.Impl.COLUMN_URI);
-            case DownloadManager.COLUMN_MEDIA_TYPE:
-                return r.values.getAsString(Downloads.Impl.COLUMN_MIME_TYPE);
-            case DownloadManager.COLUMN_STATUS:
-                return Downloads.Impl.STATUS_UNKNOWN_ERROR;
-            case DownloadManager.COLUMN_TOTAL_SIZE_BYTES:
-                return -1L;
-            case DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR:
-                return 0L;
-            case DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP:
-                return r.time;
-            case DownloadManager.COLUMN_DESTINATION:
-                return r.values.getAsInteger(Downloads.Impl.COLUMN_DESTINATION);
-            case DownloadManager.COLUMN_FILE_NAME_HINT:
-                return r.values.getAsString(Downloads.Impl.COLUMN_FILE_NAME_HINT);
-            case DownloadManager.COLUMN_ALLOW_WRITE:
-                return 0;
-            default:
-                return null;
-        }
-    }
-
     private static long idOf(Uri uri) {
         try {
             return ContentUris.parseId(uri);
@@ -148,29 +177,269 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         }
     }
 
-    @Override
-    public Cursor query(AttributionSource as, Uri uri, String[] projection, Bundle queryArgs,
-            ICancellationSignal signal) {
-        String[] cols = projection != null && projection.length > 0 ? projection
-                : DownloadManager.UNDERLYING_COLUMNS;
-        MatrixCursor c = new MatrixCursor(cols);
-        int uid = Binder.getCallingUid();
-        long only = idOf(uri);
-        List<Row> rows;
-        synchronized (mRows) {
-            rows = new ArrayList<>(mRows.values());
+    private static Uri myUri(long id) {
+        return ContentUris.withAppendedId(Downloads.Impl.CONTENT_URI, id);
+    }
+
+    private static Uri allUri(long id) {
+        return ContentUris.withAppendedId(Downloads.Impl.ALL_DOWNLOADS_CONTENT_URI, id);
+    }
+
+    private static long now() {
+        return System.currentTimeMillis();
+    }
+
+    // --- sysd --------------------------------------------------------------------------
+
+    /** The channel, with this provider listening to its events; null without one. */
+    private Broker broker() {
+        Broker b = Broker.get(Broker.CALL_TIMEOUT_MS);
+        if (b != null) {
+            synchronized (this) {
+                if (mNoticeSource != b) {
+                    mNoticeSource = b;
+                    b.addNoticeListener(m -> {
+                        if (m.kind == BrokerCodec.DOWNLOAD_EVENT) {
+                            mWork.execute(() -> onEvent(m));
+                        }
+                    });
+                }
+            }
         }
-        for (Row r : rows) {
-            if (r.uid != uid || (only >= 0 && r.id != only)) {
+        return b;
+    }
+
+    private BrokerCodec.Message ask(BrokerCodec.Message call) throws IOException {
+        Broker b = broker();
+        if (b == null) {
+            throw new IOException("sysd's broker channel is not connected");
+        }
+        return b.call(call, Broker.CALL_TIMEOUT_MS);
+    }
+
+    private static BrokerCodec.Caller owner(DownloadRows.Row r) {
+        return new BrokerCodec.Caller(r.uid, r.packageName);
+    }
+
+    /** The path the app asked for, relative to its shared storage; null for the cache. */
+    private static String requested(DownloadRows.Row r) {
+        if (r.area != BrokerCodec.AREA_SHARED || r.hint == null) {
+            return null;
+        }
+        return MediaStoreProvider.sharedPath(Uri.parse(r.hint).getPath());
+    }
+
+    /** The first run's downloads that did not end start again from the beginning. */
+    private void resume() {
+        broker();
+        for (DownloadRows.Row r : mRows.all()) {
+            if (!DownloadRows.unfinished(r.status)) {
                 continue;
             }
-            Object[] v = new Object[cols.length];
-            for (int i = 0; i < cols.length; i++) {
-                v[i] = value(r, cols[i]);
+            String left;
+            synchronized (mRows) {
+                left = r.path;
+                r.status = DownloadRows.STATUS_PENDING;
+                r.currentBytes = 0;
+                r.path = null;
+                mRows.put(r);
             }
-            c.addRow(v);
+            if (left != null) {
+                deleteFile(r, r.area, left);
+            }
         }
-        return c;
+        startWaiting();
+    }
+
+    /** Whether the PC's network now is one {@code r} may use. */
+    private boolean networkAllows(DownloadRows.Row r) {
+        NetworkState n = NetworkCallbacks.systemDefault(mControl.networks());
+        if (n == null) {
+            return false;
+        }
+        boolean unmetered = !r.allowMetered || r.allowedNetworkTypes == NETWORK_WIFI;
+        return !(unmetered && n.metered) && !(!r.allowRoaming && n.roaming);
+    }
+
+    /** Hands each pending download the network allows to sysd. */
+    private void startWaiting() {
+        for (DownloadRows.Row r : mRows.all()) {
+            if (r.status != DownloadRows.STATUS_PENDING || mHanded.contains(r.id)
+                    || !networkAllows(r)) {
+                continue;
+            }
+            hand(r);
+        }
+    }
+
+    private void hand(DownloadRows.Row r) {
+        BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOWNLOAD_START, owner(r));
+        call.downloadId = r.id;
+        call.uri = r.uri;
+        call.headers = new ArrayList<>(r.headers);
+        call.area = r.area;
+        String path = requested(r);
+        call.path = path != null ? path : "";
+        call.title = r.title != null ? r.title : "";
+        call.visibility = r.visibility;
+        call.mimeType = r.appMimeType && r.mimeType != null ? r.mimeType : "";
+        try {
+            BrokerCodec.Message reply = ask(call);
+            if (reply.kind == BrokerCodec.DONE) {
+                mHanded.add(r.id);
+                return;
+            }
+            Slog.w(TAG, r.packageName + ": download " + r.id + " refused: " + reply.errorMessage);
+            finish(r, DownloadRows.STATUS_UNKNOWN_ERROR);
+        } catch (IOException | RuntimeException e) {
+            // No sysd now: the download waits for the next start.
+            Slog.w(TAG, r.packageName + ": download " + r.id + " not started: " + e);
+        }
+    }
+
+    private void finish(DownloadRows.Row r, int status) {
+        synchronized (mRows) {
+            if (mRows.get(r.id) != r) {
+                return;
+            }
+            r.status = status;
+            r.lastModified = now();
+            mRows.put(r);
+        }
+        changed(r.id);
+        completed(r);
+    }
+
+    /** {@code ACTION_DOWNLOAD_COMPLETE} to the app, as Android's DownloadInfo sends it. */
+    private void completed(DownloadRows.Row r) {
+        if (!DownloadRows.completed(r.status)) {
+            return;
+        }
+        Consumer<Intent> b = mBroadcaster;
+        if (b == null) {
+            return;
+        }
+        Intent done = new Intent(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        done.setPackage(r.packageName);
+        done.putExtra(DownloadManager.EXTRA_DOWNLOAD_ID, r.id);
+        b.accept(done);
+    }
+
+    private void onEvent(BrokerCodec.Message m) {
+        DownloadRows.Row r = mRows.get(m.downloadId);
+        if (r == null || !r.packageName.equals(m.name) || !mHanded.contains(r.id)) {
+            return;
+        }
+        boolean ended = m.status != DownloadRows.STATUS_RUNNING
+                && m.status != DownloadRows.STATUS_PENDING;
+        synchronized (mRows) {
+            boolean keep = ended || r.status != m.status
+                    || !java.util.Objects.equals(r.path, m.path.isEmpty() ? null : m.path);
+            r.status = m.status;
+            r.currentBytes = m.bytes;
+            r.totalBytes = m.total;
+            r.path = m.path.isEmpty() ? null : m.path;
+            if (!r.appMimeType && !m.mimeType.isEmpty()) {
+                r.mimeType = m.mimeType;
+            }
+            r.lastModified = now();
+            if (keep) {
+                mRows.put(r);
+            }
+        }
+        changed(r.id);
+        if (ended) {
+            mHanded.remove(r.id);
+            completed(r);
+        }
+    }
+
+    private void deleteFile(DownloadRows.Row r, int area, String path) {
+        BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOWNLOAD_DELETE, owner(r));
+        call.area = area;
+        call.path = path;
+        try {
+            ask(call);
+        } catch (IOException | RuntimeException e) {
+            Slog.w(TAG, "cannot delete " + path + ": " + e);
+        }
+    }
+
+    private void cancel(DownloadRows.Row r) {
+        BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOWNLOAD_CANCEL, owner(r));
+        call.downloadId = r.id;
+        try {
+            ask(call);
+        } catch (IOException | RuntimeException e) {
+            Slog.w(TAG, "cannot cancel download " + r.id + ": " + e);
+        }
+    }
+
+    /** Stops and forgets {@code rows}: their transfers, files and notifications. */
+    private void drop(List<DownloadRows.Row> rows) {
+        mWork.execute(() -> {
+            for (DownloadRows.Row r : rows) {
+                mHanded.remove(r.id);
+                cancel(r);
+                if (r.path != null) {
+                    deleteFile(r, r.area, r.path);
+                }
+            }
+        });
+    }
+
+    private void changed(long id) {
+        try {
+            mContent.notifyChange(new Uri[] {myUri(id), allUri(id)}, null, true, 0,
+                    UserHandle.USER_ALL, 0, PACKAGE);
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "notifyChange: " + e);
+        }
+    }
+
+    // --- the provider -------------------------------------------------------------------
+
+    private static boolean granted(String permission, int uid) {
+        return Permissions.check(permission, uid) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private int targetSdk(String pkg) {
+        try {
+            ApplicationInfo ai = mPackages.applicationInfo(pkg, 0);
+            return ai != null ? ai.targetSdkVersion : Build.VERSION.SDK_INT;
+        } catch (RuntimeException e) {
+            return Build.VERSION.SDK_INT;
+        }
+    }
+
+    /**
+     * Whether {@code pkg} may download to {@code rel} in its shared storage,
+     * as Android's DownloadProvider.checkFileUriDestination: its own app
+     * directories; a standard public directory; anywhere before Android 10
+     * with WRITE_EXTERNAL_STORAGE.
+     */
+    private boolean destinationAllowed(String pkg, int uid, String rel) {
+        String[] w = rel.split("/", -1);
+        for (String part : w) {
+            if (part.isEmpty() || part.equals(".") || part.equals("..")) {
+                return false;
+            }
+        }
+        if (w.length >= 4 && w[0].equalsIgnoreCase("Android")
+                && Set.of("data", "media", "obb").contains(w[1].toLowerCase(Locale.ROOT))) {
+            return w[2].equals(pkg);
+        }
+        if (w.length >= 2 && PUBLIC_DIRS.contains(w[0])) {
+            return true;
+        }
+        return targetSdk(pkg) < Build.VERSION_CODES.Q
+                && granted(Manifest.permission.WRITE_EXTERNAL_STORAGE, uid)
+                && !(w.length >= 1 && w[0].equalsIgnoreCase("Android"));
+    }
+
+    private static String defaultUserAgent() {
+        return "AndroidDownloadManager/" + Build.VERSION.RELEASE + " (Linux; U; Android "
+                + Build.VERSION.RELEASE + ")";
     }
 
     @Override
@@ -180,26 +449,111 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         if (pkg == null && as != null) {
             pkg = as.getPackageName();
         }
-        Row r;
-        synchronized (mRows) {
-            r = new Row(mNextId++, uid, pkg, new ContentValues(values));
-            mRows.put(r.id, r);
+        BrokerCodec.Caller caller = Broker.caller(mControl, pkg);
+        pkg = caller.packageName;
+        if (!granted(Manifest.permission.INTERNET, uid)) {
+            throw new SecurityException("Permission Denial: writing " + AUTHORITY + " uri " + uri
+                    + " from uid=" + uid + " requires " + Manifest.permission.INTERNET);
         }
-        Consumer<Intent> b = mBroadcaster;
-        if (b != null && pkg != null) {
-            Intent done = new Intent(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-            done.setPackage(pkg);
-            done.putExtra(DownloadManager.EXTRA_DOWNLOAD_ID, r.id);
-            b.accept(done);
+        String url = values.getAsString(Downloads.Impl.COLUMN_URI);
+        String scheme = url != null ? Uri.parse(url).getScheme() : null;
+        if (scheme == null || !(scheme.equalsIgnoreCase("http")
+                || scheme.equalsIgnoreCase("https"))) {
+            throw new IllegalArgumentException("Can only download HTTP/HTTPS URIs: " + url);
         }
-        return ContentUris.withAppendedId(Downloads.Impl.CONTENT_URI, r.id);
-    }
-
-    @Override
-    public Bundle call(AttributionSource as, String authority, String method, String arg,
-            Bundle extras) {
-        Missing.count(Binder.getCallingUid(), "downloads.call." + method);
-        return null;
+        Integer visibility = values.getAsInteger(Downloads.Impl.COLUMN_VISIBILITY);
+        int vis = visibility != null ? visibility
+                : DownloadManager.Request.VISIBILITY_VISIBLE;
+        if (vis == DownloadManager.Request.VISIBILITY_HIDDEN
+                && !granted(DOWNLOAD_WITHOUT_NOTIFICATION, uid)) {
+            throw new SecurityException("Invalid value for visibility: " + vis);
+        }
+        Integer destination = values.getAsInteger(Downloads.Impl.COLUMN_DESTINATION);
+        int dest = destination != null ? destination
+                : Downloads.Impl.DESTINATION_CACHE_PARTITION_PURGEABLE;
+        DownloadRows.Row r = mRows.create(uid, pkg);
+        r.uri = url;
+        r.destination = dest;
+        if (dest == Downloads.Impl.DESTINATION_FILE_URI) {
+            String hint = values.getAsString(Downloads.Impl.COLUMN_FILE_NAME_HINT);
+            Uri file = hint != null ? Uri.parse(hint) : null;
+            if (file == null || !"file".equals(file.getScheme()) || file.getPath() == null) {
+                throw new IllegalArgumentException("Not a file URI: " + hint);
+            }
+            String path = file.getPath();
+            String rel = MediaStoreProvider.sharedPath(path);
+            if (rel == null || rel.endsWith("/") || !destinationAllowed(pkg, uid, rel)) {
+                throw new SecurityException("Unsupported path " + path);
+            }
+            r.hint = hint;
+            r.area = BrokerCodec.AREA_SHARED;
+            r.sharedRoot = path.substring(0, path.length() - rel.length());
+        } else if (dest == Downloads.Impl.DESTINATION_CACHE_PARTITION_PURGEABLE) {
+            r.area = BrokerCodec.AREA_CACHE;
+        } else {
+            throw new SecurityException("Destination " + dest + " is not one an app may ask for");
+        }
+        TreeMap<Integer, String> headers = new TreeMap<>();
+        for (String k : values.keySet()) {
+            if (k.startsWith(Downloads.Impl.RequestHeaders.INSERT_KEY_PREFIX)) {
+                try {
+                    int i = Integer.parseInt(k.substring(
+                            Downloads.Impl.RequestHeaders.INSERT_KEY_PREFIX.length()));
+                    String h = values.getAsString(k);
+                    if (h == null || h.indexOf(':') <= 0 || h.indexOf('\n') >= 0
+                            || h.indexOf('\r') >= 0) {
+                        throw new IllegalArgumentException("Invalid HTTP header line: " + h);
+                    }
+                    headers.put(i, h);
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException("Invalid header key " + k);
+                }
+            }
+        }
+        r.headers.addAll(headers.values());
+        String cookie = values.getAsString(Downloads.Impl.COLUMN_COOKIE_DATA);
+        if (cookie != null) {
+            r.headers.add("Cookie: " + cookie);
+        }
+        String referer = values.getAsString(Downloads.Impl.COLUMN_REFERER);
+        if (referer != null) {
+            r.headers.add("Referer: " + referer);
+        }
+        String agent = values.getAsString(Downloads.Impl.COLUMN_USER_AGENT);
+        boolean hasAgent = false;
+        for (String h : r.headers) {
+            hasAgent |= h.regionMatches(true, 0, "User-Agent:", 0, 11);
+        }
+        if (!hasAgent) {
+            r.headers.add("User-Agent: " + (agent != null ? agent : defaultUserAgent()));
+        }
+        r.title = values.getAsString(Downloads.Impl.COLUMN_TITLE);
+        r.description = values.getAsString(Downloads.Impl.COLUMN_DESCRIPTION);
+        String mime = values.getAsString(Downloads.Impl.COLUMN_MIME_TYPE);
+        if (mime != null) {
+            r.mimeType = Intent.normalizeMimeType(mime);
+            r.appMimeType = true;
+        }
+        r.visibility = vis;
+        Integer types = values.getAsInteger(Downloads.Impl.COLUMN_ALLOWED_NETWORK_TYPES);
+        r.allowedNetworkTypes = types != null ? types : ~0;
+        Boolean roaming = values.getAsBoolean(Downloads.Impl.COLUMN_ALLOW_ROAMING);
+        r.allowRoaming = roaming == null || roaming;
+        Boolean metered = values.getAsBoolean(Downloads.Impl.COLUMN_ALLOW_METERED);
+        r.allowMetered = metered == null || metered;
+        Boolean visible = values.getAsBoolean(Downloads.Impl.COLUMN_IS_VISIBLE_IN_DOWNLOADS_UI);
+        r.visibleInDownloadsUi = visible == null || visible;
+        Integer scanned = values.getAsInteger(Downloads.Impl.COLUMN_MEDIA_SCANNED);
+        r.mediaScanned = scanned != null ? scanned : 0;
+        Integer flags = values.getAsInteger(Downloads.Impl.COLUMN_FLAGS);
+        r.flags = flags != null ? flags : 0;
+        r.status = DownloadRows.STATUS_PENDING;
+        r.lastModified = now();
+        mRows.put(r);
+        Slog.i(TAG, pkg + ": download " + r.id + " queued");
+        changed(r.id);
+        mWork.execute(this::startWaiting);
+        return myUri(r.id);
     }
 
     @Override
@@ -213,29 +567,102 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         return n;
     }
 
-    @Override
-    public int delete(AttributionSource as, Uri uri, Bundle extras) {
-        int uid = Binder.getCallingUid();
+    /**
+     * The rows {@code uid} may see at {@code uri}: its own, and for one
+     * download's address the one it was granted.
+     */
+    private List<DownloadRows.Row> visible(Uri uri, int uid, String pkg, Bundle args) {
         long only = idOf(uri);
-        int n = 0;
+        DownloadQuery.Selection s = args != null
+                ? DownloadQuery.parse(args.getString(ContentResolver.QUERY_ARG_SQL_SELECTION),
+                        args.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS))
+                : DownloadQuery.parse(null, null);
+        List<DownloadRows.Row> out = new ArrayList<>();
         synchronized (mRows) {
-            for (var it = mRows.values().iterator(); it.hasNext(); ) {
-                Row r = it.next();
-                if (r.uid == uid && (only < 0 || r.id == only)) {
-                    it.remove();
-                    n++;
+            for (DownloadRows.Row r : mRows.all()) {
+                if (only >= 0 && r.id != only) {
+                    continue;
+                }
+                boolean mine = r.uid == uid || uid < Process.FIRST_APPLICATION_UID
+                        || (only >= 0 && grantedTo(uri, uid, pkg, r,
+                                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                if (mine && s.matches(r::value)) {
+                    out.add(r);
                 }
             }
         }
-        return n;
+        return out;
+    }
+
+    /** Whether {@code uid} holds a grant of {@code r}'s app for {@code uri}. */
+    private boolean grantedTo(Uri uri, int uid, String pkg, DownloadRows.Row r, int flags) {
+        try {
+            return mGrants != null
+                    && mGrants.via(new BrokerCodec.Caller(uid, pkg), uri, flags).uid == r.uid;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    @Override
+    public Cursor query(AttributionSource as, Uri uri, String[] projection, Bundle queryArgs,
+            ICancellationSignal signal) {
+        String[] cols = projection != null && projection.length > 0 ? projection
+                : DownloadManager.UNDERLYING_COLUMNS;
+        int uid = Binder.getCallingUid();
+        List<DownloadRows.Row> rows = visible(uri, uid,
+                as != null ? as.getPackageName() : null, queryArgs);
+        Comparator<Function<String, Object>> order = DownloadQuery.order(queryArgs != null
+                ? queryArgs.getString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER) : null);
+        MatrixCursor c = new MatrixCursor(cols);
+        synchronized (mRows) {
+            rows.sort((a, b) -> order.compare(a::value, b::value));
+            for (DownloadRows.Row r : rows) {
+                Object[] v = new Object[cols.length];
+                for (int i = 0; i < cols.length; i++) {
+                    v[i] = r.value(cols[i]);
+                }
+                c.addRow(v);
+            }
+        }
+        return c;
+    }
+
+    @Override
+    public Bundle call(AttributionSource as, String authority, String method, String arg,
+            Bundle extras) {
+        Missing.count(Binder.getCallingUid(), "downloads.call." + method);
+        return null;
+    }
+
+    @Override
+    public int delete(AttributionSource as, Uri uri, Bundle extras) {
+        int uid = Binder.getCallingUid();
+        List<DownloadRows.Row> gone = new ArrayList<>();
+        synchronized (mRows) {
+            for (DownloadRows.Row r : visible(uri, uid, null, extras)) {
+                if (r.uid == uid && mRows.remove(r.id)) {
+                    gone.add(r);
+                }
+            }
+        }
+        if (!gone.isEmpty()) {
+            drop(gone);
+            for (DownloadRows.Row r : gone) {
+                changed(r.id);
+            }
+        }
+        return gone.size();
     }
 
     @Override
     public int update(AttributionSource as, Uri uri, ContentValues values, Bundle extras) {
-        // DownloadManager.remove marks rows deleted with an update.
-        if (values != null && Integer.valueOf(1).equals(values.getAsInteger(Downloads.Impl.COLUMN_DELETED))) {
+        // DownloadManager marks rows deleted with an update in some versions.
+        if (values != null && Integer.valueOf(1).equals(
+                values.getAsInteger(Downloads.Impl.COLUMN_DELETED))) {
             return delete(as, uri, extras);
         }
+        Missing.count(Binder.getCallingUid(), "downloads.update");
         return 0;
     }
 
@@ -251,13 +678,21 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
 
     @Override
     public String getType(AttributionSource as, Uri uri) {
-        return null;
+        long id = idOf(uri);
+        if (id < 0) {
+            return "vnd.android.cursor.dir/download";
+        }
+        DownloadRows.Row r = mRows.get(id);
+        if (r == null) {
+            return null;
+        }
+        return r.mimeType != null ? r.mimeType : "vnd.android.cursor.item/download";
     }
 
     @Override
     public void getTypeAsync(AttributionSource as, Uri uri, RemoteCallback callback) {
         Bundle b = new Bundle();
-        b.putString(ContentResolver.REMOTE_CALLBACK_RESULT, null);
+        b.putString(ContentResolver.REMOTE_CALLBACK_RESULT, getType(as, uri));
         callback.sendResult(b);
     }
 
@@ -268,26 +703,77 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
 
     @Override
     public String[] getStreamTypes(AttributionSource as, Uri uri, String mimeTypeFilter) {
-        return null;
+        String t = getType(as, uri);
+        if (t == null || t.startsWith("vnd.android.cursor.")) {
+            return null;
+        }
+        return mimeTypeFilter == null
+                || android.content.ClipDescription.compareMimeTypes(t, mimeTypeFilter)
+                ? new String[] {t} : null;
+    }
+
+    /** Opens the file of {@code r} for reading, as its own app. */
+    private ParcelFileDescriptor open(DownloadRows.Row r) throws FileNotFoundException {
+        String path;
+        int area;
+        synchronized (mRows) {
+            path = r.path;
+            area = r.area;
+        }
+        if (path == null) {
+            throw new FileNotFoundException("download " + r.id + " has no file yet");
+        }
+        BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOWNLOAD_OPEN, owner(r));
+        call.area = area;
+        call.path = path;
+        call.mode = "r";
+        try {
+            BrokerCodec.Message reply = ask(call);
+            if (reply.kind != BrokerCodec.HANDLE) {
+                throw new FileNotFoundException("sysd gave no file for download " + r.id
+                        + ": " + reply.errorMessage);
+            }
+            return Broker.adopt(reply, "r");
+        } catch (FileNotFoundException e) {
+            throw e;
+        } catch (IOException e) {
+            FileNotFoundException f = new FileNotFoundException(e.getMessage());
+            f.initCause(e);
+            throw f;
+        }
     }
 
     @Override
     public ParcelFileDescriptor openFile(AttributionSource as, Uri uri, String mode,
             ICancellationSignal signal) throws FileNotFoundException {
-        throw new FileNotFoundException("download " + uri + " has no file");
+        int uid = Binder.getCallingUid();
+        DownloadRows.Row r = mRows.get(idOf(uri));
+        if (r == null) {
+            throw new FileNotFoundException("no download " + uri);
+        }
+        if (r.uid != uid && uid >= Process.FIRST_APPLICATION_UID && !grantedTo(uri, uid,
+                as != null ? as.getPackageName() : null, r,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
+            throw new SecurityException("uid " + uid + " has no access to " + uri);
+        }
+        if (!"r".equals(mode)) {
+            throw new SecurityException("downloads are opened for reading only: " + mode);
+        }
+        return open(r);
     }
 
     @Override
     public AssetFileDescriptor openAssetFile(AttributionSource as, Uri uri, String mode,
             ICancellationSignal signal) throws FileNotFoundException {
-        throw new FileNotFoundException("download " + uri + " has no file");
+        ParcelFileDescriptor pfd = openFile(as, uri, mode, signal);
+        return new AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH);
     }
 
     @Override
     public AssetFileDescriptor openTypedAssetFile(AttributionSource as, Uri uri,
             String mimeTypeFilter, Bundle opts, ICancellationSignal signal)
             throws FileNotFoundException {
-        throw new FileNotFoundException("download " + uri + " has no file");
+        return openAssetFile(as, uri, "r", signal);
     }
 
     @Override
@@ -296,21 +782,74 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
                 : PackageManager.PERMISSION_DENIED;
     }
 
-    /** No download has a file (see the class documentation). */
+    /** The download's file for the package installer; the caller's access was checked. */
     @Override
     public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri)
             throws FileNotFoundException {
-        throw new FileNotFoundException("download " + uri + " has no file");
+        DownloadRows.Row r = mRows.get(idOf(uri));
+        if (r == null) {
+            throw new FileNotFoundException("no download " + uri);
+        }
+        return open(r);
     }
 
-    /** An app has its own requests. */
+    /** An app has its own downloads. */
     @Override
     public boolean holds(Uri uri, int uid, int modeFlags) {
-        long id = idOf(uri);
-        synchronized (mRows) {
-            Row r = id >= 0 ? mRows.get(id) : null;
-            return r != null && r.uid == uid;
+        DownloadRows.Row r = mRows.get(idOf(uri));
+        return r != null && r.uid == uid;
+    }
+
+    // --- notifications and packages --------------------------------------------------
+
+    /**
+     * The user clicked the notification sysd shows for download {@code id}
+     * of {@code pkg}: a finished download is opened, as Android's
+     * DownloadReceiver opens it; for one that runs or failed the app gets
+     * {@code ACTION_NOTIFICATION_CLICKED}.
+     */
+    void notificationClicked(String pkg, int id) {
+        mWork.execute(() -> {
+            DownloadRows.Row r = mRows.get(id);
+            if (r == null || !r.packageName.equals(pkg)) {
+                Slog.i(TAG, pkg + ": click on download " + id + ", which is not known");
+                return;
+            }
+            Opener o = mOpener;
+            if (r.status == DownloadRows.STATUS_SUCCESS && o != null) {
+                Intent view = new Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(allUri(r.id), r.mimeType)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                int result;
+                try {
+                    result = o.open(r.uid, r.packageName, view, r.mimeType);
+                } catch (RuntimeException e) {
+                    result = -1;
+                    Slog.w(TAG, "cannot open download " + r.id + ": " + e);
+                }
+                Slog.i(TAG, pkg + ": download " + r.id + " opened (" + result + ")");
+                return;
+            }
+            Consumer<Intent> b = mBroadcaster;
+            if (b != null) {
+                Intent clicked = new Intent(DownloadManager.ACTION_NOTIFICATION_CLICKED);
+                clicked.setPackage(r.packageName);
+                clicked.putExtra(DownloadManager.EXTRA_NOTIFICATION_CLICK_DOWNLOAD_IDS,
+                        new long[] {r.id});
+                b.accept(clicked);
+            }
+        });
+    }
+
+    /** A package listener: {@code pkg} was removed or its data cleared, its downloads with it. */
+    Map<String, Integer> forgetPackage(String pkg) {
+        List<DownloadRows.Row> gone = mRows.forget(pkg);
+        if (gone.isEmpty()) {
+            return Map.of();
         }
+        drop(gone);
+        return Map.of("downloads", gone.size());
     }
 
     @Override

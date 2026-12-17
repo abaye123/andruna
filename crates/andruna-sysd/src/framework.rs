@@ -2019,7 +2019,10 @@ impl SystemServer {
         }
     }
 
-    fn notification(&self, change: crate::notifications::Change) {
+    /// Shows or removes a notification through the system server's
+    /// presenter: the app's own, and those sysd shows for it (its
+    /// downloads, ADR 0220).
+    pub(crate) fn notification(&self, change: crate::notifications::Change) {
         if let Some(h) = self
             .on_notification
             .lock()

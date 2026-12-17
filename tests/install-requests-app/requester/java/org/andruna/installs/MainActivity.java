@@ -140,6 +140,8 @@ public class MainActivity extends Activity {
                 break;
             }
             case 6: {
+                // Nothing listens at the address: the download fails (or
+                // has not started yet), so it has no file to install.
                 long id = getSystemService(DownloadManager.class).enqueue(
                         new DownloadManager.Request(
                                 Uri.parse("http://127.0.0.1:9/target-3.apk")));

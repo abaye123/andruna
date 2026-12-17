@@ -512,8 +512,8 @@ fn with_inputd(r: &[String]) {
         // No media.metrics service: the manager stays null, which media
         // libraries check for.
         "media_metrics null",
-        // STATUS_FAILED, ERROR_UNKNOWN.
-        "download enqueued=true status=16/1000",
+        // The download is the app's until it removes it (ADR 0220).
+        "download enqueued=true known=true removed=1 left=0",
         // The default route only.
         "media_router routes=1",
         "role home_available=false browser_held=false",

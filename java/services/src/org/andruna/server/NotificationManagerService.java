@@ -227,8 +227,20 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
      * {@code FLAG_AUTO_CANCEL} it goes. One without a content intent, or
      * posted before this system server started, opens its app.
      */
+    /** Clicks on the notifications sysd shows for apps' downloads (ADR 0220). */
+    private volatile java.util.function.BiConsumer<String, Integer> mDownloadClicks;
+
+    void setDownloadClicks(java.util.function.BiConsumer<String, Integer> clicks) {
+        mDownloadClicks = clicks;
+    }
+
     @Override
     public void clicked(String pkg, int id, String tag) {
+        java.util.function.BiConsumer<String, Integer> downloads = mDownloadClicks;
+        if (DownloadsProvider.NOTIFICATION_TAG.equals(tag) && downloads != null) {
+            downloads.accept(pkg, id);
+            return;
+        }
         StatusBarNotification sbn;
         synchronized (this) {
             NotificationState.App app = app(pkg);

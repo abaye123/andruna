@@ -168,6 +168,30 @@ public final class BrokerCodec {
      */
     public static final int INSTALL_FAILED = 0x0336;
     /**
+     * Starts the caller's download (ADR 0220): {@link Message#downloadId},
+     * {@link Message#uri} the URL, {@link Message#headers}, {@link Message#area},
+     * {@link Message#path} (relative to the area; empty for the cache, which
+     * sysd names), {@link Message#title}, {@link Message#visibility},
+     * {@link Message#mimeType} (the app's, or ""). DONE once queued.
+     */
+    public static final int DOWNLOAD_START = 0x0337;
+    /** Stops the caller's download {@link Message#downloadId}: DONE. */
+    public static final int DOWNLOAD_CANCEL = 0x0338;
+    /** Opens a downloaded file ({@link Message#area}, {@link Message#path}, {@link Message#mode}): HANDLE. */
+    public static final int DOWNLOAD_OPEN = 0x0339;
+    /** Deletes a downloaded file ({@link Message#area}, {@link Message#path}): DONE. */
+    public static final int DOWNLOAD_DELETE = 0x033A;
+    /**
+     * A download changed (ADR 0220): {@link Message#downloadId}, {@link Message#name}
+     * the app, {@link Message#status} (Downloads.Impl's), {@link Message#bytes},
+     * {@link Message#total} (-1 unknown), {@link Message#path}, {@link Message#mimeType}.
+     */
+    public static final int DOWNLOAD_EVENT = 0x03CF;
+    /** {@link Message#area}: the caller's shared storage. */
+    public static final int AREA_SHARED = 0;
+    /** {@link Message#area}: the download provider's own cache. */
+    public static final int AREA_CACHE = 1;
+    /**
      * How an install or uninstall ended: {@link Message#status} (Android's legacy
      * INSTALL_ or DELETE_ code), {@link Message#name} the package,
      * {@link Message#message}.
@@ -394,6 +418,15 @@ public final class BrokerCodec {
         // INSTALL_RESULT.
         public int status;
         public String message;
+        // DOWNLOAD_START, DOWNLOAD_CANCEL, DOWNLOAD_OPEN, DOWNLOAD_DELETE, DOWNLOAD_EVENT.
+        public long downloadId;
+        public List<String> headers;
+        public int area;
+        public String path;
+        public String title;
+        public int visibility;
+        public long bytes;
+        public long total;
         // Notices.
         public List<Caller> callers;
     }
@@ -548,6 +581,14 @@ public final class BrokerCodec {
             case UNINSTALL -> w.caller(m.caller).str(m.name);
             case INSTALL_FAILED -> w.caller(m.caller).u32(m.status & 0xFFFFFFFFL).str(m.name);
             case INSTALL_RESULT -> w.u32(m.status & 0xFFFFFFFFL).str(m.name).str(m.message);
+            case DOWNLOAD_START -> w.caller(m.caller).u64(m.downloadId).str(m.uri)
+                    .strs(m.headers).u8(m.area).str(m.path).str(m.title).u8(m.visibility)
+                    .str(m.mimeType);
+            case DOWNLOAD_CANCEL -> w.caller(m.caller).u64(m.downloadId);
+            case DOWNLOAD_OPEN -> w.caller(m.caller).u8(m.area).str(m.path).str(m.mode);
+            case DOWNLOAD_DELETE -> w.caller(m.caller).u8(m.area).str(m.path);
+            case DOWNLOAD_EVENT -> w.u64(m.downloadId).str(m.name).u16(m.status).u64(m.bytes)
+                    .u64(m.total).str(m.path).str(m.mimeType);
             case CHOOSE -> {
                 w.caller(m.caller).str(m.name).str(m.mode).u32(m.targets.size());
                 for (ChooseTarget t : m.targets) {
@@ -873,6 +914,41 @@ public final class BrokerCodec {
                 m.status = (int) r.u32();
                 m.name = r.str();
                 m.message = r.str();
+            }
+            case DOWNLOAD_START -> {
+                m.caller = r.caller();
+                m.downloadId = r.u64();
+                m.uri = r.str();
+                m.headers = r.strs();
+                m.area = r.u8();
+                m.path = r.str();
+                m.title = r.str();
+                m.visibility = r.u8();
+                m.mimeType = r.str();
+            }
+            case DOWNLOAD_CANCEL -> {
+                m.caller = r.caller();
+                m.downloadId = r.u64();
+            }
+            case DOWNLOAD_OPEN -> {
+                m.caller = r.caller();
+                m.area = r.u8();
+                m.path = r.str();
+                m.mode = r.str();
+            }
+            case DOWNLOAD_DELETE -> {
+                m.caller = r.caller();
+                m.area = r.u8();
+                m.path = r.str();
+            }
+            case DOWNLOAD_EVENT -> {
+                m.downloadId = r.u64();
+                m.name = r.str();
+                m.status = r.u16();
+                m.bytes = r.u64();
+                m.total = r.u64();
+                m.path = r.str();
+                m.mimeType = r.str();
             }
             case CHOOSE -> {
                 m.caller = r.caller();

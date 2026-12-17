@@ -1286,10 +1286,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   dialog. Not yet: `MODE_INHERIT_EXISTING` (an app's split update without
   its base fails with `INSTALL_FAILED_INVALID_APK`), `openWrite` from an
   offset other than 0 and `write` from one (IllegalArgumentException),
-  multi-package and staged sessions and `transfer`, an APK at the address
-  of a download (no download has a file yet, ADR 0139: the app gets
-  `INSTALL_FAILED_INVALID_APK` and the user is told; the media store and
-  the documents of the file picker work), `file://` addresses of apps
+  multi-package and staged sessions and `transfer`, `file://` addresses of apps
   below API 24 (refused), sessions
   across a restart of the system server (sysd deletes their files at its
   start), the session size limit checked at commit rather than while
@@ -1466,9 +1463,29 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   libstats_jni.so does for statsd. Proper: the module's JNI on
   libmediametrics when that service exists. (fix/framework-stubs)
 
+- **DownloadManager, first stage** (ADR 0220) - sysd downloads with
+  WinHTTP, but: no retry or back-off (a 500 or 503 is final, a lost
+  connection fails the download with `ERROR_HTTP_DATA_ERROR` instead of
+  waiting and retrying); a download that did not end when the system
+  server stopped starts again from byte 0 (no `Range` resume, no
+  ETag check); a running download is not paused when the PC's network
+  becomes metered or roaming (only pending ones wait); no network
+  security config check (cleartext is allowed for every app); the
+  extension of a name taken from the URL or `Content-Disposition` is not
+  reconciled with the media type; the destinations an app may not name
+  in Android 10 and later (`DESTINATION_EXTERNAL`, the system cache) are
+  refused rather than mapped; stopping a stalled read takes up to the
+  20 s receive timeout; `addCompletedDownload`, the Downloads UI, media
+  scanning (`allowScanningByMediaScanner`), `setRequiresCharging` /
+  `setRequiresDeviceIdle` (ignored: a PC is always on power for this),
+  and `COLUMN_LOCAL_FILENAME` for apps that target below Android 7 (null)
+  are not done. Proper: Android's DownloadThread semantics: retry with
+  back-off and `Retry-After`, resume with `If-Match` and `Range`, pause on
+  network changes, the app's network security config. (java/services
+  DownloadsProvider.java, crates/andruna-sysd/src/downloads, fix/download-manager)
+
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
-  (no media.metrics service runs); downloads fail at
-  once instead of downloading through sysd; no printing through Windows;
+  (no media.metrics service runs); no printing through Windows;
   Windows' assistive technology is not bridged to accessibility;
   `ACTION_BATTERY_CHANGED` is current when read but
   not sent on changes; a change of an app's own locales reaches a process
@@ -1476,7 +1493,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process; an activity that handles `locale` gets the new resources but
   its `onConfigurationChanged` was not seen to run in the services test
   (the change was sent as an activity configuration change; the cause in
-  the client is not found yet). Proper: a download service in sysd,
+  the client is not found yet). Proper: a
   Windows print bridge, the battery broadcast on sysd's power
   line, the process configuration sent to every process of the package,
   the handled locale change reaching `onConfigurationChanged` (then
