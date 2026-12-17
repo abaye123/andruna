@@ -106,6 +106,31 @@ pub struct Region {
     pub kind: PAGE_TYPE,
 }
 
+/// Copies `buf.len()` bytes of this process's memory at `addr` into `buf`
+/// through the kernel, as Linux's `access_remote_vm` does for `/proc`
+/// files; false when any of it is not readable (nothing is faulted).
+pub fn read_own(addr: usize, buf: &mut [u8]) -> bool {
+    use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    if buf.is_empty() {
+        return true;
+    }
+    // SAFETY: writes at most `buf.len()` bytes into `buf`; the kernel
+    // validates the source range and fails the call when it is not
+    // readable.
+    addr != 0
+        && unsafe {
+            ReadProcessMemory(
+                GetCurrentProcess(),
+                addr as *const c_void,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                None,
+            )
+        }
+        .is_ok()
+}
+
 /// `VirtualQuery`, or `None` for an address outside the user address space.
 pub fn query(addr: usize) -> Option<Region> {
     let mut info = MEMORY_BASIC_INFORMATION::default();

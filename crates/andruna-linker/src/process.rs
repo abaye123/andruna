@@ -52,6 +52,9 @@ pub struct Startup {
     pub argc: i32,
     pub argv: u64,
     pub envp: u64,
+    /// Where `argv`'s and the environment's strings lie, for
+    /// `/proc/self/cmdline` (andruna-lx).
+    pub strings: andruna_lx::process::ArgArea,
 }
 
 impl Startup {
@@ -164,6 +167,8 @@ fn build_block(top: u64, args: &[String], env: &[String], hwcap: (u64, u64)) -> 
         strings.extend_from_slice(s.as_bytes());
         strings.push(0);
     }
+    let args_len: u64 = args.iter().map(|a| a.len() as u64 + 1).sum();
+    let all_len = strings.len() as u64;
     let platform_off = strings.len() as u64;
     strings.extend_from_slice(if cfg!(target_arch = "x86_64") {
         b"x86_64\0"
@@ -231,6 +236,11 @@ fn build_block(top: u64, args: &[String], env: &[String], hwcap: (u64, u64)) -> 
         argc: args.len() as i32,
         argv: block + 8,
         envp: block + envp_index as u64 * 8,
+        strings: andruna_lx::process::ArgArea {
+            start: str_base,
+            arg_end: str_base + args_len,
+            env_end: str_base + all_len,
+        },
     }
 }
 
@@ -300,6 +310,9 @@ fn start(ctx: MainCtx) -> Result<std::convert::Infallible> {
     });
     let (argc, argv, envp) = (s.argc, s.argv, s.envp);
     let block = s.block;
+    // /proc/self/cmdline reads these strings as they are now: Android's
+    // Process.setArgV0 rewrites them with the process's name.
+    andruna_lx::process::set_arg_area(s.strings);
     // `startstack` of /proc/self/stat (bionic finds the main stack by it)
     // and RLIMIT_STACK (andruna-lx).
     andruna_lx::process::set_main_stack(block, MAIN_STACK);

@@ -130,6 +130,29 @@ public class FrameworkBasics {
         check("Process.myPid", pid > 0, pid);
         android.os.Process.setArgV0("FrameworkBasics");
         check("Process.setArgV0", true, "no exception");
+        // As on Linux, /proc/self/cmdline is the argument block as it is
+        // now: the new name, then the rest of the block cleared. Apps find
+        // their process's name there (issue 97).
+        for (String path : new String[] {"/proc/self/cmdline", "/proc/" + pid + "/cmdline"}) {
+            String cmdline = null;
+            boolean cleared = false;
+            try {
+                byte[] b = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path));
+                int nul = 0;
+                while (nul < b.length && b[nul] != 0) {
+                    nul++;
+                }
+                cmdline = new String(b, 0, nul, java.nio.charset.StandardCharsets.UTF_8);
+                cleared = nul < b.length;
+                for (int k = nul; k < b.length; k++) {
+                    cleared &= b[k] == 0;
+                }
+            } catch (java.io.IOException e) {
+                cmdline = e.toString();
+            }
+            check("Process.setArgV0 " + path, "FrameworkBasics".equals(cmdline) && cleared,
+                    cmdline + " cleared " + cleared);
+        }
         int prio = android.os.Process.getThreadPriority(android.os.Process.myTid());
         check("Process.getThreadPriority", prio >= -20 && prio <= 19, prio);
         long cpu = android.os.Process.getElapsedCpuTime();
