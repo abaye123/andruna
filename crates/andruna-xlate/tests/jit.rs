@@ -351,13 +351,20 @@ const PROT_EXEC: u64 = 4;
 const MAP_PRIVATE_ANON: u64 = 0x22;
 const MAP_FIXED: u64 = 0x10;
 
-/// Set when the host was ever asked for executable memory.
+/// Set when the host was ever asked for executable memory, other than for
+/// the x64 code of `x64_code_stays_executable_for_the_host`.
 static HOST_GOT_EXEC: AtomicU64 = AtomicU64::new(0);
 
-fn win_prot(prot: u64) -> windows::Win32::System::Memory::PAGE_PROTECTION_FLAGS {
+/// The x64 code page of `x64_code_stays_executable_for_the_host`.
+static X64_CODE: AtomicU64 = AtomicU64::new(0);
+
+/// The Windows protection for `prot` at `addr` (0: not known yet).
+fn win_prot(prot: u64, addr: u64) -> windows::Win32::System::Memory::PAGE_PROTECTION_FLAGS {
     use windows::Win32::System::Memory::*;
     if prot & PROT_EXEC != 0 {
-        HOST_GOT_EXEC.store(1, Ordering::SeqCst);
+        if addr == 0 || addr != X64_CODE.load(Ordering::SeqCst) {
+            HOST_GOT_EXEC.store(1, Ordering::SeqCst);
+        }
         return PAGE_EXECUTE_READWRITE;
     }
     match prot & 3 {
@@ -386,7 +393,14 @@ extern "sysv64" fn host_mmap(
         (None, MEM_RESERVE | MEM_COMMIT)
     };
     // SAFETY: a fresh private mapping, or pages of the test's reservation.
-    let p = unsafe { VirtualAlloc(hint, len as usize, kind, win_prot(prot)) };
+    let p = unsafe {
+        VirtualAlloc(
+            hint,
+            len as usize,
+            kind,
+            win_prot(prot, hint.map_or(0, |h| h as u64)),
+        )
+    };
     if p.is_null() { u64::MAX } else { p as u64 }
 }
 
@@ -394,7 +408,14 @@ extern "sysv64" fn host_mprotect(addr: u64, len: u64, prot: u64) -> i32 {
     use windows::Win32::System::Memory::*;
     let mut old = PAGE_PROTECTION_FLAGS(0);
     // SAFETY: pages of a mapping made by host_mmap.
-    match unsafe { VirtualProtect(addr as *const _, len as usize, win_prot(prot), &mut old) } {
+    match unsafe {
+        VirtualProtect(
+            addr as *const _,
+            len as usize,
+            win_prot(prot, addr),
+            &mut old,
+        )
+    } {
         Ok(()) => 0,
         Err(_) => -1,
     }
@@ -549,6 +570,57 @@ fn code_written_at_run_time_runs_and_is_retranslated() {
     );
     assert_eq!(host_call_from_guest(munmap, &[q, len]), 0);
     assert!(!andruna_xlate::is_guest_code(q));
+}
+
+/// Report #110: an arm64 library makes a page of x64 code (libart's text)
+/// writable and executable with `mprotect`, through libc and through
+/// `svc #0`. The page stays x64 code: x64 calls into it run it on the
+/// processor instead of faulting into the translator (which ran the x64
+/// bytes as arm64 and raised SIGILL), and no guest code is registered.
+#[test]
+fn x64_code_stays_executable_for_the_host() {
+    use windows::Win32::System::Memory::{
+        PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, VirtualProtect,
+    };
+    host_memory();
+    // SAFETY: a fresh private page the test keeps.
+    let p = unsafe { VirtualAlloc(None, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as u64;
+    assert_ne!(p, 0);
+    X64_CODE.store(p, Ordering::SeqCst);
+    // push rbp; mov rbp, rsp; mov eax, 42; pop rbp; ret: an x64 function
+    // whose first bytes are the 0xe5894855 of the report.
+    let x64 = [0x55u8, 0x48, 0x89, 0xe5, 0xb8, 42, 0, 0, 0, 0x5d, 0xc3];
+    // SAFETY: the test's page, writable.
+    unsafe { core::ptr::copy_nonoverlapping(x64.as_ptr(), p as *mut u8, x64.len()) };
+    let mut old = PAGE_PROTECTION_FLAGS(0);
+    // SAFETY: the test's page, now code for the host, as the loader maps
+    // an x86_64 library's text.
+    unsafe { VirtualProtect(p as *const _, 4096, PAGE_EXECUTE_READ, &mut old) }.unwrap();
+    // SAFETY: x64 code with the System V convention.
+    let f: extern "sysv64" fn() -> u64 = unsafe { core::mem::transmute(p as usize) };
+    assert_eq!(f(), 42);
+
+    let rwx = PROT_READ | PROT_WRITE | PROT_EXEC;
+    let mprotect = host_mprotect as usize as u64;
+    assert_eq!(host_call_from_guest(mprotect, &[p, 4096, rwx]), 0);
+    assert!(!andruna_xlate::is_guest_code(p));
+    assert_eq!(f(), 42, "x64 code still runs on the processor");
+
+    // A W^X flip through svc #0 (mprotect is 226): execute taken away,
+    // then given back; still x64 code.
+    // mov x8, x7; svc #0; ret
+    let svc = guest(&[0xaa0703e8, 0xd4000001, RET]);
+    let sys = |nr: u64, a: &[u64]| -> i64 {
+        let mut x = [0u64; 8];
+        x[..a.len()].copy_from_slice(a);
+        x[7] = nr;
+        andruna_xlate::call(svc, &x, &[[0; 2]; 8]).x0 as i64
+    };
+    assert_eq!(sys(226, &[p, 4096, PROT_READ | PROT_WRITE]), 0);
+    assert!(!andruna_xlate::is_guest_code(p));
+    assert_eq!(sys(226, &[p, 4096, PROT_READ | PROT_EXEC]), 0);
+    assert!(!andruna_xlate::is_guest_code(p));
+    assert_eq!(f(), 42);
 }
 
 /// `svc #0` with arm64 numbers: mapped to x86_64 ones, `struct stat`

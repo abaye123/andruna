@@ -292,8 +292,9 @@ pub fn guest_fault(cpu: &mut Cpu, addr: u64, write: bool) {
     report(
         &state,
         &format!(
-            "SIGSEGV: guest {} at {addr:#x}",
-            if write { "write" } else { "read" }
+            "SIGSEGV: guest {} at {addr:#x} ({})",
+            if write { "write" } else { "read" },
+            host_view(addr)
         ),
     );
     // Repeat the fault in host code: the host's signal path (other
@@ -361,10 +362,19 @@ pub fn guest_exception(cpu: &mut Cpu, pc: u64, exception: u32) {
     } else {
         0
     };
+    // Code made executable at run time outside every arm64 module, yet
+    // inside an object the loader knows: an x64 library's bytes taken for
+    // arm64 ones (memory.rs).
+    let x64 = match registry::code_at(pc) {
+        Some(r) if &*r.name == "anonymous" => registry::host_describe(pc)
+            .map(|d| format!(", in {d}, which is no arm64 module"))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
     report(
         &state,
         &format!(
-            "{}: instruction {insn:#010x} at {pc:#x}",
+            "{}: instruction {insn:#010x} at {pc:#x}{x64}",
             if sig == SIGTRAP { "SIGTRAP" } else { "SIGILL" }
         ),
     );
@@ -514,6 +524,40 @@ fn describe(addr: u64) -> String {
         Some(r) => format!("({}+{:#x})", r.name, addr - r.origin),
         None => String::new(),
     }
+}
+
+/// What the host says about the page at `addr`, for a fault report: its
+/// state, protection and kind, the allocation it belongs to, and the
+/// object the loader knows there.
+fn host_view(addr: u64) -> String {
+    use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries the address; writes only `mbi`.
+    let n = unsafe {
+        VirtualQuery(
+            Some(addr as *const core::ffi::c_void),
+            &mut mbi,
+            core::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    let mut s = if n == 0 {
+        "host: no region".to_string()
+    } else {
+        format!(
+            "host: state {:#x} protect {:#x} type {:#x}, allocation {:#x} protect {:#x}, region {:#x}+{:#x}",
+            mbi.State.0,
+            mbi.Protect.0,
+            mbi.Type.0,
+            mbi.AllocationBase as u64,
+            mbi.AllocationProtect.0,
+            mbi.BaseAddress as u64,
+            mbi.RegionSize
+        )
+    };
+    if let Some(d) = registry::host_describe(addr) {
+        s.push_str(&format!(", in {d}"));
+    }
+    s
 }
 
 fn is_mapped(addr: u64) -> bool {

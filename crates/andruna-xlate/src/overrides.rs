@@ -491,15 +491,32 @@ fn mmap(cpu: &mut Cpu, c: &XlCallRegs) {
     cpu.set_return(&r, c.lr);
 }
 
-/// `mprotect(addr, len, prot)` and `pkey_mprotect(addr, len, prot, pkey)`.
+/// `mprotect(addr, len, prot)` and `pkey_mprotect(addr, len, prot, pkey)`:
+/// one host call per run of pages that hold x64 code or not
+/// (`memory::protect_pieces`), until one fails.
 fn mprotect(cpu: &mut Cpu, c: &XlCallRegs) {
-    let mut cc = *c;
-    cc.x[2] = crate::memory::host_prot(c.x[2]);
     let name = registry_name(c, "mprotect");
-    let r = forward(cpu, &name, &cc);
-    if r.x0 as i32 == 0 {
-        crate::memory::protected(c.x[0], c.x[1], c.x[2]);
+    let pieces = crate::memory::protect_pieces(c.x[0], c.x[1]);
+    let mut done = 0;
+    let mut last = None;
+    for p in &pieces {
+        let mut cc = *c;
+        cc.x[0] = p.addr;
+        cc.x[1] = p.len;
+        cc.x[2] = p.host_prot(c.x[2]);
+        let r = forward(cpu, &name, &cc);
+        let failed = r.x0 as i32 != 0;
+        last = Some(r);
+        if failed {
+            break;
+        }
+        done += 1;
     }
+    crate::memory::protected_pieces(&pieces[..done], c.x[2]);
+    let Some(r) = last else {
+        // protect_pieces always gives at least one piece.
+        return forward_ret(cpu, &name, c);
+    };
     cpu.set_return(&r, c.lr);
 }
 

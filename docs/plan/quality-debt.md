@@ -812,6 +812,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   protection for `maps` apart from the host's; `/proc/self/auxv` with
   the caller's vector; LSE in the JIT itself.
   (ADR 0216, crates/andruna-xlate/src/memory.rs, emulate.rs)
+- **x64 code the guest makes executable, told by the host's protection** -
+  a guest `mprotect` on pages the host executes now (an x86_64 library's
+  text) keeps them x64 code; pages the guest took execute from stay x64
+  code in a list until the guest unmaps or maps over them. Memory x64 code
+  frees from that list (ART's JIT releasing a page an arm64 hook made
+  writable) is not seen, so a later guest `PROT_EXEC` on the reused range
+  would give the host execute instead of registering guest code. Proper:
+  the release hook from andruna-lx's `munmap` named above, which drops
+  the range from the list too. (ADR 0216 amendment of 2026-12-18,
+  crates/andruna-xlate/src/memory.rs, fix/reports-sigill)
 - **Child surface layer properties** - the view natives show a layer's
   position, scale (rotation and skew dropped), crop, alpha, visibility and
   z order; color layers (a SurfaceView's background), corner radius, blur
@@ -1146,7 +1156,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Raw `syscall` instructions only in code present at load** - the
   loader scans and traps each x86_64 object's code once, after
   relocation; code an app generates or decrypts at run time is not
-  scanned, so its raw system calls still reach the NT kernel. Each trapped
+  scanned, so its raw system calls still reach the NT kernel (reports
+  #106 and #108 end on an illegal instruction in such code; the crash
+  report now shows its bytes, the memory it lies in, its `0f 05` pairs and
+  the calls trapped last, to tell this from a failed check). Each trapped
   call also costs an exception instead of a call. Proper: scan a range
   when lx makes it executable (`mprotect`/`mmap` with `PROT_EXEC`), with
   the same rules; and for hot sites, a jump to a per-site stub instead of

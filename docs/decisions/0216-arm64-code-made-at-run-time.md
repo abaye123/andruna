@@ -77,3 +77,18 @@ on every arm64 CPU.
 - Memory released by x64 code (`free` of a guest's `mprotect`ed heap
   block) does not unregister code; a later guest mapping of the range
   does (quality debt).
+
+## Amendment of 2026-12-18: x64 code stays x64 code
+Report #110 (`com.dreame.smartlife`): an arm64 library called `mprotect`
+with `PROT_EXEC` on a page of libart.so's text (x64 code, found with
+`dlsym`). The rule above registered the page as guest code and took
+execute from the host, so libart's next call into it (`FindClass`
+making a local reference) faulted into the translator, which ran
+`push rbp; mov rbp, rsp` as the arm64 word `0xe5894855` and raised
+SIGILL. A guest `mprotect` (libc, `syscall()` or `svc`) now goes to the
+host in pieces: pages the host executes now, and pages of x64 code the
+guest took execute from before (until unmapped or mapped over), get the
+protection as asked, execute included, and are never registered; the
+rest follows the rule above. The SIGILL report names the object when
+registered code lies in one that is no arm64 module, and a guest fault
+report gives the host's view of the page.
