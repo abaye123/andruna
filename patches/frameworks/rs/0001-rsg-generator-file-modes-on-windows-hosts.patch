@@ -1,0 +1,45 @@
+Open rsg-generator's files without the "e" mode letter on Windows hosts.
+
+Andruna builds rsg-generator (the generator of RenderScript's API
+sources) as a Windows host tool with llvm-mingw. The Windows C library
+rejects the "e" (O_CLOEXEC) letter in fopen modes, so the generator could
+not open its input or output. Under ANDRUNA on _WIN32 the modes are "r"
+and "w"; a single-threaded tool that runs no children loses nothing.
+diff --git a/rsg_generator.c b/rsg_generator.c
+--- a/rsg_generator.c
++++ b/rsg_generator.c
+@@ -467,6 +467,16 @@
+ 
+ void yylex();
+ 
++#if defined(ANDRUNA) && defined(_WIN32)
++// Andruna builds the generator as a Windows host tool, whose C library
++// rejects the "e" (close-on-exec) mode letter.
++#define RSG_READ_MODE "r"
++#define RSG_WRITE_MODE "w"
++#else
++#define RSG_READ_MODE "re"
++#define RSG_WRITE_MODE "we"
++#endif
++
+ int main(int argc, char **argv) {
+     if (argc != 3) {
+         fprintf(stderr, "usage: %s commandFile outFile\n", argv[0]);
+@@ -474,7 +484,7 @@
+     }
+     const char* rsgFile = argv[1];
+     const char* outFile = argv[2];
+-    FILE* input = fopen(rsgFile, "re");
++    FILE* input = fopen(rsgFile, RSG_READ_MODE);
+ 
+     char choice = fgetc(input);
+     fclose(input);
+@@ -487,7 +497,7 @@
+     yylex();
+     // printf("# of lines = %d\n", num_lines);
+ 
+-    FILE *f = fopen(outFile, "we");
++    FILE *f = fopen(outFile, RSG_WRITE_MODE);
+ 
+     printFileHeader(f);
+     switch (choice) {

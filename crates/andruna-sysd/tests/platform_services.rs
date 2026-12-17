@@ -10,8 +10,9 @@
 //! screen shows (framework-res's and the app's own declarations), and a
 //! launch by package, which opens the app's MAIN/INFO activity first. And
 //! the system's libraries by path at `/system/lib64` (ADR 0219), the
-//! process's name in `/proc/<pid>/cmdline` (issue 97), and a protected
-//! broadcast of the platform refused to the app.
+//! process's name in `/proc/<pid>/cmdline` (issue 97), a protected
+//! broadcast of the platform refused to the app, and RenderScript's blur
+//! intrinsic (ADR 0222).
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -190,6 +191,9 @@ fn media_apps_get_what_they_ask_at_start() {
         // The process's name in /proc/<pid>/cmdline, as the framework set
         // it (issue 97).
         "process org.andruna.platform main true application org.andruna.platform",
+        // RenderScript's blur on the CPU reference driver; BLAS is not
+        // built (ADR 0222).
+        "renderscript blur true blas unavailable",
         // Permission metadata from framework-res and the app's manifest.
         "permission camera android label true description true dangerous true group android.permission-group.UNDEFINED",
         "permission group android label true icon true all true own true",

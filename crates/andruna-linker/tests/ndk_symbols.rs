@@ -1,7 +1,9 @@
 //! The NDK's symbol lists: every function AOSP's `libmediandk.map.txt` names
 //! is exported by the libmediandk.so Andruna ships (ADR 0198), so that an
 //! app linked against the NDK's stub of any API level up to the pinned one
-//! finds what it needs.
+//! finds what it needs. And RenderScript's libraries (ADR 0222) export
+//! what libRS.map and libRS's dispatch table name (also needs
+//! frameworks/rs in third_party/aosp, `cargo xtask fetch`).
 //!
 //! Needs stages framework and framework-java (`cargo xtask fetch-guest`);
 //! without them the test reports that and passes, unless
@@ -10,9 +12,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use andruna_linker::elf::{Ehdr, Shdr, Sym, read_at};
+use andruna_linker::elf::{DT_NEEDED, Dyn, Ehdr, STB_WEAK, Shdr, Sym, read_at};
 
 const SHT_DYNSYM: u32 = 11;
+const SHT_DYNAMIC: u32 = 6;
 
 fn out() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out")
@@ -48,29 +51,71 @@ fn wanted(map: &str) -> BTreeSet<String> {
     names
 }
 
-/// The names a shared object defines in its dynamic symbol table.
-fn exported(so: &[u8]) -> BTreeSet<String> {
+/// A section header of `so`.
+fn section(so: &[u8], eh: &Ehdr, i: u64) -> Shdr {
+    read_at(so, eh.e_shoff + i * u64::from(eh.e_shentsize)).expect("a section header")
+}
+
+/// The NUL-terminated string at `at`.
+fn string_at(so: &[u8], at: usize) -> String {
+    let name = &so[at..];
+    let end = name
+        .iter()
+        .position(|b| *b == 0)
+        .expect("a terminated name");
+    String::from_utf8_lossy(&name[..end]).into_owned()
+}
+
+/// The named symbols of a shared object's dynamic symbol table.
+fn dynamic_symbols(so: &[u8]) -> Vec<(String, Sym)> {
     let eh: Ehdr = read_at(so, 0).expect("an ELF header");
-    let section = |i: u64| -> Shdr {
-        read_at(so, eh.e_shoff + i * u64::from(eh.e_shentsize)).expect("a section header")
-    };
     let dynsym = (0..u64::from(eh.e_shnum))
-        .map(section)
+        .map(|i| section(so, &eh, i))
         .find(|s| s.sh_type == SHT_DYNSYM)
         .expect("a dynamic symbol table");
-    let strings = section(u64::from(dynsym.sh_link)).sh_offset as usize;
+    let strings = section(so, &eh, u64::from(dynsym.sh_link)).sh_offset as usize;
     let size = std::mem::size_of::<Sym>() as u64;
     (0..dynsym.sh_size / size)
         .filter_map(|i| read_at::<Sym>(so, dynsym.sh_offset + i * size))
-        .filter(|s| s.is_defined())
-        .map(|s| {
-            let name = &so[strings + s.st_name as usize..];
-            let end = name
-                .iter()
-                .position(|b| *b == 0)
-                .expect("a terminated name");
-            String::from_utf8_lossy(&name[..end]).into_owned()
-        })
+        .filter(|s| s.st_name != 0)
+        .map(|s| (string_at(so, strings + s.st_name as usize), s))
+        .collect()
+}
+
+/// The names a shared object defines in its dynamic symbol table.
+fn exported(so: &[u8]) -> BTreeSet<String> {
+    dynamic_symbols(so)
+        .into_iter()
+        .filter(|(_, s)| s.is_defined())
+        .map(|(n, _)| n)
+        .collect()
+}
+
+/// The names a shared object needs from others: undefined and not weak.
+fn imported(so: &[u8]) -> BTreeSet<String> {
+    dynamic_symbols(so)
+        .into_iter()
+        .filter(|(_, s)| !s.is_defined() && s.bind() != STB_WEAK)
+        .map(|(n, _)| n)
+        .collect()
+}
+
+/// The `DT_NEEDED` entries of a shared object.
+fn needed(so: &[u8]) -> Vec<String> {
+    let eh: Ehdr = read_at(so, 0).expect("an ELF header");
+    let Some(dynamic) = (0..u64::from(eh.e_shnum))
+        .map(|i| section(so, &eh, i))
+        .find(|s| s.sh_type == SHT_DYNAMIC)
+    else {
+        return Vec::new();
+    };
+    let strings = section(so, &eh, u64::from(dynamic.sh_link)).sh_offset as usize;
+    let size = std::mem::size_of::<Dyn>() as u64;
+    (0..dynamic.sh_size / size)
+        .filter_map(|i| read_at::<Dyn>(so, dynamic.sh_offset + i * size))
+        .take_while(|d| d.d_tag != 0)
+        .filter(|d| d.d_tag == DT_NEEDED)
+        .map(|d| string_at(so, strings + d.d_val as usize))
         .collect()
 }
 
@@ -96,4 +141,138 @@ fn libmediandk_exports_the_ndk_symbol_list() {
         missing.len(),
         want.len()
     );
+}
+
+/// The names `loadSymbols` looks up with `dlsym(handle, "<name>")` in
+/// frameworks/rs's `cpp/rsDispatch.cpp`.
+fn dispatched(source: &str) -> BTreeSet<String> {
+    source
+        .split("dlsym(handle, \"")
+        .skip(1)
+        .filter_map(|s| s.split('"').next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// RenderScript (ADR 0222): libRS.so, a public library, exports AOSP's
+/// `libRS.map`; libRS_internal.so, which libRS opens for its CPU fallback,
+/// every function its dispatch table looks up (a missing one leaves the
+/// table empty); libRSDriver.so the driver entry libRS_internal finds;
+/// librs_jni.so its JNI_OnLoad.
+#[test]
+fn renderscript_libraries_export_what_their_callers_look_up() {
+    let arch = if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else {
+        "arm64"
+    };
+    let rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/aosp/frameworks/rs");
+    let lib = |name: &str| out().join(format!("guest/{arch}/art-root/lib64/{name}"));
+    let (Some(map), Some(dispatch)) = (
+        read(&rs.join("libRS.map")),
+        read(&rs.join("cpp/rsDispatch.cpp")),
+    ) else {
+        return;
+    };
+    let (Some(rs_so), Some(internal), Some(driver), Some(jni)) = (
+        read(&lib("libRS.so")),
+        read(&lib("libRS_internal.so")),
+        read(&lib("libRSDriver.so")),
+        read(&lib("librs_jni.so")),
+    ) else {
+        return;
+    };
+    let check = |what: &str, want: &BTreeSet<String>, so: &[u8]| {
+        let have = exported(so);
+        let missing: Vec<&String> = want.difference(&have).collect();
+        assert!(
+            missing.is_empty(),
+            "{what}: {} of {} symbols missing: {missing:?}",
+            missing.len(),
+            want.len()
+        );
+    };
+    let want = wanted(&String::from_utf8(map).expect("UTF-8"));
+    assert!(want.len() > 100, "only {} names in libRS.map", want.len());
+    check("libRS.so", &want, &rs_so);
+    let want = dispatched(&String::from_utf8(dispatch).expect("UTF-8"));
+    assert!(
+        want.len() > 100,
+        "only {} names in rsDispatch.cpp",
+        want.len()
+    );
+    check("libRS_internal.so", &want, &internal);
+    check(
+        "libRSDriver.so",
+        &BTreeSet::from(["rsdHalInit".to_string()]),
+        &driver,
+    );
+    check(
+        "librs_jni.so",
+        &BTreeSet::from(["JNI_OnLoad".to_string()]),
+        &jni,
+    );
+}
+
+/// RenderScript's libraries are linked without --no-undefined (they name
+/// the gles and hwui stages' libraries through link-only placeholders,
+/// aosp/guest/renderscript.cmake), so this checks what the link would
+/// have: every symbol each one needs is defined by a library of its
+/// `DT_NEEDED` closure, found where the guest's loader finds them (the ART
+/// root, the system root, the hwui stage's output, the guest GLES
+/// libraries).
+#[test]
+fn renderscript_libraries_find_what_they_need() {
+    let arch = if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else {
+        "arm64"
+    };
+    let dirs = [
+        out().join(format!("guest/{arch}/art-root/lib64")),
+        out().join(format!("guest/{arch}/system-root/lib64")),
+        out().join(format!("guest/{arch}/hwui/out")),
+        out().join(format!("gles/{arch}/guest")),
+    ];
+    let find = |name: &str| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file());
+    for lib in [
+        "librs_jni.so",
+        "libRS.so",
+        "libRS_internal.so",
+        "libRSDriver.so",
+        "libRSCpuRef.so",
+        "libRSCacheDir.so",
+    ] {
+        let Some(so) = read(&dirs[0].join(lib)) else {
+            return;
+        };
+        // The closure, breadth first; a library that is not there skips
+        // the test (its stage is not fetched), as read() does.
+        let mut seen = BTreeSet::new();
+        let mut queue = needed(&so);
+        let mut defined = BTreeSet::new();
+        while let Some(n) = queue.pop() {
+            // libandruna_host.so is the loader's own (andruna-elf), not a
+            // file; bionic's libraries call it, these do not.
+            if n == "libandruna_host.so" || !seen.insert(n.clone()) {
+                continue;
+            }
+            let Some(path) = find(&n) else {
+                if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
+                    panic!("{lib} needs {n}, which is in none of {dirs:?}");
+                }
+                eprintln!("skipped: {lib} needs {n}, which is in none of {dirs:?}");
+                return;
+            };
+            let dep = std::fs::read(&path).expect("readable");
+            defined.extend(exported(&dep));
+            queue.extend(needed(&dep));
+        }
+        let missing: Vec<String> = imported(&so).difference(&defined).cloned().collect();
+        assert!(
+            missing.is_empty(),
+            "{lib}: {} symbols defined by none of {seen:?}: {missing:?}",
+            missing.len()
+        );
+    }
 }

@@ -352,8 +352,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   with the next change of the hwui stage, which rebuilds it anyway.
   (fix-sweep-stale-runtime)
 - **Missing public libraries** - libvulkan, libcamera2ndk,
-  libneuralnetworks, libOpenMAXAL, libRS and libwebviewchromium_plat_support are
-  not shipped; an app that needs one fails to load with "library not
+  libneuralnetworks, libOpenMAXAL and libwebviewchromium_plat_support are
+  not shipped (libRS is, since ADR 0222; see "RenderScript's limits"); an app that needs one fails to load with "library not
   found". libamidi.so refuses every call, since there is no MIDI service.
   libjnigraphics.so is built in the framework stage
   against libhwui.so by soname through a link-only placeholder, with
@@ -364,16 +364,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113, ADR 0198)
-  RenderScript is absent with libRS: framework.jar has
-  `android.renderscript`, but its JNI library `librs_jni.so` and the
-  runtime (libRS, libRSDriver, libRSCpuRef) are not built, so
-  `RenderScript.create` throws `RSRuntimeException: Error loading RS jni
-  library`, as on a device without them. Apps that blur through
-  `ScriptIntrinsicBlur` (com.pepper.ldb's blur view, issue 104) crash on
-  their first draw. Proper: build
-  `frameworks/rs` (librs_jni, libRS and the CPU reference driver with its
-  intrinsics; no bcc for intrinsics alone) as a framework stage
-  component, an ADR deciding it.
+- **RenderScript's limits** - RenderScript runs on the CPU reference
+  driver without a script compiler: bcc, libbcinfo and LLVM are not built,
+  so creating a ScriptC (a user `.rs` kernel) fails with RenderScript's
+  error (patches/frameworks/rs 0003), and a ScriptGroup with a user kernel
+  cannot be made. ScriptIntrinsicBLAS is not created (external/cblas and
+  gemmlowp are not built; aosp/guest/renderscript/rs_blas_unavailable.cpp).
+  `USAGE_IO_INPUT` allocations and RenderScriptGL are built but not
+  verified. The libraries link the gles and hwui stages' libraries through
+  link-only placeholders, without --no-undefined. Proper: build libbcc and
+  libbcinfo with LLVM (or compile scripts on the host at install), build
+  libblas and gemmlowp, test IO allocations with the camera, and build
+  RenderScript in a stage that has the GLES and window libraries.
+  (feature/renderscript-and-abilist, ADR 0222)
 - **libmediandk's limits** - the codec's state machine is written twice,
   for Java (`aosp/guest/jni/media_codec.cpp`) and for the NDK
   (`aosp/guest/media/mediandk_codec.cpp`). `releaseOutputBufferAtTime` draws

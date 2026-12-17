@@ -263,6 +263,12 @@ they ship.
   NDK (media/ndk), libmedia's codec capabilities and
   libstagefright_foundation - platform/frameworks/av - Apache-2.0 - file
   headers; libsync.so - platform/system/core libsync - Apache-2.0 - NOTICE
+- RenderScript (ADR 0222): libRS.so, libRS_internal.so, libRSDriver.so,
+  libRSCpuRef.so and libRSCacheDir.so - platform/frameworks/rs -
+  Apache-2.0 - file headers (rsg-generator, a build tool, generates part of
+  libRS_internal's sources); librs_jni.so - platform/frameworks/base
+  rs/jni - Apache-2.0 - NOTICE; FreeType and libpng as listed above (the
+  framework stage's build for libpdfclient, linked into libRS_internal.so)
 - IMountService and ObbInfo (linked into libandroid.so) -
   platform/frameworks/base libs/storage - Apache-2.0 - NOTICE
 - libmeminfo ProcMemInfo (linked into libandroid_runtime.so) -

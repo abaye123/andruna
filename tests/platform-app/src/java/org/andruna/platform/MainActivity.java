@@ -262,6 +262,50 @@ public class MainActivity extends Activity {
                     + " application " + android.app.Application.getProcessName());
         });
 
+        // RenderScript's blur intrinsic, as blur views use it (ADR 0222):
+        // one white pixel spreads to its neighbor and not to a far corner.
+        // BLAS is not built: its script exists without an id, and its first
+        // use fails with RenderScript's own error.
+        step("renderscript", () -> {
+            android.renderscript.RenderScript rs = android.renderscript.RenderScript.create(this);
+            Bitmap in = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+            in.eraseColor(Color.BLACK);
+            in.setPixel(8, 8, Color.WHITE);
+            Bitmap out = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+            android.renderscript.Allocation ain =
+                    android.renderscript.Allocation.createFromBitmap(rs, in);
+            android.renderscript.Allocation aout =
+                    android.renderscript.Allocation.createFromBitmap(rs, out);
+            android.renderscript.ScriptIntrinsicBlur blur =
+                    android.renderscript.ScriptIntrinsicBlur.create(
+                            rs, android.renderscript.Element.U8_4(rs));
+            blur.setRadius(2f);
+            blur.setInput(ain);
+            blur.forEach(aout);
+            aout.copyTo(out);
+            int center = Color.red(out.getPixel(8, 8));
+            int near = Color.red(out.getPixel(9, 8));
+            int far = Color.red(out.getPixel(0, 0));
+            String blas;
+            try {
+                android.renderscript.Type one = new android.renderscript.Type.Builder(
+                        rs, android.renderscript.Element.F32(rs)).setX(1).setY(1).create();
+                android.renderscript.Allocation m =
+                        android.renderscript.Allocation.createTyped(rs, one);
+                android.renderscript.ScriptIntrinsicBLAS.create(rs).SGEMM(
+                        android.renderscript.ScriptIntrinsicBLAS.NO_TRANSPOSE,
+                        android.renderscript.ScriptIntrinsicBLAS.NO_TRANSPOSE, 1f, m, m, 0f, m);
+                blas = "ran";
+            } catch (android.renderscript.RSRuntimeException e) {
+                blas = "unavailable";
+            } catch (RuntimeException e) {
+                blas = "failed " + e.getClass().getSimpleName();
+            }
+            rs.destroy();
+            report("renderscript blur " + (center < 255 && near > 0 && far == 0)
+                    + " blas " + blas);
+        });
+
         // What an app's permission screen shows: the platform's
         // declarations from framework-res, and the app's own.
         step("permissions", () -> {

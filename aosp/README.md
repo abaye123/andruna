@@ -121,7 +121,7 @@ cargo xtask fetch-guest --dry-run               # show what would be fetched
 ```
 
 Stages: `sysroot` (sysroot, libcxx-install, builtins), `java` (out/s1/java:
-boot jars, classes, test dex files), `host` (out/host/<arch>/bin/aidl.exe),
+boot jars, classes, test dex files), `host` (out/host/<arch>/bin: aidl.exe, rsg-generator.exe),
 `angle` (out/angle/<arch>/bin), `tests` (liblog.so, libbase.so,
 libbase_test, bionic_tests), `art` (art-root), `binder` (system-root and
 the binder build's programs), `hwui` (hwui/out), `libcore-tests`

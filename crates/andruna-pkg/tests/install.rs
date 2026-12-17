@@ -745,6 +745,37 @@ fn translated_libraries_of_a_config_split_are_extracted() {
     assert!(got.contains(&"lib/arm64/libtest.so".to_string()), "{got:?}");
 }
 
+/// The install choice follows the order of `ro.product.cpu.abilist`
+/// (andruna-lx's `properties::cpu_abis`, ADR 0223): on x64 x86_64 first,
+/// then arm64-v8a (translated); so an app with both gets x86_64 and an
+/// arm64-only app arm64-v8a, the ABI `Build.SUPPORTED_ABIS` names for it.
+#[test]
+fn abi_choice_follows_the_abi_list_order() {
+    let supported = andruna_pkg::apk::supported_abis();
+    if cfg!(target_arch = "x86_64") {
+        assert_eq!(supported.join(","), "x86_64,arm64-v8a");
+    } else {
+        assert_eq!(supported.join(","), "arm64-v8a");
+    }
+
+    let env = Env::new("abilist");
+    let mut both = ApkSpec::new("org.example.both");
+    both.native_abis = vec!["arm64-v8a".into(), "x86_64".into()];
+    let r = env
+        .store
+        .install(&[env.apk("both.apk", &both, key())])
+        .unwrap();
+    assert_eq!(r.record.abi.as_deref(), Some("x86_64"));
+
+    let mut arm = ApkSpec::new("org.example.armonly");
+    arm.native_abis = vec!["arm64-v8a".into()];
+    let r = env
+        .store
+        .install(&[env.apk("armonly.apk", &arm, key())])
+        .unwrap();
+    assert_eq!(r.record.abi.as_deref(), Some("arm64-v8a"));
+}
+
 #[test]
 fn inspect_reports_without_installing() {
     let env = Env::new("inspect");

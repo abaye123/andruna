@@ -49,6 +49,8 @@ libRS, libvulkan and parts of libandroid.
 - **Not built:** libcamera2ndk, libneuralnetworks, libOpenMAXAL, libRS and
   libwebviewchromium_plat_support (each is a subsystem), and libvulkan
   (ADR 0121: apps fall back to GLES). They stay "library not found".
+  Amended 2026-12-18: libRS is built since ADR 0222 (RenderScript on the
+  CPU reference driver, without a script compiler).
 
 ## Consequences
 - An app that links to libmediandk starts, and decodes with the PC's decoders.

@@ -1,0 +1,42 @@
+Build RenderScript's JNI library without libgui.
+
+Andruna's android.view.Surface natives are its own (ADR 0085), not
+libgui's Surface. Under ANDRUNA librs_jni.so takes no libgui headers: it
+gets windows from the NDK's ANativeWindow_fromSurface (already used for
+Allocation.setSurface) and returns an allocation's input window to Java
+with ANativeWindow_toSurface instead of wrapping it in a libgui Surface.
+diff --git a/rs/jni/android_renderscript_RenderScript.cpp b/rs/jni/android_renderscript_RenderScript.cpp
+--- a/rs/jni/android_renderscript_RenderScript.cpp
++++ b/rs/jni/android_renderscript_RenderScript.cpp
+@@ -40,10 +40,16 @@
+ 
+ #include <rsEnv.h>
+ #include <rsApiStubs.h>
++#if defined(ANDRUNA)
++// Andruna's Surfaces are not libgui's (ADR 0085): windows come from the
++// NDK's conversions in libandroid.
++#include <system/window.h>
++#else
+ #include <gui/Surface.h>
+ #include <gui/GLConsumer.h>
+ #include <android_runtime/android_graphics_SurfaceTexture.h>
+ #include <gui/Flags.h> // Remove with WB_MEDIA_MIGRATION
++#endif
+ 
+ //#define LOG_API ALOGE
+ static constexpr bool kLogApi = false;
+@@ -1267,8 +1273,14 @@
+ 
+     ANativeWindow *anw = (ANativeWindow *)rsAllocationGetSurface((RsContext)con, (RsAllocation)a);
+ 
++#if defined(ANDRUNA)
++    // The allocation's window is an ANativeWindow, not a libgui Surface:
++    // the NDK makes the Java Surface for it.
++    return anw != nullptr ? ANativeWindow_toSurface(_env, anw) : nullptr;
++#else
+     sp<Surface> surface(static_cast<Surface*>(anw));
+     return android_view_Surface_createFromSurface(_env, surface);
++#endif
+ }
+ 
+ static void

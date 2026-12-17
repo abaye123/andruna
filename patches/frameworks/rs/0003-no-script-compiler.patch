@@ -1,0 +1,106 @@
+Fail script creation without a script compiler.
+
+Andruna builds RenderScript's runtime and intrinsics but not its script
+compiler (bcc, libbcinfo and LLVM). Under ANDRUNA, ScriptC::runCompiler
+and RsdCpuScriptImpl::init report that no compiler exists and fail, so
+rsScriptCCreate returns null and the app gets RenderScript's own error for
+a script that does not load. An intrinsic the driver does not make (BLAS,
+whose BLAS and gemmlowp libraries are not built) is not created either,
+instead of leaving a script without driver state.
+diff --git a/rsScriptC.cpp b/rsScriptC.cpp
+--- a/rsScriptC.cpp
++++ b/rsScriptC.cpp
+@@ -17,7 +17,7 @@
+ #include "rsContext.h"
+ #include "rsScriptC.h"
+ 
+-#if !defined(RS_COMPATIBILITY_LIB) && !defined(ANDROID_RS_SERIALIZE)
++#if !defined(RS_COMPATIBILITY_LIB) && !defined(ANDROID_RS_SERIALIZE) && !defined(ANDRUNA)
+ #include <bcinfo/BitcodeTranslator.h>
+ #include <bcinfo/BitcodeWrapper.h>
+ #endif
+@@ -298,7 +298,14 @@
+                           size_t bitcodeLen) {
+     ATRACE_CALL();
+     //ALOGE("runCompiler %p %p %p %p %p %i", rsc, this, resName, cacheDir, bitcode, bitcodeLen);
+-#ifndef RS_COMPATIBILITY_LIB
++#if defined(ANDRUNA)
++    // Andruna builds no script compiler (bcc, libbcinfo and LLVM): a
++    // script's bitcode cannot become code, so creating the script fails as
++    // when bcc rejects it. Intrinsics need no compiler.
++    ALOGE("Cannot compile script %s: this system has no RenderScript compiler",
++          resName != nullptr ? resName : "(unnamed)");
++    return false;
++#elif !defined(RS_COMPATIBILITY_LIB)
+     uint32_t sdkVersion = 0;
+     bcinfo::BitcodeWrapper bcWrapper((const char *)bitcode, bitcodeLen);
+     if (!bcWrapper.unwrap()) {
+diff --git a/rsScriptIntrinsic.cpp b/rsScriptIntrinsic.cpp
+--- a/rsScriptIntrinsic.cpp
++++ b/rsScriptIntrinsic.cpp
+@@ -39,6 +39,16 @@
+ 
+     rsc->mHal.funcs.script.initIntrinsic(rsc, this, iid, e);
+ 
++#if defined(ANDRUNA)
++    // An intrinsic the driver does not make (Andruna does not build BLAS)
++    // is not created, so the app gets an error rather than a script
++    // without code.
++    if (mHal.drv == nullptr) {
++        ALOGE("Intrinsic %d is not available", (int)iid);
++        mIntrinsicID = 0;  // nothing for the destructor to destroy
++        return false;
++    }
++#endif
+ 
+     return true;
+ }
+diff --git a/cpu_ref/rsCpuScript.cpp b/cpu_ref/rsCpuScript.cpp
+--- a/cpu_ref/rsCpuScript.cpp
++++ b/cpu_ref/rsCpuScript.cpp
+@@ -26,7 +26,9 @@
+     #include "rsCppUtils.h"
+ 
+     #include <bcc/Config.h>
++#if !defined(ANDRUNA)
+     #include <bcinfo/MetadataExtractor.h>
++#endif
+ 
+     #include <zlib.h>
+     #include <sys/file.h>
+@@ -305,7 +307,13 @@
+     //ALOGE("rsdScriptInit %p %p", rsc, script);
+ 
+     mCtx->lockMutex();
+-#ifndef RS_COMPATIBILITY_LIB
++#if defined(ANDRUNA)
++    // Andruna builds no script compiler (libbcinfo, bcc): a script's bitcode
++    // cannot be read or compiled, and the script is not created.
++    ALOGE("Cannot load script %s: this system has no RenderScript compiler",
++          resName != nullptr ? resName : "(unnamed)");
++    goto error;
++#elif !defined(RS_COMPATIBILITY_LIB)
+     bool useRSDebugContext = false;
+ 
+     bcinfo::MetadataExtractor bitcodeMetadata((const char *) bitcode, bitcodeSize);
+@@ -447,7 +455,7 @@
+     return false;
+ }
+ 
+-#ifndef RS_COMPATIBILITY_LIB
++#if !defined(RS_COMPATIBILITY_LIB) && !defined(ANDRUNA)
+ 
+ const char* RsdCpuScriptImpl::findCoreLib(const bcinfo::MetadataExtractor& ME, const char* bitcode,
+                                           size_t bitcodeSize) {
+diff --git a/cpu_ref/rsCpuScript.h b/cpu_ref/rsCpuScript.h
+--- a/cpu_ref/rsCpuScript.h
++++ b/cpu_ref/rsCpuScript.h
+@@ -114,7 +114,7 @@
+     const Script *mScript;
+     void *mScriptSO;
+ 
+-#ifndef RS_COMPATIBILITY_LIB
++#if !defined(RS_COMPATIBILITY_LIB) && !defined(ANDRUNA)
+     // Returns the path to the core library we'll use.
+     const char* findCoreLib(const bcinfo::MetadataExtractor& bitCodeMetaData, const char* bitcode,
+                             size_t bitcodeSize);

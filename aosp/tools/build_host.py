@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Builds the host tools of the framework build as native Windows programs
-with llvm-mingw (aosp/host, ADR 0023): aidl.
+with llvm-mingw (aosp/host, ADR 0023): aidl and rsg-generator (RenderScript's
+API source generator, ADR 0222).
 
 Usage: python aosp/tools/build_host.py [--arch x64|arm64] [target...]
 
@@ -39,7 +40,7 @@ FLEX_BISON_URL = ("https://github.com/lexxmark/winflexbison/releases/download/"
 FLEX_BISON_SHA256 = "8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135"
 FLEX_BISON_DIR = TOOLS / "win_flex_bison-2.5.25"
 
-TOOLS_BUILT = ("aidl",)
+TOOLS_BUILT = ("aidl", "rsg-generator")
 
 
 def find_tool(name, env, candidates):

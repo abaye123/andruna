@@ -105,6 +105,8 @@ fn prerequisites(s: &Stage, arch: &str) -> Vec<String> {
         need.push(format!("out/host/{}/bin/aidl.exe", host_arch()));
     }
     if s.name == "framework" {
+        // RenderScript's API sources (aosp/guest/renderscript.cmake).
+        need.push(format!("out/host/{}/bin/rsg-generator.exe", host_arch()));
         need.push(format!("{g}/art-root/lib64/libnativehelper.so"));
         need.push(format!("{g}/art-root/lib64/libbinder.so"));
         need.push(
