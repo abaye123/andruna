@@ -270,6 +270,27 @@ fn system_owned_for(uid: u32, path: &[u8]) -> bool {
     uid >= FIRST_APPLICATION_UID && SYSTEM_OWNED.iter().any(|p| path.starts_with(p))
 }
 
+/// The partitions Android mounts read-only, and the APEX modules.
+const READ_ONLY_TREES: &[&[u8]] = &[
+    b"/system",
+    b"/system_ext",
+    b"/product",
+    b"/vendor",
+    b"/apex",
+];
+
+/// Whether `path` (absolute) is on a tree that Android mounts read-only
+/// ([`READ_ONLY_TREES`]) and `uid` is an app's. An app may not write
+/// there in Andruna either: its container gets read and execute on the
+/// runtime's files only (ADR 0036), and [`faccessat`] gives it the other
+/// bits of the system's files there. `/proc/mounts` and `statfs` say so.
+pub(super) fn read_only_for(uid: u32, path: &[u8]) -> bool {
+    uid >= FIRST_APPLICATION_UID
+        && READ_ONLY_TREES
+            .iter()
+            .any(|p| path.starts_with(p) && matches!(path.get(p.len()), None | Some(b'/')))
+}
+
 /// The `rwx` bits of `mode` that apply to a process of `uid` for `path`:
 /// the other bits where the system owns the file, else the owner's.
 fn access_bits(uid: u32, path: &[u8], mode: u32) -> u32 {
@@ -326,6 +347,35 @@ mod tests {
         assert_eq!(access_bits(APP, b"/vendor/etc/x", 0o644), 4);
         // Directories keep their other bits.
         assert_eq!(access_bits(APP, b"/apex/com.android.art/", 0o40755), 5);
+    }
+
+    #[test]
+    fn the_read_only_partitions_are_read_only_for_an_app() {
+        for p in [
+            &b"/system"[..],
+            b"/system/",
+            b"/system/lib64/libc.so",
+            b"/system_ext/etc",
+            b"/product",
+            b"/vendor/etc/x",
+            b"/apex/com.android.art/javalib/core-oj.jar",
+        ] {
+            assert!(read_only_for(APP, p), "{}", String::from_utf8_lossy(p));
+            // The system server and the shell are not refused by mounts.
+            assert!(!read_only_for(1000, p));
+            assert!(!read_only_for(2000, p));
+        }
+        // Only whole components, and /data stays writable.
+        for p in [
+            &b"/"[..],
+            b"/systemx",
+            b"/apexdata/f",
+            b"/data",
+            b"/data/app/org.example/base.apk",
+            b"/data/user/0/org.example",
+        ] {
+            assert!(!read_only_for(APP, p), "{}", String::from_utf8_lossy(p));
+        }
     }
 
     #[test]
