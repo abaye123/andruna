@@ -386,6 +386,12 @@ impl LocationService {
             return c.value;
         }
         let v = (self.source.enabled(), self.source.gnss());
+        // Logged when it changes: a report then tells "Windows says off"
+        // (the location setting, or desktop apps not allowed) from "no
+        // position".
+        if s.as_ref().is_none_or(|c| c.value != v) {
+            info!("windows_location_status", enabled = v.0, gnss = v.1);
+        }
         *s = Some(Cached {
             value: v,
             at: Instant::now(),
