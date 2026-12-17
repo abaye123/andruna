@@ -206,7 +206,11 @@ public final class Packages {
         return "/data/app/" + pkg;
     }
 
-    /** The ABI directory name of this machine's native code. */
+    /**
+     * The ABI directory name of this machine's native code: the first of
+     * the 64-bit ABI list (on x64 the list is x86_64, arm64-v8a, the second
+     * translated; ADR 0223).
+     */
     public static String abi() {
         return Build.SUPPORTED_64_BIT_ABIS.length > 0 ? Build.SUPPORTED_64_BIT_ABIS[0] : "x86_64";
     }

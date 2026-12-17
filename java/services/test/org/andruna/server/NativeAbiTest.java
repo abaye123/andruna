@@ -93,6 +93,13 @@ public final class NativeAbiTest {
 
         same(NativeAbi.instructionSet("armeabi-v7a"), "arm", "armeabi-v7a in lib/arm");
 
+        // The order of ro.product.cpu.abilist on x64 (Build.SUPPORTED_ABIS,
+        // ADR 0223), whose first entry Packages.abi() passes here.
+        same(String.join(",", NativeAbi.installable("x86_64")), "x86_64,arm64-v8a",
+                "the installable ABIs follow the ABI list on x64");
+        same(String.join(",", NativeAbi.installable("arm64-v8a")), "arm64-v8a",
+                "the installable ABIs follow the ABI list on ARM64");
+
         for (File f : dir.listFiles()) {
             f.delete();
         }

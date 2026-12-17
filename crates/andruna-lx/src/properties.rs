@@ -47,13 +47,26 @@ pub fn define(props: &[(&str, &str)]) -> bool {
     AREA.get().is_none()
 }
 
-/// Andruna's defaults: facts about the build and the machine. See ADR 0019.
-pub fn defaults() -> Vec<(String, String)> {
-    let (abi, abilist64) = if cfg!(target_arch = "x86_64") {
-        ("x86_64", "x86_64")
+/// The CPU ABI properties of a build for x86_64 (`x86_64` true) or arm64:
+/// `ro.product.cpu.abi` and the 64-bit ABI list (`abilist`, `abilist64`),
+/// most preferred first.
+///
+/// On x64 PCs arm64-v8a code runs through translation (ADR 0118), so the
+/// list names it after x86_64, as a device with a native bridge does
+/// (ADR 0223): `Build.SUPPORTED_ABIS` then tells apps and app stores that
+/// arm64-only native code runs. The order matches the install choice of
+/// andruna-pkg (`apk::supported_abis`): x86_64 when an app has both.
+pub fn cpu_abis(x86_64: bool) -> (&'static str, &'static str) {
+    if x86_64 {
+        ("x86_64", "x86_64,arm64-v8a")
     } else {
         ("arm64-v8a", "arm64-v8a")
-    };
+    }
+}
+
+/// Andruna's defaults: facts about the build and the machine. See ADR 0019.
+pub fn defaults() -> Vec<(String, String)> {
+    let (abi, abilist64) = cpu_abis(cfg!(target_arch = "x86_64"));
     [
         ("ro.build.version.sdk", "37"),
         // major.minor of the SDK (android.os.Build.VERSION.SDK_INT_FULL):
@@ -298,11 +311,35 @@ mod tests {
     }
 
     #[test]
+    fn abi_lists_name_translated_arm64_after_x86_64() {
+        // x64 PCs: the machine's ABI first, arm64-v8a (translated) second;
+        // Build.SUPPORTED_ABIS splits the list at commas.
+        let (abi, list) = cpu_abis(true);
+        assert_eq!(abi, "x86_64");
+        assert_eq!(list.split(',').collect::<Vec<_>>(), ["x86_64", "arm64-v8a"]);
+        assert_eq!(list.split(',').next(), Some(abi));
+        // ARM64 PCs run arm64-v8a only (no x86_64 translation).
+        let (abi, list) = cpu_abis(false);
+        assert_eq!(abi, "arm64-v8a");
+        assert_eq!(list, "arm64-v8a");
+        for (_, list) in [cpu_abis(true), cpu_abis(false)] {
+            assert!(list.len() < PROP_VALUE_MAX);
+            assert!(!list.contains(' '));
+        }
+    }
+
+    #[test]
     fn defaults_are_in_the_area() {
         assert!(define(&[("andruna.test.defined", "yes")]) || AREA.get().is_some());
         let a = area();
         assert_eq!(find(a, "ro.build.version.sdk").as_deref(), Some("37"));
         assert!(find(a, "ro.product.cpu.abi").is_some());
+        // The ABI lists of this build (ADR 0223).
+        let (abi, list) = cpu_abis(cfg!(target_arch = "x86_64"));
+        assert_eq!(find(a, "ro.product.cpu.abi").as_deref(), Some(abi));
+        assert_eq!(find(a, "ro.product.cpu.abilist").as_deref(), Some(list));
+        assert_eq!(find(a, "ro.product.cpu.abilist64").as_deref(), Some(list));
+        assert_eq!(find(a, "ro.product.cpu.abilist32").as_deref(), Some(""));
         // The managed heap's limits (ADR 0140).
         assert_eq!(find(a, "dalvik.vm.heapsize").as_deref(), Some("256m"));
         assert_eq!(
