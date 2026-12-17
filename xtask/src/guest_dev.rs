@@ -685,6 +685,10 @@ pub fn run(o: &Options) -> Result<()> {
     // 5. Build, as the farm does.
     let t = Instant::now();
     let aidl = dev.join("out/host").join(host_arch()).join("bin/aidl.exe");
+    let rsg = dev
+        .join("out/host")
+        .join(host_arch())
+        .join("bin/rsg-generator.exe");
     util::run(
         python()
             .arg(wt.join("aosp/tools/guest_dev.py"))
@@ -693,6 +697,7 @@ pub fn run(o: &Options) -> Result<()> {
             .args(steps)
             .env("ANDRUNA_AOSP_DIR", &aosp_dir)
             .env("ANDRUNA_AIDL", &aidl)
+            .env("ANDRUNA_RSG", &rsg)
             .env("ANDRUNA_JOBS", o.jobs.to_string())
             .current_dir(&dev),
     )?;

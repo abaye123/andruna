@@ -36,6 +36,11 @@
 #   libmediandk.so          the NDK's media library (mediandk.cmake, ADR 0198)
 #   libsync.so, libamidi.so the NDK's fence and MIDI libraries (same file)
 #   libpdfclient.so         PdfRenderer's natives on PDFium (ADR 0168)
+#   librs_jni.so, libRS.so, libRS_internal.so, libRSDriver.so,
+#   libRSCpuRef.so, libRSCacheDir.so
+#                           RenderScript on the CPU reference driver, its
+#                           intrinsics without a script compiler
+#                           (renderscript.cmake, ADR 0222)
 
 set(ANDRUNA_ART_ROOT "" CACHE PATH "The ART root of the art stage (out/guest/<arch>/art-root)")
 if(NOT EXISTS "${ANDRUNA_ART_ROOT}/lib64/libnativehelper.so")
@@ -346,6 +351,7 @@ target_link_options(pdfclient PRIVATE -Wl,--no-undefined -Wl,--icf=all
   "-Wl,--version-script,${_pdfc}/jni.lds")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/mediandk.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/renderscript.cmake")
 
 add_executable(andruna_app_process "${CMAKE_CURRENT_SOURCE_DIR}/andruna_app_process.cpp")
 # Only the headers of the static libraries: their code is in the .so files.
@@ -382,8 +388,8 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:mediaparser_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
     $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
     $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> $<TARGET_FILE:mediandk>
-    $<TARGET_FILE:sync_so> $<TARGET_FILE:amidi> ${_fw_ndk} "${FW_OUT}"
+    $<TARGET_FILE:sync_so> $<TARGET_FILE:amidi> ${_fw_ndk} ${_rs_files} "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni mediaparser_jni
     connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client pdfclient mediandk
-    sync_so amidi ${_fw_ndk_target}
+    sync_so amidi ${_fw_ndk_target} ${_rs_targets}
   VERBATIM)

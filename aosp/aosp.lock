@@ -277,6 +277,12 @@ commit = "a07b791ea1e2a4dae1c535c8423235fdc22aaf02"
 purpose = "statsd atom and enum protos the framework's generated proto constants include"
 
 [[project]]
+name = "platform/frameworks/rs"
+path = "frameworks/rs"
+commit = "2efe31da05c6075dd280c9f1b1ea18108971798e"
+purpose = "RenderScript's runtime: libRS, libRS_internal, the CPU reference driver and its intrinsics, rsg-generator (Apache-2.0; ADR 0222)"
+
+[[project]]
 name = "platform/hardware/interfaces"
 path = "hardware/interfaces"
 commit = "0162af698935100a590b7359581ac8b1b80693e5"

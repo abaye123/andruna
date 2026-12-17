@@ -207,13 +207,15 @@ pub const STAGES: &[Stage] = &[
     },
     Stage {
         name: "host",
-        about: "host tools of the framework build (aidl.exe)",
+        about: "host tools of the framework build (aidl.exe, rsg-generator.exe)",
         arch_independent: false,
         wave: 1,
         deps: &[],
         projects: &[
             "external/fmtlib",
             "external/googletest",
+            // rsg-generator, RenderScript's API source generator (ADR 0222).
+            "frameworks/rs",
             "system/core",
             "system/libbase",
             "system/logging",
@@ -225,7 +227,7 @@ pub const STAGES: &[Stage] = &[
             "aosp/tools/build_host.py",
         ],
         inputs: &[],
-        recipe: 1,
+        recipe: 2,
         outputs: &[Out::Tree("out/host/{arch}/bin")],
     },
     Stage {
@@ -486,6 +488,8 @@ pub const STAGES: &[Stage] = &[
             "external/xz-embedded",
             "frameworks/base",
             "frameworks/native",
+            // RenderScript's runtime and CPU driver (ADR 0222).
+            "frameworks/rs",
             "libcore",
             "system/incremental_delivery",
             "system/libhwbinder",
@@ -529,6 +533,13 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libsync.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libamidi.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libpdfclient.so"),
+            // RenderScript (ADR 0222).
+            Out::File("out/guest/{arch}/art-root/lib64/librs_jni.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libRS.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libRS_internal.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libRSDriver.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libRSCpuRef.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libRSCacheDir.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libOpenSLES.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libutils.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libcutils.so"),
@@ -1299,7 +1310,16 @@ pub fn build(s: &Stage, arch: &str) -> Result<()> {
                 &[("ANDRUNA_AIDL", aidl.display().to_string())],
             )
         }
-        "host" => run_py(&["aosp/tools/build_host.py", "--arch", arch, "aidl"], &[]),
+        "host" => run_py(
+            &[
+                "aosp/tools/build_host.py",
+                "--arch",
+                arch,
+                "aidl",
+                "rsg-generator",
+            ],
+            &[],
+        ),
         "angle" => crate::angle::build(&crate::angle::Options {
             arch: Arch::parse(arch)?,
             debug: false,
@@ -1346,6 +1366,44 @@ mod tests {
             }
             assert!(!s.outputs.is_empty());
         }
+    }
+
+    /// RenderScript (ADR 0222): stage host builds rsg-generator from
+    /// frameworks/rs, the framework stage (after host) the libraries, which
+    /// it uploads; frameworks/rs is pinned in aosp.lock.
+    #[test]
+    fn renderscript_comes_from_host_and_framework() {
+        let host = stage("host").unwrap();
+        let fw = stage("framework").unwrap();
+        assert!(host.projects.contains(&"frameworks/rs"));
+        assert!(fw.projects.contains(&"frameworks/rs"));
+        assert!(
+            deps_of(fw, "x64")
+                .iter()
+                .any(|(d, a)| d.name == "host" && *a == "x64")
+        );
+        for lib in [
+            "librs_jni.so",
+            "libRS.so",
+            "libRS_internal.so",
+            "libRSDriver.so",
+            "libRSCpuRef.so",
+            "libRSCacheDir.so",
+        ] {
+            let want = format!("out/guest/{{arch}}/art-root/lib64/{lib}");
+            assert!(
+                fw.outputs
+                    .iter()
+                    .any(|o| matches!(o, Out::File(p) if *p == want)),
+                "{lib} is not a framework output"
+            );
+        }
+        let lock = Lock::parse(
+            &fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../aosp/aosp.lock"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(lock.projects.iter().any(|p| p.path == "frameworks/rs"));
     }
 
     #[test]

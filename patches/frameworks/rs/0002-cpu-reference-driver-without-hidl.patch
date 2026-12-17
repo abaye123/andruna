@@ -1,0 +1,72 @@
+Run RenderScript on the CPU reference driver without the HIDL HAL.
+
+Andruna has no hwbinder and no RenderScript HAL service. libRS chose the
+HIDL adaptation for every context that is not low latency; under ANDRUNA
+it uses the fallback dispatch table (libRS_internal with libRSDriver and
+libRSCpuRef), which a device without the HAL service ends up using too,
+and rsHidlAdaptation.cpp is not built. CallStack (libutilscallstack, which
+needs libunwindstack) is left out of the debug helper.
+diff --git a/rsApiStubs.cpp b/rsApiStubs.cpp
+--- a/rsApiStubs.cpp
++++ b/rsApiStubs.cpp
+@@ -15,7 +15,9 @@
+  */
+ 
+ #include "rsApiStubs.h"
++#if !defined(ANDRUNA)
+ #include "rsHidlAdaptation.h"
++#endif
+ #include "rsFallbackAdaptation.h"
+ #include "cpp/rsDispatch.h"
+ 
+@@ -155,7 +157,14 @@
+         context = instance.GetEntryFuncs()->ContextCreate(vdev, version, sdkVersion, ct, flags);
+         ctxWrapper = new RsContextWrapper{context, instance.GetEntryFuncs()};
+     } else {
++#if defined(ANDRUNA)
++        // Andruna has no RenderScript HAL (no hwbinder): every context runs
++        // on the CPU reference driver, as on a device without the HAL
++        // service, where RsHidlAdaptation falls back to the same table.
++        RsFallbackAdaptation& instance = RsFallbackAdaptation::GetInstance();
++#else
+         RsHidlAdaptation& instance = RsHidlAdaptation::GetInstance();
++#endif
+         context = instance.GetEntryFuncs()->ContextCreate(vdev, version, sdkVersion, ct, flags);
+         ctxWrapper = new RsContextWrapper{context, instance.GetEntryFuncs()};
+ 
+diff --git a/rsDebugHelper.h b/rsDebugHelper.h
+--- a/rsDebugHelper.h
++++ b/rsDebugHelper.h
+@@ -20,7 +20,7 @@
+ #include "rsUtils.h"
+ #include "rsInternalDefines.h"
+ 
+-#if !defined(RS_VENDOR_LIB) && !defined(RS_COMPATIBILITY_LIB)
++#if !defined(RS_VENDOR_LIB) && !defined(RS_COMPATIBILITY_LIB) && !defined(ANDRUNA)
+ #include <utils/CallStack.h>
+ #endif
+ 
+@@ -31,20 +31,20 @@
+ class DebugHelper {
+ public:
+     DebugHelper() {
+-#if !defined(RS_VENDOR_LIB) && !defined(RS_COMPATIBILITY_LIB)
++#if !defined(RS_VENDOR_LIB) && !defined(RS_COMPATIBILITY_LIB) && !defined(ANDRUNA)
+         mStack.update(2);
+ #endif
+     }
+ 
+     void dump() {
+-#if !defined(RS_VENDOR_LIB) && !defined(RS_COMPATIBILITY_LIB)
++#if !defined(RS_VENDOR_LIB) && !defined(RS_COMPATIBILITY_LIB) && !defined(ANDRUNA)
+         ALOGV("%s", mStack.toString().c_str());
+         //mStack.dump();
+ #endif
+     }
+ 
+ private:
+-#if !defined(RS_VENDOR_LIB) && !defined(RS_COMPATIBILITY_LIB)
++#if !defined(RS_VENDOR_LIB) && !defined(RS_COMPATIBILITY_LIB) && !defined(ANDRUNA)
+     CallStack mStack;
+ #endif
+ };

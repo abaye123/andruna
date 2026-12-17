@@ -15,6 +15,9 @@
 #
 # Tools:
 #   aidl.exe   system/tools/aidl (cc_binary_host "aidl")
+#   rsg-generator.exe
+#              frameworks/rs (cc_binary_host "rsg-generator"), RenderScript's
+#              API source generator (rsg.cmake)
 
 cmake_minimum_required(VERSION 3.28)
 project(andruna_host LANGUAGES C CXX)
@@ -88,3 +91,6 @@ set_target_properties(host_libbase PROPERTIES CXX_STANDARD 23)
 
 # --- aidl ------------------------------------------------------------------
 include(aidl.cmake)
+
+# --- rsg-generator -------------------------------------------------------------
+include(rsg.cmake)
