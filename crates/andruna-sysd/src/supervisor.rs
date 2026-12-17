@@ -2253,6 +2253,7 @@ impl Supervisor {
                 package = caller.package,
                 access = format!("{access:?}"),
                 mode = format!("{mode:?}"),
+                enabled = a.enabled,
                 fix = a.fix.is_some(),
                 source = a.fix.as_ref().map_or(0, |f| f.source),
                 manual = a.manual

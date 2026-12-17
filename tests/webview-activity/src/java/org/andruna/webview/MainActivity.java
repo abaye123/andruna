@@ -90,6 +90,54 @@ public class MainActivity extends Activity {
         return (major >= min ? "ok" : "too-old") + " major=" + major;
     }
 
+    /** androidx.webkit's view of the provider (its boundary interfaces). */
+    public interface ProviderFactory {
+        String[] getSupportedFeatures();
+
+        java.lang.reflect.InvocationHandler getWebkitToCompatConverter();
+    }
+
+    public interface Converter {
+        java.lang.reflect.InvocationHandler convertSettings(android.webkit.WebSettings s);
+    }
+
+    public interface SettingsGlue {
+        void setAlgorithmicDarkeningAllowed(boolean allow);
+
+        boolean isAlgorithmicDarkeningAllowed();
+    }
+
+    @SuppressWarnings("unchecked")
+    static <T> T boundary(Class<T> c, java.lang.reflect.InvocationHandler h) {
+        return (T) java.lang.reflect.Proxy.newProxyInstance(MainActivity.class.getClassLoader(),
+                new Class<?>[] {c}, h);
+    }
+
+    /**
+     * What androidx.webkit does: the provider's factory by class name from
+     * the WebView class loader, its features, and
+     * WebSettingsCompat.setAlgorithmicDarkeningAllowed through it.
+     */
+    static String androidxGlue(android.webkit.WebSettings settings) {
+        try {
+            Class<?> c = Class.forName("org.chromium.support_lib_glue.SupportLibReflectionUtil",
+                    false, WebView.getWebViewClassLoader());
+            ProviderFactory f = boundary(ProviderFactory.class,
+                    (java.lang.reflect.InvocationHandler) c
+                            .getDeclaredMethod("createWebViewProviderFactory").invoke(null));
+            String features = String.join(",", f.getSupportedFeatures());
+            SettingsGlue g = boundary(SettingsGlue.class,
+                    boundary(Converter.class, f.getWebkitToCompatConverter())
+                            .convertSettings(settings));
+            boolean before = g.isAlgorithmicDarkeningAllowed();
+            g.setAlgorithmicDarkeningAllowed(true);
+            return "features=" + features + " darkening=" + before + "," + g.isAlgorithmicDarkeningAllowed()
+                    + "," + settings.isAlgorithmicDarkeningAllowed();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return "failed " + e;
+        }
+    }
+
     /** The page's interface object ("Android"). */
     public static final class Bridge {
         @JavascriptInterface
@@ -158,6 +206,7 @@ public class MainActivity extends Activity {
                 report("download " + url + " " + mime));
         mWeb.addJavascriptInterface(new Bridge(), "Android");
         report("user-agent " + mWeb.getSettings().getUserAgentString());
+        report("androidx " + androidxGlue(mWeb.getSettings()));
         mWeb.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage m) {
@@ -300,6 +349,13 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** copyBackForwardList as "size index current-url". */
+    private String history() {
+        android.webkit.WebBackForwardList l = mWeb.copyBackForwardList();
+        android.webkit.WebHistoryItem c = l.getCurrentItem();
+        return l.getSize() + " " + l.getCurrentIndex() + " " + (c == null ? "-" : c.getUrl());
+    }
+
     private void next(String url) {
         mFinished++;
         if (url.equals(EXTERNAL)) {
@@ -322,6 +378,7 @@ public class MainActivity extends Activity {
                     });
         } else if (url.equals("file:///android_asset/second.html")) {
             report("can-go-back " + mWeb.canGoBack());
+            report("history " + history());
             mWeb.goBack();
         } else if (url.equals("file:///android_asset/index.html") && mBackKey) {
             mBackKey = false;
@@ -335,6 +392,7 @@ public class MainActivity extends Activity {
                                     null)));
         } else if (url.equals("file:///android_asset/index.html")) {
             report("back-done");
+            report("history " + history());
             mWeb.loadDataWithBaseURL("file:///android_asset/",
                     "<html><head><title>Data page</title><link rel=stylesheet href=style.css>"
                             + "</head><body><p id=greeting>data</p>"

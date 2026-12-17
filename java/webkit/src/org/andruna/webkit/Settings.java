@@ -49,6 +49,7 @@ final class Settings extends WebSettings {
     private boolean mLightTouch;
     private boolean mSmoothTransition;
     private boolean mOverscrollBackground;
+    private boolean mAlgorithmicDarkening;
     private int mTextZoom = 100;
     private int mMinFont = 8;
     private int mMinLogicalFont = 8;
@@ -617,5 +618,19 @@ final class Settings extends WebSettings {
     @Override
     public int getDisabledActionModeMenuItems() {
         return mDisabledMenuItems;
+    }
+
+    /**
+     * Kept and reported back; the page is not darkened (WebView2 has no
+     * darkening of one view's content, quality-debt.md).
+     */
+    @Override
+    public synchronized void setAlgorithmicDarkeningAllowed(boolean allow) {
+        mAlgorithmicDarkening = allow;
+    }
+
+    @Override
+    public synchronized boolean isAlgorithmicDarkeningAllowed() {
+        return mAlgorithmicDarkening;
     }
 }

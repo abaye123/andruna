@@ -1451,6 +1451,22 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
                         "history",
                         json!({"id": id, "url": src, "back": b.as_bool(), "forward": f.as_bool()}),
                     );
+                    // WebView2 has no API for the list itself; DevTools
+                    // gives the entries for copyBackForwardList.
+                    let _ = s.CallDevToolsProtocolMethod(
+                        w!("Page.getNavigationHistory"),
+                        w!("{}"),
+                        &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                            move |hr, result| {
+                                if hr.is_ok()
+                                    && let Some(list) = history_list(id, &result)
+                                {
+                                    emit("historyList", list);
+                                }
+                                Ok(())
+                            },
+                        )),
+                    );
                 }
                 Ok(())
             })),
@@ -2426,9 +2442,52 @@ fn cookie(c: Command) {
     }
 }
 
+/// The `historyList` event of view `id` from DevTools'
+/// `Page.getNavigationHistory` answer: the current index and each entry's
+/// URL (as the app knows it) and title. `None` for an answer that is not
+/// a list with its current entry in it.
+fn history_list(id: u32, answer: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(answer).ok()?;
+    let entries = v.get("entries")?.as_array()?;
+    let index = v.get("currentIndex")?.as_i64()?;
+    if index < 0 || index as usize >= entries.len() {
+        return None;
+    }
+    let list: Vec<Value> = entries
+        .iter()
+        .map(|e| {
+            let u = e.get("url").and_then(Value::as_str).unwrap_or("");
+            let t = e.get("title").and_then(Value::as_str).unwrap_or("");
+            json!({"url": url::to_app(u), "title": t})
+        })
+        .collect();
+    Some(json!({"id": id, "index": index, "entries": list}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_history_list_has_the_apps_urls_and_its_current_entry() {
+        let answer = format!(
+            r#"{{"currentIndex":1,"entries":[
+                {{"id":3,"url":"{0}/android_asset/index.html","userTypedURL":"","title":"Index","transitionType":"link"}},
+                {{"id":4,"url":"https://example.org/b","userTypedURL":"","title":"B","transitionType":"link"}}]}}"#,
+            url::FILE_ORIGIN
+        );
+        let l = history_list(7, &answer).unwrap();
+        assert_eq!(l["id"], 7);
+        assert_eq!(l["index"], 1);
+        assert_eq!(l["entries"][0]["url"], "file:///android_asset/index.html");
+        assert_eq!(l["entries"][0]["title"], "Index");
+        assert_eq!(l["entries"][1]["url"], "https://example.org/b");
+        assert_eq!(l["entries"].as_array().unwrap().len(), 2);
+        // An index outside the list, or no list, is no answer.
+        assert!(history_list(7, r#"{"currentIndex":2,"entries":[]}"#).is_none());
+        assert!(history_list(7, r#"{"currentIndex":-1,"entries":[]}"#).is_none());
+        assert!(history_list(7, "not json").is_none());
+    }
 
     #[test]
     fn process_failures_are_named() {

@@ -915,7 +915,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   hosts the WebView2 visual in the composition tree once a cross-process
   visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)
 - **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
-  (loaded with GET), web message ports, saved state and `copyBackForwardList`, find in page,
+  (loaded with GET), web message ports, saved state, find in page,
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
   as repeated back or forward), DOM storage and database switches, text
   zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
@@ -925,6 +925,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   opaque: WebView2 takes only opaque or fully transparent base colors). Proper: implement each on the matching
   WebView2 API (PostWebMessage, CallDevToolsProtocolMethod for find and
   state, ClearBrowsingData). (p6-webview2, ADR 0117)
+- **WebView back/forward list and algorithmic darkening** -
+  `copyBackForwardList` is the list DevTools gives after each history
+  change; until that answer arrives (it is asynchronous) the list is
+  inferred from the history event (URL, can go back, can go forward),
+  which a `replaceState` or a jump of several entries can mislead, and
+  items have no favicon. `ALGORITHMIC_DARKENING` (androidx.webkit and
+  `WebSettings.setAlgorithmicDarkeningAllowed`) is kept and reported back
+  but the page is never darkened, also for an app with a dark theme.
+  Proper: send the list with the history event itself (the host awaits
+  DevTools before emitting), favicons from `GetFavicon`; darkening through
+  Chromium's auto dark mode per view, once WebView2 exposes it, with the
+  app theme's `isLightTheme`. (java/webkit History.java, SupportLibrary.java,
+  Settings.java, ADR 0117)
 - **WebView credentials and certificates** - HTTP authentication,
   certificate errors and client certificate requests go to the app (ADR
   0214), with these gaps: `ClientCertRequest.proceed` with the app's own
