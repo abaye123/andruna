@@ -9,17 +9,20 @@ needs libunwindstack) is left out of the debug helper.
 diff --git a/rsApiStubs.cpp b/rsApiStubs.cpp
 --- a/rsApiStubs.cpp
 +++ b/rsApiStubs.cpp
-@@ -15,7 +15,9 @@
+@@ -15,7 +15,12 @@
   */
  
  #include "rsApiStubs.h"
-+#if !defined(ANDRUNA)
++#if defined(ANDRUNA)
++// std::string, which rsHidlAdaptation.h brought in.
++#include <string>
++#else
  #include "rsHidlAdaptation.h"
 +#endif
  #include "rsFallbackAdaptation.h"
  #include "cpp/rsDispatch.h"
  
-@@ -155,7 +157,14 @@
+@@ -155,7 +160,14 @@
          context = instance.GetEntryFuncs()->ContextCreate(vdev, version, sdkVersion, ct, flags);
          ctxWrapper = new RsContextWrapper{context, instance.GetEntryFuncs()};
      } else {

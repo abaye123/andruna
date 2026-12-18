@@ -167,9 +167,11 @@ add_library(rs_cpuref_so SHARED ${_rs_cpuref_srcs} ${_rs_cpu_srcs}
   "${CMAKE_CURRENT_SOURCE_DIR}/renderscript/rs_blas_unavailable.cpp")
 add_dependencies(rs_cpuref_so rs_generated)
 target_compile_definitions(rs_cpuref_so PRIVATE ${_rs_cpu_defs})
-# zlib.h (rsCpuScript.cpp checksums the script's bitcode); libz.so is
-# the ART root's.
-target_include_directories(rs_cpuref_so PRIVATE "${_rs}/cpu_ref" "${AOSP}/external/zlib")
+# zlib.h (rsCpuScript.cpp checksums the script's bitcode; libz.so is the
+# ART root's) and hardware/gralloc.h (rsCpuIntrinsicYuvToRGB.cpp, headers
+# only).
+target_include_directories(rs_cpuref_so PRIVATE "${_rs}/cpu_ref" "${AOSP}/external/zlib"
+  "${AOSP}/hardware/libhardware/include")
 target_link_libraries(rs_cpuref_so PRIVATE rs_defaults rs_internal_so art_root_log art_root_base
   art_root_z system_root_utils system_root_cutils -ldl)
 set_target_properties(rs_cpuref_so PROPERTIES OUTPUT_NAME "libRSCpuRef.so")

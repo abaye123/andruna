@@ -490,6 +490,8 @@ pub const STAGES: &[Stage] = &[
             "frameworks/native",
             // RenderScript's runtime and CPU driver (ADR 0222).
             "frameworks/rs",
+            // hardware/gralloc.h for RenderScript's YUV intrinsic (headers).
+            "hardware/libhardware",
             "libcore",
             "system/incremental_delivery",
             "system/libhwbinder",
