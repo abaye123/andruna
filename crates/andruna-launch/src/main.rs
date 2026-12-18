@@ -462,7 +462,7 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
             );
             ensure_manager(args, &endpoint);
             if with_window && !already_running {
-                wait_task_window(args, &mut client);
+                wait_task_window(args, &mut client)?;
             }
             Ok(())
         }
@@ -490,19 +490,35 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
 }
 
 /// Waits until the task window replaced the starting window, or there is
-/// none (the app ended, the user cancelled, the package opens no window).
-fn wait_task_window(args: &Args, client: &mut Client) {
+/// none (the app ended, the user cancelled, the package opens no window:
+/// sysd tells the user of a start that failed, ADR 0190). A sysd that
+/// ended meanwhile can tell nothing: that is a failure of the launch.
+fn wait_task_window(args: &Args, client: &mut Client) -> Result<(), Failure> {
     loop {
         let r = client.request(&Request::WaitTaskWindow {
             package: args.package.clone(),
             timeout_ms: TASK_WINDOW_WAIT_MS,
         });
-        match r {
-            Ok(Response::TaskWindow {
-                state: TaskWindowState::Pending,
-            }) => {}
-            _ => return,
+        if let Some(done) = task_window_outcome(&args.package, r) {
+            return done;
         }
+    }
+}
+
+/// What one answer to `WaitTaskWindow` means: `None` to wait again.
+fn task_window_outcome(
+    package: &str,
+    r: Result<Response, andruna_ipc::Error>,
+) -> Option<Result<(), Failure>> {
+    match r {
+        Ok(Response::TaskWindow {
+            state: TaskWindowState::Pending,
+        }) => None,
+        // Shown, gone (sysd told the user why), or a sysd too old to say.
+        Ok(_) => Some(Ok(())),
+        Err(e) => Some(Err(Failure::new("sysd_lost", 2)
+            .arg("package", package.to_string())
+            .arg("detail", e.to_string()))),
     }
 }
 
@@ -546,7 +562,12 @@ fn start_behind(args: Args, shown: starting::Shown) -> Result<(), Failure> {
             }
             Ok(Msg::Event(_)) => {}
             Ok(Msg::Done(r)) => break r,
-            Err(_) => break Ok(()),
+            // The start's thread ended without a result: never silently.
+            Err(_) => {
+                break Err(Failure::new("internal", 3)
+                    .arg("package", package.clone())
+                    .arg("detail", "the launch stopped unexpectedly"));
+            }
         }
     };
     let _ = worker.join();
@@ -807,6 +828,27 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Args, &'static str> {
         parse_args(args.iter().map(OsString::from)).map_err(|f| f.key)
+    }
+
+    #[test]
+    fn a_sysd_lost_while_the_window_is_awaited_is_reported() {
+        let lost = task_window_outcome("a.b", Err(andruna_ipc::Error::Closed));
+        let f = lost.expect("an outcome").expect_err("a failure");
+        assert_eq!((f.key, f.exit), ("sysd_lost", 2));
+        assert!(f.args.iter().any(|(k, v)| *k == "package" && v == "a.b"));
+        let pending = Ok(Response::TaskWindow {
+            state: TaskWindowState::Pending,
+        });
+        assert!(task_window_outcome("a.b", pending).is_none());
+        for state in [TaskWindowState::Shown, TaskWindowState::Gone] {
+            let r = task_window_outcome("a.b", Ok(Response::TaskWindow { state }));
+            assert!(matches!(r, Some(Ok(()))));
+        }
+        // Every failure has a message in every language.
+        for lang in [l10n::Lang::En, l10n::Lang::He] {
+            let t = l10n::text(lang, "sysd_lost", &[("package", "a.b"), ("detail", "x")]);
+            assert!(t.contains("a.b") && t != "sysd_lost", "{t}");
+        }
     }
 
     #[test]

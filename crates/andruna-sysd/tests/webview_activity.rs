@@ -1385,10 +1385,12 @@ fn check_banner(img: &Image) -> Result<(u32, u32, u32, u32), String> {
 }
 
 /// A dialog that dims the activity below it and holds a WebView with a
-/// close button drawn over it and an image below it (an app's
-/// promotional banner): the dim layer shows (FLAG_DIM_BEHIND), the
-/// WebView's window sits where the WebView is in the dialog (not at the
-/// task window's corner), is cut where the close button is, and follows
+/// close button drawn over it, a transparent layer over all of it, and an
+/// image below it (an app's promotional banner): the dim layer shows
+/// (FLAG_DIM_BEHIND), the WebView's window sits where the WebView is in
+/// the dialog (not at the task window's corner), is cut where the close
+/// button is but not where the transparent layer is (the page shows
+/// through it), and follows
 /// the dialog when the task window grows, when it is maximized and when
 /// it is narrower than the dialog (the window manager lays the dialog out
 /// again).

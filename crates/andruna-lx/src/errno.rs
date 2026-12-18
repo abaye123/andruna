@@ -95,11 +95,22 @@ impl Errno {
             | wf::ERROR_PRIVILEGE_NOT_HELD
             | wf::ERROR_NETWORK_ACCESS_DENIED => EACCES,
             wf::ERROR_INVALID_HANDLE => EBADF,
+            // Windows ran short of memory or of a kernel pool for the
+            // object (STATUS_INSUFFICIENT_RESOURCES and the quotas): what
+            // Linux reports as ENOMEM, never a refusal or an I/O error.
             wf::ERROR_NOT_ENOUGH_MEMORY
             | wf::ERROR_OUTOFMEMORY
             | wf::ERROR_COMMITMENT_LIMIT
             | wf::ERROR_NOT_ENOUGH_QUOTA
+            | wf::ERROR_NO_SYSTEM_RESOURCES
+            | wf::ERROR_NONPAGED_SYSTEM_RESOURCES
+            | wf::ERROR_PAGED_SYSTEM_RESOURCES
+            | wf::ERROR_WORKING_SET_QUOTA
+            | wf::ERROR_PAGEFILE_QUOTA
             | wf::ERROR_INVALID_ADDRESS => ENOMEM,
+            // No thread or process slot left: fork, clone and
+            // pthread_create report EAGAIN on Linux.
+            wf::ERROR_MAX_THRDS_REACHED | wf::ERROR_NO_PROC_SLOTS => EAGAIN,
             wf::ERROR_FILE_EXISTS | wf::ERROR_ALREADY_EXISTS => EEXIST,
             wf::ERROR_DIRECTORY => ENOTDIR,
             wf::ERROR_DIR_NOT_EMPTY => ENOTEMPTY,
@@ -206,6 +217,37 @@ mod tests {
         assert_eq!(Errno::from_win32(80), Errno::EEXIST);
         assert_eq!(Errno::from_win32(1460), Errno::ETIMEDOUT);
         assert_eq!(Errno::from_win32(0xdead), Errno::EIO);
+    }
+
+    #[test]
+    fn exhausted_resources_are_not_refusals() {
+        for e in [
+            wf::ERROR_NO_SYSTEM_RESOURCES,
+            wf::ERROR_NONPAGED_SYSTEM_RESOURCES,
+            wf::ERROR_PAGED_SYSTEM_RESOURCES,
+            wf::ERROR_WORKING_SET_QUOTA,
+            wf::ERROR_PAGEFILE_QUOTA,
+            wf::ERROR_NOT_ENOUGH_QUOTA,
+        ] {
+            assert_eq!(Errno::from_win32(e.0), Errno::ENOMEM, "{e:?}");
+        }
+        assert_eq!(
+            Errno::from_win32(wf::ERROR_MAX_THRDS_REACHED.0),
+            Errno::EAGAIN
+        );
+        assert_eq!(
+            Errno::from_win32(wf::ERROR_TOO_MANY_OPEN_FILES.0),
+            Errno::EMFILE
+        );
+        // The kernel's own status for an exhausted pool or quota.
+        assert_eq!(
+            Errno::from_ntstatus(wf::STATUS_INSUFFICIENT_RESOURCES),
+            Errno::ENOMEM
+        );
+        assert_eq!(
+            Errno::from_ntstatus(wf::STATUS_QUOTA_EXCEEDED),
+            Errno::ENOMEM
+        );
     }
 
     #[test]

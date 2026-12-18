@@ -268,10 +268,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private ConfirmCredential mConfirmCredential;
     private Packages mPackages;
     private EmptyProcesses mEmptyProcesses;
+    private volatile RemovedTasks mRemovedTasks = (pkg, base) -> {};
 
     /** Hears that a process has no activity left and loses its window. */
     interface EmptyProcesses {
         void activitiesGone(String packageName, int pid);
+    }
+
+    /**
+     * Hears that a task of {@code packageName} was removed (its window was
+     * closed, or finishAndRemoveTask); {@code baseIntent} is the intent of
+     * its root activity (ActivityTaskSupervisor.cleanUpRemovedTask).
+     */
+    interface RemovedTasks {
+        void taskRemoved(String packageName, Intent baseIntent);
     }
 
     public ActivityTaskManagerService(Control control) {
@@ -311,6 +321,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     void setEmptyProcesses(EmptyProcesses processes) {
         mEmptyProcesses = processes;
+    }
+
+    /** Tells the services of a package whose task was removed (onTaskRemoved). */
+    void setRemovedTasks(RemovedTasks tasks) {
+        mRemovedTasks = tasks;
+    }
+
+    /** The root activity of {@code r}'s task, or null. Locked. */
+    private ActivityRecord taskRoot(ActivityRecord r) {
+        Tasks.Task<ActivityRecord> t = mTasks.taskOf(r);
+        return t != null ? t.root() : null;
     }
 
     /** Keeps the addresses intents grant to the activities they start (ADR 0196). */
@@ -1831,10 +1852,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return start(List.of(s));
     }
 
-    /** {@code r}'s whole task finishes (finishAndRemoveTask). */
+    /** {@code r}'s whole task finishes and is removed (finishAndRemoveTask). */
     void finishTask(ActivityRecord r) {
+        ActivityRecord root;
+        synchronized (this) {
+            root = taskRoot(r);
+        }
         finish(r, () -> mTasks.finishTask(r), Activity.RESULT_CANCELED, null,
                 null);
+        if (root != null) {
+            mRemovedTasks.taskRemoved(root.component.getPackageName(),
+                    new Intent(root.intent));
+        }
     }
 
     /** {@code r} and those of its affinity below it finish. */
@@ -2192,15 +2221,22 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * activities finish, each through onPause, onStop and onDestroy. sysd
      * hears {@code task-empty} when they are done; it ends a process that
      * does not get there in 3 s. The others go on for what they run, or are
-     * cached ({@link ProcessStates}).
+     * cached ({@link ProcessStates}). The task is removed: the package's
+     * started services hear onTaskRemoved, or stop when they are declared
+     * stopWithTask.
      */
     @Override
     public void onCloseRequest(String packageName) {
         Set<ActivityRecord> changed = new HashSet<>();
+        List<Intent> removed = new ArrayList<>();
         synchronized (this) {
             for (ActivityRecord r : new ArrayList<>(mActivities.values())) {
                 if (r.component.getPackageName().equals(packageName) && r.app != null
                         && !mEmptied.contains(r.pid) && mClosing.add(r.pid)) {
+                    ActivityRecord root = taskRoot(r);
+                    if (root != null && root.component.getPackageName().equals(packageName)) {
+                        removed.add(new Intent(root.intent));
+                    }
                     changed.addAll(mTasks.members(r));
                     // What it started in other apps' windows goes with it.
                     List<ActivityRecord> all = mTasks.finishWindow(r.pid);
@@ -2212,6 +2248,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         Slog.i(TAG, "the window of " + packageName + " closes");
         reconcile(changed);
+        // Closing the window removes its task (ADR 0187): the package's
+        // services hear it once, as for one task swiped away on Android.
+        if (!removed.isEmpty()) {
+            mRemovedTasks.taskRemoved(packageName, removed.get(0));
+        }
     }
 
     /** Windows shows {@code packageName}'s window as {@code state} now. */

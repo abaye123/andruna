@@ -903,9 +903,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   activity it keeps its own window's coordinates) and is not cut by the
   task's other surfaces. Views of the WebView's own window drawn after it
   and over it (a close button, an image) are cut out of its window by
-  their rectangles (at most 8; containers that draw nothing are looked
-  into, but a view with a transparent background still cuts its whole
-  rectangle; custom drawing order and elevation are not considered).
+  their rectangles (at most 8; containers without a visible background
+  are looked into and views that draw nothing, such as a transparent
+  touch catcher or an empty label, are passed over, but a view that draws
+  anything cuts its whole rectangle, a partly transparent drawable
+  included, and a container's own drawing without a background is not
+  taken for cover; custom drawing order and elevation are not
+  considered).
   WebView windows are placed in client pixels from the app area's origin
   and scale the compositor sends with the occluders (below the title bar,
   inside a letterbox), but a letterboxed WebView's page is rasterized at
@@ -975,6 +979,21 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   WebView2's frame and navigation events per request, the settings mapped
   to the profile, a pool sized like Chromium's.
   (crates/andruna-webview, java/webkit)
+- **WebView universal access from file pages** -
+  `setAllowUniversalAccessFromFileURLs` is applied by pausing every
+  response of the view in the DevTools `Fetch` domain while it is on, and
+  adding CORS headers that let the file origin read a cross-origin
+  response (a preflight is answered as allowed, with the requested method
+  and headers, or `*` when Chromium does not show them, which a
+  credentialed request does not accept). Every response of such a view
+  makes a round trip through the WebView's UI thread; whether Chromium
+  hands preflights to the `Fetch` domain was not measured, so a request
+  that needs one may still be refused. A file page's XHR or fetch of
+  another file URL without `setAllowFileAccessFromFileURLs` fails as a
+  network error. Proper: a measured check of preflights and of the cost
+  in the WebView test with a server that sends no CORS headers, or an
+  origin-wide CORS exemption should WebView2 offer one.
+  (crates/andruna-webview/src/ui/file_access.rs, java/webkit)
 - **WebView files, keys and permissions** - files chosen for an
   `<input type=file>` travel to the page as base64 in memory (large files
   cost memory twice); keys from Android's input path reach the page through
@@ -1071,6 +1090,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   action in the manager's app page, through sysd to the system server, and
   words of its own for a disabled app.
   (EnabledSettings, ADR 0187 stage 5)
+- **Task removal and services** - closing an app's window, or
+  `finishAndRemoveTask`, tells the package's started services that run
+  (`onTaskRemoved` with the task's root intent) and stops those declared
+  `stopWithTask`. A started service whose process does not run at that
+  moment is not told later when it is brought up, as Android's pending
+  start would. Proper: a pending task-removed
+  start in ServiceRestart. (AppServices.taskRemoved)
 - **Isolated services** - isolated instances (`instanceName`,
   `isolatedProcess`) answer 0, counted as
   `activity.bindServiceInstance.instanceName`. Proper: stage 10 of

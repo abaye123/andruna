@@ -3,7 +3,8 @@
 //! through the production path with real apps:
 //!
 //! - `org.andruna.procplayer`: a foreground service that counts, and
-//!   reports of its importance and of `onTrimMemory`;
+//!   reports of its importance, of `onTrimMemory` and of `onTaskRemoved`,
+//!   and a service declared `stopWithTask`;
 //! - `org.andruna.procclient`: stays open and sends the player events;
 //! - other test apps with a window, as processes to keep.
 //!
@@ -134,10 +135,23 @@ fn processes_are_kept_and_ended(owner: &str) {
     env.wait_for(from, &format!("player {FOREGROUND}"), STEP);
 
     // It plays on after its window is closed, also when memory is low.
+    // Closing the window removes the task: the started service hears
+    // onTaskRemoved with the task's root intent, and the one declared
+    // stopWithTask stops instead.
     env.key(window, keycode::P);
     env.wait_for(from, "player plays, type 2", STEP);
+    env.key(window, keycode::T);
+    env.wait_for(from, "player with-task started", STEP);
     close(&env, window);
     env.wait_for(from, "player activity destroyed", STEP);
+    env.wait_for(from, "player task removed .MainActivity", STEP);
+    env.wait_for(from, "player with-task stopped", STEP);
+    assert!(
+        !env.reports()[from..]
+            .iter()
+            .any(|r| r.contains("with-task told of the removed task")),
+        "a stopWithTask service was told of the removed task instead of stopped"
+    );
     env.wait_for(from, "player trim 20", STEP);
     let (a, importance) = count(&env, client);
     assert_eq!(importance, FOREGROUND_SERVICE);

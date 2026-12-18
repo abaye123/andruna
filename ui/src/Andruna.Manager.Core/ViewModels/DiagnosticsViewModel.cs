@@ -279,15 +279,30 @@ public sealed class DiagnosticsViewModel : ObservableObject
     public const int SendLaunchLogChars = 4_000;
 
     /// <summary>
-    /// The end of each log: the launcher's (small), then the service's and
-    /// the app processes', each at most half of what is left.
+    /// The installer's log (what the setup program did, and why the runtime
+    /// could not be prepared): the one log there is when the runtime never
+    /// started.
+    /// </summary>
+    public const string InstallerLogFile = "installer.log";
+
+    /// <summary>Lines and characters of the installer's log a sent report carries at most.</summary>
+    public const int SendInstallerLogLines = 60;
+
+    public const int SendInstallerLogChars = 4_000;
+
+    /// <summary>
+    /// The end of each log: the service's and the app processes', each at
+    /// most half of what the small ones leave, then the launcher's and the
+    /// installer's (small). A log that is missing is left out, so a report
+    /// still carries what there is when the runtime never started.
     /// </summary>
     private string SendLog()
     {
         var parts = new List<string>();
-        var share = ((ReportPayloadBuilder.MaxLog - SendLaunchLogChars) / 2) - 100;
+        var share = ((ReportPayloadBuilder.MaxLog - SendLaunchLogChars - SendInstallerLogChars) / 2) - 100;
         foreach (var (name, lines, chars) in LogFiles.Select(n => (n, SendLogLines, share))
-            .Append((LaunchLogFile, SendLaunchLogLines, SendLaunchLogChars - 100)))
+            .Append((LaunchLogFile, SendLaunchLogLines, SendLaunchLogChars - 100))
+            .Append((InstallerLogFile, SendInstallerLogLines, SendInstallerLogChars - 100)))
         {
             var tail = AndrunaPaths.Tail(Path.Combine(_paths.Logs, name), lines);
             if (tail.Count > 0)
@@ -331,13 +346,25 @@ public sealed class DiagnosticsViewModel : ObservableObject
 
             if (Directory.Exists(_paths.Logs))
             {
+                // Every log there is (the service's, the launcher's, the
+                // installer's): one that cannot be read (a program holds it
+                // without sharing) is named instead, and the rest still go.
                 foreach (var log in Directory.GetFiles(_paths.Logs, "*.log*"))
                 {
-                    using var source = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
-                    using var target = new StreamWriter(zip.CreateEntry("logs/" + Path.GetFileName(log)).Open(), new UTF8Encoding(false));
-                    while (source.ReadLine() is { } line)
+                    var entry = "logs/" + Path.GetFileName(log);
+                    try
                     {
-                        target.WriteLine(Redact(line));
+                        using var source = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                        using var target = new StreamWriter(zip.CreateEntry(entry).Open(), new UTF8Encoding(false));
+                        while (source.ReadLine() is { } line)
+                        {
+                            target.WriteLine(Redact(line));
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                        using var note = new StreamWriter(zip.CreateEntry(entry + ".unreadable.txt").Open(), new UTF8Encoding(false));
+                        note.WriteLine(Redact($"{Path.GetFileName(log)} could not be read: {e.Message}"));
                     }
                 }
             }

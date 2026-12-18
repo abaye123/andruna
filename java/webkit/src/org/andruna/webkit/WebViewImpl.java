@@ -176,6 +176,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(s, "zoom", mSettings.zoomEnabled());
         put(s, "debugging", Provider.sDebugging);
         put(s, "multipleWindows", mSettings.supportMultipleWindows());
+        put(s, "universalAccess", mSettings.getAllowUniversalAccessFromFileURLs());
         if (mBackground != null) {
             put(s, "background", (long) mBackground & 0xFFFFFFFFL);
         }
@@ -306,9 +307,11 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
 
     /**
      * Adds {@code v}'s part over the WebView when it draws something
-     * itself (a background, an image, text); a container that draws
-     * nothing (a transparent layout over the page) is looked into
-     * instead, so it does not hide the page.
+     * opaque itself (a background, an image, text); a container without a
+     * visible background (none, or a transparent color, as a layout laid
+     * over the page) is looked into instead, and a view that draws nothing
+     * (no visible background, no image, no text) is passed over, so
+     * neither hides the page.
      */
     private void addCovering(View v, int[] own, Rect self, List<Rect> holes, int depth) {
         if (holes.size() >= MAX_HOLES || v.getVisibility() != View.VISIBLE
@@ -322,7 +325,10 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         if (!Rect.intersects(r, self)) {
             return;
         }
-        if (v.willNotDraw() && v instanceof ViewGroup) {
+        boolean background = drawsBackground(v);
+        // A container's own drawing without a background (scroll edges,
+        // decorations) is not taken for cover: its children are.
+        if (v instanceof ViewGroup && !background) {
             if (depth < 4) {
                 ViewGroup g = (ViewGroup) v;
                 for (int k = 0; k < g.getChildCount(); k++) {
@@ -331,8 +337,53 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
             }
             return;
         }
+        if (!background && drawsNothing(v)) {
+            return;
+        }
         r.intersect(self);
         holes.add(r);
+    }
+
+    /** Whether {@code v} has a background that shows (not none, not fully transparent). */
+    static boolean drawsBackground(View v) {
+        Drawable bg = v.getBackground();
+        if (bg == null || !bg.isVisible() || bg.getAlpha() == 0) {
+            return false;
+        }
+        if (bg instanceof android.graphics.drawable.ColorDrawable) {
+            return ((android.graphics.drawable.ColorDrawable) bg).getAlpha() != 0;
+        }
+        return bg.getOpacity() != android.graphics.PixelFormat.TRANSPARENT;
+    }
+
+    /**
+     * Whether {@code v}, which has no visible background, draws nothing of
+     * its own: it does not draw at all, or it is an image without an image
+     * or a text view without text or drawables.
+     */
+    static boolean drawsNothing(View v) {
+        if (v.getForeground() != null) {
+            return false;
+        }
+        // A plain View draws only its background (a touch catcher laid
+        // over the page).
+        if (v.willNotDraw() || v.getClass() == View.class) {
+            return true;
+        }
+        if (v instanceof android.widget.ImageView) {
+            return ((android.widget.ImageView) v).getDrawable() == null;
+        }
+        if (v instanceof android.widget.TextView) {
+            android.widget.TextView t = (android.widget.TextView) v;
+            for (Drawable d : t.getCompoundDrawables()) {
+                if (d != null) return false;
+            }
+            CharSequence text = t.getText();
+            CharSequence hint = t.getHint();
+            return (text == null || text.length() == 0)
+                    && (hint == null || hint.length() == 0);
+        }
+        return false;
     }
 
     /** Sends the view's frame when it changed. */
@@ -1637,6 +1688,16 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
             if (r != null) {
                 answered = true;
                 Responses.send(token, r);
+            } else if (path != null && e.optBoolean("script")
+                    && !mSettings.getAllowFileAccessFromFileURLs()
+                    && !mSettings.getAllowUniversalAccessFromFileURLs()) {
+                // A file:// page's XHR or fetch of a file:// URL, which
+                // Android refuses unless allowFileAccessFromFileURLs (or
+                // universal access) is on: left to WebView2, which cannot
+                // reach the file origin, so the page gets a network error
+                // as on Android.
+                answered = true;
+                Responses.pass(token);
             } else if (path != null) {
                 answered = true;
                 serveFile(token, path);

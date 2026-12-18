@@ -754,6 +754,44 @@ public final class AppServices {
         call(null, calls);
     }
 
+    /**
+     * A task of {@code packageName} was removed (ActiveServices.cleanUpServices):
+     * each of its started services that runs hears onTaskRemoved with
+     * {@code baseIntent}, the intent of the task's root, as a start that
+     * says the task was removed and counts as no new start; those declared
+     * {@code android:stopWithTask} stop instead. Bound services are not
+     * told, as on Android.
+     */
+    void taskRemoved(String packageName, Intent baseIntent) {
+        List<Call> calls = new ArrayList<>();
+        synchronized (this) {
+            for (Instance inst : new ArrayList<>(mInstances.values())) {
+                if (!inst.component.getPackageName().equals(packageName)
+                        || !inst.starts.started()) {
+                    continue;
+                }
+                if ((inst.info.flags & ServiceInfo.FLAG_STOP_WITH_TASK) != 0) {
+                    Slog.i(TAG, "stopping " + inst.component.flattenToShortString()
+                            + ": its task was removed and it stops with it");
+                    inst.starts.stop();
+                    bringDownIfNeeded(inst, calls);
+                    continue;
+                }
+                ProcessRecord p = inst.process;
+                if (p == null || !inst.created) {
+                    // Not running: there is no instance to tell.
+                    continue;
+                }
+                int id = inst.starts.lastId();
+                calls.add(() -> p.thread.scheduleServiceArgs(inst.token,
+                        new android.content.pm.ParceledListSlice<>(java.util.List.of(
+                                new android.app.ServiceStartArgs(true /* taskRemoved */, id,
+                                        0, baseIntent)))));
+            }
+        }
+        call(null, calls);
+    }
+
     /** What the services say about the processes {@code facts}, by pid. */
     synchronized void addFacts(Map<Integer, ProcessRanking.Facts> facts) {
         for (Instance inst : mInstances.values()) {
