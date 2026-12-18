@@ -163,6 +163,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             }
         });
         atm.setStateListener(mStates::changed);
+        // A removed task's package's services hear it (ActiveServices.cleanUpServices).
+        atm.setRemovedTasks((pkg, base) -> {
+            AppServices services = mAppServices;
+            if (services != null) {
+                services.taskRemoved(pkg, base);
+            }
+        });
         mSettings = settings;
         mUriGrants = uriGrants;
         mProviders = new Providers(packages, uriGrants, (pkg, timeoutMs) ->

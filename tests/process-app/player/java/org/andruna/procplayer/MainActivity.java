@@ -7,7 +7,10 @@ import android.os.Process;
 import android.view.KeyEvent;
 import android.widget.TextView;
 
-/** P plays in a foreground service, X stops it, I reports the importance. */
+/**
+ * P plays in a foreground service, X stops it, I reports the importance, T
+ * starts a service that stops with the task.
+ */
 public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
@@ -32,6 +35,9 @@ public class MainActivity extends Activity {
                 return true;
             case KeyEvent.KEYCODE_X:
                 App.report("stop " + stopService(service));
+                return true;
+            case KeyEvent.KEYCODE_T:
+                startService(new Intent(this, WithTaskService.class));
                 return true;
             case KeyEvent.KEYCODE_I:
                 App.report("importance " + App.importance());

@@ -15,7 +15,7 @@ import android.os.Looper;
 
 /**
  * A foreground service with a media session that counts five times a second,
- * as a player plays.
+ * as a player plays. It reports onTaskRemoved and plays on.
  */
 public class PlayerService extends Service {
     static int sCount;
@@ -58,6 +58,12 @@ public class PlayerService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent root) {
+        App.report("task removed " + (root != null && root.getComponent() != null
+                ? root.getComponent().getShortClassName() : "-"));
     }
 
     @Override
