@@ -1078,6 +1078,43 @@ public sealed class DiagnosticsViewModelTests : IDisposable
         Assert.Contains("logs/launch.log", archive.Entries.Select(e => e.FullName));
     }
 
+    /// <summary>
+    /// When the runtime never started there is no service to ask: a sent
+    /// and a saved report still carry the logs there are, the installer's
+    /// included, and a log another program holds unshared is named in the
+    /// saved report instead of stopping it.
+    /// </summary>
+    [Fact]
+    public async Task Reports_WithoutTheService_CarryTheInstallersLog()
+    {
+        var paths = new AndrunaPaths(_dir);
+        Directory.CreateDirectory(paths.Logs);
+        File.WriteAllLines(Path.Combine(paths.Logs, DiagnosticsViewModel.InstallerLogFile), [
+            "ts=1 level=info event=setup_started version=0.1.0",
+            "ts=2 level=error event=runtime_prepare_failed error=dex2oat_exited code=1",
+        ]);
+        var held = Path.Combine(paths.Logs, "host.log");
+        File.WriteAllText(held, "ts=1 level=info event=held");
+        var vm = new DiagnosticsViewModel(new ServiceConnection(new SysdClient("andruna-tests-none"), new FakeHost(false)), () => new SysdClient("andruna-tests-none"), paths, Strings, "en-US", "0.1.0");
+        await vm.LoadAsync();
+
+        var sent = vm.BuildSendPayload(SendKind.Problem, null, "the runtime does not start").Log;
+        Assert.Contains("== installer.log ==", sent, StringComparison.Ordinal);
+        Assert.Contains("event=runtime_prepare_failed", sent, StringComparison.Ordinal);
+
+        var zip = Path.Combine(_dir, "report.zip");
+        using (new FileStream(held, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await vm.SaveReportAsync(zip);
+        }
+
+        using var archive = ZipFile.OpenRead(zip);
+        var names = archive.Entries.Select(e => e.FullName).ToList();
+        Assert.Contains("summary.txt", names);
+        Assert.Contains("logs/installer.log", names);
+        Assert.Contains("logs/host.log.unreadable.txt", names);
+    }
+
     [Fact]
     public async Task SavedReport_IsRedacted()
     {
