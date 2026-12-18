@@ -228,6 +228,7 @@ macro_rules! get_str {
 }
 
 mod auth;
+mod file_access;
 
 /// The name of a `COREWEBVIEW2_PROCESS_FAILED_KIND`.
 fn failed_kind_name(kind: i32) -> &'static str {
@@ -1083,6 +1084,9 @@ fn controller_ready(id: u32, c: ICoreWebView2Controller) {
     if let Err(e) = add_handlers(id, &wv) {
         log(format_args!("view {id}: event handlers: {e}"));
     }
+    if settings.universal_access {
+        file_access::set(&wv, true);
+    }
     if let Err(e) = add_controller_handlers(id, &c) {
         log(format_args!("view {id}: key handler: {e}"));
     }
@@ -1164,11 +1168,17 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             }
             Command::Settings { settings, .. } => {
                 apply_settings(&controller, &wv, &settings);
-                with_ui(|ui| {
-                    if let Some(v) = ui.views.get_mut(&id) {
-                        v.settings = settings;
-                    }
-                });
+                let was = with_ui(|ui| {
+                    ui.views.get_mut(&id).map(|v| {
+                        let was = v.settings.universal_access;
+                        v.settings = settings.clone();
+                        was
+                    })
+                })
+                .flatten();
+                if was.is_some_and(|w| w != settings.universal_access) {
+                    file_access::set(&wv, settings.universal_access);
+                }
             }
             Command::Load {
                 url: u, headers, ..
@@ -1574,6 +1584,7 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
         }
         console_messages(id, wv)?;
     }
+    file_access::add_handler(wv)?;
     auth::add_handlers(id, wv)
 }
 
@@ -1821,6 +1832,14 @@ fn resource_requested(
         let mut fields = json!({"id": id, "url": url::to_app(&uri), "intercept": intercept});
         if let Some(p) = path {
             fields["path"] = json!(p);
+            // A script's read (XHR, fetch): allowFileAccessFromFileURLs decides.
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+            // SAFETY: a getter on the event's arguments.
+            let _ = unsafe { a.ResourceContext(&mut context) };
+            fields["script"] = json!(
+                context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+                    || context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH
+            );
         }
         if intercept {
             request_details(id, &a, &req, &uri, &mut fields);

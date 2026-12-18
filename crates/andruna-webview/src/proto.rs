@@ -147,6 +147,9 @@ pub struct Settings {
     /// `WebView.setBackgroundColor` (ARGB): the page's base color where it
     /// draws nothing. `None`: white.
     pub background: Option<u32>,
+    /// `setAllowUniversalAccessFromFileURLs`: `file://` pages read any
+    /// origin without CORS.
+    pub universal_access: bool,
 }
 
 impl Default for Settings {
@@ -159,6 +162,7 @@ impl Default for Settings {
             debugging: false,
             multiple_windows: false,
             background: None,
+            universal_access: false,
         }
     }
 }
@@ -495,6 +499,16 @@ mod tests {
         assert_eq!(ssl_error(5), 3);
         assert_eq!(ssl_error(4), 5);
         assert_eq!(ssl_error(3), 5);
+    }
+
+    #[test]
+    fn universal_access_parses() {
+        let c = parse(br#"{"op":"settings","id":3,"settings":{"universalAccess":true}}"#).unwrap();
+        let Command::Settings { settings, .. } = c else {
+            panic!("not settings: {c:?}");
+        };
+        assert!(settings.universal_access);
+        assert!(!Settings::default().universal_access);
     }
 
     #[test]

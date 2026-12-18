@@ -918,6 +918,21 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   WebView2's frame and navigation events per request, the settings mapped
   to the profile, a pool sized like Chromium's.
   (crates/andruna-webview, java/webkit)
+- **WebView universal access from file pages** -
+  `setAllowUniversalAccessFromFileURLs` is applied by pausing every
+  response of the view in the DevTools `Fetch` domain while it is on, and
+  adding CORS headers that let the file origin read a cross-origin
+  response (a preflight is answered as allowed, with the requested method
+  and headers, or `*` when Chromium does not show them, which a
+  credentialed request does not accept). Every response of such a view
+  makes a round trip through the WebView's UI thread; whether Chromium
+  hands preflights to the `Fetch` domain was not measured, so a request
+  that needs one may still be refused. A file page's XHR or fetch of
+  another file URL without `setAllowFileAccessFromFileURLs` fails as a
+  network error. Proper: a measured check of preflights and of the cost
+  in the WebView test with a server that sends no CORS headers, or an
+  origin-wide CORS exemption should WebView2 offer one.
+  (crates/andruna-webview/src/ui/file_access.rs, java/webkit)
 - **WebView files, keys and permissions** - files chosen for an
   `<input type=file>` travel to the page as base64 in memory (large files
   cost memory twice); keys from Android's input path reach the page through

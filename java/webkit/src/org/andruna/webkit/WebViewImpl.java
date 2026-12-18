@@ -175,6 +175,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(s, "zoom", mSettings.zoomEnabled());
         put(s, "debugging", Provider.sDebugging);
         put(s, "multipleWindows", mSettings.supportMultipleWindows());
+        put(s, "universalAccess", mSettings.getAllowUniversalAccessFromFileURLs());
         if (mBackground != null) {
             put(s, "background", (long) mBackground & 0xFFFFFFFFL);
         }
@@ -1631,6 +1632,16 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
             if (r != null) {
                 answered = true;
                 Responses.send(token, r);
+            } else if (path != null && e.optBoolean("script")
+                    && !mSettings.getAllowFileAccessFromFileURLs()
+                    && !mSettings.getAllowUniversalAccessFromFileURLs()) {
+                // A file:// page's XHR or fetch of a file:// URL, which
+                // Android refuses unless allowFileAccessFromFileURLs (or
+                // universal access) is on: left to WebView2, which cannot
+                // reach the file origin, so the page gets a network error
+                // as on Android.
+                answered = true;
+                Responses.pass(token);
             } else if (path != null) {
                 answered = true;
                 serveFile(token, path);

@@ -450,23 +450,30 @@ final class Settings extends WebSettings {
         return mBlockLoads;
     }
 
+    /**
+     * file:// pages may read any origin: the host lifts the CORS checks of
+     * their requests ({@code universalAccess}).
+     */
     @Override
-    public void setAllowUniversalAccessFromFileURLs(boolean flag) {
+    public synchronized void setAllowUniversalAccessFromFileURLs(boolean flag) {
+        if (mUniversalAccessFromFileUrls == flag) return;
         mUniversalAccessFromFileUrls = flag;
+        changed();
     }
 
     @Override
-    public boolean getAllowUniversalAccessFromFileURLs() {
+    public synchronized boolean getAllowUniversalAccessFromFileURLs() {
         return mUniversalAccessFromFileUrls;
     }
 
+    /** file:// pages may read other file:// URLs with XHR and fetch (served on this side). */
     @Override
-    public void setAllowFileAccessFromFileURLs(boolean flag) {
+    public synchronized void setAllowFileAccessFromFileURLs(boolean flag) {
         mFileAccessFromFileUrls = flag;
     }
 
     @Override
-    public boolean getAllowFileAccessFromFileURLs() {
+    public synchronized boolean getAllowFileAccessFromFileURLs() {
         return mFileAccessFromFileUrls;
     }
 
