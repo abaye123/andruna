@@ -64,6 +64,7 @@ const MAP: &[(u32, u32)] = &[
     (46, 77),   // ftruncate
     (48, 269),  // faccessat
     (49, 80),   // chdir
+    (50, 81),   // fchdir
     (52, 91),   // fchmod
     (53, 268),  // fchmodat
     (54, 260),  // fchownat
@@ -92,6 +93,7 @@ const MAP: &[(u32, u32)] = &[
     (88, 280),  // utimensat
     (93, 60),   // exit
     (94, 231),  // exit_group
+    (95, 247),  // waitid
     (96, 218),  // set_tid_address
     (98, 202),  // futex
     (99, 273),  // set_robust_list
@@ -128,6 +130,10 @@ const MAP: &[(u32, u32)] = &[
     (138, 129), // rt_sigqueueinfo
     (140, 141), // setpriority
     (141, 140), // getpriority
+    (154, 109), // setpgid
+    (155, 121), // getpgid
+    (156, 124), // getsid
+    (157, 112), // setsid
     (158, 115), // getgroups
     (160, 63),  // uname
     (161, 170), // sethostname
@@ -174,12 +180,14 @@ const MAP: &[(u32, u32)] = &[
     (240, 297), // rt_tgsigqueueinfo
     (241, 298), // perf_event_open
     (242, 288), // accept4
+    (260, 61),  // wait4
     (261, 302), // prlimit64
     (270, 310), // process_vm_readv
     (276, 316), // renameat2
     (278, 318), // getrandom
     (279, 319), // memfd_create
     (283, 324), // membarrier
+    (436, 436), // close_range
     (439, 439), // faccessat2
     (441, 441), // epoll_pwait2
     (452, 452), // fchmodat2
@@ -482,10 +490,10 @@ mod tests {
     fn table_covers_lx() {
         use andruna_lx::linux::syscall_nr::{AARCH64, X86_64};
         for &(arm, call) in AARCH64.0 {
-            // rt_sigreturn is the translator's own; execve is only valid in
-            // a vfork child, which raw calls from translated code cannot be
-            // (ADR 0225), so it stays out of the table.
-            if arm == 139 || arm == 221 {
+            // rt_sigreturn is the translator's own. execve and execveat
+            // are valid only in a vfork child, which raw calls from
+            // translated code cannot be (ADR 0225): they stay out.
+            if arm == 139 || arm == 221 || arm == 281 {
                 continue;
             }
             let want = X86_64.number(call).map(|n| n as u64);
