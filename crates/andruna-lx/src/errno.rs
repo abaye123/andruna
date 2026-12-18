@@ -33,6 +33,8 @@ impl Errno {
     pub const ENOENT: Self = Self(ENOENT);
     pub const EINTR: Self = Self(EINTR);
     pub const E2BIG: Self = Self(E2BIG);
+    pub const ENOEXEC: Self = Self(ENOEXEC);
+    pub const ECHILD: Self = Self(ECHILD);
     pub const ENODATA: Self = Self(ENODATA);
     pub const EIO: Self = Self(EIO);
     pub const ENXIO: Self = Self(ENXIO);

@@ -10,6 +10,7 @@
 #                           aosp/modules/framework_natives.cmake, with
 #                           libcutils and server_configurable_flags folded in
 #   andruna_app_process     AndroidRuntime::start() for one main class
+#   getprop                 the guest's /system/bin/getprop (ADR 0225)
 #   libandroid.so           the NDK's libandroid (with the input natives;
 #                           ADR 0113)
 #   libframework-connectivity-jni.so
@@ -372,6 +373,19 @@ target_link_libraries(andruna_app_process PRIVATE system_root_binder)
 target_include_directories(andruna_app_process PRIVATE "${AOSP}/frameworks/native/libs/binder/include")
 target_compile_definitions(andruna_app_process PRIVATE ANDRUNA_APP_PROCESS_BINDER=1)
 guest_executable(andruna_app_process)
+
+# The guest's /system/bin (ADR 0225): programs apps run with
+# Runtime.exec or posix_spawn. Staged apart from the libraries, into the
+# ART root's system-bin directory, which andruna-app mounts read-only.
+add_executable(getprop "${CMAKE_CURRENT_SOURCE_DIR}/system_bin/getprop.cpp")
+target_compile_options(getprop PRIVATE -fno-rtti -fno-exceptions)
+guest_executable(getprop)
+set(SYSTEM_BIN_OUT "${CMAKE_BINARY_DIR}/out-system-bin")
+add_custom_target(system_bin_install ALL
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${SYSTEM_BIN_OUT}"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:getprop> "${SYSTEM_BIN_OUT}"
+  DEPENDS getprop
+  VERBATIM)
 
 set(FW_OUT "${CMAKE_BINARY_DIR}/out")
 add_custom_target(framework_install ALL

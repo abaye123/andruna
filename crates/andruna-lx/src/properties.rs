@@ -47,6 +47,15 @@ pub fn define(props: &[(&str, &str)]) -> bool {
     AREA.get().is_none()
 }
 
+/// The properties the host process defined ([`define`]), for handing them
+/// to a child process, which then reads the same values (ADR 0225).
+pub fn defined() -> Vec<(String, String)> {
+    crate::util::lock(&DEFINED)
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 /// Andruna's defaults: facts about the build and the machine. See ADR 0019.
 pub fn defaults() -> Vec<(String, String)> {
     let (abi, abilist64) = if cfg!(target_arch = "x86_64") {

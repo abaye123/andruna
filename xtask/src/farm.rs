@@ -512,6 +512,8 @@ pub const STAGES: &[Stage] = &[
         outputs: &[
             Out::Tree("out/guest/{arch}/art-root/framework"),
             Out::File("out/guest/{arch}/art-root/bin/andruna_app_process"),
+            // The guest's /system/bin (ADR 0225).
+            Out::File("out/guest/{arch}/art-root/system-bin/getprop"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroidfw.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid_runtime.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid.so"),

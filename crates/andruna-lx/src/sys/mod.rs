@@ -7,6 +7,7 @@
 //! [`Errno`]: crate::errno::Errno
 
 pub mod alarm;
+pub mod child;
 pub mod ea;
 pub mod file;
 pub mod mem;

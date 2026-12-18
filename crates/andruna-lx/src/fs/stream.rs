@@ -7,6 +7,10 @@
 //! character device for a console, a FIFO for a pipe and a regular file for
 //! a redirected file, as Linux would for the same kind of object. The
 //! handle stays owned by the Windows process; lx only borrows it.
+//!
+//! A child process (ADR 0225) gets its descriptors on pipes and streams
+//! as handles its parent gave it; those streams own their handle
+//! ([`HostStream::owning`]).
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
@@ -37,6 +41,8 @@ pub fn has_console_window() -> bool {
 pub struct HostStream {
     handle: usize,
     mode: u32,
+    /// The handle, when the stream owns it (closed with the stream).
+    owned: Option<crate::sys::OwnedHandle>,
 }
 
 impl HostStream {
@@ -55,7 +61,22 @@ impl HostStream {
         Self {
             handle: handle.0 as usize,
             mode,
+            owned: None,
         }
+    }
+
+    /// A stream that owns `handle` and closes it when the last descriptor
+    /// of the stream is closed.
+    pub(crate) fn owning(handle: crate::sys::OwnedHandle) -> Self {
+        // SAFETY: `handle` is valid and kept open by the stream itself.
+        let mut s = unsafe { Self::new(handle.raw()) };
+        s.owned = Some(handle);
+        s
+    }
+
+    /// The Windows handle (borrowed or owned).
+    pub fn raw_handle(&self) -> HANDLE {
+        self.h()
     }
 
     fn h(&self) -> HANDLE {

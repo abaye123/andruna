@@ -14,6 +14,7 @@ bp_object(bp_libc_bionic libc_bionic
   EXCLUDE ${_replaced}
   SOURCES
     "${ANDRUNA_BIONIC_DIR}/${_arch_dir}/syscall.S"
+    "${ANDRUNA_BIONIC_DIR}/${_arch_dir}/vfork.S"
     "${ANDRUNA_BIONIC_DIR}/andruna_threads.cpp")
 add_dependencies(bp_libc_bionic bionic_generated_headers)
 

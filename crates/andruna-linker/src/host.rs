@@ -36,6 +36,7 @@ pub fn table() -> HashMap<Vec<u8>, u64> {
     for (n, a) in crate::syscall::symbols()
         .into_iter()
         .chain(crate::thread::symbols())
+        .chain(crate::vfork::symbols())
         .chain(crate::dl::symbols())
         .chain(crate::icu::symbols())
         .chain(registered())

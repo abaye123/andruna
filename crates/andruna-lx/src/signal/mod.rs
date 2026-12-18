@@ -45,7 +45,10 @@
 //!   Windows image) is left to Windows' own exception handling.
 //! - `SIGCONT` sent inside the process cannot continue it (every thread is
 //!   stopped); only another process can resume a stopped one.
-//! - Only this process exists for `kill`; any other pid is `ESRCH`.
+//! - `kill` knows this process and its child processes (ADR 0225); any
+//!   other pid is `ESRCH`. A signal sent to a child takes its default
+//!   action there (it ends, stops or continues the child), whatever
+//!   handler the child's program set.
 //! - A signal that becomes deliverable through `rt_sigreturn`'s mask
 //!   restore is delivered at the thread's next system call, not at once.
 //! - `rt_sigreturn` as a system call needs the `ucontext_t` address as its
@@ -754,14 +757,35 @@ pub fn tgkill(tgid: Option<i32>, tid: i32, sig: i32, info: Option<SigInfo>) -> S
     Ok(())
 }
 
-/// `kill`. This process is the only one lx knows.
+/// `kill`. lx knows this process and its child processes
+/// ([`crate::child`]): a pid, a process group or `-1` selects among them.
 pub fn kill(pid: i32, sig: i32, info: Option<SigInfo>) -> SysResult<()> {
+    use crate::child::Selector;
     if sig != 0 {
         check_sig(sig)?;
     }
     let me = crate::process::getpid();
-    if !(pid == me || pid == 0 || pid == -1 || pid == -me) {
-        return Err(Errno::ESRCH);
+    let group = crate::process::pgid();
+    // Which children, and whether this process too.
+    let (children, me_too) = match pid {
+        p if p == me => (None, true),
+        p if p > 0 => (Some(Selector::Pid(p)), false),
+        0 => (Some(Selector::Group(group)), true),
+        -1 => (Some(Selector::Any), true),
+        i32::MIN => return Err(Errno::ESRCH),
+        p => (Some(Selector::Group(-p)), -p == group),
+    };
+    // The children first: this process may end on its own signal.
+    let reached = match children {
+        Some(sel) => crate::child::kill(sel, sig)?,
+        None => 0,
+    };
+    if !me_too {
+        return if reached > 0 {
+            Ok(())
+        } else {
+            Err(Errno::ESRCH)
+        };
     }
     if sig == 0 {
         return Ok(());
@@ -909,6 +933,41 @@ pub(crate) fn deliver_at_syscall_exit() {
     let e = crate::errno::errno();
     deliver_pending();
     crate::errno::set_errno(Errno(e));
+}
+
+/// Queues a process-directed signal from outside any guest thread (a
+/// child's end, `SIGCHLD`, ADR 0225). A signal whose action ignores it is
+/// dropped unless a thread blocks it (it may wait for it).
+pub(crate) fn queue_process(info: SigInfo) {
+    let sig = info.si_signo;
+    if ignored(sig) {
+        let waited = lock(&THREADS)
+            .as_ref()
+            .is_some_and(|m| m.values().any(|t| t.blocked() & sigbit(sig) != 0));
+        if !waited {
+            return;
+        }
+    }
+    queue(None, info);
+}
+
+/// The signals whose action is `SIG_IGN` (bit `sig - 1`), which a program
+/// started by `execve` keeps ignoring.
+pub fn ignored_set() -> SigSet {
+    let a = lock(&ACTIONS);
+    (1..=SIGRTMAX)
+        .filter(|&s| a[s as usize].handler == SIG_IGN)
+        .fold(0, |m, s| m | sigbit(s))
+}
+
+/// Whether `sig`'s default action ignores it.
+pub fn ignored_by_default(sig: i32) -> bool {
+    default_ignores(sig)
+}
+
+/// Whether `sig`'s default action stops the process.
+pub fn stops_by_default(sig: i32) -> bool {
+    default_stops(sig)
 }
 
 /// Queues the signal of a POSIX timer expiry (`si_code == SI_TIMER`, the

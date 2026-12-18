@@ -352,6 +352,11 @@ fn clone_thread(
         // A new process: Windows cannot fork.
         return -ENOSYS;
     }
+    if crate::vfork::in_child() {
+        // A vfork child borrows the parent's thread until it executes a
+        // program; it has no threads of its own (ADR 0225).
+        return -ENOSYS;
+    }
     if stack == 0 || entry == 0 {
         return -EINVAL;
     }

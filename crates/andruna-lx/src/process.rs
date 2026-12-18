@@ -23,9 +23,23 @@ pub fn getpid() -> i32 {
 /// The Windows id of the main thread (0 until designated).
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
 
-/// Designates the calling thread as the main thread.
+/// The signal mask the main thread starts with (a child process gets its
+/// parent's, ADR 0225).
+static INITIAL_MASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Sets the signal mask the main thread starts with ([`set_main_thread`]).
+pub fn set_initial_mask(mask: u64) {
+    INITIAL_MASK.store(mask, Ordering::Relaxed);
+}
+
+/// Designates the calling thread as the main thread, which starts with the
+/// initial signal mask.
 pub fn set_main_thread() {
     MAIN_THREAD.store(thread::current_thread_id(), Ordering::Relaxed);
+    let mask = INITIAL_MASK.swap(0, Ordering::Relaxed);
+    if mask != 0 {
+        let _ = crate::signal::sigprocmask(crate::linux::signal::SIG_SETMASK, Some(mask), 8);
+    }
 }
 
 pub fn gettid() -> i32 {
@@ -73,6 +87,72 @@ pub fn sched_yield() {
 pub fn set_ids(uid: u32, gid: u32) {
     UID.store(uid, Ordering::Relaxed);
     GID.store(gid, Ordering::Relaxed);
+}
+
+/// The process group and session (0: the process's own pid, which is
+/// what an app process has: zygote makes every app a group and session
+/// leader). A child process gets its parent's (ADR 0225).
+static PGID: AtomicU32 = AtomicU32::new(0);
+static SID: AtomicU32 = AtomicU32::new(0);
+
+/// `getpgid(0)` / `getpgrp`.
+pub fn pgid() -> i32 {
+    match PGID.load(Ordering::Relaxed) {
+        0 => getpid(),
+        g => g as i32,
+    }
+}
+
+/// `getsid(0)`.
+pub fn sid() -> i32 {
+    match SID.load(Ordering::Relaxed) {
+        0 => getpid(),
+        s => s as i32,
+    }
+}
+
+/// Sets the process group and session (a child process, from its start
+/// record).
+pub fn set_group(pgid: i32, sid: i32) {
+    PGID.store(pgid.max(0) as u32, Ordering::Relaxed);
+    SID.store(sid.max(0) as u32, Ordering::Relaxed);
+}
+
+/// `setpgid(0, pgid)` for the process itself: `pgid` 0 is its own pid.
+/// Linux allows joining a group of the same session; lx knows the groups
+/// of this process and its children only, so any other group is `EPERM`.
+/// A session leader cannot change its group.
+pub fn setpgid_self(pgid: i32) -> crate::errno::SysResult<()> {
+    use crate::errno::Errno;
+    if pgid < 0 {
+        return Err(Errno::EINVAL);
+    }
+    let me = getpid();
+    if sid() == me {
+        return if pgid == 0 || pgid == self::pgid() {
+            Ok(())
+        } else {
+            Err(Errno::EPERM)
+        };
+    }
+    let target = if pgid == 0 { me } else { pgid };
+    if target != me && target != self::pgid() && !crate::child::group_in_session(target, sid()) {
+        return Err(Errno::EPERM);
+    }
+    PGID.store(target as u32, Ordering::Relaxed);
+    Ok(())
+}
+
+/// `setsid`: a new session and group led by the process; `EPERM` for a
+/// process that already leads a group.
+pub fn setsid() -> crate::errno::SysResult<i32> {
+    let me = getpid();
+    if pgid() == me {
+        return Err(crate::errno::Errno::EPERM);
+    }
+    PGID.store(me as u32, Ordering::Relaxed);
+    SID.store(me as u32, Ordering::Relaxed);
+    Ok(me)
 }
 
 static DUMPABLE: AtomicU32 = AtomicU32::new(1);

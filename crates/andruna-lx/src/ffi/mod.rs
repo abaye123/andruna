@@ -28,6 +28,7 @@ mod inet;
 mod mem;
 mod netlink;
 mod syscall;
+pub(crate) use syscall::dispatch_plain;
 pub use syscall::syscall_without_delivery;
 mod syscall_ext;
 mod time;

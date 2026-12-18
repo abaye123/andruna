@@ -16,6 +16,10 @@ fn main() {
     if args.len() == 1 && args[0] == "--host" {
         std::process::exit(andruna_app::host::run());
     }
+    // A program a guest started with execve (ADR 0225).
+    if args.len() == 2 && args[0] == "--child" {
+        std::process::exit(andruna_app::child::run(&args[1]));
+    }
     if args.first().is_some_and(|a| a == "--window-host") {
         let check = match &args[1..] {
             [] => false,

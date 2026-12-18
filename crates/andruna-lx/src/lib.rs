@@ -20,6 +20,8 @@
 //! - [`signal`]: actions, masks, alternate stacks, Linux signal frames for
 //!   Windows exceptions and queued signals.
 //! - [`properties`]: the read-only system property area bionic maps.
+//! - [`child`]: child processes, `vfork` followed by `execve`, `wait4`
+//!   (ADR 0225).
 //! - `ffi`: the C exports with bionic names, each catching panics and
 //!   reporting errors through `errno`.
 //! - `sys`: the wrappers around Windows APIs, where the `unsafe` calls
@@ -28,6 +30,7 @@
 //! The Rust API ([`fs::mount::mount`], [`process::set_ids`], ...) is for
 //! the host process that sets lx up.
 
+pub mod child;
 pub mod cpuinfo;
 pub mod errno;
 pub mod eventfd;

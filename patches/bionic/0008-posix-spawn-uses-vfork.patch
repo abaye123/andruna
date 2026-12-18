@@ -1,0 +1,27 @@
+posix_spawn always uses vfork in the ANDRUNA build.
+
+posix_spawn chooses fork() when the caller passes file actions or
+attributes. Andruna's guest bionic runs in a Windows process (ADR 0013),
+which cannot be copied: fork fails with ENOSYS. vfork followed by exec
+is emulated by the host (ADR 0225), and the child's work in
+posix_spawn (attributes, file actions, exec) is all a vfork child may
+do. Under ANDRUNA posix_spawn therefore always uses vfork.
+
+diff --git a/libc/bionic/spawn.cpp b/libc/bionic/spawn.cpp
+--- a/libc/bionic/spawn.cpp
++++ b/libc/bionic/spawn.cpp
+@@ -173,7 +173,13 @@
+   short flags = attr ? (*attr)->flags : 0;
+   bool use_vfork = ((flags & POSIX_SPAWN_USEVFORK) != 0) || (actions == nullptr && flags == 0);
+ 
++#if defined(ANDRUNA)
++  // fork() cannot copy a Windows process; vfork followed by exec is what
++  // the host emulates (ADR 0225), and all the child does here.
++  (void)use_vfork;
++  pid_t pid = vfork();
++#else
+   pid_t pid = use_vfork ? vfork() : fork();
++#endif
+   if (pid == -1) return errno;
+ 
+   if (pid == 0) {

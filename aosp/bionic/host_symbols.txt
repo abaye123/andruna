@@ -12,6 +12,7 @@ __andruna_syscall
 
 # Threads and the thread pointer.
 __andruna_clone_thread
+__andruna_vfork
 __andruna_exit_with_stack_teardown
 __andruna_set_tls
 

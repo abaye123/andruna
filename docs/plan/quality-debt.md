@@ -9,6 +9,40 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **Child processes: what reaches the program** - `execve` after `vfork`
+  passes files, directories, devices, standard streams and lx pipes to the
+  new process; sockets, eventfds, epoll, binder and memfds are closed in
+  it. An lx pipe becomes a Windows pipe with a copy thread in the parent,
+  so a child's writes complete once the copy thread has taken them (the
+  pipe holds more than 64 KiB) and two descriptors of one pipe in the
+  child share one Windows pipe end. Arguments and environment that are
+  not UTF-8 are passed lossily (the loader takes `String`s). Proper:
+  passing sockets as duplicated Winsock sockets and other objects by
+  their kind; lx pipes as Windows pipes from the start when a child may
+  inherit them; byte strings through the loader.
+  (crates/andruna-lx/src/child/spawn.rs, ADR 0225)
+
+- **Child processes: signals and wait** - a signal sent to a child takes
+  its default action (TerminateProcess with the signal's exit code,
+  NtSuspendProcess, NtResumeProcess) whatever handler the program set;
+  `wait4`/`waitid` never report stops or continues; a child's `rusage`
+  has CPU times only. A `vfork` child sees a provisional pid for itself
+  until `execve` (the program's process does not exist yet), and raw
+  `syscall` instructions in a `vfork` child (app code, ADR 0213) are not
+  supported: only bionic's stubs resume the parent. Proper: signals
+  delivered into the child's lx over a channel from the parent; stop
+  reports from a suspended-process watch; the program's process created
+  at `vfork` time when the pid matters.
+  (crates/andruna-lx/src/child, crates/andruna-linker/src/vfork.rs,
+  ADR 0225)
+
+- **`/system/bin` has `getprop` only** - no shell and no toybox: a
+  `Runtime.exec("sh -c ...")` or `ls` fails with `ENOENT`, an
+  interpreter script for `/system/bin/sh` too. Proper: toybox (0BSD)
+  from the farm as a stage of its own, with its applet links; a shell
+  after the maintainer decides on mksh's MirOS license or another shell.
+  (aosp/guest/system_bin, ADR 0225)
+
 - **`/system/lib64` lists one directory** - the search mount of ADR 0219
   resolves each name through every linker search directory, but
   `getdents` on `/system/lib64` lists only the first (the system root's
