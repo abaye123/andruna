@@ -11,6 +11,7 @@
 #                           libcutils and server_configurable_flags folded in
 #   andruna_app_process     AndroidRuntime::start() for one main class
 #   getprop                 the guest's /system/bin/getprop (ADR 0225)
+#   mksh                    the guest's /system/bin/sh (ADR 0226)
 #   libandroid.so           the NDK's libandroid (with the input natives;
 #                           ADR 0113)
 #   libframework-connectivity-jni.so
@@ -386,11 +387,48 @@ guest_executable(andruna_app_process)
 add_executable(getprop "${CMAKE_CURRENT_SOURCE_DIR}/system_bin/getprop.cpp")
 target_compile_options(getprop PRIVATE -fno-rtti -fno-exceptions)
 guest_executable(getprop)
+# mksh, Android's /system/bin/sh (ADR 0226), with the sources and the
+# definitions of external/mksh's Android.bp (the android target's
+# configuration of its Build.sh run), and ANDRUNA defined for its patch
+# (external commands start with vfork). Installed as sh and as mksh.
+set(MKSH "${AOSP}/external/mksh")
+add_executable(mksh
+  "${MKSH}/src/lalloc.c" "${MKSH}/src/edit.c" "${MKSH}/src/eval.c" "${MKSH}/src/exec.c"
+  "${MKSH}/src/expr.c" "${MKSH}/src/funcs.c" "${MKSH}/src/histrap.c" "${MKSH}/src/jobs.c"
+  "${MKSH}/src/lex.c" "${MKSH}/src/main.c" "${MKSH}/src/misc.c" "${MKSH}/src/shf.c"
+  "${MKSH}/src/syn.c" "${MKSH}/src/tree.c" "${MKSH}/src/ulimit.c" "${MKSH}/src/var.c")
+target_include_directories(mksh PRIVATE "${MKSH}/src")
+target_link_libraries(mksh PRIVATE aosp_android)
+target_compile_options(mksh PRIVATE -fno-asynchronous-unwind-tables -fno-strict-aliasing -fwrapv
+  -Wno-deprecated-declarations)
+target_compile_definitions(mksh PRIVATE
+  ANDRUNA DEBUG_LEAKS MKSH_ASSUME_UTF8 MKSH_DONT_EMIT_IDSTRING "KSH_VERSIONNAME_VENDOR_EXT=\" Android\""
+  MKSH_BUILDSH SETUID_CAN_FAIL_WITH_EAGAIN
+  HAVE_STRING_POOLING=2 HAVE_ATTRIBUTE_BOUNDED=1 HAVE_ATTRIBUTE_FORMAT=1
+  HAVE_ATTRIBUTE_NORETURN=1 HAVE_ATTRIBUTE_PURE=1 HAVE_ATTRIBUTE_UNUSED=1 HAVE_ATTRIBUTE_USED=1
+  HAVE_SYS_TIME_H=1 HAVE_TIME_H=1 HAVE_BOTH_TIME_H=1 HAVE_SYS_BSDTYPES_H=0 HAVE_SYS_FILE_H=1
+  HAVE_SYS_MKDEV_H=0 HAVE_SYS_MMAN_H=1 HAVE_SYS_PARAM_H=1 HAVE_SYS_RESOURCE_H=1
+  HAVE_SYS_SELECT_H=1 HAVE_SYS_SYSMACROS_H=1 HAVE_BSTRING_H=0 HAVE_GRP_H=1 HAVE_IO_H=0
+  HAVE_LIBGEN_H=1 HAVE_LIBUTIL_H=0 HAVE_PATHS_H=1 HAVE_STDINT_H=1 HAVE_STRINGS_H=1
+  HAVE_TERMIOS_H=1 HAVE_ULIMIT_H=0 HAVE_VALUES_H=0 HAVE_CAN_INTTYPES=1 HAVE_CAN_UCBINTS=1
+  HAVE_CAN_INT8TYPE=1 HAVE_CAN_UCBINT8=1 HAVE_SIG_T=1 HAVE_SYS_ERRLIST=0 HAVE_SYS_SIGNAME=1
+  HAVE_SYS_SIGLIST=1 HAVE_FLOCK=1 HAVE_LOCK_FCNTL=1 HAVE_RLIMIT=1 HAVE_RLIM_T=1
+  HAVE_GETRUSAGE=1 HAVE_GETSID=1 HAVE_GETTIMEOFDAY=1 HAVE_KILLPG=1 HAVE_MEMMOVE=1 HAVE_MKNOD=0
+  HAVE_MMAP=1 HAVE_FTRUNCATE=1 HAVE_NICE=1 HAVE_REVOKE=0 HAVE_SETLOCALE_CTYPE=1
+  HAVE_LANGINFO_CODESET=1 HAVE_SELECT=1 HAVE_SETRESUGID=1 HAVE_SETGROUPS=1 HAVE_STRERROR=1
+  HAVE_STRSIGNAL=1 HAVE_STRLCPY=1 HAVE_FLOCK_DECL=1 HAVE_REVOKE_DECL=1
+  HAVE_SYS_ERRLIST_DECL=0 HAVE_SYS_SIGLIST_DECL=1 HAVE_ST_MTIM=1 HAVE_ST_MTIMENSEC=0
+  HAVE_PERSISTENT_HISTORY=0 MKSH_BUILD_R=593
+  "MKSH_DEFAULT_PROFILEDIR=\"/system/etc\"" "MKSHRC_PATH=\"/system/etc/mkshrc\""
+  "MKSH_DEFAULT_EXECSHELL=\"/system/bin/sh\"" "MKSH_DEFAULT_TMPDIR=\"/data/local\"")
+guest_executable(mksh)
 set(SYSTEM_BIN_OUT "${CMAKE_BINARY_DIR}/out-system-bin")
 add_custom_target(system_bin_install ALL
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${SYSTEM_BIN_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:getprop> "${SYSTEM_BIN_OUT}"
-  DEPENDS getprop
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:mksh> "${SYSTEM_BIN_OUT}/mksh"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:mksh> "${SYSTEM_BIN_OUT}/sh"
+  DEPENDS getprop mksh
   VERBATIM)
 
 set(FW_OUT "${CMAKE_BINARY_DIR}/out")

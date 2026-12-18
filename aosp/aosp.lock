@@ -166,6 +166,12 @@ commit = "ff4977aa409384e7622a53230323981a785e621d"
 purpose = "LZMA decoder for mini debug info (libunwindstack)"
 
 [[project]]
+name = "platform/external/mksh"
+path = "external/mksh"
+commit = "71d564487c9b34f65961570073f037658e07eb06"
+purpose = "mksh, the guest's /system/bin/sh (MirOS license; ADR 0226)"
+
+[[project]]
 name = "platform/external/pdfium"
 path = "external/pdfium"
 commit = "aac15c2e18a72f66df14f08b93492fd0c493aa77"

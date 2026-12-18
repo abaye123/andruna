@@ -522,7 +522,16 @@ pub fn fstatat(dirfd: i32, path: &[u8], flags: u32) -> SysResult<StatData> {
     if r.linux.trailing_slash && !info.directory {
         return Err(Errno::ENOTDIR);
     }
-    Ok(stat_from_info(&info))
+    let mut st = stat_from_info(&info);
+    // The installation records no modes; Android's programs are 0755
+    // (a shell looks for the execute bits before it runs one).
+    if info.mode.is_none()
+        && st.mode & crate::linux::stat::S_IFMT == crate::linux::stat::S_IFREG
+        && names::system_program(&r.linux.to_bytes())
+    {
+        st.mode |= 0o111;
+    }
+    Ok(st)
 }
 
 /// What an inotify watch of a path watches ([`crate::inotify`]).

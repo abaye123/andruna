@@ -31,6 +31,7 @@ work in parallel without breaking each other or the product.
   Build and test tools that never ship (for example JUnit) may be under any
   OSI-approved license (ADR 0006, amendment of 2026-11-27).
   Font files may ship under OFL-1.1, unmodified (ADR 0046).
+  mksh, the guest's shell, may ship under its MirOS license (ADR 0226).
 - **No references to other projects.** Specs, plans, docs, comments and
   commit messages in this repository do not mention or link to other
   repositories or similar projects. Dependencies we actually use (AOSP,

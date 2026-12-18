@@ -291,6 +291,36 @@ pub(super) fn read_only_for(uid: u32, path: &[u8]) -> bool {
             .any(|p| path.starts_with(p) && matches!(path.get(p.len()), None | Some(b'/')))
 }
 
+/// The program directories of the read-only partitions.
+const SYSTEM_PROGRAM_DIRS: &[&[u8]] = &[
+    b"/system/bin/",
+    b"/system/xbin/",
+    b"/system_ext/bin/",
+    b"/product/bin/",
+    b"/vendor/bin/",
+    b"/odm/bin/",
+];
+
+/// Whether `path` (absolute) is in a directory of system programs
+/// ([`SYSTEM_PROGRAM_DIRS`], or an APEX module's `bin`), whose files are
+/// executable on Android (`fstatat` reports the execute bits for them).
+pub(super) fn system_program(path: &[u8]) -> bool {
+    if SYSTEM_PROGRAM_DIRS
+        .iter()
+        .any(|p| path.len() > p.len() && path.starts_with(p))
+    {
+        return true;
+    }
+    // /apex/<module>/bin/<name>
+    let Some(rest) = path.strip_prefix(b"/apex/") else {
+        return false;
+    };
+    let Some(slash) = rest.iter().position(|&c| c == b'/') else {
+        return false;
+    };
+    slash > 0 && rest[slash..].starts_with(b"/bin/") && rest.len() > slash + 5
+}
+
 /// The `rwx` bits of `mode` that apply to a process of `uid` for `path`:
 /// the other bits where the system owns the file, else the owner's.
 fn access_bits(uid: u32, path: &[u8], mode: u32) -> u32 {
@@ -347,6 +377,30 @@ mod tests {
         assert_eq!(access_bits(APP, b"/vendor/etc/x", 0o644), 4);
         // Directories keep their other bits.
         assert_eq!(access_bits(APP, b"/apex/com.android.art/", 0o40755), 5);
+    }
+
+    #[test]
+    fn system_programs_are_found_by_their_directory() {
+        for p in [
+            &b"/system/bin/sh"[..],
+            b"/system/bin/getprop",
+            b"/system/xbin/x",
+            b"/vendor/bin/hw/x",
+            b"/apex/com.android.art/bin/dex2oat",
+        ] {
+            assert!(system_program(p), "{}", String::from_utf8_lossy(p));
+        }
+        for p in [
+            &b"/system/lib64/libc.so"[..],
+            b"/system/bin/",
+            b"/system/binx/y",
+            b"/apex//bin/x",
+            b"/apex/com.android.art/bin/",
+            b"/apex/com.android.art/javalib/core-oj.jar",
+            b"/data/local/bin/x",
+        ] {
+            assert!(!system_program(p), "{}", String::from_utf8_lossy(p));
+        }
     }
 
     #[test]

@@ -47,12 +47,21 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-lx/src/child, crates/andruna-linker/src/vfork.rs,
   ADR 0225)
 
-- **`/system/bin` has `getprop` only** - no shell and no toybox: a
-  `Runtime.exec("sh -c ...")` or `ls` fails with `ENOENT`, an
-  interpreter script for `/system/bin/sh` too. Proper: toybox (0BSD)
-  from the farm as a stage of its own, with its applet links; a shell
-  after the maintainer decides on mksh's MirOS license or another shell.
-  (aosp/guest/system_bin, ADR 0225)
+- **`/system/bin` has `getprop` and `sh` only** - no toybox: a
+  `Runtime.exec("ls")` or `cat` fails with `ENOENT`, inside `sh -c` too.
+  Proper: toybox (0BSD) from the farm as a stage of its own, with its
+  applet links. (aosp/guest/system_bin, ADR 0225, ADR 0226)
+
+- **The shell forks only to run a program** - mksh starts an external
+  command with `vfork` and `execve` (patches/external/mksh), but
+  subshells, pipelines, command substitution and background jobs need
+  `fork`, which Andruna does not have: they fail with "can't fork". A
+  command the shell would `exec` in place (the last command of `sh -c`,
+  `exec`) runs as a child the shell waits for, so its pid is not the
+  shell's. Proper: a pipeline or command substitution of external
+  commands started with `vfork` (the words expanded in the parent), and
+  a subshell or built-in in a pipeline run as a new shell process given
+  the commands as text. (patches/external/mksh, ADR 0226)
 
 - **`/system/lib64` lists one directory** - the search mount of ADR 0219
   resolves each name through every linker search directory, but

@@ -53,10 +53,10 @@ Windows process can do on one thread.
   child is `ENOSYS`: the process cannot be replaced.
 - **`/system/bin`** is mounted read-only from the ART root's
   `system-bin`, built by the framework stage. It has `getprop`, written
-  for Andruna, which prints the properties bionic maps. A shell and
-  toybox are not there yet: toybox is 0BSD and can come from the farm in
-  a later change; mksh's license (MirOS) is not on the list of allowed
-  licenses and needs the maintainer's decision.
+  for Andruna, which prints the properties bionic maps, and since
+  [ADR 0226](0226-mksh-as-the-guest-shell.md) mksh as `sh` (the
+  maintainer allowed its MirOS license). toybox is not there yet: it is
+  0BSD and can come from the farm in a later change.
 
 ## Consequences
 - `Runtime.exec`, `ProcessBuilder` and `posix_spawn` of the programs that
