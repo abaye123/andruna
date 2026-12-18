@@ -75,7 +75,7 @@ foreach(f rsgApiStructs.h rsgApiFuncDecl.h rsgApi.cpp rsgApiReplay.cpp)
   add_custom_command(
     OUTPUT "${_rs_gen}/${f}"
     COMMAND "${CMAKE_COMMAND}" "-DRSG=${ANDRUNA_RSG}" "-DSPEC1=${_rs}/rs.spec"
-      "-DSPEC2=${_rs}/rsg.spec" "-DIN=${_rs}/${f}_rsg" "-DOUT=${_rs_gen}/${f}"
+      "-DSPEC2=${_rs}/rsg.spec" "-DRSG_IN=${_rs}/${f}_rsg" "-DRSG_OUT=${_rs_gen}/${f}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/renderscript/rsg_run.cmake"
     DEPENDS "${ANDRUNA_RSG}" "${_rs}/rs.spec" "${_rs}/rsg.spec" "${_rs}/${f}_rsg"
       "${CMAKE_CURRENT_SOURCE_DIR}/renderscript/rsg_run.cmake"
