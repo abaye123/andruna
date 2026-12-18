@@ -360,7 +360,9 @@ function Copy-ArtRoot([string] $Src, [string] $Dst, [string] $SymDir, [string] $
             Copy-Item -Recurse $d.FullName (Join-Path $Dst $d.Name)
         }
     }
-    $elf = foreach ($f in Get-ChildItem (Join-Path $Dst 'lib64'), (Join-Path $Dst 'bin') -File) {
+    # system-bin: the guest's /system/bin programs (getprop, ADR 0225).
+    $elfDirs = @('lib64', 'bin', 'system-bin') | ForEach-Object { Join-Path $Dst $_ } | Where-Object { Test-Path $_ }
+    $elf = foreach ($f in Get-ChildItem $elfDirs -File) {
         $b = [byte[]]::new(4)
         $fs = [IO.File]::OpenRead($f.FullName)
         try { [void]$fs.Read($b, 0, 4) } finally { $fs.Dispose() }

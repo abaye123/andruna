@@ -281,17 +281,20 @@ pub(crate) unsafe fn syscall(sysno: Sysno, a: [i64; 6]) -> Option<SysResult<i64>
             Sysno::Getsid => getsid(int(0)).map(i64::from),
             // This process cannot be replaced by another program.
             Sysno::Execve | Sysno::Execveat => Err(Errno::ENOSYS),
-            Sysno::Fchdir => {
-                let f = crate::fd::FDS.get(int(0))?;
-                let dir = f.ops().dir_path().ok_or(Errno::ENOTDIR)?.to_vec();
-                crate::fs::chdir(&dir).map(|()| 0)
-            }
+            Sysno::Fchdir => fchdir(int(0)).map(|()| 0),
             Sysno::CloseRange => crate::fd::FDS
                 .close_range(a[0] as u32, a[1] as u32, a[2] as u32)
                 .map(|()| 0),
             _ => return None,
         }
     })
+}
+
+/// `fchdir`: the directory an open descriptor names.
+fn fchdir(fd: i32) -> SysResult<()> {
+    let f = crate::fd::FDS.get(fd)?;
+    let dir = f.ops().dir_path().ok_or(Errno::ENOTDIR)?.to_vec();
+    crate::fs::chdir(&dir)
 }
 
 /// The children `pid` selects for `wait4` and `kill`-like calls.
@@ -304,9 +307,12 @@ fn selector(pid: i32) -> Selector {
     }
 }
 
+/// An ended child as wait reports it: pid, how it ended, CPU times.
+type Reaped = (i32, End, (u64, u64));
+
 /// Waits for an ended child: `Some((pid, end, times))`, or `None` for
 /// `WNOHANG` with no ended child.
-fn wait_for(sel: Selector, options: i32, exits: bool) -> SysResult<Option<(i32, End, (u64, u64))>> {
+fn wait_for(sel: Selector, options: i32, exits: bool) -> SysResult<Option<Reaped>> {
     let reap = options & WNOWAIT == 0;
     crate::waitq::wait_until(None, || {
         let found = if exits {
