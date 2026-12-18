@@ -186,4 +186,37 @@ function Invoke-SysdStartPackage($C, [string] $Package) {
     [pscustomobject]@{ HostPid = $r.U32(); AlreadyRunning = $r.Bool() }
 }
 
+# The upgrade test (tests/upgrade/run.ps1): what the user decided for an app,
+# which must survive an update of Andruna.
+function Read-SysdPermissions($R) {
+    $n = $R.U32()
+    $m = [ordered]@{}
+    for ($i = 0; $i -lt $n; $i++) { $k = $R.Str(); $m[$k] = $R.U8() }
+    $m
+}
+
+function Invoke-SysdGetPermissions($C, [string] $Package) {
+    $b = New-SysdBody; Add-Str $b $Package
+    Read-SysdPermissions $C.Call(0x00B0, (Get-Bytes $b)).Body
+}
+
+function Invoke-SysdSetPermission($C, [string] $Package, [string] $Name, [bool] $Allowed) {
+    $b = New-SysdBody; Add-Str $b $Package; Add-Str $b $Name; $b.Writer.Write([byte]($(if ($Allowed) { 1 } else { 0 })))
+    Read-SysdPermissions $C.Call(0x00B1, (Get-Bytes $b)).Body
+}
+
+function Read-SysdInstallerSource($R) {
+    [pscustomobject]@{ Choice = $R.U8(); Listed = $R.Bool(); VersionCode = $R.U64(); Signers = $R.Str() }
+}
+
+function Invoke-SysdGetInstallerSource($C, [string] $Package) {
+    $b = New-SysdBody; Add-Str $b $Package
+    Read-SysdInstallerSource $C.Call(0x0070, (Get-Bytes $b)).Body
+}
+
+function Invoke-SysdSetInstallerSource($C, [string] $Package, [byte] $Choice) {
+    $b = New-SysdBody; Add-Str $b $Package; $b.Writer.Write($Choice)
+    Read-SysdInstallerSource $C.Call(0x0071, (Get-Bytes $b)).Body
+}
+
 Export-ModuleMember -Function Get-SysdPipeName, Connect-Sysd, Invoke-Sysd*

@@ -233,3 +233,55 @@ jobs:
             out/e2e/results.*
             out/e2e/sysd.log
             out/e2e/screenshots
+
+  # Upgrade in place (tests/upgrade/run.ps1, the release gate R17): the
+  # previous release installed with apps, their data, a permission and a
+  # choice of the user, then this build's installer over it while its sysd
+  # runs, and again with /UPDATE. The runner's profile has no Andruna, which
+  # the installer mode requires.
+  upgrade:
+    name: upgrade in place (${{ matrix.arch }})
+    needs: installer
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installer
+        uses: actions/download-artifact@v4
+        with:
+          name: installer-with-runtime-unsigned
+          path: out/installer
+
+      - name: Upgrade test
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'andruna-upgrade\Programs\Andruna'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\upgrade\run.ps1 -Mode Installer -InstallDir $dir -OutDir out\upgrade
+          if ($LASTEXITCODE -ne 0) { throw "upgrade test failed (exit $LASTEXITCODE)" }
+
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: |
+          "## Upgrade in place (${{ matrix.arch }})" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if (Test-Path out/upgrade/results.md) { Get-Content out/upgrade/results.md | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade-${{ matrix.arch }}
+          path: |
+            out/upgrade/results.*
+            out/upgrade/*.log

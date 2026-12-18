@@ -443,6 +443,46 @@ fn extract_libs(apk: &Path, abi: &str, dir: &Path, t: &mut Tracker<'_>) -> Resul
     Ok(n)
 }
 
+/// Extracts `lib/<abi>/*.so` of the installed APKs in `app` (`base.apk`
+/// and the `split_*.apk` files) into `dir` through a temporary directory
+/// next to it; returns the bytes written (0, and no `dir`, when the APKs
+/// have no library of `abi`).
+fn extract_installed_libs(app: &Path, abi: &str, dir: &Path) -> Result<u64> {
+    let mut apks: Vec<PathBuf> = std::fs::read_dir(app)
+        .map_err(io_err(app))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name == "base.apk" || (name.starts_with("split_") && name.ends_with(".apk"))
+        })
+        .collect();
+    apks.sort();
+    let mut total = 0;
+    for a in &apks {
+        total += library_bytes(a, abi)?;
+    }
+    if total == 0 {
+        return Ok(0);
+    }
+    let mut partial = dir.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    let _ = std::fs::remove_dir_all(&partial);
+    let mut t = Tracker::start(&NoObserver, Step::ExtractingLibraries, total)?;
+    let written = (|| {
+        for a in &apks {
+            extract_libs(a, abi, &partial, &mut t)?;
+        }
+        std::fs::rename(&partial, dir).map_err(io_err(dir))
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_dir_all(&partial);
+        return Err(e);
+    }
+    Ok(total)
+}
+
 impl Store {
     pub fn open(cfg: StoreConfig) -> Result<Self> {
         let db = Database::open(&cfg.root.join("system").join("packages.json"))?;
@@ -456,6 +496,7 @@ impl Store {
         };
         store.clean_leftovers();
         store.read_missing_declarations()?;
+        store.extract_missing_translated_libraries()?;
         Ok(store)
     }
 
@@ -720,6 +761,41 @@ impl Store {
             let base = self.app_dir(&r.package).join("base.apk");
             r.declared = apk::declared_permissions(&base).ok();
             r.declared.is_some()
+        })
+    }
+
+    /// Extracts the native libraries of packages installed before every
+    /// translated ABI's libraries were extracted (ADR 0112's amendment,
+    /// issue 111): an Andruna up to 0.1.0-alpha.4 left an arm64 app's
+    /// libraries in the APK when it declared `extractNativeLibs="false"`,
+    /// so after an update its `nativeLibraryDir` still did not exist and
+    /// SoLoader still failed until the app was installed again. Each such
+    /// package gets `lib\<instruction set>` from its installed APKs, as an
+    /// install now writes it. The libraries go to a temporary directory
+    /// first, so an interruption leaves nothing a later start would take
+    /// for a finished extraction. A package whose APKs cannot be read is
+    /// tried again at the next start.
+    fn extract_missing_translated_libraries(&self) -> Result<()> {
+        self.db.update_all(|r| {
+            let Some(abi) = r.abi.clone() else {
+                return false;
+            };
+            if !extracts_libraries(false, &abi, &self.cfg.abis) {
+                return false;
+            }
+            let app = self.app_dir(&r.package);
+            let isa = apk::instruction_set(&abi);
+            let dir = app.join("lib").join(isa);
+            if dir.exists() {
+                return false;
+            }
+            match extract_installed_libs(&app, &abi, &dir) {
+                Ok(bytes) => {
+                    r.size_bytes += bytes;
+                    bytes > 0
+                }
+                Err(_) => false,
+            }
         })
     }
 

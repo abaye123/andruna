@@ -79,6 +79,9 @@ libraries in the APK, and the class loader's path names
   path still names `<apk>!/lib/<abi>` after `nativeLibraryDir`. The
   machine's own ABI is still mapped from the APK. Cost: the libraries'
   size on disk once more.
+  A package installed before this (Andruna up to 0.1.0-alpha.4) gets
+  its libraries extracted from its installed APKs when the store opens
+  after the update, so the fix reaches it without an install again.
 
 ## Consequences
 - An app's JNI libraries load with their dependencies, isolated from the

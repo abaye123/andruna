@@ -1,0 +1,1036 @@
+{
+  "version": 1,
+  "next_uid": 10006,
+  "packages": {
+    "com.android.vending": {
+      "package": "com.android.vending",
+      "uid": 10001,
+      "install_salt": "3ee9d9901c6593208c8e34cd004d0542",
+      "version_code": 84022636,
+      "version_name": "0.3.18.40226",
+      "labels": [
+        [
+          "",
+          "microG Companion"
+        ],
+        [
+          "ar",
+          "مرافق مايكرو-جي"
+        ],
+        [
+          "ast",
+          "microG Companion"
+        ],
+        [
+          "az",
+          "microG Companion"
+        ],
+        [
+          "be",
+          "microG Companion"
+        ],
+        [
+          "bn",
+          "মাইক্রো জি কম্প্যানিয়ন"
+        ],
+        [
+          "ca",
+          "Company del microG"
+        ],
+        [
+          "cs",
+          "Doprovodná aplikace microG"
+        ],
+        [
+          "de",
+          "microG Companion"
+        ],
+        [
+          "es",
+          "Acompañante de microG"
+        ],
+        [
+          "fa",
+          "همراه میکروجی"
+        ],
+        [
+          "fi",
+          "microG Avustaja"
+        ],
+        [
+          "fil",
+          "Kasamahan ng microG"
+        ],
+        [
+          "fr",
+          "Compagnon microG"
+        ],
+        [
+          "ga",
+          "microG Compánach"
+        ],
+        [
+          "hu",
+          "microG társ"
+        ],
+        [
+          "id",
+          "microG Companion"
+        ],
+        [
+          "is",
+          "microG Companion fylgiforrit"
+        ],
+        [
+          "it",
+          "microG Companion"
+        ],
+        [
+          "ja",
+          "microG Companion"
+        ],
+        [
+          "ko",
+          "microG Companion"
+        ],
+        [
+          "lzh",
+          "MicroG假商店"
+        ],
+        [
+          "ml",
+          "മൈക്രോജി കമ്പാനിയൻ"
+        ],
+        [
+          "nb-NO",
+          "microG-følgeapp"
+        ],
+        [
+          "nl",
+          "microG-begeleidingsprogramma"
+        ],
+        [
+          "pl",
+          "microG Companion"
+        ],
+        [
+          "pt",
+          "Acompanhante do microG"
+        ],
+        [
+          "pt-BR",
+          "Acompanhante do microG"
+        ],
+        [
+          "ro",
+          "Companion microG"
+        ],
+        [
+          "ru",
+          "Компаньон microG"
+        ],
+        [
+          "sr",
+          "microG пратилац"
+        ],
+        [
+          "sv",
+          "microG Companion"
+        ],
+        [
+          "ta",
+          "நுண்சீ தோழமை"
+        ],
+        [
+          "th",
+          "microG Companion"
+        ],
+        [
+          "tr",
+          "microG Eşlikçisi"
+        ],
+        [
+          "ug",
+          "microG شېرىكلىرى"
+        ],
+        [
+          "uk",
+          "microG Companion"
+        ],
+        [
+          "vi",
+          "Trợ lý microG"
+        ],
+        [
+          "zh-CN",
+          "microG 伴侣"
+        ],
+        [
+          "zh-TW",
+          "microG Companion"
+        ]
+      ],
+      "min_sdk": 19,
+      "target_sdk": 29,
+      "signing": {
+        "scheme": "V2",
+        "signers": [
+          "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165"
+        ],
+        "certificates": [
+          "308202ed308201d5a003020102020426ffa009300d06092a864886f70d01010b05003027310b300906035504061302444531183016060355040a130f4e4f47415050532050726f6a656374301e170d3132313030363132303533325a170d3337303933303132303533325a3027310b300906035504061302444531183016060355040a130f4e4f47415050532050726f6a65637430820122300d06092a864886f70d01010105000382010f003082010a02820101009a8d2a5336b0eaaad89ce447828c7753b157459b79e3215dc962ca48f58c2cd7650df67d2dd7bda0880c682791f32b35c504e43e77b43c3e4e541f86e35a8293a54fb46e6b16af54d3a4eda458f1a7c8bc1b7479861ca7043337180e40079d9cdccb7e051ada9b6c88c9ec635541e2ebf0842521c3024c826f6fd6db6fd117c74e859d5af4db04448965ab5469b71ce719939a06ef30580f50febf96c474a7d265bb63f86a822ff7b643de6b76e966a18553c2858416cf3309dd24278374bdd82b4404ef6f7f122cec93859351fc6e5ea947e3ceb9d67374fe970e593e5cd05c905e1d24f5a5484f4aadef766e498adf64f7cf04bddd602ae8137b6eea40722d0203010001a321301f301d0603551d0e04160414110b7aa9ebc840b20399f69a431f4dba6ac42a64300d06092a864886f70d01010b0500038201010007c32ad893349cf86952fb5a49cfdc9b13f5e3c800aece77b2e7e0e9c83e34052f140f357ec7e6f4b432dc1ed542218a14835acd2df2deea7efd3fd5e8f1c34e1fb39ec6a427c6e6f4178b609b369040ac1f8844b789f3694dc640de06e44b247afed11637173f36f5886170fafd74954049858c6096308fc93c1bc4dd5685fa7a1f982a422f2a3b36baa8c9500474cf2af91c39cbec1bc898d10194d368aa5e91f1137ec115087c31962d8f76cd120d28c249cf76f4c70f5baa08c70a7234ce4123be080cee789477401965cfe537b924ef36747e8caca62dfefdd1a6288dcb1c4fd2aaa6131a7ad254e9742022cfd597d2ca5c660ce9e41ff537e5a4041e37"
+        ],
+        "lineage": []
+      },
+      "splits": [],
+      "abi": null,
+      "has_code": true,
+      "launchers": [],
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.GET_ACCOUNTS",
+        "org.microg.gms.permission.READ_SETTINGS",
+        "org.microg.gms.permission.WRITE_SETTINGS",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "com.google.android.gms.permission.READ_SETTINGS",
+        "com.google.android.gms.permission.WRITE_SETTINGS",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.QUERY_ALL_PACKAGES",
+        "android.permission.INSTALL_PACKAGES",
+        "android.permission.DELETE_PACKAGES",
+        "com.google.android.gms.auth.permission.GOOGLE_ACCOUNT_CHANGE",
+        "android.permission.USE_CREDENTIALS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.INTERACT_ACROSS_PROFILES",
+        "android.permission.INTERACT_ACROSS_USERS",
+        "com.android.vending.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+        "android.permission.FAKE_PACKAGE_SIGNATURE"
+      ],
+      "declared": [
+        {
+          "name": "com.android.vending.CHECK_LICENSE",
+          "level": 0
+        },
+        {
+          "name": "com.android.vending.BILLING",
+          "level": 4096
+        },
+        {
+          "name": "com.android.vending.permission.READ_SETTINGS",
+          "level": 2
+        },
+        {
+          "name": "com.android.vending.permission.WRITE_SETTINGS",
+          "level": 2
+        },
+        {
+          "name": "com.android.vending.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+          "level": 2
+        }
+      ],
+      "installed_ms": 1797593616940,
+      "updated_ms": 1797593616940,
+      "size_bytes": 37948129,
+      "has_icon": true,
+      "compile": "compiled",
+      "uninstall_key": null,
+      "runtime": {
+        "granted": [],
+        "once": [],
+        "denials": [],
+        "allowed_ops": []
+      },
+      "system": true,
+      "links": [],
+      "installer": null
+    },
+    "com.google.android.gms": {
+      "package": "com.google.android.gms",
+      "uid": 10000,
+      "install_salt": "b728d07060054d4614c84c1ce784564c",
+      "version_code": 252432036,
+      "version_name": "0.3.18.252432",
+      "labels": [
+        [
+          "",
+          "microG Services"
+        ],
+        [
+          "ar",
+          "خدمات مايكرو-جي"
+        ],
+        [
+          "ast",
+          "Servicios de microG"
+        ],
+        [
+          "az",
+          "microG Xidmətləri"
+        ],
+        [
+          "be",
+          "microG Services"
+        ],
+        [
+          "bn",
+          "মাইক্রো জি সার্ভিসেস"
+        ],
+        [
+          "ca",
+          "Serveis del microG"
+        ],
+        [
+          "cs",
+          "Služby microG"
+        ],
+        [
+          "de",
+          "microG-Dienste"
+        ],
+        [
+          "es",
+          "Servicios de microG"
+        ],
+        [
+          "fa",
+          "خدمات میکروجی"
+        ],
+        [
+          "fi",
+          "microG Palvelut"
+        ],
+        [
+          "fil",
+          "Mga Serbisyo ng microG"
+        ],
+        [
+          "fr",
+          "Services microG"
+        ],
+        [
+          "ga",
+          "Seirbhísí microG"
+        ],
+        [
+          "he",
+          "שירותי microG"
+        ],
+        [
+          "hu",
+          "microG szolgáltatások"
+        ],
+        [
+          "id",
+          "Layanan microG"
+        ],
+        [
+          "is",
+          "microG-þjónustur"
+        ],
+        [
+          "it",
+          "microG Services"
+        ],
+        [
+          "ja",
+          "microG Services"
+        ],
+        [
+          "ko",
+          "microG 서비스"
+        ],
+        [
+          "lv",
+          "microG pakalpojumi"
+        ],
+        [
+          "ml",
+          "മൈക്രോ ജി സേവനങ്ങൾ"
+        ],
+        [
+          "nb-NO",
+          "microG-tjenester"
+        ],
+        [
+          "nl",
+          "microG-diensten"
+        ],
+        [
+          "pl",
+          "microG Services"
+        ],
+        [
+          "pt",
+          "Serviços microG"
+        ],
+        [
+          "pt-BR",
+          "Serviços microG"
+        ],
+        [
+          "ro",
+          "Servicii microG"
+        ],
+        [
+          "ru",
+          "Сервисы microG"
+        ],
+        [
+          "sr",
+          "microG услуге"
+        ],
+        [
+          "sv",
+          "microG-tjänster"
+        ],
+        [
+          "ta",
+          "மைக்ரோ சேவைகள்"
+        ],
+        [
+          "th",
+          "microG Services"
+        ],
+        [
+          "tr",
+          "microG Servisleri"
+        ],
+        [
+          "ug",
+          "microG مۇلازىمىتى"
+        ],
+        [
+          "uk",
+          "Служби microG"
+        ],
+        [
+          "vi",
+          "Dịch vụ microG"
+        ],
+        [
+          "zh-CN",
+          "microG 服务"
+        ],
+        [
+          "zh-TW",
+          "microG Services"
+        ]
+      ],
+      "min_sdk": 19,
+      "target_sdk": 29,
+      "signing": {
+        "scheme": "V2",
+        "signers": [
+          "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165"
+        ],
+        "certificates": [
+          "308202ed308201d5a003020102020426ffa009300d06092a864886f70d01010b05003027310b300906035504061302444531183016060355040a130f4e4f47415050532050726f6a656374301e170d3132313030363132303533325a170d3337303933303132303533325a3027310b300906035504061302444531183016060355040a130f4e4f47415050532050726f6a65637430820122300d06092a864886f70d01010105000382010f003082010a02820101009a8d2a5336b0eaaad89ce447828c7753b157459b79e3215dc962ca48f58c2cd7650df67d2dd7bda0880c682791f32b35c504e43e77b43c3e4e541f86e35a8293a54fb46e6b16af54d3a4eda458f1a7c8bc1b7479861ca7043337180e40079d9cdccb7e051ada9b6c88c9ec635541e2ebf0842521c3024c826f6fd6db6fd117c74e859d5af4db04448965ab5469b71ce719939a06ef30580f50febf96c474a7d265bb63f86a822ff7b643de6b76e966a18553c2858416cf3309dd24278374bdd82b4404ef6f7f122cec93859351fc6e5ea947e3ceb9d67374fe970e593e5cd05c905e1d24f5a5484f4aadef766e498adf64f7cf04bddd602ae8137b6eea40722d0203010001a321301f301d0603551d0e04160414110b7aa9ebc840b20399f69a431f4dba6ac42a64300d06092a864886f70d01010b0500038201010007c32ad893349cf86952fb5a49cfdc9b13f5e3c800aece77b2e7e0e9c83e34052f140f357ec7e6f4b432dc1ed542218a14835acd2df2deea7efd3fd5e8f1c34e1fb39ec6a427c6e6f4178b609b369040ac1f8844b789f3694dc640de06e44b247afed11637173f36f5886170fafd74954049858c6096308fc93c1bc4dd5685fa7a1f982a422f2a3b36baa8c9500474cf2af91c39cbec1bc898d10194d368aa5e91f1137ec115087c31962d8f76cd120d28c249cf76f4c70f5baa08c70a7234ce4123be080cee789477401965cfe537b924ef36747e8caca62dfefdd1a6288dcb1c4fd2aaa6131a7ad254e9742022cfd597d2ca5c660ce9e41ff537e5a4041e37"
+        ],
+        "lineage": []
+      },
+      "splits": [],
+      "abi": "x86_64",
+      "has_code": true,
+      "launchers": [
+        {
+          "activity": "org.microg.gms.ui.SettingsActivity",
+          "labels": [
+            [
+              "",
+              "microG Settings"
+            ],
+            [
+              "ar",
+              "إعدادات مايكرو-جي"
+            ],
+            [
+              "ast",
+              "Configuración de microG"
+            ],
+            [
+              "az",
+              "microG Tənzimləmələri"
+            ],
+            [
+              "be",
+              "Налады microG"
+            ],
+            [
+              "ca",
+              "Configuració del microG"
+            ],
+            [
+              "cs",
+              "Nastavení microG"
+            ],
+            [
+              "de",
+              "microG-Einstellungen"
+            ],
+            [
+              "es",
+              "Configuración de microG"
+            ],
+            [
+              "fa",
+              "تنظیمات میکروجی"
+            ],
+            [
+              "fi",
+              "microG Asetukset"
+            ],
+            [
+              "fil",
+              "Mga Setting ng microG"
+            ],
+            [
+              "fr",
+              "Paramètres de microG"
+            ],
+            [
+              "ga",
+              "Socruithe microG"
+            ],
+            [
+              "he",
+              "הגדרות microG"
+            ],
+            [
+              "hu",
+              "microG beállítások"
+            ],
+            [
+              "id",
+              "Pengaturan microG"
+            ],
+            [
+              "is",
+              "microG-stillingar"
+            ],
+            [
+              "it",
+              "Impostazioni di microG"
+            ],
+            [
+              "ja",
+              "microG 設定"
+            ],
+            [
+              "ko",
+              "microG 설정"
+            ],
+            [
+              "lv",
+              "microG iestatījumi"
+            ],
+            [
+              "ml",
+              "മൈക്രോജി ക്രമീകരണങ്ങൾ"
+            ],
+            [
+              "nb-NO",
+              "microG-innstillinger"
+            ],
+            [
+              "nl",
+              "microG-instellingen"
+            ],
+            [
+              "pl",
+              "Ustawienia microG"
+            ],
+            [
+              "pt",
+              "Configurações do microG"
+            ],
+            [
+              "pt-BR",
+              "Configurações do microG"
+            ],
+            [
+              "ro",
+              "Setări microG"
+            ],
+            [
+              "ru",
+              "Настройки microG"
+            ],
+            [
+              "sr",
+              "microG подешавања"
+            ],
+            [
+              "sv",
+              "microG-inställningar"
+            ],
+            [
+              "ta",
+              "மைக்ரோ அமைப்புகள்"
+            ],
+            [
+              "th",
+              "การตั้งค่า microG"
+            ],
+            [
+              "tr",
+              "microG Ayarları"
+            ],
+            [
+              "ug",
+              "Microg تەڭشىكى"
+            ],
+            [
+              "uk",
+              "Налаштування microG"
+            ],
+            [
+              "vi",
+              "Cài đặt microG"
+            ],
+            [
+              "zh-CN",
+              "microG 设置"
+            ],
+            [
+              "zh-TW",
+              "microG 設定"
+            ]
+          ],
+          "shortcut": null
+        }
+      ],
+      "permissions": [
+        "com.google.android.gms.locationsharingreporter.periodic.STATUS_UPDATE",
+        "com.google.android.gms.auth.permission.GOOGLE_ACCOUNT_CHANGE",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.AUTHENTICATE_ACCOUNTS",
+        "android.permission.GET_ACCOUNTS",
+        "android.permission.MANAGE_ACCOUNTS",
+        "android.permission.USE_CREDENTIALS",
+        "android.permission.PROVIDE_REMOTE_CREDENTIALS",
+        "android.permission.PROVIDE_DEFAULT_ENABLED_CREDENTIAL_SERVICE",
+        "android.permission.WAKE_LOCK",
+        "android.permission.READ_SYNC_SETTINGS",
+        "android.permission.WRITE_SYNC_SETTINGS",
+        "android.permission.READ_SYNC_STATS",
+        "android.permission.READ_CONTACTS",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.ACCESS_WIFI_STATE",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.USE_FINGERPRINT",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "com.google.android.c2dm.permission.RECEIVE",
+        "com.google.android.c2dm.permission.SEND",
+        "com.google.android.gtalkservice.permission.GTALK_SERVICE",
+        "com.google.android.gms.auth.api.phone.permission.SEND",
+        "org.microg.gms.STATUS_BROADCAST",
+        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.CHANGE_DEVICE_IDLE_TEMP_WHITELIST",
+        "android.permission.UPDATE_APP_OPS_STATS",
+        "android.permission.CAMERA",
+        "android.permission.CHANGE_WIFI_STATE",
+        "android.permission.BODY_SENSORS",
+        "android.permission.LOCATION_HARDWARE",
+        "android.permission.INSTALL_LOCATION_PROVIDER",
+        "android.permission.NETWORK_SCAN",
+        "android.permission.MODIFY_PHONE_STATE",
+        "android.permission.RECEIVE_SMS",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.DUMP",
+        "android.permission.NFC",
+        "android.permission.MANAGE_USB",
+        "android.permission.START_ACTIVITIES_FROM_BACKGROUND",
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_ADVERTISE",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.UPDATE_DEVICE_STATS",
+        "android.permission.WATCH_APPOPS",
+        "com.google.android.gms.nearby.exposurenotification.EXPOSURE_CALLBACK",
+        "android.permission.INTERACT_ACROSS_PROFILES",
+        "android.permission.INTERACT_ACROSS_USERS",
+        "android.permission.FAKE_PACKAGE_SIGNATURE",
+        "com.google.android.gms.permission.AD_ID",
+        "android.permission.ACCESS_ADSERVICES_AD_ID",
+        "android.permission.ACCESS_ADSERVICES_ATTRIBUTION",
+        "android.permission.ACCESS_ADSERVICES_TOPICS",
+        "com.google.android.gms.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+      ],
+      "declared": [
+        {
+          "name": "com.google.android.providers.gsf.permission.READ_GSERVICES",
+          "level": 0
+        },
+        {
+          "name": "com.google.android.c2dm.permission.RECEIVE",
+          "level": 0
+        },
+        {
+          "name": "com.google.android.c2dm.permission.SEND",
+          "level": 18
+        },
+        {
+          "name": "com.google.android.gtalkservice.permission.GTALK_SERVICE",
+          "level": 2
+        },
+        {
+          "name": "com.google.android.googleapps.permission.GOOGLE_AUTH.cp",
+          "level": 1
+        },
+        {
+          "name": "com.google.android.googleapps.permission.GOOGLE_AUTH.local",
+          "level": 1
+        },
+        {
+          "name": "com.google.android.googleapps.permission.GOOGLE_AUTH.mail",
+          "level": 1
+        },
+        {
+          "name": "com.google.android.googleapps.permission.GOOGLE_AUTH.writely",
+          "level": 1
+        },
+        {
+          "name": "com.google.android.gms.permission.ACTIVITY_RECOGNITION",
+          "level": 0
+        },
+        {
+          "name": "com.google.android.gms.permission.AD_ID",
+          "level": 0
+        },
+        {
+          "name": "com.google.android.gms.permission.AD_ID_NOTIFICATION",
+          "level": 0
+        },
+        {
+          "name": "com.google.android.gms.auth.api.phone.permission.SEND",
+          "level": 2
+        },
+        {
+          "name": "org.microg.gms.STATUS_BROADCAST",
+          "level": 0
+        },
+        {
+          "name": "org.microg.gms.EXTENDED_ACCESS",
+          "level": 1
+        },
+        {
+          "name": "org.microg.gms.PROVISION",
+          "level": 18
+        },
+        {
+          "name": "com.google.android.gms.permission.CAR_SPEED",
+          "level": 1
+        },
+        {
+          "name": "com.google.android.gms.permission.CAR_FUEL",
+          "level": 1
+        },
+        {
+          "name": "com.google.android.gms.permission.CAR_MILEAGE",
+          "level": 1
+        },
+        {
+          "name": "com.google.android.gms.permission.CAR_VENDOR_EXTENSION",
+          "level": 1
+        },
+        {
+          "name": "com.google.android.gms.locationsharingreporter.periodic.STATUS_UPDATE",
+          "level": 2
+        },
+        {
+          "name": "com.google.android.gms.auth.permission.GOOGLE_ACCOUNT_CHANGE",
+          "level": 2
+        },
+        {
+          "name": "com.google.android.gms.nearby.exposurenotification.EXPOSURE_CALLBACK",
+          "level": 0
+        },
+        {
+          "name": "com.google.android.gms.permission.READ_SETTINGS",
+          "level": 2
+        },
+        {
+          "name": "com.google.android.gms.permission.WRITE_SETTINGS",
+          "level": 2
+        },
+        {
+          "name": "com.google.android.gms.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+          "level": 2
+        }
+      ],
+      "installed_ms": 1797593614710,
+      "updated_ms": 1797593614710,
+      "size_bytes": 383559816,
+      "has_icon": true,
+      "compile": "compiled",
+      "uninstall_key": null,
+      "runtime": {
+        "granted": [],
+        "once": [],
+        "denials": [],
+        "allowed_ops": []
+      },
+      "system": true,
+      "links": [
+        {
+          "activity": "org.microg.gms.appinivite.AppInviteActivity",
+          "enabled": true,
+          "schemes": [
+            "http",
+            "https"
+          ]
+        },
+        {
+          "activity": "org.microg.gms.recaptcha.RecaptchaDeepLinkActivity",
+          "enabled": true,
+          "schemes": [
+            "https"
+          ]
+        },
+        {
+          "activity": "org.microg.gms.fido.core.ui.hybrid.HybridAuthenticateActivity",
+          "enabled": true,
+          "schemes": [
+            "fido"
+          ]
+        }
+      ],
+      "installer": null
+    },
+    "org.andruna.e2e": {
+      "package": "org.andruna.e2e",
+      "uid": 10002,
+      "install_salt": "60e109ef77517daa32e218295fa81893",
+      "version_code": 1,
+      "version_name": "1.0",
+      "labels": [
+        [
+          "",
+          "Andruna E2E"
+        ],
+        [
+          "he",
+          "בדיקת קצה של Andruna"
+        ]
+      ],
+      "min_sdk": 26,
+      "target_sdk": 35,
+      "signing": {
+        "scheme": "V3",
+        "signers": [
+          "6b7a41c790a651f37ef009c4a058bc0f8d9b0dfe3f759f54ba652d1e0b2f4fde"
+        ],
+        "certificates": [
+          "308201443081eca003020102020900cbde6051d891f264300a06082a8648ce3d0403033016311430120603550403130b416e6472756e61206532653020170d3236313132373135303332355a180f32313236313130333135303332355a3016311430120603550403130b416e6472756e61206532653059301306072a8648ce3d020106082a8648ce3d03010703420004515b5e4433b378af2f3b83ef7fa100ca044fc5111133eb3b196c737b98bcca9a2cdb535c36c130ff9faf125d02f0334ba9d232e3ab8941456be337d0b080e3b5a321301f301d0603551d0e04160414ab78c0ce99198f7373f7919c454291074e8e8841300a06082a8648ce3d040303034700304402205566b61c3fcc86103701dcd43b56c9bb2f7f27bcd47789584ea9bede008554b6022042dbbea4561774c5a13d0ab9ca4a8463145ef5df6c4f89c677ff0af7e6d4f356"
+        ],
+        "lineage": []
+      },
+      "splits": [],
+      "abi": null,
+      "has_code": true,
+      "launchers": [
+        {
+          "activity": "org.andruna.e2e.MainActivity",
+          "labels": [],
+          "shortcut": "C:\\andruna-alpha4\\data\\start-menu\\בדיקת קצה של Andruna.lnk"
+        }
+      ],
+      "permissions": [],
+      "declared": [],
+      "installed_ms": 1797593617497,
+      "updated_ms": 1797593617497,
+      "size_bytes": 66804,
+      "has_icon": true,
+      "compile": "compiled",
+      "uninstall_key": null,
+      "runtime": {
+        "granted": [],
+        "once": [],
+        "denials": [],
+        "allowed_ops": []
+      },
+      "system": false,
+      "links": [],
+      "installer": null
+    },
+    "org.andruna.headless": {
+      "package": "org.andruna.headless",
+      "uid": 10005,
+      "install_salt": "68c49e26ebea5f4e9eced84f6c8444a3",
+      "version_code": 1,
+      "version_name": "1.0",
+      "labels": [
+        [
+          "",
+          "Headless"
+        ]
+      ],
+      "min_sdk": 26,
+      "target_sdk": 36,
+      "signing": {
+        "scheme": "V3",
+        "signers": [
+          "6e8fcea2d2d6deb5258228ec126639cfde6cda6e3ba2b6f74f10ec1c3aa4ca77"
+        ],
+        "certificates": [
+          "3082015930820100a003020102020900f1b19b59d29aaf2d300a06082a8648ce3d0403033020311e301c06035504031315416e6472756e6120686561646c65737320746573743020170d3236313132393132303335355a180f32313236313130353132303335355a3020311e301c06035504031315416e6472756e6120686561646c65737320746573743059301306072a8648ce3d020106082a8648ce3d03010703420004abf88291117881ab456783799e0cd57fd9ba5489529bb9ffdaea57c01d39c63c2beef0550d751bd7683f64f33c01215d4f031055f274701928192dabe9e1eb51a321301f301d0603551d0e04160414198e7bff8731c8aa186981ef24f2b46b7079baf2300a06082a8648ce3d04030303470030440220421645c944d577006274a1966dc4f36c085a2284f7638220a8036a409bddc60b022030e742a263f5f041ae9c327c6ae89930f329c69445d3149a62e5efa0296b0ca6"
+        ],
+        "lineage": []
+      },
+      "splits": [],
+      "abi": null,
+      "has_code": true,
+      "launchers": [
+        {
+          "activity": "org.andruna.headless.MainActivity",
+          "labels": [],
+          "shortcut": "C:\\andruna-alpha4\\data\\start-menu\\Headless.lnk"
+        }
+      ],
+      "permissions": [],
+      "declared": [],
+      "installed_ms": 1797593620092,
+      "updated_ms": 1797593620092,
+      "size_bytes": 44861,
+      "has_icon": false,
+      "compile": "compiled",
+      "uninstall_key": null,
+      "runtime": {
+        "granted": [],
+        "once": [],
+        "denials": [],
+        "allowed_ops": []
+      },
+      "system": false,
+      "links": [],
+      "installer": null
+    },
+    "org.andruna.location": {
+      "package": "org.andruna.location",
+      "uid": 10003,
+      "install_salt": "a00529b6dba9e92f49290755e72cee41",
+      "version_code": 1,
+      "version_name": "1.0",
+      "labels": [
+        [
+          "",
+          "Location test"
+        ]
+      ],
+      "min_sdk": 26,
+      "target_sdk": 36,
+      "signing": {
+        "scheme": "V3",
+        "signers": [
+          "ffa9c8b3289cab95509fc2c3ae72867cda10aa0b7d4a68010645ad724b933bfc"
+        ],
+        "certificates": [
+          "3082015b30820100a003020102020900f93874c172e0f8df300a06082a8648ce3d0403033020311e301c06035504031315416e6472756e6120686561646c65737320746573743020170d3236313231323232333430315a180f32313236313131383232333430315a3020311e301c06035504031315416e6472756e6120686561646c65737320746573743059301306072a8648ce3d020106082a8648ce3d030107034200040bc87ff9a4b4db4c26e0664a6d032a7c800e8f1cff056209b2404021b0b9e6ec34a301156284fd43253d1f1fea6095e3f0a7616250700c05a0fdc4f0f17bff4ba321301f301d0603551d0e04160414fb7897363ec285b4b6dbabc52cc7e0933718acb9300a06082a8648ce3d040303034900304602210080328404a0e6f8931a9fdd27df391a592ba7d4f372e1b96a5ea753a682c0c4e8022100bd02aa0f7abf12cf0ecdfa60805ee8b84b91096c5e1156848eb87eb5c92c7f3d"
+        ],
+        "lineage": []
+      },
+      "splits": [],
+      "abi": null,
+      "has_code": true,
+      "launchers": [
+        {
+          "activity": "org.andruna.location.MainActivity",
+          "labels": [],
+          "shortcut": "C:\\andruna-alpha4\\data\\start-menu\\Location test.lnk"
+        }
+      ],
+      "permissions": [
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION"
+      ],
+      "declared": [],
+      "installed_ms": 1797593618366,
+      "updated_ms": 1797593618366,
+      "size_bytes": 102713,
+      "has_icon": false,
+      "compile": "compiled",
+      "uninstall_key": null,
+      "runtime": {
+        "granted": [
+          "android.permission.ACCESS_FINE_LOCATION",
+          "android.permission.ACCESS_COARSE_LOCATION"
+        ],
+        "once": [],
+        "denials": [],
+        "allowed_ops": []
+      },
+      "system": false,
+      "links": [],
+      "installer": null
+    },
+    "org.andruna.nativeapp.arm64.mapped": {
+      "package": "org.andruna.nativeapp.arm64.mapped",
+      "uid": 10004,
+      "install_salt": "3d29fc1e4d71c65d32768c69227de9f1",
+      "version_code": 1,
+      "version_name": "1.0",
+      "labels": [
+        [
+          "",
+          "Native"
+        ]
+      ],
+      "min_sdk": 26,
+      "target_sdk": 36,
+      "signing": {
+        "scheme": "V3",
+        "signers": [
+          "0c36e4a7b7b2b7baef06137a0ec412f3648f1f599de75a98905ca801d9a6db45"
+        ],
+        "certificates": [
+          "308201533081fba00302010202081ff713f78060e335300a06082a8648ce3d040303301e311c301a06035504031313416e6472756e61206e617469766520746573743020170d3236313231313030333830385a180f32313236313131373030333830385a301e311c301a06035504031313416e6472756e61206e617469766520746573743059301306072a8648ce3d020106082a8648ce3d030107034200049d756a546fd038d76ed96c50277fc251cb9e37b69a022fee89c2becf9d4804ef58a6965dab87f8edabdb1875f6e65aed1a7a6577e5b3adbe707fcb54488e8226a321301f301d0603551d0e041604147574a7b10e6911abdecf7268dff36e594c00a0db300a06082a8648ce3d040303034700304402206a57c57c0cb87ecc7b14b80b3b9432891d7e31e93b4c5e28ba49a805a98a40910220182785b4765e386f203cf6a5652720a29ecec3a0b2b4d070ff711fb9f7cd3ae5"
+        ],
+        "lineage": []
+      },
+      "splits": [],
+      "abi": "arm64-v8a",
+      "has_code": true,
+      "launchers": [
+        {
+          "activity": "org.andruna.nativeapp.MainActivity",
+          "labels": [],
+          "shortcut": "C:\\andruna-alpha4\\data\\start-menu\\Native.lnk"
+        }
+      ],
+      "permissions": [
+        "android.permission.WAKE_LOCK",
+        "android.permission.ACCESS_WIFI_STATE"
+      ],
+      "declared": [],
+      "installed_ms": 1797593619302,
+      "updated_ms": 1797593619302,
+      "size_bytes": 189419,
+      "has_icon": false,
+      "compile": "compiled",
+      "uninstall_key": null,
+      "runtime": {
+        "granted": [],
+        "once": [],
+        "denials": [],
+        "allowed_ops": []
+      },
+      "system": false,
+      "links": [],
+      "installer": null
+    }
+  }
+}
