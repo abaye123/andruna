@@ -859,9 +859,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   activity it keeps its own window's coordinates) and is not cut by the
   task's other surfaces. Views of the WebView's own window drawn after it
   and over it (a close button, an image) are cut out of its window by
-  their rectangles (at most 8; containers that draw nothing are looked
-  into, but a view with a transparent background still cuts its whole
-  rectangle; custom drawing order and elevation are not considered).
+  their rectangles (at most 8; containers without a visible background
+  are looked into and views that draw nothing, such as a transparent
+  touch catcher or an empty label, are passed over, but a view that draws
+  anything cuts its whole rectangle, a partly transparent drawable
+  included, and a container's own drawing without a background is not
+  taken for cover; custom drawing order and elevation are not
+  considered).
   WebView windows are placed in client pixels from the app area's origin
   and scale the compositor sends with the occluders (below the title bar,
   inside a letterbox), but a letterboxed WebView's page is rasterized at

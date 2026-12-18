@@ -17,6 +17,7 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 /**
  * webview_dialog.apk (org.andruna.webview.dialog): a teal activity that
@@ -24,8 +25,10 @@ import android.widget.LinearLayout;
  * window dims what is below it (FLAG_DIM_BEHIND, dimAmount 0.6) and holds
  * a WebView with a transparent background (a transparent page with an
  * orange block below a strip that shows the dialog's purple panel) with a
- * red close button drawn over its top right corner, and an image (a blue
- * bitmap) below it. The activity
+ * red close button drawn over its top right corner, a transparent layer
+ * over the whole page (a transparent touch catcher and an empty label in a
+ * transparent container) that must not hide the page, and an image (a
+ * blue bitmap) below it. The activity
  * handles size changes itself, so the same dialog stays through a resize
  * and a maximize and the window manager lays it out again. Reports go to
  * the log at warning level ("webview: ..."), as MainActivity's do; the
@@ -88,6 +91,19 @@ public class DialogActivity extends Activity {
         mClose.setBackgroundColor(CLOSE);
         top.addView(mClose, new FrameLayout.LayoutParams(dp(32), dp(32),
                 Gravity.TOP | Gravity.RIGHT));
+        // A transparent layer over the whole page, as apps lay one for
+        // touches or empty labels: it draws nothing, so the page shows
+        // through it (it must not cut the WebView's window).
+        FrameLayout layer = new FrameLayout(this);
+        layer.setBackground(new ColorDrawable(Color.TRANSPARENT));
+        View catcher = new View(this);
+        catcher.setBackgroundColor(Color.TRANSPARENT);
+        layer.addView(catcher, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        layer.addView(new TextView(this), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(120), Gravity.BOTTOM));
+        top.addView(layer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         content.addView(top, new LinearLayout.LayoutParams(dp(300), dp(200)));
         mImage = new ImageView(this);
         Bitmap b = Bitmap.createBitmap(dp(300), dp(60), Bitmap.Config.ARGB_8888);
