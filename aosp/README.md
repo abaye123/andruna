@@ -160,8 +160,8 @@ cargo xtask guest-check --stage framework --target android_runtime_so   # also l
 AOSP projects, and builds only the objects of the translation units your
 change touches, with the generated headers they wait for. It covers the
 CMake guest stages: `tests`, `art`, `binder`, `input`, `hwui` and
-`framework` (which configures `binder` first for libbinder's generated
-headers).
+`framework` (which configures `input` first, as the farm does, for
+libbinder's and libinput's generated headers).
 
 What it compiles, by default for the files changed since the merge base
 with origin/main (committed, uncommitted and untracked; `--base <rev>` to

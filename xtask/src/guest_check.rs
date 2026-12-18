@@ -63,8 +63,10 @@ fn steps(s: &Stage) -> Result<&'static [&'static str]> {
         "binder" => &["binder"],
         "input" => &["input"],
         "hwui" => &["hwui"],
-        // The framework's natives include libbinder's generated headers.
-        "framework" => &["binder", "framework"],
+        // As the farm (farm::build): the input step (stage binder with
+        // libinput) for libbinder's and libinput's generated headers, which
+        // the input natives, libandroid and RenderScript need.
+        "framework" => &["input", "framework"],
         other => {
             return Err(Error::msg(format!(
                 "guest-check covers the CMake guest stages (tests, art, binder, input, hwui, \
@@ -325,6 +327,28 @@ fn includes_name(source: &str, name: &str) -> bool {
     })
 }
 
+/// The outputs under gen/ of the custom commands of the build in `dir`
+/// (`ninja -t targets all`), relative to it.
+fn generated_outputs(dir: &Path) -> Result<Vec<String>> {
+    let ninja = std::env::var("ANDRUNA_NINJA").unwrap_or_else(|_| "ninja".into());
+    let out = util::output(
+        Command::new(&ninja)
+            .arg("-C")
+            .arg(dir)
+            .args(["-t", "targets", "all"]),
+    )?;
+    Ok(parse_generated_outputs(&out))
+}
+
+fn parse_generated_outputs(targets: &str) -> Vec<String> {
+    targets
+        .lines()
+        .filter_map(|l| l.rsplit_once(": "))
+        .filter(|(path, rule)| rule.trim() == "CUSTOM_COMMAND" && path.starts_with("gen/"))
+        .map(|(path, _)| path.to_string())
+        .collect()
+}
+
 /// Runs Ninja over `targets` in chunks (the command line has a limit),
 /// echoing its output; returns the failed edges (`FAILED:` lines).
 fn ninja_build(dir: &Path, targets: &[String], jobs: u32) -> Result<Vec<String>> {
@@ -421,23 +445,33 @@ pub fn run(o: &Options) -> Result<()> {
         .env("ANDRUNA_GUEST_CHECK_DIR", &check)
         .current_dir(&root);
     util::run(&mut py)?;
-    let configure_secs = t.elapsed().as_secs();
     let dirs: Vec<PathBuf> = steps.iter().map(|st| check.join(st)).collect();
 
-    // Generated headers of earlier steps (libbinder's AIDL headers for the
-    // framework stage).
+    // Generated files of earlier steps: their aconfig headers (`*_gen`
+    // targets) and the outputs of their other custom commands under gen/
+    // (libbinder's and libinput's AIDL code, whose headers the framework
+    // stage includes).
     let mut failed = Vec::new();
     for d in &dirs[..dirs.len() - 1] {
         let cm = codemodel(d)?;
-        let gens: Vec<String> = cm
+        let mut gens: Vec<String> = cm
             .utilities
             .into_iter()
             .filter(|n| n.ends_with("_gen"))
             .collect();
+        gens.extend(generated_outputs(d)?);
         if !gens.is_empty() {
             failed.extend(ninja_build(d, &gens, o.jobs)?);
         }
     }
+    if dirs.len() > 1 {
+        // The last step checks at configure time for what the earlier ones
+        // generate (framework.cmake: libinput's headers for the input
+        // natives, libandroid and RenderScript), as on the farm, where the
+        // earlier steps are built before it is configured: configure again.
+        util::run(&mut py)?;
+    }
+    let configure_secs = t.elapsed().as_secs();
 
     // 4. The translation units to compile.
     let (what, files) = if o.files.is_empty() {
@@ -655,6 +689,22 @@ mod tests {
             assert!(steps(farm::stage(n).unwrap()).is_ok());
         }
         assert!(steps(farm::stage("java").unwrap()).is_err());
+    }
+
+    #[test]
+    fn generated_outputs_are_custom_commands_under_gen() {
+        let targets = "gen/input/src/android/os/InputChannelCore.cpp: CUSTOM_COMMAND\n\
+                       gen/binder_flags/binder_flags.stamp: CUSTOM_COMMAND\n\
+                       CMakeFiles/input_flags_gen: CUSTOM_COMMAND\n\
+                       libinput.so: CXX_SHARED_LIBRARY_LINKER__input_so_\n\
+                       gen/x.o: CXX_COMPILER__x_\n";
+        assert_eq!(
+            parse_generated_outputs(targets),
+            [
+                "gen/input/src/android/os/InputChannelCore.cpp",
+                "gen/binder_flags/binder_flags.stamp"
+            ]
+        );
     }
 
     #[test]
