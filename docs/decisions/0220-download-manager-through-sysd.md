@@ -1,6 +1,6 @@
 # 0220 - DownloadManager downloads through sysd
 
-**Status:** proposed, 2026-12-13.
+**Status:** accepted, 2026-12-18, by the maintainer.
 
 ## Context
 ADR 0139 made `getSystemService(DownloadManager.class)` answer, with a
