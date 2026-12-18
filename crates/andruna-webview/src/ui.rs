@@ -126,6 +126,10 @@ struct View {
     /// The browser URL of the main frame's navigation in progress, from
     /// its start to its completion.
     nav: Option<String>,
+    /// WebView2's id of the main frame's latest navigation: a completion of
+    /// an earlier one (it can come after the next one started, as when
+    /// WebView2 loads a page again with the app's credentials) is stale.
+    nav_id: u64,
     /// What happened to that navigation that its completion reports.
     note: auth::NavNote,
     /// Host and realm the app gave credentials for since the last
@@ -139,6 +143,10 @@ struct View {
     /// [`HELD_MS`] in case WebView2 raises `DownloadStarting` for it next:
     /// the page shown (app URL) and the error status.
     held: Option<(String, i32)>,
+    /// The darkening the view's pages have (prefers-color-scheme dark,
+    /// algorithmic darkening), which `settings` may be ahead of while a
+    /// navigation is in progress ([`dark`]).
+    dark: (bool, bool),
 }
 
 /// The timer of a held navigation error (see `View::held`).
@@ -252,6 +260,7 @@ macro_rules! get_str {
 }
 
 mod auth;
+mod dark;
 mod file_access;
 
 /// The name of a `COREWEBVIEW2_PROCESS_FAILED_KIND`.
@@ -716,10 +725,12 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
                 intercept: false,
                 main_nav: None,
                 nav: None,
+                nav_id: 0,
                 note: auth::NavNote::None,
                 auth_tried: HashSet::new(),
                 auth_resume: false,
                 held: None,
+                dark: (false, false),
             },
         )
     });
@@ -1104,6 +1115,9 @@ fn controller_ready(id: u32, c: ICoreWebView2Controller) {
         return;
     };
     apply_settings(&c, &wv, &settings);
+    dark::light_profile(&wv);
+    // Before the queued commands below navigate.
+    dark::update(id, &wv);
     place(hwnd, Some(&c), &bounds);
     if let Err(e) = add_handlers(id, &wv) {
         log(format_args!("view {id}: event handlers: {e}"));
@@ -1203,6 +1217,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                 if was.is_some_and(|w| w != settings.universal_access) {
                     file_access::set(&wv, settings.universal_access);
                 }
+                dark::update(id, &wv);
             }
             Command::Load {
                 url: u, headers, ..
@@ -1620,6 +1635,14 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
 
 fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
     NAVIGATING.with(|n| n.borrow_mut().insert(id));
+    let mut nav_id = 0u64;
+    // SAFETY: a getter on the event's arguments.
+    let _ = unsafe { a.NavigationId(&mut nav_id) };
+    with_ui(|ui| {
+        if let Some(v) = ui.views.get_mut(&id) {
+            v.nav_id = nav_id;
+        }
+    });
     // An earlier navigation's held error is reported before this one.
     flush_held(id);
     let browser_url = uri_of_nav_start(a);
@@ -1686,8 +1709,16 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
 }
 
 fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationCompletedEventArgs) {
-    NAVIGATING.with(|n| n.borrow_mut().remove(&id));
-    request_history_list(id, s);
+    let mut nav_id = 0u64;
+    // SAFETY: a getter on the event's arguments.
+    let _ = unsafe { a.NavigationId(&mut nav_id) };
+    let latest = with_ui(|ui| ui.views.get(&id).map(|v| v.nav_id))
+        .flatten()
+        .unwrap_or(nav_id);
+    if nav_id != latest {
+        // Superseded: the navigation that replaced it reports the page.
+        return;
+    }
     let mut ok = BOOL::default();
     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
     // SAFETY: getters on the event's arguments.
@@ -1710,8 +1741,14 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
     })
     .unwrap_or(false);
     if empty {
+        // The navigation goes on (no DevTools call yet: it would cancel
+        // the credentials request or the one WebView2 makes next).
         return;
     }
+    NAVIGATING.with(|n| n.borrow_mut().remove(&id));
+    request_history_list(id, s);
+    // A darkening change that waited for the navigation.
+    dark::update(id, s);
     let note = with_ui(|ui| {
         let v = ui.views.get_mut(&id)?;
         v.nav = None;

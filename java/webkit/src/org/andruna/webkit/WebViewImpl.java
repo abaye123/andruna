@@ -177,6 +177,9 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(s, "debugging", Provider.sDebugging);
         put(s, "multipleWindows", mSettings.supportMultipleWindows());
         put(s, "universalAccess", mSettings.getAllowUniversalAccessFromFileURLs());
+        int dark = mSettings.darkening(mContext);
+        put(s, "darkScheme", (dark & Settings.DARK_SCHEME) != 0);
+        put(s, "autoDark", (dark & Settings.AUTO_DARK) != 0);
         if (mBackground != null) {
             put(s, "background", (long) mBackground & 0xFFFFFFFFL);
         }

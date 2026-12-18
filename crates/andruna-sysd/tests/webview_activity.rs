@@ -435,10 +435,11 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
         .to_string();
     // androidx.webkit finds the provider's factory and only the features
     // the provider implements; algorithmic darkening is kept per WebView
-    // through it and through the framework's WebSettings alike.
+    // through it and through the framework's WebSettings alike (the app's
+    // theme is light: its pages stay light, ADR 0227).
     assert_eq!(
         r.wait("androidx ", t),
-        "features=ALGORITHMIC_DARKENING darkening=false,true,true"
+        "features=ALGORITHMIC_DARKENING,FORCE_DARK,FORCE_DARK_BEHAVIOR darkening=false,true,true"
     );
 
     // The provider package (ADR 0144): before and after the WebView loads,

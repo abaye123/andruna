@@ -8,7 +8,8 @@
 //!   (`onReceivedHttpAuthRequest` with host and realm) and never shows
 //!   WebView2's dialog: canceled, the server's 401 page loads (an HTTP
 //!   error); refused credentials ask again (not the first attempt);
-//!   accepted credentials load the page.
+//!   accepted credentials load the page, also when the view's darkening
+//!   changes while the app is asked.
 //!
 //! Certificate errors and client certificates need a TLS server; the
 //! guest WebView test covers them with the app's own server.
@@ -264,6 +265,21 @@ fn downloads_and_http_authentication_go_to_the_app() {
     d.load(&basic);
     let a = d.wait("the second request", |e| e["ev"] == "httpAuth");
     assert_eq!(a["first"], true, "a new navigation starts over: {a}");
+    // The app's theme turns dark while the request waits (ADR 0227): the
+    // darkening waits for the navigation, which goes on.
+    d.host.send(
+        Command::Settings {
+            id: 1,
+            settings: Settings {
+                javascript: true,
+                scale: 1.0,
+                dark_scheme: true,
+                auto_dark: true,
+                ..Default::default()
+            },
+        },
+        Vec::new(),
+    );
     d.send(json!({"op": "httpAuth", "token": a["token"], "user": USER, "password": "wrong"}));
     let a = d.wait("the request after refused credentials", |e| {
         e["ev"] == "httpAuth"
@@ -284,6 +300,13 @@ fn downloads_and_http_authentication_go_to_the_app() {
             .any(|e| e["ev"] == "httpError" || e["ev"] == "error"),
         "{events:?}"
     );
+    // The darkening reached the page after its navigation.
+    d.send(json!({"op": "eval", "id": 1, "token": 5,
+        "script": "matchMedia('(prefers-color-scheme: dark)').matches"}));
+    let r = d.wait("the page's color scheme", |e| {
+        e["ev"] == "evalResult" && e["token"] == 5
+    });
+    assert_eq!(r["result"], "true", "{r}");
     // The server saw the app's credentials.
     let sent: Vec<(String, String)> = requests.try_iter().collect();
     let good = format!("Basic {}", base64(format!("{USER}:{PASSWORD}").as_bytes()));

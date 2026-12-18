@@ -150,6 +150,13 @@ pub struct Settings {
     /// `setAllowUniversalAccessFromFileURLs`: `file://` pages read any
     /// origin without CORS.
     pub universal_access: bool,
+    /// Pages see `prefers-color-scheme: dark` (ADR 0227): the app's theme
+    /// is dark (target 33+), or its force dark settings ask for the web
+    /// theme (below 33). Otherwise they see light.
+    pub dark_scheme: bool,
+    /// Algorithmic darkening (ADR 0227): a page that does not declare
+    /// support for a dark color scheme is darkened.
+    pub auto_dark: bool,
 }
 
 impl Default for Settings {
@@ -163,6 +170,8 @@ impl Default for Settings {
             multiple_windows: false,
             background: None,
             universal_access: false,
+            dark_scheme: false,
+            auto_dark: false,
         }
     }
 }
@@ -509,6 +518,14 @@ mod tests {
         };
         assert!(settings.universal_access);
         assert!(!Settings::default().universal_access);
+        let c =
+            parse(br#"{"op":"settings","id":3,"settings":{"darkScheme":true,"autoDark":true}}"#)
+                .unwrap();
+        let Command::Settings { settings, .. } = c else {
+            panic!("not settings: {c:?}");
+        };
+        assert!(settings.dark_scheme && settings.auto_dark);
+        assert!(!Settings::default().dark_scheme && !Settings::default().auto_dark);
     }
 
     #[test]

@@ -33,11 +33,13 @@ public final class SupportLibrary {
      * The features androidx may use (androidx's feature names, the
      * provider's side of {@code WebViewFeature.isFeatureSupported}).
      * {@code ALGORITHMIC_DARKENING}: WebSettingsCompat's
-     * set/isAlgorithmicDarkeningAllowed, kept per WebView by
-     * {@link Settings}.
+     * set/isAlgorithmicDarkeningAllowed; {@code FORCE_DARK} and
+     * {@code FORCE_DARK_BEHAVIOR}: set/getForceDark and
+     * set/getForceDarkStrategy, for apps below target 33 (ADR 0227). All
+     * per WebView, by {@link Settings}.
      */
-    static final List<String> FEATURES =
-            Collections.unmodifiableList(Arrays.asList("ALGORITHMIC_DARKENING"));
+    static final List<String> FEATURES = Collections.unmodifiableList(
+            Arrays.asList("ALGORITHMIC_DARKENING", "FORCE_DARK", "FORCE_DARK_BEHAVIOR"));
 
     /** The factory androidx asks for (WebViewProviderFactoryBoundaryInterface). */
     public static InvocationHandler factory() {
@@ -79,6 +81,19 @@ public final class SupportLibrary {
                         return null;
                     case "isAlgorithmicDarkeningAllowed":
                         return s.isAlgorithmicDarkeningAllowed();
+                    case "setForceDark":
+                        s.setForceDark((Integer) args[0]);
+                        return null;
+                    case "getForceDark":
+                        return s.getForceDark();
+                    case "setForceDarkBehavior":
+                        if (s instanceof Settings) {
+                            ((Settings) s).setForceDarkBehavior((Integer) args[0]);
+                        }
+                        return null;
+                    case "getForceDarkBehavior":
+                        return s instanceof Settings ? ((Settings) s).getForceDarkBehavior()
+                                : Settings.DARK_STRATEGY_PREFER_WEB_THEME;
                     default:
                         return unsupported(name);
                 }

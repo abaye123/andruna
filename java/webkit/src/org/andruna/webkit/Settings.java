@@ -5,6 +5,8 @@ package org.andruna.webkit;
 
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
+import android.content.res.Configuration;
+import android.content.res.TypedArray;
 import android.os.Build;
 import android.webkit.WebSettings;
 
@@ -50,6 +52,9 @@ final class Settings extends WebSettings {
     private boolean mSmoothTransition;
     private boolean mOverscrollBackground;
     private boolean mAlgorithmicDarkening;
+    private int mForceDark = FORCE_DARK_AUTO;
+    private int mForceDarkBehavior = DARK_STRATEGY_PREFER_WEB_THEME;
+    private final int mTarget;
     private int mTextZoom = 100;
     private int mMinFont = 8;
     private int mMinLogicalFont = 8;
@@ -74,6 +79,7 @@ final class Settings extends WebSettings {
         mChanged = changed;
         ApplicationInfo ai = context.getApplicationInfo();
         int target = ai == null ? Build.VERSION_CODES.CUR_DEVELOPMENT : ai.targetSdkVersion;
+        mTarget = target;
         // File access is off by default from Android 11 on.
         mAllowFileAccess = target < Build.VERSION_CODES.R;
         mMixedContent = target < Build.VERSION_CODES.LOLLIPOP
@@ -627,17 +633,130 @@ final class Settings extends WebSettings {
         return mDisabledMenuItems;
     }
 
+    // --- darkening (ADR 0227) ------------------------------------------------------
+
+    /** androidx's DARK_STRATEGY_USER_AGENT_DARKENING_ONLY. */
+    static final int DARK_STRATEGY_USER_AGENT = 0;
+    /** androidx's DARK_STRATEGY_WEB_THEME_DARKENING_ONLY. */
+    static final int DARK_STRATEGY_WEB_THEME = 1;
+    /** androidx's DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING. */
+    static final int DARK_STRATEGY_PREFER_WEB_THEME = 2;
+
+    /** {@link #darkening}: pages see {@code prefers-color-scheme: dark}. */
+    static final int DARK_SCHEME = 1;
+    /** {@link #darkening}: pages without a dark color scheme are darkened. */
+    static final int AUTO_DARK = 2;
+
     /**
-     * Kept and reported back; the page is not darkened (WebView2 has no
-     * darkening of one view's content, quality-debt.md).
+     * From Android 13 on (target 33+): pages of an app with a dark theme
+     * are darkened when this allows it; off by default.
      */
     @Override
     public synchronized void setAlgorithmicDarkeningAllowed(boolean allow) {
+        if (mAlgorithmicDarkening == allow) return;
         mAlgorithmicDarkening = allow;
+        changed();
     }
 
     @Override
     public synchronized boolean isAlgorithmicDarkeningAllowed() {
         return mAlgorithmicDarkening;
+    }
+
+    /** Below target 33 only (ignored from 33 on, as on Android). */
+    @Override
+    public synchronized void setForceDark(int forceDark) {
+        if (mForceDark == forceDark) return;
+        mForceDark = forceDark;
+        changed();
+    }
+
+    @Override
+    public synchronized int getForceDark() {
+        return mForceDark;
+    }
+
+    /** androidx's setForceDarkStrategy (FORCE_DARK_STRATEGY), below target 33. */
+    synchronized void setForceDarkBehavior(int behavior) {
+        if (mForceDarkBehavior == behavior) return;
+        mForceDarkBehavior = behavior;
+        changed();
+    }
+
+    synchronized int getForceDarkBehavior() {
+        return mForceDarkBehavior;
+    }
+
+    /**
+     * What the pages of a WebView in {@code context} get: {@link #DARK_SCHEME}
+     * and {@link #AUTO_DARK} bits.
+     */
+    synchronized int darkening(Context context) {
+        return darkening(mTarget, darkTheme(context), systemDarkens(context),
+                mAlgorithmicDarkening, mForceDark, mForceDarkBehavior);
+    }
+
+    /**
+     * Android's rules. Target 33+: the theme decides the scheme
+     * ({@code isLightTheme}), and algorithmic darkening needs the app's
+     * permission too. Below 33: the force dark setting decides
+     * ({@code FORCE_DARK_AUTO}: when the app's theme is dark or the system
+     * darkens the app's views), and the strategy whether that is the web
+     * theme, darkening or both.
+     */
+    static int darkening(int target, boolean darkTheme, boolean systemDarkens,
+            boolean allowed, int forceDark, int behavior) {
+        if (target >= Build.VERSION_CODES.TIRAMISU) {
+            if (!darkTheme) return 0;
+            return DARK_SCHEME | (allowed ? AUTO_DARK : 0);
+        }
+        boolean dark;
+        switch (forceDark) {
+            case FORCE_DARK_ON:
+                dark = true;
+                break;
+            case FORCE_DARK_OFF:
+                dark = false;
+                break;
+            default:
+                dark = darkTheme || systemDarkens;
+                break;
+        }
+        if (!dark) return 0;
+        switch (behavior) {
+            case DARK_STRATEGY_USER_AGENT:
+                return AUTO_DARK;
+            case DARK_STRATEGY_WEB_THEME:
+                return DARK_SCHEME;
+            default:
+                return DARK_SCHEME | AUTO_DARK;
+        }
+    }
+
+    /** The theme says it is dark ({@code isLightTheme} false). */
+    static boolean darkTheme(Context context) {
+        TypedArray a = context.obtainStyledAttributes(new int[] {android.R.attr.isLightTheme});
+        try {
+            return a.hasValue(0) && !a.getBoolean(0, true);
+        } finally {
+            a.recycle();
+        }
+    }
+
+    /**
+     * The system darkens the app's views (Android 10's force dark): night
+     * mode, a light theme and {@code forceDarkAllowed}.
+     */
+    static boolean systemDarkens(Context context) {
+        int night = context.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK;
+        if (night != Configuration.UI_MODE_NIGHT_YES) return false;
+        TypedArray a = context.obtainStyledAttributes(
+                new int[] {android.R.attr.isLightTheme, android.R.attr.forceDarkAllowed});
+        try {
+            return a.getBoolean(0, true) && a.getBoolean(1, false);
+        } finally {
+            a.recycle();
+        }
     }
 }
