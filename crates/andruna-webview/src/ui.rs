@@ -181,6 +181,30 @@ struct Ui {
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    /// Views whose navigation started and has not completed yet.
+    static NAVIGATING: RefCell<std::collections::HashSet<u32>> =
+        RefCell::new(std::collections::HashSet::new());
+}
+
+/// Asks DevTools for view `id`'s back/forward list (WebView2 has no API for
+/// the list itself) and sends it as `historyList`, for copyBackForwardList.
+fn request_history_list(id: u32, wv: &ICoreWebView2) {
+    // SAFETY: a call on the live WebView on its UI thread; the handler is
+    // owned by WebView2 until it runs.
+    let _ = unsafe {
+        wv.CallDevToolsProtocolMethod(
+            w!("Page.getNavigationHistory"),
+            w!("{}"),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, result| {
+                if hr.is_ok()
+                    && let Some(list) = history_list(id, &result)
+                {
+                    emit("historyList", list);
+                }
+                Ok(())
+            })),
+        )
+    };
 }
 
 /// Runs `f` with the UI state; `None` when it is in use (re-entered from
@@ -1451,22 +1475,12 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
                         "history",
                         json!({"id": id, "url": src, "back": b.as_bool(), "forward": f.as_bool()}),
                     );
-                    // WebView2 has no API for the list itself; DevTools
-                    // gives the entries for copyBackForwardList.
-                    let _ = s.CallDevToolsProtocolMethod(
-                        w!("Page.getNavigationHistory"),
-                        w!("{}"),
-                        &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
-                            move |hr, result| {
-                                if hr.is_ok()
-                                    && let Some(list) = history_list(id, &result)
-                                {
-                                    emit("historyList", list);
-                                }
-                                Ok(())
-                            },
-                        )),
-                    );
+                    // Not while a navigation is in progress: a DevTools call
+                    // then cancels a pending HTTP authentication request.
+                    // navigation_completed asks for the list after it.
+                    if !NAVIGATING.with(|n| n.borrow().contains(&id)) {
+                        request_history_list(id, &s);
+                    }
                 }
                 Ok(())
             })),
@@ -1594,6 +1608,7 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
 }
 
 fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
+    NAVIGATING.with(|n| n.borrow_mut().insert(id));
     // An earlier navigation's held error is reported before this one.
     flush_held(id);
     let browser_url = uri_of_nav_start(a);
@@ -1660,6 +1675,8 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
 }
 
 fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationCompletedEventArgs) {
+    NAVIGATING.with(|n| n.borrow_mut().remove(&id));
+    request_history_list(id, s);
     let mut ok = BOOL::default();
     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
     // SAFETY: getters on the event's arguments.
