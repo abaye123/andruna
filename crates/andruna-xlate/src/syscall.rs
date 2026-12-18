@@ -482,7 +482,10 @@ mod tests {
     fn table_covers_lx() {
         use andruna_lx::linux::syscall_nr::{AARCH64, X86_64};
         for &(arm, call) in AARCH64.0 {
-            if arm == 139 {
+            // rt_sigreturn is the translator's own; execve is only valid in
+            // a vfork child, which raw calls from translated code cannot be
+            // (ADR 0225), so it stays out of the table.
+            if arm == 139 || arm == 221 {
                 continue;
             }
             let want = X86_64.number(call).map(|n| n as u64);
