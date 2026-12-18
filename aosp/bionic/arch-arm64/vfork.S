@@ -19,8 +19,7 @@
 #include <platform/bionic/tls_defines.h>
 #include <private/bionic_asm.h>
 
-ENTRY(vfork)
-__BIONIC_WEAK_ASM_FOR_NATIVE_BRIDGE(vfork)
+ENTRY_WEAK_FOR_NATIVE_BRIDGE(vfork)
     mrs     x1, tpidr_el0
     ldr     x1, [x1, #(TLS_SLOT_THREAD_ID * 8)]
     add     x1, x1, #20
