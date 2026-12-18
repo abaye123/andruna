@@ -1014,6 +1014,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   action in the manager's app page, through sysd to the system server, and
   words of its own for a disabled app.
   (EnabledSettings, ADR 0187 stage 5)
+- **Task removal and services** - closing an app's window, or
+  `finishAndRemoveTask`, tells the package's started services that run
+  (`onTaskRemoved` with the task's root intent) and stops those declared
+  `stopWithTask`. A started service whose process does not run at that
+  moment is not told later when it is brought up, as Android's pending
+  start would. Proper: a pending task-removed
+  start in ServiceRestart. (AppServices.taskRemoved)
 - **Isolated services** - isolated instances (`instanceName`,
   `isolatedProcess`) answer 0, counted as
   `activity.bindServiceInstance.instanceName`. Proper: stage 10 of
