@@ -30,13 +30,23 @@ bionic is unchanged except where it executes system call instructions.
   starts a Windows thread on bionic's stack and TLS in bionic's
   `__start_thread`; `__andruna_clone_thread`), `__bionic_clone3` (fails
   with `ENOSYS`), `_exit_with_stack_teardown` (the host unmaps the stack
-  after leaving it; `__andruna_exit_with_stack_teardown`) and `vfork`
-  (fails with `ENOSYS`: a Windows process cannot fork).
+  after leaving it; `__andruna_exit_with_stack_teardown`). A clone with
+  `CLONE_VM | CLONE_VFORK` and a function is `vfork` followed by the
+  function in the child.
+- **`vfork`** ([`arch-x86_64/vfork.S`](arch-x86_64/vfork.S),
+  [`arch-arm64/vfork.S`](arch-arm64/vfork.S)) calls the host's
+  `__andruna_vfork` (ADR 0225), which returns twice as the kernel's
+  `vfork` does: first 0, and the caller runs as the child on the same
+  thread and stack; then, once the child's `execve` has started the
+  program as a new process (or the child called `_exit`), the child's pid
+  as the parent. `fork` stays `ENOSYS`: a Windows process cannot be
+  copied.
 - **Patches** ([`../../patches/bionic`](../../patches/bionic), all gated on
   `ANDRUNA`): `__restore_rt` returns through the host on x86_64 (0005);
   arm64 `__set_tls` calls `__andruna_set_tls` (0003); no shadow call stack
   on arm64, where x18 is the TEB (0004); `longjmp` leaves x18 alone on
-  arm64 (0006). 0001 and 0002 belong to the Windows-target fallback build
+  arm64 (0006); `inline_raise` goes through `syscall()` (0007);
+  `posix_spawn` always uses `vfork`, never `fork` (0008, ADR 0225). 0001 and 0002 belong to the Windows-target fallback build
   and are inactive here.
 
 `ANDRUNA` is defined for bionic's own sources only.

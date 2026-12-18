@@ -109,6 +109,12 @@ impl ArtRoot {
         self.dir.join("framework")
     }
 
+    /// The system's programs (the guest's `/system/bin`: `getprop`),
+    /// staged by `build_guest.py framework` (ADR 0225).
+    pub fn system_bin(&self) -> PathBuf {
+        self.dir.join("system-bin")
+    }
+
     /// Checks the pieces a run with the framework needs.
     pub fn validate_framework(&self) -> Result<(), String> {
         let mut missing = vec![];
@@ -156,6 +162,9 @@ pub struct Layout {
     /// The Windows directory mounted as `/`.
     pub data: PathBuf,
 }
+
+/// The guest's directory of system programs.
+pub const SYSTEM_BIN: &str = "/system/bin";
 
 /// Directories every guest tree has (relative to `/`).
 const DIRS: &[&str] = &[
@@ -212,6 +221,11 @@ impl Layout {
         ];
         if self.art.framework().is_dir() {
             m.push((crate::SYSTEM_FRAMEWORK.to_string(), self.art.framework()));
+        }
+        // Read-only, from the installation: what an app may execute there
+        // does not depend on its target SDK (ADR 0225).
+        if self.art.system_bin().is_dir() {
+            m.push((SYSTEM_BIN.to_string(), self.art.system_bin()));
         }
         for (i, p) in classpath.iter().enumerate() {
             if !p.is_file() {
@@ -346,5 +360,17 @@ mod tests {
         assert_eq!(m[3].0, TZDATA_APEX);
         assert_eq!(m[4], ("/data/app/cp0".to_string(), absolute(&d).unwrap()));
         assert!(l.mounts(&[d.join("missing.dex")]).is_err());
+    }
+
+    #[test]
+    fn system_programs_are_mounted_from_the_art_root() {
+        let d = tmp("system-bin");
+        std::fs::create_dir_all(d.join("art").join("system-bin")).unwrap();
+        let l = Layout::new(ArtRoot { dir: d.join("art") }, Some(&d.join("data")));
+        let m = l.mounts(&[]).unwrap();
+        assert!(
+            m.iter()
+                .any(|(g, h)| g == SYSTEM_BIN && *h == d.join("art").join("system-bin"))
+        );
     }
 }

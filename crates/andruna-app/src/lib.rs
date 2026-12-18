@@ -25,6 +25,9 @@
 //! `andruna-app --host` is the same process started by sysd for a package:
 //! the assignment comes over the host channel and the boot image from the
 //! view sysd mapped ([`host`]). The framework comes in a later phase.
+//!
+//! `andruna-app --child <handle>` runs a program a guest started with
+//! `execve` after `vfork` ([`child`], ADR 0225).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -32,6 +35,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use andruna_compositor::producer::Connection;
 
 pub mod alloc_sites;
+pub mod child;
 pub mod display;
 pub mod fonts;
 pub mod framework;
@@ -773,20 +777,9 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
     if !plan.exe.is_file() {
         return Err(format!("{} not found", plan.exe.display()));
     }
-    // `__andruna_gles_resolve` for the guest GLES stubs, before the linker
-    // binds any guest library.
-    andruna_gles::register();
-    // HostBridge's natives for libandruna_webview.so (ADR 0116).
-    andruna_webview::register();
-    // `__andruna_display_events_open` for the framework's
-    // DisplayEventReceiver (ADR 0087).
-    display::register();
-    // `__andruna_child_surface` and the others for the view natives'
-    // child surfaces (ADR 0120).
-    surfaces::register();
-    // The audio host functions (`andruna_audio_*`, ADR 0114), and the name
-    // of the app's entry in the Windows volume mixer (sysd passes it).
-    andruna_media::register();
+    register_host_functions();
+    // The name of the app's entry in the Windows volume mixer (sysd
+    // passes it).
     if let Ok(name) = std::env::var("ANDRUNA_AUDIO_SESSION_NAME") {
         let icon = std::env::var("ANDRUNA_AUDIO_SESSION_ICON").ok();
         andruna_media::set_session_name(&name, icon.as_deref());
@@ -800,6 +793,8 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
         andruna_media::camera_remote::set_channels(control, data);
     }
     let _ = andruna_lx::fs::set_cwd("/data/local/tmp");
+    // A program the guest starts finds the same libraries (ADR 0225).
+    andruna_lx::child::set_loader_search(&plan.search);
     let config = andruna_linker::Config {
         search: plan.search,
         ..Default::default()
@@ -811,6 +806,23 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
         env: plan.env,
     })
     .map_err(|e| e.to_string())
+}
+
+/// Registers the host functions guest libraries import beyond the
+/// loader's own, before the linker binds any guest library.
+pub(crate) fn register_host_functions() {
+    // `__andruna_gles_resolve` for the guest GLES stubs.
+    andruna_gles::register();
+    // HostBridge's natives for libandruna_webview.so (ADR 0116).
+    andruna_webview::register();
+    // `__andruna_display_events_open` for the framework's
+    // DisplayEventReceiver (ADR 0087).
+    display::register();
+    // `__andruna_child_surface` and the others for the view natives'
+    // child surfaces (ADR 0120).
+    surfaces::register();
+    // The audio host functions (`andruna_audio_*`, ADR 0114).
+    andruna_media::register();
 }
 
 /// How long the guest's `andruna_window_create` waits for the compositor

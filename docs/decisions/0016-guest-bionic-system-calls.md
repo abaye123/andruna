@@ -42,7 +42,9 @@ raw `clone`.
   `errno` behavior; what lx lacks shows up as honest `ENOSYS` failures.
 - Every system call costs one call into the host (S8: about 0.45 ns over a
   direct call), no trap.
-- Raw `syscall(SYS_clone, ...)`, `fork` and `vfork` fail with `ENOSYS`.
+- Raw `syscall(SYS_clone, ...)` and `fork` fail with `ENOSYS`. `vfork`
+  followed by `execve` is emulated ([ADR 0225](0225-child-processes.md),
+  which supersedes this point for `vfork`).
 - The `syscall` instruction in code bionic did not build (an app's own
   x86_64 libraries) is trapped and sent the same way
   ([ADR 0213](0213-raw-syscall-instructions-in-x86-64-app-code.md)).

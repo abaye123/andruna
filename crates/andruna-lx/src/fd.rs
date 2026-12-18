@@ -376,6 +376,70 @@ impl FdTable {
         Ok(i as i32)
     }
 
+    /// The open descriptors with their descriptions and `FD_CLOEXEC`, in
+    /// order (a copy of the table, for a `vfork` child, ADR 0225).
+    pub fn entries(&self) -> Vec<(i32, Arc<OpenFile>, bool)> {
+        util::read(&self.slots)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.as_ref().map(|e| (i as i32, e.file.clone(), e.cloexec)))
+            .collect()
+    }
+
+    /// Removes `fd` from the table without the effects of `close` (record
+    /// locks stay): the description moves elsewhere, as when lx opens a
+    /// file for a `vfork` child's own table.
+    pub fn take(&self, fd: i32) -> SysResult<(Arc<OpenFile>, bool)> {
+        let i = index(fd)?;
+        let e = util::write(&self.slots)
+            .get_mut(i)
+            .and_then(Option::take)
+            .ok_or(Errno::EBADF)?;
+        self.record(fd, Op::Closed, &e.file);
+        Ok((e.file, e.cloexec))
+    }
+
+    /// Installs `file` at descriptor `fd`, which must be free (a child
+    /// process setting up the descriptors its parent gave it, ADR 0225).
+    pub fn install(&self, fd: i32, file: Arc<OpenFile>, cloexec: bool) -> SysResult<()> {
+        let i = index(fd)?;
+        let mut slots = util::write(&self.slots);
+        if slots.get(i).is_some_and(Option::is_some) {
+            return Err(Errno::EBUSY);
+        }
+        if i >= slots.len() {
+            slots.resize(i + 1, None);
+        }
+        let of = file.clone();
+        slots[i] = Some(Entry { file, cloexec });
+        drop(slots);
+        self.record(fd, Op::Opened, &of);
+        Ok(())
+    }
+
+    /// `close_range(first, last, flags)`: closes the open descriptors in
+    /// the range, or with `CLOSE_RANGE_CLOEXEC` marks them close-on-exec.
+    pub fn close_range(&self, first: u32, last: u32, flags: u32) -> SysResult<()> {
+        const CLOSE_RANGE_UNSHARE: u32 = 1 << 1;
+        const CLOSE_RANGE_CLOEXEC: u32 = 1 << 2;
+        if flags & !(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC) != 0 || first > last {
+            return Err(Errno::EINVAL);
+        }
+        for fd in self.open_fds() {
+            let u = fd as u32;
+            if u < first || u > last {
+                continue;
+            }
+            // A descriptor closed meanwhile by another thread is skipped.
+            let _ = if flags & CLOSE_RANGE_CLOEXEC != 0 {
+                self.set_cloexec(fd, true)
+            } else {
+                self.close(fd)
+            };
+        }
+        Ok(())
+    }
+
     /// `close`.
     pub fn close(&self, fd: i32) -> SysResult<()> {
         let i = index(fd)?;

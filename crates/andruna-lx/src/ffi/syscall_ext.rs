@@ -466,8 +466,9 @@ pub(crate) unsafe fn dispatch(sysno: Sysno, a: [i64; 6]) -> SysResult<i64> {
                 let t = xattr_target(sysno, a)?;
                 zero(fs::xattr::remove(t, path(ptr(1))?))
             }
-            // Calls `super::syscall::dispatch` handles itself.
-            _ => Err(Errno::ENOSYS),
+            // Child processes, process groups (ADR 0225); then the calls
+            // `super::syscall::dispatch` handles itself.
+            _ => crate::child::syscall(sysno, a).unwrap_or(Err(Errno::ENOSYS)),
         }
     }
 }

@@ -411,8 +411,9 @@ FRAMEWORK_FILES = ("framework.jar", "framework-location.jar", "framework-telecom
 
 def step_framework(arch, out):
     """The framework's natives built so far, staged into the ART root:
-    lib64 (the .so files), bin (andruna_app_process) and framework (the
-    jars and framework-res.apk, mounted as the guest's /system/framework)."""
+    lib64 (the .so files), bin (andruna_app_process), system-bin (getprop,
+    mounted as the guest's /system/bin) and framework (the jars and
+    framework-res.apk, mounted as the guest's /system/framework)."""
     root = out / "art-root"
     system = out / "system-root"
     if CHECK_DIR and not (system / "lib64" / "libbinder.so").exists():
@@ -436,6 +437,12 @@ def step_framework(arch, out):
     for f in (b / "out").iterdir():
         dst = root / ("bin" if f.name == "andruna_app_process" else "lib64") / f.name
         shutil.copy2(f, dst)
+    # The guest's /system/bin (ADR 0225), mounted read-only by andruna-app.
+    sysbin = root / "system-bin"
+    sysbin.mkdir(parents=True, exist_ok=True)
+    if (b / "out-system-bin").is_dir():
+        for f in (b / "out-system-bin").iterdir():
+            shutil.copy2(f, sysbin / f.name)
     fw = Path(os.environ.get("ANDRUNA_FRAMEWORK_OUT", ROOT / "out" / "framework"))
     (root / "framework").mkdir(parents=True, exist_ok=True)
     # A boot image extension compiled from earlier jars no longer matches

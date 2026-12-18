@@ -3,7 +3,8 @@
 //! bionic's property area, `/dev/__properties__`, is served the same way
 //! ([`crate::properties`]).
 //!
-//! Present: `/proc/self` and `/proc/<pid>` (this process only),
+//! Present: `/proc/self` and `/proc/<pid>` (this process; for its child
+//! processes a small directory, [`child_node`]),
 //! `/proc/thread-self`, `/proc/<tid>` for each thread (not listed, as on
 //! Linux), and in them `exe`, `cmdline`, `comm`, `cwd`, `stat`, `statm`,
 //! `status`, `maps`, `mounts`, `mountinfo` ([`super::mounts`]), `fd/`
@@ -146,7 +147,7 @@ fn num(c: &[u8]) -> Option<u32> {
     std::str::from_utf8(c).ok()?.parse().ok()
 }
 
-fn entry(name: &str, kind: u8) -> DirEntry {
+pub(crate) fn entry(name: &str, kind: u8) -> DirEntry {
     DirEntry {
         ino: name.bytes().fold(0x1000u64, |h, b| {
             h.wrapping_mul(31).wrapping_add(u64::from(b))
@@ -174,7 +175,7 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
     let me = crate::process::gettid() as u32;
     let c: Vec<&[u8]> = p.components.iter().skip(1).map(|c| c.as_slice()).collect();
     let Some((&first, rest)) = c.split_first() else {
-        return Ok(Node::Dir(vec![
+        let mut v = vec![
             entry(".", DT_DIR),
             entry("..", DT_DIR),
             entry("self", DT_LNK),
@@ -186,7 +187,15 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
             entry("mounts", DT_LNK),
             entry("sys", DT_DIR),
             entry(&pid.to_string(), DT_DIR),
-        ]));
+        ];
+        // The children run as the same user, so they are visible, as an
+        // app sees its own processes (ADR 0225).
+        v.extend(
+            crate::child::pids()
+                .iter()
+                .map(|c| entry(&c.to_string(), DT_DIR)),
+        );
+        return Ok(Node::Dir(v));
     };
     let file = |content: Vec<u8>| {
         Ok(Node::File {
@@ -275,6 +284,94 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
         n if num(n).is_some_and(|t| t != 0 && crate::sys::thread::is_own_thread(t)) => {
             process_node(pid, num(n).unwrap_or(pid), rest)
         }
+        n => match num(n).and_then(|c| crate::child::view(c as i32)) {
+            Some(v) => child_node(&v, pid, rest),
+            None => Err(Errno::ENOENT),
+        },
+    }
+}
+
+/// `/proc/<pid>` of a child process (ADR 0225): what its parent knows of
+/// it, `cmdline`, `comm`, `stat` and `status`. Its other files are its
+/// own process's business and are `EACCES`, as Linux answers for files
+/// of another process that need more than the same user.
+fn child_node(v: &crate::child::View, ppid: u32, rest: &[&[u8]]) -> SysResult<Node> {
+    let file = |content: Vec<u8>| {
+        Ok(Node::File {
+            content,
+            comm_of: None,
+        })
+    };
+    let mut comm = v
+        .exe
+        .rsplit(|&b| b == b'/')
+        .next()
+        .unwrap_or_default()
+        .to_vec();
+    comm.truncate(15);
+    let state = if v.ended { 'Z' } else { 'S' };
+    match rest {
+        [] => Ok(Node::Dir(vec![
+            entry(".", DT_DIR),
+            entry("..", DT_DIR),
+            entry("cmdline", DT_REG),
+            entry("comm", DT_REG),
+            entry("stat", DT_REG),
+            entry("status", DT_REG),
+        ])),
+        [b"cmdline"] => {
+            // A zombie's command line is empty, as on Linux.
+            let mut out = Vec::new();
+            if !v.ended {
+                for a in &v.argv {
+                    out.extend_from_slice(a);
+                    out.push(0);
+                }
+            }
+            file(out)
+        }
+        [b"comm"] => {
+            let mut c = comm;
+            c.push(b'\n');
+            file(c)
+        }
+        [b"stat"] => {
+            let mut f: Vec<String> = vec!["0".into(); 52];
+            f[0] = v.pid.to_string();
+            f[1] = format!("({})", String::from_utf8_lossy(&comm));
+            f[2] = state.to_string();
+            f[3] = ppid.to_string();
+            f[4] = v.pgid.to_string();
+            f[5] = v.sid.to_string();
+            f[7] = "-1".into();
+            f[17] = "20".into();
+            f[19] = "1".into();
+            f[37] = "17".into();
+            let mut s = f.join(" ");
+            s.push('\n');
+            file(s.into_bytes())
+        }
+        [b"status"] => {
+            let (uid, gid) = (crate::process::uid(), crate::process::gid());
+            let state = if v.ended {
+                "Z (zombie)"
+            } else {
+                "S (sleeping)"
+            };
+            file(
+                format!(
+                    "Name:\t{}\nState:\t{state}\nTgid:\t{p}\nNgid:\t0\nPid:\t{p}\nPPid:\t{ppid}\n\
+                     TracerPid:\t0\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n",
+                    String::from_utf8_lossy(&comm),
+                    p = v.pid,
+                )
+                .into_bytes(),
+            )
+        }
+        [
+            b"exe" | b"cwd" | b"fd" | b"maps" | b"environ" | b"mem" | b"task",
+            ..,
+        ] => Err(Errno::EACCES),
         _ => Err(Errno::ENOENT),
     }
 }
@@ -508,8 +605,8 @@ fn stat_line(pid: u32, tid: u32) -> SysResult<Vec<u8>> {
     f[0] = tid.to_string();
     f[1] = format!("({})", String::from_utf8_lossy(&name));
     f[2] = (state_letter(&me) as char).to_string();
-    f[4] = pid.to_string(); // pgrp
-    f[5] = pid.to_string(); // session
+    f[4] = crate::process::pgid().to_string(); // pgrp
+    f[5] = crate::process::sid().to_string(); // session
     f[7] = "-1".into(); // tpgid
     f[13] = ticks(user).to_string();
     f[14] = ticks(kernel).to_string();

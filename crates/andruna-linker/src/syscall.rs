@@ -95,6 +95,8 @@ pub unsafe fn dispatch(n: i64, a: [i64; 6]) -> i64 {
     let t0 = crate::profile::start();
     // SAFETY: forwarded from this function's contract.
     let r = unsafe { dispatch_inner(n, a) };
+    // A child's execve that started its program ends the child (ADR 0225).
+    crate::vfork::after_child_syscall();
     // SAFETY: the arguments the call was made with (contract).
     unsafe { crate::profile::syscall(n, &a, t0) };
     if traced(n) {
@@ -143,6 +145,12 @@ fn strace_only_reads_numbers() {
 /// As for [`dispatch`].
 unsafe fn dispatch_inner(n: i64, a: [i64; 6]) -> i64 {
     match n {
+        // The end of a vfork child (ADR 0225): the parent resumes after
+        // this call instead of the thread or process ending.
+        nr::EXIT | nr::EXIT_GROUP if crate::vfork::in_child() => {
+            crate::vfork::child_exit(a[0] as i32);
+            0
+        }
         nr::EXIT => crate::thread::exit_current(a[0] as i32, None),
         nr::EXIT_GROUP => crate::process::exit_process(a[0] as i32),
         nr::SET_TID_ADDRESS => crate::thread::set_tid_address(a[0] as u64),
@@ -164,8 +172,9 @@ unsafe fn dispatch_inner(n: i64, a: [i64; 6]) -> i64 {
             _ => -i64::from(EINVAL),
         },
         // Raw clone from `syscall(SYS_clone, ...)` cannot return twice on
-        // Windows; threads come through `__andruna_clone_thread`, and
-        // processes cannot be forked.
+        // Windows; threads come through `__andruna_clone_thread`, vfork
+        // through `__andruna_vfork` (ADR 0225), and processes cannot be
+        // forked.
         nr::CLONE | nr::CLONE3 => -i64::from(ENOSYS),
         #[cfg(target_arch = "x86_64")]
         nr::FORK | nr::VFORK => -i64::from(ENOSYS),
@@ -286,9 +295,18 @@ gfn! {
     /// After every system call, on the guest's stack with the TEB bounds
     /// of that stack: delivers the signals queued for the thread, so that
     /// handlers run (and may `siglongjmp`) as they would after a Linux
-    /// system call, not on the Windows stack the call ran on.
-    unsafe fn deliver_signals() -> () {
-        andruna_lx::signal::deliver_after_syscall()
+    /// system call, not on the Windows stack the call ran on. Returns 0,
+    /// or the context the entry resumes a `vfork` parent from (the call
+    /// ended the child, [`crate::vfork`]); a `vfork` child gets no signals.
+    unsafe fn deliver_signals() -> u64 {
+        match crate::vfork::after_syscall() {
+            crate::vfork::After::Normal => {
+                andruna_lx::signal::deliver_after_syscall();
+                0
+            }
+            crate::vfork::After::Child => 0,
+            crate::vfork::After::Resume(ctx) => ctx as u64,
+        }
     }
 }
 
@@ -361,17 +379,44 @@ pub unsafe extern "sysv64" fn andruna_syscall() {
         "lea rsp, [rbp - 64]",
         "and rsp, -16",
         "call {deliver}",
+        "test rax, rax",
+        "jnz 4f",
         "mov rax, [rbp - 16]",
         "lea rsp, [rbp - 8]",
         "pop rbx",
         "pop rbp",
         "ret",
+        // The call ended a vfork child: return from `__andruna_vfork` as
+        // the parent, with the registers saved there (rax: the context).
+        "4:",
+        "mov rbx, [rax + {c_rbx}]",
+        "mov rbp, [rax + {c_rbp}]",
+        "mov r12, [rax + {c_r12}]",
+        "mov r13, [rax + {c_r13}]",
+        "mov r14, [rax + {c_r14}]",
+        "mov r15, [rax + {c_r15}]",
+        "mov rdi, [rax + {c_rdi}]",
+        "mov rcx, [rax + {c_ret}]",
+        "mov rsp, [rax + {c_sp}]",
+        "add rsp, 8",
+        "mov rax, [rax + {c_result}]",
+        "jmp rcx",
         ".globl andruna_syscall_end",
         "andruna_syscall_end:",
         enter = sym stack_enter,
         leave = sym stack_leave,
         deliver = sym deliver_signals,
         entry = sym raw_entry,
+        c_rbx = const crate::vfork::off::RBX,
+        c_rbp = const crate::vfork::off::RBP,
+        c_r12 = const crate::vfork::off::R12,
+        c_r13 = const crate::vfork::off::R13,
+        c_r14 = const crate::vfork::off::R14,
+        c_r15 = const crate::vfork::off::R15,
+        c_rdi = const crate::vfork::off::RDI,
+        c_ret = const crate::vfork::off::RET,
+        c_sp = const crate::vfork::off::SP,
+        c_result = const crate::vfork::off::RESULT,
     )
 }
 
@@ -412,10 +457,30 @@ pub unsafe extern "C" fn andruna_syscall() {
         "sub sp, x29, #80",
         "str x0, [sp, #56]",
         "bl {deliver}",
+        "cbnz x0, 4f",
         "ldr x0, [sp, #56]",
         "sub sp, x29, #16",
         "ldp x19, x20, [sp], #16",
         "ldp x29, x30, [sp], #16",
+        "ret",
+        // The call ended a vfork child: return from `__andruna_vfork` as
+        // the parent, with the registers saved there (x0: the context).
+        "4:",
+        "mov x16, x0",
+        "ldp x19, x20, [x16, #({c_x} + 0)]",
+        "ldp x21, x22, [x16, #({c_x} + 16)]",
+        "ldp x23, x24, [x16, #({c_x} + 32)]",
+        "ldp x25, x26, [x16, #({c_x} + 48)]",
+        "ldp x27, x28, [x16, #({c_x} + 64)]",
+        "ldp x29, x30, [x16, #({c_x} + 80)]",
+        "ldp d8, d9, [x16, #({c_d} + 0)]",
+        "ldp d10, d11, [x16, #({c_d} + 16)]",
+        "ldp d12, d13, [x16, #({c_d} + 32)]",
+        "ldp d14, d15, [x16, #({c_d} + 48)]",
+        "ldr x2, [x16, #{c_x2}]",
+        "ldr x9, [x16, #{c_sp}]",
+        "mov sp, x9",
+        "ldr x0, [x16, #{c_result}]",
         "ret",
         ".globl andruna_syscall_end",
         "andruna_syscall_end:",
@@ -423,6 +488,11 @@ pub unsafe extern "C" fn andruna_syscall() {
         leave = sym stack_leave,
         deliver = sym deliver_signals,
         entry = sym raw_entry,
+        c_x = const crate::vfork::off::X19,
+        c_d = const crate::vfork::off::D8,
+        c_x2 = const crate::vfork::off::X2,
+        c_sp = const crate::vfork::off::SP,
+        c_result = const crate::vfork::off::RESULT,
     )
 }
 
@@ -494,6 +564,26 @@ pub(crate) mod tests {
         assert_eq!(call(100_000, [0; 6]), -i64::from(ENOSYS));
         // Raw clone is refused honestly.
         assert_eq!(call(nr::CLONE, [0; 6]), -i64::from(ENOSYS));
+        // So are fork and the raw vfork system call: a Windows process
+        // cannot be copied, and vfork goes through `__andruna_vfork`
+        // (ADR 0225), never through the system call.
+        #[cfg(target_arch = "x86_64")]
+        {
+            assert_eq!(call(nr::FORK, [0; 6]), -i64::from(ENOSYS));
+            assert_eq!(call(nr::VFORK, [0; 6]), -i64::from(ENOSYS));
+        }
+        // clone(SIGCHLD), bionic's fork().
+        assert_eq!(call(nr::CLONE, [17, 0, 0, 0, 0, 0]), -i64::from(ENOSYS));
+        // execve outside a vfork child: this process cannot be replaced.
+        #[cfg(target_arch = "x86_64")]
+        let execve = 59;
+        #[cfg(target_arch = "aarch64")]
+        let execve = 221;
+        let path = c"/system/bin/getprop";
+        assert_eq!(
+            call(execve, [path.as_ptr() as i64, 0, 0, 0, 0, 0]),
+            -i64::from(ENOSYS)
+        );
     }
 
     /// Guest code may make a system call with the stack at any alignment

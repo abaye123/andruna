@@ -57,6 +57,19 @@ pub fn mount_search(linux_dir: &str, windows_dirs: &[&Path]) -> SysResult<()> {
     util::write(&MOUNTS).add_search(linux_dir, windows_dirs)
 }
 
+/// The Linux path of normalized components (`/` for none).
+fn join(components: &[Vec<u8>]) -> Vec<u8> {
+    let mut p = Vec::new();
+    for c in components {
+        p.push(b'/');
+        p.extend_from_slice(c);
+    }
+    if p.is_empty() {
+        p.push(b'/');
+    }
+    p
+}
+
 /// Converts an absolute Windows path to the `\\?\` form with backslashes.
 fn verbatim(windows_dir: &Path) -> SysResult<Vec<u16>> {
     let s: Vec<u16> = windows_dir
@@ -222,6 +235,36 @@ impl MountTable {
             .collect()
     }
 
+    /// Every mount with all its Windows directories (the search order of a
+    /// search mount), parents before children, for handing the table to a
+    /// child process (ADR 0225).
+    pub fn all(&self) -> Vec<(Vec<u8>, Vec<Vec<u16>>)> {
+        let mut v: Vec<&Mount> = self.mounts.iter().collect();
+        v.sort_by(|a, b| {
+            a.linux
+                .len()
+                .cmp(&b.linux.len())
+                .then(a.linux.cmp(&b.linux))
+        });
+        v.into_iter()
+            .map(|m| {
+                let dirs = std::iter::once(m.windows.clone())
+                    .chain(m.more.iter().cloned())
+                    .collect();
+                (join(&m.linux), dirs)
+            })
+            .collect()
+    }
+
+    /// The Linux mount point whose mount holds `path`; `None` when no
+    /// mount covers it.
+    pub fn mount_point_of(&self, path: &LinuxPath) -> Option<Vec<u8>> {
+        self.mounts
+            .iter()
+            .find(|m| path.components.starts_with(&m.linux))
+            .map(|m| join(&m.linux))
+    }
+
     /// The Windows path of `path`, NUL-terminated. `ENOENT` when no mount
     /// covers it.
     pub fn resolve(&self, path: &LinuxPath) -> SysResult<Vec<u16>> {
@@ -365,5 +408,41 @@ mod tests {
         assert_eq!(t.unresolve(&verbatim(&a.join("libc.so")).unwrap()), None);
         assert_eq!(t.add_search("/x", &[]), Err(Errno::EINVAL));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn all_and_mount_point_of() {
+        let mut t = MountTable::new();
+        t.add("/", Path::new(r"C:\r")).unwrap();
+        t.add_search("/system/lib64", &[Path::new(r"C:\a"), Path::new(r"C:\b")])
+            .unwrap();
+        let all = t.all();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].0, b"/");
+        assert_eq!(all[1].0, b"/system/lib64");
+        assert_eq!(all[1].1.len(), 2);
+        assert_eq!(String::from_utf16(&all[1].1[1]).unwrap(), r"\\?\C:\b");
+        let lp = |p: &str| normalize(b"/", p.as_bytes()).unwrap();
+        assert_eq!(
+            t.mount_point_of(&lp("/system/lib64/libc.so")).unwrap(),
+            b"/system/lib64"
+        );
+        assert_eq!(t.mount_point_of(&lp("/data/x")).unwrap(), b"/");
+        assert_eq!(MountTable::new().mount_point_of(&lp("/x")), None);
+        // A copy rebuilt from `all` resolves the same way.
+        let mut copy = MountTable::new();
+        for (l, dirs) in &all {
+            let paths: Vec<std::path::PathBuf> = dirs
+                .iter()
+                .map(|d| std::path::PathBuf::from(String::from_utf16(d).unwrap()))
+                .collect();
+            let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+            copy.add_search(std::str::from_utf8(l).unwrap(), &refs)
+                .unwrap();
+        }
+        assert_eq!(
+            resolve(&copy, "/data/x").unwrap(),
+            resolve(&t, "/data/x").unwrap()
+        );
     }
 }

@@ -33,6 +33,21 @@ use crate::{fs, futex, mem, process, sched, signal};
 /// See the module documentation.
 pub(crate) unsafe fn dispatch(nr: i64, a: [i64; 6]) -> SysResult<i64> {
     let sysno = NATIVE.lookup(nr).ok_or(Errno::ENOSYS)?;
+    // A vfork child's calls act on its own state (ADR 0225).
+    // SAFETY: forwarded from this function's contract.
+    if let Some(r) = unsafe { crate::child::intercept(sysno, a) } {
+        return r;
+    }
+    // SAFETY: as above.
+    unsafe { dispatch_plain(sysno, a) }
+}
+
+/// Dispatches one system call for the process (not a vfork child).
+///
+/// # Safety
+///
+/// See the module documentation.
+pub(crate) unsafe fn dispatch_plain(sysno: Sysno, a: [i64; 6]) -> SysResult<i64> {
     let int = |i: usize| a[i] as i32;
     // SAFETY: path arguments are NUL-terminated strings (contract).
     let path = |p: usize| unsafe { super::path_arg(p as *const c_char) };

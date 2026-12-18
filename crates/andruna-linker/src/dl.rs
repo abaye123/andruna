@@ -506,7 +506,9 @@ gfn! {
 
 gfn! {
     unsafe fn loader_set_target_sdk(v: i32) -> () {
-        TARGET_SDK.store(v, std::sync::atomic::Ordering::Relaxed)
+        TARGET_SDK.store(v, std::sync::atomic::Ordering::Relaxed);
+        // What the app may execute depends on it (ADR 0225).
+        andruna_lx::child::set_target_sdk(v);
     }
 }
 

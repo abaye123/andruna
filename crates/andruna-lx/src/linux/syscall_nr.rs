@@ -180,6 +180,18 @@ pub enum Sysno {
     Removexattr,
     Lremovexattr,
     Fremovexattr,
+    // Child processes (ADR 0225).
+    Execve,
+    Execveat,
+    Wait4,
+    Waitid,
+    Setpgid,
+    Getpgid,
+    Getpgrp,
+    Setsid,
+    Getsid,
+    Fchdir,
+    CloseRange,
 }
 
 /// One architecture's numbering.
@@ -363,6 +375,17 @@ pub const X86_64: Table = Table(&[
     (197, Sysno::Removexattr),
     (198, Sysno::Lremovexattr),
     (199, Sysno::Fremovexattr),
+    (59, Sysno::Execve),
+    (322, Sysno::Execveat),
+    (61, Sysno::Wait4),
+    (247, Sysno::Waitid),
+    (109, Sysno::Setpgid),
+    (121, Sysno::Getpgid),
+    (111, Sysno::Getpgrp),
+    (112, Sysno::Setsid),
+    (124, Sysno::Getsid),
+    (81, Sysno::Fchdir),
+    (436, Sysno::CloseRange),
 ]);
 
 pub const AARCH64: Table = Table(&[
@@ -509,6 +532,16 @@ pub const AARCH64: Table = Table(&[
     (14, Sysno::Removexattr),
     (15, Sysno::Lremovexattr),
     (16, Sysno::Fremovexattr),
+    (221, Sysno::Execve),
+    (281, Sysno::Execveat),
+    (260, Sysno::Wait4),
+    (95, Sysno::Waitid),
+    (154, Sysno::Setpgid),
+    (155, Sysno::Getpgid),
+    (157, Sysno::Setsid),
+    (156, Sysno::Getsid),
+    (50, Sysno::Fchdir),
+    (436, Sysno::CloseRange),
 ]);
 
 #[cfg(target_arch = "x86_64")]
@@ -543,5 +576,10 @@ mod tests {
         assert_eq!(X86_64.number(Sysno::Fremovexattr), Some(199));
         assert_eq!(AARCH64.number(Sysno::Fremovexattr), Some(16));
         assert_eq!(AARCH64.lookup(2), None);
+        assert_eq!(X86_64.number(Sysno::Wait4), Some(61));
+        assert_eq!(AARCH64.number(Sysno::Wait4), Some(260));
+        assert_eq!(X86_64.number(Sysno::Execve), Some(59));
+        assert_eq!(AARCH64.number(Sysno::Execve), Some(221));
+        assert_eq!(AARCH64.number(Sysno::Getpgrp), None);
     }
 }

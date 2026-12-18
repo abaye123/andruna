@@ -78,6 +78,7 @@ pub mod thread;
 pub mod tls;
 pub mod unwind;
 pub mod vdso;
+pub mod vfork;
 
 pub use error::{Error, Result};
 pub use linker::{Config, Linker};

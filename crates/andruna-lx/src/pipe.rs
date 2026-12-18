@@ -8,8 +8,12 @@
 //!
 //! # Deviations from Linux
 //!
-//! - A pipe exists in this process only; there is no other process to
-//!   share it with (no `fork`).
+//! - A pipe exists in this process only. A child process started by
+//!   `execve` after `vfork` (ADR 0225) gets a Windows pipe in its place,
+//!   and a thread of this process copies between the two
+//!   ([`crate::child`]): the data and the end-of-file arrive as on Linux,
+//!   but a write in the child completes once the copy thread has taken it,
+//!   so the capacity seen by the child is larger than 64 KiB.
 //! - `O_DIRECT` (packet mode) is refused with `EINVAL`.
 //! - Opening `/proc/self/fd/N` of a pipe again is not supported.
 
@@ -64,6 +68,13 @@ impl Shared {
 pub struct PipeEnd {
     shared: Arc<Shared>,
     write: bool,
+}
+
+impl PipeEnd {
+    /// Whether this is the write end.
+    pub fn is_write_end(&self) -> bool {
+        self.write
+    }
 }
 
 impl Drop for PipeEnd {

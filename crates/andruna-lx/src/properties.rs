@@ -47,6 +47,15 @@ pub fn define(props: &[(&str, &str)]) -> bool {
     AREA.get().is_none()
 }
 
+/// The properties the host process defined ([`define`]), for handing them
+/// to a child process, which then reads the same values (ADR 0225).
+pub fn defined() -> Vec<(String, String)> {
+    crate::util::lock(&DEFINED)
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 /// The CPU ABI properties of a build for x86_64 (`x86_64` true) or arm64:
 /// `ro.product.cpu.abi` and the 64-bit ABI list (`abilist`, `abilist64`),
 /// most preferred first.
