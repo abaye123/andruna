@@ -804,6 +804,17 @@ mod tests {
             if addr >= low || addr < low - (64 << 10) {
                 WRONG.store(addr, Ordering::SeqCst);
             }
+            // The stack pointer of the code that ran out of stack: not one
+            // of the host's own, met while it handled the overflow.
+            #[cfg(target_arch = "x86_64")]
+            let sp_at = 5 + 15;
+            #[cfg(target_arch = "aarch64")]
+            let sp_at = 23 + 31;
+            // SAFETY: a register in the ucontext of the running handler.
+            let sp = unsafe { *(uc as *const u64).add(sp_at) };
+            if sp >= low + (8 << 10) || sp < low - (64 << 10) {
+                WRONG.store(sp, Ordering::SeqCst);
+            }
             OVERFLOWS.fetch_add(1, Ordering::SeqCst);
             let top = low + (512 << 10);
             #[cfg(target_arch = "x86_64")]

@@ -893,6 +893,16 @@ pub(crate) fn disarm_guard(lo: usize, hi: usize) {
 /// Arms the committed pages `[lo, hi)` again after an access opened them,
 /// without the table (the caller handles an exception).
 pub(crate) fn arm_pages(lo: usize, hi: usize) {
+    protect_committed(lo, hi, ARMED);
+}
+
+/// Opens the committed pages `[lo, hi)` of a guard, as an access to each
+/// would.
+pub(crate) fn open_pages(lo: usize, hi: usize) {
+    protect_committed(lo, hi, PAGE_READWRITE);
+}
+
+fn protect_committed(lo: usize, hi: usize, protection: PAGE_PROTECTION_FLAGS) {
     let mut a = lo;
     while a < hi {
         // A protection change must stay inside one Windows allocation, as a
@@ -902,7 +912,7 @@ pub(crate) fn arm_pages(lo: usize, hi: usize) {
         };
         let e = (q.base + q.size).min(hi);
         if q.state == MEM_COMMIT {
-            let _ = os::protect(a, e - a, ARMED);
+            let _ = os::protect(a, e - a, protection);
         }
         a = e;
     }

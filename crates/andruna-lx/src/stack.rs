@@ -583,6 +583,12 @@ unsafe fn classify(ep: *mut EXCEPTION_POINTERS, here: Option<u64>) -> Hit {
     let addr = rec.ExceptionInformation[1];
     THREAD.with(|t| {
         let (lo, hi) = t.zone.get();
+        if here.is_none() && t.floor.get() != 0 && addr >= lo && addr < t.guest.get().limit as usize
+        {
+            // The handling of an exception on this stack, which runs on the
+            // Windows stack, uses what Windows wrote to the guard.
+            return Hit::Open;
+        }
         if addr < lo || addr >= hi {
             // Another thread's guard, or a guard page lx knows nothing of
             // (a Windows thread's own stack).
@@ -691,14 +697,16 @@ fn in_dispatch(addr: usize, hi: usize) -> bool {
     above < hi && mem::is_open(above)
 }
 
-/// Arms only the lowest part of the open zone again, clear of the frames at
-/// `here`.
+/// Arms only the lowest part of the zone again, clear of the frames at
+/// `here`, and opens the rest: when the zone lies in two Windows
+/// allocations, the kernel opened only the pages touched.
 fn lower(t: &Thread, here: u64) {
-    let (lo, _) = t.zone.get();
+    let (lo, hi) = t.zone.get();
     // The way back through ntdll uses a little stack below `here`.
     let clear = (here as usize - 1024) & !(PAGE_SIZE - 1);
     let top = (lo + KEEP).min(clear.max(lo));
     mem::arm_pages(lo, top);
+    mem::open_pages(top, hi);
     t.lowered.set(true);
     t.zone.set((lo, top));
     t.guest.set(Bounds {
