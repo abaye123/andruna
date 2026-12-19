@@ -159,6 +159,57 @@ fn raw_syscall_instructions_reach_lx() {
     }
 }
 
+/// Runs a case of `stack_overflow_test` (ADR 0232).
+fn overflow(case: &str) -> Option<(i32, String, String)> {
+    let exe = object(arch(), "stack_overflow_test")?;
+    let out = Command::new(env!("CARGO_BIN_EXE_andruna-elf"))
+        .arg("run")
+        .arg(&exe)
+        .arg(case)
+        .env("ANDRUNA_LIB_PATH", lib_dirs(&guest_dir(arch())))
+        .output()
+        .expect("spawn andruna-elf");
+    Some((
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+/// Native code that exhausts the stack of the main thread, of a pthread
+/// and of a thread on a stack the program allocated: the SIGSEGV handler
+/// runs on the alternate stack and recovers, every time; and a guard page
+/// touched from elsewhere stays a guard.
+#[test]
+fn native_stack_overflow_reaches_the_handler() {
+    for case in ["main", "thread", "own", "guard"] {
+        let Some((code, out, err)) = overflow(case) else {
+            return;
+        };
+        assert!(
+            code == 0 && out.contains(&format!("stack_overflow_test {case} passed")),
+            "{case}: exit {code:#x}\nstdout:\n{out}\nstderr:\n{err}"
+        );
+    }
+}
+
+/// Without a handler that can run, the process ends by SIGSEGV with a
+/// crash report that names the cause.
+#[test]
+fn unhandled_native_stack_overflow_is_reported() {
+    for case in ["unhandled-main", "unhandled-thread", "no-altstack"] {
+        let Some((code, out, err)) = overflow(case) else {
+            return;
+        };
+        let text = format!("{case}: exit {code:#x}\nstdout:\n{out}\nstderr:\n{err}");
+        assert_eq!(code, andruna_lx::signal::signal_exit_code(11) as i32, "{text}");
+        assert!(err.contains("guest fault 0xc0000005"), "{text}");
+        assert!(err.contains("stack overflow"), "{text}");
+        assert!(err.contains("(recurse+"), "{text}");
+        assert!(err.contains("terminated by signal 11"), "{text}");
+    }
+}
+
 #[test]
 fn exit_status_and_missing_library() {
     let Some(exe) = object(arch(), "linker_test") else {
