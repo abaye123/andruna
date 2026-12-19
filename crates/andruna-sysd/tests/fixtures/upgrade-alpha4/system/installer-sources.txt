@@ -1,0 +1,2 @@
+andruna-installer-sources 1
+org.andruna.e2e off

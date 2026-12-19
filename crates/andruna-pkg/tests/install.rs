@@ -722,6 +722,62 @@ fn native_libraries_go_to_the_instruction_set_directory() {
     );
 }
 
+/// An arm64 app with extractNativeLibs="false" installed by an Andruna up
+/// to 0.1.0-alpha.4 has no `lib/arm64` (its libraries stayed in the APK).
+/// The store extracts them when it opens after the update, so the fix of
+/// issue 111 reaches apps installed before it; a second open changes
+/// nothing, and a package without such libraries gets no directory.
+#[test]
+fn libraries_of_a_translated_abi_are_extracted_after_an_update() {
+    let env = Env::new("isaupgrade");
+    let mut spec = ApkSpec::new("org.example.oldarm");
+    spec.native_abis = vec!["arm64-v8a".into()];
+    spec.extract_native_libs = false;
+    let r = env
+        .store
+        .install(&[env.apk("oldarm.apk", &spec, key())])
+        .unwrap();
+    let plain = ApkSpec::new("org.example.nolibs");
+    env.store
+        .install(&[env.apk("nolibs.apk", &plain, key())])
+        .unwrap();
+    // What alpha.4 left: the APK, no extracted libraries.
+    let app = env.store.app_dir("org.example.oldarm");
+    let lib = std::fs::read(app.join("lib/arm64/libtest.so")).unwrap();
+    std::fs::remove_dir_all(app.join("lib")).unwrap();
+    let size_before = r.record.size_bytes - lib.len() as u64;
+    let root = env.dir.join("root");
+    let db = root.join("system").join("packages.json");
+    let text = std::fs::read_to_string(&db).unwrap();
+    let text = text.replace(
+        &format!("\"size_bytes\": {}", r.record.size_bytes),
+        &format!("\"size_bytes\": {size_before}"),
+    );
+    std::fs::write(&db, text).unwrap();
+
+    let open = || {
+        let mut cfg = StoreConfig::new(root.clone());
+        cfg.abis = vec!["x86_64".into(), "arm64-v8a".into()];
+        Store::open(cfg).unwrap()
+    };
+    let reopened = open();
+    assert_eq!(
+        std::fs::read(app.join("lib/arm64/libtest.so")).unwrap(),
+        lib,
+        "extracted from the installed APK"
+    );
+    let rec = reopened.get("org.example.oldarm").unwrap();
+    assert_eq!(rec.size_bytes, r.record.size_bytes);
+    assert!(!app.join("lib/arm64.partial").exists());
+    assert!(!env.store.app_dir("org.example.nolibs").join("lib").exists());
+    drop(reopened);
+    let again = open();
+    assert_eq!(
+        again.get("org.example.oldarm").unwrap().size_bytes,
+        r.record.size_bytes
+    );
+}
+
 /// An arm64 app in a base APK and an ABI config split with
 /// extractNativeLibs="false" (the split layout of issues 104 and 111): the
 /// split's libraries are extracted to `lib/arm64`.

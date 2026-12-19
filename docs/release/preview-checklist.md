@@ -172,6 +172,7 @@ issues removed for this main: the commit charge per app process (ADR
 | R14 | Outside contributions: the CLA is a draft | Decision before accepting contributions (not needed for the release itself) | [^r14] |
 | R15 | Phase 1 closed by the maintainer (evidence on x64 and ARM64; Linux comparison of the lx suite open) | Done: phases 1 and 2 closed by the maintainer on 2026-12-01 (docs/plan/roadmap.md) | [^r15] |
 | R16 | Memory requirement measured (the RAM proposal is the maintainer's to confirm) | Done on x64 with apps in their windows: sysd (with the compositor), servicemanager and andruna_inputd about 49 MiB private working set, the system server 127 MiB, Notally 170 MiB and 2048 201 MiB with their windows; one app 345 to 377 MiB in all, commit about 0.9 GB. Two apps at once and ARM64 not measured. Proposed: minimum 8 GB, recommended 16 GB | [^r16] |
+| R17 | Upgrade in place over the previous release: apps listed and starting, their data, permissions and choices kept, no read-only file in the program folder, a second update over the result (`tests/upgrade/run.ps1 -Mode Installer` on the release installer, in a profile without Andruna: a CI runner or Windows Sandbox) | Gate from 0.1.0-beta (maintainer, 2026-12-18). The installer mode runs in the Installer workflow (`upgrade` job, x64 and ARM64); the data root mode passed on x64 over alpha.4's program folder with the branch's sysd; the alpha.4 data root is read by `crates/andruna-sysd/tests/upgrade.rs` in every CI run | [^r17] |
 
 At release time, update the four hand-maintained site pages to the new
 version, installer link, file name, size, SHA-256 and date:
@@ -586,3 +587,7 @@ branch `p4-idle-stop`).
     in the private working set). Earlier: the headless test with
     `ANDRUNA_MEMORY_HOLD_SECS`;
     docs/user/en/requirements.md.
+
+
+[^r17]: [tests/upgrade/README.md](../../tests/upgrade/README.md);
+    `.github/workflows/installer.yml`, job `upgrade`.

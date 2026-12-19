@@ -1659,6 +1659,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Tests and CI
 
+- **Upgrade test: the installer mode needs a profile without Andruna** -
+  the installer and sysd in product mode always use the user's
+  `%LOCALAPPDATA%\Andruna`, so `tests/upgrade/run.ps1 -Mode Installer`
+  refuses to run where that folder exists and runs only on CI runners or
+  in Windows Sandbox; on a developer PC only `-Mode DataRoot` (sysd with
+  `--root`, no installer) runs. The fixture of the in-process test is one
+  release's data root and does not grow by itself. Proper: a data root
+  override both the installer (`DATA_DIR`) and sysd honor for test
+  installs, so the installer mode runs isolated anywhere; a fixture per
+  release, captured by the release step. (tests/upgrade,
+  crates/andruna-sysd/tests/upgrade.rs, branch test/upgrade-in-place)
+
 - **Background driver pictures and idleness** - a minimized window's
   screenshot is its DirectComposition tree composed in a capture host, so
   WebView2 views (separate windows) are missing from it; `wait-idle` means

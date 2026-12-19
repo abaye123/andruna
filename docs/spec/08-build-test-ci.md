@@ -54,6 +54,7 @@ local development only.
 | App sweep | An automated set of open-source apps: install, start, first frame, input reaches the app, no crash for 60 s | Nightly |
 | Benchmarks | [Performance](05-performance.md) benchmark set | Every merge to main, reference machines |
 | Fuzzing | Binder, ELF, APK/zip, IPC parsers | Continuous |
+| Upgrade | The previous release installed with apps, data and the user's decisions, the current installer over it, then a second update (`tests/upgrade`); the previous release's data root read by the current code (`crates/andruna-sysd/tests/upgrade.rs`) | Installer workflow on main (installers); every PR (data root) |
 | Manual | Release checklist incl. Google tier 2 and hardware (camera, Bluetooth, pen) | Each release |
 
 ## CI
