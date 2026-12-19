@@ -29,7 +29,8 @@ import java.util.function.Consumer;
  * <p>Web links and settings pages are not for other apps ({@link
  * UriHandoff}): they go to the caller's own activity or to Windows.
  * Windows' handler of a URI is offered beside several apps, and alone when
- * there is none.
+ * there is none; so is Windows' share sheet ({@link WindowsShare}) for what
+ * an app shares, and in a chooser beside a single app too.
  */
 final class Chooser {
     private static final String TAG = "AndrunaChooser";
@@ -40,11 +41,14 @@ final class Chooser {
 
     private Chooser() {}
 
-    /** An activity, or (without one) Windows' handler, that takes an intent. */
+    /**
+     * An activity, or (without one) Windows' handler or share sheet, that
+     * takes an intent.
+     */
     static final class Target {
         final Intent intent;
         final ActivityInfo app;
-        /** The URI for Windows, and its handler's name; null for an activity. */
+        /** The URI for Windows, and its handler's name; null for anything else. */
         final String uri;
         final String handler;
 
@@ -55,9 +59,14 @@ final class Chooser {
             this.handler = handler;
         }
 
+        /** Whether this is Windows' share sheet (ADR 0229). */
+        boolean share() {
+            return app == null && uri == null;
+        }
+
         private ComponentName component() {
             return app != null ? new ComponentName(app.packageName, app.name)
-                    : UriHandoff.component();
+                    : share() ? WindowsShare.component() : UriHandoff.component();
         }
     }
 
@@ -113,6 +122,11 @@ final class Chooser {
             String type, boolean defaultOnly, boolean all) {
         String uri = packageName != null ? UriHandoff.uriFor(intent) : null;
         List<Target> out = new ArrayList<>();
+        if (WindowsShare.component().equals(intent.getComponent())) {
+            // An app that lists the targets itself names the one chosen.
+            return packageName != null && WindowsShare.takes(intent)
+                    ? List.of(new Target(intent, null, null, null)) : List.of();
+        }
         if (!UriHandoff.PACKAGE.equals(intent.getPackage()) && intent.getComponent() == null) {
             ActivityInfo own = packageName != null
                     ? packages.resolveActivity(packageName, intent) : null;
@@ -141,7 +155,15 @@ final class Chooser {
                 out.add(new Target(intent, null, uri, handler));
             }
         }
+        if (packageName != null && (all || out.size() != 1) && WindowsShare.takes(intent)) {
+            out.add(new Target(intent, null, null, null));
+        }
         return out;
+    }
+
+    /** Whether {@code cn} is Windows' handler or its share sheet. */
+    static boolean windows(ComponentName cn) {
+        return UriHandoff.component().equals(cn) || WindowsShare.component().equals(cn);
     }
 
     /** {@code intent} without the component {@link #info} gave the app. */
@@ -172,7 +194,7 @@ final class Chooser {
         List<Target> targets = new ArrayList<>();
         // The app's own suggestions come first.
         for (Intent i : intents(intent, Intent.EXTRA_INITIAL_INTENTS)) {
-            if (i.getComponent() != null && !UriHandoff.component().equals(i.getComponent())) {
+            if (i.getComponent() != null && !windows(i.getComponent())) {
                 ActivityInfo a = packages.resolveActivity(i.getComponent().getPackageName(), i);
                 if (a != null && (a.exported || a.packageName.equals(packageName))) {
                     add(targets, excluded, new Target(i, a, null, null));
@@ -192,8 +214,7 @@ final class Chooser {
         asked.addAll(intents(intent, Intent.EXTRA_ALTERNATE_INTENTS));
         Bundle replacements = intent.getBundleExtra(Intent.EXTRA_REPLACEMENT_EXTRAS);
         for (Intent i : asked) {
-            boolean explicit = i.getComponent() != null
-                    && !UriHandoff.component().equals(i.getComponent());
+            boolean explicit = i.getComponent() != null && !windows(i.getComponent());
             ActivityInfo named = explicit
                     ? packages.resolveActivity(i.getComponent().getPackageName(), i) : null;
             List<Target> found = !explicit
@@ -302,7 +323,8 @@ final class Chooser {
             Slog.i(TAG, "chooser for " + caller.packageName + " (" + q.targets.size()
                     + " targets): " + (chosen == null ? "closed"
                             : chosen.component().flattenToShortString()));
-            if (chosen != null) {
+            if (chosen != null && !chosen.share()) {
+                // Of Windows' share sheet once something was chosen there.
                 tell(q, chosen, caller.uid);
             }
             answer.accept(chosen);
@@ -323,6 +345,7 @@ final class Chooser {
         for (Target t : q.targets) {
             m.targets.add(t.app != null
                     ? new BrokerCodec.ChooseTarget(t.app.packageName, t.app.name, "")
+                    : t.share() ? new BrokerCodec.ChooseTarget("", WindowsShare.ACTIVITY, "")
                     : new BrokerCodec.ChooseTarget("", UriHandoff.ACTIVITY, t.handler));
         }
         BrokerCodec.Message r = b.call(m, 0);

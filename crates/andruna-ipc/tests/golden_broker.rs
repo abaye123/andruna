@@ -235,6 +235,42 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Reply(Reply::PermissionResults(vec![true, false])),
         ),
         (
+            "call.share_write",
+            100,
+            Message::Call(Call::ShareWrite {
+                caller: c.clone(),
+                share: 0x1234_5678,
+                name: "holiday.png".into(),
+                mime_type: "image/png".into(),
+            }),
+        ),
+        (
+            "call.share",
+            101,
+            Message::Call(Call::Share {
+                caller: c.clone(),
+                share: 0x1234_5678,
+                title: "\u{5d0} subject".into(),
+                text: "a shared word".into(),
+            }),
+        ),
+        (
+            "call.share_abandon",
+            102,
+            Message::Call(Call::ShareAbandon {
+                caller: c.clone(),
+                share: 0x1234_5678,
+            }),
+        ),
+        (
+            "reply.share_result",
+            103,
+            Message::Reply(Reply::ShareResult {
+                shared: true,
+                target: "Mail".into(),
+            }),
+        ),
+        (
             "call.install_write",
             90,
             Message::Call(Call::InstallWrite {

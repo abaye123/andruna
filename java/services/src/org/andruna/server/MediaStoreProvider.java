@@ -1091,6 +1091,21 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     }
 
     @Override
+    public String[] describeFor(BrokerCodec.Caller caller, Uri uri) {
+        Target t = parse(uri);
+        if (t != null && t.id >= 0) {
+            try {
+                Row r = row(uri, t, mGrants.via(caller, uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION).uid);
+                return new String[] {r.displayName, r.mimeType};
+            } catch (FileNotFoundException e) {
+                // openFor fails the same way, and says so.
+            }
+        }
+        return new String[2];
+    }
+
+    @Override
     public AssetFileDescriptor openAssetFile(AttributionSource as, Uri uri, String mode,
             ICancellationSignal signal) throws FileNotFoundException {
         ParcelFileDescriptor pfd = openFile(as, uri, mode, signal);

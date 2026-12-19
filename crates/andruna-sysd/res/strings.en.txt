@@ -32,3 +32,6 @@ download_running = Downloading
 download_percent = {percent}%
 download_complete = Download complete
 download_failed = Download unsuccessful
+# Windows' share sheet, among the apps that take what an app shares
+# (ADR 0229).
+share_with_windows = Share with Windows...

@@ -189,6 +189,27 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
         return open(c, uri, "r");
     }
 
+    @Override
+    public String[] describeFor(BrokerCodec.Caller caller, Uri uri) {
+        UriGrants grants = mGrants;
+        if (!documents() || grants == null) {
+            return new String[] {"image.png", "image/png"};
+        }
+        try {
+            checked(uri);
+            BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOC_QUERY,
+                    grants.via(caller, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            call.uri = uri.toString();
+            BrokerCodec.Message r = ask(call);
+            if (r.docs != null && !r.docs.isEmpty()) {
+                return new String[] {r.docs.get(0).displayName, r.docs.get(0).mimeType};
+            }
+        } catch (IOException | RuntimeException e) {
+            Slog.w(TAG, "the name of " + uri + ": " + e.getMessage());
+        }
+        return new String[2];
+    }
+
     /** Opens the document or clipboard item {@code uri} as {@code c} in mode {@code m}. */
     private ParcelFileDescriptor open(BrokerCodec.Caller c, Uri uri, String m)
             throws FileNotFoundException {

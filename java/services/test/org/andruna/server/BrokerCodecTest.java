@@ -144,6 +144,20 @@ public final class BrokerCodecTest {
                         && m.bytes == 0x1_0000_0001L && m.total == -1 && m.path.isEmpty()
                         && m.mimeType.equals("text/html"), name + ": fields");
             }
+            if (name.equals("call.share_write")) {
+                check(m.kind == BrokerCodec.SHARE_WRITE && m.request == 0x12345678L
+                        && m.name.equals("holiday.png") && m.mimeType.equals("image/png"),
+                        name + ": fields");
+            }
+            if (name.equals("call.share")) {
+                check(m.kind == BrokerCodec.SHARE && m.request == 0x12345678L
+                        && m.title.equals("\u05d0 subject") && m.message.equals("a shared word"),
+                        name + ": fields");
+            }
+            if (name.equals("reply.share_result")) {
+                check(m.kind == BrokerCodec.SHARE_RESULT && m.flag && m.name.equals("Mail"),
+                        name + ": fields");
+            }
             if (name.equals("call.install_write")) {
                 check(m.kind == BrokerCodec.INSTALL_WRITE && m.request == 0x12345678L
                         && m.name.equals("base.apk"), name + ": fields");

@@ -312,6 +312,11 @@ public final class SystemServer {
                         Packages.USER, true));
         pm.installer().start(control, installs);
         atm.setInstallRequests(installs);
+        // Windows' share sheet (ADR 0229): what an app shares is read with
+        // its access.
+        atm.setWindowsShare(new WindowsShare(uriGrants,
+                authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
+                        Packages.USER, true)));
         control.addRemovalListener(installs::forgetPackage);
         control.addRemovalListener(pm.installer()::forgetPackage);
         // A click on a notification sends its content intent.

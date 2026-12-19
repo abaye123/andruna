@@ -793,6 +793,13 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         return open(r);
     }
 
+    @Override
+    public String[] describeFor(BrokerCodec.Caller caller, Uri uri) {
+        DownloadRows.Row r = mRows.get(idOf(uri));
+        return r == null ? new String[2]
+                : new String[] {ShareRules.name(null, r.path), r.mimeType};
+    }
+
     /** An app has its own downloads. */
     @Override
     public boolean holds(Uri uri, int uid, int modeFlags) {

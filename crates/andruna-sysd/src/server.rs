@@ -570,6 +570,11 @@ impl Context {
             if let andruna_ipc::DialogBody::Chooser(d) = &mut body {
                 crate::chooser::describe(
                     d,
+                    &crate::l10n::text(
+                        crate::l10n::Lang::pick(&[locale.to_string()]),
+                        "share_with_windows",
+                        &[],
+                    ),
                     |package| pkg::label_and_icon(&self.store, package, locale),
                     |package, activity| pkg::activity_label(&self.store, package, activity, locale),
                 );

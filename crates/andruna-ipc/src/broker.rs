@@ -97,6 +97,9 @@ mod kind {
     pub const DOWNLOAD_CANCEL: u16 = 0x0338;
     pub const DOWNLOAD_OPEN: u16 = 0x0339;
     pub const DOWNLOAD_DELETE: u16 = 0x033A;
+    pub const SHARE_WRITE: u16 = 0x033B;
+    pub const SHARE: u16 = 0x033C;
+    pub const SHARE_ABANDON: u16 = 0x033D;
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
@@ -130,6 +133,7 @@ mod kind {
     pub const CHOSEN: u16 = 0x0395;
     pub const PASSWORDS_REPLY: u16 = 0x0396;
     pub const INSTALL_RESULT: u16 = 0x0397;
+    pub const SHARE_RESULT: u16 = 0x0398;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -736,6 +740,30 @@ pub enum Call {
         area: DownloadArea,
         path: String,
     },
+    /// The next file of the caller's `share` (ADR 0229): sysd creates it in
+    /// its own data and answers [`Reply::Handle`] opened for writing. The
+    /// system server copies into it what the app shares and may read.
+    /// `name` is the provider's display name (sysd makes a file name of
+    /// it), `mime_type` gives a name without an extension one.
+    ShareWrite {
+        caller: Caller,
+        share: u32,
+        name: String,
+        mime_type: String,
+    },
+    /// Opens Windows' share sheet over the caller's window with the files
+    /// written to `share`, in their order, and `text`: answered with
+    /// [`Reply::ShareResult`] once the user chose or closed it. `title` is
+    /// the app's subject, or empty.
+    Share {
+        caller: Caller,
+        share: u32,
+        title: String,
+        text: String,
+    },
+    /// Deletes what was written to `share`, which is not shown:
+    /// [`Reply::Done`], also when there was nothing.
+    ShareAbandon { caller: Caller, share: u32 },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -819,6 +847,13 @@ pub enum Reply {
     /// The target of [`Call::Choose`] the user chose, or `None` when the
     /// dialog was closed.
     Chosen(Option<u32>),
+    /// How [`Call::Share`] ended: whether Windows gave it to the target the
+    /// user chose (else the sheet was closed), and the target's name when
+    /// Windows tells it.
+    ShareResult {
+        shared: bool,
+        target: String,
+    },
     Location(LocationAnswer),
     /// An `andruna_bluetooth::wire::Response`.
     Bluetooth(Vec<u8>),
@@ -1419,6 +1454,35 @@ impl Message {
                     w.bool(*intent);
                     kind::INSTALL_COMMIT
                 }
+                Call::ShareWrite {
+                    caller,
+                    share,
+                    name,
+                    mime_type,
+                } => {
+                    w.caller(caller);
+                    w.u32(*share);
+                    w.str(name);
+                    w.str(mime_type);
+                    kind::SHARE_WRITE
+                }
+                Call::Share {
+                    caller,
+                    share,
+                    title,
+                    text,
+                } => {
+                    w.caller(caller);
+                    w.u32(*share);
+                    w.str(title);
+                    w.str(text);
+                    kind::SHARE
+                }
+                Call::ShareAbandon { caller, share } => {
+                    w.caller(caller);
+                    w.u32(*share);
+                    kind::SHARE_ABANDON
+                }
                 Call::InstallAbandon { caller, session } => {
                     w.caller(caller);
                     w.u32(*session);
@@ -1528,6 +1592,11 @@ impl Message {
                 Reply::Chosen(i) => {
                     w.u32(i.map_or(0, |i| i.saturating_add(1)));
                     kind::CHOSEN
+                }
+                Reply::ShareResult { shared, target } => {
+                    w.bool(*shared);
+                    w.str(target);
+                    kind::SHARE_RESULT
                 }
                 Reply::Location(a) => {
                     w.bool(a.enabled);
@@ -1839,6 +1908,26 @@ impl Message {
                 caller: r.caller()?,
                 session: r.u32()?,
                 intent: r.bool()?,
+            }),
+            kind::SHARE_WRITE => Message::Call(Call::ShareWrite {
+                caller: r.caller()?,
+                share: r.u32()?,
+                name: r.str()?,
+                mime_type: r.str()?,
+            }),
+            kind::SHARE => Message::Call(Call::Share {
+                caller: r.caller()?,
+                share: r.u32()?,
+                title: r.str()?,
+                text: r.str()?,
+            }),
+            kind::SHARE_ABANDON => Message::Call(Call::ShareAbandon {
+                caller: r.caller()?,
+                share: r.u32()?,
+            }),
+            kind::SHARE_RESULT => Message::Reply(Reply::ShareResult {
+                shared: r.bool()?,
+                target: r.str()?,
             }),
             kind::INSTALL_ABANDON => Message::Call(Call::InstallAbandon {
                 caller: r.caller()?,

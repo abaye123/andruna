@@ -93,6 +93,8 @@ pub struct Broker {
     installs: Option<Arc<crate::app_installs::AppInstalls>>,
     /// Downloads apps ask DownloadManager for (ADR 0220).
     downloads: Option<Arc<crate::downloads::Downloads>>,
+    /// What apps share with Windows (ADR 0229).
+    share: Option<Arc<crate::share::Share>>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -196,6 +198,7 @@ impl Broker {
             passwords: None,
             installs: None,
             downloads: None,
+            share: None,
         }
     }
 
@@ -215,6 +218,12 @@ impl Broker {
     /// Serves the downloads of the `downloads` provider too (ADR 0220).
     pub fn with_downloads(mut self, d: Arc<crate::downloads::Downloads>) -> Self {
         self.downloads = Some(d);
+        self
+    }
+
+    /// Serves Windows' share sheet too (ADR 0229).
+    pub fn with_share(mut self, s: Arc<crate::share::Share>) -> Self {
+        self.share = Some(s);
         self
     }
 
@@ -327,6 +336,9 @@ impl Broker {
             | Call::DownloadCancel { caller, .. }
             | Call::DownloadOpen { caller, .. }
             | Call::DownloadDelete { caller, .. } => caller,
+            Call::ShareWrite { caller, .. }
+            | Call::Share { caller, .. }
+            | Call::ShareAbandon { caller, .. } => caller,
         }
     }
 
@@ -630,6 +642,30 @@ impl Broker {
             Call::DownloadDelete { caller, area, path } => match &self.downloads {
                 Some(d) => d.delete(&caller, area, &path),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
+            },
+            // The system server checked that the caller may read and pass on
+            // what it writes here; the window is the caller's own.
+            Call::ShareWrite {
+                caller,
+                share,
+                name,
+                mime_type,
+            } => match &self.share {
+                Some(s) => handle(s.write(&caller, share, &name, &mime_type)),
+                None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
+            },
+            Call::Share {
+                caller,
+                share,
+                title,
+                text,
+            } => match &self.share {
+                Some(s) => s.show(&caller, share, &title, &text),
+                None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
+            },
+            Call::ShareAbandon { caller, share } => match &self.share {
+                Some(s) => s.abandon(&caller, share),
+                None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
             },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
