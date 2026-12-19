@@ -430,20 +430,22 @@ extern "sysv64" fn host_munmap(addr: u64, len: u64) -> i32 {
     }
 }
 
-static ERRNO: AtomicI32 = AtomicI32::new(0);
-
-extern "sysv64" fn host_errno() -> u64 {
-    ERRNO.as_ptr() as u64
+thread_local! {
+    /// Each thread its own, as in libc: the tests run in parallel.
+    static ERRNO: AtomicI32 = const { AtomicI32::new(0) };
+    /// The last x86_64 number the host's `syscall()` got on this thread.
+    static LAST_NR: AtomicU64 = const { AtomicU64::new(u64::MAX) };
 }
 
-/// The last x86_64 number the host's `syscall()` got.
-static LAST_NR: AtomicU64 = AtomicU64::new(u64::MAX);
+extern "sysv64" fn host_errno() -> u64 {
+    ERRNO.with(|e| e.as_ptr() as u64)
+}
 
 /// The host's `syscall()` in these tests: x86_64 numbers.
 extern "sysv64" fn host_syscall(nr: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
-    LAST_NR.store(nr, Ordering::SeqCst);
+    LAST_NR.with(|v| v.store(nr, Ordering::SeqCst));
     let fail = |errno: i32| {
-        ERRNO.store(errno, Ordering::SeqCst);
+        ERRNO.with(|v| v.store(errno, Ordering::SeqCst));
         -1
     };
     match nr {
@@ -647,19 +649,19 @@ fn raw_system_calls() {
         &[at_fdcwd, path.as_ptr() as u64, st.as_mut_ptr() as u64, 0],
     );
     assert_eq!(r, 0);
-    assert_eq!(LAST_NR.load(Ordering::SeqCst), 262);
+    assert_eq!(LAST_NR.with(|v| v.load(Ordering::SeqCst)), 262);
     assert_eq!(u32::from_ne_bytes(st[16..20].try_into().unwrap()), 0o100644);
     assert_eq!(u64::from_ne_bytes(st[48..56].try_into().unwrap()), 12345);
 
     // getdents64 (61 -> 217): the host's error as -errno.
     assert_eq!(sys(61, &[1000, 0, 0]), -9);
-    assert_eq!(LAST_NR.load(Ordering::SeqCst), 217);
+    assert_eq!(LAST_NR.with(|v| v.load(Ordering::SeqCst)), 217);
 
     // clone (220) and rt_sigreturn (139): ENOSYS, the host not called.
-    LAST_NR.store(u64::MAX, Ordering::SeqCst);
+    LAST_NR.with(|v| v.store(u64::MAX, Ordering::SeqCst));
     assert_eq!(sys(220, &[]), -38);
     assert_eq!(sys(139, &[]), -38);
-    assert_eq!(LAST_NR.load(Ordering::SeqCst), u64::MAX);
+    assert_eq!(LAST_NR.with(|v| v.load(Ordering::SeqCst)), u64::MAX);
 
     // mmap (222) and mprotect (226) with PROT_EXEC: guest code, host
     // memory without execute.
@@ -676,7 +678,7 @@ fn raw_system_calls() {
     // syscall(nr, ...) from guest code: -1 and errno.
     let r = host_call_from_guest(host_syscall as usize as u64, &[61, 1000, 0, 0]);
     assert_eq!(r, u64::MAX);
-    assert_eq!(ERRNO.load(Ordering::SeqCst), 9);
+    assert_eq!(ERRNO.with(|v| v.load(Ordering::SeqCst)), 9);
 }
 
 /// LSE atomics, which dynarmic does not implement, emulated for code that
