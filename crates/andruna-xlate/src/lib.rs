@@ -164,6 +164,26 @@ pub fn set_thread_pointer_fn(f: fn() -> u64) {
     let _ = f;
 }
 
+/// What the translator needs from the host to set up signal frames.
+#[derive(Clone, Copy)]
+pub struct SignalHost {
+    /// The calling thread's alternate signal stack, (start, size).
+    pub alternate_stack: fn() -> Option<(u64, u64)>,
+    /// Whether the page at an address is committed on its first access.
+    pub is_lazy: fn(u64) -> bool,
+    /// Ends the process as the default action of the signal does, with
+    /// the host's crash report.
+    pub terminate: fn(i32) -> !,
+}
+
+/// The host's side of signal delivery (see [`SignalHost`]).
+pub fn set_signal_host(h: SignalHost) {
+    #[cfg(xlate_jit)]
+    registry::set_signal_host(h);
+    #[cfg(not(xlate_jit))]
+    let _ = h;
+}
+
 /// The loader's description of a host code address (module+offset and
 /// symbol), used by the `ANDRUNA_TRACE` signal lines. It must not block:
 /// it may run in a signal handler.

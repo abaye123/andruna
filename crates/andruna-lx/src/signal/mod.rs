@@ -299,6 +299,14 @@ pub fn sigprocmask(how: i32, set: Option<SigSet>, sigsetsize: usize) -> SysResul
     Ok(old)
 }
 
+/// The calling thread's alternate signal stack, (start, size), if it has
+/// one (for a host that sets up signal frames itself, as the translator of
+/// arm64 code does).
+pub fn alternate_stack() -> Option<(u64, u64)> {
+    let (sp, size, flags) = current().alt();
+    (flags & SS_DISABLE == 0 && size != 0).then_some((sp, size))
+}
+
 /// `sigaltstack` for the calling thread; returns the old setting.
 pub fn sigaltstack(new: Option<StackT>, current_sp: u64) -> SysResult<StackT> {
     let t = current();

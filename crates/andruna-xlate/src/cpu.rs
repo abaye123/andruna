@@ -295,6 +295,20 @@ impl Cpu {
         (lo, self.stack_top + STACK_TOP_PAD - lo)
     }
 
+    /// For the report of a fault: says so if the guest stack pointer `sp`
+    /// is at the end of this thread's guest stack.
+    pub(crate) fn overflow_note(&self, sp: u64) -> String {
+        let (lo, size) = self.guest_stack();
+        if sp >= self.stack_alloc && sp <= lo + 256 {
+            format!(
+                ", stack overflow: the thread's {} KiB arm64 stack is exhausted",
+                size >> 10
+            )
+        } else {
+            String::new()
+        }
+    }
+
     /// Where guest stack space is free below: the current guest stack
     /// pointer inside guest code, else the top of the guest stack.
     pub fn free_sp(&self) -> u64 {
@@ -365,15 +379,19 @@ impl Cpu {
             (None, Some(b)) => b,
             (None, None) => self.stack_top,
         };
+        // Guest code can be on a stack of its own: the alternate signal
+        // stack, or a coroutine's.
+        let own = sp > self.stack_alloc && sp <= self.stack_top;
         sp -= (stack.len() as u64 * 8 + 15) & !15;
         sp &= !15;
         assert!(
-            sp > self.stack_alloc + GUARD && sp <= self.stack_top,
+            !own || sp > self.stack_alloc + GUARD,
             "andruna-xlate: guest stack exhausted by nested calls"
         );
         for (i, w) in stack.iter().enumerate() {
             // SAFETY: `sp` lies inside this thread's guest stack (checked
-            // above), below the live frames; the words fit (reserved above).
+            // above), or on the stack the guest runs on now, below the live
+            // frames; the words fit (reserved above).
             unsafe { ((sp + i as u64 * 8) as *mut u64).write(*w) };
         }
         st.x[..8].copy_from_slice(x);

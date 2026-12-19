@@ -1121,6 +1121,14 @@ impl Linker {
         andruna_xlate::set_host_symbols(&syms);
         andruna_xlate::set_thread_pointer_fn(tls::current);
         andruna_xlate::set_host_describe_fn(crate::dl::try_describe);
+        andruna_xlate::set_signal_host(andruna_xlate::SignalHost {
+            alternate_stack: andruna_lx::signal::alternate_stack,
+            is_lazy: |a| {
+                let a = a as usize;
+                andruna_lx::mem::lazy::is_lazy(a) && andruna_lx::mem::stack_region(a).is_some()
+            },
+            terminate: andruna_lx::signal::terminate,
+        });
         let o = self.obj(id);
         let build_id = crate::debug::object_build_id(o).unwrap_or_default();
         let code = self.translated_code(id);
