@@ -321,8 +321,8 @@ fn apps_use_windows_hello_for_prompts_keys_and_the_keyguard() {
         "create unlinked error androidx.credentials.TYPE_CREATE_PUBLIC_KEY_CREDENTIAL_DOM_EXCEPTION/androidx.credentials.TYPE_SECURITY_ERROR",
     );
     has(&k, "create linked asked");
-    // Windows' dialog showed over the app's window and the app's cancel
-    // closed it.
+    // Windows' dialog showed over the app's window and the app canceled:
+    // it is answered whether or not Windows closes the dialog.
     has(
         &k,
         "create linked error androidx.credentials.TYPE_CREATE_PUBLIC_KEY_CREDENTIAL_DOM_EXCEPTION/androidx.credentials.TYPE_ABORT_ERROR",

@@ -15,6 +15,7 @@
 //!   ([`andruna_ipc::broker::passkey`]).
 
 use std::collections::HashMap;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -132,8 +133,8 @@ pub struct Assertion {
 /// another one to exercise the service without a person at the PC.
 pub trait Authenticator: Send + Sync {
     /// `WebAuthNAuthenticatorMakeCredential` over window `hwnd`; an error
-    /// name of [`andruna_ipc::broker::passkey`] on failure. Ends soon
-    /// after `cancel` is set.
+    /// name of [`andruna_ipc::broker::passkey`] on failure. Asks Windows
+    /// to end once `cancel` is set; Windows may not do it.
     fn create(
         &self,
         hwnd: isize,
@@ -606,16 +607,31 @@ struct Active {
     cancel: Arc<Cancel>,
 }
 
+/// Frees the place of the request Windows showed, also after a panic.
+struct Showing(Arc<Mutex<Option<Active>>>);
+
+impl Drop for Showing {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// How long Windows gets to end a request the app canceled. Some Windows
+/// builds accept the cancel and keep their dialog: the app is answered
+/// then, as Android answers a cancel at once.
+const CANCEL_GRACE: Duration = Duration::from_secs(2);
+
 type Cached = (Instant, Result<String, String>);
 
 pub struct PasskeyService {
-    authenticator: Box<dyn Authenticator>,
+    authenticator: Arc<dyn Authenticator>,
     links: Mutex<Arc<dyn AssetLinks>>,
     signers: SignerLookup,
     window_of: crate::hello::WindowLookup,
     cache: Mutex<HashMap<String, Cached>>,
-    /// The request Windows shows now: one at a time.
-    active: Mutex<Option<Active>>,
+    /// The request Windows shows now: one at a time, also one the app
+    /// canceled and Windows did not end yet.
+    active: Arc<Mutex<Option<Active>>>,
 }
 
 fn fail(error: &str) -> Reply {
@@ -633,12 +649,12 @@ impl PasskeyService {
         window_of: crate::hello::WindowLookup,
     ) -> Arc<Self> {
         Arc::new(Self {
-            authenticator,
+            authenticator: authenticator.into(),
             links: Mutex::new(links),
             signers,
             window_of,
             cache: Mutex::new(HashMap::new()),
-            active: Mutex::new(None),
+            active: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -763,17 +779,37 @@ impl PasskeyService {
                 cancel: cancel.clone(),
             });
         }
-        let answer = match &parsed {
-            Parsed::Create(c) => self
-                .authenticator
-                .create(hwnd, c, &client_data, &cancel)
-                .map(|r| registration_json(&r, &client_data)),
-            Parsed::Get(g) => self
-                .authenticator
-                .get(hwnd, g, &client_data, &cancel)
-                .map(|a| assertion_json(&a, &client_data)),
+        let showing = Showing(self.active.clone());
+        let authenticator = self.authenticator.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asked = cancel.clone();
+        std::thread::spawn(move || {
+            let answer = match &parsed {
+                Parsed::Create(c) => authenticator
+                    .create(hwnd, c, &client_data, &asked)
+                    .map(|r| registration_json(&r, &client_data)),
+                Parsed::Get(g) => authenticator
+                    .get(hwnd, g, &client_data, &asked)
+                    .map(|a| assertion_json(&a, &client_data)),
+            };
+            drop(showing);
+            // Nobody listens once the app was told of its cancel.
+            let _ = tx.send(answer);
+        });
+        let mut canceled: Option<Instant> = None;
+        let answer = loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(a) => break a,
+                Err(RecvTimeoutError::Disconnected) => break Err(err::UNKNOWN.to_string()),
+                Err(RecvTimeoutError::Timeout) if cancel.is_canceled() => {
+                    if canceled.get_or_insert_with(Instant::now).elapsed() >= CANCEL_GRACE {
+                        warn!("passkey_cancel_ignored", package = caller.package);
+                        break Err(err::ABORT.to_string());
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
         };
-        *self.active.lock().unwrap_or_else(|e| e.into_inner()) = None;
         match answer {
             _ if cancel.is_canceled() => fail(err::ABORT),
             Ok(json) => Reply::Passkey {
@@ -799,6 +835,99 @@ impl PasskeyService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows as some builds are: the cancel changes nothing, the request
+    /// ends when the test says so.
+    struct Deaf(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Deaf {
+        fn wait<T>(&self) -> Result<T, String> {
+            while !self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err::NOT_ALLOWED.to_string())
+        }
+    }
+
+    impl Authenticator for Deaf {
+        fn create(
+            &self,
+            _: isize,
+            _: &CreateRequest,
+            _: &[u8],
+            _: &Arc<Cancel>,
+        ) -> Result<Registration, String> {
+            self.wait()
+        }
+        fn get(
+            &self,
+            _: isize,
+            _: &GetRequest,
+            _: &[u8],
+            _: &Arc<Cancel>,
+        ) -> Result<Assertion, String> {
+            self.wait()
+        }
+    }
+
+    struct Links(String);
+
+    impl AssetLinks for Links {
+        fn fetch(&self, _: &str) -> Result<String, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_cancel_windows_ignores_is_answered_and_its_request_stays_the_only_one() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let signer = "ab".repeat(32);
+        let fp = vec!["AB"; 32].join(":");
+        let links = format!(
+            r#"[{{"relation":["delegate_permission/common.get_login_creds"],
+                 "target":{{"namespace":"android_app","package_name":"com.example.bank",
+                 "sha256_cert_fingerprints":["{fp}"]}}}}]"#
+        );
+        let ended = Arc::new(AtomicBool::new(false));
+        let service = PasskeyService::new(
+            Box::new(Deaf(ended.clone())),
+            Arc::new(Links(links)),
+            Box::new(move |_| vec![signer.clone()]),
+            Box::new(|_| Some(1)),
+        );
+        let caller = Caller {
+            uid: 10001,
+            package: "com.example.bank".into(),
+        };
+        let error = |r: Reply| match r {
+            Reply::Passkey { error, .. } => error,
+            r => panic!("{r:?}"),
+        };
+        let get = r#"{"challenge":"AAAA","rpId":"example.com"}"#;
+        let (s, c) = (service.clone(), caller.clone());
+        let first = std::thread::spawn(move || s.call(&c, 7, false, get));
+        let start = Instant::now();
+        while service.active.lock().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10), "never asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let canceled = Instant::now();
+        service.cancel(&caller, 7);
+        assert_eq!(error(first.join().unwrap()), err::ABORT);
+        assert!(canceled.elapsed() < Duration::from_secs(10));
+        // Windows still shows it, so there is no place for another.
+        assert_eq!(
+            error(service.call(&caller, 8, false, get)),
+            err::NOT_ALLOWED
+        );
+        assert!(service.active.lock().unwrap().is_some());
+        ended.store(true, Ordering::SeqCst);
+        let start = Instant::now();
+        while service.active.lock().unwrap().is_some() {
+            assert!(start.elapsed() < Duration::from_secs(10), "place not freed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[test]
     fn base64url_round_trips() {

@@ -268,6 +268,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd's data with their HTTP caching headers. (crates/andruna-sysd/src/passkey.rs,
   hello/passkeys, ADR 0177)
 
+- **Passkeys: Windows may keep its dialog after a cancel** - on Windows
+  build 26300 `WebAuthNCancelCurrentOperation` returns success and the
+  request goes on, also when it is repeated for minutes. The app is
+  answered 2 seconds after its cancel; the dialog stays until the user
+  closes it or it times out, and until then other passkey requests are
+  refused. Proper: end the request when Windows does, or run it in a
+  process of its own that can be ended. (crates/andruna-sysd/src/passkey.rs,
+  ADR 0177)
+
 - **Passkeys: no conditional UI or provider services** - Credential
   Manager answers only passkey create and get through Windows' dialog;
   `prepareGetCredential`, `getCandidateCredentials` (autofill of passkeys
