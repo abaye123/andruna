@@ -101,7 +101,7 @@ mod kind {
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
     pub const NSD: u16 = 0x037E;
-    pub const NFC: u16 = 0x037F;
+    pub const NFC: u16 = 0x0341;
     pub const URI_HANDOFF: u16 = 0x0360;
     pub const HELLO_STATUS: u16 = 0x0370;
     pub const HELLO_VERIFY: u16 = 0x0371;
@@ -126,7 +126,7 @@ mod kind {
     pub const HELLO_RESULT: u16 = 0x038E;
     pub const SENSOR_REPLY: u16 = 0x038F;
     pub const NSD_REPLY: u16 = 0x039E;
-    pub const NFC_REPLY: u16 = 0x039F;
+    pub const NFC_REPLY: u16 = 0x0399;
     pub const PASSKEY_REPLY: u16 = 0x0393;
     pub const ACCOUNT_REPLY: u16 = 0x0394;
     pub const CHOSEN: u16 = 0x0395;

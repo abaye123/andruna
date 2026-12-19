@@ -77,7 +77,7 @@ public final class BrokerCodec {
     /** A request of the NSD service (ADR 0212): caller, NsdWire bytes. */
     public static final int NSD = 0x037E;
     /** A request of the NFC service (ADR 0230): caller, NfcWire bytes. */
-    public static final int NFC = 0x037F;
+    public static final int NFC = 0x0341;
     /**
      * An intent's URI for Windows' handler of its scheme (ADR 0160):
      * {@code uri}, and {@code flag} to open it (else only asked whether
@@ -106,7 +106,7 @@ public final class BrokerCodec {
     /** The answer to {@link #NSD}: NsdWire response bytes. */
     public static final int NSD_REPLY = 0x039E;
     /** The answer to {@link #NFC}: NfcWire response bytes. */
-    public static final int NFC_REPLY = 0x039F;
+    public static final int NFC_REPLY = 0x0399;
     /** Whether Windows Hello can verify the user (ADR 0169): HELLO_STATE. */
     public static final int HELLO_STATUS = 0x0370;
     /**
