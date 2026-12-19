@@ -257,6 +257,20 @@ jobs:
           }
           Get-Content $out
 
+      # d8 of the Android SDK build-tools, the archive spikes/s1/java/build_boot.py
+      # uses: the Java program of the child process tests is compiled with it.
+      - name: d8
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'build-tools.zip'
+          Invoke-WebRequest 'https://dl.google.com/android/repository/build-tools_r37_windows.zip' -OutFile $zip
+          $sum = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($sum -ne '68075aa319ed8a01cf1a565ed1e61a3c1a801dd49191c35851248dc293c33b1a') { throw "build-tools: SHA-256 is $sum" }
+          $dir = Join-Path $env:RUNNER_TEMP 'build-tools'
+          Expand-Archive $zip $dir
+          $d8 = Join-Path $dir 'android-37.0/lib/d8.jar'
+          if (-not (Test-Path $d8)) { throw "no d8.jar in the archive" }
+          "ANDRUNA_D8=$d8" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
       - name: andruna-app tests
         id: apptests
         continue-on-error: true
