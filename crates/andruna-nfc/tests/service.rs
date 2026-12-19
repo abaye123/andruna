@@ -273,7 +273,14 @@ fn bad_requests_are_refused() {
 fn windows_readers_are_listed() {
     let readers = andruna_nfc::system_readers();
     match readers.wait(&[], Duration::ZERO) {
-        Ok(l) => println!("{} readers", l.len()),
+        Ok(l) => {
+            println!("{} readers", l.len());
+            // Nothing changes: the wait lasts, so the watcher is idle.
+            let t = Instant::now();
+            if readers.wait(&l, Duration::from_millis(600)) == Ok(l) {
+                assert!(t.elapsed() >= Duration::from_millis(550));
+            }
+        }
         Err(e) => assert_eq!(e, Error::NoService, "{e}"),
     }
 }

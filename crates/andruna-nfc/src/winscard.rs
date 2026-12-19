@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     SCARD_E_NO_READERS_AVAILABLE, SCARD_E_NO_SERVICE, SCARD_E_NO_SMARTCARD,
@@ -32,6 +32,9 @@ const MAX_RESPONSE: usize = 65_538;
 /// for its drivers) before the connection is shared.
 const EXCLUSIVE_TRIES: u32 = 10;
 const EXCLUSIVE_WAIT: Duration = Duration::from_millis(50);
+
+/// How often the readers are looked at when Windows does not wait.
+const POLL: Duration = Duration::from_millis(250);
 
 fn check(status: i32) -> Result<(), Error> {
     if status == 0 {
@@ -194,8 +197,19 @@ impl Readers for WinReaders {
         // Waits for anything after what was just read.
         let mut ask: Vec<(&str, u32)> = now.iter().map(|r| r.name.as_str()).zip(raw).collect();
         ask.push((PNP, (now.len() as u32) << 16));
+        let end = Instant::now() + timeout;
         ctx.status(&ask, timeout)?;
-        Ok(self.now(&ctx)?.into_iter().map(|(r, _)| r).collect())
+        // Windows also wakes for what is not a change here (another
+        // program connected to the card) and, without readers, at once:
+        // then it is asked again at intervals.
+        loop {
+            let now: Vec<_> = self.now(&ctx)?.into_iter().map(|(r, _)| r).collect();
+            let left = end.saturating_duration_since(Instant::now());
+            if now != last || left.is_zero() {
+                return Ok(now);
+            }
+            std::thread::sleep(left.min(POLL));
+        }
     }
 
     fn connect(&self, reader: &str) -> Result<Box<dyn Card>, Error> {
