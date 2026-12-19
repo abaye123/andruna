@@ -55,6 +55,7 @@ impl Env {
         cfg.ui_locale = "en-US".into();
         cfg.hooks = hooks;
         cfg.abis = vec!["x86_64".into(), "arm64-v8a".into()];
+        cfg.held_files_wait = Duration::from_secs(1);
         Self {
             store: Store::open(cfg).unwrap(),
             dir,
@@ -1202,4 +1203,112 @@ fn reading_the_packages_and_other_apps_starts_do_not_wait_for_an_install() {
     drop(open);
     env.store.uninstall(b, false).unwrap();
     assert!(env.store.get(b).is_none());
+}
+
+/// Opens `path` as an outside reader does (a virus scanner, a preview in
+/// Explorer): read sharing only, no FILE_SHARE_DELETE, so the file can be
+/// neither renamed nor deleted while it is open.
+fn hold_without_delete_sharing(path: &Path) -> std::fs::File {
+    const FILE_SHARE_READ: u32 = 1;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .unwrap()
+}
+
+#[test]
+fn uninstall_succeeds_while_another_program_holds_the_apk() {
+    let env = Env::new("heldapk");
+    let p = "org.example.held";
+    let apk = env.apk("held.apk", &ApkSpec::new(p), key());
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    std::fs::write(env.store.data_dir(p).join("prefs.xml"), b"x").unwrap();
+    let app = env.store.app_dir(p);
+    let open = hold_without_delete_sharing(&app.join("base.apk"));
+
+    // The package, its data and its desktop entries go at once; the held
+    // file stays behind a marker.
+    let rec = env.store.uninstall(p, false).unwrap();
+    assert!(env.store.get(p).is_none());
+    assert!(!env.store.data_dir(p).exists());
+    assert!(!env.dir.join("Programs").join("Test App.lnk").exists());
+    assert!(sys::read_user_string(rec.uninstall_key.as_ref().unwrap(), "DisplayName").is_err());
+    assert_eq!(files(&app), [".removed", "base.apk"]);
+
+    // The name is reserved while the file is held: an install is refused
+    // and says why, and nothing is installed.
+    let e = env.store.install(std::slice::from_ref(&apk)).unwrap_err();
+    assert_eq!(e.code, Code::Io);
+    assert!(e.message.contains(andruna_pkg::store::HELD_FILES), "{e}");
+    assert!(env.store.get(p).is_none());
+    assert_eq!(env.store.finish_removals(), [p.to_string()]);
+
+    // Once the program lets go, the next start removes the directory.
+    drop(open);
+    let reopened = Store::open(StoreConfig::new(env.dir.join("root"))).unwrap();
+    drop(reopened);
+    assert!(!app.exists());
+    let left: Vec<_> = std::fs::read_dir(env.store.app_root())
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    env.store.install(&[apk]).unwrap();
+    assert!(env.store.get(p).is_some());
+}
+
+#[test]
+fn a_reinstall_finishes_the_removal_itself() {
+    let env = Env::new("heldreinstall");
+    let p = "org.example.heldagain";
+    let apk = env.apk("again.apk", &ApkSpec::new(p), key());
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    let open = hold_without_delete_sharing(&env.store.app_dir(p).join("base.apk"));
+    env.store.uninstall(p, false).unwrap();
+    drop(open);
+    // No restart: the install removes what is left first.
+    let r = env.store.install(&[apk]).unwrap();
+    assert!(!r.updated);
+    assert!(
+        !env.store
+            .app_dir(p)
+            .join(andruna_pkg::store::REMOVED_MARKER)
+            .exists()
+    );
+    assert!(env.store.app_dir(p).join("base.apk").is_file());
+}
+
+#[test]
+fn an_update_waits_for_a_held_apk_and_says_who_holds_it() {
+    let env = Env::new("heldupdate");
+    let p = "org.example.heldupdate";
+    let mut spec = ApkSpec::new(p);
+    let v1 = env.apk("v1.apk", &spec, key());
+    env.store.install(std::slice::from_ref(&v1)).unwrap();
+    let app = env.store.app_dir(p);
+    let before = files(&app);
+    spec.version_code = 2;
+    let v2 = env.apk("v2.apk", &spec, key());
+
+    // Held for longer than the update waits: refused, version 1 intact.
+    let open = hold_without_delete_sharing(&app.join("base.apk"));
+    let e = env.store.install(std::slice::from_ref(&v2)).unwrap_err();
+    assert_eq!(e.code, Code::Io);
+    assert!(e.message.contains(andruna_pkg::store::HELD_FILES), "{e}");
+    assert!(e.message.contains("base.apk"), "{e}");
+    assert_eq!(env.store.get(p).unwrap().version_code, 1);
+    assert_eq!(files(&app), before);
+
+    // Let go during the wait: the update goes on.
+    std::thread::scope(|s| {
+        let updating = s.spawn(|| env.store.install(std::slice::from_ref(&v2)));
+        std::thread::sleep(Duration::from_millis(300));
+        drop(open);
+        assert_eq!(updating.join().unwrap().unwrap().record.version_code, 2);
+    });
+    assert_eq!(
+        std::fs::read(app.join("base.apk")).unwrap(),
+        std::fs::read(&v2).unwrap()
+    );
 }

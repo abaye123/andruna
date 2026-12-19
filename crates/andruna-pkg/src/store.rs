@@ -63,6 +63,10 @@ pub struct StoreConfig {
     /// platform themes apps inherit from (ADR 0165); the compiler's ART
     /// root when `None`.
     pub framework_root: Option<PathBuf>,
+    /// How long an update waits for another program (a virus scanner, a
+    /// preview in Explorer) to let go of the installed version's files
+    /// before it gives up ([`HELD_FILES`]).
+    pub held_files_wait: Duration,
 }
 
 impl StoreConfig {
@@ -83,6 +87,7 @@ impl StoreConfig {
             density_dpi: None,
             features: Vec::new(),
             framework_root: None,
+            held_files_wait: Duration::from_secs(30),
         }
     }
 
@@ -376,6 +381,40 @@ fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presen
     })
 }
 
+/// The file an uninstall leaves in `app\<package>\` when another program
+/// holds some of its files open: the package is gone, and the directory
+/// waits to be removed ([`Store::finish_removals`]). Until then the
+/// package name is reserved: an install of it is refused.
+pub const REMOVED_MARKER: &str = ".removed";
+
+/// The phrase of the error when another program holds a package's files
+/// open (sysd reports it as busy).
+pub const HELD_FILES: &str = "held open by another program";
+
+/// The error for `what` whose files below `dir` (`held`, relative to it)
+/// another program holds, naming the programs when Windows tells.
+fn held_error(what: &str, dir: &Path, held: &[PathBuf]) -> Error {
+    let paths: Vec<PathBuf> = held.iter().map(|r| dir.join(r)).collect();
+    let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+    let holders = sys::file_holders(&refs);
+    let by = if holders.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", holders.join(", "))
+    };
+    Error::new(
+        Code::Io,
+        format!(
+            "{what}: {} file(s) are {HELD_FILES}{by}, for example {}; try again once it closes them",
+            held.len(),
+            paths
+                .first()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        ),
+    )
+}
+
 /// The app's icon as a 256 px PNG, in its directory.
 pub const ICON_PNG: &str = "icon.png";
 
@@ -495,6 +534,7 @@ impl Store {
             framework: std::sync::OnceLock::new(),
         };
         store.clean_leftovers();
+        store.finish_removals();
         store.read_missing_declarations()?;
         store.extract_missing_translated_libraries()?;
         Ok(store)
@@ -623,6 +663,52 @@ impl Store {
             }
         }
         let _ = std::fs::remove_dir_all(self.cfg.root.join("cache").join("inspect"));
+    }
+
+    /// Removes what uninstalls left behind because another program held
+    /// the files open ([`REMOVED_MARKER`]), where it lets go of them now.
+    /// Returns the packages whose directories still wait. Done at every
+    /// start, and before an install of such a package.
+    pub fn finish_removals(&self) -> Vec<String> {
+        let mut waiting = Vec::new();
+        let Ok(rd) = std::fs::read_dir(self.app_root()) else {
+            return waiting;
+        };
+        for e in rd.flatten() {
+            let package = e.file_name().to_string_lossy().into_owned();
+            if manifest::is_valid_package_name(&package) && !self.finish_removal(&package) {
+                waiting.push(package);
+            }
+        }
+        waiting
+    }
+
+    /// [`Store::finish_removals`] for one package directory: whether
+    /// nothing of an uninstalled `package` is left (also when there was
+    /// nothing to remove).
+    fn finish_removal(&self, package: &str) -> bool {
+        let dir = self.app_dir(package);
+        if !dir.join(REMOVED_MARKER).is_file() || self.get(package).is_some() {
+            return true;
+        }
+        let trash = self.app_root().join(format!(".trash-{}", random_hex(8)));
+        let mut moves = Moves::new();
+        let stayed = moves.move_tree_around_held(&dir, &trash);
+        moves.commit();
+        let _ = std::fs::remove_dir_all(&trash);
+        match stayed {
+            Ok(s) if s.iter().all(|r| r.as_os_str() == REMOVED_MARKER) => {
+                // The marker was moved with the rest, or stayed alone.
+                let _ = std::fs::remove_dir_all(&dir);
+                !dir.exists()
+            }
+            _ => {
+                tree::remove_empty_dirs(&dir);
+                // The marker went to the trash with the files that moved.
+                let _ = std::fs::write(dir.join(REMOVED_MARKER), b"");
+                false
+            }
+        }
     }
 
     /// The compiled code of `package`: `oat\<isa>\base.odex`.
@@ -1059,6 +1145,19 @@ impl Store {
         // answers for permissions change in `db` meanwhile, and `put` keeps
         // those.
         let _replacing = self.replace_files(&package);
+        if self.get(&package).is_none() && !self.finish_removal(&package) {
+            let dir = self.app_dir(&package);
+            let held: Vec<PathBuf> = tree::files(&dir)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| r.as_os_str() != REMOVED_MARKER)
+                .collect();
+            return Err(held_error(
+                &format!("cannot install {package}: the files of its removed version remain"),
+                &dir,
+                &held,
+            ));
+        }
         let db = self.db.packages();
         let old = db.get(&package).cloned();
         if old.is_some() && running(&package) {
@@ -1179,6 +1278,13 @@ impl Store {
             Outcome::NoCode
         };
         t.mark("compile");
+        // The installed version's files must move aside: another program
+        // that holds them open (a scan of the files just written, a
+        // preview) is waited for, as long as the install can be cancelled.
+        if old.is_some() {
+            self.wait_for_held(&package, observer)?;
+        }
+        t.mark("wait_held");
         // The last moment a cancel is honored: from here on the package
         // is moved into place and recorded. Asked after the report, so an
         // observer that refuses cancels once it has seen it never answers
@@ -1407,7 +1513,47 @@ impl Store {
         })
     }
 
+    /// Waits until no other program holds the files of the installed
+    /// `package` open, at most `held_files_wait`, reporting
+    /// [`Step::Waiting`] meanwhile; a cancel ends the wait.
+    fn wait_for_held(&self, package: &str, observer: &dyn InstallObserver) -> Result<()> {
+        let dir = self.app_dir(package);
+        let end = Instant::now() + self.cfg.held_files_wait;
+        let mut reported = false;
+        loop {
+            let held = tree::held(&dir);
+            if held.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                return Err(held_error(
+                    &format!("cannot replace {package}"),
+                    &dir,
+                    &held,
+                ));
+            }
+            if !reported {
+                reported = true;
+                observer.progress(Progress {
+                    step: Step::Waiting,
+                    done: 0,
+                    total: 0,
+                });
+            }
+            if observer.cancelled() {
+                return Err(progress::cancelled_error());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// Removes a package; its data too unless `keep_data`.
+    ///
+    /// A file another program holds open (a virus scanner, a preview in
+    /// Explorer) does not stop it: the package, its data and its desktop
+    /// entries go at once, and its code directory is marked
+    /// ([`REMOVED_MARKER`]) and removed once the program lets go
+    /// ([`Store::finish_removals`]).
     pub fn uninstall(&self, package: &str, keep_data: bool) -> Result<PackageRecord> {
         if !manifest::is_valid_package_name(package) {
             return Err(Error::new(
@@ -1420,31 +1566,44 @@ impl Store {
         let rec = self
             .get(package)
             .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
-        // Move the files aside first: this fails while the app runs, and
-        // then nothing has changed.
+        // Move the files aside first. A file another program holds stays
+        // and is removed later; any other failure changes nothing.
         let app_dir = self.app_dir(package);
         let trash = self.app_root().join(format!(".trash-{}", random_hex(8)));
         let mut moves = Moves::new();
-        if app_dir.exists()
-            && let Err(e) = moves.move_tree(&app_dir, &trash)
-        {
-            moves.undo();
-            let _ = std::fs::remove_dir_all(&trash);
-            return Err(Error::new(
-                Code::Io,
-                format!(
-                    "cannot remove {} (is the app running?): {e}",
-                    app_dir.display()
-                ),
-            ));
+        let mut stayed = Vec::new();
+        if app_dir.exists() {
+            let moved = moves.move_tree_around_held(&app_dir, &trash).and_then(|s| {
+                if !s.is_empty() {
+                    std::fs::write(app_dir.join(REMOVED_MARKER), b"")?;
+                }
+                Ok(s)
+            });
+            match moved {
+                Ok(s) => stayed = s,
+                Err(e) => {
+                    moves.undo();
+                    let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
+                    let _ = std::fs::remove_dir_all(&trash);
+                    return Err(Error::new(
+                        Code::Io,
+                        format!("cannot remove {}: {e}", app_dir.display()),
+                    ));
+                }
+            }
         }
         if let Err(e) = self.db.remove(package) {
             moves.undo();
+            let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
             let _ = std::fs::remove_dir_all(&trash);
             return Err(e);
         }
         moves.commit();
-        let _ = std::fs::remove_dir_all(&app_dir);
+        if stayed.is_empty() {
+            let _ = std::fs::remove_dir_all(&app_dir);
+        } else {
+            tree::remove_empty_dirs(&app_dir);
+        }
         if let Some(d) = &self.cfg.desktop {
             d.remove_shortcuts(
                 &rec.launchers

@@ -498,3 +498,67 @@ pub fn primary_monitor_dpi() -> u32 {
     };
     if r.is_err() || dx == 0 { 96 } else { dx }
 }
+
+/// The names of the programs that have any of `paths` open, as the
+/// Restart Manager reports them (for example "Windows Explorer"), without
+/// duplicates. Empty when it cannot tell.
+pub fn file_holders(paths: &[&Path]) -> Vec<String> {
+    use windows::Win32::Foundation::ERROR_MORE_DATA;
+    use windows::Win32::System::RestartManager::{
+        CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
+        RmStartSession,
+    };
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+    let mut session = 0u32;
+    // SAFETY: `session` and `key` (CCH_RM_SESSION_KEY + 1 characters, as
+    // documented) outlive the call.
+    if unsafe { RmStartSession(&mut session, None, PWSTR(key.as_mut_ptr())) } != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let names: Vec<Vec<u16>> = paths
+        .iter()
+        .map(|p| wide(&p.display().to_string()))
+        .collect();
+    let ptrs: Vec<PCWSTR> = names.iter().map(|n| PCWSTR(n.as_ptr())).collect();
+    let mut out = Vec::new();
+    // SAFETY: the session is open; `ptrs` point into `names`, which live
+    // until the session ends below.
+    if unsafe { RmRegisterResources(session, Some(&ptrs), None, None) } == ERROR_SUCCESS {
+        let mut infos = vec![RM_PROCESS_INFO::default(); 8];
+        for _ in 0..3 {
+            let (mut needed, mut count, mut reasons) = (0u32, infos.len() as u32, 0u32);
+            // SAFETY: `infos` has room for `count` entries; the other
+            // pointers are locals.
+            let r = unsafe {
+                RmGetList(
+                    session,
+                    &mut needed,
+                    &mut count,
+                    Some(infos.as_mut_ptr()),
+                    &mut reasons,
+                )
+            };
+            if r == ERROR_MORE_DATA {
+                infos.resize(needed as usize + 4, RM_PROCESS_INFO::default());
+                continue;
+            }
+            if r == ERROR_SUCCESS {
+                for i in &infos[..(count as usize).min(infos.len())] {
+                    let name = from_wide(&i.strAppName);
+                    if !name.is_empty() && !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    // SAFETY: ends the session started above.
+    unsafe {
+        let _ = RmEndSession(session);
+    }
+    out
+}

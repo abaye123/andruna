@@ -1307,6 +1307,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   small signed helper in the installer itself.
   (installer/andruna.nsi `StopAndruna`, fix/uninstall-cleanup-and-pinch)
 
+- **Held package files: updates wait, they do not go around** - an
+  uninstall goes on when another program (a scanner, an Explorer
+  preview) holds files of the app open without `FILE_SHARE_DELETE`: the
+  held files stay in `app\<package>\` behind a `.removed` marker, removed
+  at the next start or before the next install of the package, and the
+  package name is refused until then. An update cannot move a held file
+  aside or put the new one under its name, so it waits up to 30 s for the
+  program to let go and is then refused (busy, naming the program as the
+  Restart Manager reports it). Proper: code in a versioned directory per
+  install (`app\<package>-<random>\`, the guest's `/data/app` path
+  following it), so an update and a reinstall go into a fresh directory
+  and the old one is removed when it is free; that touches every reader
+  of `app\<package>` in sysd, the launcher and the tests.
+  (crates/andruna-pkg/src/store.rs `uninstall`, `finish_removals`,
+  `wait_for_held`; branch fix/gesher-items)
+
 ## Performance
 
 - **One ANGLE lock for every GL call** - ANGLE is built with

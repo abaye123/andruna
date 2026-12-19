@@ -23,6 +23,45 @@ use std::time::Duration;
 /// `FILE_SHARE_DELETE`), so the rename is tried again.
 const ERROR_SHARING_VIOLATION: i32 = 32;
 
+/// `ERROR_ACCESS_DENIED`: also what a rename of a file another program
+/// holds can report (for example a file already marked for deletion).
+const ERROR_ACCESS_DENIED: i32 = 5;
+
+/// `DELETE` access: what a rename or delete of a file needs.
+const DELETE: u32 = 0x0001_0000;
+
+/// All sharing modes: the probe of [`held`] blocks nobody.
+const SHARE_ALL: u32 = 7;
+
+/// Whether an error of a rename or delete means that another program holds
+/// the file open (without `FILE_SHARE_DELETE`), rather than that it cannot
+/// be done at all.
+pub fn is_held(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED)
+    )
+}
+
+/// The files below `dir` (relative to it) that another program holds open
+/// so that they cannot be renamed or deleted: opening them for `DELETE`
+/// fails with a sharing violation. The probe shares everything, so it
+/// holds up no one.
+pub fn held(dir: &Path) -> Vec<PathBuf> {
+    use std::os::windows::fs::OpenOptionsExt;
+    files(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|rel| {
+            let r = std::fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(SHARE_ALL)
+                .open(dir.join(rel));
+            matches!(r, Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+        })
+        .collect()
+}
+
 /// Backoff for sharing violations: 10, 20, 40, ... ms, about 2.5 s in all.
 const RETRY_DELAYS_MS: [u64; 8] = [10, 20, 40, 80, 160, 320, 640, 1280];
 
@@ -119,6 +158,34 @@ impl Moves {
         Ok(())
     }
 
+    /// Moves every file below `src` that can be moved to the same relative
+    /// path below `dst`, as [`Moves::move_tree`], except that a file another
+    /// program holds ([`is_held`]) stays where it is and the moves go on.
+    /// Returns the files that stayed (relative to `src`); other errors end
+    /// the moves.
+    pub fn move_tree_around_held(&mut self, src: &Path, dst: &Path) -> io::Result<Vec<PathBuf>> {
+        std::fs::create_dir_all(dst)?;
+        let mut stayed = Vec::new();
+        for rel in files(src)? {
+            let from = src.join(&rel);
+            let to = dst.join(&rel);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            match rename_file(&from, &to) {
+                Ok(()) => self.done.push((from, to)),
+                Err(e) if is_held(&e) => stayed.push(rel),
+                Err(e) => {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("{} -> {}: {e}", from.display(), to.display()),
+                    ));
+                }
+            }
+        }
+        Ok(stayed)
+    }
+
     /// Puts every moved file back where it was, last move first. Returns
     /// the number of files that could not be moved back.
     pub fn undo(&mut self) -> usize {
@@ -198,6 +265,33 @@ mod tests {
         assert!(dst.join("a.apk").is_file());
         assert_eq!(m.undo(), 0);
         assert!(src.join("a.apk").is_file() && src.join("b.apk").is_file());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_held_file_stays_and_the_others_move() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tmp("held");
+        let src = d.join("src");
+        let dst = d.join("dst");
+        std::fs::create_dir_all(src.join("lib")).unwrap();
+        std::fs::write(src.join("base.apk"), b"a").unwrap();
+        std::fs::write(src.join("lib").join("x.so"), b"b").unwrap();
+        // As an outside reader (a scanner, a preview) opens it: no
+        // FILE_SHARE_DELETE.
+        let open = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(src.join("base.apk"))
+            .unwrap();
+        assert_eq!(held(&src), [PathBuf::from("base.apk")]);
+        let mut m = Moves::new();
+        let stayed = m.move_tree_around_held(&src, &dst).unwrap();
+        assert_eq!(stayed, [PathBuf::from("base.apk")]);
+        assert!(dst.join("lib").join("x.so").is_file());
+        assert!(src.join("base.apk").is_file());
+        drop(open);
+        assert!(held(&src).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

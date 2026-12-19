@@ -29,7 +29,7 @@ pub fn installed(app_dir: &Path) -> io::Result<Vec<String>> {
             continue;
         }
         if let Some(name) = entry.file_name().to_str()
-            && is_valid_package_name(name)
+            && is_installed(app_dir, name)
         {
             out.push(name.to_string());
         }
@@ -40,7 +40,14 @@ pub fn installed(app_dir: &Path) -> io::Result<Vec<String>> {
 
 /// Whether `package` (already validated) is installed.
 pub fn is_installed(app_dir: &Path, package: &str) -> bool {
-    is_valid_package_name(package) && app_dir.join(package).is_dir()
+    // An uninstalled package whose files another program still held
+    // leaves its directory, marked, until they can go.
+    is_valid_package_name(package)
+        && app_dir.join(package).is_dir()
+        && !app_dir
+            .join(package)
+            .join(andruna_pkg::store::REMOVED_MARKER)
+            .exists()
 }
 
 #[cfg(test)]
@@ -63,6 +70,20 @@ mod tests {
         assert!(is_installed(&dir, "com.example.a"));
         assert!(!is_installed(&dir, "com.example.file"));
         assert!(!is_installed(&dir, "com.example.missing"));
+        // An uninstall another program held up is not installed.
+        fs::create_dir_all(dir.join("com.example.removed")).unwrap();
+        fs::write(
+            dir.join("com.example.removed")
+                .join(andruna_pkg::store::REMOVED_MARKER),
+            b"",
+        )
+        .unwrap();
+        assert!(!is_installed(&dir, "com.example.removed"));
+        assert!(
+            !installed(&dir)
+                .unwrap()
+                .contains(&"com.example.removed".to_string())
+        );
         assert!(!is_installed(&dir, ".."));
         fs::remove_dir_all(&dir).unwrap();
     }

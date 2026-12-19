@@ -219,7 +219,10 @@ pub fn install_observed(
                 code = e.code.as_str(),
                 reason = e.message
             );
-            if e.code == Code::Io && e.message.contains("is the app running") {
+            if e.code == Code::Io
+                && (e.message.contains("is the app running")
+                    || e.message.contains(andruna_pkg::store::HELD_FILES))
+            {
                 return Response::error(ErrorCode::Busy, e.to_string());
             }
             refuse(e)
@@ -277,6 +280,13 @@ pub fn uninstall_with(
                 keep_data = keep_data,
                 ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
             );
+            if store.app_dir(package).exists() {
+                warn!(
+                    "uninstall_code_left",
+                    package = package,
+                    detail = "another program holds some of its files; removed later"
+                );
+            }
             // Android revokes an uninstalled app's URI grants, and drops
             // what the system services held for it.
             supervisor.documents().forget_package(package);
