@@ -509,7 +509,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Call(Call::Nfc {
                 caller: c.clone(),
                 // andruna-nfc's Poll request.
-                request: vec![2, 1],
+                request: vec![2, 1, 0],
             }),
         ),
         (

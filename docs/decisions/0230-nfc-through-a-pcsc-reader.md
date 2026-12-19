@@ -36,6 +36,9 @@ answered null and `android.hardware.nfc` was not declared.
   card found while that app has no focus waits for it. Only the app that
   got the `Tag` may talk to the card. sysd looks for cards only while an
   app asked for them. `android.permission.NFC` is enforced as on Android.
+  Starting or ending reader mode finds a card that stayed on the reader
+  again, as a new tag; a foreground dispatch does not, since its intent
+  pauses and resumes the app, which ends and starts the dispatch.
 - **Cards.** The UID is PC/SC's `FF CA 00 00 00`, the ATS
   `FF CA 01 00 00`. A card with an ATS is type A (`IsoDep`, `NfcA`, its
   historical bytes); an ATR with the 8 bytes of an ATQB is type B

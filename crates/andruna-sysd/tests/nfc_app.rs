@@ -290,6 +290,12 @@ fn an_app_reads_a_card_on_the_pcs_reader() {
                 "intent android.nfc.action.TECH_DISCOVERED id=08112233"
             );
             assert_eq!(find(&seen, "dispatched "), "dispatched select 6f009000");
+            // The intent paused and resumed the app, which asked for cards
+            // again: the card that stayed does not come again.
+            std::thread::sleep(Duration::from_secs(1));
+            let seen = run.wait("done", 1);
+            let intents = seen.iter().filter(|e| e.starts_with("intent ")).count();
+            assert_eq!(intents, 1, "{seen:?}");
         } else {
             let seen = run.wait("done", 120);
             assert_eq!(find(&seen, "features "), "features nfc=false hce=false");

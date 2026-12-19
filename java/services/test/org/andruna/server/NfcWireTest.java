@@ -37,7 +37,7 @@ public final class NfcWireTest {
             }
         }
         check(Arrays.equals(g.get("request.info"), NfcWire.info()), "request.info");
-        check(Arrays.equals(g.get("request.poll"), NfcWire.poll(true)), "request.poll");
+        check(Arrays.equals(g.get("request.poll"), NfcWire.poll(true, false)), "request.poll");
         check(Arrays.equals(g.get("request.transceive"), NfcWire.transceive(7, 1000,
                 hex.parseHex("00a4040002f00100"))), "request.transceive");
         check(Arrays.equals(g.get("request.reset"), NfcWire.reset(7)), "request.reset");

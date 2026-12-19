@@ -1,5 +1,5 @@
 request.info 01
-request.poll 0201
+request.poll 020100
 request.transceive 0307000000e80300000800000000a4040002f00100
 request.reset 0407000000
 request.present 0507000000

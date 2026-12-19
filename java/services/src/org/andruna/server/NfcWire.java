@@ -134,8 +134,9 @@ public final class NfcWire {
         return new Writer().u8(OP_INFO).toByteArray();
     }
 
-    public static byte[] poll(boolean on) {
-        return new Writer().u8(OP_POLL).u8(on ? 1 : 0).toByteArray();
+    /** {@code again}: a card still there is announced again, as a new tag. */
+    public static byte[] poll(boolean on, boolean again) {
+        return new Writer().u8(OP_POLL).u8(on ? 1 : 0).u8(again ? 1 : 0).toByteArray();
     }
 
     public static byte[] transceive(int tag, int timeoutMs, byte[] data) {

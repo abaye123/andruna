@@ -20,8 +20,10 @@ pub enum Request {
     /// the first one starts watching them.
     Info,
     /// Looks for cards: [`Event::Tag`] for the card on a reader now, and
-    /// for every one put on it after. Off: no more.
-    Poll { on: bool },
+    /// for every one put on it after. Off: no more. A card announced
+    /// before and still there stays the tag it was, unless `again`: then
+    /// it is connected anew and announced as a new tag.
+    Poll { on: bool, again: bool },
     /// Sends a command to a card ([`Response::Data`]).
     Transceive {
         tag: u32,
@@ -148,7 +150,7 @@ impl Request {
         let mut w = W::default();
         match self {
             Self::Info => w.u8(OP_INFO),
-            Self::Poll { on } => w.u8(OP_POLL).u8(u8::from(*on)),
+            Self::Poll { on, again } => w.u8(OP_POLL).u8(u8::from(*on)).u8(u8::from(*again)),
             Self::Transceive {
                 tag,
                 timeout_ms,
@@ -164,7 +166,10 @@ impl Request {
         let mut r = R(b);
         let req = match r.u8()? {
             OP_INFO => Self::Info,
-            OP_POLL => Self::Poll { on: r.flag()? },
+            OP_POLL => Self::Poll {
+                on: r.flag()?,
+                again: r.flag()?,
+            },
             OP_TRANSCEIVE => Self::Transceive {
                 tag: r.u32()?,
                 timeout_ms: r.u32()?,
@@ -248,7 +253,14 @@ impl Event {
 pub fn golden() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("request.info", Request::Info.encode()),
-        ("request.poll", Request::Poll { on: true }.encode()),
+        (
+            "request.poll",
+            Request::Poll {
+                on: true,
+                again: false,
+            }
+            .encode(),
+        ),
         (
             "request.transceive",
             Request::Transceive {
@@ -328,7 +340,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(Request::decode(&[OP_POLL, 2]), Err(Malformed));
+        assert_eq!(Request::decode(&[OP_POLL, 2, 0]), Err(Malformed));
         assert_eq!(Request::decode(&[OP_INFO, 0]), Err(Malformed));
     }
 }

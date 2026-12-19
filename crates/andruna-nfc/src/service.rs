@@ -140,7 +140,7 @@ impl Service {
                 self.watch();
                 Response::Readers(contactless(&self.state().readers))
             }
-            Request::Poll { on } => {
+            Request::Poll { on, again } => {
                 self.watch();
                 {
                     let mut s = self.state();
@@ -148,9 +148,9 @@ impl Service {
                     if !on {
                         return Response::Status(0);
                     }
-                    // A new poll finds the card on the reader again, as a
-                    // phone does: it is a new tag.
-                    s.tags.clear();
+                    if again {
+                        s.tags.clear();
+                    }
                 }
                 self.find();
                 Response::Status(0)

@@ -177,7 +177,10 @@ fn a_card_is_found_answers_and_is_lost() {
     run.bench.put();
     assert!(run.events.recv_timeout(Duration::from_millis(300)).is_err());
     // Polling finds the card already there.
-    let on = Request::Poll { on: true };
+    let on = Request::Poll {
+        on: true,
+        again: false,
+    };
     assert_eq!(run.ask(OP_POLL, &on), Response::Status(0));
     let Event::Tag(t) = run.event() else {
         panic!("no tag");
@@ -207,19 +210,47 @@ fn a_card_is_found_answers_and_is_lost() {
     assert_eq!(run.send(t.tag, 1000, &SELECT), Response::Status(ENODEV));
     assert_eq!(run.ask(OP_PRESENT, &present), Response::Status(ENODEV));
 
-    // The next card is a new tag, and a new poll finds it again.
+    // The next card is a new tag.
     run.bench.put();
     let second = run.tag();
     assert_ne!(second, t.tag);
+    // Stopping and starting the poll leaves it as it is.
+    run.ask(
+        OP_POLL,
+        &Request::Poll {
+            on: false,
+            again: false,
+        },
+    );
     run.ask(OP_POLL, &on);
+    assert!(run.events.recv_timeout(Duration::from_millis(300)).is_err());
+    assert_eq!(
+        run.send(second, 1000, &SELECT),
+        Response::Data(vec![0x6f, 0, 0x90, 0])
+    );
+    // Polling again finds it as a new tag; the old one is no more.
+    run.ask(
+        OP_POLL,
+        &Request::Poll {
+            on: true,
+            again: true,
+        },
+    );
     assert_ne!(run.tag(), second);
+    assert_eq!(run.send(second, 1000, &SELECT), Response::Status(ENODEV));
     run.service.reset();
 }
 
 #[test]
 fn a_card_lost_during_a_command() {
     let run = Run::new(vec![reader(PICC, true)]);
-    run.ask(OP_POLL, &Request::Poll { on: true });
+    run.ask(
+        OP_POLL,
+        &Request::Poll {
+            on: true,
+            again: false,
+        },
+    );
     run.bench.put();
     let tag = run.tag();
     // The command says so, whether or not the watcher saw it yet.
@@ -231,7 +262,13 @@ fn a_card_lost_during_a_command() {
 #[test]
 fn a_slow_command_times_out_and_the_card_is_reset() {
     let run = Run::new(vec![reader(PICC, true)]);
-    run.ask(OP_POLL, &Request::Poll { on: true });
+    run.ask(
+        OP_POLL,
+        &Request::Poll {
+            on: true,
+            again: false,
+        },
+    );
     run.bench.put();
     let tag = run.tag();
     let t = Instant::now();

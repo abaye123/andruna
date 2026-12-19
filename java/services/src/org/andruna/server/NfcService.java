@@ -278,18 +278,36 @@ public final class NfcService extends UnsupportedINfcAdapter {
         poll(next);
     }
 
-    /** Looks for cards for {@code target}, or stops for null. */
+    /**
+     * Looks for cards for {@code target}, or stops for null.
+     *
+     * <p>As on a phone, starting or ending reader mode finds a card that is
+     * still there again, as a new tag, and a foreground dispatch does not:
+     * the dispatch itself pauses and resumes the app, which ends and starts
+     * its foreground dispatch, and would get the same card forever.
+     */
     private void poll(Ask target) {
+        boolean again = false;
+        Card waiting = null;
         synchronized (mLock) {
             mTarget = target;
-            // A new poll finds the card again, as a new tag.
-            if (target != null && mCard != null) {
-                mCard.lost = true;
+            if (target != null && mCard != null && !mCard.lost) {
+                again = target.callback != null
+                        || mCard.owner != null && mCard.owner.callback != null;
+                if (again) {
+                    mCard.lost = true;
+                } else if (mCard.owner == null) {
+                    waiting = mCard;
+                }
             }
         }
-        NfcWire.Response r = ask(target, NfcWire.OP_POLL, NfcWire.poll(target != null), 0);
+        NfcWire.Response r = ask(target, NfcWire.OP_POLL,
+                NfcWire.poll(target != null, again), 0);
         if (r.status != 0) {
             Slog.w(TAG, "polling failed: " + r.status);
+        }
+        if (waiting != null) {
+            deliver(waiting);
         }
     }
 
