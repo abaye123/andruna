@@ -1240,16 +1240,15 @@ impl ToApp {
             }),
             kind::FOCUS => Self::Focus,
             kind::PASS_FOREGROUND => Self::PassForeground { pid: r.u32()? },
-            kind::JOYSTICK => Self::Joystick(match r.u8()? {
-                0 => None,
-                _ => Some(Joystick {
+            kind::JOYSTICK => Self::Joystick(r.opt(|r| {
+                Ok(Joystick {
                     anchor_x: r.f32()?,
                     anchor_y: r.f32()?,
                     radius: r.f32()?,
                     wasd: r.bool()?,
                     menu_text: r.str()?,
-                }),
-            }),
+                })
+            })?),
             kind::DRIVE => Self::Drive {
                 id: r.u32()?,
                 step: read_step(&mut r)?,
