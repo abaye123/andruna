@@ -110,17 +110,24 @@ fn open(id: u32, w: u32, h: u32) -> u64 {
     handle
 }
 
+/// A host function of a handle (`camera_start`, `_stop`, `_picture`,
+/// `_close`), which succeeds.
+macro_rules! call {
+    ($f:ident, $handle:expr) => {{
+        let h: u64 = $handle;
+        // SAFETY: a handle of this test.
+        let r = unsafe { andruna_media::camera_host::$f(h) };
+        assert_eq!(r, 0, stringify!($f));
+    }};
+}
+
 /// Starts the camera and returns the bytes of its third frame (the first
 /// may have been sent before the last stop, as the legacy API's picture
 /// also lets frames pass), then stops it.
 fn frame(handle: u64) -> Vec<u8> {
     let mut buf = vec![0u8; 8 << 20];
     let mut info = CameraFrame::default();
-    // SAFETY: a handle of this test.
-    assert_eq!(
-        unsafe { andruna_media::camera_host::camera_start(handle) },
-        0
-    );
+    call!(camera_start, handle);
     let mut r = 0;
     for _ in 0..3 {
         // SAFETY: a handle of this test, a buffer of its length and a
@@ -136,22 +143,14 @@ fn frame(handle: u64) -> Vec<u8> {
         };
         assert!(r > 0, "frame: {r}");
     }
-    // SAFETY: a handle of this test.
-    assert_eq!(
-        unsafe { andruna_media::camera_host::camera_stop(handle) },
-        0
-    );
+    call!(camera_stop, handle);
     buf.truncate(r as usize);
     buf
 }
 
 /// `takePicture` on `handle`: announced, then the next frame.
 fn picture(handle: u64) -> Vec<u8> {
-    // SAFETY: a handle of this test.
-    assert_eq!(
-        unsafe { andruna_media::camera_host::camera_picture(handle) },
-        0
-    );
+    call!(camera_picture, handle);
     frame(handle)
 }
 
@@ -212,17 +211,9 @@ fn each_picture_after_the_first_asks_for_an_image() {
 
     // A picture at another size, on a stream of its own opened after the
     // preview's closed (as takePicture does): asks too.
-    // SAFETY: a handle of this test.
-    assert_eq!(
-        unsafe { andruna_media::camera_host::camera_close(handle) },
-        0
-    );
+    call!(camera_close, handle);
     let shot = open(cam, 1280, 720);
-    // SAFETY: a handle of this test.
-    assert_eq!(
-        unsafe { andruna_media::camera_host::camera_picture(shot) },
-        0
-    );
+    call!(camera_picture, shot);
     assert_eq!(picked(), 3);
     let bytes = frame(shot);
     assert!(
@@ -232,6 +223,5 @@ fn each_picture_after_the_first_asks_for_an_image() {
     // Cancelled at the next: the picture is the previous image.
     assert!(picture(shot) == letterbox_nv12(&images[2], 1280, 720));
     assert_eq!(picked(), 4);
-    // SAFETY: a handle of this test.
-    assert_eq!(unsafe { andruna_media::camera_host::camera_close(shot) }, 0);
+    call!(camera_close, shot);
 }
