@@ -630,6 +630,10 @@ fn golden_permission_payloads() {
             settings: vec![
                 setting("android.permission-group.CAMERA", PermissionState::Once),
                 setting("android.permission-group.LOCATION", PermissionState::Off),
+                setting(
+                    "android.permission-group.CONTACTS",
+                    PermissionState::OnButOffInWindows,
+                ),
                 setting(overlay, PermissionState::On),
             ],
         },

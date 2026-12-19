@@ -648,6 +648,7 @@ mod windows {
     use windows::Foundation::TimeSpan;
 
     use super::{NoPosition, Position, Source};
+    use crate::winrt::{apartment, join_within};
     use andruna_ipc::broker::fix_source;
 
     /// `GUID_DEVINTERFACE_GNSS`: the device interface of GNSS drivers.
@@ -659,42 +660,10 @@ mod windows {
 
     pub struct WindowsSource;
 
-    /// Joins the Windows Runtime's multithreaded apartment on this
-    /// thread (sysd's broker threads are plain threads).
-    fn apartment() {
-        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-        // SAFETY: initializes COM for this thread; a thread that already
-        // joined an apartment gets an error, which is fine.
-        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-    }
-
     /// How long a Windows location call may take before it is given up.
     /// Windows can leave an operation pending forever (no location
     /// service, a consent prompt nobody sees), and sysd must not hang.
     const CALL_LIMIT: Duration = Duration::from_secs(10);
-
-    /// Waits for `op` up to `limit`; on timeout cancels it and fails with
-    /// `ERROR_TIMEOUT`, instead of `join`, which can wait forever.
-    fn join_within<T: windows::core::RuntimeType + 'static>(
-        op: windows_future::IAsyncOperation<T>,
-        limit: Duration,
-    ) -> windows::core::Result<T> {
-        use windows_future::AsyncStatus;
-        let deadline = std::time::Instant::now() + limit;
-        loop {
-            match op.Status()? {
-                AsyncStatus::Started => {}
-                _ => return op.GetResults(),
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = op.Cancel();
-                return Err(windows::core::Error::from_hresult(
-                    windows::Win32::Foundation::ERROR_TIMEOUT.to_hresult(),
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
 
     fn span(d: Duration) -> TimeSpan {
         TimeSpan {

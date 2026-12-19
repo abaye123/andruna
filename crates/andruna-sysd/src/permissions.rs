@@ -51,7 +51,7 @@ pub const DIALOG_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// What the dialog of a permission group says about the PC's position,
 /// for (package, group): [`WindowsLocation::Unknown`] for every group but
-/// location.
+/// location and, when Windows turns them off, contacts (ADR 0231).
 pub type Note<'a> = &'a dyn Fn(&str, &str) -> WindowsLocation;
 
 /// The [`Note`] of a sysd without location: nothing to say.

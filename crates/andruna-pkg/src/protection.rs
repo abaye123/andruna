@@ -363,7 +363,7 @@ mod tests {
     fn platform_permissions_follow_the_platforms_levels() {
         let names = [
             "android.permission.INTERNET",
-            "android.permission.READ_CONTACTS",
+            "android.permission.READ_CALENDAR",
             "android.permission.SCHEDULE_EXACT_ALARM",
             "android.permission.SYSTEM_ALERT_WINDOW",
             "android.permission.WRITE_SETTINGS",

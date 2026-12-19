@@ -125,8 +125,8 @@ within five minutes. If Windows Hello is not set up, choosing is enough.
 - **Permission requests.** When an app asks to use the microphone or your
   location, Andruna asks you in its own window: "While using the app",
   "Only this time" or "Don't allow" (for location also approximate or
-  precise); for nearby devices "Allow" or "Don't allow". Other permissions
-  are granted at install. When Windows does not know where the PC is, the
+  precise); for nearby devices and your contacts "Allow" or "Don't allow".
+  Other permissions are granted at install. When Windows does not know where the PC is, the
   location window offers **Choose a location**: a city from an offline
   list, or a point on a detailed map (downloaded from OpenStreetMap while
   it is open), for that app only or for all apps. A place for one app

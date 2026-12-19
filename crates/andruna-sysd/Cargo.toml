@@ -68,8 +68,12 @@ windows-core = "0.62"
 [dependencies.windows]
 version = "0.62"
 features = [
+    # Windows' contacts, and whether it lets apps have them (ADR 0231).
+    "ApplicationModel_Contacts",
+    "Security_Authorization_AppCapabilityAccess",
     "Devices_Geolocation",
     "Foundation",
+    "Foundation_Collections",
     "Media",
     "Storage_Streams",
     "Security_Credentials",

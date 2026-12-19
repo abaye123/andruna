@@ -191,6 +191,8 @@ pub struct Supervisor {
     startup: Startup,
     /// Windows' location and the manual locations (ADR 0136).
     location: Arc<crate::location::LocationService>,
+    /// Windows' contacts (ADR 0231).
+    contacts: Arc<crate::contacts::ContactsService>,
     defaults: crate::chooser::Defaults,
     /// Overrides whether app processes start in a job of their package
     /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
@@ -404,6 +406,7 @@ impl Supervisor {
             network_source: Mutex::new(None),
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
+            contacts: Arc::new(crate::contacts::ContactsService::windows()),
             defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
@@ -2082,6 +2085,22 @@ impl Supervisor {
                         )
                     })
                 })
+                .with_contacts(
+                    {
+                        let me = Arc::downgrade(self);
+                        Box::new(move |caller, request| match me.upgrade() {
+                            Some(s) => s.contacts_call(caller, request),
+                            None => andruna_ipc::broker::Reply::error(
+                                andruna_ipc::broker::ErrorCode::Io,
+                                "sysd is stopping",
+                            ),
+                        })
+                    },
+                    {
+                        let contacts = self.contacts.clone();
+                        Box::new(move |sink| contacts.set_change_sink(sink))
+                    },
+                )
                 .with_location_changes({
                     let location = self.location.clone();
                     Box::new(move |sink| location.set_change_sink(sink))
@@ -2113,10 +2132,45 @@ impl Supervisor {
         &self.location
     }
 
-    /// What the location dialog says about the PC's position for
-    /// `package`: nothing for other groups, nor when a location was
-    /// chosen by hand for the app.
-    fn location_note(&self, package: &str, group: &str) -> andruna_ipc::WindowsLocation {
+    /// Windows' contacts (ADR 0231).
+    pub fn contacts(&self) -> &Arc<crate::contacts::ContactsService> {
+        &self.contacts
+    }
+
+    /// The contacts provider's call for `caller` (ADR 0231): only an app
+    /// that holds `READ_CONTACTS` is answered (one below API 23 is asked
+    /// about here, at its first use, as for the microphone, ADR 0134).
+    fn contacts_call(
+        &self,
+        caller: &andruna_ipc::broker::Caller,
+        request: &andruna_ipc::contacts::Request,
+    ) -> andruna_ipc::broker::Reply {
+        use andruna_ipc::broker::{ErrorCode, Reply};
+        if !self.may_use(&caller.package, andruna_pkg::permissions::READ_CONTACTS) {
+            return Reply::error(
+                ErrorCode::Denied,
+                format!("{} does not hold READ_CONTACTS", caller.package),
+            );
+        }
+        let r = self.contacts.answer(request);
+        if let andruna_ipc::contacts::Response::Contacts { contacts, .. } = &r {
+            info!(
+                "contacts_served",
+                package = caller.package,
+                count = contacts.len()
+            );
+        }
+        Reply::Contacts(r.encode())
+    }
+
+    /// What a permission dialog says about Windows: for the contacts, that
+    /// Windows' privacy settings turn them off (ADR 0231); for location,
+    /// about the PC's position, unless a location was chosen by hand for
+    /// the app; nothing for other groups.
+    fn windows_note(&self, package: &str, group: &str) -> andruna_ipc::WindowsLocation {
+        if group == andruna_pkg::permissions::CONTACTS_GROUP && !self.contacts.enabled() {
+            return andruna_ipc::WindowsLocation::Off;
+        }
         if group != andruna_pkg::permissions::LOCATION_GROUP
             || self.location.manual_for(package).is_some()
         {
@@ -2266,7 +2320,7 @@ impl Supervisor {
     /// what needs asking, stores the answers and tells the system server
     /// the package's new permissions.
     pub fn request_permissions(&self, package: &str, asked: &[String]) -> Vec<bool> {
-        let note = |package: &str, group: &str| self.location_note(package, group);
+        let note = |package: &str, group: &str| self.windows_note(package, group);
         let r = crate::permissions::request(
             &*self.store,
             &self.dialogs,
@@ -2293,6 +2347,18 @@ impl Supervisor {
             .runtime(package)
             .map(|i| crate::permissions::settings(&i))
             .unwrap_or_default()
+            .into_iter()
+            .map(|mut s| {
+                // Allowed here, but Windows gives apps no contacts.
+                if s.name == andruna_pkg::permissions::CONTACTS_GROUP
+                    && s.state != andruna_ipc::PermissionState::Off
+                    && !self.contacts.enabled()
+                {
+                    s.state = andruna_ipc::PermissionState::OnButOffInWindows;
+                }
+                s
+            })
+            .collect()
     }
 
     /// The user allows `name` (a permission group or a special app access)
@@ -2320,7 +2386,7 @@ impl Supervisor {
     /// Whether `package` may use what permission `name` guards, for a use
     /// sysd brokers (the microphone, ADR 0134).
     pub fn may_use(&self, package: &str, name: &str) -> bool {
-        let note = |package: &str, group: &str| self.location_note(package, group);
+        let note = |package: &str, group: &str| self.windows_note(package, group);
         let u = crate::permissions::may_use(
             &*self.store,
             &self.dialogs,

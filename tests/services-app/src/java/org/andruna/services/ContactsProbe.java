@@ -11,8 +11,9 @@ import java.util.ArrayList;
 
 /**
  * The contacts provider (ADR 0231), as apps that look up a phone number
- * or offer their own contact picker use it. The app requests READ_CONTACTS
- * and not WRITE_CONTACTS.
+ * or offer their own contact picker use it, without the permission: the app
+ * requests READ_CONTACTS, which it does not hold until the user allows it,
+ * and not WRITE_CONTACTS. What an allowed app gets is tests/contacts-app's.
  */
 final class ContactsProbe {
     private final MainActivity mActivity;

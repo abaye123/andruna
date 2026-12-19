@@ -8,9 +8,10 @@ import java.util.Set;
 
 /**
  * The addresses of the contacts provider (ADR 0231) and what each one
- * answers: the table it names, that table's columns and its MIME type.
- * Andruna keeps no contacts, so every table is empty; the columns are
- * those of the ContactsContract (and legacy Contacts) column interfaces
+ * answers: the table it names, that table's columns and its MIME type. The
+ * rows are {@link ContactsBook}'s, Windows' contacts; a table Windows has
+ * nothing for (groups, the profile, the API before Android 2.0) is empty.
+ * The columns are those of the ContactsContract (and legacy Contacts) column interfaces
  * the table's documentation names, so that an app's
  * {@code getColumnIndexOrThrow} finds what it looks for.
  *
@@ -69,7 +70,7 @@ final class ContactsTables {
             "raw_contact_is_read_only", "raw_contact_is_user_profile", "metadata_dirty"};
     private static final String[] SYNC = {"account_name", "account_type", "sourceid",
             "version", "dirty", "sync1", "sync2", "sync3", "sync4"};
-    private static final String[] DATA = {"res_package", "mimetype", "hash_id",
+    static final String[] DATA = {"res_package", "mimetype", "hash_id",
             "raw_contact_id", "is_primary", "is_super_primary", "is_read_only", "data_version",
             "data1", "data2", "data3", "data4", "data5", "data6", "data7", "data8", "data9",
             "data10", "data11", "data12", "data13", "data14", "data15", "data_sync1",
@@ -126,6 +127,8 @@ final class ContactsTables {
             "authority", "accountType", "accountName", "exportSupport", "shortcutSupport",
             "photoSupport"};
     static final String[] PROVIDER_STATUS = {"status", "database_creation_timestamp"};
+    /** ContactsContract.ProviderStatus.STATUS_NORMAL: there are contacts. */
+    static final int STATUS_NORMAL = 0;
     /** ContactsContract.ProviderStatus.STATUS_EMPTY: no accounts and no contacts. */
     static final int STATUS_EMPTY = 2;
 
@@ -378,15 +381,15 @@ final class ContactsTables {
     }
 
     /**
-     * The one row of {@code provider_status} in {@code columns}: the
-     * status {@link #STATUS_EMPTY}; the creation time of the database is
+     * The one row of {@code provider_status} in {@code columns}, with
+     * {@code status}; the creation time of the database is
      * not known (null), and every other column asked for is null.
      */
-    static Object[] providerStatusRow(String[] columns) {
+    static Object[] providerStatusRow(String[] columns, int status) {
         Object[] row = new Object[columns.length];
         for (int i = 0; i < columns.length; i++) {
             if (columns[i].equals("status")) {
-                row[i] = STATUS_EMPTY;
+                row[i] = status;
             }
         }
         return row;

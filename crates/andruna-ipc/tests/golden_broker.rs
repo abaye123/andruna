@@ -12,6 +12,7 @@ use andruna_ipc::broker::{
     LocationMode, Message, Notice, PickAction, Reply, Secret, decode_single, doc_flags, fix_source,
     hello, passkey,
 };
+use andruna_ipc::contacts;
 use andruna_ipc::passwords;
 
 const PATH: &str = "tests/golden/v1-broker.txt";
@@ -676,6 +677,24 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             "notice.passwords_changed",
             0,
             Message::Notice(Notice::PasswordsChanged),
+        ),
+        (
+            "call.contacts",
+            62,
+            Message::Call(Call::Contacts {
+                caller: c.clone(),
+                request: contacts::Request::List { known: 7 }.encode(),
+            }),
+        ),
+        (
+            "reply.contacts",
+            62,
+            Message::Reply(Reply::Contacts(contacts::Response::Unchanged.encode())),
+        ),
+        (
+            "notice.contacts_changed",
+            0,
+            Message::Notice(Notice::ContactsChanged),
         ),
         (
             "notice.clip_changed",

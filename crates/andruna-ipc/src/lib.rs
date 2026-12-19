@@ -8,6 +8,8 @@
 //! - [`proto`]: versioned, length-prefixed messages and their encoding.
 //! - [`account`]: the account manager's requests on the broker channel
 //!   (ADR 0181).
+//! - [`contacts`]: the contacts provider's requests on the broker channel
+//!   (ADR 0231).
 //! - [`host`]: the channel between sysd and an app host process
 //!   (inherited anonymous pipes).
 //! - [`pipe`]: endpoint names, the pipe's security descriptor, the server
@@ -20,6 +22,7 @@
 
 pub mod account;
 pub mod broker;
+pub mod contacts;
 pub mod drive;
 pub mod host;
 pub mod passwords;

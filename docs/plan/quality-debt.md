@@ -653,12 +653,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   missing encoders in the process, video through the camera broker.
   (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
 - **Runtime permissions only for some groups** - `RUNTIME` lists the
-  microphone, the camera, nearby devices and location; the other dangerous
+  microphone, the camera, nearby devices, location and contacts; the other dangerous
   permissions an app requests are still granted at install, so the
   manager's app page has no switch for them; permission change listeners are
   not called. An app below API 23 holds its permissions from install and has
   a switch only for what it was asked about at its first use. Proper:
-  contacts and the rest as their brokers come, and their switches.
+  the rest as their brokers come, and their switches.
   (ADR 0134, ADR 0135, ADR 0203)
 - **No game controllers** - connected controllers do not reach apps:
   there is no gamepad input, so `android.hardware.gamepad` is not
@@ -1830,6 +1830,34 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Contacts provider (ADR 0231)
 
+- **Contacts are read only** - an insert, update or delete by an app with
+  WRITE_CONTACTS changes nothing and says so. Proper: a contact list of
+  Andruna's own in Windows' store (`ContactList`), which apps write to, after
+  the maintainer decides it. (ContactsProvider.java,
+  crates/andruna-sysd/src/contacts.rs)
+- **Empty tables** - groups, the user's profile, frequent contacts, settings,
+  vCards and the whole API before Android 2.0 (authority `contacts`) have no
+  rows although there are contacts. Proper: views of the same rows for the
+  legacy API, vCards made from them, the profile from Windows' own "me"
+  contact. (ContactsProvider.java `rowsOf`)
+- **Windows' store from a program without a package** - it works, but
+  Windows' documentation does not promise it. Whether its change event
+  always comes is not known either, so the store is read again when the
+  last read is 30 seconds old; a change nobody reported reaches observers
+  only with the next query. Proper: a source Windows documents for desktop
+  programs, when there is one. (crates/andruna-sysd/src/contacts.rs)
+- **All contacts are sent at each change** - the whole list, not what
+  changed, and the tables are made again. Proper: Windows' change tracker.
+  (crates/andruna-sysd/src/contacts.rs, ContactsProvider.java `refresh`)
+- **A photo opened with `openFileDescriptor`** - the app gets shared memory,
+  whose size it sees rounded up to pages (zeros after the picture); as a
+  stream or an asset descriptor its length is exact. Proper: the exact size
+  of a shared memory object passed over binder. (ContactsProvider.java
+  `file`, crates/andruna-lx/src/shm.rs)
+- **Photos in a query** - `data15` of at most 100 photos of 256 KB or less
+  is filled per query; opening a photo's address always works. Proper: a
+  cursor window that reads them as rows are read. (ContactsProvider.java
+  `loadPhotos`)
 - **Column sets from ContactsContract's interfaces** - each table's
   columns are those its documentation names, not the provider's own
   projection maps, and a requested column the provider does not know is

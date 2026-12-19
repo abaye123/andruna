@@ -148,6 +148,15 @@ public final class BrokerCodec {
     /** The user switched saved passwords on or off. */
     public static final int PASSWORDS_CHANGED = 0x03C5;
     /**
+     * A read of Windows' contacts for the caller (ADR 0231): {@link Message#data}
+     * is an andruna_ipc::contacts request; CONTACTS_REPLY.
+     */
+    public static final int CONTACTS = 0x037F;
+    /** An andruna_ipc::contacts response in {@link Message#data}. */
+    public static final int CONTACTS_REPLY = 0x039F;
+    /** Windows' contacts changed, or were turned on or off there. */
+    public static final int CONTACTS_CHANGED = 0x03C6;
+    /**
      * A file of the caller's install session (ADR 0211): {@link Message#request} the
      * session, {@link Message#name} the file's name; HANDLE, open for writing.
      */
@@ -571,9 +580,11 @@ public final class BrokerCodec {
             case PASSKEY_REPLY -> w.str(m.errorMessage).str(m.name);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
-                    PASSWORDS_REPLY, NSD_REPLY, NSD_EVENT -> w.bytes(m.data);
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, NSD -> w.caller(m.caller).bytes(m.data);
-            case ACCOUNTS_CHANGED, PASSWORDS_CHANGED -> { }
+                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT ->
+                    w.bytes(m.data);
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD ->
+                    w.caller(m.caller).bytes(m.data);
+            case ACCOUNTS_CHANGED, PASSWORDS_CHANGED, CONTACTS_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
             case INSTALL_WRITE -> w.caller(m.caller).u32(m.request).str(m.name);
             case INSTALL_COMMIT -> w.caller(m.caller).u32(m.request).bool(m.flag);
@@ -877,12 +888,13 @@ public final class BrokerCodec {
                 m.data = r.bytes();
             }
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
-                    PASSWORDS_REPLY, NSD_REPLY, NSD_EVENT -> m.data = r.bytes();
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, NSD -> {
+                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT ->
+                    m.data = r.bytes();
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD -> {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
-            case ACCOUNTS_CHANGED, PASSWORDS_CHANGED -> { }
+            case ACCOUNTS_CHANGED, PASSWORDS_CHANGED, CONTACTS_CHANGED -> { }
             case PERM_REQUEST -> {
                 m.caller = r.caller();
                 m.permissions = r.strs();

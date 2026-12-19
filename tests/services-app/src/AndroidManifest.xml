@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_LOCATION_EXTRA_COMMANDS" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
-    <!-- The contacts provider (ADR 0231): reading only, so writes are refused. -->
+    <!-- The contacts provider (ADR 0231): requested and never allowed, so it refuses. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- Browsers and Custom Tabs services, as apps targeting API 30+ declare them. -->
     <queries>

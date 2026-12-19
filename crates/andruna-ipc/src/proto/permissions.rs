@@ -27,6 +27,9 @@ pub enum PermissionState {
     On,
     /// Allowed until the app's process ends.
     Once,
+    /// Allowed, but Windows' own privacy settings keep it from apps (the
+    /// contacts, ADR 0231): the app gets nothing until they change.
+    OnButOffInWindows,
     /// A value this version does not know.
     Other(u8),
 }
@@ -37,6 +40,7 @@ impl PermissionState {
             Self::Off => 0,
             Self::On => 1,
             Self::Once => 2,
+            Self::OnButOffInWindows => 3,
             Self::Other(v) => v,
         }
     }
@@ -46,6 +50,7 @@ impl PermissionState {
             0 => Self::Off,
             1 => Self::On,
             2 => Self::Once,
+            3 => Self::OnButOffInWindows,
             v => Self::Other(v),
         }
     }

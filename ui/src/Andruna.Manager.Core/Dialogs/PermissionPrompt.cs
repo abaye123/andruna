@@ -15,7 +15,8 @@ public sealed record PromptButton(string Text, ushort Choice);
 /// "Don't allow". No answer is the default: Enter does not grant.
 /// For location, when Windows has no position (or only a rough one, or
 /// location is off), <see cref="LocationNote"/> says so and the dialog offers
-/// to choose a location by hand (ADR 0136).
+/// to choose a location by hand (ADR 0136). For contacts, when Windows'
+/// privacy settings turn them off, <see cref="WindowsNote"/> says so (ADR 0231).
 /// A special app access (all files, ADR 0146; drawing over other apps and
 /// changing system settings, ADR 0203; installing other apps, ADR 0211) comes with the permission itself as
 /// its group: one question and what the access covers in Andruna.
@@ -28,14 +29,15 @@ public sealed record PermissionPrompt(
     string Package,
     string IconPngPath,
     IReadOnlyList<PromptButton> Buttons,
-    string LocationNote = "")
+    string LocationNote = "",
+    string WindowsNote = "")
 {
     /// <summary>Whether the dialog offers to choose a location by hand.</summary>
     public bool OffersManualLocation => LocationNote.Length > 0;
 
     public bool Equals(PermissionPrompt? other) => other is not null &&
-        (WindowTitle, Question, Label, Package, IconPngPath, LocationNote) ==
-        (other.WindowTitle, other.Question, other.Label, other.Package, other.IconPngPath, other.LocationNote) &&
+        (WindowTitle, Question, Label, Package, IconPngPath, LocationNote, WindowsNote) ==
+        (other.WindowTitle, other.Question, other.Label, other.Package, other.IconPngPath, other.LocationNote, other.WindowsNote) &&
         Details.SequenceEqual(other.Details) && Buttons.SequenceEqual(other.Buttons);
 
     public override int GetHashCode() => Question.GetHashCode(StringComparison.Ordinal);
@@ -116,6 +118,9 @@ public sealed record PermissionPrompt(
             WindowsLocation.Rough => strings.Get("PermissionLocationRough"),
             _ => string.Empty,
         } : string.Empty;
+        var windows = group == "CONTACTS" && p.WindowsLocation == WindowsLocation.Off
+            ? strings.Get("PermissionContactsOff")
+            : string.Empty;
 
         return new PermissionPrompt(
             strings.Get("PermissionWindowTitle"),
@@ -125,7 +130,8 @@ public sealed record PermissionPrompt(
             dialog.Package,
             dialog.IconPngPath,
             buttons,
-            note);
+            note,
+            windows);
     }
 
     /// <summary>

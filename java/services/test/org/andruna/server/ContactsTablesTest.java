@@ -106,11 +106,13 @@ public final class ContactsTablesTest {
         ContactsTables.Table t = current("provider_status");
         check(t.isProviderStatus(), "provider status");
         check(!current("contacts").isProviderStatus(), "contacts");
-        Object[] row = ContactsTables.providerStatusRow(ContactsTables.columns(t, null));
+        Object[] row = ContactsTables.providerStatusRow(ContactsTables.columns(t, null),
+                ContactsTables.STATUS_EMPTY);
         check(Integer.valueOf(ContactsTables.STATUS_EMPTY).equals(row[0]) && row[1] == null,
                 Arrays.toString(row));
-        Object[] only = ContactsTables.providerStatusRow(new String[] {"status"});
-        check(only.length == 1 && Integer.valueOf(2).equals(only[0]), "status only");
+        Object[] only = ContactsTables.providerStatusRow(new String[] {"status"},
+                ContactsTables.STATUS_NORMAL);
+        check(only.length == 1 && Integer.valueOf(0).equals(only[0]), "status only");
     }
 
     private static void legacy() {
