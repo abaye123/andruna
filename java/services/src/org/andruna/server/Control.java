@@ -736,6 +736,7 @@ public final class Control {
     private final Map<String, Pkg> mPackages = new HashMap<>();
     private BluetoothSpec mBluetooth;
     private List<String> mFeatures = new ArrayList<>();
+    private boolean mFeaturesKnown;
     private DisplaySpec mDisplay;
     private boolean mHello;
     private final Map<String, DisplaySpec> mTaskDisplays = new HashMap<>();
@@ -1112,6 +1113,8 @@ public final class Control {
                     }
                     mFeatures = w[1].equals("-") ? new ArrayList<>()
                             : new ArrayList<>(Arrays.asList(w[1].split(",")));
+                    mFeaturesKnown = true;
+                    notifyAll();
                     return true;
                 }
                 case "bluetooth": {
@@ -1253,6 +1256,26 @@ public final class Control {
     /** The PC's hardware features as sysd measured them at start (ADR 0138). */
     public synchronized List<String> features() {
         return new ArrayList<>(mFeatures);
+    }
+
+    /**
+     * {@link #features()}, waiting at most {@code waitMs} for sysd's line:
+     * for what is decided once, at the start.
+     */
+    synchronized List<String> awaitFeatures(long waitMs) {
+        long end = System.currentTimeMillis() + waitMs;
+        while (!mFeaturesKnown) {
+            long left = end - System.currentTimeMillis();
+            if (left <= 0) {
+                break;
+            }
+            try {
+                wait(left);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        return features();
     }
 
     /** The PC's Bluetooth radio as sysd reported it at start (ADR 0135). */

@@ -316,7 +316,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   on-device personalization modules and Cronet's `android.net.http`
   (HttpEngine). Modules compiled with all their public classes but
   without their service (role, appsearch, health connect, device lock,
-  profiling, NFC, UWB, ranging, VCN) answer null from `getSystemService`.
+  profiling, UWB, ranging, VCN) answer null from `getSystemService`.
   librtp_jni is not built: AudioStream and AudioGroup
   throw as on a device without RTP support (the `rewrite` entries of
   `sources.toml`). The public members that are not built are listed with
@@ -1968,3 +1968,30 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   passed on and a text that is a link is not offered as one. Proper:
   `SetHtmlFormat` and `SetWebLink`. (java/services/src/org/andruna/server/WindowsShare.java,
   crates/andruna-sysd/src/share/win.rs)
+
+## NFC on a PC/SC reader (ADR 0230)
+
+- **No NDEF** - a tag never has the `Ndef` technology, with or without
+  `FLAG_READER_SKIP_NDEF_CHECK`, and `NDEF_DISCOVERED` is never sent.
+  Proper: the NDEF application of type 4 tags over `IsoDep`, and type 2
+  tags through the reader's storage card commands. (NfcService.java)
+- **No card emulation** - `android.hardware.nfc.hce` is not declared and
+  `CardEmulation` does not exist. PC/SC has no standard way to emulate a
+  card. Proper: none known for common readers.
+- **A card starts no app** - only reader mode and foreground dispatch get
+  cards; the manifest's `TECH_DISCOVERED` and `TAG_DISCOVERED` filters are
+  not looked at. Proper: Android's tag dispatch with the chooser.
+  (NfcService.java `deliver`)
+- **ATQA and SAK not known, raw frames fail** - `NfcA.getAtqa()` is empty,
+  `getSak()` says only ISO 14443-4 (0x20) or not, `NfcA` and `NfcB`
+  `transceive` fail, and storage cards (MIFARE Classic, Ultralight) give
+  their UID only. ISO 14443-4 commands that are not APDUs depend on the
+  reader. Proper: the vendor commands of common readers.
+  (crates/andruna-nfc, NfcService.java)
+- **Contactless readers known by name** - a reader with a name that says
+  nothing counts only after a contactless card was on it, and that is
+  forgotten when sysd ends. Proper: remember such readers.
+  (crates/andruna-nfc/src/pcsc.rs)
+- **A reader connected after the start** - without a reader at the start
+  NFC comes only with the next start of the system server. Proper: tell
+  the user in the manager and offer the restart. (NfcService.java)

@@ -1,0 +1,21 @@
+[package]
+name = "andruna-nfc"
+description = "Contactless cards for Android's NFC service (ADR 0230): a PC/SC reader connected to the PC, watched and used by sysd for the system server's NfcService."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Security_Credentials",
+]
+
+[lints]
+workspace = true

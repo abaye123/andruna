@@ -241,12 +241,12 @@ services = []
 [[source]]
 project = "packages/modules/Nfc"
 commit = "940212c440f57032a19cf0f90c7faa8eca48d546"
-purpose = "android.nfc (framework-nfc), its own jar on Android's boot class path: compiled into framework.jar when referenced, with every public API class. No NFC service runs and FEATURE_NFC is not declared: NfcAdapter.getDefaultAdapter answers null, as on a device without NFC"
+purpose = "android.nfc (framework-nfc), its own jar on Android's boot class path: compiled into framework.jar when referenced, with every public API class. NFC_SERVICE is registered: the system server runs nfc, and FEATURE_NFC is declared, only with a contactless card reader; without one NfcAdapter.getDefaultAdapter answers null, as on a device without NFC (ADR 0230)"
 jar = "framework"
 implicit = ["framework/java"]
 aidl = ["framework/java"]
 aconfig = ["flags"]
-services = []
+services = ["NFC_SERVICE"]
 
 [[source]]
 project = "packages/modules/Uwb"

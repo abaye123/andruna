@@ -541,6 +541,25 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Nsd(vec![2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
         ),
         (
+            "call.nfc",
+            149,
+            Message::Call(Call::Nfc {
+                caller: c.clone(),
+                // andruna-nfc's Poll request.
+                request: vec![2, 1, 0],
+            }),
+        ),
+        (
+            "reply.nfc",
+            150,
+            Message::Reply(Reply::Nfc(vec![0, 0, 0, 0])),
+        ),
+        (
+            "notice.nfc",
+            0,
+            Message::Notice(Notice::Nfc(vec![3, 7, 0, 0, 0])),
+        ),
+        (
             "notice.location_changed",
             0,
             Message::Notice(Notice::LocationChanged {

@@ -294,7 +294,21 @@ public final class SystemServer {
         // lists none.
         SensorService sensors = new SensorService(control, packages);
         sensors.setProcessStates(am::processState);
-        am.setProcessDeaths(sensors::processDied);
+        // Contactless cards on a PC/SC reader (ADR 0230); without a reader
+        // no nfc service runs, as on a device without NFC.
+        NfcService nfc = control.awaitFeatures(10_000)
+                .contains(android.content.pm.PackageManager.FEATURE_NFC)
+                ? new NfcService(control) : null;
+        if (nfc != null) {
+            nfc.setBroadcaster(am::sendSystemBroadcast);
+            s.put(NfcService.NAME, nfc);
+        }
+        am.setProcessDeaths(pid -> {
+            sensors.processDied(pid);
+            if (nfc != null) {
+                nfc.processDied(pid);
+            }
+        });
         s.put(SensorService.NAME, sensors);
         control.addPackageListener(am.intentSenders()::forgetPackage);
         location.setIntentSenders(am.intentSenders());

@@ -57,6 +57,7 @@ services = [
     "media_controls",
     "native_app",
     "native_graphics",
+    "nfc_app",
     "notification",
     "notification_actions",
     "nsd_app",

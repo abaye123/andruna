@@ -75,6 +75,10 @@ pub struct Broker {
     /// The network service discovery of the channel being served (ADR
     /// 0212).
     nsd: Mutex<Option<Arc<andruna_nsd::service::Service>>>,
+    /// The NFC service of the channel being served (ADR 0230), and the
+    /// readers it uses.
+    nfc: Mutex<Option<Arc<andruna_nfc::service::Service>>>,
+    nfc_readers: Option<Arc<dyn andruna_nfc::pcsc::Readers>>,
     /// Where the NSD service keeps the names it registered.
     nsd_ledger: Option<std::path::PathBuf>,
     /// A package's shared storage directory, for the media store's files.
@@ -199,6 +203,8 @@ impl Broker {
             bluetooth: Mutex::new(None),
             sensors: Mutex::new(None),
             nsd: Mutex::new(None),
+            nfc: Mutex::new(None),
+            nfc_readers: None,
             nsd_ledger: None,
             shared_storage: None,
             uri: None,
@@ -212,6 +218,12 @@ impl Broker {
             contacts_changes: None,
             share: None,
         }
+    }
+
+    /// Serves contactless cards on these readers (ADR 0230).
+    pub fn with_nfc_readers(mut self, r: Arc<dyn andruna_nfc::pcsc::Readers>) -> Self {
+        self.nfc_readers = Some(r);
+        self
     }
 
     /// Keeps the names the NSD service registers in `ledger`, so a later
@@ -340,6 +352,7 @@ impl Broker {
             | Call::Bluetooth { caller, .. }
             | Call::Sensor { caller, .. }
             | Call::Nsd { caller, .. }
+            | Call::Nfc { caller, .. }
             | Call::UriHandoff { caller, .. }
             | Call::HelloStatus { caller }
             | Call::HelloVerify { caller, .. }
@@ -368,8 +381,10 @@ impl Broker {
     pub fn call(&self, call: Call, peer: &Peer) -> Reply {
         // The system server asks for the radio for itself too (the
         // adapter's state, one scan for all apps): its caller is `android`.
-        // So does the account manager (its own account list, ADR 0181).
+        // So do the account manager (its own account list, ADR 0181) and
+        // the NFC service (the readers, ADR 0230).
         let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
+            | Call::Nfc { caller, .. }
             | Call::Account { caller, .. } if caller.package == "android");
         if !system && let Err(r) = package_ok(Self::caller(&call)) {
             return r;
@@ -549,6 +564,13 @@ impl Broker {
                 match s {
                     Some(s) => Reply::Nsd(s.handle(&request)),
                     None => Reply::error(ErrorCode::Unsupported, "no NSD service"),
+                }
+            }
+            Call::Nfc { caller: _, request } => {
+                let s = self.nfc.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                match s {
+                    Some(s) => Reply::Nfc(s.handle(&request)),
+                    None => Reply::error(ErrorCode::Unsupported, "no NFC service"),
                 }
             }
             Call::UriHandoff { caller, uri, open } => match &self.uri {
@@ -737,6 +759,15 @@ impl Broker {
             self.nsd_ledger.clone(),
         );
         *self.nsd.lock().unwrap_or_else(|e| e.into_inner()) = Some(nsd);
+        // The contactless readers for this system server; its cards are
+        // let go with the channel.
+        if let Some(readers) = &self.nfc_readers {
+            let s9 = sender.clone();
+            let nfc = andruna_nfc::service::Service::new(readers.clone(), move |event| {
+                s9.send(0, &Message::Notice(Notice::Nfc(event)));
+            });
+            *self.nfc.lock().unwrap_or_else(|e| e.into_inner()) = Some(nfc);
+        }
         if let Some(accounts) = &self.accounts {
             let s5 = sender.clone();
             accounts.set_accounts_changed_sink(Box::new(move || {
@@ -825,6 +856,9 @@ impl Broker {
                 s.reset();
             }
             if let Some(s) = me.nsd.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                s.reset();
+            }
+            if let Some(s) = me.nfc.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 s.reset();
             }
             // The system server that asked is gone; the next one starts
