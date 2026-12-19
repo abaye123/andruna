@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SurfacesActivity with its GLSurfaceView column in a window drawn on the
+     CPU (hardwareAccelerated off), as game engines' activities often are:
+     the z-below surfaces show through the hole the software canvas punches
+     (ADR 0120). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.window.softwaregl">
+    <application android:label="Software GL" android:hasCode="true"
+        android:hardwareAccelerated="false">
+        <activity android:name="org.andruna.window.SurfacesActivity" android:exported="true"
+            android:hardwareAccelerated="false"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+            <meta-data android:name="org.andruna.window.gl" android:value="true" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
