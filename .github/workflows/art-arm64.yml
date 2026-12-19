@@ -46,7 +46,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/guest-farm.yml
     with:
-      stages: art,boot-image,tests,libcore-tests
+      stages: art,boot-image,tests,libcore-tests,framework
       arches: arm64
 
   # The x64 conformance suites, for the comparison run on the hosted x64
@@ -189,7 +189,7 @@ jobs:
       - name: Guest farm outputs
         uses: actions/download-artifact@v4
         with:
-          pattern: guest-{sysroot-arm64,java-any,art-arm64,boot-image-arm64}
+          pattern: guest-{sysroot-arm64,java-any,art-arm64,boot-image-arm64,framework-arm64}
           path: .
           merge-multiple: true
 
