@@ -818,8 +818,12 @@ const CONTEXT_COPY: usize = 32 << 10;
 /// The size of a context record and, if it has one, of the extended state
 /// after it, which the `CONTEXT_EX` behind the record describes.
 fn record_len(ctx: &CONTEXT) -> usize {
-    /// The bit of `CONTEXT_XSTATE` (x64) and `CONTEXT_ARM64_XSTATE`.
+    /// The bit of `CONTEXT_XSTATE` (AVX and later).
+    #[cfg(target_arch = "x86_64")]
     const XSTATE: u32 = 0x40;
+    /// The bit of `CONTEXT_ARM64_XSTATE` (SVE).
+    #[cfg(target_arch = "aarch64")]
+    const XSTATE: u32 = 0x20;
     let size = size_of::<CONTEXT>();
     if ctx.ContextFlags.0 & XSTATE == 0 {
         return size;
