@@ -169,6 +169,21 @@ fn giant_stopwatch_plays_its_start_tone() {
         .windows()
         .first_frame(window, Duration::from_secs(60))
         .expect("the first frame");
+    // At its start the app shows a hint in a dialog for 5 seconds. As on
+    // Android the dialog has the focus while it is up and takes the keys,
+    // so they are pressed once its window is gone.
+    let hint_gone = || {
+        std::fs::read_to_string(root.join("sysd.log"))
+            .is_ok_and(|l| l.contains(&format!("@andruna surface-remove {PACKAGE}")))
+    };
+    let shown = Instant::now();
+    while !hint_gone() {
+        assert!(
+            shown.elapsed() < Duration::from_secs(20),
+            "the app's hint dialog did not close"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     // Android gives keys to the focused window only.
     let mut keyboard = Keyboard::new(&supervisor, window);
     keyboard.focus();
