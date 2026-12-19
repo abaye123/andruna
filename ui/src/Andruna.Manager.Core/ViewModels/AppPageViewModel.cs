@@ -35,6 +35,7 @@ public sealed class AppPageViewModel : ObservableObject
     private bool _clearAvailable = true;
     private bool _clearing;
     private readonly WindowSizeStore _windows;
+    private readonly JoystickStore _joystick;
     private readonly OpenByDefaultStore _defaults;
     private LocationSettings? _location;
     private bool _requestsLocation;
@@ -56,6 +57,7 @@ public sealed class AppPageViewModel : ObservableObject
         _services = services;
         _permissionsNote = strings.Get("AppPermissionsLoading");
         _windows = new WindowSizeStore(services.Paths.System);
+        _joystick = new JoystickStore(services.Paths.System);
         _defaults = new OpenByDefaultStore(services.Paths.System);
     }
 
@@ -354,6 +356,67 @@ public sealed class AppPageViewModel : ObservableObject
     {
         Try(() => _windows.ResetSaved(PackageName));
         RaiseSavedSize();
+    }
+
+    /// <summary>
+    /// The arrow keys steer a virtual touch stick in the app's window (ADR 0228); off by
+    /// default. sysd applies a change to an open window.
+    /// </summary>
+    public bool JoystickOn
+    {
+        get => _joystick.Load(PackageName).On;
+        set => SetJoystick(c => c with { On = value });
+    }
+
+    /// <summary>W, A, S and D steer too.</summary>
+    public bool JoystickWasd
+    {
+        get => _joystick.Load(PackageName).Wasd;
+        set => SetJoystick(c => c with { Wasd = value });
+    }
+
+    /// <summary>The stick's radius, percent of the window's shorter side (2 to 50).</summary>
+    public double JoystickRadius
+    {
+        get => _joystick.Load(PackageName).RadiusPercent;
+        set => SetJoystick(c => c with
+        {
+            RadiusPercent = Math.Clamp((int)Math.Round(value), JoystickChoice.MinRadius, JoystickChoice.MaxRadius),
+        });
+    }
+
+    /// <summary>The user chose the stick's center in the app's window ("Set stick position").</summary>
+    public bool HasJoystickAnchor => _joystick.HasAnchor(PackageName);
+
+    public string JoystickAnchorText => _strings.Get(HasJoystickAnchor ? "AppJoystickAnchorSet" : "AppJoystickAnchorDefault");
+
+    /// <summary>The stick goes back to its default place.</summary>
+    public void ResetJoystickAnchor()
+    {
+        Try(() => _joystick.ResetAnchor(PackageName), "AppJoystickFailedTitle");
+        RaiseJoystick();
+    }
+
+    private void SetJoystick(Func<JoystickChoice, JoystickChoice> change)
+    {
+        var current = _joystick.Load(PackageName);
+        var next = change(current);
+        if (next == current)
+        {
+            return;
+        }
+
+        Try(() => _joystick.Save(PackageName, next), "AppJoystickFailedTitle");
+        RaiseJoystick();
+    }
+
+    private void RaiseJoystick()
+    {
+        OnPropertyChanged(nameof(JoystickOn));
+        OnPropertyChanged(nameof(JoystickWasd));
+        OnPropertyChanged(nameof(JoystickRadius));
+        OnPropertyChanged(nameof(HasJoystickAnchor));
+        OnPropertyChanged(nameof(JoystickAnchorText));
     }
 
     /// <summary>The user chose to always open something with the app.</summary>
@@ -736,6 +799,8 @@ public sealed class AppPageViewModel : ObservableObject
                      nameof(IsInstalled), nameof(CanOpen), nameof(CanPin), nameof(CanUninstall), nameof(CanClearData),
                      nameof(WindowSizeIndex), nameof(HasSavedWindowSize), nameof(SavedWindowSizeText),
                      nameof(HasDefaults), nameof(DefaultsText),
+                     nameof(JoystickOn), nameof(JoystickWasd), nameof(JoystickRadius), nameof(HasJoystickAnchor),
+                     nameof(JoystickAnchorText),
                  })
         {
             OnPropertyChanged(name);

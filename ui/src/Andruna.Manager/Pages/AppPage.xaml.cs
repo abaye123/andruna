@@ -45,6 +45,8 @@ public sealed partial class AppPage : Page
 
     private void OnResetWindowSizeClick(object sender, RoutedEventArgs e) => Vm.ResetWindowSize();
 
+    private void OnResetJoystickClick(object sender, RoutedEventArgs e) => Vm.ResetJoystickAnchor();
+
     private async void OnStopClick(object sender, RoutedEventArgs e) => await Vm.StopAsync();
 
     private void OnClearDefaultsClick(object sender, RoutedEventArgs e) => Vm.ClearDefaults();

@@ -276,6 +276,30 @@
   <data name="AppWindowSizeNotSaved" xml:space="preserve">
     <value>אין גודל שמור: נפתח בגודל שנבחר כאן</value>
   </data>
+  <data name="AppJoystick" xml:space="preserve">
+    <value>מקשי החיצים כג׳ויסטיק מגע</value>
+  </data>
+  <data name="AppJoystickDescription" xml:space="preserve">
+    <value>למשחקים שמקבלים רק מגע: מקשי החיצים גוררים אצבע על הג׳ויסטיק של המשחק. בחרו איפה הג׳ויסטיק בעזרת "קביעת מיקום הג׳ויסטיק" בתפריט של חלון האפליקציה (⁦Alt⁩+רווח), ואז לחצו על הג׳ויסטיק.</value>
+  </data>
+  <data name="AppJoystickWasd" xml:space="preserve">
+    <value>גם המקשים ⁦W, A, S, D⁩ מזיזים</value>
+  </data>
+  <data name="AppJoystickRadius" xml:space="preserve">
+    <value>גודל הג׳ויסטיק (אחוז מהחלון)</value>
+  </data>
+  <data name="AppJoystickAnchorSet" xml:space="preserve">
+    <value>נעשה שימוש במיקום הג׳ויסטיק שבחרתם.</value>
+  </data>
+  <data name="AppJoystickAnchorDefault" xml:space="preserve">
+    <value>הג׳ויסטיק במיקום ברירת המחדל, למטה משמאל.</value>
+  </data>
+  <data name="AppJoystickReset" xml:space="preserve">
+    <value>איפוס מיקום הג׳ויסטיק</value>
+  </data>
+  <data name="AppJoystickFailedTitle" xml:space="preserve">
+    <value>הגדרת הג׳ויסטיק לא נשמרה</value>
+  </data>
   <data name="AppWindowSizeReset" xml:space="preserve">
     <value>איפוס הגודל השמור</value>
   </data>

@@ -8,9 +8,9 @@
 
 use andruna_ipc::window::{
     ActivitySpec, AndroidConfig, CHILD_INPUT_FOCUSABLE, CHILD_INPUT_TOUCH_MODAL,
-    CHILD_INPUT_WATCH_OUTSIDE, Capture, ChromeText, Contact, Display, FromApp, ImeEvent, Layout,
-    LocationUse, Orientation, Placement, Point, Rect, Settings, SizePreset, Space, Spec, Splash,
-    SplashColors, StartingWindow, Step, ToApp,
+    CHILD_INPUT_WATCH_OUTSIDE, Capture, ChromeText, Contact, Display, FromApp, ImeEvent, Joystick,
+    Layout, LocationUse, Orientation, Placement, Point, Rect, Settings, SizePreset, Space, Spec,
+    Splash, SplashColors, StartingWindow, Step, ToApp,
 };
 
 pub fn spec() -> Spec {
@@ -124,6 +124,17 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
             })),
         ),
         ("to_app.set_title", ToApp::SetTitle("Notes".into())),
+        (
+            "to_app.joystick",
+            ToApp::Joystick(Some(Joystick {
+                anchor_x: 0.25,
+                anchor_y: 0.75,
+                radius: 0.12,
+                wasd: true,
+                menu_text: "Set stick position".into(),
+            })),
+        ),
+        ("to_app.joystick_off", ToApp::Joystick(None)),
         (
             "to_app.set_caption_color",
             ToApp::SetCaptionColor(Some(0xAB_CDEF)),
@@ -351,6 +362,10 @@ pub fn from_app() -> Vec<(&'static str, FromApp)> {
         ),
         ("from_app.close_requested", FromApp::CloseRequested),
         ("from_app.location_indicator", FromApp::LocationIndicator),
+        (
+            "from_app.joystick_anchor",
+            FromApp::JoystickAnchor { x: 0.5, y: 0.25 },
+        ),
         (
             "from_app.first_frame",
             FromApp::FirstFrame {

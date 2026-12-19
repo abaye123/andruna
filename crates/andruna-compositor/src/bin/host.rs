@@ -460,6 +460,9 @@ fn main() {
             Event::LocationIndicator { window } => {
                 println!("event=location_indicator window={}", window.0);
             }
+            Event::JoystickAnchor { x, y, .. } => {
+                println!("event=joystick_anchor x={x} y={y}");
+            }
             Event::CloseRequested { window } => {
                 println!("event=close_requested");
                 c.close(window).unwrap();

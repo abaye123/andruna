@@ -401,6 +401,12 @@ impl Drop for Running {
 /// Installs and starts the app (`None`: a piece is missing and the test is
 /// skipped); `name` names the test's root.
 fn start(name: &str) -> Option<Running> {
+    start_with(name, None)
+}
+
+/// [`start`] with the manager's window settings file
+/// (`system\window-settings.txt`) written first.
+fn start_with(name: &str, window_settings: Option<&str>) -> Option<Running> {
     let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let (art, _) = common::guest()?;
     let system = system_root();
@@ -436,6 +442,10 @@ fn start(name: &str) -> Option<Running> {
         })
         .clone();
     eprintln!("log: {}", log.display());
+    if let Some(text) = window_settings {
+        std::fs::create_dir_all(root.join("system")).unwrap();
+        std::fs::write(root.join(r"system\window-settings.txt"), text).unwrap();
+    }
     let layout = Layout::new(root.clone());
     let mut config = common::host_config(&root, &art, true)?;
     if let Err(e) = stage_graphics(&system, &config.exe) {
@@ -944,4 +954,107 @@ fn powershell(cmd: &str) -> String {
     String::from_utf8_lossy(&out.stdout)
         .trim_end_matches(['\r', '\n'])
         .to_string()
+}
+
+/// The arrow keys as a touch joystick (ADR 0228), on the production path
+/// to the activity: the manager's setting turns it on for the app, the
+/// stick center the user chose is applied to the open window when the
+/// settings file changes, and the arrow keys reach the target's
+/// `onTouchEvent` as a finger (down at the center, moved by the radius,
+/// up), with a mouse click while steering as `ACTION_POINTER_DOWN` and
+/// `ACTION_POINTER_UP` of the same gesture. The keys come from the
+/// background driver (ADR 0164), through the same key path as Windows'
+/// keys, so the test needs no unlocked desktop of its own.
+#[test]
+fn arrow_keys_steer_a_touch_joystick_in_the_activity() {
+    let settings = format!("joystick.{PACKAGE}=arrows\n");
+    let Some(mut r) = start_with("joystick", Some(&settings)) else {
+        return;
+    };
+    let typist = Typist::new(&r);
+    typist.focus();
+    let (tx, ty, tw, th) = reports_target(&r.reports);
+    let bounds = r
+        .supervisor
+        .windows()
+        .task_state(PACKAGE)
+        .and_then(|s| s.0)
+        .expect("layout")
+        .config
+        .window
+        .bounds
+        .size();
+    let (width, height) = (bounds.width as f32, bounds.height as f32);
+    // The stick's center: the middle of the target, as "Set stick
+    // position" would save it; the manager's file is written again, so
+    // sysd applies it to the open window.
+    let (cx, cy) = (tx + tw / 2, ty + th / 2);
+    let system = r.root.join("system");
+    std::fs::create_dir_all(system.join("joystick")).unwrap();
+    std::fs::write(
+        system.join("joystick").join(format!("{PACKAGE}.txt")),
+        format!("x={}\ny={}\n", cx as f32 / width, cy as f32 / height),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(system.join("window-settings.txt"), &settings).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    r.reports.skip_all();
+
+    let radius = (0.12 * width.min(height)).round() as i32;
+    let touch = |l: &str| nums(l, "touch ").filter(|v| v.len() == 4);
+    let near = |a: i32, b: i32| (a - b).abs() <= 3;
+    typist.drive(Gesture::KeyChange {
+        code: keycode::DPAD_RIGHT,
+        down: true,
+    });
+    let down = r
+        .reports
+        .wait("the stick's down", Duration::from_secs(10), touch);
+    assert_eq!(down[0], 0, "ACTION_DOWN first: {down:?}");
+    assert_eq!(down[3], TOOL_FINGER, "a finger: {down:?}");
+    assert!(
+        near(down[1], tw / 2) && near(down[2], th / 2),
+        "down at the stick's center ({}, {}): {down:?}",
+        tw / 2,
+        th / 2
+    );
+    let moved = r
+        .reports
+        .wait("the stick's move", Duration::from_secs(10), |l| {
+            touch(l).filter(|v| v[0] == 2)
+        });
+    assert!(
+        near(moved[1], tw / 2 + radius) && near(moved[2], th / 2),
+        "moved right by the radius {radius}: {moved:?}"
+    );
+
+    // A click on the target while steering: a second finger.
+    typist.drive(Gesture::Click {
+        at: Point::app((tx + 10) as f32, (ty + 10) as f32),
+        secondary: false,
+    });
+    let pointer_down = r
+        .reports
+        .wait("ACTION_POINTER_DOWN", Duration::from_secs(10), |l| {
+            touch(l).filter(|v| v[0] == 5)
+        });
+    // Pointer 0 is still the stick's finger.
+    assert!(near(pointer_down[1], tw / 2 + radius), "{pointer_down:?}");
+    r.reports
+        .wait("ACTION_POINTER_UP", Duration::from_secs(10), |l| {
+            touch(l).filter(|v| v[0] == 6)
+        });
+
+    typist.drive(Gesture::KeyChange {
+        code: keycode::DPAD_RIGHT,
+        down: false,
+    });
+    let up = r
+        .reports
+        .wait("the stick's up", Duration::from_secs(10), |l| {
+            touch(l).filter(|v| v[0] == 1)
+        });
+    assert!(near(up[1], tw / 2 + radius), "{up:?}");
+    shot(&r.supervisor, r.window, &r.root, "2-joystick");
 }

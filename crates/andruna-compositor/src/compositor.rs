@@ -30,6 +30,7 @@ use crate::config::{
 use crate::display_event::{Connection as DisplayEventConnection, DisplayEventServer};
 use crate::drive::{Point, Step};
 use crate::geom::{Rect, Size};
+use crate::input::joystick::{JoystickConfig, Stick, TouchMix};
 use crate::input::kcm::{self, Mods};
 use crate::input::keys::{self, KeyTracker, SCAN_PAUSE, system_back};
 use crate::input::pointer::{
@@ -178,6 +179,8 @@ pub struct WindowSpec {
     /// The chrome's names and tooltips in the UI language, and whether it
     /// reads right to left.
     pub chrome_text: ChromeText,
+    /// The arrow keys as a touch joystick (ADR 0228); `None`: off.
+    pub joystick: Option<JoystickConfig>,
 }
 
 /// What the compositor reports.
@@ -238,6 +241,14 @@ pub enum Event {
     LocationIndicator {
         window: WindowId,
     },
+    /// The user clicked the joystick's new center after choosing "Set
+    /// stick position" in the window menu (ADR 0228): fractions of the
+    /// app's window width and height. The window uses it at once.
+    JoystickAnchor {
+        window: WindowId,
+        x: f32,
+        y: f32,
+    },
     Destroyed {
         window: WindowId,
     },
@@ -296,6 +307,8 @@ enum Cmd {
     ResizeSurface(WindowId, SurfaceId, u32, u32),
     SetSurfaceOrientation(WindowId, SurfaceId, Option<u32>),
     SetCaptionColor(WindowId, Option<u32>),
+    SetJoystick(WindowId, Option<JoystickConfig>),
+    PickJoystickAnchor(WindowId),
     SetActivity(WindowId, ActivitySpec),
     SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
@@ -605,6 +618,20 @@ impl Compositor {
         self.send(Cmd::SetCaptionColor(w, rgb))
     }
 
+    /// Turns the window's joystick on with `j` or off (`None`; ADR 0228).
+    /// A finger the stick holds down lifts when it goes off.
+    pub fn set_joystick(&self, w: WindowId, j: Option<JoystickConfig>) -> io::Result<()> {
+        self.send(Cmd::SetJoystick(w, j.map(JoystickConfig::clamped)))
+    }
+
+    /// The next click or touch in the app's window sets the joystick's
+    /// center ([`Event::JoystickAnchor`]) instead of reaching the app, as
+    /// after "Set stick position" in the window menu. Nothing when the
+    /// joystick is off.
+    pub fn pick_joystick_anchor(&self, w: WindowId) -> io::Result<()> {
+        self.send(Cmd::PickJoystickAnchor(w))
+    }
+
     /// One synthetic touch for `w`'s app (sysd's test automation): it goes
     /// through the window's touch tracking and InputChannel as Windows'
     /// touch input does, without the window having to be in front.
@@ -840,6 +867,16 @@ struct Win {
     /// running gesture), while its updates are pulled.
     touchpad_seen: Option<Instant>,
     keys: KeyTracker,
+    /// The arrow keys as a touch joystick (ADR 0228): its settings while
+    /// on, the stick keys held, and the touch screen's contacts from the
+    /// stick, the mouse and touch.
+    joystick: Option<JoystickConfig>,
+    stick: Stick,
+    mix: TouchMix,
+    /// The next contact sets the joystick's center; then the contact's
+    /// events are dropped until it ends.
+    picking: bool,
+    pick_swallow: bool,
     /// Keys of the virtual keyboard a driver holds down (ADR 0164), with
     /// their down times.
     virtual_keys: Vec<(i32, i64)>,
@@ -1283,6 +1320,31 @@ fn command(c: Cmd) {
                 win::style_frame(h, dark, c);
                 relayout(h);
             }
+        }
+        Cmd::SetJoystick(w, j) => {
+            let h = with_window(w, |s, win| {
+                if j.is_none() {
+                    win.picking = false;
+                    let held = win.stick.release_all();
+                    let mouse = win.mix.lift_mouse(clock::uptime_ns()).is_some();
+                    if held || mouse {
+                        stick_input(s, win, clock::uptime_ns());
+                    }
+                }
+                let text = j.as_ref().map(|j| j.menu_text.clone());
+                win.joystick = j;
+                if win.stick.is_held() {
+                    // The stick moves to its new place at once.
+                    stick_input(s, win, clock::uptime_ns());
+                }
+                (win.hwnd, text)
+            });
+            if let Some((h, text)) = h {
+                win::set_stick_menu(h, STICK_MENU_ID, text.as_deref());
+            }
+        }
+        Cmd::PickJoystickAnchor(w) => {
+            with_window(w, |_, win| win.picking = win.joystick.is_some());
         }
         Cmd::Drive(w, step, reply) => {
             let r = with_window(w, |s, win| drive_step(s, win, step))
@@ -1945,16 +2007,12 @@ fn drive_step(s: &State, w: &mut Win, step: Step) -> io::Result<()> {
             deliver(s, w, InputEvent::Focus { has_focus: true });
         }
     };
-    let letterbox = w
-        .layout
-        .filter(|l| l.letterboxed)
-        .map(|l| l.config.window.bounds.size());
     match step {
         Step::Touch(contacts) => {
-            if !w.touch.is_down() && contacts.iter().any(|c| c.down) {
+            if !w.touch.is_down() && contacts.iter().any(|c| c.down) && !w.picking {
                 focus(s, w);
             }
-            let mut frames = vec![PointerFrame {
+            let frames = vec![PointerFrame {
                 time_ns: now,
                 pointers: contacts
                     .iter()
@@ -1971,24 +2029,18 @@ fn drive_step(s: &State, w: &mut Win, step: Step) -> io::Result<()> {
                     })
                     .collect(),
             }];
-            if let Some(size) = letterbox {
-                w.touch
-                    .filter_outside(&mut frames, size.width as f32, size.height as f32);
-            }
-            for e in w.touch.process(&frames, meta) {
-                deliver(s, w, e);
-            }
+            pointer_input(s, w, PointerKind::Touch, frames, meta);
         }
         Step::Mouse {
             at,
             buttons,
             in_range,
         } => {
-            if buttons != 0 && !w.mouse.is_down() {
+            if buttons != 0 && !w.mouse.is_down() && !w.mix.mouse_down() && !w.picking {
                 focus(s, w);
             }
             let (x, y) = app(at);
-            let mut frames = vec![PointerFrame {
+            let frames = vec![PointerFrame {
                 time_ns: now,
                 pointers: vec![PointerSample {
                     id: SYNTHETIC_TOUCH_ID - 1,
@@ -1999,13 +2051,7 @@ fn drive_step(s: &State, w: &mut Win, step: Step) -> io::Result<()> {
                     ..Default::default()
                 }],
             }];
-            if let Some(size) = letterbox {
-                w.mouse
-                    .filter_outside(&mut frames, size.width as f32, size.height as f32);
-            }
-            for e in w.mouse.process(&frames, meta) {
-                deliver(s, w, e);
-            }
+            pointer_input(s, w, PointerKind::Mouse, frames, meta);
         }
         Step::Scroll {
             at,
@@ -2021,9 +2067,7 @@ fn drive_step(s: &State, w: &mut Win, step: Step) -> io::Result<()> {
                 focus(s, w);
             }
             if let Some(scan) = crate::drive::scan_code_of(code) {
-                if let Some(e) = w.keys.key(now, scan, down, win::locks()) {
-                    deliver(s, w, InputEvent::Key(e));
-                }
+                key_input(s, w, now, scan, down);
             } else if (1..=400).contains(&code) {
                 // A key no PC keyboard has (Back, Home, Menu, ...): the
                 // virtual keyboard's, as the system sends it.
@@ -2218,6 +2262,11 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 gestures: TouchpadGestures::default(),
                 touchpad_seen: None,
                 keys: KeyTracker::new(),
+                joystick: spec.joystick.clone().map(JoystickConfig::clamped),
+                stick: Stick::default(),
+                mix: TouchMix::default(),
+                picking: false,
+                pick_swallow: false,
                 virtual_keys: Vec::new(),
                 last_touch_frame: None,
                 chrome: ChromeLayout::default(),
@@ -2262,6 +2311,11 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
             return Err(e);
         }
     };
+    win::set_stick_menu(
+        hwnd,
+        STICK_MENU_ID,
+        spec.joystick.as_ref().map(|j| j.menu_text.as_str()),
+    );
     relayout(hwnd);
     with_state(|s| {
         if let Some(w) = s.wins.get_mut(&hwnd.0)
@@ -2856,6 +2910,11 @@ fn presented(
 
 /// The pointer id of synthetic touches (no Windows pointer has it).
 const SYNTHETIC_TOUCH_ID: u32 = 0xFFFF_0001;
+/// The window menu's "Set stick position" (ADR 0228), a `WM_SYSCOMMAND`
+/// id: below `0xF000`, its low four bits clear.
+const STICK_MENU_ID: usize = 0x0A10;
+/// `WM_NCHITTEST`'s client area.
+const HTCLIENT: u32 = 1;
 
 fn current_process() -> *mut core::ffi::c_void {
     // The pseudo handle of this process (GetCurrentProcess).
@@ -3445,6 +3504,10 @@ fn handle_message(m: Msg) -> Option<isize> {
                 if let Some(mut w) = s.wins.remove(&m.hwnd.0) {
                     if !focus {
                         let now = clock::uptime_ns();
+                        // The stick's finger lifts with its keys.
+                        if w.stick.release_all() {
+                            stick_input(s, &mut w, now);
+                        }
                         for k in w.keys.cancel_all(now, win::locks()) {
                             deliver(s, &mut w, InputEvent::Key(k));
                         }
@@ -3475,6 +3538,22 @@ fn handle_message(m: Msg) -> Option<isize> {
             Some(0)
         }
         wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN | wm::WM_KEYUP | wm::WM_SYSKEYUP => key_message(m),
+        wm::WM_SYSCOMMAND if m.wparam & 0xFFF0 == STICK_MENU_ID => {
+            with_state(|s| {
+                if let Some(w) = s.wins.get_mut(&m.hwnd.0) {
+                    w.picking = w.joystick.is_some();
+                }
+            });
+            Some(0)
+        }
+        wm::WM_SETCURSOR
+            if lo(m.lparam as usize) == HTCLIENT
+                && with_state(|s| s.wins.get(&m.hwnd.0).is_some_and(|w| w.picking))
+                    .unwrap_or(false) =>
+        {
+            win::set_cross_cursor();
+            Some(1)
+        }
         wm::WM_CHAR => char_message(m),
         wm::WM_SYSCHAR if m.wparam != ' ' as usize => Some(0),
         wm::WM_DEADCHAR => Some(0),
@@ -3588,7 +3667,7 @@ fn pointer_message(m: Msg) -> Option<isize> {
             })
         };
         let tracker_down = match kind {
-            PointerKind::Mouse => w.mouse.is_down(),
+            PointerKind::Mouse => w.mouse.is_down() || w.mix.mouse_down(),
             PointerKind::Touch => w.touch.is_down(),
             PointerKind::Pen => w.pen.is_down(),
         };
@@ -3623,23 +3702,7 @@ fn pointer_message(m: Msg) -> Option<isize> {
             }
         }
         let meta = w.keys.meta_state(win::locks());
-        // Around a letterboxed app, downs do not start gestures.
-        let app_size = w
-            .layout
-            .filter(|l| l.letterboxed)
-            .map(|l| l.config.window.bounds.size());
-        let tracker = match kind {
-            PointerKind::Mouse => &mut w.mouse,
-            PointerKind::Touch => &mut w.touch,
-            PointerKind::Pen => &mut w.pen,
-        };
-        if let Some(size) = app_size {
-            tracker.filter_outside(&mut frames, size.width as f32, size.height as f32);
-        }
-        let events = tracker.process(&frames, meta);
-        for e in events {
-            deliver(s, &mut w, e);
-        }
+        pointer_input(s, &mut w, kind, frames, meta);
         s.wins.insert(m.hwnd.0, w);
         Some(PointerOutcome::App)
     })
@@ -3921,7 +3984,6 @@ fn key_message(m: Msg) -> Option<isize> {
     let time = clock::tick_to_uptime_ns(time_ms);
     with_state(|s| {
         let mut w = s.wins.remove(&m.hwnd.0)?;
-        let event = w.keys.key(time, scan, down, win::locks());
         if down {
             let character_key =
                 keys::map_scan_code(scan).is_some_and(|(_, c)| keycode::kcm_name(c).is_some());
@@ -3942,15 +4004,165 @@ fn key_message(m: Msg) -> Option<isize> {
                 }
             }
         }
-        if let Some(k) = event {
-            deliver(s, &mut w, InputEvent::Key(k));
-        }
+        key_input(s, &mut w, time, scan, down);
         s.wins.insert(m.hwnd.0, w);
         Some(())
     });
     // System keys are the app's too (Alt combinations), except the
     // window's own (Alt+F4 above, Alt+Space through WM_SYSCHAR).
     Some(0)
+}
+
+/// A key of the keyboard (Windows' or the driver's): the joystick's
+/// when it is a stick key (ADR 0228), else the app's. Escape stops
+/// choosing the joystick's center.
+fn key_input(s: &State, w: &mut Win, time: i64, scan: u16, down: bool) {
+    use crate::android::key as ak;
+    const SCAN_ESCAPE: u16 = 0x01;
+    let locks = win::locks();
+    if let Some(j) = &w.joystick {
+        let wasd = j.wasd;
+        let shortcut =
+            w.keys.meta_state(locks) & (ak::META_CTRL_ON | ak::META_ALT_ON | ak::META_META_ON) != 0;
+        if let Some(changed) = w.stick.key(scan, down, wasd, shortcut) {
+            if changed {
+                stick_input(s, w, time);
+            }
+            return;
+        }
+    }
+    if down && scan == SCAN_ESCAPE && w.picking {
+        w.picking = false;
+        return;
+    }
+    if let Some(e) = w.keys.key(time, scan, down, locks) {
+        deliver(s, w, InputEvent::Key(e));
+    }
+}
+
+/// The app's window size in app pixels, the space of pointer frames.
+fn app_window_size(w: &Win) -> Option<(f32, f32)> {
+    let b = w.layout?.config.window.bounds.size();
+    (b.width > 0 && b.height > 0).then_some((b.width as f32, b.height as f32))
+}
+
+/// Moves the stick's finger to where the held stick keys put it (ADR
+/// 0228): down at the stick's center first when it was up, then to the
+/// direction's point on the stick's circle; lifted when no stick key is
+/// held. The finger is a contact of the window's touch screen.
+fn stick_input(s: &State, w: &mut Win, time: i64) {
+    let Some((width, height)) = app_window_size(w) else {
+        return;
+    };
+    let at = match (&w.joystick, w.stick.offset()) {
+        (Some(j), Some(o)) => Some((
+            j.finger_at((0.0, 0.0), width, height),
+            j.finger_at(o, width, height),
+        )),
+        _ => None,
+    };
+    let mut frames = Vec::new();
+    match at {
+        Some((center, to)) => {
+            if !w.mix.stick_down() {
+                frames.push(w.mix.stick_frame(time, Some(center)));
+            }
+            frames.push(w.mix.stick_frame(time, Some(to)));
+        }
+        None => frames.push(w.mix.stick_frame(time, None)),
+    }
+    let meta = w.keys.meta_state(win::locks());
+    for e in w.touch.process(&frames, meta) {
+        deliver(s, w, e);
+    }
+}
+
+/// Pointer frames of one device into the window's trackers, from
+/// Windows' input and from the driver alike: the joystick's center when
+/// the user is choosing it, the letterbox, and, while the joystick is on,
+/// the touch screen shared by touch, the mouse's left button and the
+/// stick's finger (ADR 0228).
+fn pointer_input(s: &State, w: &mut Win, kind: PointerKind, frames: Vec<PointerFrame>, meta: i32) {
+    if (w.picking || w.pick_swallow) && pick_anchor(s, w, kind, &frames) {
+        return;
+    }
+    // Around a letterboxed app, downs do not start gestures.
+    let app_size = w
+        .layout
+        .filter(|l| l.letterboxed)
+        .map(|l| l.config.window.bounds.size());
+    let filter = |t: &PointerTracker, f: &mut Vec<PointerFrame>| {
+        if let Some(size) = app_size {
+            t.filter_outside(f, size.width as f32, size.height as f32);
+        }
+    };
+    let mut events = Vec::new();
+    match kind {
+        PointerKind::Touch if w.joystick.is_some() => {
+            let mut touch: Vec<PointerFrame> =
+                frames.iter().map(|f| w.mix.touch_frame(f)).collect();
+            filter(&w.touch, &mut touch);
+            events.extend(w.touch.process(&touch, meta));
+        }
+        PointerKind::Mouse if w.joystick.is_some() => {
+            let (mut mouse, mut touch): (Vec<_>, Vec<_>) =
+                frames.iter().map(|f| w.mix.mouse_frame(f)).unzip();
+            filter(&w.mouse, &mut mouse);
+            filter(&w.touch, &mut touch);
+            events.extend(w.mouse.process(&mouse, meta));
+            events.extend(w.touch.process(&touch, meta));
+        }
+        _ => {
+            let mut frames = frames;
+            let tracker = match kind {
+                PointerKind::Mouse => &mut w.mouse,
+                PointerKind::Touch => &mut w.touch,
+                PointerKind::Pen => &mut w.pen,
+            };
+            filter(tracker, &mut frames);
+            events.extend(tracker.process(&frames, meta));
+        }
+    }
+    for e in events {
+        deliver(s, w, e);
+    }
+}
+
+/// While the user chooses the joystick's center: the first contact in the
+/// app's window sets it ([`Event::JoystickAnchor`]), and that contact's
+/// events up to its end, as well as hovering before it, do not reach the
+/// app. True when the frames were taken here.
+fn pick_anchor(s: &State, w: &mut Win, kind: PointerKind, frames: &[PointerFrame]) -> bool {
+    use crate::android::motion::{BUTTON_PRIMARY, BUTTON_SECONDARY, BUTTON_TERTIARY};
+    let contact = |p: &PointerSample| match kind {
+        PointerKind::Mouse => {
+            p.buttons & (BUTTON_PRIMARY | BUTTON_SECONDARY | BUTTON_TERTIARY) != 0
+        }
+        _ => p.in_contact && !p.canceled,
+    };
+    if w.picking {
+        let Some(p) = frames.iter().flat_map(|f| &f.pointers).find(|p| contact(p)) else {
+            return true;
+        };
+        let picked = app_window_size(w)
+            .and_then(|(width, height)| JoystickConfig::anchor_of(p.x, p.y, width, height));
+        // A contact outside the app's window (the letterbox) is dropped
+        // too; the next one may choose.
+        w.pick_swallow = true;
+        if let (Some((x, y)), Some(j)) = (picked, w.joystick.as_mut()) {
+            j.anchor = (x, y);
+            w.picking = false;
+            emit(s, Event::JoystickAnchor { window: w.id, x, y });
+        }
+        return true;
+    }
+    if frames
+        .last()
+        .is_none_or(|f| !f.pointers.iter().any(contact))
+    {
+        w.pick_swallow = false;
+    }
+    true
 }
 
 fn char_message(m: Msg) -> Option<isize> {

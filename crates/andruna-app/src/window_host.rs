@@ -151,6 +151,18 @@ pub fn window_spec(s: &w::Spec) -> WindowSpec {
             location_tip: s.chrome_text.location_tip.clone(),
             rtl: s.chrome_text.rtl,
         },
+        // Comes with `ToApp::Joystick` after the spec (ADR 0228).
+        joystick: None,
+    }
+}
+
+/// The compositor's joystick settings from sysd's (ADR 0228).
+pub fn joystick(j: &w::Joystick) -> andruna_compositor::input::joystick::JoystickConfig {
+    andruna_compositor::input::joystick::JoystickConfig {
+        anchor: (j.anchor_x, j.anchor_y),
+        radius: j.radius,
+        wasd: j.wasd,
+        menu_text: j.menu_text.clone(),
     }
 }
 
@@ -445,6 +457,7 @@ impl WindowHost {
             ToApp::SetCaptionColor(rgb) => self.set_caption(|g| g.app = rgb)?,
             ToApp::Settings(s) => self.set_caption(|g| g.settings = s)?,
             ToApp::LocationUsed(u) => c.location_used(w, location_use(u))?,
+            ToApp::Joystick(j) => c.set_joystick(w, j.as_ref().map(joystick))?,
             ToApp::Focus => {
                 // sysd allowed this process the foreground; Windows may
                 // still refuse, which only flashes the taskbar button. A
@@ -580,6 +593,7 @@ fn report_of(e: Event, display: &mut w::Display, first_frame: &mut bool) -> Opti
         }),
         Event::CloseRequested { .. } => FromApp::CloseRequested,
         Event::LocationIndicator { .. } => FromApp::LocationIndicator,
+        Event::JoystickAnchor { x, y, .. } => FromApp::JoystickAnchor { x, y },
         Event::Shown { .. } => FromApp::Shown,
         Event::Destroyed { .. } => FromApp::Destroyed,
         Event::SurfacePresented { at_ns, .. } if !*first_frame => {
@@ -862,6 +876,33 @@ mod tests {
             ),
             Some(FromApp::ImeEvent(w::ImeEvent::FinishComposing))
         );
+        assert_eq!(
+            report_of(
+                Event::JoystickAnchor {
+                    window: win,
+                    x: 0.25,
+                    y: 0.5
+                },
+                &mut display,
+                &mut first
+            ),
+            Some(FromApp::JoystickAnchor { x: 0.25, y: 0.5 })
+        );
+    }
+
+    #[test]
+    fn joystick_settings_reach_the_compositor_as_sent() {
+        let j = joystick(&w::Joystick {
+            anchor_x: 0.1,
+            anchor_y: 0.9,
+            radius: 0.2,
+            wasd: true,
+            menu_text: "Stick".into(),
+        });
+        assert_eq!(j.anchor, (0.1, 0.9));
+        assert_eq!(j.radius, 0.2);
+        assert!(j.wasd);
+        assert_eq!(j.menu_text, "Stick");
     }
 
     #[test]

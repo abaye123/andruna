@@ -192,6 +192,12 @@ pub enum Gesture {
         code: i32,
         modifiers: Vec<i32>,
     },
+    /// One key goes down (and stays down) or up: a key held across other
+    /// gestures (the arrow keys of the joystick, ADR 0228).
+    KeyChange {
+        code: i32,
+        down: bool,
+    },
     Text(String),
     Focus(bool),
 }
@@ -310,6 +316,10 @@ pub fn perform_with(g: &Gesture, apply: impl Fn(Step) -> io::Result<()>) -> io::
             }
             Ok(())
         }
+        Gesture::KeyChange { code, down } => apply(Step::Key {
+            code: *code,
+            down: *down,
+        }),
         Gesture::Text(t) => apply(Step::Text(t.clone())),
         Gesture::Focus(f) => apply(Step::Focus(*f)),
     }

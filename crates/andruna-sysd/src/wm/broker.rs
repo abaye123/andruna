@@ -701,6 +701,7 @@ pub mod to_proto {
     use andruna_compositor::chrome;
     use andruna_compositor::compositor::{SplashColors, StartingWindow};
     use andruna_compositor::config::{ActivitySpec, RequestedOrientation, SizePreset};
+    use andruna_compositor::input::joystick::JoystickConfig;
 
     pub fn size_preset(p: SizePreset) -> proto::SizePreset {
         match p {
@@ -748,6 +749,16 @@ pub mod to_proto {
         proto::StartingWindow {
             hwnd: s.hwnd as i64 as u64,
             pid: s.pid,
+        }
+    }
+
+    pub fn joystick(j: &JoystickConfig) -> proto::Joystick {
+        proto::Joystick {
+            anchor_x: j.anchor.0,
+            anchor_y: j.anchor.1,
+            radius: j.radius,
+            wasd: j.wasd,
+            menu_text: j.menu_text.clone(),
         }
     }
 
