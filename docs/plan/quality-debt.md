@@ -1666,6 +1666,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   does not link sysd. Proper: one shared logging module (in a small
   crate both use). (crates/andruna-launch/src/log.rs, fix/triage-small)
 
+- **Joystick: center chosen only in the window** - the stick's center is
+  chosen with "Set stick position" in the window menu; the manager can
+  only reset it, and nothing on screen shows where the stick is or how
+  large it is. The finger jumps from the center to the circle in one move.
+  Proper: the manager's button asks sysd to start the choice in the open
+  window, a translucent overlay shows the stick while choosing and while
+  steering, and a game that needs it gets intermediate moves.
+  (crates/andruna-compositor/src/input/joystick.rs, compositor.rs
+  `pick_anchor`, ADR 0228)
+
 ## Tests and CI
 
 - **Upgrade test: the installer mode needs a profile without Andruna** -

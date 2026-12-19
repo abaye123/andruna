@@ -753,6 +753,38 @@ pub fn kill_timer(h: Hwnd, id: usize) {
     }
 }
 
+/// Puts the item `id` (a `WM_SYSCOMMAND` id) with `text` at the end of
+/// the window menu, after a separator, or takes it out (`None`). Used for
+/// the joystick's "Set stick position" (ADR 0228).
+pub fn set_stick_menu(h: Hwnd, id: usize, text: Option<&str>) {
+    // SAFETY: the menu handle is the window's own (or none); the text is a
+    // NUL-terminated wide string that lives across the call.
+    unsafe {
+        let menu = GetSystemMenu(h.raw(), false);
+        if menu.is_invalid() {
+            return;
+        }
+        // The item and its separator (the next id).
+        let _ = DeleteMenu(menu, id as u32, MF_BYCOMMAND);
+        let _ = DeleteMenu(menu, id as u32 + 1, MF_BYCOMMAND);
+        if let Some(t) = text {
+            let t = wide(t);
+            let _ = AppendMenuW(menu, MF_SEPARATOR, id + 1, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(t.as_ptr()));
+        }
+    }
+}
+
+/// Shows the crosshair cursor (choosing a point in the window).
+pub fn set_cross_cursor() {
+    // SAFETY: a system cursor; no pointers kept.
+    unsafe {
+        if let Ok(c) = LoadCursorW(None, IDC_CROSS) {
+            SetCursor(Some(c));
+        }
+    }
+}
+
 pub fn quit() {
     // SAFETY: no pointers.
     unsafe { PostQuitMessage(0) };

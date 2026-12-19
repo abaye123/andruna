@@ -669,3 +669,33 @@ fn fuzz_decoders() {
     // the test exercises the accept path as well as the refusals.
     assert!(accepted > 0);
 }
+
+#[test]
+fn joystick_anchors_are_fractions_of_the_window() {
+    assert!(
+        FromApp::JoystickAnchor { x: 0.0, y: 1.0 }
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        FromApp::JoystickAnchor { x: 0.3, y: 0.7 }
+            .validate()
+            .is_ok()
+    );
+    refused(&FromApp::JoystickAnchor { x: -0.1, y: 0.5 }, "x");
+    refused(
+        &FromApp::JoystickAnchor {
+            x: f32::NAN,
+            y: 0.5,
+        },
+        "x",
+    );
+    refused(&FromApp::JoystickAnchor { x: 0.5, y: 1.5 }, "y");
+    refused(
+        &FromApp::JoystickAnchor {
+            x: 0.5,
+            y: f32::INFINITY,
+        },
+        "y",
+    );
+}

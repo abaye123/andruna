@@ -329,3 +329,195 @@ fn minimize(h: win::Hwnd) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// The arrow keys as a touch joystick (ADR 0228), through the window's
+/// input path as the driver and Windows' input take it: a stick key puts
+/// a finger down at the stick's center and drags it by the radius; a
+/// mouse click while steering is a second finger of the same gesture
+/// (`ACTION_POINTER_DOWN`); the stick keys are no key events; "Set stick
+/// position" takes the next click as the new center; off, the arrow keys
+/// are keys again.
+#[test]
+fn the_arrow_keys_are_a_touch_joystick() {
+    use andruna_compositor::input::joystick::JoystickConfig;
+    win::init_thread();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna joystick test".into(),
+            client_size: Some(Size::new(400, 300)),
+            no_activate: true,
+            joystick: Some(JoystickConfig {
+                anchor: (0.5, 0.5),
+                radius: 0.25,
+                wasd: false,
+                menu_text: "Set stick position".into(),
+            }),
+            ..Default::default()
+        })
+        .expect("window");
+    let end = Instant::now() + Duration::from_secs(5);
+    let layout = loop {
+        if let Some(l) = c.layout(w).unwrap() {
+            break l;
+        }
+        assert!(Instant::now() < end, "no layout");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let size = layout.config.window.bounds.size();
+    let (width, height) = (size.width as f32, size.height as f32);
+    let r = 0.25 * width.min(height);
+    let key = |code, down| c.drive(w, Step::Key { code, down }).unwrap();
+    let until_action = |a: i32| {
+        events_until(Some(&c), &rx, w, Duration::from_secs(3), move |e| {
+            motions(e).iter().any(|m| m.action_masked() == a)
+        })
+    };
+    let xy = |m: &andruna_compositor::input::MotionEvent| -> Vec<(f32, f32)> {
+        m.current().iter().map(|p| (p.x(), p.y())).collect()
+    };
+    let close = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5;
+
+    // Right: down at the center, then a move by the radius.
+    key(keycode::DPAD_RIGHT, true);
+    let got = until_action(motion::ACTION_MOVE);
+    assert!(
+        !got.iter().any(|e| matches!(e, InputEvent::Key(_))),
+        "a stick key reached the app as a key: {got:?}"
+    );
+    let m = motions(&got);
+    assert_eq!(m.len(), 2, "{got:?}");
+    assert_eq!(m[0].action, motion::ACTION_DOWN);
+    assert_eq!(m[0].source, source::TOUCHSCREEN);
+    assert_eq!(m[0].pointers[0].tool_type, motion::TOOL_TYPE_FINGER);
+    let center = (width / 2.0, height / 2.0);
+    assert!(close(xy(m[0])[0], center), "{:?}", xy(m[0]));
+    assert!(
+        close(xy(m[1])[0], (center.0 + r, center.1)),
+        "{:?}",
+        xy(m[1])
+    );
+
+    // Up too: a diagonal of the same length.
+    key(keycode::DPAD_UP, true);
+    let got = until_action(motion::ACTION_MOVE);
+    let d = r * std::f32::consts::FRAC_1_SQRT_2;
+    let m = motions(&got);
+    assert!(
+        close(xy(m[0])[0], (center.0 + d, center.1 - d)),
+        "{:?}",
+        xy(m[0])
+    );
+
+    // A click while steering: a second finger of the same gesture.
+    drive::perform(
+        &c,
+        w,
+        &Gesture::Click {
+            at: Point::app(20.0, 30.0),
+            secondary: false,
+        },
+    )
+    .unwrap();
+    let got = until_action(motion::ACTION_POINTER_UP);
+    let touch: Vec<_> = motions(&got)
+        .into_iter()
+        .filter(|m| m.source == source::TOUCHSCREEN)
+        .collect();
+    let actions: Vec<i32> = touch.iter().map(|m| m.action).collect();
+    assert_eq!(
+        actions,
+        vec![
+            motion::with_index(motion::ACTION_POINTER_DOWN, 1),
+            motion::with_index(motion::ACTION_POINTER_UP, 1),
+        ],
+        "{got:?}"
+    );
+    let ids: Vec<i32> = touch[0].pointers.iter().map(|p| p.id).collect();
+    assert_eq!(ids, vec![0, 1]);
+    assert!(close(xy(touch[0])[1], (20.0, 30.0)), "{:?}", xy(touch[0]));
+
+    // Both keys up: the finger lifts where it was.
+    key(keycode::DPAD_UP, false);
+    key(keycode::DPAD_RIGHT, false);
+    let got = until_action(motion::ACTION_UP);
+    let m = motions(&got);
+    assert_eq!(m.last().unwrap().action, motion::ACTION_UP);
+    assert!(!got.iter().any(|e| matches!(e, InputEvent::Key(_))));
+
+    // "Set stick position": the next click is the new center, not the
+    // app's.
+    c.pick_joystick_anchor(w).unwrap();
+    drive::perform(
+        &c,
+        w,
+        &Gesture::Click {
+            at: Point::app(width / 4.0, height * 0.75),
+            secondary: false,
+        },
+    )
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(3);
+    let anchor = loop {
+        let left = end
+            .checked_duration_since(Instant::now())
+            .expect("no anchor");
+        match rx.recv_timeout(left) {
+            Ok(Event::JoystickAnchor { window, x, y }) if window == w => break (x, y),
+            Ok(Event::Input {
+                event: InputEvent::Motion(m),
+                ..
+            }) if m.source == source::TOUCHSCREEN => panic!("the pick reached the app: {m:?}"),
+            Ok(_) => {}
+            Err(e) => panic!("no anchor: {e}"),
+        }
+    };
+    assert!(
+        close((anchor.0 * 100.0, anchor.1 * 100.0), (25.0, 75.0)),
+        "{anchor:?}"
+    );
+    key(keycode::DPAD_LEFT, true);
+    let got = until_action(motion::ACTION_MOVE);
+    let m: Vec<_> = motions(&got)
+        .into_iter()
+        .filter(|m| m.source == source::TOUCHSCREEN)
+        .collect();
+    assert_eq!(m[0].action, motion::ACTION_DOWN, "{got:?}");
+    assert!(
+        close(xy(m[0])[0], (width / 4.0, height * 0.75)),
+        "{:?}",
+        xy(m[0])
+    );
+
+    // Off: the finger lifts, and the arrow keys are keys again.
+    c.set_joystick(w, None).unwrap();
+    let got = until_action(motion::ACTION_UP);
+    assert!(!motions(&got).is_empty());
+    key(keycode::DPAD_LEFT, false);
+    drive::perform(
+        &c,
+        w,
+        &Gesture::Key {
+            code: keycode::DPAD_DOWN,
+            modifiers: vec![],
+        },
+    )
+    .unwrap();
+    let got = events_until(Some(&c), &rx, w, Duration::from_secs(3), |e| {
+        e.iter()
+            .any(|e| matches!(e, InputEvent::Key(k) if k.action == key::ACTION_UP && k.key_code == keycode::DPAD_DOWN))
+    });
+    let keys: Vec<_> = got
+        .iter()
+        .filter_map(|e| match e {
+            InputEvent::Key(k) => Some((k.action, k.key_code)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        keys.contains(&(key::ACTION_DOWN, keycode::DPAD_DOWN)),
+        "{keys:?}"
+    );
+    assert!(motions(&got).is_empty(), "{got:?}");
+    c.close(w).unwrap();
+}

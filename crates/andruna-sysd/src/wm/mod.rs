@@ -81,6 +81,7 @@ use andruna_compositor::compositor::{
 };
 use andruna_compositor::config::WindowLayout;
 use andruna_compositor::geom::Rect;
+use andruna_compositor::input::joystick::JoystickConfig;
 use andruna_compositor::sys::gfx::Image;
 use andruna_compositor::sys::toast::{
     ToastPresenter, monitor_anchor_of, primary_anchor, window_anchor,
@@ -323,6 +324,8 @@ struct Task {
     app_color: Option<u32>,
     /// Who owns the Windows window (ADR 0172).
     owner: WindowOwner,
+    /// The window's joystick as last applied (ADR 0228).
+    joystick: Option<JoystickConfig>,
 }
 
 #[derive(Default)]
@@ -346,6 +349,8 @@ struct AppSlot {
     spec: proto::Spec,
     /// The latest location use, sent after the spec.
     location: Option<proto::LocationUse>,
+    /// The window's joystick (ADR 0228), sent after the spec when on.
+    joystick: Option<proto::Joystick>,
 }
 
 /// sysd's task windows (see the module documentation).
@@ -563,6 +568,11 @@ impl WindowManager {
                 return;
             }
             g.file_time = file_time;
+        }
+        // The joysticks follow the file too (ADR 0228).
+        self.apply_joysticks();
+        {
+            let mut g = self.title_bar.lock().unwrap_or_else(|e| e.into_inner());
             let app_color = s.app_title_bar();
             if g.app_color == app_color {
                 return;
@@ -848,6 +858,75 @@ impl WindowManager {
         }
     }
 
+    /// `package`'s joystick (ADR 0228), when the manager turned it on, with
+    /// the window menu's item in the UI language.
+    fn joystick_for(&self, package: &str, label: &str) -> Option<JoystickConfig> {
+        let lang = crate::l10n::Lang::current();
+        let menu = crate::l10n::text(lang, "joystick_menu", &[("app", label)]);
+        self.window_settings()?.joystick(package, &menu)
+    }
+
+    /// Applies the manager's joystick choices to the open windows whose
+    /// joystick changed (turned on or off, other keys or radius).
+    fn apply_joysticks(&self) {
+        let tasks: Vec<(WindowId, String, String, Option<JoystickConfig>)> = self
+            .state()
+            .tasks
+            .iter()
+            .map(|(w, t)| (*w, t.package.clone(), t.title.clone(), t.joystick.clone()))
+            .collect();
+        for (w, package, title, old) in tasks {
+            let new = self.joystick_for(&package, &title);
+            if new == old {
+                continue;
+            }
+            info!("joystick_setting", package = package, on = new.is_some());
+            if let Some(t) = self.state().tasks.get_mut(&w) {
+                t.joystick = new.clone();
+            }
+            self.apply_joystick(w, new);
+        }
+    }
+
+    /// Shows joystick `j` on `window` (`None`: off), whoever owns it.
+    fn apply_joystick(&self, window: WindowId, j: Option<JoystickConfig>) {
+        if self.brokered(window) {
+            self.send(window, ToApp::Joystick(j.as_ref().map(to_proto::joystick)));
+        } else if let Some(c) = self.running() {
+            let _ = c.set_joystick(window, j);
+        }
+    }
+
+    /// The user chose `window`'s stick center (ADR 0228): saved for its
+    /// app. The window already uses it.
+    fn joystick_anchor(&self, window: WindowId, x: f32, y: f32) {
+        let package = {
+            let mut g = self.state();
+            let Some(t) = g.tasks.get_mut(&window) else {
+                return;
+            };
+            match t.joystick.as_mut() {
+                Some(j) => j.anchor = (x, y),
+                // Off meanwhile: nothing to keep.
+                None => return,
+            }
+            t.package.clone()
+        };
+        if let Some(s) = self.slots().get_mut(&window)
+            && let Some(j) = s.joystick.as_mut()
+        {
+            j.anchor_x = x;
+            j.anchor_y = y;
+        }
+        let Some(settings) = self.window_settings() else {
+            return;
+        };
+        match settings.save_joystick_anchor(&package, x, y) {
+            Ok(()) => info!("joystick_anchor_saved", package = package),
+            Err(e) => warn!("joystick_anchor_not_saved", package = package, error = e),
+        }
+    }
+
     /// Opens a task window with its splash and window channel; with
     /// `window_owner=app`, keeps the task and its spec for the app's own
     /// window instead ([`broker`]).
@@ -880,6 +959,7 @@ impl WindowManager {
         } else {
             spec.title.as_str()
         };
+        let joystick = self.joystick_for(&spec.package, label);
         let window = c.create_window(WindowSpec {
             title: spec.title.clone(),
             // Always on: the manager has no setting for the window chrome
@@ -894,6 +974,7 @@ impl WindowManager {
             app_user_model_id: Some(andruna_pkg::desktop::app_user_model_id(&spec.package)),
             icon: spec.icon.clone(),
             caption_color: self.shown_color(app_color),
+            joystick: joystick.clone(),
             ..Default::default()
         })?;
         let (comp_end, app_end) =
@@ -918,6 +999,7 @@ impl WindowManager {
                 shown: starting.is_none(),
                 app_color,
                 owner: WindowOwner::Sysd,
+                joystick: joystick.clone(),
             },
         );
         info!(
@@ -1618,6 +1700,7 @@ impl WindowManager {
                     self.placements.save(s, &package, placement);
                 }
             }
+            Event::JoystickAnchor { window, x, y } => self.joystick_anchor(window, x, y),
             Event::LocationIndicator { window } => {
                 let task = self
                     .state()
@@ -1791,6 +1874,7 @@ impl WindowManager {
                 ToApp::SetCaptionColor(c) => s.spec.caption_color = *c,
                 ToApp::Settings(x) => s.spec.settings = *x,
                 ToApp::Activity(a) => s.spec.activity = *a,
+                ToApp::Joystick(j) => s.joystick = j.clone(),
                 _ => {}
             }
             s.link.clone()
@@ -1838,6 +1922,7 @@ impl WindowManager {
             .and_then(|p| std::fs::read(p).ok())
             .filter(|b| b.len() <= proto::MAX_ICON_BYTES)
             .unwrap_or_default();
+        let joystick = self.joystick_for(&spec.package, label);
         let mut wire = proto::Spec {
             title: spec.title.clone(),
             activity: to_proto::activity(&Default::default()),
@@ -1890,6 +1975,7 @@ impl WindowManager {
                     shown: starting.is_none() && splash.is_none(),
                     app_color,
                     owner: WindowOwner::App,
+                    joystick: joystick.clone(),
                 },
             );
             window
@@ -1904,6 +1990,7 @@ impl WindowManager {
                 link: None,
                 spec: wire,
                 location: None,
+                joystick: joystick.as_ref().map(to_proto::joystick),
             },
         );
         self.start_broker_thread();
@@ -2033,16 +2120,19 @@ impl WindowManager {
     /// from now on, starting with the window's spec (and the location
     /// indicator's state, when the app already used the location).
     pub fn connect(&self, window: WindowId, link: Arc<dyn AppLink>) -> io::Result<()> {
-        let (spec, location) = {
+        let (spec, location, joystick) = {
             let mut g = self.slots();
             let s = g
                 .get_mut(&window)
                 .ok_or_else(|| io::Error::other("no such app window"))?;
             s.link = Some(link);
-            (s.spec.clone(), s.location)
+            (s.spec.clone(), s.location, s.joystick.clone())
         };
         if !self.send(window, ToApp::Spec(Box::new(spec))) {
             return Err(io::Error::other("the window spec was not sent"));
+        }
+        if joystick.is_some() {
+            self.send(window, ToApp::Joystick(joystick));
         }
         if let Some(u) = location {
             self.send(window, ToApp::LocationUsed(u));
@@ -2215,6 +2305,9 @@ impl WindowManager {
                     );
                 }
                 Effect::Other(m) if is_ime(&m) => self.ime_message(window, &package, m),
+                Effect::Other(FromApp::JoystickAnchor { x, y }) => {
+                    self.joystick_anchor(window, x, y)
+                }
                 Effect::Other(m) => {
                     // The driver's answers go to their requests.
                     let Some(m) = self.driver_answer(window, m) else {

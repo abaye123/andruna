@@ -8,6 +8,7 @@ chrome_back = חזרה
 chrome_back_tip = חזרה (Alt+חץ שמאלה)
 chrome_location = נעשה שימוש במיקום
 chrome_location_tip = {app} משתמשת במיקום שלך. לחצו כדי לבחור מיקום באופן ידני.
+joystick_menu = קביעת מיקום הג׳ויסטיק
 # An app opened a settings page every Android device has, for access that
 # Andruna does not give (ADR 0202).
 settings_unknown_sources = האפליקציה מבקשת להתקין אפליקציות אחרות. ב-Andruna אפליקציה לא יכולה להתקין: שמרו את קובץ ה-APK ופתחו אותו ב-Windows.

@@ -276,6 +276,30 @@
   <data name="AppWindowSizeNotSaved" xml:space="preserve">
     <value>No saved size: opens at the size chosen here</value>
   </data>
+  <data name="AppJoystick" xml:space="preserve">
+    <value>Arrow keys as a touch joystick</value>
+  </data>
+  <data name="AppJoystickDescription" xml:space="preserve">
+    <value>For games that take only touch: the arrow keys drag a finger on the game's stick. Choose where the stick is with "Set stick position" in the app window's menu (Alt+Space), then click on the stick.</value>
+  </data>
+  <data name="AppJoystickWasd" xml:space="preserve">
+    <value>W, A, S and D steer too</value>
+  </data>
+  <data name="AppJoystickRadius" xml:space="preserve">
+    <value>Stick size (percent of the window)</value>
+  </data>
+  <data name="AppJoystickAnchorSet" xml:space="preserve">
+    <value>The stick position you chose is used.</value>
+  </data>
+  <data name="AppJoystickAnchorDefault" xml:space="preserve">
+    <value>The stick is at the default position, low on the left.</value>
+  </data>
+  <data name="AppJoystickReset" xml:space="preserve">
+    <value>Reset stick position</value>
+  </data>
+  <data name="AppJoystickFailedTitle" xml:space="preserve">
+    <value>The joystick setting was not saved</value>
+  </data>
   <data name="AppWindowSizeReset" xml:space="preserve">
     <value>Reset saved size</value>
   </data>

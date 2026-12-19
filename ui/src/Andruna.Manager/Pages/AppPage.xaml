@@ -309,6 +309,39 @@
                     </Grid>
                 </Border>
                 <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <FontIcon Glyph="&#xE7FC;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=AppJoystick}" TextWrapping="Wrap" />
+                            <TextBlock Text="{l:Str Key=AppJoystickDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinWidth="0"
+                                      IsOn="{x:Bind Vm.JoystickOn, Mode=TwoWay}"
+                                      AutomationProperties.Name="{l:Str Key=AppJoystick}" />
+                        <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Spacing="8"
+                                    Visibility="{x:Bind Vm.JoystickOn, Mode=OneWay}">
+                            <CheckBox Content="{l:Str Key=AppJoystickWasd}" IsChecked="{x:Bind Vm.JoystickWasd, Mode=TwoWay}" />
+                            <Slider Header="{l:Str Key=AppJoystickRadius}" Minimum="2" Maximum="50" StepFrequency="1"
+                                    Value="{x:Bind Vm.JoystickRadius, Mode=TwoWay}" MaxWidth="360" HorizontalAlignment="Left"
+                                    AutomationProperties.Name="{l:Str Key=AppJoystickRadius}" />
+                            <TextBlock Text="{x:Bind Vm.JoystickAnchorText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            <Button Content="{l:Str Key=AppJoystickReset}" IsEnabled="{x:Bind Vm.HasJoystickAnchor, Mode=OneWay}"
+                                    Click="OnResetJoystickClick" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource CardStyle}">
                     <Grid ColumnSpacing="16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />

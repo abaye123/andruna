@@ -17,6 +17,11 @@
 //!                                 process, with sysd as its broker (app,
 //!                                 the default; ADR 0172), or sysd's
 //!                                 compositor (sysd, the fallback)
+//!   joystick.<package>=arrows|arrows_wasd   the arrow keys (and W, A, S,
+//!                                 D) as a touch joystick (ADR 0228); off
+//!                                 without the line
+//!   joystick_radius.<package>=12  the stick's radius in percent of the
+//!                                 app window's shorter side (2 to 50)
 //!   ```
 //!
 //!   Presets: `phone_portrait`, `phone_landscape`, `tablet_portrait`,
@@ -37,6 +42,10 @@
 //!   width=<dip>       the client size in Windows effective pixels
 //!   height=<dip>
 //!   ```
+//! - `joystick\<package>.txt`, written by sysd when the user chooses the
+//!   app's stick center in its window ("Set stick position", ADR 0228),
+//!   deleted by the manager ("Reset stick position"): `x=` and `y=`,
+//!   fractions (0 to 1) of the app window's width and height.
 
 use std::collections::HashMap;
 use std::fs;
@@ -44,6 +53,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use andruna_compositor::config::{Placement, SizePreset};
+use andruna_compositor::input::joystick::JoystickConfig;
 use andruna_ipc::is_valid_package_name;
 
 /// Who creates and owns a task window's Windows window (ADR 0172).
@@ -93,6 +103,12 @@ pub struct WindowSizeChoices {
     pub apps: HashMap<String, SizePreset>,
     /// Who owns task windows (ADR 0172).
     pub window_owner: WindowOwner,
+    /// The apps with the arrow keys as a touch joystick (ADR 0228), and
+    /// whether W, A, S and D steer too.
+    pub joysticks: HashMap<String, bool>,
+    /// The stick radius chosen for an app, percent of its window's
+    /// shorter side.
+    pub joystick_radii: HashMap<String, u32>,
 }
 
 impl Default for WindowSizeChoices {
@@ -103,6 +119,8 @@ impl Default for WindowSizeChoices {
             app_title_bar: true,
             apps: HashMap::new(),
             window_owner: WindowOwner::App,
+            joysticks: HashMap::new(),
+            joystick_radii: HashMap::new(),
         }
     }
 }
@@ -143,6 +161,20 @@ impl WindowSizeChoices {
                         && is_valid_package_name(pkg)
                     {
                         c.apps.insert(pkg.to_string(), p);
+                    } else if let Some(pkg) = k.strip_prefix("joystick.")
+                        && is_valid_package_name(pkg)
+                    {
+                        match v {
+                            "arrows" => c.joysticks.insert(pkg.to_string(), false),
+                            "arrows_wasd" => c.joysticks.insert(pkg.to_string(), true),
+                            _ => None,
+                        };
+                    } else if let (Some(pkg), Ok(r)) =
+                        (k.strip_prefix("joystick_radius."), v.parse::<u32>())
+                        && is_valid_package_name(pkg)
+                        && (2..=50).contains(&r)
+                    {
+                        c.joystick_radii.insert(pkg.to_string(), r);
                     }
                 }
             }
@@ -188,6 +220,52 @@ impl WindowSettings {
                 .join("window-sizes")
                 .join(format!("{package}.txt"))
         })
+    }
+
+    /// The saved stick center file of `package` (ADR 0228).
+    pub fn joystick_file(&self, package: &str) -> Option<PathBuf> {
+        is_valid_package_name(package)
+            .then(|| self.system.join("joystick").join(format!("{package}.txt")))
+    }
+
+    /// `package`'s joystick, when the manager turned it on (ADR 0228):
+    /// its keys and radius, and the center the user chose (else the
+    /// default). `menu_text` names the window menu's item.
+    pub fn joystick(&self, package: &str, menu_text: &str) -> Option<JoystickConfig> {
+        let c = self.choices();
+        let wasd = *c.joysticks.get(package)?;
+        let mut j = JoystickConfig {
+            wasd,
+            menu_text: menu_text.to_string(),
+            ..Default::default()
+        };
+        if let Some(r) = c.joystick_radii.get(package) {
+            j.radius = *r as f32 / 100.0;
+        }
+        if let Some(a) = self
+            .joystick_file(package)
+            .and_then(|f| fs::read_to_string(f).ok())
+            .and_then(|t| parse_anchor(&t))
+        {
+            j.anchor = a;
+        }
+        Some(j.clamped())
+    }
+
+    /// Saves the stick center the user chose for `package` (fractions of
+    /// its window; values out of range are refused).
+    pub fn save_joystick_anchor(&self, package: &str, x: f32, y: f32) -> io::Result<()> {
+        let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
+        if !unit(x) || !unit(y) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a stick center outside the window",
+            ));
+        }
+        let path = self
+            .joystick_file(package)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a package name"))?;
+        write_replacing(&path, format!("x={x}\ny={y}\n").as_bytes())
     }
 
     /// The manager's current choices (read each time: the manager changes
@@ -254,18 +332,30 @@ impl WindowSettings {
         let Some(placement) = self.placement_file(package) else {
             return Ok(());
         };
-        match fs::remove_file(&placement) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+        for f in [Some(placement), self.joystick_file(package)]
+            .into_iter()
+            .flatten()
+        {
+            match fs::remove_file(&f) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
         let file = self.settings_file();
         let Ok(text) = fs::read_to_string(&file) else {
             return Ok(());
         };
-        let key = format!("app.{package}");
+        let keys = [
+            format!("app.{package}"),
+            format!("joystick.{package}"),
+            format!("joystick_radius.{package}"),
+        ];
         let kept: Vec<&str> = text
             .lines()
-            .filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != key))
+            .filter(|l| {
+                l.split_once('=')
+                    .is_none_or(|(k, _)| !keys.iter().any(|key| k.trim() == key))
+            })
             .collect();
         if kept.len() == text.lines().count() {
             return Ok(());
@@ -274,6 +364,20 @@ impl WindowSettings {
         out.push('\n');
         write_replacing(&file, out.as_bytes())
     }
+}
+
+fn parse_anchor(text: &str) -> Option<(f32, f32)> {
+    let (mut x, mut y) = (None, None);
+    for line in text.lines() {
+        match line.split_once('=') {
+            Some((k, v)) if k.trim() == "x" => x = v.trim().parse::<f32>().ok(),
+            Some((k, v)) if k.trim() == "y" => y = v.trim().parse::<f32>().ok(),
+            _ => {}
+        }
+    }
+    let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
+    let (x, y) = (x?, y?);
+    (unit(x) && unit(y)).then_some((x, y))
 }
 
 fn parse_placement(text: &str) -> Option<Placement> {
@@ -313,6 +417,66 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn joysticks_are_per_app_and_off_by_default() {
+        let d = dir("joystick");
+        let s = WindowSettings::new(d.clone());
+        assert_eq!(s.joystick("com.example.game", "Set"), None);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            s.settings_file(),
+            "joystick.com.example.game=arrows_wasd\njoystick_radius.com.example.game=20\n\
+             joystick.org.other=arrows\njoystick.org.bad=keys\n\
+             joystick_radius.org.other=90\njoystick.not a package=arrows\n",
+        )
+        .unwrap();
+        let j = s.joystick("com.example.game", "Set").unwrap();
+        assert!(j.wasd);
+        assert_eq!(j.radius, 0.2);
+        assert_eq!(
+            j.anchor,
+            andruna_compositor::input::joystick::DEFAULT_ANCHOR
+        );
+        assert_eq!(j.menu_text, "Set");
+        let o = s.joystick("org.other", "Set").unwrap();
+        assert!(!o.wasd);
+        // A radius out of range is ignored.
+        assert_eq!(
+            o.radius,
+            andruna_compositor::input::joystick::DEFAULT_RADIUS
+        );
+        assert_eq!(s.joystick("org.bad", "Set"), None);
+        assert_eq!(s.choices().joysticks.len(), 2);
+
+        // The chosen center is kept per app.
+        s.save_joystick_anchor("com.example.game", 0.5, 0.25)
+            .unwrap();
+        assert_eq!(
+            s.joystick("com.example.game", "Set").unwrap().anchor,
+            (0.5, 0.25)
+        );
+        assert_eq!(s.joystick("org.other", "Set").unwrap().anchor.0, 0.2);
+        assert!(
+            s.save_joystick_anchor("com.example.game", 1.5, 0.0)
+                .is_err()
+        );
+        assert!(
+            s.save_joystick_anchor("com.example.game", f32::NAN, 0.0)
+                .is_err()
+        );
+        assert!(s.save_joystick_anchor("..\\x", 0.5, 0.5).is_err());
+        // A broken file gives the default center.
+        fs::write(s.joystick_file("org.other").unwrap(), "x=2\ny=0.5\n").unwrap();
+        assert_eq!(s.joystick("org.other", "Set").unwrap().anchor.0, 0.2);
+
+        // Uninstalling forgets the app's joystick.
+        s.forget("com.example.game").unwrap();
+        assert_eq!(s.joystick("com.example.game", "Set"), None);
+        assert!(!s.joystick_file("com.example.game").unwrap().exists());
+        assert!(s.joystick("org.other", "Set").is_some());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

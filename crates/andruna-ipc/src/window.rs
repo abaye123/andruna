@@ -43,9 +43,10 @@
 //!    starting window was shown over it.
 //! 4. Any time: sysd sends [`ToApp::SetTitle`], [`ToApp::SetCaptionColor`],
 //!    [`ToApp::Settings`], [`ToApp::LocationUsed`], [`ToApp::Focus`],
-//!    [`ToApp::PassForeground`], [`ToApp::ImeCommitted`], [`ToApp::Activity`]; the app reports [`FromApp::Placement`],
-//!    [`FromApp::CloseRequested`], [`FromApp::LocationIndicator`], IME
-//!    events and keyboard layout changes.
+//!    [`ToApp::PassForeground`], [`ToApp::ImeCommitted`], [`ToApp::Activity`],
+//!    [`ToApp::Joystick`]; the app reports [`FromApp::Placement`],
+//!    [`FromApp::CloseRequested`], [`FromApp::LocationIndicator`],
+//!    [`FromApp::JoystickAnchor`], IME events and keyboard layout changes.
 //! 5. Requests with an id that the app answers with the same id:
 //!    [`ToApp::Drive`] with [`FromApp::Driven`], [`ToApp::InputIdle`] with
 //!    [`FromApp::Idle`], [`ToApp::CaptureMinimized`] with
@@ -128,6 +129,7 @@ mod kind {
     pub const DIM_SURFACE: u16 = 0x0214;
     pub const REMOVE_SURFACE: u16 = 0x0215;
     pub const PASS_FOREGROUND: u16 = 0x0220;
+    pub const JOYSTICK: u16 = 0x0221;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -146,6 +148,7 @@ mod kind {
     pub const INPUT_CHANNEL_CREATED: u16 = 0x028F;
     pub const CHILD_INPUT_CREATED: u16 = 0x0290;
     pub const SURFACE_ADDED: u16 = 0x0291;
+    pub const JOYSTICK_ANCHOR: u16 = 0x0292;
 }
 
 // ---------------------------------------------------------------------------
@@ -255,6 +258,21 @@ pub struct StartingWindow {
 pub struct Settings {
     /// The title bar takes the app's color (ADR 0166, `titlebar=`).
     pub app_title_bar: bool,
+}
+
+/// The arrow keys as a touch joystick (ADR 0228), when on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joystick {
+    /// The stick's center, fractions (0 to 1) of the app window's width
+    /// and height.
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    /// The stick's radius, a fraction of the app window's shorter side.
+    pub radius: f32,
+    /// W, A, S and D steer too.
+    pub wasd: bool,
+    /// The window menu's "Set stick position" in the UI language.
+    pub menu_text: String,
 }
 
 /// What a new task window shows and where it opens.
@@ -461,6 +479,9 @@ pub enum ToApp {
     },
     /// Close the window (the activity manager decided).
     Close,
+    /// The window's joystick (ADR 0228): on with these settings, or off
+    /// (`None`). Sent after [`ToApp::Spec`] when on, and on each change.
+    Joystick(Option<Joystick>),
     /// The focused editor took the text of [`FromApp::ImeCommit`] `id`.
     ImeCommitted {
         id: u32,
@@ -547,6 +568,12 @@ pub enum FromApp {
     CloseRequested,
     /// The user clicked the location indicator.
     LocationIndicator,
+    /// The user chose the joystick's center in the window (ADR 0228):
+    /// fractions (0 to 1) of the app window's width and height.
+    JoystickAnchor {
+        x: f32,
+        y: f32,
+    },
     /// The app's first frame is on screen, at `at_ns` on the uptime clock.
     FirstFrame {
         at_ns: i64,
@@ -1023,6 +1050,21 @@ impl ToApp {
                 w.0
             }
             Self::Focus => W::new(kind::FOCUS).0,
+            Self::Joystick(j) => {
+                let mut w = W::new(kind::JOYSTICK);
+                match j {
+                    None => w.u8(0),
+                    Some(j) => {
+                        w.u8(1);
+                        w.f32(j.anchor_x);
+                        w.f32(j.anchor_y);
+                        w.f32(j.radius);
+                        w.bool(j.wasd);
+                        w.str(&j.menu_text);
+                    }
+                }
+                w.0
+            }
             Self::PassForeground { pid } => {
                 let mut w = W::new(kind::PASS_FOREGROUND);
                 w.u32(*pid);
@@ -1198,6 +1240,16 @@ impl ToApp {
             }),
             kind::FOCUS => Self::Focus,
             kind::PASS_FOREGROUND => Self::PassForeground { pid: r.u32()? },
+            kind::JOYSTICK => Self::Joystick(match r.u8()? {
+                0 => None,
+                _ => Some(Joystick {
+                    anchor_x: r.f32()?,
+                    anchor_y: r.f32()?,
+                    radius: r.f32()?,
+                    wasd: r.bool()?,
+                    menu_text: r.str()?,
+                }),
+            }),
             kind::DRIVE => Self::Drive {
                 id: r.u32()?,
                 step: read_step(&mut r)?,
@@ -1296,6 +1348,12 @@ impl FromApp {
             }
             Self::CloseRequested => W::new(kind::CLOSE_REQUESTED).0,
             Self::LocationIndicator => W::new(kind::LOCATION_INDICATOR).0,
+            Self::JoystickAnchor { x, y } => {
+                let mut w = W::new(kind::JOYSTICK_ANCHOR);
+                w.f32(*x);
+                w.f32(*y);
+                w.0
+            }
             Self::FirstFrame { at_ns } => {
                 let mut w = W::new(kind::FIRST_FRAME);
                 w.i64(*at_ns);
@@ -1450,6 +1508,10 @@ impl FromApp {
             }),
             kind::CLOSE_REQUESTED => Self::CloseRequested,
             kind::LOCATION_INDICATOR => Self::LocationIndicator,
+            kind::JOYSTICK_ANCHOR => Self::JoystickAnchor {
+                x: r.f32()?,
+                y: r.f32()?,
+            },
             kind::FIRST_FRAME => Self::FirstFrame { at_ns: r.i64()? },
             kind::SHOWN => Self::Shown,
             kind::IME_EVENT => Self::ImeEvent(match r.u8()? {
@@ -1542,6 +1604,16 @@ impl FromApp {
             }
             Self::Placement(p) => check_placement(p),
             Self::CloseRequested | Self::LocationIndicator | Self::Shown | Self::Destroyed => {
+                Ok(())
+            }
+            Self::JoystickAnchor { x, y } => {
+                let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
+                if !unit(*x) {
+                    return Err(Invalid::Field("x"));
+                }
+                if !unit(*y) {
+                    return Err(Invalid::Field("y"));
+                }
                 Ok(())
             }
             Self::FirstFrame { at_ns } => {

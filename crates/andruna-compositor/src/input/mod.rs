@@ -13,6 +13,7 @@
 //! ([`clock`](crate::clock)).
 
 pub mod devices;
+pub mod joystick;
 pub mod kcm;
 pub mod keys;
 pub mod pointer;
