@@ -178,11 +178,12 @@ fn overflow(case: &str) -> Option<(i32, String, String)> {
 
 /// Native code that exhausts the stack of the main thread, of a pthread
 /// and of a thread on a stack the program allocated: the SIGSEGV handler
-/// runs on the alternate stack and recovers, every time; and a guard page
-/// touched from elsewhere stays a guard.
+/// runs on the alternate stack and recovers, every time, also in a thread
+/// that runs code on other stacks in between; and a guard page touched from
+/// elsewhere stays a guard.
 #[test]
 fn native_stack_overflow_reaches_the_handler() {
-    for case in ["main", "thread", "own", "guard"] {
+    for case in ["main", "thread", "own", "switch", "guard"] {
         let Some((code, out, err)) = overflow(case) else {
             return;
         };
@@ -202,7 +203,11 @@ fn unhandled_native_stack_overflow_is_reported() {
             return;
         };
         let text = format!("{case}: exit {code:#x}\nstdout:\n{out}\nstderr:\n{err}");
-        assert_eq!(code, andruna_lx::signal::signal_exit_code(11) as i32, "{text}");
+        assert_eq!(
+            code,
+            andruna_lx::signal::signal_exit_code(11) as i32,
+            "{text}"
+        );
         assert!(err.contains("guest fault 0xc0000005"), "{text}");
         assert!(err.contains("stack overflow"), "{text}");
         assert!(err.contains("(recurse+"), "{text}");

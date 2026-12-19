@@ -74,8 +74,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS,
-    PAGE_PROTECTION_FLAGS, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+    MEM_COMMIT, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
+    PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
 };
 
 use crate::errno::{Errno, SysResult};
@@ -332,6 +332,9 @@ pub fn mmap(
         lock(&SPACE).mmap(addr, len, prot, flags, fd, offset)?
     };
     name_mapping(a, len, flags, fd);
+    if flags & MAP_FIXED != 0 {
+        crate::stack::changed(a, a.saturating_add(len));
+    }
     Ok(a)
 }
 
@@ -496,6 +499,7 @@ pub fn munmap(addr: usize, len: usize) -> SysResult<()> {
     if let Some(l) = page_round_up(len) {
         clear_names(&mut lock(&NAMES), addr, addr.saturating_add(l));
     }
+    crate::stack::changed(addr, addr.saturating_add(len));
     Ok(())
 }
 
@@ -506,7 +510,9 @@ pub fn mprotect(addr: usize, len: usize, prot: u32) -> SysResult<()> {
         len,
         |s, e| crate::image::mprotect(s, e, prot),
         |a, l| lock(&SPACE).mprotect(a, l, prot),
-    )
+    )?;
+    crate::stack::changed(addr, addr.saturating_add(len));
+    Ok(())
 }
 
 /// `mremap` flags.
@@ -789,7 +795,11 @@ pub fn madvise(addr: usize, len: usize, advice: i32) -> SysResult<()> {
         len,
         |s, e| crate::image::madvise(s, e, discard),
         |a, l| lock(&SPACE).madvise(a, l, advice),
-    )
+    )?;
+    if discard {
+        crate::stack::changed(addr, addr.saturating_add(len));
+    }
+    Ok(())
 }
 
 /// Whether a private anonymous mapping of `len` bytes made with `flags` is
@@ -830,6 +840,89 @@ pub fn commit_stack(top: usize) -> SysResult<()> {
 /// that holds the top of a stack can be a few pages long.
 pub fn stack_region(addr: usize) -> Option<(usize, usize)> {
     lock(&SPACE).accessible_run(addr)
+}
+
+/// [`stack_region`] for the exception handling, which may run while another
+/// thread, or this one, holds the table: `None` when it is in use.
+pub(crate) fn stack_region_now(addr: usize) -> Option<Option<(usize, usize)>> {
+    Some(try_space()?.accessible_run(addr))
+}
+
+/// The protection of armed guard pages ([`crate::stack`]): the first access
+/// raises an exception and opens the page.
+const ARMED: PAGE_PROTECTION_FLAGS = PAGE_PROTECTION_FLAGS(PAGE_READWRITE.0 | PAGE_GUARD.0);
+
+/// Arms the guard below a stack that starts at `stack`: the `PROT_NONE`
+/// anonymous pages directly below it, at most [`crate::stack::MAX_ZONE`].
+/// They are committed with [`ARMED`]; the table still says `PROT_NONE`.
+/// Returns their extent, `None` when there are none or Windows cannot commit
+/// them. With `clear`, their contents are discarded first.
+pub(crate) fn arm_guard(stack: usize, clear: bool) -> Option<(usize, usize)> {
+    let s = try_space()?;
+    let parts = s.guard_below(stack);
+    let lo = parts.last()?.0;
+    for &(a, e, _) in &parts {
+        if clear {
+            let _ = os::decommit(a, e - a);
+        }
+        if os::commit(a, e - a, ARMED).is_err() {
+            drop(s);
+            disarm_guard(lo, stack);
+            return None;
+        }
+    }
+    Some((lo, stack))
+}
+
+/// The armed pages of `[lo, hi)` become what the table says again: reserved
+/// or inaccessible ones.
+pub(crate) fn disarm_guard(lo: usize, hi: usize) {
+    let s = lock(&SPACE);
+    for (a, e, committed) in s.guard_below(hi) {
+        if a < lo {
+            continue;
+        }
+        let _ = if committed {
+            os::protect(a, e - a, PAGE_NOACCESS)
+        } else {
+            os::decommit(a, e - a)
+        };
+    }
+}
+
+/// Arms the committed pages `[lo, hi)` again after an access opened them,
+/// without the table (the caller handles an exception).
+pub(crate) fn arm_pages(lo: usize, hi: usize) {
+    let mut a = lo;
+    while a < hi {
+        // A protection change must stay inside one Windows allocation, as a
+        // region does.
+        let Some(q) = os::query(a) else {
+            return;
+        };
+        let e = (q.base + q.size).min(hi);
+        if q.state == MEM_COMMIT {
+            let _ = os::protect(a, e - a, ARMED);
+        }
+        a = e;
+    }
+}
+
+/// Whether the page at `addr` is committed and takes any access.
+pub(crate) fn is_open(addr: usize) -> bool {
+    os::query(addr).is_some_and(|q| q.state == MEM_COMMIT && q.protect == PAGE_READWRITE)
+}
+
+/// Whether the guest mapped `addr` with `PROT_NONE` (false when the table is
+/// in use).
+pub(crate) fn is_prot_none(addr: usize) -> bool {
+    let Some(s) = try_space() else {
+        return false;
+    };
+    s.spans
+        .range(..=addr)
+        .next_back()
+        .is_some_and(|(_, sp)| addr < sp.end && sp.kind.prot() == Some(PROT_NONE))
 }
 
 /// [`commit_stack`] for a signal stack `[sp, sp+size)`: its lazy pages.
@@ -1221,6 +1314,30 @@ impl AddressSpace {
             end = sp.end;
         }
         Some((start, end))
+    }
+
+    /// The `PROT_NONE` anonymous spans directly below `stack`, from the top
+    /// down to [`crate::stack::MAX_ZONE`]: (start, end, and whether the
+    /// table takes their pages for committed).
+    fn guard_below(&self, stack: usize) -> Vec<(usize, usize, bool)> {
+        let least = stack.saturating_sub(crate::stack::MAX_ZONE);
+        let mut out = Vec::new();
+        let mut top = stack;
+        while top > least
+            && let Some((&start, sp)) = self.spans.range(..top).next_back()
+            && sp.end >= top
+            && let Kind::Mapped {
+                prot: PROT_NONE,
+                committed,
+                src: Src::Anon,
+                lazy,
+                ..
+            } = sp.kind
+        {
+            out.push((start.max(least), top, committed && !lazy));
+            top = start;
+        }
+        out
     }
 
     /// The run of adjacent lazy, accessible spans that contains `addr`.

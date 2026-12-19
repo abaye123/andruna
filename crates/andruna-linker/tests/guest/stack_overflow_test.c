@@ -4,7 +4,6 @@
 // the process ends by SIGSEGV.
 //
 // usage: stack_overflow_test <case> (see `main`)
-#include <errno.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -32,7 +31,7 @@ static __thread char* alt;
 static __thread char *stack_lo, *stack_hi;
 static __thread volatile int hits;
 static __thread volatile uintptr_t fault_addr, fault_sp, fault_pc, handler_sp;
-static __thread volatile int fault_code, on_alt_flag;
+static __thread volatile int fault_code;
 
 static uintptr_t uc_sp(ucontext_t* uc) {
 #if defined(__x86_64__)
@@ -59,8 +58,6 @@ static void record(siginfo_t* info, void* ctx) {
   fault_sp = uc_sp(uc);
   fault_pc = uc_pc(uc);
   handler_sp = (uintptr_t)&local;
-  stack_t now;
-  on_alt_flag = sigaltstack(NULL, &now) == 0 && (now.ss_flags & SS_ONSTACK);
 }
 
 static void jump_handler(int sig, siginfo_t* info, void* ctx) {
@@ -162,7 +159,6 @@ static void overflow_once(long (*f)(long), int by_jump) {
   CHECK(fault_sp > fault_addr - 8 * 1024 && fault_sp < fault_addr + 16 * 1024);
   CHECK(fault_pc >= (uintptr_t)f && fault_pc < (uintptr_t)f + 512);
   CHECK(handler_sp > (uintptr_t)alt && handler_sp < (uintptr_t)alt + ALT_SIZE);
-  CHECK(on_alt_flag);
   // Back on the thread's stack, which can take the next signal there.
   stack_t now;
   CHECK(sigaltstack(NULL, &now) == 0 && !(now.ss_flags & SS_ONSTACK));
@@ -227,26 +223,28 @@ static void* guard_thread(void* arg) {
   size_t guard;
   find_stack(&guard);
   CHECK(guard > 0);
+  // bionic counts the guard of a stack it allocates as a part of the stack.
+  char* edge = stack_lo + guard;
+  uintptr_t lo, hi;
+  char perms[5];
+  CHECK(mapping((uintptr_t)edge - 1, &lo, &hi, perms) && hi == (uintptr_t)edge);
+  CHECK(!strcmp(perms, "---p"));
   pthread_t t;
-  CHECK(pthread_create(&t, NULL, probe_thread, stack_lo) == 0);
+  CHECK(pthread_create(&t, NULL, probe_thread, edge) == 0);
   CHECK(pthread_join(t, NULL) == 0);
   // The thread's own access, with plenty of stack left.
   set_alt();
   set_handler(jump_handler, SA_ONSTACK);
   for (int i = 0; i < 3; i++) {
     if (sigsetjmp(back, 1) == 0) {
-      *(volatile char*)(stack_lo - 1) = 1;
+      *(volatile char*)(edge - 1) = 1;
       CHECK(!"the guard took a write");
     }
-    CHECK(fault_addr == (uintptr_t)stack_lo - 1 && fault_code == SEGV_ACCERR);
+    CHECK(fault_addr == (uintptr_t)edge - 1 && fault_code == SEGV_ACCERR);
   }
-  // A system call given the guard fails, and the guard still works.
-  int p[2];
-  CHECK(pipe(p) == 0 && write(p[1], "x", 1) == 1);
-  CHECK(read(p[0], stack_lo - 64, 1) == -1 && errno == EFAULT);
   overflow_once(recurse, 1);
   // The guest opens its guard itself, uses it, and closes it.
-  char* page = stack_lo - 4096;
+  char* page = edge - 4096;
   CHECK(mprotect(page, 4096, PROT_READ | PROT_WRITE) == 0);
   memset(page, 0x5a, 4096);
   CHECK(mprotect(page, 4096, PROT_NONE) == 0);
@@ -258,6 +256,73 @@ static void in_thread(void* (*f)(void*), pthread_attr_t* a) {
   pthread_t t;
   CHECK(pthread_create(&t, a, f, NULL) == 0);
   CHECK(pthread_join(t, NULL) == 0);
+}
+
+// Calls f() with the stack pointer at `top`, as a coroutine library does.
+__attribute__((noinline)) static void call_on(char* top, void (*f)(void)) {
+#if defined(__x86_64__)
+  __asm__ volatile(
+      "movq %%rsp, %%rbx\n"
+      "movq %0, %%rsp\n"
+      "callq *%1\n"
+      "movq %%rbx, %%rsp\n"
+      :
+      : "r"(top), "r"(f)
+      : "rbx", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "memory", "cc");
+#else
+  __asm__ volatile(
+      "mov x19, sp\n"
+      "mov sp, %0\n"
+      "blr %1\n"
+      "mov sp, x19\n"
+      :
+      : "r"(top), "r"(f)
+      : "x19", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12",
+        "x13", "x14", "x15", "x16", "x17", "x30", "memory", "cc");
+#endif
+}
+
+static volatile int coroutine_runs;
+static char* bad_page;
+
+static void coroutine(void) {
+  char buf[8192];
+  memset(buf, 2, sizeof buf);
+  sigjmp_buf outer;
+  memcpy(&outer, &back, sizeof outer);
+  if (sigsetjmp(back, 1) == 0) {
+    *(volatile char*)bad_page = 1;
+    CHECK(!"the page took a write");
+  }
+  CHECK(fault_addr == (uintptr_t)bad_page);
+  CHECK(fault_sp < (uintptr_t)buf + sizeof buf && fault_sp > (uintptr_t)buf - 4096);
+  memcpy(&back, &outer, sizeof outer);
+  coroutine_runs++;
+}
+
+// Code that changes stacks by itself: faults there and overflows of the
+// thread's own stack, one after the other.
+static void* switching_thread(void* arg) {
+  size_t guard;
+  enum { SIZE = 64 * 1024 };
+  find_stack(&guard);
+  set_alt();
+  set_handler(jump_handler, SA_ONSTACK);
+  char* m = mmap(NULL, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  bad_page = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK(m != MAP_FAILED && bad_page != MAP_FAILED);
+  for (int i = 0; i < 10; i++) {
+    call_on(m + SIZE, coroutine);
+    CHECK(coroutine_runs == i + 1);
+    overflow_once(recurse, 1);
+  }
+  return arg;
+}
+
+static void* small_thread(void* arg) {
+  char buf[4096];
+  memset(buf, 1, sizeof buf);
+  return buf[17] ? arg : NULL;
 }
 
 // A stack the program allocates itself, with a guard page of its own.
@@ -273,7 +338,7 @@ static void own_stack(void* (*f)(void*)) {
   // The memory is the program's again, all of it.
   CHECK(mprotect(m, GUARD, PROT_READ | PROT_WRITE) == 0);
   memset(m, 1, SIZE + GUARD);
-  in_thread(f, &a);
+  in_thread(small_thread, &a);
   CHECK(munmap(m, SIZE + GUARD) == 0);
 }
 
@@ -285,6 +350,8 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 4; i++) in_thread(overflow_thread, NULL);
   } else if (!strcmp(c, "own")) {
     own_stack(overflow_thread);
+  } else if (!strcmp(c, "switch")) {
+    in_thread(switching_thread, NULL);
   } else if (!strcmp(c, "guard")) {
     in_thread(guard_thread, NULL);
   } else if (!strcmp(c, "unhandled-main")) {

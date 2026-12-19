@@ -65,6 +65,7 @@ pub use frame::{
     DELIVERED, FAULT_REGISTERS, FaultNote, LX_SIGNAL, code_at, commit_on_access, handle_exception,
     install_handler, last_fault, sigreturn,
 };
+pub(crate) use frame::{handle_overflow, host_code};
 
 use windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS;
 

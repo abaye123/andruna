@@ -83,6 +83,8 @@ impl Errno {
     /// Callers that know more about the operation (for example that a
     /// directory was opened for writing) refine the result themselves.
     pub fn from_win32(code: u32) -> Self {
+        const GUARD_PAGE_VIOLATION: wf::WIN32_ERROR =
+            wf::WIN32_ERROR(wf::STATUS_GUARD_PAGE_VIOLATION.0 as u32);
         let e = match wf::WIN32_ERROR(code) {
             wf::ERROR_FILE_NOT_FOUND
             | wf::ERROR_PATH_NOT_FOUND
@@ -126,6 +128,9 @@ impl Errno {
             wf::ERROR_NOT_SAME_DEVICE => EXDEV,
             wf::ERROR_CANT_RESOLVE_FILENAME => ELOOP,
             wf::ERROR_NOACCESS | wf::ERROR_INVALID_USER_BUFFER => EFAULT,
+            // A buffer in the armed guard of a stack (ADR 0232): the status
+            // has no Win32 code and comes through as it is.
+            GUARD_PAGE_VIOLATION => EFAULT,
             wf::ERROR_NOT_SUPPORTED | wf::ERROR_INVALID_FUNCTION => EOPNOTSUPP,
             wf::ERROR_TIMEOUT => ETIMEDOUT,
             wf::ERROR_OPERATION_ABORTED => ECANCELED,
@@ -187,6 +192,16 @@ pub fn errno_location() -> *mut i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An I/O buffer in the armed guard of a stack (ADR 0232).
+    #[test]
+    fn a_buffer_in_a_stack_guard_is_efault() {
+        assert_eq!(
+            Errno::from_ntstatus(wf::STATUS_GUARD_PAGE_VIOLATION),
+            Errno::EFAULT
+        );
+        assert_eq!(Errno::from_win32(0x8000_0001), Errno::EFAULT);
+    }
 
     #[test]
     fn errno_is_per_thread() {
