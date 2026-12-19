@@ -295,6 +295,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   with a guard page Windows handles (stack bounds in the TEB), and
   commit I/O buffers only for the bytes transferred. (crates/andruna-lx/src/mem/lazy.rs,
   p6-lx-lazy-commit, ADR 0143)
+- **Stack overflow in native code ends the process silently** - a guest
+  thread's stack is committed memory with a `PROT_NONE` guard below it,
+  not a Windows guard page, so Windows reserves no room
+  (`SetThreadStackGuarantee` does not apply) for the exception record it
+  writes when native code exhausts the stack. The fault on the guard then
+  has nowhere to be dispatched and the process ends without the guest's
+  `SIGSEGV` handler running on its alternate stack (the app's own crash
+  reporter, ART's stack overflow check for native frames). Compiled Java
+  code keeps 20 KiB of headroom and is not affected. Proper: switch to the
+  signal stack before Windows dispatches (a vectored handler on a reserved
+  per-thread area, or stack bounds in the TEB that leave Windows its own
+  room). (crates/andruna-linker/src/thread.rs, crates/andruna-lx signals,
+  ADR 0205)
 
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path
