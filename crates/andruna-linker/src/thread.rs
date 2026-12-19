@@ -788,7 +788,9 @@ mod tests {
     fn endless(n: u64) -> u64 {
         let mut pad = [0u64; 24];
         pad[(n % 24) as usize] = n;
-        std::hint::black_box(&mut pad);
+        if std::hint::black_box(&mut pad)[5] == u64::MAX {
+            return n;
+        }
         endless(n + 1) + std::hint::black_box(&pad)[3]
     }
 
