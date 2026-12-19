@@ -382,6 +382,7 @@ public class MainActivity extends Activity {
         uriHandoff();
         platformValues();
         new FrameworkApis(this).run();
+        new ContactsProbe(this).run();
         stackOverflows();
         // Last: the user's answer on all files access (ADR 0146). The
         // test allows it in sysd's dialog.

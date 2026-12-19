@@ -1827,3 +1827,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   cancelled stays in the system server's memory, with what was typed, until
   the app's process ends. Proper: end them when the activity's record goes.
   (AutofillManagerService.java, ActivityTaskManagerService.java)
+
+## Contacts provider (ADR 0231)
+
+- **Column sets from ContactsContract's interfaces** - each table's
+  columns are those its documentation names, not the provider's own
+  projection maps, and a requested column the provider does not know is
+  returned empty instead of refused with IllegalArgumentException.
+  Proper: the projection maps of each table, with unknown columns refused.
+  (java/services/src/org/andruna/server/ContactsTables.java)
+- **Permission checked at the call, not at acquire** - Android refuses an
+  app without READ_CONTACTS or WRITE_CONTACTS (and without a grant under the
+  authority) already in `getContentProvider`; here the provider's calls
+  refuse. Proper: the activity manager checks a system provider's read and
+  write permissions when it hands the provider out.
+  (java/services/src/org/andruna/server/ActivityManagerService.java,
+  ContactsProvider.java)

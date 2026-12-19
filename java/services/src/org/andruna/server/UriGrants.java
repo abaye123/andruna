@@ -103,9 +103,11 @@ public final class UriGrants {
         mTable = new UriGrantTable(file);
     }
 
-    /** {@code p} answers for its authority's addresses. */
+    /** {@code p} answers for its authorities' addresses. */
     void addSystemProvider(SystemProvider p) {
-        mSystem.put(p.authority(), p);
+        for (String a : p.authorities()) {
+            mSystem.put(a, p);
+        }
     }
 
     /** The system's provider of {@code authority}, or null. */

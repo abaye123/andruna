@@ -267,9 +267,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         return mCoverage;
     }
 
-    /** Serves {@code p} for its authority. */
+    /** Serves {@code p} for its authorities. */
     public void addProvider(SystemProvider p) {
-        mBrokerProviders.put(p.authority(), p);
+        for (String a : p.authorities()) {
+            mBrokerProviders.put(a, p);
+        }
         mUriGrants.addSystemProvider(p);
     }
 

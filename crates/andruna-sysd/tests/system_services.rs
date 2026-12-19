@@ -480,6 +480,10 @@ fn with_inputd(r: &[String]) {
         "api_profiling null",
         "api_temperatures null",
         "api_sip null",
+        // No contacts (ADR 0231): empty tables with their columns, the
+        // provider's status, and writes refused without WRITE_CONTACTS
+        // (the app requests READ_CONTACTS only).
+        "contacts query=0/true contactables=0/true lookup=0/true status=2 type=vnd.android.cursor.dir/phone_v2 legacy=0/true insert=SecurityException batch=SecurityException unknown=IllegalArgumentException",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
