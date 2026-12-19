@@ -56,6 +56,7 @@ const BACKGROUND_CONFIGURED: (u8, u8, u8) = (0x00, 0x69, 0x5C);
 const PACKAGE_SOFTWARE: &str = "org.andruna.window.software";
 const PACKAGE_SURFACES: &str = "org.andruna.window.surfaces";
 const PACKAGE_GL: &str = "org.andruna.window.gl";
+const PACKAGE_SOFTWARE_GL: &str = "org.andruna.window.softwaregl";
 const PACKAGE_TEXTURE: &str = "org.andruna.window.texture";
 /// SurfacesActivity's colors: the GLSurfaceView's clear color, the
 /// lockCanvas SurfaceView's, and the software layer (white at half alpha
@@ -985,6 +986,24 @@ fn an_activity_draws_into_its_task_window() {
     println!(
         "window activity gl: start to the GLSurfaceView's frame on screen {:.1} ms",
         ms(t_gl.elapsed())
+    );
+
+    // The same in a window drawn on the CPU (hardware acceleration off, as
+    // game engines' activities often are): the software canvas punches
+    // the holes the z-below surfaces show through (ADR 0120).
+    let t_software_gl = Instant::now();
+    let (_, shot) = start_and_wait(
+        &supervisor,
+        &store,
+        "window_software_gl.apk",
+        PACKAGE_SOFTWARE_GL,
+        &root,
+        |shot| surfaces_shown(shot, top, true, false).is_ok(),
+    );
+    write_png(&root.join("software_gl.png"), &shot);
+    println!(
+        "window activity software gl: start to the surfaces of a CPU-drawn window on screen {:.1} ms",
+        ms(t_software_gl.elapsed())
     );
 
     // A TextureView (ADR 0120): its SurfaceTexture's buffer queue in the

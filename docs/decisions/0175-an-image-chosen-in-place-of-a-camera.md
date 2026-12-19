@@ -2,6 +2,8 @@
 
 **Status:** accepted by the maintainer, 2026-12-06. Amended 2026-12-10:
 the question comes when an app starts a camera, not when it opens one.
+Amended 2026-12-18 (approved by the maintainer): a picture after the
+first asks for the image again.
 
 ## Context
 A PC often has no camera, and when it has one it faces the user and its
@@ -78,6 +80,18 @@ is the one decided exception to rules 1 to 3 (the compatibility policy,
 - **Why sysd.** Frames are already produced there for every API, so the
   legacy API, Camera2 and CameraX get the image with no change in the app
   process, and the file is read outside the app's AppContainer.
+
+- **A fresh picture (amendment, 2026-12-18).** A picture is not a new
+  picture when it shows the same image: a document app that photographs
+  a card's front and back keeps the camera open between them. The legacy
+  API's `takePicture` tells sysd a picture comes
+  (`andruna_camera_picture`, the control message `PICTURE`). The first
+  picture of an answer is its image, as the preview showed it; each
+  further one asks again (the picker for "Andruna image", the question
+  for a PC camera), and the preview then shows the new answer. A Cancel
+  there keeps the previous image: the picture does not fail, as a failed
+  `takePicture` is an exception many apps do not catch. Camera2 and
+  CameraX still captures do not tell it yet (quality debt).
 
 ## Honesty limits
 - The app is told the frames come from a camera named "Andruna image" (or

@@ -218,6 +218,22 @@ gfn! {
 }
 
 gfn! {
+    /// `int32_t andruna_camera_picture(uint64_t handle)`: the next start
+    /// takes a picture (ADR 0175: with an image in place of the camera,
+    /// a picture after the first asks for the image again).
+    ///
+    /// # Safety
+    ///
+    /// None beyond the guest convention.
+    pub unsafe fn camera_picture(h: u64) -> i32 {
+        guard(errno::EIO, || match get(h) {
+            Some(o) => o.camera.picture(),
+            None => errno::EINVAL,
+        })
+    }
+}
+
+gfn! {
     /// `int32_t andruna_camera_stop(uint64_t handle)`: no more frames (the
     /// device stays open).
     ///
@@ -370,6 +386,7 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ("andruna_camera_open", camera_open as usize as u64),
         ("andruna_camera_start", camera_start as usize as u64),
         ("andruna_camera_stop", camera_stop as usize as u64),
+        ("andruna_camera_picture", camera_picture as usize as u64),
         ("andruna_camera_close", camera_close as usize as u64),
         ("andruna_camera_frame", camera_frame as usize as u64),
         ("andruna_camera_jpeg", camera_jpeg as usize as u64),

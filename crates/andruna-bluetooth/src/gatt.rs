@@ -12,6 +12,7 @@
 //! changes go to the event callback ([`Event::Value`]).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
@@ -96,6 +97,10 @@ pub struct Client {
     /// Characteristics with notifications on: their value-changed tokens.
     subscribed: Mutex<HashMap<u16, (GattCharacteristic, i64)>>,
     on_event: Arc<dyn Fn(Event) + Send + Sync>,
+    /// The address type Windows found the device by.
+    random: bool,
+    /// Whether the link was up at any time.
+    ever_connected: Arc<AtomicBool>,
 }
 
 fn status_of(s: GattCommunicationStatus, protocol: Option<u8>, write: bool) -> i32 {
@@ -133,24 +138,30 @@ impl Client {
         } else {
             BluetoothAddressType::Random
         };
-        let device =
+        let (device, random) =
             BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(address, kind)?
                 .join()
+                .map(|d| (d, random))
                 .or_else(|_| {
                     BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(
                         address, other,
                     )?
                     .join()
+                    .map(|d| (d, !random))
                 })
                 .map_err(|_| Error(format!("no LE device {}", crate::format_address(address))))?;
         let on_event: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(on_event);
         let cb = on_event.clone();
+        let ever_connected = Arc::new(AtomicBool::new(false));
+        let ever = ever_connected.clone();
         let status_token = device.ConnectionStatusChanged(&TypedEventHandler::new(
             move |d: windows::core::Ref<BluetoothLEDevice>, _| {
                 if let Ok(d) = d.ok() {
-                    cb(Event::Connected(
-                        d.ConnectionStatus()? == BluetoothConnectionStatus::Connected,
-                    ));
+                    let up = d.ConnectionStatus()? == BluetoothConnectionStatus::Connected;
+                    if up {
+                        ever.store(true, Ordering::SeqCst);
+                    }
+                    cb(Event::Connected(up));
                 }
                 Ok(())
             },
@@ -165,13 +176,30 @@ impl Client {
             attributes: Mutex::default(),
             subscribed: Mutex::default(),
             on_event,
+            random,
+            ever_connected,
         })
     }
 
     pub fn connected(&self) -> bool {
-        self.device
+        let up = self
+            .device
             .ConnectionStatus()
-            .is_ok_and(|s| s == BluetoothConnectionStatus::Connected)
+            .is_ok_and(|s| s == BluetoothConnectionStatus::Connected);
+        if up {
+            self.ever_connected.store(true, Ordering::SeqCst);
+        }
+        up
+    }
+
+    /// Whether the link was up at any time since the connect.
+    pub fn has_connected(&self) -> bool {
+        self.ever_connected.load(Ordering::SeqCst) || self.connected()
+    }
+
+    /// Whether Windows found the device by its random address type.
+    pub fn random(&self) -> bool {
+        self.random
     }
 
     /// The largest ATT PDU Windows negotiated (Android's MTU).

@@ -9,6 +9,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Runtime and framework
 
+- **A picture of an image only from the legacy camera API** - the legacy
+  `Camera.takePicture` tells sysd a picture comes
+  (`andruna_camera_picture`), so with an image in place of a camera each
+  picture after the first asks for an image again (ADR 0175, amendment of
+  2026-12-18). Camera2 and CameraX still captures do not tell it: they
+  keep the image of the answer until the camera is closed. Proper: call
+  it from the Camera2 natives for a request with a JPEG output
+  (`aosp/guest/jni/camera2_device.cpp`). (crates/andruna-media/src/camera_remote.rs,
+  branch fix/gesher-checks)
+
+- **GATT connect by a stored address: the other address type after a
+  fixed wait** - a connection whose device object Windows made but that
+  has not come up after 10 seconds is made again with the other address
+  type; the system server waits 30 seconds in all. Proper: know the type
+  (from a scan result or the paired device's record) and use it, trying
+  both only when it is unknown. (crates/andruna-bluetooth/src/service.rs
+  `OTHER_TYPE_AFTER`, branch fix/gesher-checks)
+
 - **Boot image bounds not measured** - the boot image step runs dex2oat
   in a job with a 4 GiB memory limit, at most 4 compiler threads, 1 GiB
   of output and 10 minutes; none of these numbers is measured against
