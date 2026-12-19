@@ -17,7 +17,9 @@
 //   a front camera as the camera service does); preview callbacks in NV21
 //   or YV12, with or without callback buffers.
 // - takePicture: the next frame at the picture size, encoded as JPEG by
-//   the host; the preview stops, as on Android.
+//   the host; the preview stops, as on Android. The host is told it is a
+//   picture (andruna_camera_picture): with an image in place of the
+//   camera, each picture after the first asks for a new image.
 // - autoFocus: answered at once with success (a fixed-focus camera, as
 //   the class documents).
 
@@ -574,6 +576,9 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
         }
         quality = atoi(c->params["jpeg-quality"].c_str());
         int r = openAt(c, w, h);
+        // A fresh picture: with an image in place of the camera, the host
+        // asks for the image again after the first picture (ADR 0175).
+        if (r == 0 && andruna_camera_picture != nullptr) r = andruna_camera_picture(c->handle);
         if (r == 0) r = andruna_camera_start(c->handle);
         if (r != 0) {
             jniThrowRuntimeException(env, "takePicture failed");

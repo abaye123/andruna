@@ -117,20 +117,59 @@ fn on_mf_thread<T: Send + 'static>(
         .unwrap_or(Err(errno::EIO))
 }
 
+/// How often a failed enumeration is tried in all, and the pause between
+/// tries: Media Foundation can fail for a moment (its device service
+/// starting, a device arriving), and an empty answer would hide the PC's
+/// cameras from an app process for its lifetime.
+const LIST_TRIES: u32 = 3;
+const LIST_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Calls `f` until it succeeds, at most `tries` times, pausing `pause`
+/// between calls; the last error otherwise.
+pub fn with_retries<T>(
+    tries: u32,
+    pause: std::time::Duration,
+    mut f: impl FnMut() -> Result<T, i32>,
+) -> Result<T, i32> {
+    let mut left = tries.max(1);
+    loop {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) if left <= 1 => return Err(e),
+            Err(_) => {
+                left -= 1;
+                std::thread::sleep(pause);
+            }
+        }
+    }
+}
+
 /// The video capture devices Media Foundation lists, with their modes.
 /// A device that cannot be opened to read its modes (taken away, or
 /// refused by Windows' camera privacy setting) is listed without modes.
-pub fn devices() -> Vec<Device> {
-    on_mf_thread("andruna-camera-list", || Ok(list(true))).unwrap_or_default()
+/// An error when Media Foundation could not enumerate (tried again a few
+/// times first), as opposed to an empty list for a PC without cameras.
+pub fn try_devices() -> Result<Vec<Device>, i32> {
+    with_retries(LIST_TRIES, LIST_RETRY_PAUSE, || {
+        on_mf_thread("andruna-camera-list", || list(true))
+    })
 }
 
-/// The video capture devices without their modes (no device is opened).
+/// [`try_devices`], none when the enumeration failed.
+pub fn devices() -> Vec<Device> {
+    try_devices().unwrap_or_default()
+}
+
+/// The video capture devices without their modes (no device is opened);
+/// none when the enumeration failed (tried again a few times first).
 pub fn panels() -> Vec<Panel> {
-    on_mf_thread("andruna-camera-list", || Ok(list(false)))
-        .unwrap_or_default()
-        .iter()
-        .map(|d| d.panel)
-        .collect()
+    with_retries(LIST_TRIES, LIST_RETRY_PAUSE, || {
+        on_mf_thread("andruna-camera-list", || list(false))
+    })
+    .unwrap_or_default()
+    .iter()
+    .map(|d| d.panel)
+    .collect()
 }
 
 fn vidcap_attributes(link: Option<&str>) -> windows::core::Result<IMFAttributes> {
@@ -166,18 +205,24 @@ fn string_of(a: &IMFActivate, key: &GUID) -> Option<String> {
     }
 }
 
-fn list(with_modes: bool) -> Vec<Device> {
-    let Ok(attrs) = vidcap_attributes(None) else {
-        return vec![];
-    };
+/// The devices; `EIO` when Media Foundation cannot enumerate them.
+fn list(with_modes: bool) -> Result<Vec<Device>, i32> {
+    let attrs = vidcap_attributes(None).map_err(|e| {
+        crate::log(true, format_args!("camera list: {e}"));
+        errno::EIO
+    })?;
     let mut arr: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
     // SAFETY: MFEnumDeviceSources fills a CoTaskMem array of `count`
     // activation objects; each is taken out (so released once) and the
     // array freed.
     let activates: Vec<IMFActivate> = unsafe {
-        if MFEnumDeviceSources(&attrs, &mut arr, &mut count).is_err() || arr.is_null() {
-            return vec![];
+        if let Err(e) = MFEnumDeviceSources(&attrs, &mut arr, &mut count) {
+            crate::log(true, format_args!("camera list: {e}"));
+            return Err(errno::EIO);
+        }
+        if arr.is_null() {
+            return Ok(vec![]);
         }
         let v = (0..count as usize)
             .filter_map(|i| (*arr.add(i)).take())
@@ -207,7 +252,7 @@ fn list(with_modes: bool) -> Vec<Device> {
             modes,
         });
     }
-    out
+    Ok(out)
 }
 
 /// # Safety
@@ -795,6 +840,32 @@ fn encode_jpeg(bgr: &[u8], w: u32, h: u32, quality: f32) -> windows::core::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_enumeration_is_tried_again() {
+        let pause = std::time::Duration::ZERO;
+        // Fails once, then lists: the list, after two calls.
+        let mut calls = 0;
+        let r = with_retries(3, pause, || {
+            calls += 1;
+            if calls == 1 { Err(errno::EIO) } else { Ok(7) }
+        });
+        assert_eq!((r, calls), (Ok(7), 2));
+        // Fails every time: the error, after every try.
+        let mut calls = 0;
+        let r: Result<(), i32> = with_retries(3, pause, || {
+            calls += 1;
+            Err(errno::EIO)
+        });
+        assert_eq!((r, calls), (Err(errno::EIO), 3));
+        // An empty list is an answer, not a failure.
+        let mut calls = 0;
+        let r = with_retries(3, pause, || {
+            calls += 1;
+            Ok(Vec::<Device>::new())
+        });
+        assert_eq!((r, calls), (Ok(vec![]), 1));
+    }
 
     #[test]
     fn panels_from_the_physical_location() {

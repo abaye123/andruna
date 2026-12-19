@@ -15,6 +15,7 @@
 //! | `LIST` 1 | control | none |
 //! | `OPEN` 2 | control | `device, width, height, max_fps` (u32 each) |
 //! | `START` 3, `STOP` 4, `CLOSE` 5 | control | none |
+//! | `PICTURE` 6 | control | none: the stream's next start takes a picture ([`RemoteCamera::picture`]) |
 //! | `REPLY` 0x81 | control | `status: i32`, then for `LIST` the devices ([`encode_list`]), for `OPEN` `width, height, fps` |
 //! | `FRAME` 0x82 | data | `sequence, total, offset, width, height` (u32 each), `time_ns: i64`, then bytes `offset..` of the frame |
 //! | `GONE` 0x83 | data | none: the device went away |
@@ -48,6 +49,7 @@ const OPEN: u16 = 2;
 const START: u16 = 3;
 const STOP: u16 = 4;
 const CLOSE: u16 = 5;
+const PICTURE: u16 = 6;
 const REPLY: u16 = 0x81;
 const FRAME: u16 = 0x82;
 const GONE: u16 = 0x83;
@@ -446,17 +448,22 @@ impl Client {
         }
     }
 
-    /// The devices and the cameras apps see (listed once per process).
+    /// The devices and the cameras apps see (listed once per process, as
+    /// on Android). A list sysd could not make (Media Foundation failed)
+    /// is not kept: the next call asks again, so a moment's failure at the
+    /// first list does not hide the cameras for the process's lifetime.
     fn cameras(&self) -> (Vec<Device>, Vec<Logical>) {
         let mut l = self.list.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = &*l {
             return v.clone();
         }
-        let devices = self
+        let Some(devices) = self
             .request(&header(LIST, 0))
             .ok()
             .and_then(|b| decode_list(&b))
-            .unwrap_or_default();
+        else {
+            return (Vec::new(), Vec::new());
+        };
         let panels: Vec<Panel> = devices.iter().map(|d| d.panel).collect();
         let v = (devices, logical(&panels));
         *l = Some(v.clone());
@@ -577,6 +584,20 @@ impl RemoteCamera {
     /// device: it can fail with `ECANCELED` (the user cancelled) and with
     /// the errors of opening a device. A stop or close that another thread
     /// asks for meanwhile wins: the start then fails with `ECANCELED`.
+    /// Tells sysd that the next start takes a picture (the legacy API's
+    /// `takePicture`). With an image in place of the camera (ADR 0175),
+    /// every picture after the first one of an answer asks the user for
+    /// the image again. 0 or a negative errno.
+    pub fn picture(&self) -> i32 {
+        if self.sh.lock().gone {
+            return errno::ENODEV;
+        }
+        match self.client.request(&header(PICTURE, self.id)) {
+            Ok(_) => 0,
+            Err(e) => e,
+        }
+    }
+
     pub fn start(&self) -> i32 {
         let stops = {
             let mut st = self.sh.lock();
@@ -701,6 +722,11 @@ struct Served {
 /// [`crate::camera::Capture::open`] (tests give a synthetic device).
 pub trait Opener: Send + Sync {
     fn devices(&self) -> Vec<Device>;
+    /// [`Opener::devices`], or the error when they could not be listed
+    /// (the list then is not an answer: an app asks again).
+    fn try_devices(&self) -> Result<Vec<Device>, i32> {
+        Ok(self.devices())
+    }
     /// Opens `device`; `sink` gets each frame, `ended` is called when the
     /// device went away. Returns what stops the capture when dropped, and
     /// the mode it runs at.
@@ -719,6 +745,9 @@ pub struct MediaFoundation;
 impl Opener for MediaFoundation {
     fn devices(&self) -> Vec<Device> {
         crate::camera::devices()
+    }
+    fn try_devices(&self) -> Result<Vec<Device>, i32> {
+        crate::camera::try_devices()
     }
     fn open(
         &self,
@@ -840,6 +869,8 @@ struct Answer {
     open: u32,
     /// When the last of them was closed.
     closed: Option<Instant>,
+    /// Pictures taken with it ([`Answers::picture`]).
+    pictures: u32,
 }
 
 /// A Cancel that still holds.
@@ -873,10 +904,49 @@ impl Answers {
             choice: choice.clone(),
             open: 0,
             closed: None,
+            pictures: 0,
         });
         a.choice = choice;
         a.open += 1;
         a.closed = None;
+    }
+
+    /// The user answered for `device` anew: no picture was taken with it.
+    pub fn asked(&mut self, device: usize) {
+        if let Some(a) = self.devices.get_mut(&device) {
+            a.pictures = 0;
+        }
+    }
+
+    /// A picture of `device` is about to be taken at `now`. With an image
+    /// the user chose in place of it, the first picture of that answer is
+    /// that image, as its preview showed; each further one asks the user
+    /// (`ask`) for the image again, since a picture of the same image is
+    /// not a new picture: a document app photographs a card's front and
+    /// back with the camera kept open. A Cancel keeps the image. Returns
+    /// whether the answer changed. A camera's pictures need no question.
+    pub fn picture(&mut self, device: usize, now: Instant, ask: impl FnOnce() -> Choice) -> bool {
+        if self.held(device, now).is_none() {
+            return false;
+        }
+        let Some(a) = self.devices.get_mut(&device) else {
+            return false;
+        };
+        if !matches!(a.choice, Choice::Image(_)) {
+            return false;
+        }
+        a.pictures += 1;
+        if a.pictures == 1 {
+            return false;
+        }
+        match ask() {
+            Choice::Cancel => false,
+            c => {
+                a.choice = c;
+                a.pictures = 1;
+                true
+            }
+        }
     }
 
     /// A stream of `device` closed at `now`.
@@ -941,13 +1011,26 @@ impl Answers {
 }
 
 /// The devices an app sees: the opener's, then the camera "Andruna
-/// image" when offered.
-fn listed(opener: &dyn Opener, images: &dyn ImageSource) -> Vec<Device> {
-    let mut d = opener.devices();
+/// image" when offered. An error when the opener could not list them.
+fn listed(opener: &dyn Opener, images: &dyn ImageSource) -> Result<Vec<Device>, i32> {
+    let mut d = opener.try_devices()?;
     if images.offers_image() {
         d.push(crate::camera_image::device());
     }
-    d
+    Ok(d)
+}
+
+/// The devices of this channel: listed at its first need and kept once
+/// listed; a failed list is tried again at the next need.
+fn listed_once<'a>(
+    devices: &'a mut Option<Vec<Device>>,
+    opener: &dyn Opener,
+    images: &dyn ImageSource,
+) -> Result<&'a [Device], i32> {
+    if devices.is_none() {
+        *devices = Some(listed(opener, images)?);
+    }
+    Ok(devices.as_deref().unwrap_or_default())
 }
 
 /// Serves one app process's camera channels until the process closes them
@@ -984,18 +1067,32 @@ pub fn serve_with(
         };
         let mut reply = header(REPLY, id);
         let status: i32 = match kind {
-            LIST => {
-                let d = listed(opener, images);
-                put(&mut reply, 0);
-                reply.extend_from_slice(&encode_list(&d));
-                devices = Some(d);
-                if control.write(&reply).is_err() {
-                    break;
+            LIST => match listed(opener, images) {
+                Ok(d) => {
+                    put(&mut reply, 0);
+                    reply.extend_from_slice(&encode_list(&d));
+                    devices = Some(d);
+                    if control.write(&reply).is_err() {
+                        break;
+                    }
+                    continue;
                 }
-                continue;
-            }
+                Err(e) => {
+                    crate::log(true, format_args!("cameras not listed: {e}"));
+                    e
+                }
+            },
             OPEN => {
-                let d = devices.get_or_insert_with(|| listed(opener, images));
+                let d = match listed_once(&mut devices, opener, images) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        put(&mut reply, e as u32);
+                        if control.write(&reply).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 let t0 = Instant::now();
                 let ctx = OpenContext {
                     allow: &allow,
@@ -1045,7 +1142,16 @@ pub fn serve_with(
             }
             START => match streams.get_mut(&id) {
                 Some(s) => {
-                    let d = devices.get_or_insert_with(|| listed(opener, images));
+                    let d = match listed_once(&mut devices, opener, images) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            put(&mut reply, e as u32);
+                            if control.write(&reply).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
                     let ctx = OpenContext {
                         allow: &allow,
                         opener,
@@ -1070,6 +1176,41 @@ pub fn serve_with(
                             e
                         }
                     }
+                }
+                None => errno::EINVAL,
+            },
+            PICTURE => match streams.get_mut(&id) {
+                Some(s) => {
+                    let d = match listed_once(&mut devices, opener, images) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            put(&mut reply, e as u32);
+                            if control.write(&reply).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
+                    let Some(device) = d.get(s.device) else {
+                        put(&mut reply, errno::ENODEV as u32);
+                        if control.write(&reply).is_err() {
+                            break;
+                        }
+                        continue;
+                    };
+                    let changed = answers.picture(s.device, Instant::now(), || {
+                        if device.panel == Panel::Image {
+                            images.pick()
+                        } else {
+                            images.ask(&device.name)
+                        }
+                    });
+                    // The next start opens what the new answer names.
+                    if changed && let Some(c) = s.capture.take() {
+                        s.started.store(false, Ordering::SeqCst);
+                        drop_apart(c);
+                    }
+                    0
                 }
                 None => errno::EINVAL,
             },
@@ -1242,6 +1383,7 @@ fn first_start<A: Fn() -> bool>(
     if answers.refuses_start(s.device, Instant::now()) {
         return Err(errno::ECANCELED);
     }
+    let fresh = answers.held(s.device, Instant::now()).is_none();
     let choice = ctx.choose(s.device, device, answers);
     if matches!(choice, Choice::Cancel) {
         answers.cancelled(s.device, Instant::now());
@@ -1250,6 +1392,9 @@ fn first_start<A: Fn() -> bool>(
     // The answer holds whether or not the device opens: an app that tries
     // again at once does not ask again.
     answers.opened(s.device, choice.clone());
+    if fresh {
+        answers.asked(s.device);
+    }
     let opened = connect(id, s, device, &choice, ctx).and_then(|(capture, mode)| {
         if (mode.width, mode.height) == (s.mode.width, s.mode.height) {
             return Ok(capture);
@@ -1377,6 +1522,49 @@ mod tests {
             l(&[Panel::External, Panel::Front, Panel::Image]),
             vec![(1, Back), (1, Front), (0, External), (2, Back)]
         );
+    }
+
+    #[test]
+    fn a_picture_after_the_first_asks_for_the_image_again() {
+        let t0 = Instant::now();
+        let img = |w| {
+            Choice::Image(Arc::new(crate::camera_image::Image {
+                width: w,
+                height: 1,
+                bgra: vec![0; 4 * w as usize],
+            }))
+        };
+        let width = |a: &Answers| match a.held(0, t0) {
+            Some(Choice::Image(i)) => i.width,
+            _ => 0,
+        };
+        let mut a = Answers::default();
+        // No answer yet: nothing to ask (the start asks).
+        assert!(!a.picture(0, t0, || unreachable!()));
+        a.opened(0, img(1));
+        a.asked(0);
+        // The first picture is the image the preview showed.
+        assert!(!a.picture(0, t0, || unreachable!()));
+        // The next asks; Cancel keeps the image.
+        let mut asked = 0;
+        assert!(!a.picture(0, t0, || {
+            asked += 1;
+            Choice::Cancel
+        }));
+        assert_eq!((asked, width(&a)), (1, 1));
+        // Another image: the answer changes, and is that picture's.
+        assert!(a.picture(0, t0, || img(2)));
+        assert_eq!(width(&a), 2);
+        assert!(a.picture(0, t0, || img(3)));
+        assert_eq!(width(&a), 3);
+        // A camera's pictures are its own: never asked.
+        let mut c = Answers::default();
+        c.opened(0, Choice::Camera);
+        assert!(!c.picture(0, t0, || unreachable!()));
+        assert!(!c.picture(0, t0, || unreachable!()));
+        // Closed for good: the answer no longer holds; the start asks.
+        a.closed(0, t0);
+        assert!(!a.picture(0, t0 + ANSWER_KEPT, || unreachable!()));
     }
 
     #[test]

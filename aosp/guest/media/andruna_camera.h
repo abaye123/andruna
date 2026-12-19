@@ -80,6 +80,10 @@ ANDRUNA_CAMERA_WEAK int32_t andruna_camera_open(uint32_t id,
                                                 uint64_t* handle);
 ANDRUNA_CAMERA_WEAK int32_t andruna_camera_start(uint64_t handle);
 ANDRUNA_CAMERA_WEAK int32_t andruna_camera_stop(uint64_t handle);
+// The next start takes a picture: with an image in place of the camera,
+// each picture after the first of an answer asks the user for the image
+// again (a Cancel keeps it). Hosts before it lack it (weak).
+ANDRUNA_CAMERA_WEAK int32_t andruna_camera_picture(uint64_t handle);
 ANDRUNA_CAMERA_WEAK int32_t andruna_camera_close(uint64_t handle);
 // Copies the next frame newer than the last one this handle gave; returns
 // its bytes. -ETIMEDOUT; -ENODEV: the camera went away; -EINVAL: stopped
