@@ -157,6 +157,41 @@ mod tests {
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
 
+    /// Maps 0x20000 bytes of `section` in this process with [`map_view`] at
+    /// an address that was free a moment ago. The other tests of this
+    /// process allocate memory at the same time, so one of them may take
+    /// the address first: then another one is tried.
+    fn map_free(section: &OwnedHandle, protect: PAGE_PROTECTION_FLAGS) -> usize {
+        // SAFETY: the pseudo handle of this process needs no closing.
+        let me = unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess().0) };
+        let mut last = None;
+        for _ in 0..100 {
+            // SAFETY: maps a view of a section the test owns into itself.
+            let v = unsafe {
+                MapViewOfFile3(
+                    HANDLE(section.as_raw_handle()),
+                    None,
+                    None,
+                    0,
+                    0x20000,
+                    VIRTUAL_ALLOCATION_TYPE(0),
+                    PAGE_READONLY.0,
+                    None,
+                )
+            };
+            assert!(!v.Value.is_null());
+            let base = v.Value as usize;
+            unmap_view(me, base);
+            match map_view(section.as_handle(), me, base, 0x20000, protect) {
+                Ok(()) => return base,
+                // ERROR_INVALID_ADDRESS: the address is taken.
+                Err(e) if e.raw_os_error() == Some(487) => last = Some(e),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        panic!("no address stayed free: {last:?}");
+    }
+
     /// The protections lx gives region pages work on a view mapped
     /// read-only from such a section, and copy-on-write never reaches the
     /// file.
@@ -169,34 +204,16 @@ mod tests {
         let section = file_section(&path).unwrap();
         // SAFETY: the pseudo handle of this process needs no closing.
         let me = unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess().0) };
-        // Find a free address by mapping anywhere first.
-        // SAFETY: maps a view of a section this test owns into itself.
-        let base = unsafe {
-            let v = MapViewOfFile3(
-                HANDLE(section.as_raw_handle()),
-                None,
-                None,
-                0,
-                0x20000,
-                VIRTUAL_ALLOCATION_TYPE(0),
-                PAGE_READONLY.0,
-                None,
-            );
-            assert!(!v.Value.is_null());
-            let b = v.Value as usize;
-            unmap_view(me, b);
-            b
-        };
         // Mapped read-only, a view cannot become executable later; mapped
         // execute-read it can become any of these (and charges no commit).
-        map_view(section.as_handle(), me, base, 0x20000, PAGE_READONLY).unwrap();
+        let base = map_free(&section, PAGE_READONLY);
         let mut old0 = PAGE_PROTECTION_FLAGS(0);
         // SAFETY: a page of the view this test mapped.
         let r =
             unsafe { VirtualProtect(base as *const c_void, 0x1000, PAGE_EXECUTE_READ, &mut old0) };
         assert!(r.is_err());
         unmap_view(me, base);
-        map_view(section.as_handle(), me, base, 0x20000, PAGE_EXECUTE_READ).unwrap();
+        let base = map_free(&section, PAGE_EXECUTE_READ);
         let mut old = PAGE_PROTECTION_FLAGS(0);
         for (off, p) in [
             (0x3000, PAGE_READONLY),
@@ -217,7 +234,7 @@ mod tests {
         assert!(std::fs::read(&path).unwrap().iter().all(|b| *b == 7));
         // Mapping where something is already mapped fails.
         let section = file_section(&path).unwrap();
-        map_view(section.as_handle(), me, base, 0x20000, PAGE_READONLY).unwrap();
+        let base = map_free(&section, PAGE_READONLY);
         assert!(map_view(section.as_handle(), me, base, 0x20000, PAGE_READONLY).is_err());
         unmap_view(me, base);
         let _ = std::fs::remove_dir_all(&dir);
