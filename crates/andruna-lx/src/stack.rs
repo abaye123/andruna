@@ -38,9 +38,11 @@
 //! does with it when a guard page is touched: between `DeallocationStack`
 //! and `StackBase` it treats the page as the thread's own stack guard, and
 //! when less than `GuaranteedStackBytes` are left it makes the rest
-//! accessible and raises `STATUS_STACK_OVERFLOW`. Where it opens only the
-//! page touched (the zone spans two allocations) the dispatch opens the
-//! next ones as it reaches them.
+//! accessible and raises `STATUS_STACK_OVERFLOW` (see [`guarantee`]). It
+//! can do so only within one Windows allocation, so the zone is made one
+//! ([`mem::arm_guard`]). Where that is not possible it opens only the page
+//! touched, and the dispatch opens the next ones as it reaches them, if it
+//! can.
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -262,19 +264,27 @@ pub fn detach() {
     })
 }
 
+/// The `GuaranteedStackBytes` with which the kernel opens all of the zone
+/// `[lo, hi)` at the first access. It opens that many bytes and one page
+/// more, from `lo` on. If that reaches beyond the zone into another Windows
+/// allocation it fails, and only the page touched is open: the dispatch of
+/// the exception runs into the next one when it uses a little more stack than
+/// usual (it waits for a lock), and Windows ends the process.
+fn guarantee(lo: usize, hi: usize) -> u32 {
+    (hi - lo).saturating_sub(PAGE_SIZE) as u32
+}
+
 /// The bounds for a stack with the armed `zone` below it.
 fn describe(base: u64, limit: u64, zone: Option<(usize, usize)>) -> (Bounds, (usize, usize)) {
     match zone {
         // The kernel keeps the lowest page of a stack's reservation
         // inaccessible: one page below the zone, so that it opens it all.
-        // The guarantee is the exact size; with a larger one the kernel
-        // opens only the page touched.
         Some((lo, hi)) => (
             Bounds {
                 base,
                 limit,
                 dealloc: (lo - PAGE_SIZE) as u64,
-                guarantee: (hi - lo) as u32,
+                guarantee: guarantee(lo, hi),
             },
             (lo, hi),
         ),
@@ -717,7 +727,7 @@ fn lower(t: &Thread, here: u64) {
     t.lowered.set(true);
     t.zone.set((lo, top));
     t.guest.set(Bounds {
-        guarantee: (top - lo) as u32,
+        guarantee: guarantee(lo, top),
         ..t.guest.get()
     });
     t.resume.set(reset_limit(t, t.resume.get()));
@@ -934,6 +944,109 @@ mod tests {
             .all(|p| !mem::is_open(p) && sys::mem::query(p).is_some_and(|q| mem::is_armed(&q)))
     }
 
+    /// A stack with its guard, mapped over address space in pieces of
+    /// 12 KiB that begins 16 KiB below a 64 KiB boundary: its guard lies in
+    /// several allocations and reservations.
+    fn stack_in_pieces() -> usize {
+        let rw = PROT_READ | PROT_WRITE;
+        let anon = MAP_PRIVATE | MAP_ANONYMOUS;
+        let len = 64 << 10;
+        // A hole whose blocks are reserved again one by one.
+        let hole = mem::mmap(0, 8 * len, rw, anon, -1, 0).unwrap();
+        mem::munmap(hole, 8 * len).unwrap();
+        for k in 0..8 {
+            let at = mem::mmap(hole + k * len, len, rw, anon | MAP_FIXED_NOREPLACE, -1, 0);
+            assert_eq!(at, Ok(hole + k * len));
+        }
+        let a = hole + len - (16 << 10);
+        for k in (0..8).step_by(2) {
+            mem::munmap(a + k * 0x3000, 0x3000).unwrap();
+        }
+        assert_eq!(
+            mem::mmap(a, GUARD + SIZE, rw, anon | MAP_FIXED, -1, 0),
+            Ok(a)
+        );
+        mem::mprotect(a, GUARD, PROT_NONE).unwrap();
+        a
+    }
+
+    fn allocations(a: usize) -> Vec<usize> {
+        let mut v: Vec<usize> = (a..a + GUARD)
+            .step_by(PAGE_SIZE)
+            .map(|p| sys::mem::query(p).unwrap().alloc)
+            .collect();
+        v.dedup();
+        v
+    }
+
+    /// Attaches a thread to the stack with its guard at `a`, runs `f` and
+    /// detaches.
+    fn attached(a: usize, f: impl FnOnce() + Send + 'static) {
+        std::thread::spawn(move || {
+            let low = a + GUARD;
+            let host_sp = 0u64;
+            // SAFETY: the thread stays on its Windows stack; nothing uses
+            // `host_sp`.
+            unsafe { attach((low + SIZE) as u64, low as u64, &host_sp) };
+            f();
+            detach();
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// The kernel opens a guard only within one allocation, and what stays
+    /// armed ends the process when the dispatch reaches it.
+    #[test]
+    fn a_guard_in_pieces_becomes_one_allocation() {
+        let a = stack_in_pieces();
+        assert!(allocations(a).len() > 2);
+        attached(a, move || {
+            assert!(armed(a + GUARD));
+            assert_eq!(allocations(a).len(), 1);
+        });
+        // The table can still change and unmap every part of it.
+        let rw = PROT_READ | PROT_WRITE;
+        mem::mprotect(a, GUARD, rw).unwrap();
+        // SAFETY: the mapping, readable and writable now.
+        unsafe { core::ptr::write_bytes(a as *mut u8, 1, GUARD + SIZE) };
+        mem::munmap(a + 0x2000, 0x1000).unwrap();
+        // SAFETY: a page that is still mapped.
+        assert_eq!(unsafe { *((a + 0x3000) as *const u8) }, 1);
+        let start = (a + (16 << 10)) - (64 << 10);
+        mem::munmap(start, 8 * (64 << 10)).unwrap();
+        let again = mem::mmap(
+            start,
+            8 * (64 << 10),
+            rw,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+            -1,
+            0,
+        );
+        // Another test's mapping may be there by now.
+        if let Ok(p) = again {
+            mem::munmap(p, 8 * (64 << 10)).unwrap();
+        }
+    }
+
+    /// What the program left in the pages it protects is not lost.
+    #[test]
+    fn a_guard_in_pieces_keeps_its_contents() {
+        let a = stack_in_pieces();
+        let rw = PROT_READ | PROT_WRITE;
+        mem::mprotect(a, GUARD, rw).unwrap();
+        // SAFETY: the mapping, readable and writable now.
+        unsafe { core::ptr::write_bytes(a as *mut u8, 7, GUARD) };
+        mem::mprotect(a, GUARD, PROT_NONE).unwrap();
+        attached(a, move || assert!(armed(a + GUARD)));
+        mem::mprotect(a, GUARD, rw).unwrap();
+        // SAFETY: as above.
+        let bytes = unsafe { core::slice::from_raw_parts(a as *const u8, GUARD) };
+        assert!(bytes.iter().all(|b| *b == 7));
+        let start = (a + (16 << 10)) - (64 << 10);
+        mem::munmap(start, 8 * (64 << 10)).unwrap();
+    }
+
     /// A thread that starts, and one that recovers from an overflow, while
     /// another thread maps memory get their guard all the same. Without it
     /// the next overflow would end the process without a word.
@@ -973,7 +1086,7 @@ mod tests {
         drop(table);
         let (b, is_armed) = attach_done.recv().unwrap();
         assert!(is_armed);
-        assert_eq!(b.guarantee as usize, GUARD);
+        assert_eq!(b.guarantee as usize, GUARD - PAGE_SIZE);
 
         // In an exception it does not wait, and arms what it had.
         let table = mem::hold_table();
@@ -982,7 +1095,7 @@ mod tests {
         drop(table);
         t.join().unwrap();
         assert!(is_armed);
-        assert_eq!(b.unwrap().guarantee as usize, GUARD);
+        assert_eq!(b.unwrap().guarantee as usize, GUARD - PAGE_SIZE);
         mem::munmap(a, GUARD + SIZE).unwrap();
     }
 }
