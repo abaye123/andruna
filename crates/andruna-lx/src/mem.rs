@@ -726,6 +726,17 @@ fn try_space() -> Option<std::sync::MutexGuard<'static, AddressSpace>> {
     None
 }
 
+/// The table, waited for; with `now` only a little, as [`try_space`].
+fn space(now: bool) -> Option<std::sync::MutexGuard<'static, AddressSpace>> {
+    if now { try_space() } else { Some(lock(&SPACE)) }
+}
+
+/// Keeps the table in use, as a thread that maps memory does.
+#[cfg(test)]
+pub(crate) fn hold_table() -> impl Drop {
+    lock(&SPACE)
+}
+
 /// How the signal layer reports a fault at an lx address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaultKind {
@@ -842,10 +853,14 @@ pub fn stack_region(addr: usize) -> Option<(usize, usize)> {
     lock(&SPACE).accessible_run(addr)
 }
 
-/// [`stack_region`] for the exception handling, which may run while another
-/// thread, or this one, holds the table: `None` when it is in use.
-pub(crate) fn stack_region_now(addr: usize) -> Option<Option<(usize, usize)>> {
-    Some(try_space()?.accessible_run(addr))
+/// The table was in use.
+#[derive(Debug)]
+pub(crate) struct Busy;
+
+/// [`stack_region`]. `now` is for the exception handling, which may run while
+/// another thread, or this one, holds the table: it does not wait for it.
+pub(crate) fn stack_region_or_busy(addr: usize, now: bool) -> Result<Option<(usize, usize)>, Busy> {
+    Ok(space(now).ok_or(Busy)?.accessible_run(addr))
 }
 
 /// The protection of armed guard pages ([`crate::stack`]): the first access
@@ -856,11 +871,18 @@ const ARMED: PAGE_PROTECTION_FLAGS = PAGE_PROTECTION_FLAGS(PAGE_READWRITE.0 | PA
 /// anonymous pages directly below it, at most [`crate::stack::MAX_ZONE`].
 /// They are committed with [`ARMED`]; the table still says `PROT_NONE`.
 /// Returns their extent, `None` when there are none or Windows cannot commit
-/// them. With `clear`, their contents are discarded first.
-pub(crate) fn arm_guard(stack: usize, clear: bool) -> Option<(usize, usize)> {
-    let s = try_space()?;
+/// them. With `clear`, their contents are discarded first; `now` as for
+/// [`stack_region_or_busy`].
+pub(crate) fn arm_guard(
+    stack: usize,
+    clear: bool,
+    now: bool,
+) -> Result<Option<(usize, usize)>, Busy> {
+    let s = space(now).ok_or(Busy)?;
     let parts = s.guard_below(stack);
-    let lo = parts.last()?.0;
+    let Some(&(lo, ..)) = parts.last() else {
+        return Ok(None);
+    };
     for &(a, e, _) in &parts {
         if clear {
             let _ = os::decommit(a, e - a);
@@ -868,10 +890,10 @@ pub(crate) fn arm_guard(stack: usize, clear: bool) -> Option<(usize, usize)> {
         if os::commit(a, e - a, ARMED).is_err() {
             drop(s);
             disarm_guard(lo, stack);
-            return None;
+            return Ok(None);
         }
     }
-    Some((lo, stack))
+    Ok(Some((lo, stack)))
 }
 
 /// The armed pages of `[lo, hi)` become what the table says again: reserved
@@ -921,6 +943,11 @@ fn protect_committed(lo: usize, hi: usize, protection: PAGE_PROTECTION_FLAGS) {
 /// Whether the page at `addr` is committed and takes any access.
 pub(crate) fn is_open(addr: usize) -> bool {
     os::query(addr).is_some_and(|q| q.state == MEM_COMMIT && q.protect == PAGE_READWRITE)
+}
+
+#[cfg(test)]
+pub(crate) fn is_armed(q: &os::Region) -> bool {
+    q.state == MEM_COMMIT && q.protect == ARMED
 }
 
 /// Whether the guest mapped `addr` with `PROT_NONE` (false when the table is

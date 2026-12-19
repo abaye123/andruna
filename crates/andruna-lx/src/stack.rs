@@ -231,7 +231,11 @@ pub unsafe fn attach(base: u64, limit: u64, host_sp: *const u64) -> Bounds {
         t.host.set(bounds());
         t.host_sp.set(host_sp);
         t.probe.set(base as usize - 1);
-        let (b, zone) = describe(base, limit, mem::arm_guard(limit as usize, false));
+        let (b, zone) = describe(
+            base,
+            limit,
+            mem::arm_guard(limit as usize, false, false).unwrap_or(None),
+        );
         t.zone.set(zone);
         t.guest.set(b);
         b
@@ -340,7 +344,7 @@ pub(crate) fn changed(start: usize, end: usize) {
             return;
         }
         let (lo, hi) = t.zone.get();
-        renew(t, start < hi && end > lo, false);
+        renew(t, start < hi && end > lo, false, false);
     })
 }
 
@@ -368,33 +372,36 @@ pub fn settle() {
             && t.guest_sp.get() >= t.guest.get().limit + PAGE_SIZE as u64
         {
             t.lowered.set(false);
-            renew(t, true, true);
+            renew(t, true, true, false);
         }
     })
 }
 
 /// Finds the guard below the thread's stack again and arms it, unless it is
 /// where it was and not `touched`. With `clear`, its pages are zero again,
-/// as they are for the guest (an overflow's dispatch wrote to them).
-fn renew(t: &Thread, touched: bool, clear: bool) {
+/// as they are for the guest (an overflow's dispatch wrote to them). `now`:
+/// an exception interrupted the thread, so it does not wait for lx's table;
+/// while another thread uses that, the guard is armed where it was.
+fn renew(t: &Thread, touched: bool, clear: bool, now: bool) {
     let old = t.guest.get();
-    let limit = match mem::stack_region_now(t.probe.get()) {
-        Some(Some((lo, _))) => lo,
-        // The stack itself is gone, or lx's table is in use by a thread
-        // that waits for this one: what was armed stays as it is.
-        Some(None) => return,
-        None => {
-            let (lo, hi) = t.zone.get();
-            if clear && lo < hi {
-                mem::arm_pages(lo, hi);
-            }
-            return;
-        }
+    let limit = match mem::stack_region_or_busy(t.probe.get(), now) {
+        Ok(Some((lo, _))) => lo as u64,
+        // The stack itself is gone.
+        Ok(None) => return,
+        Err(mem::Busy) => old.limit,
     };
-    if limit as u64 == old.limit && !touched {
+    if limit == old.limit && !touched {
         return;
     }
-    let (b, zone) = describe(old.base, limit as u64, mem::arm_guard(limit, clear));
+    let guard = mem::arm_guard(limit as usize, clear, now).unwrap_or_else(|mem::Busy| {
+        let (lo, hi) = t.zone.get();
+        (lo < hi).then(|| {
+            // Up to the stack: a lowered zone ends below it.
+            mem::arm_pages(lo, limit as usize);
+            (lo, limit as usize)
+        })
+    });
+    let (b, zone) = describe(old.base, limit, guard);
     t.zone.set(zone);
     t.guest.set(b);
     let now = bounds();
@@ -671,7 +678,7 @@ fn resume_through_host_stack(t: &Thread, ctx: &mut CONTEXT) {
 extern "C" fn continue_entry() -> ! {
     let (copy, b) = THREAD.with(|t| {
         t.lowered.set(false);
-        renew(t, true, true);
+        renew(t, true, true, true);
         t.continue_at.get()
     });
     set_bounds(renewed(b));
@@ -854,7 +861,7 @@ fn rearm() -> u64 {
     THREAD.with(|t| {
         // SAFETY: the thread is attached and left its Windows stack when the
         // exception handler returned. Nothing in the closure panics.
-        unsafe { on_host_stack(|| renew(t, true, true)) };
+        unsafe { on_host_stack(|| renew(t, true, true, true)) };
         t.lowered.set(false);
         t.exhausted.set(false);
         OPEN.fetch_sub(1, Ordering::SeqCst);
@@ -908,4 +915,74 @@ unsafe extern "C" fn enter_handler() {
         "br x16",
         f = sym rearm_entry,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::linux::mman::*;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    const GUARD: usize = 32 << 10;
+    const SIZE: usize = 256 << 10;
+
+    /// Whether every page of the guard below `stack` is armed.
+    fn armed(stack: usize) -> bool {
+        (stack - GUARD..stack)
+            .step_by(PAGE_SIZE)
+            .all(|p| !mem::is_open(p) && sys::mem::query(p).is_some_and(|q| mem::is_armed(&q)))
+    }
+
+    /// A thread that starts, and one that recovers from an overflow, while
+    /// another thread maps memory get their guard all the same. Without it
+    /// the next overflow would end the process without a word.
+    #[test]
+    fn the_guard_is_armed_while_another_thread_uses_the_table() {
+        let rw = PROT_READ | PROT_WRITE;
+        let a = mem::mmap(0, GUARD + SIZE, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0).unwrap();
+        mem::mprotect(a, GUARD, PROT_NONE).unwrap();
+        let low = a + GUARD;
+
+        let table = mem::hold_table();
+        let (started, starts) = channel();
+        let (attached, attach_done) = channel();
+        let (again, go_on) = channel::<()>();
+        let (renewed, renew_done) = channel();
+        let t = std::thread::spawn(move || {
+            let host_sp = 0u64;
+            started.send(()).unwrap();
+            // SAFETY: the thread stays on its Windows stack; nothing uses
+            // `host_sp`.
+            let b = unsafe { attach((low + SIZE) as u64, low as u64, &host_sp) };
+            attached.send((b, armed(low))).unwrap();
+            go_on.recv().unwrap();
+            // As after an overflow: the zone is open.
+            mem::open_pages(low - GUARD, low);
+            THREAD.with(|t| renew(t, true, true, true));
+            renewed.send((guest_bounds(None), armed(low))).unwrap();
+            detach();
+        });
+        starts.recv().unwrap();
+        // The thread waits for the table: it does not go on without a guard.
+        assert!(
+            attach_done
+                .recv_timeout(Duration::from_millis(200))
+                .is_err()
+        );
+        drop(table);
+        let (b, is_armed) = attach_done.recv().unwrap();
+        assert!(is_armed);
+        assert_eq!(b.guarantee as usize, GUARD);
+
+        // In an exception it does not wait, and arms what it had.
+        let table = mem::hold_table();
+        again.send(()).unwrap();
+        let (b, is_armed) = renew_done.recv_timeout(Duration::from_secs(20)).unwrap();
+        drop(table);
+        t.join().unwrap();
+        assert!(is_armed);
+        assert_eq!(b.unwrap().guarantee as usize, GUARD);
+        mem::munmap(a, GUARD + SIZE).unwrap();
+    }
 }
