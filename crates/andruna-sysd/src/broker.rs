@@ -93,6 +93,9 @@ pub struct Broker {
     installs: Option<Arc<crate::app_installs::AppInstalls>>,
     /// Downloads apps ask DownloadManager for (ADR 0220).
     downloads: Option<Arc<crate::downloads::Downloads>>,
+    /// Windows' contacts for the contacts provider (ADR 0231).
+    contacts: Option<ContactsHandler>,
+    contacts_changes: Option<ContactsWatch>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -107,6 +110,13 @@ pub type LocationHandler =
 /// (ADR 0153): the function sends the notice for a package (empty for
 /// every app).
 pub type LocationWatch = Box<dyn Fn(crate::location::ChangeSink) + Send + Sync>;
+
+/// Answers a `Contacts` call for a caller (ADR 0231).
+pub type ContactsHandler =
+    Box<dyn Fn(&Caller, &andruna_ipc::contacts::Request) -> Reply + Send + Sync>;
+
+/// Hands the channel's `ContactsChanged` sender to the contacts service.
+pub type ContactsWatch = Box<dyn Fn(crate::contacts::Changed) + Send + Sync>;
 
 /// Answers `requestPermissions` for a package: whether each permission is
 /// granted (ADR 0134).
@@ -196,6 +206,8 @@ impl Broker {
             passwords: None,
             installs: None,
             downloads: None,
+            contacts: None,
+            contacts_changes: None,
         }
     }
 
@@ -215,6 +227,14 @@ impl Broker {
     /// Serves the downloads of the `downloads` provider too (ADR 0220).
     pub fn with_downloads(mut self, d: Arc<crate::downloads::Downloads>) -> Self {
         self.downloads = Some(d);
+        self
+    }
+
+    /// Serves Windows' contacts too, and tells the system server when they
+    /// change (ADR 0231).
+    pub fn with_contacts(mut self, h: ContactsHandler, w: ContactsWatch) -> Self {
+        self.contacts = Some(h);
+        self.contacts_changes = Some(w);
         self
     }
 
@@ -317,7 +337,9 @@ impl Broker {
             | Call::HelloCancel { caller, .. }
             | Call::Passkey { caller, .. }
             | Call::PasskeyCancel { caller, .. } => caller,
-            Call::Account { caller, .. } | Call::Passwords { caller, .. } => caller,
+            Call::Account { caller, .. }
+            | Call::Passwords { caller, .. }
+            | Call::Contacts { caller, .. } => caller,
             Call::InstallWrite { caller, .. }
             | Call::InstallCommit { caller, .. }
             | Call::InstallAbandon { caller, .. }
@@ -631,6 +653,13 @@ impl Broker {
                 Some(d) => d.delete(&caller, area, &path),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
             },
+            Call::Contacts { caller, request } => match &self.contacts {
+                Some(h) => match andruna_ipc::contacts::Request::decode(request.expose()) {
+                    Ok(r) => h(&caller, &r),
+                    Err(e) => Reply::error(ErrorCode::Invalid, e.to_string()),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no contacts in this sysd"),
+            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),
@@ -689,6 +718,12 @@ impl Broker {
             downloads.set_sink(Some(Arc::new(move |event| {
                 s8.send(0, &Message::Notice(Notice::Download(event)));
             })));
+        }
+        if let Some(watch) = &self.contacts_changes {
+            let s9 = sender.clone();
+            watch(Arc::new(move || {
+                s9.send(0, &Message::Notice(Notice::ContactsChanged));
+            }));
         }
         if let Some(watch) = &self.location_changes {
             let s4 = sender.clone();

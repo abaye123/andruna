@@ -288,6 +288,13 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.DownloadRowsTest",
                [*STATE, "org/andruna/server/DownloadRows.java",
                 "org/andruna/server/DownloadQuery.java"], "downloads"),
+              # The contacts provider's addresses and columns, sysd's contacts
+              # and the rows made of them (ADR 0231).
+              ("org.andruna.server.ContactsTablesTest",
+               ["org/andruna/server/ContactsTables.java"], None),
+              ("org.andruna.server.ContactsBookTest",
+               ["org/andruna/server/ContactsWire.java", "org/andruna/server/ContactsBook.java"],
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-contacts-broker.txt"),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
               ("org.andruna.server.NsdWireTest", ["org/andruna/server/NsdWire.java"],

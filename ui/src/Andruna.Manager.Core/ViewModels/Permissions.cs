@@ -9,7 +9,7 @@ public sealed record PermissionItem(string Name, string Description, bool IsSens
 /// <summary>
 /// A permission the user turns on and off on the app's page: its name
 /// towards sysd (a permission group or a special app access), what it
-/// allows, and a note ("Only this time") or an empty string.
+/// allows, and a note ("Only this time", off in Windows) or an empty string.
 /// </summary>
 public sealed record PermissionToggle(string Name, string Description, string Note, bool IsOn);
 
@@ -29,6 +29,7 @@ public static class Permissions
         ["ACCESS_FINE_LOCATION"] = true,
         ["ACCESS_COARSE_LOCATION"] = true,
         ["READ_CONTACTS"] = true,
+        ["WRITE_CONTACTS"] = true,
         ["READ_EXTERNAL_STORAGE"] = true,
         ["WRITE_EXTERNAL_STORAGE"] = true,
         ["READ_MEDIA_IMAGES"] = true,
@@ -61,6 +62,7 @@ public static class Permissions
         ["android.permission-group.CAMERA"] = ("Perm_CAMERA", ["CAMERA"]),
         ["android.permission-group.NEARBY_DEVICES"] = ("Perm_BLUETOOTH_CONNECT", ["BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE"]),
         ["android.permission-group.LOCATION"] = ("PermGroupLocation", ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION"]),
+        ["android.permission-group.CONTACTS"] = ("PermGroupContacts", ["READ_CONTACTS", "WRITE_CONTACTS"]),
     };
 
     /// <summary>sysd's permission settings of an app as the user reads them; one this version has no text for is left out.</summary>
@@ -70,7 +72,12 @@ public static class Permissions
         .Select(x => new PermissionToggle(
             x.Setting.Name,
             strings.Get(x.Key!),
-            x.Setting.State == PermissionState.Once ? strings.Get("PermissionOnlyThisTime") : string.Empty,
+            x.Setting.State switch
+            {
+                PermissionState.Once => strings.Get("PermissionOnlyThisTime"),
+                PermissionState.OnButOffInWindows => strings.Get("PermissionOffInWindows"),
+                _ => string.Empty,
+            },
             x.Setting.State != PermissionState.Off))
         .ToList();
 

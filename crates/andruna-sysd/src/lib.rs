@@ -31,6 +31,7 @@ pub mod broker;
 pub mod chooser;
 pub mod clipboard;
 
+pub mod contacts;
 pub mod diagnostics;
 pub mod dialogs;
 pub mod documents;
@@ -85,6 +86,7 @@ mod sys;
 pub mod uninstall;
 pub mod uri;
 pub mod wifi;
+pub mod winrt;
 pub mod wm;
 
 use std::path::PathBuf;

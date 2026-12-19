@@ -5,7 +5,8 @@
 //! [`RUNTIME`] lists the permissions Andruna asks the user for; a
 //! permission group joins by adding its rows (the microphone; the camera,
 //! ADR 0151; nearby
-//! devices for Bluetooth, ADR 0135; location, ADR 0135 and ADR 0136).
+//! devices for Bluetooth, ADR 0135; location, ADR 0135 and ADR 0136;
+//! contacts, ADR 0231).
 //! Every other permission an app requests is granted at install when its
 //! protection level allows it ([`crate::protection`], ADR 0196), except
 //! the special app accesses ([`SPECIAL`]: all files access, drawing over
@@ -54,6 +55,11 @@ pub const BACKGROUND_LOCATION: &str = "android.permission.ACCESS_BACKGROUND_LOCA
 /// The location permission group.
 pub const LOCATION_GROUP: &str = "android.permission-group.LOCATION";
 
+/// Reading the user's contacts, which are Windows' (ADR 0231).
+pub const READ_CONTACTS: &str = "android.permission.READ_CONTACTS";
+/// The contacts permission group.
+pub const CONTACTS_GROUP: &str = "android.permission-group.CONTACTS";
+
 /// The runtime permissions Andruna asks for.
 pub const RUNTIME: &[RuntimePermission] = &[
     RuntimePermission {
@@ -97,6 +103,18 @@ pub const RUNTIME: &[RuntimePermission] = &[
     RuntimePermission {
         name: BACKGROUND_LOCATION,
         group: LOCATION_GROUP,
+        one_time: false,
+    },
+    // Contacts (ADR 0231). GET_ACCOUNTS, Android's third of the group,
+    // reads no contacts and stays granted at install.
+    RuntimePermission {
+        name: READ_CONTACTS,
+        group: CONTACTS_GROUP,
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.WRITE_CONTACTS",
+        group: CONTACTS_GROUP,
         one_time: false,
     },
 ];
@@ -332,6 +350,7 @@ mod tests {
 
     const MIC: &str = "android.permission.RECORD_AUDIO";
     const NET: &str = "android.permission.INTERNET";
+    const WRITE_CONTACTS: &str = "android.permission.WRITE_CONTACTS";
 
     fn rec(target_sdk: u32, perms: &[&str]) -> PackageRecord {
         let mut r = crate::db::tests::rec("org.example.a", 10_000);
@@ -366,6 +385,28 @@ mod tests {
         assert!(runtime(FINE_LOCATION).unwrap().one_time);
         let r = rec(22, &[FINE_LOCATION]);
         assert!(holds(&r, FINE_LOCATION));
+    }
+
+    /// An app installed before contacts were a runtime permission (ADR
+    /// 0231) has a record without an answer for them: it does not hold
+    /// them any more and is asked at its next request. One below API 23
+    /// keeps them, and sysd asks at its first use.
+    #[test]
+    fn contacts_of_an_older_record_wait_for_the_user() {
+        let stored = |target| {
+            let mut v =
+                serde_json::to_value(rec(target, &[NET, READ_CONTACTS, WRITE_CONTACTS, MIC]))
+                    .unwrap();
+            v["runtime"] = serde_json::json!({"granted": [MIC]});
+            serde_json::from_value::<PackageRecord>(v).unwrap()
+        };
+        let mut r = stored(34);
+        assert_eq!(granted(&r), vec![NET, MIC]);
+        assert!(!r.runtime.is_fixed(READ_CONTACTS));
+        r.runtime.grant(READ_CONTACTS, false);
+        assert!(holds(&r, READ_CONTACTS) && !holds(&r, WRITE_CONTACTS));
+        assert!(holds(&stored(22), READ_CONTACTS));
+        assert!(!stored(22).runtime.is_granted(READ_CONTACTS));
     }
 
     #[test]

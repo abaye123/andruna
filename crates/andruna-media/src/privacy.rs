@@ -66,10 +66,22 @@ pub fn decide(device: Option<&str>, user: Option<&str>, desktop_apps: Option<&st
 
 /// What Windows' microphone setting allows sysd now.
 pub fn microphone() -> Consent {
-    let desktop = format!(r"{CONSENT_KEY}\NonPackaged");
+    consent(CONSENT_KEY)
+}
+
+/// What Windows' contacts setting allows sysd now (ADR 0231). Windows
+/// offers no switch of its own for desktop apps there.
+pub fn contacts() -> Consent {
+    consent(
+        r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\contacts",
+    )
+}
+
+fn consent(key: &str) -> Consent {
+    let desktop = format!(r"{key}\NonPackaged");
     decide(
-        sys::read_string(sys::Root::LocalMachine, CONSENT_KEY, "Value").as_deref(),
-        sys::read_string(sys::Root::CurrentUser, CONSENT_KEY, "Value").as_deref(),
+        sys::read_string(sys::Root::LocalMachine, key, "Value").as_deref(),
+        sys::read_string(sys::Root::CurrentUser, key, "Value").as_deref(),
         sys::read_string(sys::Root::CurrentUser, &desktop, "Value").as_deref(),
     )
 }

@@ -198,7 +198,9 @@ pub struct PermissionDialog {
     /// For the location group: what Windows can tell about the PC's
     /// position. When it has none ([`WindowsLocation::offers_manual`]),
     /// the dialog says so and offers to choose a location by hand
-    /// (ADR 0136). [`WindowsLocation::Unknown`] for other groups.
+    /// (ADR 0136). For the contacts group, [`WindowsLocation::Off`] when
+    /// Windows' privacy settings turn contacts off (ADR 0231), else
+    /// [`WindowsLocation::Unknown`], as for the other groups.
     pub windows_location: WindowsLocation,
 }
 

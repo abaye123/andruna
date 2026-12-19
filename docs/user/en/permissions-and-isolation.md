@@ -44,6 +44,14 @@ install dialog and on the app's page.
   or off.
 - **Camera.** Asked for the same way. Andruna's service opens the camera
   for the app, so Windows' camera privacy setting applies too.
+- **Contacts.** Asked for with "Allow" and "Don't allow". An app you
+  allow reads the contacts Windows keeps for you (those that apps on your
+  PC added to Windows' contacts; many PCs have few or none). It cannot
+  change them. Andruna's service reads them for the app and keeps no copy
+  on disk. Windows' contacts setting (Privacy & security, Contacts)
+  applies too: when it is off, apps find no contacts, and Andruna says so.
+  Apps installed before Andruna asked about contacts are asked the next
+  time they want them.
 - **Other permissions** are granted when the app is installed.
 
 ## An image from your PC in place of the camera

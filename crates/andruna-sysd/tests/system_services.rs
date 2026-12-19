@@ -480,6 +480,9 @@ fn with_inputd(r: &[String]) {
         "api_profiling null",
         "api_temperatures null",
         "api_sip null",
+        // The contacts (ADR 0231) without the user's permission, which is
+        // not held from install: refused, but for a MIME type.
+        "contacts query=SecurityException contactables=SecurityException lookup=SecurityException status=SecurityException type=vnd.android.cursor.dir/phone_v2 legacy=SecurityException insert=SecurityException batch=SecurityException unknown=IllegalArgumentException",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }

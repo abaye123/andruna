@@ -42,6 +42,7 @@ services = [
     "camera_app",
     "camera2_app",
     "clipboard_files",
+    "contacts_app",
     "download_app",
     "exit_records",
     "hello_app",

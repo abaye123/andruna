@@ -251,6 +251,8 @@ public final class SystemServer {
         downloads.setOpener(atm::startForUser);
         am.addProvider(downloads);
         control.addPackageListener(downloads::forgetPackage);
+        // Windows' contacts, through sysd (ADR 0231).
+        am.addProvider(new ContactsProvider(control, content, uriGrants));
         s.put(ActivityManagerService.NAME, am);
         // Links from Windows to apps (ADR 0199).
         control.setLinks(new Links(packages, atm::startByUser));

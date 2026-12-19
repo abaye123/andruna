@@ -109,6 +109,7 @@ mod kind {
     pub const PASSKEY_CANCEL: u16 = 0x0374;
     pub const ACCOUNT: u16 = 0x037A;
     pub const PASSWORDS: u16 = 0x037B;
+    pub const CONTACTS: u16 = 0x037F;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -129,6 +130,7 @@ mod kind {
     pub const ACCOUNT_REPLY: u16 = 0x0394;
     pub const CHOSEN: u16 = 0x0395;
     pub const PASSWORDS_REPLY: u16 = 0x0396;
+    pub const CONTACTS_REPLY: u16 = 0x039F;
     pub const INSTALL_RESULT: u16 = 0x0397;
     pub const ERROR: u16 = 0x03FF;
 
@@ -139,6 +141,7 @@ mod kind {
     pub const LOCATION_CHANGED: u16 = 0x03C2;
     pub const ACCOUNTS_CHANGED: u16 = 0x03C4;
     pub const PASSWORDS_CHANGED: u16 = 0x03C5;
+    pub const CONTACTS_CHANGED: u16 = 0x03C6;
 }
 
 /// Why a message could not be decoded.
@@ -673,6 +676,12 @@ pub enum Call {
     /// (ADR 0208): `request` is a [`crate::passwords::Request`]; answered
     /// with [`Reply::Passwords`], an offer once the user chose.
     Passwords { caller: Caller, request: Secret },
+    /// A read of Windows' contacts for the caller (ADR 0231): `request` is
+    /// a [`crate::contacts::Request`]; answered with [`Reply::Contacts`],
+    /// or [`ErrorCode::Denied`] when the caller may not read them. Names
+    /// and numbers are the user's: it is a [`Secret`], never shown by
+    /// `Debug`.
+    Contacts { caller: Caller, request: Secret },
     /// A file of the caller's install `session` (ADR 0211): sysd creates
     /// (or truncates) `name` in the session's staging directory and answers
     /// [`Reply::Handle`] opened for writing. The system server hands it to
@@ -848,6 +857,8 @@ pub enum Reply {
     Account(Secret),
     /// A [`crate::passwords::Response`].
     Passwords(Secret),
+    /// A [`crate::contacts::Response`].
+    Contacts(Secret),
     /// How an [`Call::InstallCommit`] or [`Call::Uninstall`] ended: Android's
     /// legacy code (`PackageManager.INSTALL_SUCCEEDED` (1) or an
     /// `INSTALL_FAILED_*` / `INSTALL_PARSE_FAILED_*` code; for an uninstall
@@ -898,6 +909,9 @@ pub enum Notice {
     /// The user switched saved passwords on or off (ADR 0208): the
     /// `autofill` service asks again and tells the apps that run.
     PasswordsChanged,
+    /// Windows' contacts changed, or were turned on or off (ADR 0231): the
+    /// contacts provider tells the apps that observe it.
+    ContactsChanged,
 }
 
 /// Anything on the channel.
@@ -1399,6 +1413,11 @@ impl Message {
                     w.bytes(request.expose());
                     kind::PASSWORDS
                 }
+                Call::Contacts { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request.expose());
+                    kind::CONTACTS
+                }
                 Call::InstallWrite {
                     caller,
                     session,
@@ -1582,6 +1601,10 @@ impl Message {
                     w.bytes(b.expose());
                     kind::PASSWORDS_REPLY
                 }
+                Reply::Contacts(b) => {
+                    w.bytes(b.expose());
+                    kind::CONTACTS_REPLY
+                }
                 Reply::InstallResult {
                     status,
                     package,
@@ -1629,6 +1652,7 @@ impl Message {
             }
             Message::Notice(Notice::AccountsChanged) => kind::ACCOUNTS_CHANGED,
             Message::Notice(Notice::PasswordsChanged) => kind::PASSWORDS_CHANGED,
+            Message::Notice(Notice::ContactsChanged) => kind::CONTACTS_CHANGED,
         };
         (k, w.0)
     }
@@ -1830,6 +1854,12 @@ impl Message {
             }),
             kind::PASSWORDS_REPLY => Message::Reply(Reply::Passwords(Secret::new(r.bytes()?))),
             kind::PASSWORDS_CHANGED => Message::Notice(Notice::PasswordsChanged),
+            kind::CONTACTS => Message::Call(Call::Contacts {
+                caller: r.caller()?,
+                request: Secret::new(r.bytes()?),
+            }),
+            kind::CONTACTS_REPLY => Message::Reply(Reply::Contacts(Secret::new(r.bytes()?))),
+            kind::CONTACTS_CHANGED => Message::Notice(Notice::ContactsChanged),
             kind::INSTALL_WRITE => Message::Call(Call::InstallWrite {
                 caller: r.caller()?,
                 session: r.u32()?,

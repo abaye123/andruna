@@ -69,6 +69,19 @@ public sealed class PermissionSettingTests : IDisposable
         return vm;
     }
 
+    /// <summary>The contacts have one switch, which says when Windows turns them off (ADR 0231).</summary>
+    [Fact]
+    public void Contacts_HaveASwitchThatSaysWhenWindowsIsOff()
+    {
+        const string Contacts = "android.permission-group.CONTACTS";
+        var off = Permissions.Toggles([new PermissionSetting(Contacts, PermissionState.OnButOffInWindows)], Strings);
+        Assert.Equal([new PermissionToggle(Contacts, "PermGroupContacts", "PermissionOffInWindows", true)], off);
+        Assert.True(Permissions.IsToggled("android.permission.READ_CONTACTS", off));
+        Assert.True(Permissions.IsToggled("android.permission.WRITE_CONTACTS", off));
+        var on = Permissions.Toggles([new PermissionSetting(Contacts, PermissionState.On)], Strings);
+        Assert.Equal(string.Empty, Assert.Single(on).Note);
+    }
+
     [Fact]
     public async Task TheAppPage_TurnsPermissionsOnAndOff()
     {

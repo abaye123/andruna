@@ -1395,6 +1395,18 @@
   <data name="PermissionLocationNoSensor" xml:space="preserve">
     <value>לא נמצא חיישן מיקום במחשב הזה; אפשר לבחור את המיקום ידנית.</value>
   </data>
+  <data name="Perm_WRITE_CONTACTS" xml:space="preserve">
+    <value>שינוי אנשי הקשר</value>
+  </data>
+  <data name="PermGroupContacts" xml:space="preserve">
+    <value>קריאת אנשי הקשר</value>
+  </data>
+  <data name="PermissionOffInWindows" xml:space="preserve">
+    <value>כבוי בהגדרות של &#x2066;Windows&#x2069;: האפליקציה לא תמצא אנשי קשר</value>
+  </data>
+  <data name="PermissionContactsOff" xml:space="preserve">
+    <value>הגישה לאנשי הקשר כבויה בהגדרות של &#x2066;Windows&#x2069;, ולכן האפליקציה לא תמצא אנשי קשר עד שתפעילו אותה שם.</value>
+  </data>
   <data name="PermissionLocationOff" xml:space="preserve">
     <value>שירותי המיקום כבויים בהגדרות של &#x2066;Windows&#x2069;; אפשר לבחור את המיקום ידנית.</value>
   </data>

@@ -1409,6 +1409,18 @@
   <data name="PermissionLocationNoSensor" xml:space="preserve">
     <value>No location sensor was found on this PC; you can choose your location manually.</value>
   </data>
+  <data name="Perm_WRITE_CONTACTS" xml:space="preserve">
+    <value>Change your contacts</value>
+  </data>
+  <data name="PermGroupContacts" xml:space="preserve">
+    <value>Read your contacts</value>
+  </data>
+  <data name="PermissionOffInWindows" xml:space="preserve">
+    <value>Turned off in Windows settings: the app finds no contacts</value>
+  </data>
+  <data name="PermissionContactsOff" xml:space="preserve">
+    <value>Contacts access is turned off in Windows settings, so the app will find no contacts until you turn it on there.</value>
+  </data>
   <data name="PermissionLocationOff" xml:space="preserve">
     <value>Location is turned off in Windows settings; you can choose your location manually.</value>
   </data>

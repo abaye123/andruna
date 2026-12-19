@@ -86,6 +86,9 @@ public enum PermissionState : byte
 
     /// <summary>Allowed until the app's process ends.</summary>
     Once = 2,
+
+    /// <summary>Allowed here, but turned off for every app in Windows' privacy settings (contacts, ADR 0231).</summary>
+    OnButOffInWindows = 3,
 }
 
 /// <summary>

@@ -162,6 +162,21 @@ public class LocationTests
         Assert.False(PermissionPrompt.For(d, Strings).OffersManualLocation);
     }
 
+    /// <summary>Windows' contacts turned off are told, without the choice of a location (ADR 0231).</summary>
+    [Theory]
+    [InlineData(WindowsLocation.Off, "PermissionContactsOff")]
+    [InlineData(WindowsLocation.Unknown, "")]
+    public void TheContactsDialog_SaysWhenWindowsGivesNone(WindowsLocation w, string note)
+    {
+        var d = new SysdDialog(1, "a.b", "A", string.Empty, new DialogBody.Permission(
+            "android.permission-group.CONTACTS", ["android.permission.READ_CONTACTS"], false, w));
+        var p = PermissionPrompt.For(d, Strings);
+        Assert.Equal(note, p.WindowsNote);
+        Assert.False(p.OffersManualLocation);
+        Assert.Equal("PermissionAskContacts:\u2068A\u2069", p.Question);
+        Assert.Equal([DialogChoice.Allow, DialogChoice.Deny], p.Buttons.Select(b => b.Choice));
+    }
+
     /// <summary>The location chosen in the dialog reaches sysd before the dialog's answer.</summary>
     [Fact]
     public async Task TheChosenLocation_IsSentBeforeTheAnswer()

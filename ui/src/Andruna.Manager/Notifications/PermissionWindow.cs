@@ -103,6 +103,13 @@ internal sealed class PermissionWindow : Window
             root.Children.Add(LocationArea(prompt));
         }
 
+        if (prompt.WindowsNote.Length > 0)
+        {
+            var note = new TextBlock { Text = prompt.WindowsNote, TextWrapping = TextWrapping.Wrap };
+            Grid.SetRow(note, 3);
+            root.Children.Add(note);
+        }
+
         var buttons = new StackPanel { Spacing = 8 };
         foreach (var b in prompt.Buttons)
         {
@@ -126,7 +133,7 @@ internal sealed class PermissionWindow : Window
         Content = root;
         var scale = NativeWindow.GetScale(this);
         var height = 150 + (prompt.Buttons.Count * 44) + (prompt.Details.Count * 22) + (prompt.Question.Length > 60 ? 26 : 0)
-            + (prompt.OffersManualLocation ? 110 : 0);
+            + (prompt.OffersManualLocation ? 110 : 0) + (prompt.WindowsNote.Length > 0 ? 44 : 0);
         NativeWindow.CenterOverForeground(this, (int)(Width * scale), (int)(height * scale));
         root.Loaded += (_, _) => FitHeight(root, scale);
         if (_session is null)

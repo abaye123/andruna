@@ -76,6 +76,7 @@ public class ProductGoldenTests
         {
             "response.permissions", new SysdResponse.Permissions([
                 new("android.permission-group.CAMERA", PermissionState.Once), new("android.permission-group.LOCATION", PermissionState.Off),
+                new("android.permission-group.CONTACTS", PermissionState.OnButOffInWindows),
                 new("android.permission.SYSTEM_ALERT_WINDOW", PermissionState.On)])
         },
         { "response.error_cancelled", new SysdResponse.Error(SysdErrorCode.Cancelled, "the install was cancelled (cancelled)") },

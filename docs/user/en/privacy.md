@@ -101,6 +101,11 @@
   which passwords are saved, and gets one only after you choose it. You can
   see and delete them, or switch all of this off, on the **Passwords** page
   ([The Andruna app](manager.md#passwords)).
+- **Your contacts** are read from Windows only for an app you allowed, when
+  it asks for them. Andruna keeps no copy on disk and writes nothing about
+  them to its logs except how many there are. What an app does with the
+  contacts you gave it is up to the app
+  ([Permissions and isolation](permissions-and-isolation.md)).
 - **Apps you install** may use the network if they declare Android's
   Internet permission. What they send is up to them and their developer's
   privacy policy. Andruna's isolation keeps them away from your files and

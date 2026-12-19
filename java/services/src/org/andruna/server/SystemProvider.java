@@ -14,6 +14,11 @@ import java.io.FileNotFoundException;
 public interface SystemProvider {
     String authority();
 
+    /** Every authority it answers for (a provider may have several). */
+    default String[] authorities() {
+        return new String[] {authority()};
+    }
+
     ContentProviderHolder holder();
 
     /**
