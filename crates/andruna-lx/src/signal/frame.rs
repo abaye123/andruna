@@ -37,6 +37,7 @@ use windows::Win32::System::Memory::{
 use super::{action, current, reset_action};
 use crate::linux::signal::*;
 use crate::mem::lazy::{Access, Touch};
+use crate::stack::{self, Bounds};
 
 /// The exception code lx raises to run a handler for a queued signal
 /// ("customer" bit set, so it never collides with a Windows status).
@@ -81,6 +82,8 @@ struct Hidden {
     context: u64,
     stack_base: u64,
     stack_limit: u64,
+    stack_dealloc: u64,
+    stack_guarantee: u64,
     alt_sp: u64,
     alt_size: u64,
     alt_flags: u64,
@@ -104,40 +107,6 @@ fn cookie() -> u64 {
 
 fn magic_for(uc: u64) -> u64 {
     cookie() ^ uc.rotate_left(17) ^ 0x4c58_5349_474e_414c
-}
-
-// ---- TEB stack bounds --------------------------------------------------------
-
-fn teb() -> *mut u64 {
-    let t: *mut u64;
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: gs:[0x30] is the TEB's self pointer on x64 Windows.
-    unsafe {
-        core::arch::asm!("mov {}, gs:[0x30]", out(reg) t, options(nostack, readonly, preserves_flags))
-    };
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: x18 holds the TEB in user mode on Windows ARM64.
-    unsafe {
-        core::arch::asm!("mov {}, x18", out(reg) t, options(nomem, nostack, preserves_flags))
-    };
-    t
-}
-
-/// The TEB's `NT_TIB` stack base and limit.
-pub(super) fn stack_bounds() -> (u64, u64) {
-    let t = teb();
-    // SAFETY: NT_TIB.StackBase and StackLimit are the second and third
-    // words of the calling thread's TEB.
-    unsafe { (t.add(1).read_volatile(), t.add(2).read_volatile()) }
-}
-
-pub(super) fn set_stack_bounds(base: u64, limit: u64) {
-    let t = teb();
-    // SAFETY: as in `stack_bounds`; a thread writes only its own TEB.
-    unsafe {
-        t.add(1).write_volatile(base);
-        t.add(2).write_volatile(limit);
-    }
 }
 
 // ---- the exception hook ------------------------------------------------------
@@ -219,6 +188,23 @@ unsafe fn first_touch(ep: *mut EXCEPTION_POINTERS) -> Touch {
     catch_unwind(|| crate::mem::lazy::fault(addr, access)).unwrap_or(Touch::NotLazy)
 }
 
+/// The signal of a stack overflow ([`stack::handle_exception`]), on the
+/// thread's Windows stack: the handler runs on the alternate stack. Without
+/// one, or without an alternate stack it asks for, there is no memory to
+/// run it on and the process ends by `SIGSEGV`, as on Linux.
+///
+/// # Safety
+///
+/// As for [`handle_exception`], except that the call comes from
+/// [`stack::handle_exception`].
+pub(crate) unsafe fn handle_overflow(ep: *mut EXCEPTION_POINTERS) {
+    // SAFETY: forwarded from this function's contract.
+    let handled = catch_unwind(AssertUnwindSafe(|| unsafe { handle(ep, false) })).unwrap_or(false);
+    if !handled {
+        super::terminate_after(SIGSEGV, ep);
+    }
+}
+
 /// What a Windows exception means as a signal.
 struct Fault {
     sig: i32,
@@ -263,7 +249,7 @@ unsafe fn handle(ep: *mut EXCEPTION_POINTERS, no_commit: bool) -> bool {
     let fault = match code {
         STATUS_ACCESS_VIOLATION | STATUS_STACK_OVERFLOW => {
             let (addr, write) = mem_info();
-            if code == STATUS_ACCESS_VIOLATION && retry(addr, write) {
+            if code == STATUS_ACCESS_VIOLATION && !stack::exhausted() && retry(addr, write) {
                 return true;
             }
             if no_commit {
@@ -416,7 +402,7 @@ pub fn code_at(pc: u64) -> Option<[u8; 16]> {
 
 /// Whether `pc` lies in a Windows image (the host executable or a DLL):
 /// host code. Guest code runs from lx's private memory or file views.
-fn host_code(pc: u64) -> bool {
+pub(crate) fn host_code(pc: u64) -> bool {
     crate::sys::mem::query(pc as usize).is_some_and(|r| r.kind == MEM_IMAGE)
 }
 
@@ -524,13 +510,17 @@ unsafe fn setup(
     fault: Option<(u64, bool, bool)>,
 ) -> bool {
     let marker = 0u8;
-    let here = &marker as *const u8 as u64;
+    let here = stack::dispatch_frame().unwrap_or(&marker as *const u8 as u64);
     let t = current();
     let sp = arch::sp(ctx);
     let (alt_sp, alt_size, alt_flags) = t.alt();
     let alt_on = alt_flags & SS_DISABLE == 0 && alt_size != 0;
     let on_alt = alt_on && sp >= alt_sp && sp < alt_sp + alt_size;
     let use_alt = act.flags & SA_ONSTACK != 0 && alt_on && !on_alt;
+    let overflow = stack::exhausted();
+    if overflow && !use_alt {
+        return false;
+    }
     let top = if use_alt {
         alt_sp + alt_size
     } else {
@@ -545,6 +535,10 @@ unsafe fn setup(
     if use_alt && frame_low < alt_sp {
         return false;
     }
+    if !use_alt && stack::below_limit(frame_low) {
+        // No room left for the frame: as on Linux, no handler can run.
+        return false;
+    }
     if !use_alt {
         // Touch the pages down to the frame in order, so that a Windows
         // stack grows through its guard page instead of being jumped over.
@@ -557,8 +551,18 @@ unsafe fn setup(
         }
     }
 
-    let (base, limit) = stack_bounds();
-    let stack = StackT {
+    // The record of an overflow lies in the guard, which is closed before
+    // the handler runs: a copy takes its place.
+    let (context, handler) = if overflow {
+        match stack::prepare_handler(ctx, act.handler) {
+            Some(x) => x,
+            None => return false,
+        }
+    } else {
+        (ctx as *mut CONTEXT as u64, act.handler)
+    };
+    let bounds = stack::interrupted_bounds();
+    let uc_stack = StackT {
         ss_sp: alt_sp,
         ss_flags: if !alt_on {
             SS_DISABLE
@@ -573,9 +577,11 @@ unsafe fn setup(
     let disarm = use_alt && alt_flags & SS_AUTODISARM != 0;
     let hidden = Hidden {
         magic: magic_for(uc),
-        context: ctx as *mut CONTEXT as u64,
-        stack_base: base,
-        stack_limit: limit,
+        context,
+        stack_base: bounds.base,
+        stack_limit: bounds.limit,
+        stack_dealloc: bounds.dealloc,
+        stack_guarantee: u64::from(bounds.guarantee),
         alt_sp,
         alt_size,
         alt_flags: alt_flags as u64,
@@ -586,18 +592,24 @@ unsafe fn setup(
     // alternate stack (checked) or below lx's own frames on the current
     // one; nothing else uses that memory now.
     unsafe {
-        arch::write_frame(ctx, frame_sp, uc, info, &stack, saved_mask, fault, &hidden);
+        arch::write_frame(
+            ctx, frame_sp, uc, info, &uc_stack, saved_mask, fault, &hidden,
+        );
         let restorer = if act.flags & SA_RESTORER != 0 && act.restorer != 0 {
             act.restorer
         } else {
             restorer as usize as u64
         };
-        arch::enter_handler(ctx, frame_sp, uc, info.si_signo, act.handler, restorer);
+        arch::enter_handler(ctx, frame_sp, uc, info.si_signo, handler, restorer);
     }
     IN_FRAME.with(|c| c.set(false));
 
     if use_alt {
-        set_stack_bounds(base.max(alt_sp + alt_size), limit.min(alt_sp));
+        stack::resume_with(Bounds {
+            base: bounds.base.max(alt_sp + alt_size),
+            limit: bounds.limit.min(alt_sp),
+            ..bounds
+        });
     }
     if disarm {
         t.set_alt(0, 0, SS_DISABLE);
@@ -661,7 +673,12 @@ pub unsafe fn sigreturn(uc: u64) -> crate::errno::Errno {
         if h.disarmed != 0 {
             t.set_alt(h.alt_sp, h.alt_size, h.alt_flags as i32);
         }
-        set_stack_bounds(h.stack_base, h.stack_limit);
+        stack::set_bounds(stack::renewed(Bounds {
+            base: h.stack_base,
+            limit: h.stack_limit,
+            dealloc: h.stack_dealloc,
+            guarantee: h.stack_guarantee as u32,
+        }));
     }
     // SAFETY: a complete context for this thread.
     unsafe { RtlRestoreContext(ctx, None) };

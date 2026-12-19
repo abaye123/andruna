@@ -57,6 +57,7 @@ pub mod sched;
 pub mod shm;
 pub mod signal;
 pub mod socket;
+pub mod stack;
 mod sys;
 pub mod sysinfo;
 pub mod time;

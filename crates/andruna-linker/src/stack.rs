@@ -70,6 +70,10 @@ impl Regs {
         }
     }
 
+    pub fn sp(&self) -> u64 {
+        self.r[SP]
+    }
+
     /// The function that calls this one, where this call returns to. Not
     /// this function: its frame is gone, and written over, when a walk
     /// starts.

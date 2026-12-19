@@ -93,6 +93,7 @@ pub unsafe fn lx_raw(n: i64, a: [i64; 6]) -> i64 {
 /// the Linux kernel.
 pub unsafe fn dispatch(n: i64, a: [i64; 6]) -> i64 {
     let t0 = crate::profile::start();
+    andruna_lx::stack::settle();
     // SAFETY: forwarded from this function's contract.
     let r = unsafe { dispatch_inner(n, a) };
     // A child's execve that started its program ends the child (ADR 0225).
