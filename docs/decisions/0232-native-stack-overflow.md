@@ -9,7 +9,7 @@ it. In Andruna the process ended with `STATUS_ACCESS_VIOLATION`, without a
 handler and without a report.
 
 Windows writes an exception's context record (1.8 KiB with AVX, 11.7 KiB
-with AMX, ADR 0205) below the stack pointer of the faulting code, and runs
+with AMX, ADR 0205; 1.3 KiB on arm64 with SVE) below the stack pointer of the faulting code, and runs
 the handlers below that. The guard under a guest stack was `PROT_NONE`
 memory, so there was no place for the record, and Windows ends such a
 process. Experiments on Windows 11 x64 (build 26300) showed this, and how
