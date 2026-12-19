@@ -1,9 +1,11 @@
 //! Child processes (ADR 0225): a guest program and a Java program start
-//! `/system/bin/getprop` and read its output, and the honest failures
+//! `/system/bin/getprop` and read its output, the Java program also
+//! through the shell (`/system/bin/sh`, ADR 0226), and the honest failures
 //! (`fork`, a missing program, a file the app wrote) are what Linux
 //! reports.
 //!
 //! Inputs: the ART root with the framework stage's `system-bin/getprop`
+//! and `system-bin/sh`
 //! (`ANDRUNA_ART_ROOT`, default `out/guest/<arch>/art-root`; `cargo xtask
 //! fetch-guest --stage framework`), the sysroot (`out/guest/<arch>/sysroot`)
 //! and llvm-mingw (`ANDRUNA_LLVM_MINGW`, default `C:\tools\llvm-mingw`) for
@@ -176,6 +178,7 @@ fn runtime_exec_and_process_builder_run_getprop() {
     let Some(()) = need(&[
         root.join("lib64/libart.so"),
         root.join("system-bin/getprop"),
+        root.join("system-bin/sh"),
         boot.clone(),
         core.clone(),
         d8.clone(),
@@ -239,6 +242,11 @@ fn runtime_exec_and_process_builder_run_getprop() {
     let sdk: u32 = value(exec).parse().expect("an SDK level");
     assert!(sdk > 0);
     assert_eq!(line(&stdout, "builder "), "builder 1 message");
+    // `sh -c "echo hi; getprop ro.build.version.sdk"`: the built-in's
+    // line, then the program's, which the shell started with vfork.
+    assert_eq!(line(&stdout, "shell ["), format!("shell [hi|{sdk}] 0"));
+    // The last program's status (getprop's usage error), and exit's.
+    assert_eq!(line(&stdout, "shell-status "), "shell-status 1 7");
     assert_eq!(line(&stdout, "missing "), "missing ENOENT");
     assert!(stdout.lines().any(|l| l == "exec done"));
 }

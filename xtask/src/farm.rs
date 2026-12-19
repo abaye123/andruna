@@ -482,6 +482,8 @@ pub const STAGES: &[Stage] = &[
             "external/libjpeg-turbo",
             "external/libpng",
             "external/lzma",
+            // mksh, the guest's /system/bin/sh (ADR 0226).
+            "external/mksh",
             "external/pdfium",
             "external/sqlite",
             "external/vixl",
@@ -520,6 +522,8 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/bin/andruna_app_process"),
             // The guest's /system/bin (ADR 0225).
             Out::File("out/guest/{arch}/art-root/system-bin/getprop"),
+            Out::File("out/guest/{arch}/art-root/system-bin/sh"),
+            Out::File("out/guest/{arch}/art-root/system-bin/mksh"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroidfw.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid_runtime.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid.so"),

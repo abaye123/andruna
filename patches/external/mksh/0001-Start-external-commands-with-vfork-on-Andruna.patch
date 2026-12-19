@@ -1,0 +1,114 @@
+Start external commands with vfork and execve on Andruna.
+
+Andruna runs guest programs without fork: a child process is a vfork
+child until execve (ADR 0225), and execve outside a vfork child fails.
+Under ANDRUNA, exchild() starts an external command (a TEXEC node, its
+words expanded and its path found) with vfork and execve. The child
+changes no shell state, as it shares the shell's memory until execve. A
+command the shell would exec in place (the last command of `sh -c`,
+`exec cmd`) runs as a child the shell waits for, and the shell exits with
+its status. Subshells, pipelines, command substitution and background
+jobs still need fork.
+diff --git a/src/jobs.c b/src/jobs.c
+index 8663264..859f43f 100644
+--- a/src/jobs.c
++++ b/src/jobs.c
+@@ -430,6 +430,64 @@ ksh_nice(int ness)
+ }
+ #endif
+ 
++#if defined(ANDRUNA)
++/*
++ * Andruna has vfork and execve but not fork, and execve only in a vfork
++ * child. An external command (TEXEC: its words expanded, its path found)
++ * starts with vfork and execve. The child shares the shell's memory until
++ * execve, so it changes no shell state: it restores the signal mask,
++ * clears close-on-exec of x>&x redirections, runs the program (a file in
++ * no executable format with the shell, as scriptexec() does) and on
++ * failure reports the error and calls _exit. Returns the child's pid, or
++ * -1 with errno set.
++ */
++static pid_t
++andruna_spawn(struct op *t, const sigset_t *omask)
++{
++	char **envp;
++	struct ioword **iowp;
++	union mksh_ccphack cargs;
++	pid_t pid;
++	size_t n;
++	int eno, len;
++	char msg[512];
++
++	envp = makenv();
++	if ((pid = vfork()) != 0)
++		return (pid);
++	if (omask != NULL)
++		sigprocmask(SIG_SETMASK, omask, NULL);
++	if (!Flag(FPOSIX) && !Flag(FSH) && t->left->ioact != NULL)
++		for (iowp = t->left->ioact; *iowp != NULL; iowp++)
++			if ((*iowp)->ioflag & IODUPSELF)
++				fcntl((*iowp)->unit, F_SETFD, 0);
++	cargs.ro = t->args;
++	execve(t->str, cargs.rw, envp);
++	eno = errno;
++	if (eno == ENOEXEC) {
++		for (n = 0; t->args[n] != NULL; n++)
++			;
++		{
++			const char *a[n + 2];
++
++			a[0] = MKSH_DEFAULT_EXECSHELL;
++			a[1] = t->str;
++			/* the arguments after the first, and the NULL */
++			memcpy(a + 2, t->args + 1, n * sizeof(a[0]));
++			cargs.ro = a;
++			execve(MKSH_DEFAULT_EXECSHELL, cargs.rw, envp);
++			eno = errno;
++		}
++	}
++	len = snprintf(msg, sizeof(msg), "%s: %s: %s\n", kshname, t->str,
++	    cstrerror(eno));
++	if (len > 0)
++		write(2, msg, (size_t)len < sizeof(msg) ? (size_t)len :
++		    sizeof(msg) - 1);
++	_exit(126);
++}
++#endif
++
+ /* execute tree in child subprocess */
+ int
+ exchild(struct op *t, int flags,
+@@ -453,6 +511,15 @@ exchild(struct op *t, int flags,
+ 		jwflags |= JW_PIPEST;
+ 	}
+ 
++#if defined(ANDRUNA)
++	/*
++	 * Without execve in place, a program the shell would run in its own
++	 * process runs as a child the shell waits for; comexec() then exits
++	 * with its status.
++	 */
++	if (t->type == TEXEC)
++		flags &= ~XEXEC;
++#endif
+ 	if (flags & XEXEC)
+ 		/*
+ 		 * Clear XFORK|XPCLOSE|XCCLOSE|XCOPROC|XPIPEO|XPIPEI|XXCOM|XBGND
+@@ -507,6 +574,17 @@ exchild(struct op *t, int flags,
+ 
+ 	/* create child process */
+ 	forksleep = 1;
++#if defined(ANDRUNA)
++	if (t->type == TEXEC)
++		cldpid = andruna_spawn(t,
++#ifndef MKSH_NOPROSPECTOFWORK
++		    &omask
++#else
++		    NULL
++#endif
++		    );
++	else
++#endif
+ 	while ((cldpid = fork()) < 0 && errno == EAGAIN && forksleep < 32) {
+ 		if (intrsig)
+ 			/* allow user to ^C out... */
