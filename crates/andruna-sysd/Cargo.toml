@@ -40,6 +40,8 @@ andruna-bluetooth = { path = "../andruna-bluetooth" }
 andruna-sensors = { path = "../andruna-sensors" }
 # Network service discovery on Windows' DNS-SD API (ADR 0212).
 andruna-nsd = { path = "../andruna-nsd" }
+# Contactless cards on a PC/SC reader for the NFC service (ADR 0230).
+andruna-nfc = { path = "../andruna-nfc" }
 
 [dev-dependencies]
 andruna-pkg = { path = "../andruna-pkg", features = ["testkit"] }

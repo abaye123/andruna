@@ -101,6 +101,7 @@ mod kind {
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
     pub const NSD: u16 = 0x037E;
+    pub const NFC: u16 = 0x037F;
     pub const URI_HANDOFF: u16 = 0x0360;
     pub const HELLO_STATUS: u16 = 0x0370;
     pub const HELLO_VERIFY: u16 = 0x0371;
@@ -125,6 +126,7 @@ mod kind {
     pub const HELLO_RESULT: u16 = 0x038E;
     pub const SENSOR_REPLY: u16 = 0x038F;
     pub const NSD_REPLY: u16 = 0x039E;
+    pub const NFC_REPLY: u16 = 0x039F;
     pub const PASSKEY_REPLY: u16 = 0x0393;
     pub const ACCOUNT_REPLY: u16 = 0x0394;
     pub const CHOSEN: u16 = 0x0395;
@@ -135,6 +137,7 @@ mod kind {
     pub const CLIP_CHANGED: u16 = 0x03C0;
     pub const BLUETOOTH_EVENT: u16 = 0x03C1;
     pub const NSD_EVENT: u16 = 0x03CE;
+    pub const NFC_EVENT: u16 = 0x03D0;
     pub const DOWNLOAD_EVENT: u16 = 0x03CF;
     pub const LOCATION_CHANGED: u16 = 0x03C2;
     pub const ACCOUNTS_CHANGED: u16 = 0x03C4;
@@ -613,6 +616,10 @@ pub enum Call {
     /// is an `andruna_nsd::wire::Request`; answered with [`Reply::Nsd`].
     /// The caller is the app the request is for.
     Nsd { caller: Caller, request: Vec<u8> },
+    /// A request of the system server's NFC service (ADR 0230):
+    /// `request` is an `andruna_nfc::wire::Request`; answered with
+    /// [`Reply::Nfc`]. The caller is the app the request is for.
+    Nfc { caller: Caller, request: Vec<u8> },
     /// An implicit intent no installed Android app handles, for Windows'
     /// handler of its URI's scheme (ADR 0160). Without `open`, sysd only
     /// says whether Windows has a handler it would use; with `open`, it
@@ -826,6 +833,8 @@ pub enum Reply {
     Sensor(Vec<u8>),
     /// An `andruna_nsd::wire::Response`.
     Nsd(Vec<u8>),
+    /// An `andruna_nfc::wire::Response`.
+    Nfc(Vec<u8>),
     /// Windows' handler of a [`Call::UriHandoff`]'s scheme: its display
     /// name (`Google Chrome`, `Outlook`), empty when Windows has none.
     UriHandler {
@@ -884,6 +893,8 @@ pub enum Notice {
     Bluetooth(Vec<u8>),
     /// An `andruna_nsd::wire::Event` (ADR 0212).
     Nsd(Vec<u8>),
+    /// An `andruna_nfc::wire::Event` (ADR 0230).
+    Nfc(Vec<u8>),
     /// A download changed (ADR 0220).
     Download(DownloadEvent),
     /// The location sysd serves `package` changed without a new position
@@ -1345,6 +1356,11 @@ impl Message {
                     w.bytes(request);
                     kind::NSD
                 }
+                Call::Nfc { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request);
+                    kind::NFC
+                }
                 Call::UriHandoff { caller, uri, open } => {
                     w.caller(caller);
                     w.str(uri);
@@ -1554,6 +1570,10 @@ impl Message {
                     w.bytes(b);
                     kind::NSD_REPLY
                 }
+                Reply::Nfc(b) => {
+                    w.bytes(b);
+                    kind::NFC_REPLY
+                }
                 Reply::UriHandler { app_name } => {
                     w.str(app_name);
                     kind::URI_HANDLER
@@ -1612,6 +1632,10 @@ impl Message {
             Message::Notice(Notice::Nsd(b)) => {
                 w.bytes(b);
                 kind::NSD_EVENT
+            }
+            Message::Notice(Notice::Nfc(b)) => {
+                w.bytes(b);
+                kind::NFC_EVENT
             }
             Message::Notice(Notice::Download(e)) => {
                 w.u64(e.id);
@@ -1778,6 +1802,12 @@ impl Message {
             }),
             kind::NSD_REPLY => Message::Reply(Reply::Nsd(r.bytes()?)),
             kind::NSD_EVENT => Message::Notice(Notice::Nsd(r.bytes()?)),
+            kind::NFC => Message::Call(Call::Nfc {
+                caller: r.caller()?,
+                request: r.bytes()?,
+            }),
+            kind::NFC_REPLY => Message::Reply(Reply::Nfc(r.bytes()?)),
+            kind::NFC_EVENT => Message::Notice(Notice::Nfc(r.bytes()?)),
             kind::URI_HANDOFF => Message::Call(Call::UriHandoff {
                 caller: r.caller()?,
                 uri: r.str()?,
@@ -2241,6 +2271,12 @@ mod tests {
             }),
             Message::Reply(Reply::Nsd(vec![0, 0, 0, 0])),
             Message::Notice(Notice::Nsd(vec![2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+            Message::Call(Call::Nfc {
+                caller: c.clone(),
+                request: vec![2, 1],
+            }),
+            Message::Reply(Reply::Nfc(vec![0, 0, 0, 0])),
+            Message::Notice(Notice::Nfc(vec![3, 7, 0, 0, 0])),
             Message::Call(Call::UriHandoff {
                 caller: c.clone(),
                 uri: "https://example.org/a?b=1".into(),

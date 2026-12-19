@@ -32,7 +32,9 @@ import android.util.ArrayMap;
  *       at the system server's start.
  *   <li>sysd's {@code features} line (docs/decisions/0138): touchscreen
  *       and multitouch by the touch points, else faketouch; the
- *       microphone; GNSS; {@code android.hardware.type.pc}.
+ *       microphone; GNSS; {@code android.hardware.type.pc};
+ *       {@code android.hardware.nfc} with a contactless card reader at
+ *       the system server's start (docs/decisions/0230).
  * </ul>
  */
 final class SystemFeatures {

@@ -198,6 +198,9 @@ pub struct Supervisor {
     package_jobs: Mutex<Option<bool>>,
     /// The cameras of app processes ([`Supervisor::set_cameras`]).
     cameras: Mutex<Arc<dyn andruna_media::camera_remote::Opener>>,
+    /// The card readers of the NFC service (ADR 0230;
+    /// [`Supervisor::set_nfc_readers`]).
+    nfc_readers: Mutex<Arc<dyn andruna_nfc::pcsc::Readers>>,
     /// The Google account and the tier (ADR 0181), made on first use
     /// ([`Supervisor::google`]).
     google: std::sync::OnceLock<Arc<crate::gms::GoogleServices>>,
@@ -407,6 +410,7 @@ impl Supervisor {
             defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
+            nfc_readers: Mutex::new(andruna_nfc::system_readers()),
             google: std::sync::OnceLock::new(),
             hello: std::sync::OnceLock::new(),
             passwords: std::sync::OnceLock::new(),
@@ -435,6 +439,19 @@ impl Supervisor {
     /// turn the PC's camera on).
     pub fn set_cameras(&self, cameras: Arc<dyn andruna_media::camera_remote::Opener>) {
         *self.cameras.lock().unwrap_or_else(|e| e.into_inner()) = cameras;
+    }
+
+    /// The card readers of system servers started from now on, in place of
+    /// the PC's (tests bring a synthetic reader).
+    pub fn set_nfc_readers(&self, readers: Arc<dyn andruna_nfc::pcsc::Readers>) {
+        *self.nfc_readers.lock().unwrap_or_else(|e| e.into_inner()) = readers;
+    }
+
+    fn nfc_readers(&self) -> Arc<dyn andruna_nfc::pcsc::Readers> {
+        self.nfc_readers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Marks sysd's own startup as in progress: from now until
@@ -647,6 +664,7 @@ impl Supervisor {
                 std::fs::File::from(std::os::windows::io::OwnedHandle::from(stdin_w)),
                 self.missing_sink(),
                 crate::camera_source::image_in_place(&self.layout.root.join("system")),
+                &*self.nfc_readers(),
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
@@ -2047,6 +2065,7 @@ impl Supervisor {
                 .with_hello(self.hello().clone())
                 .with_passwords(self.passwords().clone())
                 .with_downloads(self.downloads().clone())
+                .with_nfc_readers(self.nfc_readers())
                 .with_nsd_ledger(
                     self.layout
                         .root

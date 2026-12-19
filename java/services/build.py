@@ -114,6 +114,9 @@ INTERFACES = [
     # Network service discovery (ADR 0212).
     "android.net.nsd.INsdManager",
     "android.net.nsd.INsdServiceConnector",
+    # Contactless cards on a PC/SC reader (ADR 0230).
+    "android.nfc.INfcAdapter",
+    "android.nfc.INfcTag",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -292,6 +295,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
               ("org.andruna.server.NsdWireTest", ["org/andruna/server/NsdWire.java"],
                ROOT / "crates" / "andruna-nsd" / "tests" / "golden" / "v1-nsd.txt"),
+              ("org.andruna.server.NfcWireTest",
+               ["org/andruna/server/NfcWire.java", "org/andruna/server/NfcRules.java"],
+               ROOT / "crates" / "andruna-nfc" / "tests" / "golden" / "v1-nfc.txt"),
               ("org.andruna.server.SensorWireTest", ["org/andruna/server/SensorWire.java"],
                ROOT / "crates" / "andruna-sensors" / "tests" / "golden" / "v1-sensors.txt"),
               ("org.andruna.server.MicrogSignatureTest",

@@ -138,6 +138,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "andruna-nfc"
+version = "0.1.0-alpha.4"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "andruna-nsd"
 version = "0.1.0-alpha.4"
 dependencies = [
@@ -192,6 +199,7 @@ dependencies = [
  "andruna-keystore",
  "andruna-lx",
  "andruna-media",
+ "andruna-nfc",
  "andruna-nsd",
  "andruna-pkg",
  "andruna-sensors",

@@ -25,6 +25,9 @@
 //!   `android.hardware.sensor.accelerometer`, `.gyroscope`, `.compass`
 //!   (a magnetometer), `.light`, `.stepcounter` and `.hinge_angle`.
 //!
+//! - `android.hardware.nfc` when a contactless PC/SC reader is connected
+//!   (ADR 0230). Not `.hce` or `.uicc`: no card emulation.
+//!
 //! Not declared, though the PC may have the hardware: a gamepad
 //! (controllers do not reach apps yet).
 
@@ -38,22 +41,25 @@ pub struct Hardware {
     pub camera_back: bool,
     pub camera_front: bool,
     pub camera_external: bool,
+    /// A contactless card reader (ADR 0230).
+    pub nfc: bool,
     /// The Android sensor types present, bit `1 << type` each.
     pub sensor_types: u64,
 }
 
 /// This PC's hardware.
 pub fn detect() -> Hardware {
-    detect_with(false)
+    detect_with(false, &*andruna_nfc::system_readers())
 }
 
 /// This PC's hardware; `image_camera`: the camera "Andruna image" is
-/// offered (ADR 0175).
-pub fn detect_with(image_camera: bool) -> Hardware {
+/// offered (ADR 0175); `nfc`: the PC/SC readers.
+pub fn detect_with(image_camera: bool, nfc: &dyn andruna_nfc::pcsc::Readers) -> Hardware {
     Hardware {
         touch_points: touch_points(),
         microphone: andruna_media::devices::default_device(true).is_some(),
         gnss: crate::location::gnss_present(),
+        nfc: andruna_nfc::contactless_present(nfc),
         sensor_types: andruna_sensors::host::present()
             .iter()
             .fold(0, |m, p| m | 1u64 << p.info.kind),
@@ -110,6 +116,10 @@ pub fn names(h: &Hardware) -> Vec<&'static str> {
     }
     if h.gnss {
         v.push("android.hardware.location.gps");
+    }
+    if h.nfc {
+        v.push("android.hardware.nfc");
+        v.push("android.hardware.nfc.any");
     }
     if h.camera_back || h.camera_front || h.camera_external {
         v.push("android.hardware.camera.any");
@@ -181,6 +191,18 @@ mod tests {
         assert!(!two.contains(&"android.hardware.touchscreen.multitouch.jazzhand"));
         assert!(!n.iter().any(|f| f.starts_with("android.hardware.camera")));
         assert!(!n.iter().any(|f| f.starts_with("android.hardware.sensor")));
+    }
+
+    #[test]
+    fn nfc_only_with_a_contactless_reader() {
+        let n = names(&Hardware {
+            nfc: true,
+            ..Hardware::default()
+        });
+        assert!(n.contains(&"android.hardware.nfc"));
+        assert!(!n.iter().any(|f| f.starts_with("android.hardware.nfc.hce")));
+        let none = names(&Hardware::default());
+        assert!(!none.iter().any(|f| f.starts_with("android.hardware.nfc")));
     }
 
     #[test]
