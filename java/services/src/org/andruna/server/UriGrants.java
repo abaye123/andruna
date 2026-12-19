@@ -458,6 +458,35 @@ public final class UriGrants {
     }
 
     /**
+     * Whether {@code uid} may give {@code uri} for reading to something
+     * without any access of its own (Windows' share sheet, ADR 0229), as
+     * the start of an app with it would decide: the app can read it, and
+     * its provider gives grants or lets everyone read.
+     */
+    boolean mayShare(Uri uri, int uid) {
+        if (!checkFull(uri, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
+            return false;
+        }
+        ProviderInfo pi = provider(uri.getAuthority());
+        if (pi == null) {
+            return false;
+        }
+        if (allowsGrants(pi, uri)) {
+            return true;
+        }
+        if (!pi.exported || pi.readPermission != null) {
+            return false;
+        }
+        for (PathPermission p : pi.pathPermissions != null ? pi.pathPermissions
+                : new PathPermission[0]) {
+            if (p.getReadPermission() != null && p.match(uri.getPath())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Why {@code uid} may not open the provider {@code pi} at all, or null
      * (checkContentProviderPermission): it needs the provider to be
      * exported and one of its permissions, or a grant of any of its

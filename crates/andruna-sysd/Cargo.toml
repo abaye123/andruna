@@ -71,10 +71,13 @@ features = [
     # Windows' contacts, and whether it lets apps have them (ADR 0231).
     "ApplicationModel_Contacts",
     "Security_Authorization_AppCapabilityAccess",
+    # Windows' share sheet (ADR 0229).
+    "ApplicationModel_DataTransfer",
     "Devices_Geolocation",
     "Foundation",
     "Foundation_Collections",
     "Media",
+    "Storage",
     "Storage_Streams",
     "Security_Credentials",
     "Security_Credentials_UI",
@@ -127,4 +130,9 @@ workspace = true
 # Windows Runtime async operations (IAsyncOperation), part of the windows
 # crate family already in the tree; used to wait with a timeout (ADR 0136).
 [dependencies.windows-future]
+version = "0.3"
+
+# Windows Runtime collections (IIterable), part of the same family: the
+# files given to the share sheet (ADR 0229).
+[dependencies.windows-collections]
 version = "0.3"

@@ -191,6 +191,25 @@ public final class BrokerCodec {
     /** Deletes a downloaded file ({@link Message#area}, {@link Message#path}): DONE. */
     public static final int DOWNLOAD_DELETE = 0x033A;
     /**
+     * The next file of the caller's share {@link Message#request} (ADR 0229):
+     * {@link Message#name} its display name, {@link Message#mimeType}; HANDLE, open
+     * for writing.
+     */
+    public static final int SHARE_WRITE = 0x033B;
+    /**
+     * Opens Windows' share sheet over the caller's window with the files of share
+     * {@link Message#request}, {@link Message#title} (the subject or "") and
+     * {@link Message#message} (the text or ""); SHARE_RESULT after the user's choice.
+     */
+    public static final int SHARE = 0x033C;
+    /** Deletes the files of share {@link Message#request}: DONE. */
+    public static final int SHARE_ABANDON = 0x033D;
+    /**
+     * How a share ended: {@link Message#flag} shared (false: closed),
+     * {@link Message#name} the target's name or "".
+     */
+    public static final int SHARE_RESULT = 0x0398;
+    /**
      * A download changed (ADR 0220): {@link Message#downloadId}, {@link Message#name}
      * the app, {@link Message#status} (Downloads.Impl's), {@link Message#bytes},
      * {@link Message#total} (-1 unknown), {@link Message#path}, {@link Message#mimeType}.
@@ -588,7 +607,10 @@ public final class BrokerCodec {
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
             case INSTALL_WRITE -> w.caller(m.caller).u32(m.request).str(m.name);
             case INSTALL_COMMIT -> w.caller(m.caller).u32(m.request).bool(m.flag);
-            case INSTALL_ABANDON -> w.caller(m.caller).u32(m.request);
+            case INSTALL_ABANDON, SHARE_ABANDON -> w.caller(m.caller).u32(m.request);
+            case SHARE_WRITE -> w.caller(m.caller).u32(m.request).str(m.name).str(m.mimeType);
+            case SHARE -> w.caller(m.caller).u32(m.request).str(m.title).str(m.message);
+            case SHARE_RESULT -> w.bool(m.flag).str(m.name);
             case UNINSTALL -> w.caller(m.caller).str(m.name);
             case INSTALL_FAILED -> w.caller(m.caller).u32(m.status & 0xFFFFFFFFL).str(m.name);
             case INSTALL_RESULT -> w.u32(m.status & 0xFFFFFFFFL).str(m.name).str(m.message);
@@ -909,7 +931,23 @@ public final class BrokerCodec {
                 m.request = r.u32();
                 m.flag = r.bool();
             }
-            case INSTALL_ABANDON -> {
+            case SHARE_WRITE -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.name = r.str();
+                m.mimeType = r.str();
+            }
+            case SHARE -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.title = r.str();
+                m.message = r.str();
+            }
+            case SHARE_RESULT -> {
+                m.flag = r.bool();
+                m.name = r.str();
+            }
+            case INSTALL_ABANDON, SHARE_ABANDON -> {
                 m.caller = r.caller();
                 m.request = r.u32();
             }

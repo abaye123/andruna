@@ -39,4 +39,13 @@ public interface SystemProvider {
             throws FileNotFoundException {
         throw new FileNotFoundException(authority() + " has no file for " + uri);
     }
+
+    /**
+     * The display name and the MIME type of {@code uri}, which the app
+     * {@code caller} shares with Windows (ADR 0229); null for what is not
+     * known. The caller's access was checked before.
+     */
+    default String[] describeFor(BrokerCodec.Caller caller, Uri uri) {
+        return new String[2];
+    }
 }

@@ -96,6 +96,8 @@ pub struct Broker {
     /// Windows' contacts for the contacts provider (ADR 0231).
     contacts: Option<ContactsHandler>,
     contacts_changes: Option<ContactsWatch>,
+    /// What apps share with Windows (ADR 0229).
+    share: Option<Arc<crate::share::Share>>,
 }
 
 /// The directory of a package's shared storage (its `sdcard`).
@@ -208,6 +210,7 @@ impl Broker {
             downloads: None,
             contacts: None,
             contacts_changes: None,
+            share: None,
         }
     }
 
@@ -235,6 +238,12 @@ impl Broker {
     pub fn with_contacts(mut self, h: ContactsHandler, w: ContactsWatch) -> Self {
         self.contacts = Some(h);
         self.contacts_changes = Some(w);
+        self
+    }
+
+    /// Serves Windows' share sheet too (ADR 0229).
+    pub fn with_share(mut self, s: Arc<crate::share::Share>) -> Self {
+        self.share = Some(s);
         self
     }
 
@@ -349,6 +358,9 @@ impl Broker {
             | Call::DownloadCancel { caller, .. }
             | Call::DownloadOpen { caller, .. }
             | Call::DownloadDelete { caller, .. } => caller,
+            Call::ShareWrite { caller, .. }
+            | Call::Share { caller, .. }
+            | Call::ShareAbandon { caller, .. } => caller,
         }
     }
 
@@ -659,6 +671,30 @@ impl Broker {
                     Err(e) => Reply::error(ErrorCode::Invalid, e.to_string()),
                 },
                 None => Reply::error(ErrorCode::Unsupported, "no contacts in this sysd"),
+            },
+            // The system server checked that the caller may read and pass on
+            // what it writes here; the window is the caller's own.
+            Call::ShareWrite {
+                caller,
+                share,
+                name,
+                mime_type,
+            } => match &self.share {
+                Some(s) => handle(s.write(&caller, share, &name, &mime_type)),
+                None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
+            },
+            Call::Share {
+                caller,
+                share,
+                title,
+                text,
+            } => match &self.share {
+                Some(s) => s.show(&caller, share, &title, &text),
+                None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
+            },
+            Call::ShareAbandon { caller, share } => match &self.share {
+                Some(s) => s.abandon(&caller, share),
+                None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
             },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),

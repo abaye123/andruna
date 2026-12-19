@@ -1951,3 +1951,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   write permissions when it hands the provider out.
   (java/services/src/org/andruna/server/ActivityManagerService.java,
   ContactsProvider.java)
+
+## Windows' share sheet (ADR 0229)
+
+- **A closed sheet is guessed where Windows does not tell** - without
+  `ShareCanceled`, the sheet counts as closed once the app's window has been
+  in front again for 1.5 seconds; with no such sign the share waits up to
+  10 minutes with the app's activity paused. Proper: an event of the sheet's
+  own window. (crates/andruna-sysd/src/share/win.rs `wait`)
+- **Shared files are cleaned up by time** - they stay 24 hours after a
+  choice, checked only at the next share and at sysd's start, and their
+  size has no limit but the disk's. Proper: delete them when the target is
+  done (`DataPackage.Destroyed`), with a bound on their size.
+  (crates/andruna-sysd/src/share/mod.rs)
+- **HTML and links are shared as plain text** - `EXTRA_HTML_TEXT` is not
+  passed on and a text that is a link is not offered as one. Proper:
+  `SetHtmlFormat` and `SetWebLink`. (java/services/src/org/andruna/server/WindowsShare.java,
+  crates/andruna-sysd/src/share/win.rs)

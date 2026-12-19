@@ -210,6 +210,8 @@ pub struct Supervisor {
     passwords: std::sync::OnceLock<Arc<crate::passwords::PasswordService>>,
     /// Downloads apps ask DownloadManager for (ADR 0220).
     downloads: std::sync::OnceLock<Arc<crate::downloads::Downloads>>,
+    /// What apps share with Windows (ADR 0229).
+    share: std::sync::OnceLock<Arc<crate::share::Share>>,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -414,6 +416,7 @@ impl Supervisor {
             hello: std::sync::OnceLock::new(),
             passwords: std::sync::OnceLock::new(),
             downloads: std::sync::OnceLock::new(),
+            share: std::sync::OnceLock::new(),
         })
     }
 
@@ -2031,6 +2034,38 @@ impl Supervisor {
         })
     }
 
+    /// Windows' share sheet for what apps share (ADR 0229), over the app's
+    /// window.
+    pub fn share(self: &Arc<Self>) -> &Arc<crate::share::Share> {
+        self.share.get_or_init(|| {
+            let windows = self.windows.clone();
+            let me = Arc::downgrade(self);
+            Arc::new(crate::share::Share::new(
+                self.layout.root.join("system").join("share"),
+                Box::new(crate::share::WindowsSheet),
+                crate::share::Hooks {
+                    window_of: Box::new(move |package| {
+                        let hwnd = windows
+                            .window_of(package)
+                            .and_then(|w| windows.native_window(w));
+                        // The sheet opens in front of the app, so sysd needs
+                        // the right to the foreground (ADR 0172).
+                        windows.take_foreground();
+                        hwnd
+                    }),
+                    label_of: Box::new(move |package| {
+                        me.upgrade()
+                            .and_then(|s| {
+                                let p = s.store.get_installed(package).ok()??;
+                                s.store.presentation(&p).label
+                            })
+                            .unwrap_or_else(|| package.to_string())
+                    }),
+                },
+            ))
+        })
+    }
+
     /// The services of the broker channel to the system server.
     pub fn broker(self: &Arc<Self>) -> Arc<Broker> {
         let me = Arc::downgrade(self);
@@ -2050,6 +2085,7 @@ impl Supervisor {
                 .with_hello(self.hello().clone())
                 .with_passwords(self.passwords().clone())
                 .with_downloads(self.downloads().clone())
+                .with_share(self.share().clone())
                 .with_nsd_ledger(
                     self.layout
                         .root

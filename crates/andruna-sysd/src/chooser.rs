@@ -185,13 +185,20 @@ pub fn choose(
 
 /// Fills in what the dialog shows of each app, in the manager's locale:
 /// `app` gives a package's label and icon, `activity` an activity's own
-/// label (asked only where an app is offered more than once).
+/// label (asked only where an app is offered more than once), and
+/// `windows_share` is what Windows' share sheet is called.
 pub fn describe(
     dialog: &mut ChooserDialog,
+    windows_share: &str,
     app: impl Fn(&str) -> (String, String),
     activity: impl Fn(&str, &str) -> Option<String>,
 ) {
     let packages: Vec<String> = dialog.targets.iter().map(|t| t.package.clone()).collect();
+    for t in &mut dialog.targets {
+        if t.package.is_empty() && t.activity == crate::share::ACTIVITY {
+            t.label = windows_share.to_string();
+        }
+    }
     for t in dialog.targets.iter_mut().filter(|t| !t.package.is_empty()) {
         (t.label, t.icon_png) = app(&t.package);
         if packages.iter().filter(|p| **p == t.package).count() > 1 {
@@ -277,11 +284,13 @@ mod tests {
                 t("com.example.chat", "Status", ""),
                 t("com.example.mail", "Compose", ""),
                 t("", "WindowsHandler", "Outlook"),
+                t("", crate::share::ACTIVITY, ""),
             ],
             offer_always: false,
         };
         describe(
             &mut d,
+            "Share with Windows",
             |p| (format!("label of {p}"), format!("{p}.png")),
             |_, a| Some(a.to_string()),
         );
@@ -305,6 +314,7 @@ mod tests {
                 ),
                 ("label of com.example.mail", "", "com.example.mail.png"),
                 ("Outlook", "", ""),
+                ("Share with Windows", "", ""),
             ]
         );
     }

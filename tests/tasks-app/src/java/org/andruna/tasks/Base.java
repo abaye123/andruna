@@ -18,6 +18,9 @@ import android.util.Log;
 import android.view.KeyEvent;
 import android.widget.TextView;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * An activity that reports its callbacks ("tasks: home#1 resume") and takes
  * the test's commands as key presses. It does nothing about Back: that is
@@ -253,13 +256,49 @@ abstract class Base extends Activity {
                 return true;
             }
             case KeyEvent.KEYCODE_Z:
-                // An image, with only the other app to take it: no question.
+                // An image, with the other app and Windows to take it.
                 startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
                         .setType("image/png")
                         .putExtra(Intent.EXTRA_STREAM, NotesProvider.note("picture.png"))
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)
                         .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, new ComponentName[] {
                                 new ComponentName(this, ShareActivity.class)}));
+                return true;
+            case KeyEvent.KEYCODE_2: {
+                // Two files and a text with a subject, for no app: only
+                // Windows is left. Hears what was chosen.
+                Intent chosen = new Intent(this, getClass())
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("word", "chosen");
+                startActivityForResult(Intent.createChooser(
+                        new Intent(Intent.ACTION_SEND_MULTIPLE)
+                                .setType("*/*")
+                                .putExtra(Intent.EXTRA_SUBJECT, "two notes")
+                                .putExtra(Intent.EXTRA_TEXT, "with a text")
+                                .putParcelableArrayListExtra(Intent.EXTRA_STREAM,
+                                        new ArrayList<>(List.of(NotesProvider.note("lunch"),
+                                                NotesProvider.note("picture.png")))),
+                        null, PendingIntent.getActivity(this, 1, chosen,
+                                PendingIntent.FLAG_MUTABLE).getIntentSender())
+                        .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, new ComponentName[] {
+                                new ComponentName(this, ShareActivity.class),
+                                other("ShareActivity").getComponent()}), 11);
+                return true;
+            }
+            case KeyEvent.KEYCODE_3:
+                // A file of the other app, which granted nothing.
+                try {
+                    startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_STREAM,
+                                    Uri.parse("content://org.andruna.other.notes/secret")), null)
+                            .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, new ComponentName[] {
+                                    new ComponentName(this, ShareActivity.class),
+                                    other("ShareActivity").getComponent()}));
+                    report("secret shared");
+                } catch (SecurityException e) {
+                    report("secret refused");
+                }
                 return true;
             case KeyEvent.KEYCODE_Q:
                 // Without a chooser: the system asks, as two apps take it.

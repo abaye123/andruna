@@ -277,6 +277,9 @@ the reply has the call's `seq`, notices have `seq` 0.
 | InstallCommit | 0x0333: `u32` session, `bool` from an install intent | InstallResult (0x0397): `u32` Android's legacy code (`INSTALL_SUCCEEDED`, `INSTALL_FAILED_*`), `str` package, `str` message; after the user's answer |
 | InstallAbandon | 0x0334: `u32` session | Done |
 | Uninstall | 0x0335: `str` package | InstallResult with `DELETE_*` codes, after the user's answer |
+| ShareWrite | 0x033B: `u32` share, `str` display name, `str` MIME type | Handle, open for writing; a file sysd created in its own data (ADR 0229) |
+| Share | 0x033C: `u32` share, `str` title, `str` text | ShareResult (0x0398): `bool` shared (false: the sheet was closed), `str` the target's name or empty; after the user's choice in Windows' share sheet |
+| ShareAbandon | 0x033D: `u32` share | Done; the files written to the share are deleted |
 | (any) | | Error (0x03FF): `u16` code (1 denied, 2 not found, 3 invalid, 4 no dialog host, 5 I/O, 6 unsupported), `str` message |
 
 Notices sysd sends on its own: ClipChanged (0x03C0), Bluetooth (0x03C1,

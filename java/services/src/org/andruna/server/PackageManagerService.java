@@ -109,6 +109,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         if (UriHandoff.component().equals(className)) {
             return UriHandoff.activityInfo(null);
         }
+        if (WindowsShare.component().equals(className)) {
+            return WindowsShare.activityInfo();
+        }
         if (InstallRequests.component().equals(className)) {
             return InstallRequests.activityInfo();
         }
@@ -340,7 +343,7 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
                 c = mPackages.withCategory(intent.getPackage(), Intent.CATEGORY_LAUNCHER);
             }
         }
-        if (c == null || c.equals(UriHandoff.component())) {
+        if (c == null || Chooser.windows(c)) {
             // What startActivity will do: the one activity that handles it,
             // or Windows' handler (ADR 0160), or the question which one
             // (ADR 0187).
@@ -349,6 +352,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
                     resolvedType, (flags & PackageManager.MATCH_DEFAULT_ONLY) != 0, false);
             if (t.size() != 1) {
                 return t.isEmpty() ? null : Chooser.info(false);
+            }
+            if (t.get(0).share()) {
+                return WindowsShare.resolveInfo(intent, (int) flags);
             }
             if (t.get(0).app == null) {
                 return UriHandoff.resolveInfo(t.get(0).handler, intent, (int) flags);
@@ -514,6 +520,10 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
             if (handler != null) {
                 out.add(UriHandoff.resolveInfo(handler, intent, (int) flags));
             }
+        }
+        if (WindowsShare.takes(intent) && callerPackage(Binder.getCallingUid()) != null) {
+            // For an app with a share sheet of its own (ADR 0229).
+            out.add(WindowsShare.resolveInfo(intent, (int) flags));
         }
         return new android.content.pm.ParceledListSlice<>(out);
     }

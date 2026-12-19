@@ -1,7 +1,6 @@
 package org.andruna.server;
 
 import android.app.ContentProviderHolder;
-import android.content.AttributionSource;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.PackageInstaller;
@@ -70,7 +69,7 @@ final class InstallRequests {
 
     private final Control mControl;
     private final UriGrants mUriGrants;
-    private final Function<String, ContentProviderHolder> mProviders;
+    private final ContentReads mReads;
     private volatile Activities mActivities;
     private volatile PackageInstallerService mInstaller;
     private final SecureRandom mRandom = new SecureRandom();
@@ -93,7 +92,7 @@ final class InstallRequests {
             Function<String, ContentProviderHolder> providers) {
         mControl = control;
         mUriGrants = uriGrants;
-        mProviders = providers;
+        mReads = new ContentReads(uriGrants, providers);
     }
 
     void setActivities(Activities a) {
@@ -301,7 +300,7 @@ final class InstallRequests {
         }
         AssetFileDescriptor opened;
         try {
-            opened = open(caller, uri);
+            opened = mReads.open(caller, uri, "install.intent.systemProvider");
         } catch (IOException | RuntimeException | android.os.RemoteException e) {
             // Android's installer tells the user when the file cannot be
             // opened ("problem parsing the package").
@@ -325,35 +324,6 @@ final class InstallRequests {
             return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK,
                     "cannot read " + uri + ": " + e.getMessage(), false);
         }
-    }
-
-    /**
-     * Opens {@code uri} for reading as {@code caller} would: an app's
-     * provider is called by the system server, whose read the app's own
-     * access was checked for; the system's providers (media, documents,
-     * downloads), which answer as the caller of each call, are asked for
-     * the caller's file with the caller's access.
-     */
-    private AssetFileDescriptor open(BrokerCodec.Caller caller, Uri uri)
-            throws IOException, android.os.RemoteException {
-        SystemProvider system = mUriGrants.systemProvider(uri.getAuthority());
-        if (system != null) {
-            ParcelFileDescriptor pfd = system.openFor(caller, uri);
-            return new AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH);
-        }
-        ContentProviderHolder h = mProviders.apply(uri.getAuthority());
-        if (h == null || h.provider == null || h.info == null || h.info.applicationInfo == null) {
-            throw new java.io.FileNotFoundException("no provider runs for " + uri.getAuthority());
-        }
-        if (h.info.applicationInfo.uid < Process.FIRST_APPLICATION_UID) {
-            // A system provider that cannot open for an app (none yet).
-            Missing.count(caller.uid, "install.intent.systemProvider");
-            throw new java.io.FileNotFoundException(
-                    "installs from " + uri.getAuthority() + " are not supported");
-        }
-        AttributionSource self = new AttributionSource.Builder(Process.myUid())
-                .setPackageName(Packages.FRAMEWORK).build();
-        return h.provider.openAssetFile(self, uri, "r", null);
     }
 
     // --- sysd ------------------------------------------------------------------------

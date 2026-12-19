@@ -390,6 +390,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mInstallRequests = requests;
     }
 
+    private volatile WindowsShare mWindowsShare;
+
+    /** Shows what apps share in Windows' share sheet (ADR 0229). */
+    void setWindowsShare(WindowsShare share) {
+        mWindowsShare = share;
+    }
+
     /** Answers KeyguardManager's credential confirmation with Windows Hello (ADR 0169). */
     void setConfirmCredential(ConfirmCredential confirm) {
         mConfirmCredential = confirm;
@@ -669,6 +676,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         Chooser.Question question;
         /** The user chose the activity for it. */
         boolean chosen;
+        /** The chooser that hears what was chosen in Windows' share sheet; or null. */
+        Chooser.Question told;
         /** The addresses the intent grants the activity, or null. */
         UriGrants.Needed grants;
         /** Its window is in front already, or comes there with its process. */
@@ -725,6 +734,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             if (last.question != null) {
                 return ask(last);
             }
+            if (last.handler != null && last.handler.share()) {
+                return share(last);
+            }
             if (last.handler != null) {
                 return handOff(last);
             }
@@ -752,7 +764,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
         boolean chooser = s.packageName != null && Chooser.matches(s.intent);
-        if (!chooser && cn != null && !cn.equals(UriHandoff.component()) && !Chooser.ours(cn)) {
+        if (!chooser && cn != null && !Chooser.windows(cn) && !Chooser.ours(cn)) {
             s.info = mPackages.resolveActivity(cn.getPackageName(), s.intent);
         } else {
             Intent intent = Chooser.implicit(s.intent);
@@ -772,7 +784,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             Chooser.Target t = q.targets.get(0);
             s.intent = t.intent;
             s.info = t.app;
-            if (chooser) {
+            if (chooser && t.share()) {
+                s.told = q;
+            } else if (chooser) {
                 Chooser.tell(q, t, s.uid);
             }
             if (t.app == null) {
@@ -1080,6 +1094,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         n.info = target.app;
         n.handler = target.app == null ? target : null;
         n.chosen = true;
+        n.told = s.question;
         String denied = target.app != null ? Chooser.denied(target.app, s.uid) : null;
         if (denied != null) {
             // It held the permission when the question came up.
@@ -1112,6 +1127,55 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 : topOf(s.uid);
         return mInstallRequests.start(s.uid, s.packageName, s.intent, s.type, page, s.result,
                 s.resultWho, s.requestCode);
+    }
+
+    /**
+     * Opens Windows' share sheet with what {@code s} shares (ADR 0229), in
+     * front of its activity, which pauses meanwhile. The chooser's app
+     * hears of it only when something was chosen there. A result the caller
+     * asked for is RESULT_CANCELED at the end, as of an app the chooser
+     * starts in a task of its own.
+     */
+    private int share(Start s) {
+        WindowsShare sheet = mWindowsShare;
+        if (sheet == null) {
+            cancelResult(s);
+            return ActivityManager.START_INTENT_NOT_RESOLVED;
+        }
+        try {
+            sheet.check(s.uid, s.intent);
+        } catch (SecurityException e) {
+            if (s.origin == Origin.APP && !s.chosen) {
+                cancelResult(s);
+                throw e;
+            }
+            Slog.w(TAG, "share of " + s.packageName + ": " + e.getMessage());
+            cancelResult(s);
+            return ActivityManager.START_PERMISSION_DENIED;
+        }
+        ActivityRecord source = s.source != null && hold(s.source) ? s.source : null;
+        Thread t = new Thread(() -> {
+            try {
+                boolean shared = sheet.share(new BrokerCodec.Caller(s.uid, s.packageName),
+                        s.intent);
+                Slog.i(TAG, "share of " + s.packageName + " with Windows: "
+                        + (shared ? "shared" : "closed"));
+                if (shared && s.told != null) {
+                    Chooser.tell(s.told, s.handler, s.uid);
+                }
+            } catch (java.io.IOException | RuntimeException e) {
+                Slog.w(TAG, "share of " + s.packageName + " with Windows failed: "
+                        + e.getMessage());
+            } finally {
+                cancelResult(s);
+                if (source != null) {
+                    release(source);
+                }
+            }
+        }, "andruna-share-" + s.packageName);
+        t.setDaemon(true);
+        t.start();
+        return ActivityManager.START_SUCCESS;
     }
 
     /**

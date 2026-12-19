@@ -22,7 +22,9 @@
 //!
 //! And stage 4, the chooser: sharing a word and an image with the other
 //! app, where both apps take them, with the dialog answered as the manager
-//! answers it; "Always"; and closing the dialog.
+//! answers it; "Always"; and closing the dialog. And Windows' share sheet
+//! (ADR 0229) beside and without them, up to the sheet itself: a stand-in
+//! here notes what sysd would show and answers, as nobody is at the PC.
 //!
 //! Both window owners (ADR 0172) run the same steps.
 //!
@@ -43,6 +45,7 @@ use andruna_ipc::{ChooserDialog, DialogBody, choice};
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
+use andruna_sysd::share::{Content, Outcome, Sheet};
 use andruna_sysd::supervisor::FrameworkRuntime;
 use andruna_sysd::{Activity, Layout, Supervisor};
 
@@ -77,6 +80,29 @@ impl Drop for KillOnDrop {
 /// test; the tests run one at a time and skip the lines of earlier ones.
 static SYSD_LOG: OnceLock<PathBuf> = OnceLock::new();
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// sysd's whole log: all tests write one, which is longer than a file of it,
+/// so the rotated files (`sysd.1.log` is the newest) come first.
+fn read_log(log: &Path) -> String {
+    let rotated = || {
+        (1..)
+            .map(|n| log.with_file_name(format!("sysd.{n}.log")))
+            .take_while(|p| p.is_file())
+            .collect::<Vec<_>>()
+    };
+    loop {
+        let files = rotated();
+        let newest = files.first().and_then(|p| std::fs::read(p).ok());
+        let mut all = String::new();
+        for f in files.iter().rev().map(PathBuf::as_path).chain([log]) {
+            all.push_str(&std::fs::read_to_string(f).unwrap_or_default());
+        }
+        // Not while a file was rotated in between.
+        if rotated() == files && files.first().and_then(|p| std::fs::read(p).ok()) == newest {
+            return all;
+        }
+    }
+}
 
 struct Env {
     log: PathBuf,
@@ -192,10 +218,7 @@ fn setup(test: &str, owner: &str) -> Option<Env> {
         let report = store.install(&[apk]).expect("install");
         assert_eq!(report.record.package, package);
     }
-    let base = std::fs::read_to_string(&log)
-        .unwrap_or_default()
-        .lines()
-        .count();
+    let base = read_log(&log).lines().count();
     Some(Env {
         log,
         base,
@@ -210,8 +233,7 @@ fn setup(test: &str, owner: &str) -> Option<Env> {
 
 impl Env {
     fn log_lines(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.log)
-            .unwrap_or_default()
+        read_log(&self.log)
             .lines()
             .skip(self.base)
             .map(str::to_string)
@@ -899,13 +921,130 @@ fn one_start_path(owner: &str) {
     t.assert_healthy();
 }
 
-/// The number of the other app in the dialog `d`, which offers both apps.
+/// The number of the other app in the dialog `d`, which offers both apps
+/// and, last, Windows' share sheet.
 fn the_other(d: &ChooserDialog) -> u16 {
     let mut packages: Vec<&str> = d.targets.iter().map(|t| t.package.as_str()).collect();
     let i = packages.iter().position(|p| *p == OTHER).expect("offered");
+    windows_share(d);
+    packages.pop();
     packages.sort_unstable();
     assert_eq!(packages, [OTHER, PACKAGE]);
     choice::chooser_target(i as u16)
+}
+
+/// The number of Windows' share sheet in `d`, which offers it last.
+fn windows_share(d: &ChooserDialog) -> u16 {
+    let last = d.targets.last().expect("targets");
+    assert_eq!(last.package, "");
+    assert_eq!(last.activity, andruna_sysd::share::ACTIVITY);
+    choice::chooser_target(d.targets.len() as u16 - 1)
+}
+
+/// What was shown: the window, the content, and the files' names and bytes.
+type Shown = (isize, Content, Vec<(String, Vec<u8>)>);
+
+/// Windows' share sheet without a person: notes what it is asked to show
+/// and answers with the next of `answers`.
+#[derive(Clone, Default)]
+struct NotedSheet {
+    shown: Arc<Mutex<Vec<Shown>>>,
+    answers: Arc<Mutex<Vec<Outcome>>>,
+}
+
+impl Sheet for NotedSheet {
+    fn show(&self, hwnd: isize, content: &Content) -> Result<Outcome, String> {
+        let files = content
+            .files
+            .iter()
+            .map(|f| {
+                (
+                    f.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::read(f).expect("a shared file"),
+                )
+            })
+            .collect();
+        self.shown
+            .lock()
+            .unwrap()
+            .push((hwnd, content.clone(), files));
+        Ok(self.answers.lock().unwrap().remove(0))
+    }
+}
+
+fn sharing_with_windows(owner: &str) {
+    let Some(mut t) = setup("windows-share", owner) else {
+        return;
+    };
+    let sheet = NotedSheet::default();
+    sheet.answers.lock().unwrap().extend([
+        Outcome::Closed,
+        Outcome::Shared("Mail".into()),
+        Outcome::Shared(String::new()),
+    ]);
+    t.supervisor.share().set_sheet(Box::new(sheet.clone()));
+    let (w, _, _) = t.open(Some(HOME), "home");
+    let hwnd = t.supervisor.windows().native_window(w).expect("a window");
+
+    // A word from the chooser; the sheet is closed, and the app is told of
+    // no choice.
+    t.key(w, keycode::Y);
+    let (id, d) = t.chooser();
+    let from = t.reports().len();
+    t.choose(id, windows_share(&d));
+    t.wait("home", "result 8 0 -");
+    t.wait("home", "resume");
+    assert!(
+        !t.reports()[from..].iter().any(|r| r.contains(" chose ")),
+        "{:?}",
+        t.reports()
+    );
+    let (at, content, files) = sheet.shown.lock().unwrap().remove(0);
+    assert_eq!(at, hwnd, "over the app's window");
+    assert_eq!(content.text, "a shared word");
+    assert_eq!(content.title, "a shared word");
+    assert!(files.is_empty());
+
+    // The same, shared: the app hears that Windows took it.
+    t.key(w, keycode::Y);
+    let (id, d) = t.chooser();
+    t.choose(id, windows_share(&d));
+    t.wait_all(&[
+        ("home", "chose org.andruna.windowshandlers"),
+        ("home", "result 8 0 -"),
+        ("home", "resume"),
+    ]);
+    assert_eq!(
+        sheet.shown.lock().unwrap().remove(0).1.text,
+        "a shared word"
+    );
+
+    // Files of the app's own provider, which no app may take: without a
+    // question. They arrive with their names and bytes.
+    t.key(w, keycode::NUM_2);
+    t.wait_all(&[
+        ("home", "chose org.andruna.windowshandlers"),
+        ("home", "result 11 0 -"),
+        ("home", "resume"),
+    ]);
+    t.no_dialog();
+    let (_, content, files) = sheet.shown.lock().unwrap().remove(0);
+    assert_eq!(content.title, "two notes");
+    assert_eq!(content.text, "with a text");
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0], ("lunch.txt".into(), b"lunch of tasks".to_vec()));
+    assert_eq!(files[1].0, "picture.png");
+    let png = png::Decoder::new(std::io::Cursor::new(&files[1].1))
+        .read_info()
+        .expect("a PNG");
+    assert_eq!((png.info().width, png.info().height), (6, 4));
+
+    // A file of the other app that the app may not read is not shared.
+    t.key(w, keycode::NUM_3);
+    t.wait("home", "secret refused");
+    t.no_dialog();
+    assert!(sheet.shown.lock().unwrap().is_empty());
+    t.assert_healthy();
 }
 
 fn sharing(owner: &str) {
@@ -940,8 +1079,14 @@ fn sharing(owner: &str) {
     ]);
     t.focus(w);
 
-    // An image, with its address granted. Only one app is left to take it.
+    // An image, with its address granted. One app is left to take it, and
+    // Windows.
     t.key(w, keycode::Z);
+    let (id, d) = t.chooser();
+    let packages: Vec<&str> = d.targets.iter().map(|t| t.package.as_str()).collect();
+    assert_eq!(packages, [OTHER, ""]);
+    windows_share(&d);
+    t.choose(id, choice::chooser_target(0));
     t.wait("share", "image 6x4");
     t.wait("share", "resume");
     t.no_dialog();
@@ -980,6 +1125,16 @@ fn sharing(owner: &str) {
     t.wait("home", "result 10 0 -");
     t.wait("home", "resume");
     t.assert_healthy();
+}
+
+#[test]
+fn sharing_with_windows_from_app_owned_windows() {
+    sharing_with_windows("app");
+}
+
+#[test]
+fn sharing_with_windows_from_sysd_windows() {
+    sharing_with_windows("sysd");
 }
 
 #[test]

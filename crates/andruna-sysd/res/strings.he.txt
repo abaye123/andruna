@@ -30,3 +30,6 @@ download_running = מוריד
 download_percent = {percent}%
 download_complete = ההורדה הושלמה
 download_failed = ההורדה נכשלה
+# Windows' share sheet, among the apps that take what an app shares
+# (ADR 0229).
+share_with_windows = שיתוף דרך Windows...
