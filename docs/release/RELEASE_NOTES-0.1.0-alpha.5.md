@@ -1,6 +1,6 @@
 # Andruna 0.1.0-alpha.5: release notes
 
-Not released yet. Contents are from main at `7225f2b`; the installer was
+Released on 2026-12-20. Contents are from main at `7225f2b`; the installer was
 built and signed from that commit.
 
 **Coming from 0.1.0-alpha.4:** Andruna offers this version itself and

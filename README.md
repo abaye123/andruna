@@ -16,7 +16,7 @@ AppContainer. Inside that process run Android's own runtime (ART) and
 framework, built from the Android Open Source Project. Everything between them
 and Windows is Andruna's own code, written in Rust.
 
-> **Status: public alpha, 0.1.0-alpha.5 (DATE_PLACEHOLDER).** Expect
+> **Status: public alpha, 0.1.0-alpha.5 (2026-12-20).** Expect
 > problems, and please report them. See
 > [what works and what does not yet](docs/user/en/status.md).
 

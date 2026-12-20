@@ -44,6 +44,68 @@
     <h1>מה חדש</h1>
     <p class="lead prose">מה השתנה בכל גרסה של Andruna, מהחדשה לישנה. את הגרסה הנוכחית אפשר להוריד בעמוד <a href="../download/">ההורדה</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-5" aria-labelledby="v0-1-0-alpha-5-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.5">v0.1.0-alpha.5</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2026-12-20">20 בדצמבר 2026</time></p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-5-title"><a href="#v0-1-0-alpha-5">Andruna <span class="ltr">0.1.0-alpha.5</span></a></h2>
+    <span class="label label-attention">טרום הפצה</span>
+  </div>
+  <div class="box-body release-body">
+<p>פורסמה ב-20 בדצמבר 2026. התוכן לקוח מ-main ב-<code>7225f2b</code>, ותוכנית ההתקנה נבנתה ונחתמה מאותו commit.</p>
+<p><strong>מי שמגיע מ-0.1.0-alpha.4:</strong> Andruna מציעה את הגרסה הזו בעצמה ומתקינה אותה אחרי שתאשרו. <strong>מי שמגיע מ-0.1.0-alpha.3 או מגרסה מוקדמת יותר:</strong> הורידו את תוכנית ההתקנה הזו והפעילו אותה פעם אחת. בשני המקרים האפליקציות והנתונים שלהן נשמרים.</p>
+<h3>מה חדש</h3>
+<ul>
+  <li><strong>הורדות דרך מנהל ההורדות של Android.</strong> אפליקציות וחנויות שמעבירות הורדה ל-Android מקבלות אותה עכשיו: ההורדה ממשיכה אחרי שהאפליקציה נסגרת, ההתקדמות מוצגת בהתראה, ואפליקציה שירדה אפשר להתקין אחרי אישור שלכם (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0220-download-manager-through-sysd.md">ADR 0220</a>).</li>
+  <li><strong>שיתוף אל Windows.</strong> כשאפליקציה משתפת טקסט, תמונה או קובץ, בסוף רשימת האפליקציות מופיע עכשיו <strong>שיתוף דרך Windows...</strong>, שפותח את חלון השיתוף של Windows עצמה: דואר, שיתוף עם מכשירים קרובים ותוכנות Windows שמקבלות שיתופים (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0229-windows-share-in-the-chooser.md">ADR 0229</a>).</li>
+  <li><strong>אנשי הקשר של Windows.</strong> אפליקציה שמבקשת את אנשי הקשר יכולה לקרוא את אלה שיש ב-Windows, אחרי שאישרתם לה. אפליקציות לא יכולות לשנות אותם (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0231-contacts-from-windows.md">ADR 0231</a>).</li>
+  <li><strong>NFC עם קורא כרטיסים.</strong> כשמחובר ב-USB קורא של כרטיסים חכמים ללא מגע, אפליקציות שקוראות כרטיסים יכולות להשתמש בו כשהחלון שלהן פעיל. חברו את הקורא לפני שמפעילים את Andruna (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0230-nfc-through-a-pcsc-reader.md">ADR 0230</a>).</li>
+  <li><strong>מקשי החיצים כג'ויסטיק מגע.</strong> למשחקים שמקבלים רק מגע: מפעילים את זה בעמוד של האפליקציה, בוחרים <strong>קביעת מיקום הג'ויסטיק</strong> בתפריט החלון (Alt+רווח) ולוחצים על הג'ויסטיק של המשחק. גם המקשים W,‏ A,‏ S ו-D יכולים להזיז, והעכבר עובד באותו זמן. כבוי עד שמפעילים (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0228-arrow-keys-as-touch-joystick.md">ADR 0228</a>).</li>
+  <li><strong>דפי אינטרנט כהים בתוך אפליקציות</strong>, כשהאפליקציה כהה ומבקשת את זה, כמו ב-Android. ערכת הנושא של Windows עצמה כבר לא משנה את הדפים האלה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0227-webview-algorithmic-darkening.md">ADR 0227</a>).</li>
+  <li><strong>אפליקציות יכולות להפעיל תוכניות קטנות משלהן</strong> ואת <code>sh</code> ו-<code>getprop</code> של Android, כמו שאפליקציות רבות עושות בעלייה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0225-child-processes.md">ADR 0225</a>, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0226-mksh-as-the-guest-shell.md">ADR 0226</a>).</li>
+  <li><strong>RenderScript</strong>, ספרייה ותיקה של Android שאפליקציות רבות עדיין משתמשות בה לטשטוש ולעיבוד תמונות (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0222-renderscript-on-the-cpu-reference-driver.md">ADR 0222</a>).</li>
+</ul>
+<h3>תוקן</h3>
+<ul>
+  <li><strong>הסיבות לבעיות שדיווחתם עליהן.</strong> כל סיבה כאן נמצאה, ועכשיו נבדקת בבדיקה שלנו. את האפליקציות שדווחו עצמן לא הרצנו שוב, ולכן חלק מהן עלולות עדיין להיעצר בשלב מאוחר יותר: - <strong>WhatsApp</strong> (גרסת arm64 במחשבי x64): היא נתקעה בעלייה ואז נסגרה. את הסיבה לקריסה של גרסת x64 עוד לא מצאנו; הדוחות שלה כוללים עכשיו את הפרט שהיה חסר. - <strong>תדיראן</strong> ואפליקציות אחרות שנבנו עם React Native ויש להן רק גרסת arm64: הספריות שלהן לא נמצאו. אפליקציות שכבר מותקנות מתוקנות כש-Andruna מתעדכנת. - <strong>Dreame</strong>: ספרייה שמגנה על האפליקציה מנעה מהקוד של Android עצמו לרוץ. - <strong>דפי אינטרנט בתוך אפליקציות</strong>: מעבר על היסטוריית הדפים או בקשה לדף כהה יכלו לסגור את האפליקציה. - חלקים באפליקציה שעולים לפניה עולים עכשיו בסדר שהאפליקציה מבקשת. - אפליקציה כבר לא רואה את תיקיות המערכת של Android כפתוחות לכתיבה, מה שנראה כמו מכשיר פרוץ (rooted). בדיקות אחרות עדיין עלולות לסרב.</li>
+  <li><strong>אפליקציה שהקוד המקומי שלה ממצה את המחסנית</strong> מקבלת את האות של Android ויכולה לטפל בזה או לדווח. קודם התהליך שלה הסתיים בלי שום הודעה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0232-native-stack-overflow.md">ADR 0232</a>).</li>
+  <li><strong>מפתחות גישה (passkeys):</strong> אפליקציה שמבטלת את הבקשה שלה מקבלת תשובה. קודם היא יכלה לחכות בלי סוף.</li>
+  <li><strong>תוכנית ההתקנה בודקת קודם אם יש מקום פנוי</strong> ואומרת כמה חסר. ההכנה של סביבת הריצה של Android מוגבלת עכשיו במקום בדיסק, בזיכרון ובזמן, ותוכנית ההתקנה שומרת יומן שמצורף לדוחות בעיה (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0221-bounded-boot-image-compilation.md">ADR 0221</a>).</li>
+  <li><strong>אפליקציה שנסגרת בעלייה בלי שגיאה</strong> אומרת את זה עכשיו.</li>
+  <li><strong>הסרת אפליקציה</strong> עובדת גם כשתוכנה אחרת מחזיקה את הקבצים שלה.</li>
+  <li><strong>מצלמות ו-Bluetooth:</strong> רשימת מצלמות שנכשלה פעם אחת מתבקשת שוב, אפליקציות ישנות מקבלות תמונה חדשה בכל צילום, ומכשיר Bluetooth LE שלא עונה מנוסה גם עם סוג הכתובת השני.</li>
+  <li><strong>התקנה מעל הגרסה הקודמת נבדקת עכשיו אוטומטית</strong>, עם תוכניות ההתקנה האמיתיות: האפליקציות, הנתונים שלהן וההרשאות שבחרתם נשמרים.</li>
+</ul>
+<h3>כדאי לדעת</h3>
+<ul>
+  <li><strong>רשימת השיתוף מופיעה עכשיו גם כשרק אפליקציית Android אחת יכולה לקבל את השיתוף</strong>, כי גם Windows מוצעת בה. קודם האפליקציה הזו נפתחה מיד.</li>
+  <li><strong>עוד לא נוסה עם הדבר האמיתי:</strong> חלון השיתוף של Windows ו-NFC נבדקו עם תחליפים. בבקשה דווחו מה אתם רואים.</li>
+  <li><strong>NFC, שלב ראשון:</strong> בלי תגי NDEF, בלי חיקוי של כרטיס, וכרטיס לא פותח אפליקציה בעצמו.</li>
+  <li><strong>אנשי קשר:</strong> בהרבה מחשבים יש ב-Windows מעט אנשי קשר, או שמות בלי מספרים. אפליקציה שהתקנתם לפני הגרסה הזו תבקש את ההרשאה הזו מחדש.</li>
+  <li><strong>הורדות:</strong> הורדה שנקטעת מתחילה שוב מההתחלה או נכשלת, ולא ממשיכה מאותה נקודה. אין אפליקציית הורדות.</li>
+  <li><strong>מפתחות גישה:</strong> בחלק מגרסאות Windows החלון של Windows נשאר פתוח אחרי שהאפליקציה ביטלה. סגרו אותו בעצמכם; עד אז אי אפשר להתחיל בקשה נוספת.</li>
+  <li><strong>ב-<code>sh</code> של Android</strong> אין צינורות (pipes) ואין פקודות ברקע, והפקודות הרגילות האחרות (<code>ls</code>,‏ <code>cat</code>) חסרות.</li>
+  <li><strong>RenderScript:</strong> סקריפטים שאפליקציה מביאה בעצמה לא רצים; האפקטים המובנים כן.</li>
+  <li><strong>Play Integrity,‏ SafetyNet,‏ Play Billing ו-Widevine</strong> עדיין לא עובדים, ולכן רוב אפליקציות הבנקים והתשלומים שנשענות עליהם מסרבות, כמו ב-0.1.0-alpha.4.</li>
+  <li>שאר המגבלות של 0.1.0-alpha.4 נשארות, חוץ מזו של מנהל ההורדות של Android.</li>
+</ul>
+<h3>פרטיות</h3>
+<p>בהשוואה ל-0.1.0-alpha.4:</p>
+<ul>
+  <li><strong>אנשי קשר (חדש).</strong> רק אפליקציה שאישרתם יכולה לקרוא אותם, ואפשר לבטל את זה בעמוד שלה. Andruna קוראת אותם מ-Windows כשאפליקציה כזו מבקשת, מחזיקה אותם בזיכרון בלבד, וכותבת ליומנים רק כמויות. מה שהאפליקציה עושה איתם תלוי בה. לאפליקציות שהותקנו קודם הייתה ההרשאה הזו בלי שאלה, אבל הן מצאו רשימה ריקה.</li>
+  <li><strong>שיתוף אל Windows (חדש).</strong> מה שמשתפים מועתק בשביל Windows ומגיע לתוכנה שבוחרים שם. ההעתקים נמחקים מיד אם סוגרים את החלון, ואחרת בשיתוף הבא אחרי 24 שעות או כש-Andruna עולה מחדש.</li>
+  <li><strong>NFC (חדש).</strong> נתוני הכרטיס עוברים רק בין הקורא לאפליקציה הפעילה. הם לעולם לא נכתבים ליומנים.</li>
+  <li><strong>הורדות</strong> עוברות מהמחשב שלכם לכתובת שהאפליקציה נתנה, בלי שנוסף עליכם דבר.</li>
+  <li><strong>דוחות בעיה</strong> יכולים לכלול גם את היומן של תוכנית ההתקנה ויותר פרטים על קריסה בקוד מקומי. הם עדיין נשלחים רק כשאתם בוחרים, אחרי שראיתם מה יישלח.</li>
+  <li><strong>ללא שינוי:</strong> microG פועלת כברירת מחדל ופונה אל Google גם בלי חשבון; בחירה ב<strong>ללא שירותי Google</strong> בעמוד שירותי Google עוצרת אותה. Andruna שואלת את GitHub על גרסאות חדשות בערך פעם ביום; אפשר לכבות את זה בהגדרות, תחת עדכונים. אין טלמטריה.</li>
+  <li>פרטים: <a href="https://github.com/abaye123/andruna/blob/main/docs/user/he/privacy.md">פרטיות</a>.</li>
+</ul>
+  </div>
+  </div>
+</article>
 <article class="release" id="v0-1-0-alpha-4" aria-labelledby="v0-1-0-alpha-4-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.4">v0.1.0-alpha.4</a></p>

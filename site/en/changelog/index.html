@@ -44,6 +44,68 @@
     <h1>Changelog</h1>
     <p class="lead prose">What changed in each version of Andruna, newest first. The current version is on the <a href="../download/">download page</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-5" aria-labelledby="v0-1-0-alpha-5-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.5">v0.1.0-alpha.5</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2026-12-20">2026-12-20</time></p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-5-title"><a href="#v0-1-0-alpha-5">Andruna <span class="ltr">0.1.0-alpha.5</span></a></h2>
+    <span class="label label-attention">Pre-release</span>
+  </div>
+  <div class="box-body release-body">
+<p>Released on 2026-12-20. Contents are from main at <code>7225f2b</code>; the installer was built and signed from that commit.</p>
+<p><strong>Coming from 0.1.0-alpha.4:</strong> Andruna offers this version itself and installs it after you agree. <strong>From 0.1.0-alpha.3 or earlier:</strong> download this installer and run it once. Your apps and their data stay either way.</p>
+<h3>What's new</h3>
+<ul>
+  <li><strong>Downloads through Android's download manager.</strong> Apps and stores that hand a download to Android now get it: it goes on after the app closes, shows its progress as a notification, and a downloaded app can be installed after your confirmation (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0220-download-manager-through-sysd.md">ADR 0220</a>).</li>
+  <li><strong>Sharing to Windows.</strong> When an app shares a text, a picture or a file, the list of apps now ends with <strong>Share with Windows...</strong>, which opens Windows' own share window: mail, nearby sharing and the Windows apps that accept shares (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0229-windows-share-in-the-chooser.md">ADR 0229</a>).</li>
+  <li><strong>Contacts from Windows.</strong> An app that asks for your contacts can read the ones Windows has, after you allow it. Apps cannot change them (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0231-contacts-from-windows.md">ADR 0231</a>).</li>
+  <li><strong>NFC with a card reader.</strong> With a contactless smart card reader connected by USB, apps that read cards can use it while their window is in front. Connect the reader before you start Andruna (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0230-nfc-through-a-pcsc-reader.md">ADR 0230</a>).</li>
+  <li><strong>Arrow keys as a touch joystick.</strong> For games that only take touch: turn it on in the app's page, then choose <strong>Set stick position</strong> in the window's menu (Alt+Space) and click on the game's stick. The W, A, S and D keys can steer too, and the mouse works at the same time. Off unless you turn it on (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0228-arrow-keys-as-touch-joystick.md">ADR 0228</a>).</li>
+  <li><strong>Dark web pages inside apps</strong> when the app is dark and asks for it, as on Android. Windows' own theme no longer changes these pages (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0227-webview-algorithmic-darkening.md">ADR 0227</a>).</li>
+  <li><strong>Apps can run small programs of their own</strong> and Android's <code>sh</code> and <code>getprop</code>, as many apps do when they start (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0225-child-processes.md">ADR 0225</a>, <a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0226-mksh-as-the-guest-shell.md">ADR 0226</a>).</li>
+  <li><strong>RenderScript</strong>, an older Android library many apps still use to blur and process pictures (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0222-renderscript-on-the-cpu-reference-driver.md">ADR 0222</a>).</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+  <li><strong>Causes of problems you reported.</strong> Each cause below was found and is now checked by a test of our own. The reported apps themselves were not run again, so some may still stop at a later step: - <strong>WhatsApp</strong> (the arm64 version on x64 PCs): it hung at start and then closed. The crash of its x64 version is not found yet; its reports now carry the detail that was missing. - <strong>Tadiran</strong> and other apps built with React Native that have only an arm64 version: their libraries were not found. Apps already installed are repaired when Andruna is updated. - <strong>Dreame</strong>: an app protection library stopped Android's own code from running. - <strong>Web pages inside apps</strong>: going through the page history or asking for a dark page could close the app. - Parts of an app that start before the app itself now start in the order the app asks for. - An app no longer sees Android's system folders as writable, which looked like a rooted device. Other checks may still refuse.</li>
+  <li><strong>An app whose native code uses up its stack</strong> gets Android's signal and can handle or report it. Before, its process ended without a word (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0232-native-stack-overflow.md">ADR 0232</a>).</li>
+  <li><strong>Passkeys:</strong> an app that cancels its request gets an answer. Before, it could wait for ever.</li>
+  <li><strong>The installer checks for free space first</strong> and says how much is missing. Preparing Android's runtime is now limited in disk space, memory and time, and the installer keeps a log that is added to problem reports (<a href="https://github.com/abaye123/andruna/blob/main/docs/decisions/0221-bounded-boot-image-compilation.md">ADR 0221</a>).</li>
+  <li><strong>An app that closes at start without an error</strong> now says so.</li>
+  <li><strong>Uninstalling an app</strong> works while another program holds its files.</li>
+  <li><strong>Cameras and Bluetooth:</strong> a camera list that failed once is asked for again, older apps get a new picture at each shot, and a Bluetooth LE device that does not answer is tried with the other kind of address.</li>
+  <li><strong>Installing over the previous version is now tested automatically</strong>, with the real installers: apps, their data and your permission choices stay.</li>
+</ul>
+<h3>Good to know</h3>
+<ul>
+  <li><strong>The share list now appears also when only one Android app can take the share</strong>, since Windows is offered too. Before, that app opened at once.</li>
+  <li><strong>Not tried with the real thing yet:</strong> Windows' share window and NFC were tested with stand-ins. Please report what you see.</li>
+  <li><strong>NFC, first stage:</strong> no NDEF tags, no card emulation, and a card does not open an app by itself.</li>
+  <li><strong>Contacts:</strong> many PCs have few contacts in Windows, or names without numbers. An app you installed before this version is asked for this permission again.</li>
+  <li><strong>Downloads:</strong> a download that breaks off starts again from the beginning or fails; it is not resumed. There is no Downloads app.</li>
+  <li><strong>Passkeys:</strong> on some Windows versions Windows' passkey window stays open after the app cancelled. Close it yourself; until then no other passkey request can start.</li>
+  <li><strong>Android's <code>sh</code></strong> has no pipes and no background commands, and the other usual commands (<code>ls</code>, <code>cat</code>) are missing.</li>
+  <li><strong>RenderScript</strong> scripts an app brings itself do not run; the built-in effects do.</li>
+  <li><strong>Play Integrity, SafetyNet, Play Billing and Widevine</strong> still do not work, so most banking and payment apps that rely on them refuse, as in 0.1.0-alpha.4.</li>
+  <li>The other limits of 0.1.0-alpha.4 apply, except the one on Android's download manager.</li>
+</ul>
+<h3>Privacy</h3>
+<p>Compared with 0.1.0-alpha.4:</p>
+<ul>
+  <li><strong>Contacts (new).</strong> Only an app you allowed can read them, and you can take that back on its page. Andruna reads them from Windows when such an app asks, keeps them in memory only, and writes only counts to its logs. What an app does with them is up to the app. Apps installed before had this permission without a question, but found an empty list.</li>
+  <li><strong>Sharing to Windows (new).</strong> What you share is copied for Windows and goes to the app you choose there. The copies are deleted at once if you close the window, else at the next share after 24 hours or when Andruna starts again.</li>
+  <li><strong>NFC (new).</strong> Card data goes only between the reader and the app in front. It is never written to logs.</li>
+  <li><strong>Downloads</strong> go from your PC to the address the app gave, with nothing added about you.</li>
+  <li><strong>Problem reports</strong> can also carry the installer's log and more detail on a crash in native code. They are still sent only when you choose, after you see what will be sent.</li>
+  <li><strong>Unchanged:</strong> microG runs by default and contacts Google even without an account; <strong>No Google services</strong> on the Google page stops it. Andruna asks GitHub for new versions about once a day; turn that off in Settings, Updates. No telemetry.</li>
+  <li>Details: <a href="https://github.com/abaye123/andruna/blob/main/docs/user/en/privacy.md">Privacy</a>.</li>
+</ul>
+  </div>
+  </div>
+</article>
 <article class="release" id="v0-1-0-alpha-4" aria-labelledby="v0-1-0-alpha-4-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.4">v0.1.0-alpha.4</a></p>
