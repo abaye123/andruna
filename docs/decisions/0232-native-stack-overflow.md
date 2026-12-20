@@ -1,6 +1,6 @@
 # 0232 - A native stack overflow reaches the guest's signal handler
 
-**Status:** proposed, 2026-12-19
+**Status:** accepted, 2026-12-20, by the maintainer
 
 ## Context
 When native code exhausts a thread's stack, Linux runs the `SIGSEGV` handler
