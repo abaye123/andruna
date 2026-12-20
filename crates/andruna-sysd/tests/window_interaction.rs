@@ -592,11 +592,16 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
     // Until the activity reports it: a focus message that arrives while the
     // window is still being set up can be followed by its initial
     // unfocused state, as a user's later click would not be.
+    // Another program's window (a Windows dialog an earlier test left open)
+    // can take the foreground at once: after a second without the report the
+    // test gives Android's focus itself.
     let end = Instant::now() + Duration::from_secs(10);
+    let mut given = foreground;
     loop {
-        if !foreground {
+        if !given {
             typist.focus();
         }
+        given = false;
         if reports
             .try_wait(Duration::from_secs(1), |l| {
                 (l == "window-focus 1").then_some(())
