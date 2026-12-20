@@ -304,19 +304,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   with a guard page Windows handles (stack bounds in the TEB), and
   commit I/O buffers only for the bytes transferred. (crates/andruna-lx/src/mem/lazy.rs,
   p6-lx-lazy-commit, ADR 0143)
-- **Stack overflow in native code ends the process silently** - a guest
-  thread's stack is committed memory with a `PROT_NONE` guard below it,
-  not a Windows guard page, so Windows reserves no room
-  (`SetThreadStackGuarantee` does not apply) for the exception record it
-  writes when native code exhausts the stack. The fault on the guard then
-  has nowhere to be dispatched and the process ends without the guest's
-  `SIGSEGV` handler running on its alternate stack (the app's own crash
-  reporter, ART's stack overflow check for native frames). Compiled Java
-  code keeps 20 KiB of headroom and is not affected. Proper: switch to the
-  signal stack before Windows dispatches (a vectored handler on a reserved
-  per-thread area, or stack bounds in the TEB that leave Windows its own
-  room). (crates/andruna-linker/src/thread.rs, crates/andruna-lx signals,
-  ADR 0205)
+- **Native stack overflows that still end the process silently** - the
+  guard below a thread's stack gives Windows room to raise the exception
+  (ADR 0232), but not in these cases: a stack the guest switches to by
+  itself (coroutines, `swapcontext`), whose guard nobody arms; a stack
+  without a `PROT_NONE` guard below it; a frame that reaches so far into
+  the guard that the context record does not fit under it (about 2.6 KiB
+  with AVX, more than 11.7 KiB with AMX, of bionic's 16 KiB); rarely, a
+  guard in several Windows allocations in which the guest left data
+  (`join_guard` does not move it). Windows I/O
+  on a buffer in the guard also opens the page it touches until the guard
+  is armed again. Proper: arm the guard of the stack a thread is found on
+  at its system calls, and a larger guard where the processor has AMX.
+  (crates/andruna-lx/src/stack.rs, ADR 0232)
+- **Unhandled faults of translated arm64 code end with a Windows status** -
+  the fault is reported and repeated in host code, which lx leaves to
+  Windows, so the exit code is `STATUS_ACCESS_VIOLATION` and not that of
+  `SIGSEGV`. Only a stack overflow ends by the signal. Proper: end every
+  such fault through `SignalHost::terminate`.
+  (crates/andruna-xlate/src/signal.rs, ADR 0232)
 
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path

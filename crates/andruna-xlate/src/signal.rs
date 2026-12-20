@@ -11,6 +11,10 @@
 //!   fault is reported with its guest location and repeated in host code,
 //!   so the process ends the way the host ends any fault (crash report,
 //!   signal exit code).
+//! - That handler runs on the alternate signal stack if its action has
+//!   `SA_ONSTACK`, so it also runs when the fault is the end of the arm64
+//!   stack (ADR 0232). When there is no stack for its frame, the process
+//!   ends by SIGSEGV, as on Linux.
 //! - `brk` and undefined instructions become SIGTRAP and SIGILL the same way,
 //!   and a misaligned emulated atomic (ADR 0216) SIGBUS with `BUS_ADRALN`.
 //! - A fault inside a host function that guest code called (x64 `memcpy`
@@ -41,6 +45,7 @@ pub const SIGTRAP: i32 = 5;
 pub const SIGBUS: i32 = 7;
 pub const SIGSEGV: i32 = 11;
 const SA_SIGINFO: u32 = 4;
+const SA_ONSTACK: u32 = 0x0800_0000;
 const SA_RESETHAND: u32 = 0x8000_0000;
 const NSIG: usize = 65;
 
@@ -291,12 +296,24 @@ fn deliver_in_loop(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128], state
             describe(a.handler)
         );
     }
+    let Some(sp) = frame_address(a, state.sp) else {
+        report(
+            &state,
+            &format!(
+                "SIGSEGV: no stack for the handler of signal {sig} (address {:#x}){}",
+                fault_addr(si),
+                cpu.overflow_note(state.sp)
+            ),
+        );
+        terminate(SIGSEGV);
+    };
     reset_if_oneshot(sig, a);
     let mut frame = vec![0u8; FRAME];
     frame[..128].copy_from_slice(si);
     write_mcontext(&mut frame[128..], &state, fault_addr(si));
-    let sp = (state.sp.saturating_sub(256 + FRAME as u64)) & !15;
-    // SAFETY: as in deliver_nested, below the interrupted stack pointer.
+    // SAFETY: writable memory (checked by `frame_address`) at the top of the
+    // unused alternate stack or, as in deliver_nested, below the interrupted
+    // stack pointer.
     unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), sp as *mut u8, FRAME) };
     let mut s = state;
     s.x[0] = sig as u64;
@@ -306,6 +323,71 @@ fn deliver_in_loop(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128], state
     s.sp = sp;
     s.pc = a.handler;
     cpu.set_state(&s);
+}
+
+/// Ends the process as the default action of `sig` does.
+fn terminate(sig: i32) -> ! {
+    match registry::signal_host() {
+        Some(h) => (h.terminate)(sig),
+        None => std::process::abort(),
+    }
+}
+
+/// Where the frame of a signal goes that interrupts guest code with the
+/// stack pointer `sp`: the top of the alternate stack for an `SA_ONSTACK`
+/// action, unless the guest or (for a handler run from host code) the host
+/// is on it already, else below `sp`. `None` without writable memory there.
+fn frame_address(a: &SigAction, sp: u64) -> Option<u64> {
+    let marker = 0u8;
+    let host_sp = &marker as *const u8 as u64;
+    let alt = (a.flags & SA_ONSTACK != 0)
+        .then(registry::signal_host)
+        .flatten()
+        .and_then(|h| (h.alternate_stack)())
+        .filter(|&(lo, size)| !(lo..lo + size).contains(&sp))
+        .filter(|&(lo, size)| !(lo..lo + size).contains(&host_sp));
+    let at = match alt {
+        Some((lo, size)) => {
+            let at = (lo + size).checked_sub(FRAME as u64)? & !15;
+            if at < lo {
+                return None;
+            }
+            at
+        }
+        None => sp.checked_sub(256 + FRAME as u64)? & !15,
+    };
+    // A frame spans at most three pages.
+    (at..at + FRAME as u64)
+        .step_by(4096)
+        .chain([at + FRAME as u64 - 1])
+        .all(is_writable)
+        .then_some(at)
+}
+
+/// Whether the page at `addr` takes writes, or will on its first touch (lx
+/// commits large mappings then).
+fn is_writable(addr: u64) -> bool {
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_READWRITE,
+        PAGE_WRITECOPY, VirtualQuery,
+    };
+    if registry::signal_host().is_some_and(|h| (h.is_lazy)(addr)) {
+        return true;
+    }
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries the address; writes only `mbi`.
+    let n = unsafe {
+        VirtualQuery(
+            Some(addr as *const core::ffi::c_void),
+            &mut mbi,
+            core::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    let writable = PAGE_READWRITE.0 | PAGE_WRITECOPY.0 | PAGE_EXECUTE_READWRITE.0;
+    n != 0
+        && mbi.State == MEM_COMMIT
+        && mbi.Protect.0 & writable != 0
+        && mbi.Protect.0 & PAGE_GUARD.0 == 0
 }
 
 /// The return of a handler set up by `deliver_in_loop` (SP is back at the
@@ -396,14 +478,18 @@ pub fn guest_fault(cpu: &mut Cpu, addr: u64, write: bool) {
         deliver_in_loop(cpu, SIGSEGV, &a, &si, state);
         return;
     }
+    let overflow = cpu.overflow_note(state.sp);
     report(
         &state,
         &format!(
-            "SIGSEGV: guest {} at {addr:#x} ({})",
+            "SIGSEGV: guest {} at {addr:#x} ({}){overflow}",
             if write { "write" } else { "read" },
-            host_view(addr)
+            host_view(addr),
         ),
     );
+    if !overflow.is_empty() {
+        terminate(SIGSEGV);
+    }
     // Repeat the fault in host code: the host's signal path (other
     // handlers, then the default action) takes it from here.
     // SAFETY: deliberately faulting access to end the process as the host

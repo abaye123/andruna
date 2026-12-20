@@ -307,6 +307,63 @@ void xlt_signal(void) {
     sigaction(SIGSEGV, &old, NULL);
 }
 
+/* ---- the end of the stack: the handler runs on the alternate stack ---- */
+
+static char overflow_alt[64 * 1024] __attribute__((aligned(16)));
+static volatile int overflow_on_alt, overflow_sorted;
+
+static int cmp_char(const void* a, const void* b) {
+    return *(const char*)a - *(const char*)b;
+}
+
+static void on_overflow(int sig, siginfo_t* si, void* uc) {
+    char local[4] = "dbca";
+    (void)sig;
+    (void)si;
+    (void)uc;
+    if (local > overflow_alt && local < overflow_alt + sizeof overflow_alt) overflow_on_alt++;
+    /* libc calls back into the library from there. */
+    qsort(local, 4, 1, cmp_char);
+    if (!memcmp(local, "abcd", 4)) overflow_sorted++;
+    siglongjmp(fault_jb, 1);
+}
+
+__attribute__((noinline)) static long endless(long n) {
+    volatile char pad[200];
+    pad[n % 200] = (char)n;
+    return endless(n + 1) + pad[(n + 1) % 200];
+}
+
+static void* overflow_rounds(void* arg) {
+    stack_t ss = {.ss_sp = overflow_alt, .ss_size = sizeof overflow_alt}, off = {.ss_flags = SS_DISABLE};
+    sigaltstack(&ss, NULL);
+    for (volatile int i = 0; i < 5; i++) {
+        if (sigsetjmp(fault_jb, 1) == 0) endless(0);
+    }
+    sigaltstack(&off, NULL);
+    return arg;
+}
+
+void xlt_stack_overflow(void) {
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_overflow;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGSEGV, &sa, &old);
+    overflow_rounds(NULL);
+    pthread_t t;
+    pthread_create(&t, NULL, overflow_rounds, NULL);
+    pthread_join(t, NULL);
+    printf("stack overflow: %d of 10 on the alternate stack, %d sorted\n", overflow_on_alt, overflow_sorted);
+    sigaction(SIGSEGV, &old, NULL);
+}
+
+/* Never returns: no handler that can run. */
+void xlt_stack_overflow_unhandled(void) {
+    signal(SIGSEGV, SIG_DFL);
+    endless(0);
+}
+
 /* ---- faults inside a host function, caught by the library's handler ---- */
 
 static volatile int host_faults;

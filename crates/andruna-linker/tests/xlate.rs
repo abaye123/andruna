@@ -9,7 +9,8 @@
 //! `mprotect`, `munmap`, `mremap`, cache maintenance), LSE atomics and ID
 //! registers read with `mrs` without asking `AT_HWCAP`, raw `svc` system
 //! calls with converted structures, a SIGSEGV
-//! caught by the library's handler, SIGSEGVs of a host function the
+//! caught by the library's handler, the end of the stack caught on the
+//! alternate signal stack, SIGSEGVs of a host function the
 //! library called, each left with `siglongjmp`, host function pointers both ways with
 //! stack arguments, JNI_OnLoad, RegisterNatives and native methods called
 //! from x64.
@@ -220,6 +221,10 @@ fn arm64_library_matches_x86_64_build() {
     assert!(oa.contains("signal: usr1 handled 10"), "{oa}");
     assert!(oa.contains("signal: ill 4 code 1"), "{oa}");
     assert!(oa.contains("signal: host faults 2000 of 2000"), "{oa}");
+    assert!(
+        oa.contains("stack overflow: 10 of 10 on the alternate stack, 10 sorted"),
+        "{oa}"
+    );
     assert!(oa.contains("add(4,5) -> 28"), "{oa}");
     assert!(oa.contains("stack bounds main=1 thread=1"), "{oa}");
     assert!(oa.contains("runtime code: 1 2 3 4 5 5"), "{oa}");
@@ -234,6 +239,18 @@ fn arm64_library_matches_x86_64_build() {
         ea.contains("log 7 ok 0.25"),
         "liblog through the host: {ea}"
     );
+}
+
+/// arm64 code that exhausts its stack without a handler: the process ends by
+/// SIGSEGV, with a report that names the cause (ADR 0232).
+#[test]
+fn unhandled_arm64_stack_overflow_is_reported() {
+    let Some(b) = build() else { return };
+    let (c, o, e) = run(&b, &b.arm64, &["overflow"], &[]);
+    let want = andruna_lx::signal::signal_exit_code(11) as i32;
+    assert_eq!(c, want, "{o}\n{e}");
+    assert!(e.contains("stack overflow: the thread's"), "{e}");
+    assert!(e.contains("terminated by signal 11"), "{e}");
 }
 
 #[test]

@@ -312,6 +312,21 @@ pub fn install_handler() {
 }
 
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: called by the system with its records; `handle` is sound with
+    // them.
+    unsafe { andruna_lx::stack::handle_exception(info, handle) }
+}
+
+/// The handlers in their order, with room on the stack: near the end of a
+/// guest stack, and for its overflow, andruna-lx moves them to the thread's
+/// Windows stack (ADR 0232).
+///
+/// # Safety
+///
+/// `info` is the exception information Windows passed to the vectored
+/// handler that calls this.
+#[inline(never)]
+unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
     // A first touch of lazily committed guest memory (andruna-lx, ADR
     // 0143) before anything else: the translator's memory probes and
     // guest code expect the page to be there.
@@ -416,6 +431,7 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) -> bool {
                 );
             }
         }
+        write_overflow(&mut e, ctx);
         write_frames(&mut e, &stack::walk(stack::Regs::of(ctx)));
         write_memory(&mut e);
         true
@@ -447,7 +463,30 @@ unsafe fn fatal_fault_report(info: *mut EXCEPTION_POINTERS) {
     }
     // SAFETY: valid records (contract).
     let (rec, ctx) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
-    stray_fault_report(rec, ctx);
+    if host_image::describe(stack::Regs::of(ctx).pc).is_some() {
+        // Host code that ran on the guest's stack and exhausted it.
+        write_overflow(&mut std::io::stderr().lock(), ctx);
+        host_fault_report(rec, ctx);
+    } else {
+        stray_fault_report(rec, ctx);
+    }
+}
+
+/// The cause, when the fault is the end of the thread's stack.
+fn write_overflow(
+    e: &mut impl std::io::Write,
+    ctx: &windows::Win32::System::Diagnostics::Debug::CONTEXT,
+) {
+    let sp = stack::Regs::of(ctx).sp();
+    if let Some((lo, hi)) = andruna_lx::stack::overflowed(sp) {
+        let _ = writeln!(
+            e,
+            "[andruna-linker]   stack overflow: thread {} exhausted its {} KiB stack \
+             {lo:#x}-{hi:#x} (sp {sp:#x})",
+            thread(),
+            (hi - lo) >> 10
+        );
+    }
 }
 
 /// A fault at an instruction outside every guest object and host image:

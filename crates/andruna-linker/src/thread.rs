@@ -14,13 +14,16 @@
 //! that stack, so Windows exception dispatch and stack walks accept it.
 //! Guest stacks are fully committed memory: Linux code does not probe the
 //! stack page by page, so a lazily committed Windows stack could be skipped
-//! by a large frame.
+//! by a large frame. The guard below a stack is made one Windows handles
+//! ([`andruna_lx::stack`], ADR 0232), so that native code which exhausts the
+//! stack gets its `SIGSEGV`.
 
 use core::ffi::c_void;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use andruna_lx::linux::errno::*;
+use andruna_lx::stack::{self, Bounds};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
 use windows::Win32::System::Threading::{
@@ -45,14 +48,11 @@ thread_local! {
     /// Stack pointer on the Windows stack, saved when switching to the
     /// guest stack.
     static HOST_SP: Cell<u64> = const { Cell::new(0) };
-    /// TEB stack bounds before switching (base, limit).
-    static SAVED_BOUNDS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-}
-
-thread_local! {
-    /// The TEB stack bounds of the guest stack while a system call runs on
-    /// the Windows stack ((0, 0): not in a system call).
-    static IN_SYSCALL: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// The TEB's stack before switching.
+    static SAVED_BOUNDS: Cell<Option<Bounds>> = const { Cell::new(None) };
+    /// The TEB's stack of the guest while a system call runs on the Windows
+    /// stack (`None`: not in a system call).
+    static IN_SYSCALL: Cell<Option<Bounds>> = const { Cell::new(None) };
 }
 
 /// Bytes kept free below the saved Windows stack pointer.
@@ -64,56 +64,34 @@ const HOST_STACK_RED_ZONE: u64 = 256;
 /// or is already in a system call (nested calls stay where they are).
 pub(crate) fn enter_host_stack() -> u64 {
     let sp = HOST_SP.with(|c| c.get());
-    if sp == 0 || IN_SYSCALL.with(|c| c.get()) != (0, 0) {
+    let Some(host) = SAVED_BOUNDS.with(|c| c.get()) else {
+        return 0;
+    };
+    if sp == 0 {
         return 0;
     }
-    let (base, limit) = SAVED_BOUNDS.with(|c| c.get());
-    if base == 0 {
-        return 0;
-    }
-    IN_SYSCALL.with(|c| c.set(stack_bounds()));
-    set_stack_bounds(base, limit);
+    let guest = if IN_SYSCALL.with(|c| c.get()).is_some() {
+        // A call from the guest stack is not nested in the one before: that
+        // one never came back here (`rt_sigreturn`, or a handler of its
+        // fault that left with `siglongjmp`).
+        match stack::on_guest_stack() {
+            Some(g) => g,
+            None => return 0,
+        }
+    } else {
+        stack::bounds()
+    };
+    stack::entering_host_stack();
+    IN_SYSCALL.with(|c| c.set(Some(guest)));
+    stack::set_bounds(host);
     sp - HOST_STACK_RED_ZONE
 }
 
 /// Back to the guest stack after [`enter_host_stack`].
 pub(crate) fn leave_host_stack() {
-    let (base, limit) = IN_SYSCALL.with(|c| c.replace((0, 0)));
-    if base != 0 {
-        set_stack_bounds(base, limit);
-    }
-}
-
-/// The TEB of the current thread.
-fn teb() -> *mut u64 {
-    let t: *mut u64;
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: gs:[0x30] is the TEB's self pointer on x64 Windows.
-    unsafe {
-        core::arch::asm!("mov {}, gs:[0x30]", out(reg) t, options(nostack, readonly, preserves_flags))
-    };
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: x18 holds the TEB in user mode on Windows ARM64.
-    unsafe {
-        core::arch::asm!("mov {}, x18", out(reg) t, options(nomem, nostack, preserves_flags))
-    };
-    t
-}
-
-/// The TEB's `NT_TIB` stack base and limit.
-pub(crate) fn stack_bounds() -> (u64, u64) {
-    let t = teb();
-    // SAFETY: NT_TIB.StackBase and StackLimit are the second and third
-    // words of the TEB.
-    unsafe { (*t.add(1), *t.add(2)) }
-}
-
-pub(crate) fn set_stack_bounds(base: u64, limit: u64) {
-    let t = teb();
-    // SAFETY: as in `stack_bounds`; the thread writes only its own TEB.
-    unsafe {
-        t.add(1).write_volatile(base);
-        t.add(2).write_volatile(limit);
+    if let Some(b) = IN_SYSCALL.with(|c| c.take()) {
+        // The call may have changed the guard below the stack.
+        stack::set_bounds(stack::guest_bounds(Some(b)).unwrap_or(b));
     }
 }
 
@@ -163,10 +141,14 @@ fn region_of(top: u64) -> (u64, u64) {
 /// Switches the current thread to the guest stack `top` and calls the
 /// guest function `entry(a0, a1)`; never returns.
 fn enter_stack(top: u64, entry: u64, a0: u64, a1: u64) -> ! {
-    SAVED_BOUNDS.with(|c| c.set(stack_bounds()));
+    SAVED_BOUNDS.with(|c| c.set(Some(stack::bounds())));
     let (base, limit) = region_of(top);
-    set_stack_bounds(base, limit);
     let host_sp = HOST_SP.with(|c| c.as_ptr());
+    // SAFETY: the thread-local outlives the thread's guest code, and from
+    // `switch_and_call` on only system calls use the Windows stack, which
+    // are over whenever code runs on the guest stack.
+    let bounds = unsafe { stack::attach(top, base, limit, host_sp) };
+    stack::set_bounds(bounds);
     // SAFETY: `top` is the top of a committed stack owned by this thread
     // from now on; `entry` is a guest function with two arguments that does
     // not return (it ends the thread or the process).
@@ -288,11 +270,11 @@ pub fn set_tid_address(p: u64) -> i64 {
 
 /// Ends the current thread (`exit`, `_exit_with_stack_teardown`).
 pub fn exit_current(status: i32, unmap: Option<(u64, u64)>) -> ! {
-    let (base, limit) = SAVED_BOUNDS.with(|c| c.get());
     let host_sp = HOST_SP.with(|c| c.get());
-    if base != 0 {
-        set_stack_bounds(base, limit);
+    if let Some(b) = SAVED_BOUNDS.with(|c| c.get()) {
+        stack::set_bounds(b);
     }
+    stack::detach();
     if host_sp != 0 {
         let (stack, size) = unmap.unwrap_or((0, 0));
         // SAFETY: `host_sp` is this thread's Windows stack, unused since the
@@ -443,6 +425,11 @@ gfn! {
     }
 }
 
+/// The guard below a stack the loader makes. Windows handles a stack
+/// overflow in it (ADR 0232): its record takes 1.8 to 11.7 KiB, below a
+/// stack pointer that can lie some way into the guard.
+const GUARD: u64 = 32 << 10;
+
 /// A committed guest stack for a thread the loader starts itself.
 pub struct GuestStack {
     pub base: u64,
@@ -450,10 +437,11 @@ pub struct GuestStack {
 }
 
 impl GuestStack {
-    /// Maps `size` bytes read-write with a `PROT_NONE` guard page below.
+    /// Maps `size` bytes read-write with a `PROT_NONE` guard below
+    /// ([`GUARD`]).
     pub fn new(size: u64) -> crate::Result<Self> {
         use andruna_lx::linux::mman::*;
-        let g = PAGE_SIZE as u64;
+        let g = GUARD;
         let a = andruna_lx::mem::mmap(
             0,
             (size + g) as usize,
@@ -675,8 +663,7 @@ mod tests {
             let sp = &local as *const u8 as u64;
             SEEN.store(func ^ arg ^ crate::tls::current(), Ordering::SeqCst);
             assert!(sp < arg && sp > arg - (1 << 20));
-            let (base, _) = stack_bounds();
-            assert!(base >= arg);
+            assert!(stack::bounds().base >= arg);
             exit_current(0, None)
         }
     }
@@ -724,7 +711,7 @@ mod tests {
         unsafe fn on_signal(_sig: i32, _info: *mut c_void, _uc: *mut c_void) -> () {
             let local = 0u8;
             HANDLER_SP.store(&local as *const u8 as u64, Ordering::SeqCst);
-            HANDLER_BASE.store(stack_bounds().0, Ordering::SeqCst);
+            HANDLER_BASE.store(stack::bounds().base, Ordering::SeqCst);
         }
     }
 
@@ -789,6 +776,195 @@ mod tests {
         // The TEB describes the guest stack while the handler runs.
         assert!(HANDLER_BASE.load(Ordering::SeqCst) >= top);
         assert!(HANDLER_BASE.load(Ordering::SeqCst) - top < (1 << 20));
+    }
+
+    /// Overflows of `overflowing_child` so far, where its stack ends, and
+    /// what the handler saw wrong.
+    static OVERFLOWS: AtomicU64 = AtomicU64::new(0);
+    static STACK_LOW: AtomicU64 = AtomicU64::new(0);
+    static WRONG: AtomicU64 = AtomicU64::new(0);
+
+    #[inline(never)]
+    fn endless(n: u64) -> u64 {
+        let mut pad = [0u64; 24];
+        pad[(n % 24) as usize] = n;
+        if std::hint::black_box(&mut pad)[5] == u64::MAX {
+            return n;
+        }
+        endless(n + 1) + std::hint::black_box(&pad)[3]
+    }
+
+    gfn! {
+        /// The handler of `overflowing_child`: goes on at the start of the
+        /// thread's function again, on its nearly empty stack.
+        unsafe fn on_overflow(_sig: i32, info: *mut c_void, uc: *mut c_void) -> () {
+            let low = STACK_LOW.load(Ordering::SeqCst);
+            // SAFETY: the siginfo and ucontext of the running handler.
+            let addr = unsafe { *(info as *const u64).add(2) };
+            if addr >= low || addr < low - (64 << 10) {
+                WRONG.store(addr, Ordering::SeqCst);
+            }
+            // The stack pointer of the code that ran out of stack: not one
+            // of the host's own, met while it handled the overflow.
+            #[cfg(target_arch = "x86_64")]
+            let sp_at = 5 + 15;
+            #[cfg(target_arch = "aarch64")]
+            let sp_at = 23 + 31;
+            // SAFETY: a register in the ucontext of the running handler.
+            let sp = unsafe { *(uc as *const u64).add(sp_at) };
+            if sp >= low + (8 << 10) || sp < low - (64 << 10) {
+                WRONG.store(sp, Ordering::SeqCst);
+            }
+            OVERFLOWS.fetch_add(1, Ordering::SeqCst);
+            let top = low + (512 << 10);
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: gregs start at 40; rsp is the 16th register, rip the
+            // 17th, rdi the 9th.
+            unsafe {
+                let g = (uc as *mut u64).add(5);
+                g.add(15).write(top - 8);
+                g.add(16).write(overflowing_child as usize as u64);
+            }
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: regs start at 184; sp and pc follow the 31 of them.
+            unsafe {
+                let r = (uc as *mut u64).add(23);
+                r.add(31).write(top);
+                r.add(32).write(overflowing_child as usize as u64);
+            }
+        }
+    }
+
+    gfn! {
+        unsafe fn overflowing_child(_func: u64, _arg: u64) -> () {
+            use andruna_lx::linux::signal::StackT;
+            if OVERFLOWS.load(Ordering::SeqCst) == 0 {
+                let alt = GuestStack::new(64 << 10).unwrap();
+                andruna_lx::signal::sigaltstack(
+                    Some(StackT { ss_sp: alt.base, ss_flags: 0, _pad: 0, ss_size: alt.size }),
+                    0,
+                )
+                .unwrap();
+            }
+            if OVERFLOWS.load(Ordering::SeqCst) < 10 {
+                endless(0);
+            }
+            exit_current(0, None)
+        }
+    }
+
+    /// Overflows at which the kernel had opened all of the guard, and others.
+    static OPENED: AtomicU64 = AtomicU64::new(0);
+    static NOT_OPENED: AtomicU64 = AtomicU64::new(0);
+    static GUARD_SIZE: AtomicU64 = AtomicU64::new(0);
+
+    /// Runs before lx's handler, on the exhausted stack.
+    unsafe extern "system" fn look_at_the_guard(
+        ep: *mut windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
+    ) -> i32 {
+        use windows::Win32::System::Memory::*;
+        // SAFETY: the system's record.
+        let rec = unsafe { &*(*ep).ExceptionRecord };
+        let low = STACK_LOW.load(Ordering::SeqCst) as usize;
+        // Other tests' exceptions come here too.
+        if rec.ExceptionCode == windows::Win32::Foundation::EXCEPTION_STACK_OVERFLOW
+            && low != 0
+            && (low - 0x1000..low).contains(&rec.ExceptionInformation[1])
+        {
+            let lo = low - GUARD_SIZE.load(Ordering::SeqCst) as usize;
+            let mut q = MEMORY_BASIC_INFORMATION::default();
+            // SAFETY: `q` is a valid out buffer of the size passed.
+            unsafe { VirtualQuery(Some(lo as *const c_void), &mut q, size_of_val(&q)) };
+            let all = q.Protect == PAGE_READWRITE && lo + q.RegionSize >= low;
+            if all { &OPENED } else { &NOT_OPENED }.fetch_add(1, Ordering::SeqCst);
+        }
+        0
+    }
+
+    /// Host code that exhausts a guest thread's stack (here Rust code; the
+    /// guest programs of tests/guest.rs do it in guest code): the handler
+    /// runs on the alternate stack, ten times in a row, also when the stack
+    /// and its guard are spread over several Windows allocations. The kernel
+    /// opens all of the guard each time: what it leaves armed would end the
+    /// process now and then, when the dispatch needs more stack than usual.
+    #[test]
+    fn stack_overflow_runs_the_handler_on_the_alternate_stack() {
+        use andruna_lx::linux::mman::*;
+        use andruna_lx::linux::signal::{KernelSigaction, SA_ONSTACK, SA_SIGINFO, SIGSEGV};
+        use andruna_lx::mem::{mmap, mprotect, munmap};
+        crate::debug::install_handler();
+        let act = KernelSigaction {
+            handler: on_overflow as usize as u64,
+            flags: SA_SIGINFO | SA_ONSTACK,
+            restorer: 0,
+            mask: 0,
+        };
+        let old = andruna_lx::signal::sigaction(SIGSEGV, Some(act), 8).unwrap();
+        // SAFETY: a handler that only looks, removed below.
+        let look = unsafe {
+            windows::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(
+                1,
+                Some(look_at_the_guard),
+            )
+        };
+        for (split, guard) in [
+            (false, 32usize << 10),
+            (true, 32 << 10),
+            (false, 16 << 10),
+            (true, 16 << 10),
+            (true, 64 << 10),
+        ] {
+            let size = 1usize << 20;
+            GUARD_SIZE.store(guard as u64, Ordering::SeqCst);
+            OPENED.store(0, Ordering::SeqCst);
+            let rw = PROT_READ | PROT_WRITE;
+            let anon = MAP_PRIVATE | MAP_ANONYMOUS;
+            let a = mmap(0, guard + size, rw, anon, -1, 0).unwrap();
+            if split {
+                // The guard and the end of the stack are mapped in pieces.
+                for k in 0..16 {
+                    let at = a + k * 0x3000;
+                    assert_eq!(mmap(at, 0x3000, rw, anon | MAP_FIXED, -1, 0), Ok(at));
+                }
+            }
+            mprotect(a, guard, PROT_NONE).unwrap();
+            let low = (a + guard) as u64;
+            STACK_LOW.store(low, Ordering::SeqCst);
+            OVERFLOWS.store(0, Ordering::SeqCst);
+            let tls = Box::new([0u64; 8]);
+            let tid = Box::new(AtomicI32::new(-1));
+            let ctid = tid.as_ptr();
+            let r = clone_thread(
+                CLONE_VM | CLONE_THREAD | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID,
+                low + size as u64,
+                ctid,
+                tls.as_ptr() as u64,
+                ctid,
+                overflowing_child as usize as u64,
+                0,
+                0,
+            );
+            assert!(r > 0);
+            for _ in 0..10_000 {
+                if tid.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(OVERFLOWS.load(Ordering::SeqCst), 10, "split: {split}");
+            assert_eq!(NOT_OPENED.load(Ordering::SeqCst), 0, "split: {split}");
+            assert_eq!(OPENED.load(Ordering::SeqCst), 10, "split: {split}");
+            assert_eq!(WRONG.load(Ordering::SeqCst), 0);
+            assert_eq!(tid.load(Ordering::Acquire), 0);
+            // The guard is the program's plain memory again.
+            mprotect(a, guard, rw).unwrap();
+            // SAFETY: the mapping, readable and writable now.
+            unsafe { core::ptr::write_bytes(a as *mut u8, 1, guard + size) };
+            munmap(a, guard + size).unwrap();
+        }
+        // SAFETY: the handler added above.
+        unsafe { windows::Win32::System::Diagnostics::Debug::RemoveVectoredExceptionHandler(look) };
+        andruna_lx::signal::sigaction(SIGSEGV, Some(old), 8).unwrap();
     }
 
     #[test]

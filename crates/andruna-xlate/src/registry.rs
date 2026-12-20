@@ -338,6 +338,17 @@ pub fn host_describe(addr: u64) -> Option<String> {
     HOST_DESCRIBE.get().and_then(|f| f(addr))
 }
 
+static SIGNAL_HOST: OnceLock<crate::SignalHost> = OnceLock::new();
+
+pub fn set_signal_host(h: crate::SignalHost) {
+    let _ = SIGNAL_HOST.set(h);
+}
+
+/// The host's side of signal delivery (`None` without a loader).
+pub fn signal_host() -> Option<&'static crate::SignalHost> {
+    SIGNAL_HOST.get()
+}
+
 static THREAD_POINTER: OnceLock<fn() -> u64> = OnceLock::new();
 
 pub fn set_thread_pointer_fn(f: fn() -> u64) {

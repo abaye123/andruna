@@ -695,12 +695,16 @@ fn overflow_once(gap: u64) -> (u64, u64) {
     crate::mem::mprotect(stack, PROTECTED_LEN, PROT_NONE).unwrap();
     PROTECTED.store(stack as u64, Ordering::SeqCst);
     STOP.store(false, Ordering::SeqCst);
-    let (base, limit) = super::frame::stack_bounds();
-    super::frame::set_stack_bounds(top, stack as u64);
+    let bounds = crate::stack::bounds();
+    crate::stack::set_bounds(crate::stack::Bounds {
+        base: top,
+        limit: stack as u64,
+        ..bounds
+    });
     // SAFETY: `top` is the 16-byte aligned top of a committed stack that
     // nothing else uses; `run_recursion` returns normally.
     unsafe { on_stack(top, run_recursion, 0) };
-    super::frame::set_stack_bounds(base, limit);
+    crate::stack::set_bounds(bounds);
     let mut lowest = low as u64;
     // SAFETY: the stack mapping, readable again.
     while unsafe { ((lowest) as *const u64).read() } == PATTERN {

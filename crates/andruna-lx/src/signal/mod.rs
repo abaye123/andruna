@@ -65,6 +65,7 @@ pub use frame::{
     DELIVERED, FAULT_REGISTERS, FaultNote, LX_SIGNAL, code_at, commit_on_access, handle_exception,
     install_handler, last_fault, sigreturn,
 };
+pub(crate) use frame::{handle_overflow, host_code};
 
 use windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS;
 
@@ -296,6 +297,14 @@ pub fn sigprocmask(how: i32, set: Option<SigSet>, sigsetsize: usize) -> SysResul
         t.set_blocked(new);
     }
     Ok(old)
+}
+
+/// The calling thread's alternate signal stack, (start, size), if it has
+/// one (for a host that sets up signal frames itself, as the translator of
+/// arm64 code does).
+pub fn alternate_stack() -> Option<(u64, u64)> {
+    let (sp, size, flags) = current().alt();
+    (flags & SS_DISABLE == 0 && size != 0).then_some((sp, size))
 }
 
 /// `sigaltstack` for the calling thread; returns the old setting.

@@ -744,6 +744,18 @@ mod tests {
         (img, h)
     }
 
+    /// `fault_kind`, which answers `None` while another thread holds lx's
+    /// mapping table: the tests run in parallel, so it is asked again.
+    fn kind_at(addr: usize) -> andruna_lx::mem::FaultKind {
+        for _ in 0..5000 {
+            if let Some(k) = andruna_lx::mem::fault_kind(addr) {
+                return k;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("no lx mapping at {addr:#x}, or its table stays busy");
+    }
+
     /// Linked for 64 KiB pages: every segment's address agrees with its
     /// file offset modulo 64 KiB.
     fn object_64k(name: &str) -> String {
@@ -784,16 +796,10 @@ mod tests {
         }
         // The gap before the code is unmapped (the view's hidden pages);
         // the rest of the reservation is PROT_NONE.
-        use andruna_lx::mem::{FaultKind, fault_kind};
-        assert_eq!(
-            fault_kind((b + 0x10000) as usize),
-            Some(FaultKind::Unmapped)
-        );
-        assert_eq!(
-            fault_kind((b + 0x12000) as usize),
-            Some(FaultKind::Unmapped)
-        );
-        assert_eq!(fault_kind((b + 0x3000) as usize), Some(FaultKind::Mapped));
+        use andruna_lx::mem::FaultKind;
+        assert_eq!(kind_at((b + 0x10000) as usize), FaultKind::Unmapped);
+        assert_eq!(kind_at((b + 0x12000) as usize), FaultKind::Unmapped);
+        assert_eq!(kind_at((b + 0x3000) as usize), FaultKind::Mapped);
         // Data: the file part, zero after p_filesz, then .bss.
         assert_eq!(at(b + 0x28000), 0x18);
         assert_eq!(at(b + 0x28000 + 0x7ff), 0x18);
