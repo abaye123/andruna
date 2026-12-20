@@ -2,9 +2,8 @@
 
 [עברית](../he/status.md) | [User guide](README.md)
 
-State of the coming version 0.1.0-alpha.2, 5 December 2026 (main at
-`a19ad72`); version 0.1.0-alpha.1 lacks what the
-[release notes](../../release/RELEASE_NOTES-0.1.0-alpha.2.md) list. This
+State of version 0.1.0-alpha.5; what is new in it is in the
+[release notes](../../release/RELEASE_NOTES-0.1.0-alpha.5.md). This
 page is derived from the project's plan documents; each line names its
 source in a hidden comment. When a plan document changes, this page is
 updated with it.
@@ -87,7 +86,7 @@ DirGo also in ADR 0140. -->
 | App windows | Every app window can be resized, snapped and maximized. Apps that support it adapt to the new size; apps that do not keep their layout, centered or scaled down. A new window opens in a phone portrait size by default; you can choose another size (phone or tablet, portrait or landscape, or large) for all apps or per app, and Andruna remembers where you last left each app's window. The title bar takes the app's color, with text and buttons chosen for contrast; a setting brings back the Windows look for all apps. |
 | Dialogs and menus | An app's dialogs, pop-up menus and drop-down lists open in its window and take input. |
 | Graphics | Apps that draw through `SurfaceView`, `GLSurfaceView` or `TextureView`, or with OpenGL ES from native code, show their content in the window. |
-| Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. On a precision touchpad, pinching zooms and two fingers scroll. |
+| Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. On a precision touchpad, pinching zooms and two fingers scroll. For games that take only touch, the arrow keys can steer the game's on-screen stick (off by default, on the app's page). |
 | Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC, FLAC, Ogg Vorbis and Opus). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; media apps pause or lower their sound for each other as on a phone. |
 | Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC and others when their Windows extension is installed), from files and from the internet; video plays in the app's window. |
 | PDF documents | Apps that show PDF documents in their own viewer (with Android's `PdfRenderer`: invoices, tickets, manuals, statements) show the pages inside the app, rendered on your PC as on a phone. |
@@ -97,6 +96,7 @@ DirGo also in ADR 0140. -->
 | Microphone | Apps can record from your PC's microphone after you allow it: Andruna asks with an Android-style dialog ("While using the app", "Only this time", "Don't allow") the first time an app asks. |
 | Location | Apps can ask for your location: Andruna asks with the same kind of dialog, where you can also allow only an approximate location. The position comes from Windows' location service. When Windows has none, you can choose a location by hand, from an offline list of cities or on a map, for one app or for all apps. Apps that ask Google Play services for the location get it from Andruna in their own name, with the same permission and chosen place. The `gps` provider exists on every PC; without a GPS receiver it gives Windows' position with its true accuracy. |
 | Contacts | Apps can read the contacts Windows keeps for you after you allow it: names, phone numbers, e-mail and postal addresses, organizations and pictures, as far as Windows has them. Many PCs have few contacts in Windows or none. Windows' contacts privacy setting applies. |
+| NFC cards | With a contactless smart card reader connected by USB before Andruna starts, the app in front can read cards and exchange commands with them. Without a reader, apps see a phone without NFC. |
 | Bluetooth | Apps can use your PC's Bluetooth after you allow "nearby devices": they see the paired devices, scan for Bluetooth Low Energy devices and talk to them. Apps cannot switch Bluetooth on or off; Windows' settings do that. |
 | Media controls | A playing app shows in Windows' media controls with its title, artist and artwork; the media keys and Windows' buttons control it. |
 | Web pages inside apps | Apps that show web pages (Android's WebView) show them through Microsoft Edge WebView2, with scripts, links, cookies, typing (also Hebrew), file choosing and downloads. |
@@ -110,6 +110,8 @@ DirGo also in ADR 0140. -->
 | Staying awake | An app that keeps the screen or the PC awake (a wake lock) keeps Windows awake while it holds it. Battery saver in Windows is power save mode for apps. |
 | App keys | Apps can keep keys with Android's key store; Andruna protects them with your PC's TPM when it has one. |
 | Clipboard and files | Apps use the Windows clipboard, and can ask you to pick a file with the Windows file dialog. |
+| Downloads | Downloads that apps hand to Android's download manager go on after the app closes, with a notification that shows the progress. A downloaded app can be installed after your confirmation. |
+| Sharing | An app's share opens a list of the Android apps that can take it, with Windows' own share window as the last choice. |
 | Start menu | Each installed app gets its own Start menu entry with its icon, and an entry in Windows "Installed apps". |
 | Removing apps | From the app's page in Andruna, or from Windows "Installed apps". You can keep the app's data. Clearing an app's cache or data is on its page too. Clearing an app's data or removing it also removes its notifications, alarms, scheduled work and shortcuts. |
 | Installed from Google Play | On an app's page you can set the app as installed from Google Play, for apps that refuse to start otherwise. It cannot change checks made on Google's servers (Play Integrity, licence checks), so most banking and payment apps will still refuse. Changing it sends an anonymous report ([Terms](terms.md), [Privacy](privacy.md)). |
@@ -158,7 +160,9 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 | **Google services: gaps** | Through microG, on by default: push messages and fused location, and with a Google account Google sign-in and licence checks. Without an account microG still registers the PC with Google ([Privacy](privacy.md)). Google's own Play services and Play Store are not offered; Play Integrity, SafetyNet, Play Billing and Widevine do not work, so most banking and payment apps that rely on them refuse. | Later |
 | Camera: gaps | Video recording, autofocus control, flash and zoom are not there yet; pictures carry no orientation information. | Phase 6 |
 | Links: gaps | Links from Windows open an Android app only through the app's own link scheme (for example the return from a sign-in in the browser), after the browser asks. Web addresses (https) open in the browser, not in the app. | Later |
-| Downloads | Android's download manager does not download yet: a download an app hands to it fails at once. A store that downloads apps that way cannot install them; Andruna says the install failed. | Later |
+| Downloads: gaps | A download that breaks off starts again from the beginning or fails; it is not resumed. There is no Downloads app. | Later |
+| Sharing: gaps | Windows programs cannot share to Android apps yet. | Later |
+| NFC: gaps | No NDEF tags, no card emulation, and a card does not open an app by itself. | Later |
 | Windows Hello: gaps | Windows' dialog always offers the PIN, so an app that asks for a fingerprint or a face only may get a PIN. Apps that insist on a "strong" biometric are told this PC has none. | Later |
 | Sensors: gaps | Apps get only the sensors Windows reports on your PC (accelerometer, gyroscope, compass, light, orientation, hinge angle, step counter); most PCs have few or none. Sensors Android computes in software (gravity, linear acceleration) and the device posture are not offered. | Later |
 | Bluetooth: gaps | Classic Bluetooth connections (sockets), pairing from an app, advertising and acting as a Bluetooth LE device are not there yet; headphones and speakers work through Windows itself. | Later |
@@ -189,7 +193,8 @@ ui/README.md "App page". Updates: ADR
 Apps that own their window: ADR 0172, docs/plan/app-owned-window.md (T7:
 starting window hand-over and foreground; setting window_owner, default
 app since T11, sysd the fallback). Links from Windows: ADR 0199.
-Downloads: ADR 0139, docs/plan/quality-debt.md "System services of a PC".
+Downloads: ADR 0220. Sharing: ADR 0229. NFC: ADR 0230. Joystick: ADR 0228.
+Contacts: ADR 0231.
 Taking permissions back: ADR 0203. NDK media library: ADR 0198. -->
 
 ## Known issues
