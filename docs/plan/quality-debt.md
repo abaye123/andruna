@@ -310,7 +310,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   itself (coroutines, `swapcontext`), whose guard nobody arms; a stack
   without a `PROT_NONE` guard below it; a frame that reaches so far into
   the guard that the context record does not fit under it (about 2.6 KiB
-  with AVX, more than 11.7 KiB with AMX, of bionic's 16 KiB). Windows I/O
+  with AVX, more than 11.7 KiB with AMX, of bionic's 16 KiB); rarely, a
+  guard in several Windows allocations in which the guest left data
+  (`join_guard` does not move it). Windows I/O
   on a buffer in the guard also opens the page it touches until the guard
   is armed again. Proper: arm the guard of the stack a thread is found on
   at its system calls, and a larger guard where the processor has AMX.

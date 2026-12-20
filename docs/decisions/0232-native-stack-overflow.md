@@ -20,9 +20,17 @@ describes.
 - The guard below a guest stack (the `PROT_NONE` pages directly under it, at
   most 64 KiB) is committed with `PAGE_GUARD` while a thread runs on that
   stack. The TEB describes the stack with it: `DeallocationStack` one page
-  below the guard, `GuaranteedStackBytes` the guard's size. The first access
-  then opens the whole guard and raises `STATUS_STACK_OVERFLOW`, with room
-  for the record.
+  below the guard, `GuaranteedStackBytes` one page less than the guard. The
+  first access then opens the whole guard and raises
+  `STATUS_STACK_OVERFLOW`, with room for the record.
+- The kernel opens `GuaranteedStackBytes` and one page more, and only if that
+  lies in one Windows allocation; otherwise it opens the page touched alone.
+  Then the dispatch ended the process now and then, when it used more than
+  that page. So a guard that lies in several allocations (a stack mapped
+  over address space that earlier unmaps split) is made one, unless the
+  guest left data in it.
+- A thread waits for lx's mapping table to arm its guard. While an exception
+  is handled it cannot wait, and arms the guard where it was.
 - The first vectored handler does the rest on the thread's Windows stack. The
   exception becomes the access violation it is for the guest. The handler
   starts on the alternate stack, after the guard is armed again, so the next

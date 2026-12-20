@@ -726,6 +726,17 @@ fn try_space() -> Option<std::sync::MutexGuard<'static, AddressSpace>> {
     None
 }
 
+/// The table, waited for; with `now` only a little, as [`try_space`].
+fn space(now: bool) -> Option<std::sync::MutexGuard<'static, AddressSpace>> {
+    if now { try_space() } else { Some(lock(&SPACE)) }
+}
+
+/// Keeps the table in use, as a thread that maps memory does.
+#[cfg(test)]
+pub(crate) fn hold_table() -> impl Drop {
+    lock(&SPACE)
+}
+
 /// How the signal layer reports a fault at an lx address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaultKind {
@@ -842,10 +853,14 @@ pub fn stack_region(addr: usize) -> Option<(usize, usize)> {
     lock(&SPACE).accessible_run(addr)
 }
 
-/// [`stack_region`] for the exception handling, which may run while another
-/// thread, or this one, holds the table: `None` when it is in use.
-pub(crate) fn stack_region_now(addr: usize) -> Option<Option<(usize, usize)>> {
-    Some(try_space()?.accessible_run(addr))
+/// The table was in use.
+#[derive(Debug)]
+pub(crate) struct Busy;
+
+/// [`stack_region`]. `now` is for the exception handling, which may run while
+/// another thread, or this one, holds the table: it does not wait for it.
+pub(crate) fn stack_region_or_busy(addr: usize, now: bool) -> Result<Option<(usize, usize)>, Busy> {
+    Ok(space(now).ok_or(Busy)?.accessible_run(addr))
 }
 
 /// The protection of armed guard pages ([`crate::stack`]): the first access
@@ -856,11 +871,21 @@ const ARMED: PAGE_PROTECTION_FLAGS = PAGE_PROTECTION_FLAGS(PAGE_READWRITE.0 | PA
 /// anonymous pages directly below it, at most [`crate::stack::MAX_ZONE`].
 /// They are committed with [`ARMED`]; the table still says `PROT_NONE`.
 /// Returns their extent, `None` when there are none or Windows cannot commit
-/// them. With `clear`, their contents are discarded first.
-pub(crate) fn arm_guard(stack: usize, clear: bool) -> Option<(usize, usize)> {
-    let s = try_space()?;
+/// them. With `clear`, their contents are discarded first; `now` as for
+/// [`stack_region_or_busy`].
+pub(crate) fn arm_guard(
+    stack: usize,
+    clear: bool,
+    now: bool,
+) -> Result<Option<(usize, usize)>, Busy> {
+    let mut s = space(now).ok_or(Busy)?;
     let parts = s.guard_below(stack);
-    let lo = parts.last()?.0;
+    let Some(&(lo, ..)) = parts.last() else {
+        return Ok(None);
+    };
+    if os::query(lo).is_some_and(|l| os::query(stack - 1).is_some_and(|h| h.alloc != l.alloc)) {
+        s.join_guard(lo, stack, clear);
+    }
     for &(a, e, _) in &parts {
         if clear {
             let _ = os::decommit(a, e - a);
@@ -868,10 +893,10 @@ pub(crate) fn arm_guard(stack: usize, clear: bool) -> Option<(usize, usize)> {
         if os::commit(a, e - a, ARMED).is_err() {
             drop(s);
             disarm_guard(lo, stack);
-            return None;
+            return Ok(None);
         }
     }
-    Some((lo, stack))
+    Ok(Some((lo, stack)))
 }
 
 /// The armed pages of `[lo, hi)` become what the table says again: reserved
@@ -890,9 +915,31 @@ pub(crate) fn disarm_guard(lo: usize, hi: usize) {
     }
 }
 
+/// Whether the pages of a guard hold only zeros. Committed ones are readable
+/// afterwards; the caller arms them.
+fn is_zero(lo: usize, hi: usize) -> bool {
+    let mut page = [0u8; PAGE_SIZE];
+    (lo..hi).step_by(PAGE_SIZE).all(|a| {
+        os::query(a).is_some_and(|q| q.state != MEM_COMMIT)
+            || os::protect(a, PAGE_SIZE, PAGE_READWRITE).is_ok()
+                && os::read_own(a, &mut page)
+                && page.iter().all(|b| *b == 0)
+    })
+}
+
 /// Arms the committed pages `[lo, hi)` again after an access opened them,
 /// without the table (the caller handles an exception).
 pub(crate) fn arm_pages(lo: usize, hi: usize) {
+    protect_committed(lo, hi, ARMED);
+}
+
+/// Opens the committed pages `[lo, hi)` of a guard, as an access to each
+/// would.
+pub(crate) fn open_pages(lo: usize, hi: usize) {
+    protect_committed(lo, hi, PAGE_READWRITE);
+}
+
+fn protect_committed(lo: usize, hi: usize, protection: PAGE_PROTECTION_FLAGS) {
     let mut a = lo;
     while a < hi {
         // A protection change must stay inside one Windows allocation, as a
@@ -902,7 +949,7 @@ pub(crate) fn arm_pages(lo: usize, hi: usize) {
         };
         let e = (q.base + q.size).min(hi);
         if q.state == MEM_COMMIT {
-            let _ = os::protect(a, e - a, ARMED);
+            let _ = os::protect(a, e - a, protection);
         }
         a = e;
     }
@@ -911,6 +958,11 @@ pub(crate) fn arm_pages(lo: usize, hi: usize) {
 /// Whether the page at `addr` is committed and takes any access.
 pub(crate) fn is_open(addr: usize) -> bool {
     os::query(addr).is_some_and(|q| q.state == MEM_COMMIT && q.protect == PAGE_READWRITE)
+}
+
+#[cfg(test)]
+pub(crate) fn is_armed(q: &os::Region) -> bool {
+    q.state == MEM_COMMIT && q.protect == ARMED
 }
 
 /// Whether the guest mapped `addr` with `PROT_NONE` (false when the table is
@@ -1340,6 +1392,49 @@ impl AddressSpace {
         out
     }
 
+    /// Makes one Windows allocation of the guard `[lo, hi)` that lies in
+    /// several. When an access hits a stack guard the kernel opens it only
+    /// up to the end of the allocation; the dispatch of the exception can
+    /// then run into the rest, and Windows ends the process.
+    ///
+    /// The contents must be zero or not matter (`discard`): they are lost.
+    /// Otherwise, or if Windows refuses, the guard stays in pieces.
+    fn join_guard(&mut self, lo: usize, hi: usize, discard: bool) {
+        if !discard && !is_zero(lo, hi) || self.split_at(lo).is_err() || self.split_at(hi).is_err()
+        {
+            return;
+        }
+        let parts: Vec<(usize, usize)> = self
+            .spans
+            .range(lo..hi)
+            .map(|(&s, sp)| (s, sp.end))
+            .collect();
+        let released = parts
+            .iter()
+            .take_while(|(s, e)| os::release_to_placeholder(*s, e - s).is_ok())
+            .count();
+        let joined = released == parts.len()
+            && os::join_placeholders(lo, hi - lo).is_ok()
+            && os::replace_placeholder(lo, hi - lo, None).is_ok();
+        for (s, e) in parts.into_iter().take(released) {
+            if !joined {
+                // In pieces again. It takes address space only, so it is
+                // not expected to fail; the pages are inaccessible then too.
+                let _ = os::split_placeholder(s, e - s);
+                let _ = os::replace_placeholder(s, e - s, None);
+            }
+            // For the table each part stays an allocation of its own: spans
+            // of different reservations must not merge.
+            let mut was = s;
+            self.update(s, e, |k| {
+                if let Kind::Mapped { alloc, .. } = k {
+                    was = core::mem::replace(alloc, s);
+                }
+            });
+            self.split_off(e, was);
+        }
+    }
+
     /// The run of adjacent lazy, accessible spans that contains `addr`.
     fn lazy_run(&self, addr: usize) -> Option<(usize, usize)> {
         let ok =
@@ -1552,19 +1647,7 @@ impl AddressSpace {
                             kind: Kind::Placeholder { reservation },
                         },
                     );
-                    // Windows split the allocation: the part after this
-                    // span is now an allocation of its own, starting at
-                    // `span.end`.
-                    let mut next = span.end;
-                    while let Some(n) = self.spans.get_mut(&next) {
-                        match &mut n.kind {
-                            Kind::Mapped { alloc: a, .. } if *a == alloc => {
-                                *a = span.end;
-                                next = n.end;
-                            }
-                            _ => break,
-                        }
-                    }
+                    self.split_off(span.end, alloc);
                 }
                 Kind::View { view, hidden, .. } => {
                     if !hidden {
@@ -1586,6 +1669,21 @@ impl AddressSpace {
         }
         self.forget_files(dedup(files));
         Ok(())
+    }
+
+    /// Windows split the allocation `alloc`: its part from `at` on is now an
+    /// allocation of its own.
+    fn split_off(&mut self, at: usize, alloc: usize) {
+        let mut next = at;
+        while let Some(n) = self.spans.get_mut(&next) {
+            match &mut n.kind {
+                Kind::Mapped { alloc: a, .. } if *a == alloc => {
+                    *a = at;
+                    next = n.end;
+                }
+                _ => break,
+            }
+        }
     }
 
     /// Unmaps the view at `view` if none of its pages is a Linux mapping

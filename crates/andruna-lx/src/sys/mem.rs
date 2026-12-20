@@ -21,6 +21,9 @@ use crate::errno::{Errno, SysResult};
 /// `UnmapViewOfFile2`).
 const MEM_PRESERVE_PLACEHOLDER: u32 = 0x2;
 
+/// `MEM_COALESCE_PLACEHOLDERS`, likewise.
+const MEM_COALESCE_PLACEHOLDERS: u32 = 0x1;
+
 fn last_error() -> Errno {
     Errno::from(windows::core::Error::from_thread())
 }
@@ -72,6 +75,11 @@ pub fn release_to_placeholder(addr: usize, size: usize) -> SysResult<()> {
     free(addr, size, MEM_RELEASE.0 | MEM_PRESERVE_PLACEHOLDER)
 }
 
+/// Makes one placeholder of the adjacent ones that fill `[addr, addr+size)`.
+pub fn join_placeholders(addr: usize, size: usize) -> SysResult<()> {
+    free(addr, size, MEM_RELEASE.0 | MEM_COALESCE_PLACEHOLDERS)
+}
+
 /// Releases the placeholder (or allocation) that starts at `addr`.
 pub fn release(addr: usize) -> SysResult<()> {
     free(addr, 0, MEM_RELEASE.0)
@@ -98,6 +106,8 @@ pub fn protect(addr: usize, size: usize, protect: PAGE_PROTECTION_FLAGS) -> SysR
 /// What `VirtualQuery` reports for the region containing an address.
 #[derive(Clone, Copy, Debug)]
 pub struct Region {
+    /// The start of the allocation it is part of.
+    pub alloc: usize,
     pub base: usize,
     pub size: usize,
     pub state: VIRTUAL_ALLOCATION_TYPE,
@@ -143,6 +153,7 @@ pub fn query(addr: usize) -> Option<Region> {
         )
     };
     (n != 0).then_some(Region {
+        alloc: info.AllocationBase as usize,
         base: info.BaseAddress as usize,
         size: info.RegionSize,
         state: info.State,

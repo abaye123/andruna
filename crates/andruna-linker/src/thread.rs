@@ -804,6 +804,17 @@ mod tests {
             if addr >= low || addr < low - (64 << 10) {
                 WRONG.store(addr, Ordering::SeqCst);
             }
+            // The stack pointer of the code that ran out of stack: not one
+            // of the host's own, met while it handled the overflow.
+            #[cfg(target_arch = "x86_64")]
+            let sp_at = 5 + 15;
+            #[cfg(target_arch = "aarch64")]
+            let sp_at = 23 + 31;
+            // SAFETY: a register in the ucontext of the running handler.
+            let sp = unsafe { *(uc as *const u64).add(sp_at) };
+            if sp >= low + (8 << 10) || sp < low - (64 << 10) {
+                WRONG.store(sp, Ordering::SeqCst);
+            }
             OVERFLOWS.fetch_add(1, Ordering::SeqCst);
             let top = low + (512 << 10);
             #[cfg(target_arch = "x86_64")]
@@ -842,10 +853,40 @@ mod tests {
         }
     }
 
+    /// Overflows at which the kernel had opened all of the guard, and others.
+    static OPENED: AtomicU64 = AtomicU64::new(0);
+    static NOT_OPENED: AtomicU64 = AtomicU64::new(0);
+    static GUARD_SIZE: AtomicU64 = AtomicU64::new(0);
+
+    /// Runs before lx's handler, on the exhausted stack.
+    unsafe extern "system" fn look_at_the_guard(
+        ep: *mut windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
+    ) -> i32 {
+        use windows::Win32::System::Memory::*;
+        // SAFETY: the system's record.
+        let rec = unsafe { &*(*ep).ExceptionRecord };
+        let low = STACK_LOW.load(Ordering::SeqCst) as usize;
+        // Other tests' exceptions come here too.
+        if rec.ExceptionCode == windows::Win32::Foundation::EXCEPTION_STACK_OVERFLOW
+            && low != 0
+            && (low - 0x1000..low).contains(&rec.ExceptionInformation[1])
+        {
+            let lo = low - GUARD_SIZE.load(Ordering::SeqCst) as usize;
+            let mut q = MEMORY_BASIC_INFORMATION::default();
+            // SAFETY: `q` is a valid out buffer of the size passed.
+            unsafe { VirtualQuery(Some(lo as *const c_void), &mut q, size_of_val(&q)) };
+            let all = q.Protect == PAGE_READWRITE && lo + q.RegionSize >= low;
+            if all { &OPENED } else { &NOT_OPENED }.fetch_add(1, Ordering::SeqCst);
+        }
+        0
+    }
+
     /// Host code that exhausts a guest thread's stack (here Rust code; the
     /// guest programs of tests/guest.rs do it in guest code): the handler
-    /// runs on the alternate stack, ten times in a row, also when the guard
-    /// is spread over two Windows allocations.
+    /// runs on the alternate stack, ten times in a row, also when the stack
+    /// and its guard are spread over several Windows allocations. The kernel
+    /// opens all of the guard each time: what it leaves armed would end the
+    /// process now and then, when the dispatch needs more stack than usual.
     #[test]
     fn stack_overflow_runs_the_handler_on_the_alternate_stack() {
         use andruna_lx::linux::mman::*;
@@ -859,8 +900,23 @@ mod tests {
             mask: 0,
         };
         let old = andruna_lx::signal::sigaction(SIGSEGV, Some(act), 8).unwrap();
-        for split in [false, true] {
-            let (guard, size) = (32usize << 10, 1usize << 20);
+        // SAFETY: a handler that only looks, removed below.
+        let look = unsafe {
+            windows::Win32::System::Diagnostics::Debug::AddVectoredExceptionHandler(
+                1,
+                Some(look_at_the_guard),
+            )
+        };
+        for (split, guard) in [
+            (false, 32usize << 10),
+            (true, 32 << 10),
+            (false, 16 << 10),
+            (true, 16 << 10),
+            (true, 64 << 10),
+        ] {
+            let size = 1usize << 20;
+            GUARD_SIZE.store(guard as u64, Ordering::SeqCst);
+            OPENED.store(0, Ordering::SeqCst);
             let rw = PROT_READ | PROT_WRITE;
             let anon = MAP_PRIVATE | MAP_ANONYMOUS;
             let a = mmap(0, guard + size, rw, anon, -1, 0).unwrap();
@@ -897,6 +953,8 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             assert_eq!(OVERFLOWS.load(Ordering::SeqCst), 10, "split: {split}");
+            assert_eq!(NOT_OPENED.load(Ordering::SeqCst), 0, "split: {split}");
+            assert_eq!(OPENED.load(Ordering::SeqCst), 10, "split: {split}");
             assert_eq!(WRONG.load(Ordering::SeqCst), 0);
             assert_eq!(tid.load(Ordering::Acquire), 0);
             // The guard is the program's plain memory again.
@@ -905,6 +963,8 @@ mod tests {
             unsafe { core::ptr::write_bytes(a as *mut u8, 1, guard + size) };
             munmap(a, guard + size).unwrap();
         }
+        // SAFETY: the handler added above.
+        unsafe { windows::Win32::System::Diagnostics::Debug::RemoveVectoredExceptionHandler(look) };
         andruna_lx::signal::sigaction(SIGSEGV, Some(old), 8).unwrap();
     }
 
