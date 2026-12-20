@@ -3,7 +3,7 @@
 **Android apps on Windows 11, as ordinary Windows programs.** No emulator, no
 virtual machine, no Android image to boot.
 
-[Download](https://github.com/abaye123/andruna/releases/latest) |
+[Download](https://github.com/abaye123/andruna/releases) |
 [Website](https://abaye123.github.io/andruna/) |
 [User guide](docs/user/en/README.md) |
 [מדריך בעברית](docs/user/he/README.md) |
@@ -37,7 +37,7 @@ SmartScreen may warn: compare the SHA-256 first.
 ```
 
 Requirements: Windows 11 (build 22000 or later), x64 or ARM64, at least 8 GB
-of RAM (16 GB for several apps), Direct3D 11 graphics, about 725 MB of disk.
+of RAM (16 GB for several apps), Direct3D 11 graphics, about 785 MB of disk.
 Details: [system requirements](docs/user/en/requirements.md).
 
 ## What works in the alpha
@@ -48,8 +48,14 @@ Details: [system requirements](docs/user/en/requirements.md).
 - **Sound and media.** Android's audio APIs play through Windows, with a
   volume mixer entry per app; `MediaPlayer` and `MediaCodec` decode audio and
   video with the decoders in Windows; media keys work.
-- **Microphone, camera, location and Bluetooth**, each after you allow it.
-  The camera works through Android's older camera API (Camera2 not yet).
+- **Microphone, camera, location, Bluetooth and Windows' contacts**, each
+  after you allow it. The camera works through both of Android's camera APIs.
+- **Sharing.** Apps share text, pictures and files with each other and, through
+  Windows' own share sheet, with Windows programs.
+- **Downloads** that apps hand to Android's download manager go on after the
+  app closes.
+- **Arrow keys as a touch joystick**, per app, for games that take touch only.
+- **NFC cards** through a contactless smart card reader (first stage).
 - **Web pages inside apps.** Android's WebView through Microsoft Edge
   WebView2.
 - **Native code.** Apps' native libraries load and run; on x64 PCs, apps
@@ -60,9 +66,9 @@ Details: [system requirements](docs/user/en/requirements.md).
   install apps too, after you confirm each install.
 - **Privacy.** No telemetry. Andruna makes no network connections of its
   own (microG, which it runs by default, contacts Google; see below),
-  except the update check, which you can turn off, and two you start
-  yourself: the map you may open to choose a location by hand, and a
-  problem report you review and choose to send
+  except downloads that an app asks for, the update check, which you can
+  turn off, and two you start yourself: the map you may open to choose a
+  location by hand, and a problem report you review and choose to send
   ([ADR 0161](docs/decisions/0161-reports-sent-from-the-app.md),
   [ADR 0193](docs/decisions/0193-automatic-updates.md)).
 
@@ -77,8 +83,7 @@ PC with Google; you can turn it off on the Google page
 ([privacy](docs/user/en/privacy.md),
 [ADR 0182](docs/decisions/0182-microg-on-by-default.md)).
 
-**Not yet:** Google's own Play services and Play Store, Vulkan, downloads
-through Android's download manager.
+**Not yet:** Google's own Play services and Play Store, and Vulkan.
 The full list is in [status](docs/user/en/status.md) and the
 [release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.5.md).
 
