@@ -147,7 +147,7 @@ fn enter_stack(top: u64, entry: u64, a0: u64, a1: u64) -> ! {
     // SAFETY: the thread-local outlives the thread's guest code, and from
     // `switch_and_call` on only system calls use the Windows stack, which
     // are over whenever code runs on the guest stack.
-    let bounds = unsafe { stack::attach(base, limit, host_sp) };
+    let bounds = unsafe { stack::attach(top, base, limit, host_sp) };
     stack::set_bounds(bounds);
     // SAFETY: `top` is the top of a committed stack owned by this thread
     // from now on; `entry` is a guest function with two arguments that does
@@ -921,12 +921,11 @@ mod tests {
             let anon = MAP_PRIVATE | MAP_ANONYMOUS;
             let a = mmap(0, guard + size, rw, anon, -1, 0).unwrap();
             if split {
-                // The address space is in pieces when the stack is mapped.
-                for k in (0..16).step_by(2) {
-                    munmap(a + k * 0x3000, 0x3000).unwrap();
+                // The guard and the end of the stack are mapped in pieces.
+                for k in 0..16 {
+                    let at = a + k * 0x3000;
+                    assert_eq!(mmap(at, 0x3000, rw, anon | MAP_FIXED, -1, 0), Ok(at));
                 }
-                let b = mmap(a, guard + size, rw, anon | MAP_FIXED, -1, 0).unwrap();
-                assert_eq!(a, b);
             }
             mprotect(a, guard, PROT_NONE).unwrap();
             let low = (a + guard) as u64;

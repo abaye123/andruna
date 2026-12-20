@@ -220,19 +220,20 @@ static OPEN: AtomicU32 = AtomicU32::new(0);
 
 /// Tells lx that the calling thread, on its Windows stack now, goes on to
 /// the guest stack `[limit, base)`: arms the guard below it and returns the
-/// bounds to put in the TEB. `host_sp` points to the stack pointer the
-/// thread leaves its Windows stack with.
+/// bounds to put in the TEB. The thread starts at `top`; from there to `base`
+/// may be another mapping that happens to follow the stack. `host_sp` points
+/// to the stack pointer the thread leaves its Windows stack with.
 ///
 /// # Safety
 ///
 /// `host_sp` stays valid until [`detach`], and the Windows stack below the
 /// stack pointer stored there stays free while the thread runs on the guest
 /// stack.
-pub unsafe fn attach(base: u64, limit: u64, host_sp: *const u64) -> Bounds {
+pub unsafe fn attach(top: u64, base: u64, limit: u64, host_sp: *const u64) -> Bounds {
     THREAD.with(|t| {
         t.host.set(bounds());
         t.host_sp.set(host_sp);
-        t.probe.set(base as usize - 1);
+        t.probe.set(top as usize - 1);
         let (b, zone) = describe(
             base,
             limit,
@@ -944,30 +945,43 @@ mod tests {
             .all(|p| !mem::is_open(p) && sys::mem::query(p).is_some_and(|q| mem::is_armed(&q)))
     }
 
-    /// A stack with its guard, mapped over address space in pieces of
-    /// 12 KiB that begins 16 KiB below a 64 KiB boundary: its guard lies in
-    /// several allocations and reservations.
-    fn stack_in_pieces() -> usize {
+    /// The mapping [`stack_in_pieces`] makes: whole reservations.
+    const PIECES: usize = 8 * (64 << 10);
+
+    /// A stack with its guard, in pieces of 12 KiB. Its guard begins 16 KiB
+    /// below a 64 KiB boundary and lies in several allocations, and in two
+    /// reservations. Returns the whole mapping, of [`PIECES`] bytes, and the
+    /// start of the guard in it.
+    fn stack_in_pieces() -> (usize, usize) {
         let rw = PROT_READ | PROT_WRITE;
         let anon = MAP_PRIVATE | MAP_ANONYMOUS;
-        let len = 64 << 10;
-        // A hole whose blocks are reserved again one by one.
-        let hole = mem::mmap(0, 8 * len, rw, anon, -1, 0).unwrap();
-        mem::munmap(hole, 8 * len).unwrap();
-        for k in 0..8 {
-            let at = mem::mmap(hole + k * len, len, rw, anon | MAP_FIXED_NOREPLACE, -1, 0);
-            assert_eq!(at, Ok(hole + k * len));
+        let block = 64 << 10;
+        // Address space that was free, reserved again block by block.
+        // Another test may take a part of it first.
+        let start = (0..100)
+            .find_map(|_| {
+                let start = mem::mmap(0, PIECES, rw, anon, -1, 0).unwrap();
+                mem::munmap(start, PIECES).unwrap();
+                let fixed = anon | MAP_FIXED_NOREPLACE;
+                let got = (start..start + PIECES)
+                    .step_by(block)
+                    .take_while(|at| mem::mmap(*at, block, rw, fixed, -1, 0).is_ok())
+                    .count();
+                if got * block == PIECES {
+                    return Some(start);
+                }
+                if got > 0 {
+                    mem::munmap(start, got * block).unwrap();
+                }
+                None
+            })
+            .unwrap();
+        let a = start + block - (16 << 10);
+        for at in (a..a + GUARD + 0x3000).step_by(0x3000) {
+            mem::mmap(at, 0x3000, rw, anon | MAP_FIXED, -1, 0).unwrap();
         }
-        let a = hole + len - (16 << 10);
-        for k in (0..8).step_by(2) {
-            mem::munmap(a + k * 0x3000, 0x3000).unwrap();
-        }
-        assert_eq!(
-            mem::mmap(a, GUARD + SIZE, rw, anon | MAP_FIXED, -1, 0),
-            Ok(a)
-        );
         mem::mprotect(a, GUARD, PROT_NONE).unwrap();
-        a
+        (start, a)
     }
 
     fn allocations(a: usize) -> Vec<usize> {
@@ -987,7 +1001,14 @@ mod tests {
             let host_sp = 0u64;
             // SAFETY: the thread stays on its Windows stack; nothing uses
             // `host_sp`.
-            unsafe { attach((low + SIZE) as u64, low as u64, &host_sp) };
+            unsafe {
+                attach(
+                    (low + SIZE) as u64,
+                    (low + SIZE) as u64,
+                    low as u64,
+                    &host_sp,
+                )
+            };
             f();
             detach();
         })
@@ -995,11 +1016,42 @@ mod tests {
         .unwrap();
     }
 
+    /// A mapping that followed the stack when the thread started, and counts
+    /// as part of it for Windows, goes away: the guard is still armed again.
+    #[test]
+    fn the_guard_does_not_depend_on_the_mapping_above_the_stack() {
+        let rw = PROT_READ | PROT_WRITE;
+        let anon = MAP_PRIVATE | MAP_ANONYMOUS;
+        let next = 64 << 10;
+        let a = mem::mmap(0, GUARD + SIZE + next, rw, anon, -1, 0).unwrap();
+        mem::mprotect(a, GUARD, PROT_NONE).unwrap();
+        std::thread::spawn(move || {
+            let low = a + GUARD;
+            let top = low + SIZE;
+            let (limit, base) = mem::stack_region(top - 16).unwrap();
+            assert!(limit == low && base >= top + next);
+            let host_sp = 0u64;
+            // SAFETY: the thread stays on its Windows stack; nothing uses
+            // `host_sp`.
+            unsafe { attach(top as u64, base as u64, limit as u64, &host_sp) };
+            assert!(armed(low));
+            mem::munmap(top, next).unwrap();
+            // As after an overflow: the zone is open.
+            mem::open_pages(a, low);
+            THREAD.with(|t| renew(t, true, true, true));
+            assert!(armed(low));
+            detach();
+        })
+        .join()
+        .unwrap();
+        mem::munmap(a, GUARD + SIZE).unwrap();
+    }
+
     /// The kernel opens a guard only within one allocation, and what stays
     /// armed ends the process when the dispatch reaches it.
     #[test]
     fn a_guard_in_pieces_becomes_one_allocation() {
-        let a = stack_in_pieces();
+        let (start, a) = stack_in_pieces();
         assert!(allocations(a).len() > 2);
         attached(a, move || {
             assert!(armed(a + GUARD));
@@ -1010,29 +1062,16 @@ mod tests {
         mem::mprotect(a, GUARD, rw).unwrap();
         // SAFETY: the mapping, readable and writable now.
         unsafe { core::ptr::write_bytes(a as *mut u8, 1, GUARD + SIZE) };
-        mem::munmap(a + 0x2000, 0x1000).unwrap();
+        mem::munmap(start, a + 0x2000 - start).unwrap();
         // SAFETY: a page that is still mapped.
-        assert_eq!(unsafe { *((a + 0x3000) as *const u8) }, 1);
-        let start = (a + (16 << 10)) - (64 << 10);
-        mem::munmap(start, 8 * (64 << 10)).unwrap();
-        let again = mem::mmap(
-            start,
-            8 * (64 << 10),
-            rw,
-            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
-            -1,
-            0,
-        );
-        // Another test's mapping may be there by now.
-        if let Ok(p) = again {
-            mem::munmap(p, 8 * (64 << 10)).unwrap();
-        }
+        assert_eq!(unsafe { *((a + 0x2000) as *const u8) }, 1);
+        mem::munmap(a + 0x2000, start + PIECES - (a + 0x2000)).unwrap();
     }
 
     /// What the program left in the pages it protects is not lost.
     #[test]
     fn a_guard_in_pieces_keeps_its_contents() {
-        let a = stack_in_pieces();
+        let (start, a) = stack_in_pieces();
         let rw = PROT_READ | PROT_WRITE;
         mem::mprotect(a, GUARD, rw).unwrap();
         // SAFETY: the mapping, readable and writable now.
@@ -1043,8 +1082,7 @@ mod tests {
         // SAFETY: as above.
         let bytes = unsafe { core::slice::from_raw_parts(a as *const u8, GUARD) };
         assert!(bytes.iter().all(|b| *b == 7));
-        let start = (a + (16 << 10)) - (64 << 10);
-        mem::munmap(start, 8 * (64 << 10)).unwrap();
+        mem::munmap(start, PIECES).unwrap();
     }
 
     /// A thread that starts, and one that recovers from an overflow, while
@@ -1067,7 +1105,14 @@ mod tests {
             started.send(()).unwrap();
             // SAFETY: the thread stays on its Windows stack; nothing uses
             // `host_sp`.
-            let b = unsafe { attach((low + SIZE) as u64, low as u64, &host_sp) };
+            let b = unsafe {
+                attach(
+                    (low + SIZE) as u64,
+                    (low + SIZE) as u64,
+                    low as u64,
+                    &host_sp,
+                )
+            };
             attached.send((b, armed(low))).unwrap();
             go_on.recv().unwrap();
             // As after an overflow: the zone is open.
