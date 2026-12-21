@@ -344,6 +344,15 @@ abstract class Base extends Activity {
             case KeyEvent.KEYCODE_R:
                 report("root " + isTaskRoot() + " task " + (getTaskId() > 0));
                 return true;
+            case KeyEvent.KEYCODE_4: {
+                // The home screen, as apps that go there on Back ask for it.
+                Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                report("home resolves " + (home.resolveActivity(getPackageManager()) != null));
+                startActivity(home);
+                report("went home");
+                return true;
+            }
             case KeyEvent.KEYCODE_9: {
                 // Up to the parent the manifest names, as NavUtils does it.
                 Intent up = getParentActivityIntent();

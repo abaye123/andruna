@@ -1,6 +1,7 @@
 package org.andruna.server;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -72,6 +73,32 @@ final class ActivityStarts<A> {
     static boolean allowed(Origin origin, boolean caller, boolean creator, boolean ownTask) {
         return origin == Origin.USER || caller || ownTask
                 || (origin == Origin.PENDING_INTENT && creator);
+    }
+
+    // Intent.ACTION_MAIN, Intent.CATEGORY_HOME and Intent.CATEGORY_DEFAULT.
+    static final String ACTION_MAIN = "android.intent.action.MAIN";
+    static final String CATEGORY_HOME = "android.intent.category.HOME";
+    static final String CATEGORY_DEFAULT = "android.intent.category.DEFAULT";
+
+    /**
+     * Whether a start asks for the device's home screen (ADR 0233):
+     * {@code ACTION_MAIN} in {@code CATEGORY_HOME}, with no category but
+     * {@code CATEGORY_DEFAULT} besides, as a launcher's filter takes it.
+     * {@code other}: the intent has what no launcher takes (data, a type)
+     * or names an app (a component, the package of an installed app, a
+     * selector); such a start is resolved as any other.
+     */
+    static boolean home(String action, Collection<String> categories, boolean other) {
+        if (other || !ACTION_MAIN.equals(action) || categories == null
+                || !categories.contains(CATEGORY_HOME)) {
+            return false;
+        }
+        for (String c : categories) {
+            if (!CATEGORY_HOME.equals(c) && !CATEGORY_DEFAULT.equals(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** One start. */
