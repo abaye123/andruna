@@ -87,6 +87,7 @@ pub mod supervisor;
 mod sys;
 pub mod uninstall;
 pub mod uri;
+pub mod user_folders;
 pub mod wifi;
 pub mod winrt;
 pub mod wm;
@@ -950,6 +951,14 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         ),
     ));
     supervisor.set_app_links(app_links.clone());
+    // Only the installed product writes to the user's own folders (ADR
+    // 0236).
+    if cfg.root.is_none() && cfg.instance == DEFAULT_INSTANCE {
+        supervisor.set_user_folders(user_folders::UserFolders::new(
+            user_folders::Base::Windows,
+            &layout.root.join("system"),
+        ));
+    }
     // Apps' alarms while Andruna is stopped (ADR 0234).
     let alarms = Arc::new(alarms::Alarms::load(&layout.root));
     supervisor.set_alarms(alarms.clone());

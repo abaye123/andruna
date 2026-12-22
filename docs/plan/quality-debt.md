@@ -1205,13 +1205,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process is ranked TOP instead of one step lower; neither is ever ended.
   Proper: the focused window from sysd's `window-state`.
   (ActivityManagerService.processFacts)
-- **Shared storage in the app's own data** - the primary volume is
-  mounted, but each app's `/sdcard` (with the standard directories) is a
-  directory of its own data: other apps, Windows and the media store do
-  not see what it saves, and it is removed with the app. Proper: D-19,
-  shared storage mapped to the user's Downloads, Pictures, Music, Videos
-  and Documents through sysd, indexed for the media store.
-  (andruna-app `framework::prepare`, StorageManagerService, ADR 0146)
+- **Shared storage holds the app's own files only** - its folders are in the
+  user's (ADR 0236), but no permission opens other apps' files yet, and the
+  media store does not list what the user put there. A file the user puts
+  there while the app runs is opened to it at its next start, and only the
+  first 4000 entries are looked at. When Windows has a folder on another
+  volume than Andruna's data, files of earlier versions stay in the app's
+  data (and with them that directory), and a rename between the two fails
+  with `EXDEV`. The manager has no button that opens the folders. Proper: an
+  index over the folders with access by permission; sysd copies what cannot
+  be renamed, with a check before the source goes; the button.
+  (andruna-sysd `user_folders`, MediaStoreProvider)
 - **The media store has only simple queries and no renames** - an app's
   media store items (ADR 0128, amendments of 2026-12-03 and 2026-12-11)
   are kept across restarts, but: `update` does not rename or move an

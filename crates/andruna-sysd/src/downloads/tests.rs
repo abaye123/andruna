@@ -213,7 +213,7 @@ fn fixture(name: &str) -> Fixture {
     let (ntx, shown) = channel();
     let ntx = Mutex::new(ntx);
     let downloads = Downloads::new(
-        Box::new(move |p| shared.join(p).join("sdcard")),
+        Box::new(move |p, path| Ok(Place::new(shared.join(p).join("sdcard"), path))),
         dir.join("cache"),
         Box::new(move |c| {
             let _ = lock(&ntx).send(c);

@@ -254,7 +254,7 @@ fn camera2_lists_previews_and_captures_through_sysd() {
         eprintln!("no camera on this machine: the capture is not tested");
         assert_eq!(find(&seen, "ids="), "ids=;");
         find(&seen, "no camera");
-        image_run(&sup, &log_file, &layout, &root, has_camera);
+        image_run(&sup, &log_file, &root, has_camera);
         return;
     }
     // A PC camera is offered as a back and a front camera, as the legacy
@@ -327,8 +327,11 @@ fn camera2_lists_previews_and_captures_through_sysd() {
     );
     assert!(saved.contains("same=true"), "{saved}");
     assert_eq!(num(saved, "size"), num(still, "jpeg"), "{saved}");
-    let file = andruna_sysd::appcontainer::data_dir(&layout, PACKAGE)
-        .join("sdcard/DCIM/Camera/IMG_camera2.jpg");
+    let file = sup
+        .user_folders()
+        .folder_of(PACKAGE, "DCIM")
+        .unwrap()
+        .join("Camera/IMG_camera2.jpg");
     let bytes = std::fs::read(&file).expect("the picture is in the app's shared storage");
     assert_eq!(bytes.len() as i64, num(still, "jpeg"));
     assert_eq!(bytes[..2], [0xff, 0xd8]);
@@ -343,7 +346,7 @@ fn camera2_lists_previews_and_captures_through_sysd() {
         "the setting is off: an open opens the device"
     );
     let opened = cameras.opened();
-    asked = image_run(&sup, &log_file, &layout, &root, has_camera);
+    asked = image_run(&sup, &log_file, &root, has_camera);
     if real {
         return;
     }
@@ -365,7 +368,11 @@ fn camera2_lists_previews_and_captures_through_sysd() {
     assert!(num(yuv, "yuv") >= 2, "frames arrive: {yuv}");
     assert!(yuv.contains(" size=640x480 "), "{yuv}");
     let still = find(&seen, "still ");
-    let dir = andruna_sysd::appcontainer::data_dir(&layout, PACKAGE).join("sdcard/DCIM/Camera");
+    let dir = sup
+        .user_folders()
+        .folder_of(PACKAGE, "DCIM")
+        .unwrap()
+        .join("Camera");
     let picture = common::camera_image::newest_file_of_size(&dir, num(still, "jpeg") as u64)
         .expect("the picture is in the app's shared storage");
     common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &cameras.picture);
@@ -407,13 +414,7 @@ fn camera2_lists_previews_and_captures_through_sysd() {
 /// test image: the camera "Andruna image" is listed after the PC's cameras
 /// as a back camera, and the app's preview and still capture show the
 /// image.
-fn image_run(
-    sup: &Arc<Supervisor>,
-    log_file: &Path,
-    layout: &Layout,
-    root: &Path,
-    pc: bool,
-) -> Asked {
+fn image_run(sup: &Arc<Supervisor>, log_file: &Path, root: &Path, pc: bool) -> Asked {
     println!("run with an image in place of the camera:");
     std::fs::create_dir_all(root.join("system")).unwrap();
     let settings = root.join("system").join("camera-settings.txt");
@@ -444,7 +445,11 @@ fn image_run(
     assert!(yuv.contains("increasing=true"), "{yuv}");
     let still = find(&seen, "still ");
     assert!(still.contains("soi=true"), "a JPEG picture: {still}");
-    let dir = andruna_sysd::appcontainer::data_dir(layout, PACKAGE).join("sdcard/DCIM/Camera");
+    let dir = sup
+        .user_folders()
+        .folder_of(PACKAGE, "DCIM")
+        .unwrap()
+        .join("Camera");
     let picture = common::camera_image::newest_file_of_size(&dir, num(still, "jpeg") as u64)
         .expect("the picture is in the app's shared storage");
     common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &image);

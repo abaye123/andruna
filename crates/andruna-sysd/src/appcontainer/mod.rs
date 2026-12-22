@@ -398,6 +398,101 @@ impl Expected {
     }
 }
 
+/// Security descriptor of an app's folder in the user's folders (ADR
+/// 0236): as the data directory's, and open to administrators as the
+/// folders around it are.
+pub fn user_folder_sddl(user: &Sid, package: &Sid) -> String {
+    format!(
+        "D:P(A;OICI;FA;;;{u})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{p})S:(ML;OICI;NW;;;LW)",
+        u = user.to_string_sid(),
+        p = package.to_string_sid()
+    )
+}
+
+/// Makes the directory `path`, or secures the one that is there, for the
+/// container `package` ([`user_folder_sddl`]). Fails for a link, and where
+/// the volume does not keep the access.
+pub fn secure_user_folder(path: &Path, package: &Sid) -> Result<(), SandboxError> {
+    let access = |e| SandboxError::Access {
+        path: path.to_path_buf(),
+        source: e,
+    };
+    let want = Expected::new(package)?;
+    let sddl = user_folder_sddl(&want.user, package);
+    let state = win::entry_security(path).map_err(access)?;
+    let made = state.is_none();
+    match state {
+        Some(e) if e.reparse_point => {
+            return Err(access(io::Error::other("a link is in the folder's place")));
+        }
+        Some(_) if !path.is_dir() => {
+            return Err(access(io::Error::other("a file is in the folder's place")));
+        }
+        Some(e) if want.holds_at_root(&e) => return Ok(()),
+        Some(_) => win::set_descriptor(path, &sddl).map_err(access)?,
+        None => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(access)?;
+            }
+            win::create_dir_with(path, &sddl).map_err(access)?;
+        }
+    }
+    let kept = win::entry_security(path)
+        .map_err(access)?
+        .is_some_and(|e| want.holds_at_root(&e));
+    if !kept {
+        if made {
+            let _ = std::fs::remove_dir(path);
+        }
+        return Err(access(io::Error::other(
+            "the volume does not keep the folder's access",
+        )));
+    }
+    Ok(())
+}
+
+/// [`inherit_below`] for a directory the user puts files in: a file moved
+/// there keeps the access it had, which the app is not part of. Looks at
+/// `budget` entries at most, those nearest to `dir` first, and takes them
+/// off it. Only while no process of the app runs, which could put a link in
+/// the way.
+pub fn inherit_some_below(dir: &Path, budget: &mut usize) -> Result<usize, SandboxError> {
+    let access = |path: &Path| {
+        let path = path.to_path_buf();
+        move |e| SandboxError::Access { path, source: e }
+    };
+    let mut changed = 0;
+    let mut dirs = std::collections::VecDeque::from([dir.to_path_buf()]);
+    while let Some(d) = dirs.pop_front() {
+        for entry in std::fs::read_dir(&d).map_err(access(&d))? {
+            if *budget == 0 {
+                return Ok(changed);
+            }
+            *budget -= 1;
+            let entry = entry.map_err(access(&d))?;
+            let path = entry.path();
+            let Some(e) = win::entry_security(&path).map_err(access(&path))? else {
+                continue; // Gone meanwhile.
+            };
+            if e.reparse_point {
+                continue;
+            }
+            let own = |a: &win::Ace| a.flags & INHERITED == 0;
+            if e.protected || e.allowed.is_empty() || e.allowed.iter().any(own) {
+                match win::inherit_from_parent(&path, Some(LOW_LABEL_SDDL)) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    r => r.map_err(access(&path))?,
+                }
+                changed += 1;
+            }
+            if entry.file_type().map_err(access(&path))?.is_dir() {
+                dirs.push_back(path);
+            }
+        }
+    }
+    Ok(changed)
+}
+
 /// What [`prepare_for_start`] changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirsPrepared {

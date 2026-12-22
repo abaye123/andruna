@@ -18,7 +18,6 @@
 use std::fs::File;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -81,7 +80,7 @@ pub struct Broker {
     nfc_readers: Option<Arc<dyn andruna_nfc::pcsc::Readers>>,
     /// Where the NSD service keeps the names it registered.
     nsd_ledger: Option<std::path::PathBuf>,
-    /// A package's shared storage directory, for the media store's files.
+    /// Where the files of a package's shared storage are.
     shared_storage: Option<SharedStorage>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
     uri: Option<Arc<crate::uri::UriHandoff>>,
@@ -104,8 +103,7 @@ pub struct Broker {
     share: Option<Arc<crate::share::Share>>,
 }
 
-/// The directory of a package's shared storage (its `sdcard`).
-pub type SharedStorage = Box<dyn Fn(&str) -> PathBuf + Send + Sync>;
+pub use crate::documents::shared::SharedStorage;
 
 /// Answers a `Location` call for a caller (ADR 0136): (caller, mode,
 /// satellite only, max age ms, timeout ms).
@@ -477,21 +475,25 @@ impl Broker {
                 Err(e) => doc_error(e),
             },
             Call::MediaOpen { caller, path, mode } => match &self.shared_storage {
-                Some(dir) => handle(
-                    documents::shared::open(&dir(&caller.package), &path, &mode).map_err(doc_error),
+                Some(place) => handle(
+                    place(&caller.package, &path)
+                        .and_then(|p| p.open(&mode))
+                        .map_err(doc_error),
                 ),
                 None => Reply::error(ErrorCode::Unsupported, "no shared storage"),
             },
             Call::MediaDelete { caller, path } => match &self.shared_storage {
-                Some(dir) => match documents::shared::delete(&dir(&caller.package), &path) {
+                Some(place) => match place(&caller.package, &path).and_then(|p| p.delete()) {
                     Ok(()) => Reply::Done,
                     Err(e) => doc_error(e),
                 },
                 None => Reply::error(ErrorCode::Unsupported, "no shared storage"),
             },
             Call::StorageMkdirs { caller, path } => match &self.shared_storage {
-                Some(dir) => {
-                    match documents::shared::mkdirs(&dir(&caller.package), &caller.package, &path) {
+                Some(place) => {
+                    match place(&caller.package, &path)
+                        .and_then(|p| documents::shared::mkdirs(&p.root, &caller.package, &p.path))
+                    {
                         Ok(()) => Reply::Done,
                         Err(e) => doc_error(e),
                     }

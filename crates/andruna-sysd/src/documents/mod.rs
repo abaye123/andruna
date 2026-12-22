@@ -39,7 +39,7 @@
 
 pub mod mime;
 pub mod shared;
-mod win;
+pub(crate) mod win;
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};

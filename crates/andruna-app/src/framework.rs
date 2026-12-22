@@ -90,8 +90,8 @@ pub fn data_dirs(package: &str) -> [String; 2] {
 
 /// The primary volume's path in an app process, relative to `/` (the
 /// legacy external storage path the system server reports, mounted,
-/// ADR 0146). It is in the app's own data: what the app keeps there is
-/// its own until the user folders are mapped (D-19).
+/// ADR 0146). It is in the app's own data; sysd mounts the app's folders in
+/// the user's folders over some of its directories (ADR 0236).
 pub const SHARED_STORAGE: &str = "sdcard";
 
 /// Android's standard directories of shared storage

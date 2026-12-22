@@ -271,6 +271,10 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
             .any(|l| l == "locale_check process=he-IL activity=he-IL"),
         "{checked:?}"
     );
+    // The file the app moved to Download is where the user finds it.
+    let downloads = supervisor.user_folders().folder_of(PACKAGE, "Download");
+    let kept = downloads.unwrap().join("andruna-kept.txt");
+    assert_eq!(std::fs::read(&kept).unwrap(), b"kept");
     supervisor.shutdown();
     drop(inputd);
     drop(sm);
@@ -599,9 +603,13 @@ fn with_inputd(r: &[String]) {
         "storage_stats sane=true own=IOException",
         // UserHandle.getCacheAppGid: 10000 above the app's uid.
         "kernel_files mem=true cpu=true stat=EACCES inode=8 cache_group=10000",
-        // Shared storage is mounted with Android's standard directories,
-        // in the app's own data (ADR 0146).
-        "shared_storage state=mounted download=true wrote=true",
+        // Shared storage is mounted with Android's standard directories
+        // (ADR 0146), Download in the app's folder in the user's (ADR
+        // 0236).
+        concat!(
+            "shared_storage state=mounted download=true wrote=true moved=true names=true",
+            " listed=true path=/sdcard/Download/andruna-kept.txt"
+        ),
         // The app requests MANAGE_EXTERNAL_STORAGE, a signature permission
         // it does not hold; the app op is MODE_DEFAULT until the user
         // allows it: no access (ADR 0146).

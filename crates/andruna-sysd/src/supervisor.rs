@@ -140,6 +140,8 @@ pub struct Supervisor {
     uri_handoff: Arc<crate::uri::UriHandoff>,
     /// The links Windows hands to apps (ADR 0199), set by sysd's start.
     app_links: std::sync::OnceLock<Arc<crate::links::AppLinks>>,
+    /// The apps' folders in the user's folders (ADR 0236).
+    user_folders: std::sync::OnceLock<crate::user_folders::UserFolders>,
     /// Apps' alarms while Andruna is stopped (ADR 0234).
     alarms: std::sync::OnceLock<Arc<crate::alarms::Alarms>>,
     /// Installs and uninstalls apps ask for (ADR 0211).
@@ -381,6 +383,7 @@ impl Supervisor {
             clipboard_wired: Once::new(),
             uri_handoff: Arc::new(crate::uri::UriHandoff::default()),
             app_links: std::sync::OnceLock::new(),
+            user_folders: std::sync::OnceLock::new(),
             alarms: std::sync::OnceLock::new(),
             app_installs: std::sync::OnceLock::new(),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
@@ -1658,6 +1661,54 @@ impl Supervisor {
         let _ = self.app_links.set(links);
     }
 
+    /// Where the apps' folders for shared storage are; at sysd's start.
+    pub fn set_user_folders(&self, folders: crate::user_folders::UserFolders) {
+        let _ = self.user_folders.set(folders);
+    }
+
+    /// Below sysd's root unless [`Supervisor::set_user_folders`] was called.
+    pub fn user_folders(&self) -> &crate::user_folders::UserFolders {
+        self.user_folders.get_or_init(|| {
+            crate::user_folders::UserFolders::new(
+                crate::user_folders::Base::Below(self.layout.root.join("user-folders")),
+                &self.layout.root.join("system"),
+            )
+        })
+    }
+
+    /// Runs `f` with what the user's folders need to know of `pkg`.
+    fn with_folder_app<R>(
+        &self,
+        pkg: &InstalledPackage,
+        f: impl FnOnce(&crate::user_folders::App) -> R,
+    ) -> Result<R, crate::appcontainer::SandboxError> {
+        let sb = crate::appcontainer::sandbox(&pkg.name, &pkg.salt)?;
+        let label = self.store.presentation(pkg).label;
+        Ok(f(&crate::user_folders::App {
+            package: &pkg.name,
+            label: label.as_deref().unwrap_or(&pkg.name),
+            sid: &sb.sid,
+            signers: self.store.signers(&pkg.name),
+            rotated_from: &|signers| self.store.rotated_from(&pkg.name, signers),
+            data: crate::appcontainer::data_dir(&self.layout, &pkg.name),
+        }))
+    }
+
+    /// Where `path` of the shared storage of `package` is.
+    fn shared_place(
+        &self,
+        package: &str,
+        path: &str,
+    ) -> Result<crate::documents::shared::Place, crate::documents::DocError> {
+        use crate::documents::DocError;
+        let pkg = self
+            .store
+            .get_installed(package)?
+            .ok_or(DocError::NotFound)?;
+        self.with_folder_app(&pkg, |app| self.user_folders().place(app, path))
+            .map_err(|e| DocError::Io(std::io::Error::other(e.to_string())))?
+    }
+
     pub fn app_links(&self) -> Option<Arc<crate::links::AppLinks>> {
         self.app_links.get().cloned()
     }
@@ -2063,18 +2114,24 @@ impl Supervisor {
         })
     }
 
+    /// [`Supervisor::shared_place`] for the services that open its files.
+    fn shared_storage(self: &Arc<Self>) -> crate::documents::shared::SharedStorage {
+        let me = Arc::downgrade(self);
+        Box::new(move |package, path| {
+            me.upgrade()
+                .ok_or(crate::documents::DocError::NotFound)?
+                .shared_place(package, path)
+        })
+    }
+
     /// The downloads of the `downloads` provider (ADR 0220): into the
     /// apps' shared storage or the provider's cache in sysd's data, with
     /// their notifications through the system server's presenter.
     pub fn downloads(self: &Arc<Self>) -> &Arc<crate::downloads::Downloads> {
         self.downloads.get_or_init(|| {
-            let layout = self.layout.clone();
             let me = Arc::downgrade(self);
             crate::downloads::Downloads::new(
-                Box::new(move |package| {
-                    crate::appcontainer::data_dir(&layout, package)
-                        .join(crate::documents::shared::DIR)
-                }),
+                self.shared_storage(),
                 self.layout.root.join("system").join("downloads"),
                 Box::new(move |change| {
                     if let Some(server) = me.upgrade().and_then(|s| s.system_server()) {
@@ -2144,13 +2201,7 @@ impl Supervisor {
                         .join("system")
                         .join("nsd-registrations.txt"),
                 )
-                .with_shared_storage({
-                    let layout = self.layout.clone();
-                    Box::new(move |package| {
-                        crate::appcontainer::data_dir(&layout, package)
-                            .join(crate::documents::shared::DIR)
-                    })
-                })
+                .with_shared_storage(self.shared_storage())
                 .with_permissions(Box::new(move |package, asked| {
                     me.upgrade()
                         .map(|s| s.request_permissions(package, asked))
@@ -3173,6 +3224,16 @@ impl Supervisor {
             .and_then(|_| server.announce_signers(&pkg.name, &self.store.signers(&pkg.name)))
             .and_then(|_| server.launch(seq, &pkg.name, uid, activity, background))
             .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;
+        // Its shared storage in the user's folders (ADR 0236), for as long
+        // as the process runs.
+        let (folders, in_use) =
+            match self.with_folder_app(pkg, |app| self.user_folders().prepare(app)) {
+                Ok((m, hold)) => (m, Some(hold)),
+                Err(e) => {
+                    warn!("user_folders_unavailable", package = pkg.name, error = e);
+                    (Vec::new(), None)
+                }
+            };
         let fs = FrameworkStart {
             binder: &fw.binder,
             uid,
@@ -3182,6 +3243,14 @@ impl Supervisor {
                 host: code.display().to_string(),
             })
             .chain(self.microg_code(&pkg.name))
+            .chain(
+                folders
+                    .into_iter()
+                    .map(|(guest, host)| andruna_ipc::host::Mount {
+                        guest,
+                        host: host.display().to_string(),
+                    }),
+            )
             .chain(self.cacerts().into_iter().flat_map(|(system, user)| {
                 [
                     andruna_ipc::host::Mount {
@@ -3207,7 +3276,8 @@ impl Supervisor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(pkg.name.clone());
-        let r = self.start_host_locked(pkg, activity, Some(fs), None, background);
+        let closed: Box<dyn FnOnce() + Send> = Box::new(move || drop(in_use));
+        let r = self.start_host_locked(pkg, activity, Some(fs), Some(closed), background);
         match &r {
             Err(_) => {
                 self.framework_apps

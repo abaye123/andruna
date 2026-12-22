@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 use andruna_ipc::broker::{Caller, DownloadArea, DownloadEvent, DownloadRequest, ErrorCode, Reply};
 use andruna_ipc::{Notification, Progress};
 
+use crate::documents::shared::Place;
 use crate::documents::{self, DocError};
 use crate::l10n::{Lang, text};
 use crate::notifications::{Change, Posted};
@@ -95,8 +96,7 @@ const MAX_URL: usize = 8 * 1024;
 /// The most headers a request may carry.
 const MAX_HEADERS: usize = 64;
 
-/// A package's shared storage directory (its `/sdcard`).
-pub type SharedStorage = Box<dyn Fn(&str) -> PathBuf + Send + Sync>;
+pub use crate::documents::shared::SharedStorage;
 /// Where events go: the system server's broker channel.
 pub type Sink = Arc<dyn Fn(DownloadEvent) + Send + Sync>;
 /// Shows and removes notifications (the system server's presenter).
@@ -482,10 +482,10 @@ impl Downloads {
         *lock(&self.sink) = sink;
     }
 
-    fn root(&self, package: &str, area: DownloadArea) -> PathBuf {
+    fn place(&self, package: &str, area: DownloadArea, path: &str) -> Result<Place, DocError> {
         match area {
-            DownloadArea::Shared => (self.shared)(package),
-            DownloadArea::Cache => self.cache.join(package),
+            DownloadArea::Shared => (self.shared)(package, path),
+            DownloadArea::Cache => Ok(Place::new(self.cache.join(package), path)),
         }
     }
 
@@ -594,7 +594,9 @@ impl Downloads {
         if !Self::path_ok(&caller.package, area, path) {
             return Err(Reply::error(ErrorCode::Invalid, "not a download's file"));
         }
-        documents::shared::open(&self.root(&caller.package, area), path, mode).map_err(doc_reply)
+        self.place(&caller.package, area, path)
+            .and_then(|p| p.open(mode))
+            .map_err(doc_reply)
     }
 
     /// Deletes a downloaded file of the caller.
@@ -602,7 +604,10 @@ impl Downloads {
         if !Self::path_ok(&caller.package, area, path) {
             return Reply::error(ErrorCode::Invalid, "not a download's file");
         }
-        match documents::shared::delete(&self.root(&caller.package, area), path) {
+        match self
+            .place(&caller.package, area, path)
+            .and_then(|p| p.delete())
+        {
             Ok(()) => Reply::Done,
             Err(e) => doc_reply(e),
         }
@@ -766,22 +771,21 @@ impl Downloads {
         };
         self.tell(job, &end);
         self.show(job, &end);
-        let root = self.root(&job.caller.package, job.request.area);
-        let mut written: Option<String> = None;
-        let status = self.fetch(job, &root, &mut end, &mut written);
+        let mut written: Option<Place> = None;
+        let status = self.fetch(job, &mut end, &mut written);
         end.status = status;
         if status != status::SUCCESS {
             if let Some(p) = written.take()
-                && let Err(e) = documents::shared::delete(&root, &p)
+                && let Err(e) = p.delete()
             {
-                warn!("download_cleanup_failed", path = p, error = e);
+                warn!("download_cleanup_failed", path = p.path, error = e);
             }
             end.path.clear();
         }
         end
     }
 
-    fn fetch(&self, job: &Job, root: &Path, end: &mut End, written: &mut Option<String>) -> u16 {
+    fn fetch(&self, job: &Job, end: &mut End, written: &mut Option<Place>) -> u16 {
         let Some(mut url) = Url::parse(&job.request.url) else {
             return status::UNHANDLED_HTTP_CODE;
         };
@@ -834,11 +838,20 @@ impl Downloads {
                 &end.mime,
             ),
         };
+        let mut place = match self.place(&job.caller.package, job.request.area, &wanted) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!("download_place_failed", path = wanted, error = e);
+                return status::FILE_ERROR;
+            }
+        };
+        let root = place.root.clone();
+        let root = root.as_path();
         if std::fs::create_dir_all(root).is_err() {
             return status::FILE_ERROR;
         }
         let Some(path) = (0..1000)
-            .map(|n| numbered(&wanted, n))
+            .map(|n| numbered(&place.path, n))
             .find(|p| !root.join(p).exists())
         else {
             return status::FILE_ERROR;
@@ -850,14 +863,16 @@ impl Downloads {
         {
             return status::INSUFFICIENT_SPACE;
         }
-        let mut file = match documents::shared::open(root, &path, "w") {
+        place.path = path;
+        let path = format!("{}{}", place.prefix, place.path);
+        let mut file = match place.open("w") {
             Ok((f, _)) => f,
             Err(e) => {
                 warn!("download_file_failed", path = path, error = e);
                 return status::FILE_ERROR;
             }
         };
-        *written = Some(path.clone());
+        *written = Some(place);
         end.path = path;
         self.tell(job, end);
         self.show(job, end);

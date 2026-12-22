@@ -1,6 +1,6 @@
 # 0146 - Shared storage in each app's own data
 
-**Status:** proposed, 2026-12-03
+**Status:** proposed, 2026-12-03; where the files are is replaced by ADR 0236
 
 ## Context
 On Android, the primary shared storage volume ("Internal shared storage",
