@@ -7,7 +7,8 @@
 //! `tests/tasks-app/tasks.apk` (`org.andruna.tasks`): a splash that starts
 //! the home screen and finishes, a detail screen with a result, a login
 //! screen in the middle of the stack that finishes, a detail screen whose
-//! Up goes to the home screen (`parentActivityName`), and a started service.
+//! Up goes to the home screen (`parentActivityName`), a started service,
+//! and the device's home screen, which moves the task to the back (ADR 0233).
 //! The app reports its callbacks ("tasks: home#2 resume"), which sysd logs.
 //!
 //! And stage 2, the states that follow the window: stopped when it is
@@ -653,6 +654,18 @@ fn back_and_finish(owner: &str) {
     t.restore(w);
     t.key(w, keycode::BACK);
     assert_eq!(t.back_in("home"), home);
+
+    // The home screen, which apps that go there on Back ask for (ADR
+    // 0233): Windows' desktop, so the task goes to the back and stops, and
+    // the app goes on. No activity resolves for it.
+    t.key(w, keycode::NUM_4);
+    t.wait("home", "home resolves false");
+    t.wait("home", "went home");
+    assert!(t.minimized(w, true), "the home screen minimizes the window");
+    assert_eq!(t.wait("home", "stop"), home);
+    t.restore(w);
+    assert_eq!(t.wait("home", "restart"), home);
+    assert_eq!(t.wait("home", "resume"), home);
 
     // Back at the launcher's root: the window is minimized, the activity
     // stays, and a restore shows the same one.

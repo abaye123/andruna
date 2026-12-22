@@ -158,6 +158,7 @@ public final class ActivityStartsTest {
         documents();
         finishingCallers();
         background();
+        home();
         if (sFailures > 0) {
             System.out.println(sFailures + " failures");
             System.exit(1);
@@ -362,5 +363,30 @@ public final class ActivityStartsTest {
     private static void allowed(Origin origin, boolean caller, boolean creator, boolean ownTask,
             boolean want, String what) {
         same("" + ActivityStarts.allowed(origin, caller, creator, ownTask), "" + want, what);
+    }
+
+    /** The home screen (ADR 0233): what a launcher's filter takes, and nothing else. */
+    private static void home() {
+        String main = ActivityStarts.ACTION_MAIN;
+        String home = ActivityStarts.CATEGORY_HOME;
+        String def = ActivityStarts.CATEGORY_DEFAULT;
+        home(main, List.of(home), false, true, "MAIN in HOME, as apps go home on Back");
+        home(main, List.of(home, def), false, true, "with DEFAULT, which startActivity adds");
+        home(main, List.of(def, home), false, true, "in any order");
+        home(main, List.of(home), true, false, "data, a type or a named app");
+        home(main, List.of(home, "android.intent.category.BROWSABLE"), false, false,
+                "a category no launcher has");
+        home(main, List.of(def), false, false, "MAIN without HOME");
+        home(main, List.of("android.intent.category.LAUNCHER"), false, false,
+                "an app's own launcher activity");
+        home(main, List.of(), false, false, "no categories");
+        home(main, null, false, false, "no categories at all");
+        home("android.intent.action.VIEW", List.of(home), false, false, "another action");
+        home(null, List.of(home), false, false, "no action");
+    }
+
+    private static void home(String action, List<String> categories, boolean other, boolean want,
+            String what) {
+        same("" + ActivityStarts.home(action, categories, other), "" + want, "home: " + what);
     }
 }

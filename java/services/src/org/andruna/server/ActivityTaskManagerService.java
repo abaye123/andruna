@@ -95,8 +95,10 @@ import java.util.function.Supplier;
  *
  * <p>Some intents something of the system answers: the Storage Access
  * Framework's pickers ({@link Pickers}), requests for permissions, the
- * credential confirmation, and URIs no app handles, which go to Windows'
- * handler ({@link UriHandoff}, ADR 0160). One that several other apps
+ * credential confirmation, URIs no app handles, which go to Windows'
+ * handler ({@link UriHandoff}, ADR 0160), and the home screen, which is
+ * Windows' desktop: the caller's task goes to the back (ADR 0233). One that
+ * several other apps
  * handle is not started yet (there is no chooser): the caller gets
  * {@code START_INTENT_NOT_RESOLVED} (ActivityNotFoundException) and the
  * call is counted. Other methods: Android's unsupported path.
@@ -706,6 +708,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     && InstallRequests.kind(last.intent, last.type) != InstallRules.NONE) {
                 return startInstallRequest(last);
             }
+            if (all.size() == 1 && home(last)) {
+                return toHome(last);
+            }
             for (Start s : all) {
                 int r = s.info != null || s.handler != null ? ActivityManager.START_SUCCESS
                         : resolve(s);
@@ -1244,6 +1249,47 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             reconcile(source);
         }, Lifecycle.Handoff.LIMIT_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Whether {@code s} asks for the home screen (ADR 0233) as the system's
+     * is asked for: by action and category, without a component, a selector
+     * or the package of an installed app.
+     */
+    private boolean home(Start s) {
+        Intent i = s.intent;
+        if (i == null) {
+            return false;
+        }
+        String pkg = i.getPackage();
+        boolean other = i.getComponent() != null || i.getSelector() != null
+                || i.getData() != null || i.getType() != null || s.type != null
+                || (pkg != null && mPackages != null && mPackages.uid(pkg) >= 0);
+        return ActivityStarts.home(i.getAction(), i.getCategories(), other);
+    }
+
+    /**
+     * Goes to the home screen (ADR 0233). The PC's is Windows' desktop: the
+     * task of the app whose start it is moves to the back, as the launcher's
+     * task covers it on a device. sysd minimizes its window, and the
+     * window's state stops its activities. A result is RESULT_CANCELED at
+     * once, as for a start into another task.
+     */
+    private int toHome(Start s) {
+        cancelResult(s);
+        if (!allowed(s)) {
+            Slog.w(TAG, "startActivity home from " + s.packageName + " in the background:"
+                    + " not started");
+            return ActivityManager.START_ABORTED;
+        }
+        ActivityRecord r = s.source != null && s.source.uid == s.uid ? s.source : topOf(s.uid);
+        if (r == null) {
+            Slog.i(TAG, "startActivity home from " + s.packageName + ": it has no task to move");
+            return ActivityManager.START_SUCCESS;
+        }
+        Slog.i(TAG, "startActivity home from " + s.packageName + ": Windows' desktop");
+        toBack(r);
+        return ActivityManager.START_SUCCESS;
     }
 
     /** The result {@code s} asked for, if any, is canceled: nothing gives one. */
