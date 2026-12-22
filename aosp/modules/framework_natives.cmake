@@ -271,7 +271,7 @@ target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper
   android_os_flags_lib android_content_res_flags_lib android_core_jni_flags_lib
   libsqlite)
 # android_text_AndroidCharacter.cpp; libandroid_runtime.so links libicuuc.so.
-target_link_libraries(libandroid_runtime_jni PRIVATE libicuuc_headers)
+target_link_libraries(libandroid_runtime_jni PRIVATE libicuuc_headers icu4c_defaults)
 # Headers AOSP's older libc++ included transitively (as the binder stage).
 target_compile_options(libandroid_runtime_jni PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")
