@@ -1470,6 +1470,16 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             })),
             &mut token,
         )?;
+        // The document changes here, before any script of the new one runs;
+        // a navigation that is refused or becomes a download never gets
+        // here, and the old document stays.
+        wv.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                emit("document", json!({"id": id}));
+                Ok(())
+            })),
+            &mut token,
+        )?;
         wv.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |s, a| {
                 if let (Some(s), Some(a)) = (s, a) {

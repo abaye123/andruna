@@ -51,7 +51,9 @@ behavior an app sees where the two differ.
   preferences) answers at once; otherwise the app's
   `WebChromeClient.onGeolocationPermissionsShowPrompt` decides, and
   without a client that overrides it the page gets `PERMISSION_DENIED`
-  ("User denied Geolocation"). A grant lasts for the document. The
+  ("User denied Geolocation"). A grant lasts for the document: it ends
+  when WebView2 announces the next one (`ContentLoading`), in order with the
+  pages' calls, not when a navigation starts. The
   positions come from the app's own `LocationManager` (fused provider,
   high accuracy when asked), so the app's location permission, approximate
   location, a location chosen for the app and the location indicator

@@ -1505,6 +1505,11 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         }
     }
 
+    /** A new document is in the view (JavaBridge thread). */
+    void documentChanged() {
+        mGeolocation.documentChanged();
+    }
+
     void onEvent(JSONObject e) {
         if (mDestroyed) return;
         String url = e.optString("url", null);
@@ -1515,7 +1520,6 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
                 }
                 break;
             case "pageStarted":
-                mGeolocation.documentChanged();
                 mUrl = url;
                 mProgress = 10;
                 mClient.onPageStarted(mWebView, url, null);

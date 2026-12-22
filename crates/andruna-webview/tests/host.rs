@@ -40,6 +40,8 @@ struct Driver {
     calls: Vec<(String, String, String)>,
     /// The provider's geolocation calls: the origin the host gave and the arguments.
     geo: Vec<(String, Value)>,
+    /// The documents and the pages' geolocation calls, in order.
+    order: Vec<&'static str>,
     /// What the app answers a page's geolocation permission request.
     geo_allow: bool,
 }
@@ -76,6 +78,7 @@ impl Driver {
                         "/android_asset/style.css" => {
                             (200, "text/css", b"h1 { color: rgb(1, 2, 3); }")
                         }
+                        "/android_asset/file.bin" => (200, "application/octet-stream", b"file"),
                         _ => (404, "text/plain", b""),
                     };
                     self.resources.push(path);
@@ -85,6 +88,7 @@ impl Driver {
                 }
                 "jsCall" if e["object"] == "__andruna" && e["method"] == "geolocation" => {
                     // As the Java side's Geolocation answers.
+                    self.order.push("geolocation");
                     let a: Value = serde_json::from_str(e["args"].as_str().unwrap()).unwrap();
                     self.geo
                         .push((e["origin"].as_str().unwrap_or("").into(), a.clone()));
@@ -132,6 +136,7 @@ impl Driver {
                         Vec::new(),
                     );
                 }
+                "document" => self.order.push("document"),
                 _ => {}
             }
             if f(&e) {
@@ -161,6 +166,7 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
         resources: Vec::new(),
         calls: Vec::new(),
         geo: Vec::new(),
+        order: Vec::new(),
         geo_allow: true,
     };
     let settings = Settings {
@@ -348,6 +354,32 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
         "high accuracy reaches the app: {:?}",
         d.geo
     );
+
+    // A page that asks as it loads: its document is announced before its
+    // request, so what ends with the old document does not end the request.
+    d.geo_allow = true;
+    d.order.clear();
+    d.send(
+        r#"{"op":"loadData","id":1,"baseUrl":"https://example.invalid/geo/","mime":"text/html"}"#,
+        b"<script>navigator.geolocation.getCurrentPosition(function () { console.log('geo at load'); });</script>",
+    );
+    d.wait("a position at load", |e| {
+        e["ev"] == "console" && e["message"] == "geo at load"
+    });
+    assert_eq!(d.order, ["document", "geolocation", "geolocation"]);
+    d.wait("the page that asks at load finished", |e| {
+        e["ev"] == "pageFinished" && e["url"] == "https://example.invalid/geo/"
+    });
+    // A navigation that becomes a download leaves the document.
+    d.send(
+        r#"{"op":"load","id":1,"url":"file:///android_asset/file.bin"}"#,
+        b"",
+    );
+    d.wait("a download", |e| e["ev"] == "download");
+    d.wait("the end of the download's navigation", |e| {
+        e["ev"] == "pageFinished" && e["url"] == "https://example.invalid/geo/"
+    });
+    assert_eq!(d.order.len(), 3, "{:?}", d.order);
 
     // Cookies.
     steps();
