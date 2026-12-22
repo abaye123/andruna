@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PermissionGroupInfo;
 import android.content.pm.PermissionInfo;
 import android.content.pm.ResolveInfo;
+import android.text.AndroidCharacter;
 import android.text.TextUtils;
 
 import dalvik.system.PathClassLoader;
@@ -81,6 +82,14 @@ public class MainActivity extends Activity {
             StorageManager sm = getSystemService(StorageManager.class);
             long q = sm.getCacheQuotaBytes(sm.getUuidForPath(getCacheDir()));
             report("quota " + q);
+        });
+
+        // ICU's character data through the framework (issue 154).
+        step("characters", () -> {
+            byte[] dirs = new byte[2];
+            AndroidCharacter.getDirectionalities(new char[] {'a', '\u05d0'}, dirs, 2);
+            report("characters mirror " + AndroidCharacter.getMirror('(')
+                    + AndroidCharacter.getMirror('a') + " directions " + dirs[0] + " " + dirs[1]);
         });
 
         // A network callback, as image loaders and players register.

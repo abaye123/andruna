@@ -198,6 +198,8 @@ fn media_apps_get_what_they_ask_at_start() {
         // RenderScript's blur on the CPU reference driver; BLAS is not
         // built (ADR 0222).
         "renderscript blur true blas unavailable",
+        // ICU's character data (issue 154): Alef is right to left (1).
+        "characters mirror )a directions 0 1",
         // Permission metadata from framework-res and the app's manifest.
         "permission camera android label true description true dangerous true group android.permission-group.UNDEFINED",
         "permission group android label true icon true all true own true",

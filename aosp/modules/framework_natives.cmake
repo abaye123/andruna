@@ -77,6 +77,9 @@ set(ANDRUNA_FRAMEWORK_JNI
   "android_util_AssetManager.cpp"         register_android_content_AssetManager
   "android_util_StringBlock.cpp"          register_android_content_StringBlock
   "android_util_XmlBlock.cpp"             register_android_content_XmlBlock
+  # android.text.AndroidCharacter (mirrored characters, directionality,
+  # East Asian widths) on ICU.
+  "android_text_AndroidCharacter.cpp"     register_android_text_AndroidCharacter
   "android_content_res_ApkAssets.cpp"     register_android_content_res_ApkAssets
   "android_content_res_ResourceTimer.cpp" register_android_content_res_ResourceTimer
   "android_os_SystemProperties.cpp"       register_android_os_SystemProperties
@@ -267,6 +270,8 @@ target_link_libraries(libandroid_runtime_jni PUBLIC aosp_android libnativehelper
   libmeminfo_framework libprocessgroup_unavailable
   android_os_flags_lib android_content_res_flags_lib android_core_jni_flags_lib
   libsqlite)
+# android_text_AndroidCharacter.cpp; libandroid_runtime.so links libicuuc.so.
+target_link_libraries(libandroid_runtime_jni PRIVATE libicuuc_headers)
 # Headers AOSP's older libc++ included transitively (as the binder stage).
 target_compile_options(libandroid_runtime_jni PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include andruna/libcxx_compat.h>")
