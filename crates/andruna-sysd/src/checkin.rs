@@ -295,7 +295,7 @@ mod tests {
         let id = DeviceIdentity::new("Contoso Ltd.", "Workstation 7");
         let req = Request {
             identity: &id,
-            gms_version: 252432036,
+            gms_version: 252432038,
             locale: "en_US".into(),
             time_zone: "Europe/Berlin".into(),
             now_ms: 1_800_000_000_000,
@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(text(&build, BUILD_DEVICE), "andruna");
         assert_eq!(text(&build, BUILD_FINGERPRINT), id.fingerprint);
         assert_eq!(find(&build, BUILD_SDK), Value::Varint(37));
-        assert_eq!(find(&build, BUILD_GMS_VERSION), Value::Varint(252432036));
+        assert_eq!(find(&build, BUILD_GMS_VERSION), Value::Varint(252432038));
         // A first check-in: no Android ID and no token are sent.
         assert!(
             fields(&wire)

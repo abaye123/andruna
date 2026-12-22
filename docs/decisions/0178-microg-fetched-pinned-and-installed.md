@@ -14,8 +14,9 @@ installer must carry exactly the files microG published.
   release (version, release address), microG's signing certificate
   (SHA-256 of the DER certificate) and, for each package, the file name,
   version code, size and SHA-256 as the release publishes them. Pinned:
-  release 0.3.18.252432, GmsCore `com.google.android.gms` 252432036 and
-  the Companion `com.android.vending` 84022636 (the Companion answers
+  release 0.3.19.252432 (security fixes; first 0.3.18.252432), GmsCore
+  `com.google.android.gms` 252432038 and
+  the Companion `com.android.vending` 85222538 (the Companion answers
   Play licence checks), the builds without the `-hw` suffix. microG's
   certificate is `C=DE, O=NOGAPPS Project`, SHA-256
   `9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165`.

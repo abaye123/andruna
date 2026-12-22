@@ -400,7 +400,7 @@ fn framework_fused_location_parcels() {
     let microg = std::env::var_os("ANDRUNA_MICROG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| repo().join("out/microg"))
-        .join("com.google.android.gms-252432036.apk");
+        .join("com.google.android.gms-252432038.apk");
     if !dex.is_file() || !microg.is_file() {
         assert!(
             std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_none(),
