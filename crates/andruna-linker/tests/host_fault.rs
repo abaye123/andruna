@@ -85,6 +85,69 @@ fn stray_fault_child() {
     println!("not reached: {v}");
 }
 
+#[cfg(target_arch = "x86_64")]
+const THROUGH_CHILD: &str = "ANDRUNA_TEST_FAULT_THROUGH_GUEST_CHILD";
+
+/// Host code called from code without a Windows unwind table, as guest code
+/// may be: `sub rsp, 0x28; call rcx; add rsp, 0x28; ret`.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn fault_through_guest_child() {
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
+    };
+    extern "C" fn faults() {
+        let p = std::hint::black_box(0x20usize) as *const u64;
+        // SAFETY: none; the read faults on purpose.
+        println!("not reached: {}", unsafe { p.read_volatile() });
+    }
+    if std::env::var_os(THROUGH_CHILD).is_none() {
+        return;
+    }
+    andruna_linker::debug::install_handler();
+    const CODE: [u8; 11] = [
+        0x48, 0x83, 0xec, 0x28, 0xff, 0xd1, 0x48, 0x83, 0xc4, 0x28, 0xc3,
+    ];
+    // SAFETY: a fresh private page, written before it runs, that calls the
+    // function it is given with an aligned stack and its shadow space.
+    unsafe {
+        let p = VirtualAlloc(None, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        assert!(!p.is_null());
+        std::ptr::copy_nonoverlapping(CODE.as_ptr(), p.cast::<u8>(), CODE.len());
+        let f: extern "C" fn(extern "C" fn()) = std::mem::transmute(p);
+        std::hint::black_box(f)(faults);
+    }
+    println!("not reached");
+}
+
+/// Issues 143 and 149: a fault in host code with guest frames above it never
+/// reached the last-chance filter, as Windows cannot unwind through them,
+/// and the process ended seconds later with 0xC0000005 and no report.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_host_fault_below_code_without_unwind_tables_is_reported() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["fault_through_guest_child", "--exact", "--nocapture"])
+        .env(THROUGH_CHILD, "1")
+        .env_remove("ANDRUNA_NO_CRASH_REPORT")
+        .env_remove("ANDRUNA_TRACE")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("not reached"));
+    assert_eq!(
+        out.status.code().map(|c| c as u32),
+        Some(andruna_lx::signal::signal_exit_code(
+            andruna_lx::linux::signal::SIGSEGV
+        )),
+        "{err}"
+    );
+    assert_eq!(err.matches("host fault 0xc0000005").count(), 1, "{err}");
+    assert!(err.contains("read from address 0x20"), "{err}");
+    assert!(err.contains(" host host_fault-"), "{err}");
+    assert!(err.contains("process terminated by signal 11"), "{err}");
+}
+
 /// Issue 94: a SIGSEGV at an instruction in no loaded object ended the
 /// app with no word of where. It is reported with the address it read and
 /// the caller.

@@ -364,6 +364,12 @@ void xlt_stack_overflow_unhandled(void) {
     endless(0);
 }
 
+/* Never returns: a bad read without a handler. */
+void xlt_fault_unhandled(void) {
+    signal(SIGSEGV, SIG_DFL);
+    printf("not reached: %d\n", *(volatile int*)0x10);
+}
+
 /* ---- faults inside a host function, caught by the library's handler ---- */
 
 static volatile int host_faults;

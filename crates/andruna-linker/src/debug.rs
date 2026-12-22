@@ -378,6 +378,15 @@ unsafe fn handle(info: *mut EXCEPTION_POINTERS) -> i32 {
     }
     crate::profile::exception(crate::profile::Exception::Other);
     // SAFETY: the system's records, as above.
+    let (rec, ctx) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
+    if let Some(sig) = fault_signal(code)
+        && !stack::windows_finds_handler(stack::Regs::of(ctx))
+    {
+        // A fault in host code called from guest code: Windows would not
+        // get past the guest frames to the last-chance filter.
+        end_by_host_fault(sig, rec, ctx);
+    }
+    // SAFETY: the system's records, as above.
     unsafe { crash_report(info) };
     EXCEPTION_CONTINUE_SEARCH
 }
@@ -1070,18 +1079,35 @@ fn host_abort_report() {
 /// `ANDRUNA_TRACE`) and the process ends as Linux would end it: by the
 /// signal of the fault.
 unsafe extern "system" fn last_chance(info: *const EXCEPTION_POINTERS) -> i32 {
-    use andruna_lx::linux::signal::{SIGFPE, SIGILL, SIGSEGV};
     if info.is_null() {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     // SAFETY: the system passes valid records for the filter's duration.
     let (rec, ctx) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
-    let sig = match rec.ExceptionCode.0 as u32 {
-        0xC000_0005 | 0xC000_00FD => SIGSEGV,
-        0xC000_001D | 0xC000_0096 => SIGILL,
-        0xC000_0094 => SIGFPE,
-        _ => return EXCEPTION_CONTINUE_SEARCH,
-    };
+    match fault_signal(rec.ExceptionCode.0 as u32) {
+        Some(sig) => end_by_host_fault(sig, rec, ctx),
+        None => EXCEPTION_CONTINUE_SEARCH,
+    }
+}
+
+/// The signal Linux sends for the fault Windows reports with `code`.
+fn fault_signal(code: u32) -> Option<i32> {
+    use andruna_lx::linux::signal::{SIGFPE, SIGILL, SIGSEGV};
+    match code {
+        0xC000_0005 | 0xC000_00FD => Some(SIGSEGV),
+        0xC000_001D | 0xC000_0096 => Some(SIGILL),
+        0xC000_0094 => Some(SIGFPE),
+        _ => None,
+    }
+}
+
+/// Reports a fault in host code that nothing handles and ends the process
+/// by its signal.
+fn end_by_host_fault(
+    sig: i32,
+    rec: &windows::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+    ctx: &windows::Win32::System::Diagnostics::Debug::CONTEXT,
+) -> ! {
     if std::env::var_os("ANDRUNA_NO_CRASH_REPORT").is_none() {
         host_fault_report(rec, ctx);
     }

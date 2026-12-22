@@ -317,13 +317,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   is armed again. Proper: arm the guard of the stack a thread is found on
   at its system calls, and a larger guard where the processor has AMX.
   (crates/andruna-lx/src/stack.rs, ADR 0232)
-- **Unhandled faults of translated arm64 code end with a Windows status** -
-  the fault is reported and repeated in host code, which lx leaves to
-  Windows, so the exit code is `STATUS_ACCESS_VIOLATION` and not that of
-  `SIGSEGV`. Only a stack overflow ends by the signal. Proper: end every
-  such fault through `SignalHost::terminate`.
-  (crates/andruna-xlate/src/signal.rs, ADR 0232)
-
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path
   (`aosp/framework/api_check.py`), except the classes listed in
