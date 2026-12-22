@@ -160,13 +160,20 @@ mod tests {
     #[test]
     fn a_bad_pin_is_refused() {
         let good = std::fs::read_to_string(util::repo_root().join("microg.json")).unwrap();
+        // A digit that is none, whatever the pinned digest starts with.
+        let digit = |field: &str| {
+            let from = format!("\"{field}\": \"");
+            let at = good.find(&from).expect(field) + from.len();
+            (good[..=at].to_string(), format!("{}X", &good[..at]))
+        };
+        let text = |a: &str, b: &str| (a.to_string(), b.to_string());
         for (from, to) in [
-            ("https://github.com/microg/", "https://example.com/"),
-            ("\"sha256\": \"1", "\"sha256\": \"X"),
-            ("\"signer\": \"9", "\"signer\": \"Z"),
-            (".apk\"", ".zip\""),
+            text("https://github.com/microg/", "https://example.com/"),
+            digit("sha256"),
+            digit("signer"),
+            text(".apk\"", ".zip\""),
         ] {
-            let bad = good.replacen(from, to, 1);
+            let bad = good.replacen(&from, &to, 1);
             assert_ne!(bad, good, "{from}");
             assert!(parse(&bad).is_err(), "{from} -> {to}");
         }
