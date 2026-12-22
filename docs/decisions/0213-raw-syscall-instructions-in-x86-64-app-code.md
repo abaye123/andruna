@@ -85,6 +85,29 @@ whose `svc` already reaches lx), with these rules:
   `/vendor`, `/product`, `/system_ext`, `/odm`): their calls all go
   through bionic's stubs. App libraries, wherever the app put them, are.
 
+### Amendment, 2026-12-22: code that is in no object
+A report made the follow-up named below necessary. Report #106 (`com.anker.charging`
+on 0.1.0-alpha.5) ends on a `ud2` in memory the app allocated, and the
+bytes around it are those of a site trapped in `libexec_x86.so`: the
+packer copied its own code after the loader had changed it. Report #108
+(`com.oceanwing.soundcore`) ends on a `hlt` with the bytes that follow the
+same call in #106, where the code halts when `mmap` does not return the
+address it asked for: there the copied instruction was a `syscall` the
+load-time scan had left (the entropy rule), and it reached NT.
+
+- **A copied trap is taken for the call it was.** A `ud2` at no recorded
+  site is a system call when the 16 bytes on each side of it are those of
+  a trapped site. Any other `ud2` stays an illegal instruction.
+- **Memory the app makes executable is looked at** when its `mprotect`
+  with `PROT_EXEC` succeeds. There is no entry point to decode from, so
+  the rule "only instructions" becomes: a pair `0f 05` right after an
+  instruction that loads a system call number, or right before the
+  comparison with Linux's error range. The entropy rule is not applied: it
+  measures 4 KiB, and small unpacking code lies beside compressed data.
+  Bytes that match by chance are expected about once in 2^31 places.
+- A site in such memory is checked again each time it is reached, as the
+  app may have written other code there.
+
 ## Verification
 `andruna-linker`'s `rawsys` tests: the scan on hand-made code (pairs
 inside an instruction, past a jump, in a function that does not decode,
@@ -108,9 +131,9 @@ an `/apex` library and not scanned), took 83 ms with recursive descent.
 - An app library with `0f 05` pairs outside its `.eh_frame` functions
   costs a recursive descent at each load (tens of milliseconds for
   10 MiB of code).
-- Code generated or decrypted at run time is not scanned and still
-  reaches NT (quality debt). A scan on `mprotect` to executable is the
-  follow-up if a report needs it.
+- Code generated or decrypted at run time is looked at when `mprotect`
+  makes it executable (amendment above); code written into memory that is
+  executable already is not (quality debt).
 - An app whose integrity check covers the changed bytes fails that check,
   honestly; it failed earlier without this.
 - A new dependency, `iced-x86` (MIT), decodes the instructions.

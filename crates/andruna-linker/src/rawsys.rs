@@ -18,6 +18,9 @@
 //!   instruction at a recorded site, resumes the thread in [`trap_entry`],
 //!   which makes the call through `__andruna_syscall` with the registers
 //!   the instruction preserves kept, and returns after the site.
+//! - Code that is in no object: [`code_became_executable`] looks at memory
+//!   the app makes executable (`mprotect`), and [`enter`] also takes a
+//!   `ud2` that the app copied from a trapped site with the code around it.
 
 use std::collections::BTreeSet;
 use std::sync::RwLock;
@@ -273,6 +276,149 @@ pub fn scan(ranges: &[Range<'_>], roots: &[u64], functions: &[(u64, u64)]) -> Sc
 /// Trapped sites of every loaded object.
 static SITES: RwLock<BTreeSet<u64>> = RwLock::new(BTreeSet::new());
 
+/// Trapped sites in memory of no object. The app may write other code
+/// there at any time, so each is checked again when it is reached
+/// ([`is_runtime_site`]).
+static RUNTIME_SITES: RwLock<BTreeSet<u64>> = RwLock::new(BTreeSet::new());
+
+/// Bytes looked at on each side of a pair in memory of no object, and
+/// compared between a copied `ud2` and the site it was copied from.
+const CONTEXT: usize = 16;
+
+/// The most bytes of one `mprotect` that are looked at.
+const RUNTIME_LIMIT: u64 = 64 << 20;
+
+/// Above every system call number of x86_64 Linux.
+const NUMBERS: u32 = 600;
+
+/// Whether the bytes around a pair `0f 05` (or the `ud2` that replaced it)
+/// say that it is a system call: an instruction right before it loads the
+/// number, or the comparison with Linux's error range follows it. There is
+/// no entry point to decode generated code from, so this takes the place of
+/// the scan's decoding. It asks for at least four fixed bytes besides the
+/// pair, which other code or data has by chance about once in 2^31 places.
+fn is_call_context(before: &[u8], after: &[u8]) -> bool {
+    // cmp rax, -4095 (or -4096).
+    if after.starts_with(&[0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff])
+        || after.starts_with(&[0x48, 0x3d, 0x00, 0xf0, 0xff, 0xff])
+    {
+        return true;
+    }
+    // A C library's stub moves the fourth argument in between:
+    // mov r10, rcx.
+    let b = before.strip_suffix(&[0x49, 0x89, 0xca]).unwrap_or(before);
+    let number = |n: &[u8]| u32::from_le_bytes([n[0], n[1], n[2], n[3]]) < NUMBERS;
+    match b {
+        // mov eax, imm32; mov rax, imm32.
+        [.., 0xb8, a, b, c, d] | [.., 0x48, 0xc7, 0xc0, a, b, c, d] => number(&[*a, *b, *c, *d]),
+        // push imm8; pop rax.
+        [.., 0x6a, n, 0x58] => *n < 0x80,
+        _ => false,
+    }
+}
+
+/// The pairs `0f 05` of `bytes` that [`is_call_context`] takes as system
+/// calls, as offsets.
+fn runtime_scan(bytes: &[u8]) -> Vec<usize> {
+    bytes
+        .windows(2)
+        .enumerate()
+        .filter(|(i, w)| {
+            *w == SYSCALL && {
+                let after = &bytes[i + 2..bytes.len().min(i + 2 + CONTEXT)];
+                is_call_context(&bytes[i.saturating_sub(CONTEXT)..*i], after)
+            }
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Called after the app's `mprotect(addr, len, prot)` with `PROT_EXEC`
+/// succeeded: traps the system calls of the code there. Packers unpack and
+/// JIT compilers write code into anonymous memory, which no load-time scan
+/// saw (reports #106 and #108).
+pub fn code_became_executable(addr: u64, len: u64, prot: u32) {
+    let start = page_down(addr);
+    let Some(end) = addr.checked_add(len).and_then(|e| e.checked_add(PAGE - 1)) else {
+        return;
+    };
+    let end = page_down(end).min(start.saturating_add(RUNTIME_LIMIT));
+    const CHUNK: u64 = 1 << 20;
+    let mut sites = BTreeSet::new();
+    let mut a = start;
+    while a < end {
+        // Each piece starts a little before the last one's end, so that a
+        // site on the border is seen with what surrounds it.
+        let lo = a.saturating_sub(2 * CONTEXT as u64).max(start);
+        let hi = (a + CHUNK).min(end);
+        let mut look = |from: u64, to: u64| -> bool {
+            let b = crate::debug::read_bytes(from, (to - from) as usize);
+            if let Some(b) = &b {
+                sites.extend(runtime_scan(b).into_iter().map(|i| from + i as u64));
+            }
+            b.is_some()
+        };
+        if !look(lo, hi) {
+            // Some page of it was never touched (lx commits large mappings
+            // on first use, ADR 0143): page by page.
+            let mut p = a;
+            while p < hi {
+                let to = (p + PAGE).min(hi);
+                let from = p.saturating_sub(2 * CONTEXT as u64).max(start);
+                if !look(from, to) {
+                    look(p, to);
+                }
+                p = to;
+            }
+        }
+        a = hi;
+    }
+    if sites.is_empty() {
+        return;
+    }
+    let sites: Vec<u64> = sites.into_iter().collect();
+    // Known before the first can be reached.
+    RUNTIME_SITES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(sites.iter().copied());
+    let done = replace(&sites, |_| prot);
+    crate::debug::report(format_args!(
+        "{} raw system call instructions trapped in code the app made executable at \
+         {start:#x}+{:#x} (ADR 0213)",
+        done.len(),
+        end - start
+    ));
+}
+
+/// The bytes around the instruction at `pc` and where it is in them; from
+/// `pc` on when what is before it cannot be read.
+pub(crate) fn context(pc: u64) -> Option<(Vec<u8>, usize)> {
+    pc.checked_sub(CONTEXT as u64)
+        .and_then(|a| crate::debug::read_bytes(a, 2 * CONTEXT))
+        .map(|w| (w, CONTEXT))
+        .or_else(|| Some((crate::debug::read_bytes(pc, CONTEXT)?, 0)))
+}
+
+/// Whether the `ud2` at `pc`, in memory of no object, is a system call: one
+/// [`code_became_executable`] replaced that is still there, or a copy of a
+/// trapped site. Any other `ud2` is the app's own and stays an illegal
+/// instruction.
+fn is_runtime_site(pc: u64) -> bool {
+    let Some((w, at)) = context(pc) else {
+        return false;
+    };
+    if w[at..at + 2] != UD2 {
+        return false;
+    }
+    let known = RUNTIME_SITES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&pc);
+    (known && is_call_context(&w[..at], &w[at + 2..]))
+        || copied_site(&w, at, crate::debug::read_bytes).is_some()
+}
+
 fn is_site(pc: u64) -> bool {
     SITES
         .read()
@@ -284,6 +430,16 @@ fn is_site(pc: u64) -> bool {
 /// the protection each page gets back. Pages whose change fails are left
 /// as they were; returns the sites trapped.
 pub fn trap_sites(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
+    let done = replace(sites, prot);
+    SITES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(done.iter().copied());
+    done
+}
+
+/// [`trap_sites`] without the record.
+fn replace(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
     let mut done = vec![];
     let mut i = 0;
     while i < sites.len() {
@@ -308,8 +464,8 @@ pub fn trap_sites(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
             for &s in &sites[i..j] {
                 let p = s as *mut [u8; 2];
                 // SAFETY: the page was just made writable; `s` is a
-                // `syscall` instruction of the object's code, which no
-                // thread runs yet.
+                // `syscall` instruction of an object that no thread runs
+                // yet, or of memory the app is making executable.
                 unsafe {
                     if p.read_unaligned() == SYSCALL {
                         p.write_unaligned(UD2);
@@ -328,10 +484,6 @@ pub fn trap_sites(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
         }
         i = j;
     }
-    SITES
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .extend(done.iter().copied());
     done
 }
 
@@ -476,14 +628,13 @@ pub fn copied_site(
     if window.get(at..at + 2) != Some(&UD2[..]) {
         return None;
     }
-    let sites: Vec<u64> = SITES
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .copied()
-        .collect();
-    sites
+    let all = |s: &RwLock<BTreeSet<u64>>| -> Vec<u64> {
+        let s = s.read().unwrap_or_else(|e| e.into_inner());
+        s.iter().copied().collect()
+    };
+    all(&SITES)
         .into_iter()
+        .chain(all(&RUNTIME_SITES))
         .find(|&s| s >= at as u64 && read(s - at as u64, window.len()).is_some_and(|b| b == window))
 }
 
@@ -491,7 +642,7 @@ pub fn copied_site(
 /// site, makes the thread continue in [`trap_entry`] with the address after
 /// the site on its stack, below the red zone. Returns false elsewhere.
 pub fn enter(ctx: &mut windows::Win32::System::Diagnostics::Debug::CONTEXT) -> bool {
-    if !is_site(ctx.Rip) {
+    if !is_site(ctx.Rip) && !is_runtime_site(ctx.Rip) {
         return false;
     }
     record([
@@ -766,6 +917,84 @@ mod tests {
 
     type Raw6 = unsafe extern "sysv64" fn(i64, i64, i64, i64, i64, i64) -> i64;
 
+    #[test]
+    fn a_pair_in_generated_code_needs_a_call_around_it() {
+        // mov eax, 39; syscall / push 9; pop rax; syscall (report #106) /
+        // mov eax, 9; mov r10, rcx; syscall.
+        assert_eq!(runtime_scan(&[0xb8, 39, 0, 0, 0, 0x0f, 0x05]), vec![5]);
+        assert_eq!(runtime_scan(&[0x6a, 9, 0x58, 0x0f, 0x05]), vec![3]);
+        assert_eq!(
+            runtime_scan(&[0xb8, 9, 0, 0, 0, 0x49, 0x89, 0xca, 0x0f, 0x05]),
+            vec![8]
+        );
+        // syscall; cmp rax, -4095, whatever loaded the number.
+        assert_eq!(
+            runtime_scan(&[0x90, 0x0f, 0x05, 0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff]),
+            vec![1]
+        );
+        // No number, a number no call has, a bare pair, nothing.
+        assert!(runtime_scan(&[0xb8, 0, 0, 1, 0, 0x0f, 0x05]).is_empty());
+        assert!(runtime_scan(&[0x6a, 0x90, 0x58, 0x0f, 0x05]).is_empty());
+        assert!(runtime_scan(&[0x90, 0x90, 0x0f, 0x05, 0xc3]).is_empty());
+        assert!(runtime_scan(&[]).is_empty());
+        assert!(runtime_scan(&[0x0f]).is_empty());
+    }
+
+    /// Code an app writes and makes executable: its system calls reach lx,
+    /// more than one and on both sides of a page border, and a `ud2` of the
+    /// app's own in the same memory is not taken for one.
+    #[test]
+    fn generated_code_is_trapped_when_it_becomes_executable() {
+        use andruna_lx::linux::mman::{MAP_ANONYMOUS, MAP_PRIVATE};
+        const MPROTECT: i64 = 10;
+        crate::debug::install_handler();
+        let len = 2 * PAGE;
+        let m = andruna_lx::mem::mmap(
+            0,
+            len as usize,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+        .unwrap() as u64;
+        // mov eax, 39; syscall; ret
+        let getpid = [0xb8u8, 39, 0, 0, 0, 0x0f, 0x05, 0xc3];
+        // The pair of the second one lies across the border.
+        let at = [m, m + PAGE - 6, m + PAGE + 64];
+        let own_ud2 = m + 128;
+        // SAFETY: inside the writable mapping.
+        unsafe {
+            for a in at {
+                (a as *mut [u8; 8]).write_unaligned(getpid);
+            }
+            (own_ud2 as *mut [u8; 2]).write_unaligned(UD2);
+        }
+        let exec = (PROT_READ | PROT_EXEC) as i64;
+        // SAFETY: the mapping is this test's.
+        let r =
+            unsafe { crate::syscall::dispatch(MPROTECT, [m as i64, len as i64, exec, 0, 0, 0]) };
+        assert_eq!(r, 0);
+        // SAFETY: getpid has no arguments.
+        let pid = unsafe { crate::syscall::dispatch(39, [0; 6]) };
+        for a in at {
+            // SAFETY: the code written above.
+            let f: extern "sysv64" fn() -> i64 = unsafe { core::mem::transmute(a as usize) };
+            assert_eq!(f(), pid, "at {a:#x}");
+        }
+        assert!(!is_runtime_site(own_ud2));
+
+        // Other code in the same place: its ud2 is its own.
+        let site = m + 5;
+        assert!(is_runtime_site(site));
+        andruna_lx::mem::mprotect(m as usize, PAGE as usize, PROT_READ | PROT_WRITE).unwrap();
+        // SAFETY: writable again.
+        unsafe { (m as *mut [u8; 5]).write([0x90; 5]) };
+        assert!(!is_runtime_site(site));
+        andruna_lx::mem::munmap(m as usize, len as usize).unwrap();
+        assert!(!is_runtime_site(site));
+    }
+
     /// Code with raw `syscall` instructions, in lx memory as an object's
     /// code is, scanned and trapped by the loader's path: each call gets
     /// lx's Linux result, and the registers the instruction keeps are kept.
@@ -854,6 +1083,12 @@ mod tests {
         assert_eq!(copied_site(&window, at, read), Some(site));
         // Not a ud2 at `at`: no site.
         assert_eq!(copied_site(&window, at + 1, read), None);
+        // And it works there, as the instruction it replaced would.
+        andruna_lx::mem::mprotect(copy as usize, PAGE as usize, PROT_READ | PROT_EXEC).unwrap();
+        // SAFETY: the copy holds `raw6_code` too.
+        let copied: Raw6 = unsafe { core::mem::transmute(copy as usize) };
+        // SAFETY: getpid has no arguments.
+        assert_eq!(unsafe { copied(39, 0, 0, 0, 0, 0) }, pid, "copied getpid");
         andruna_lx::mem::munmap(copy as usize, PAGE as usize).unwrap();
 
         // mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE |

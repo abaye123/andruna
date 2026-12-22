@@ -1292,16 +1292,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change. (crates/andruna-app/src/display.rs,
   crates/andruna-compositor/src/vsync.rs, fix/triage-small, ADR 0087
   amendment of 2026-12-06)
-- **Raw `syscall` instructions only in code present at load** - the
-  loader scans and traps each x86_64 object's code once, after
-  relocation; code an app generates or decrypts at run time is not
-  scanned, so its raw system calls still reach the NT kernel (reports
-  #106 and #108 end on an illegal instruction in such code; the crash
-  report now shows its bytes, the memory it lies in, its `0f 05` pairs and
-  the calls trapped last, to tell this from a failed check). Each trapped
-  call also costs an exception instead of a call. Proper: scan a range
-  when lx makes it executable (`mprotect`/`mmap` with `PROT_EXEC`), with
-  the same rules; and for hot sites, a jump to a per-site stub instead of
+- **Raw `syscall` instructions in code written after it is executable** -
+  the loader traps those of an object at load, and of other memory when
+  the app's `mprotect` makes it executable. Code written into memory that
+  is executable already (mapped or kept `PROT_WRITE | PROT_EXEC`), and a
+  call whose number is loaded in a way `is_call_context` does not know,
+  still reach the NT kernel. Each trapped call also costs an exception
+  instead of a call. Proper: keep writable and executable memory apart (a
+  page is one or the other, and is looked at when it is first executed
+  after a write); and for hot sites, a jump to a per-site stub instead of
   the trap where the instruction's neighbours allow it. The scan is
   repeated at every load (up to tens of milliseconds for a large library
   whose `0f 05` pairs lie outside its `.eh_frame` functions); proper: keep

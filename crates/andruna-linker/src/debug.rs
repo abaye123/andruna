@@ -550,7 +550,7 @@ fn stray_fault_report(
 /// `len` bytes at `addr`, when every page of them is committed and
 /// readable (a crash report reads memory it knows nothing about).
 #[cfg(target_arch = "x86_64")]
-fn read_bytes(addr: u64, len: usize) -> Option<Vec<u8>> {
+pub(crate) fn read_bytes(addr: u64, len: usize) -> Option<Vec<u8>> {
     use windows::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
         PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
