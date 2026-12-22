@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
+import android.os.SystemClock;
 import android.print.PrintDocumentAdapter;
 import android.util.Log;
 import android.view.DragEvent;
@@ -99,6 +100,11 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     private WebChromeClient mChrome;
     private DownloadListener mDownloads;
     private WebViewRenderProcessClient mRenderClient;
+    private Executor mRenderExecutor;
+    /** A page whose process is gone again this soon is not loaded once more. */
+    private static final long RELOAD_AGAIN_MS = 60_000;
+    /** When the page was loaded again after its process was gone, or 0. */
+    private long mReloadedAt;
     private boolean mAskOverride;
     /** Every request is offered to this side (see updateIntercept). */
     private volatile boolean mIntercept;
@@ -842,6 +848,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     @Override
     public void setWebViewRenderProcessClient(Executor executor,
             WebViewRenderProcessClient client) {
+        mRenderExecutor = executor;
         mRenderClient = client;
     }
 
@@ -1597,21 +1604,58 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
                 backKey();
                 break;
             case "processFailed":
-                mClient.onRenderProcessGone(mWebView, new RenderProcessGoneDetail() {
-                    @Override
-                    public boolean didCrash() {
-                        return true;
-                    }
-
-                    @Override
-                    public int rendererPriorityAtExit() {
-                        return WebView.RENDERER_PRIORITY_IMPORTANT;
-                    }
-                });
+                processFailed(e);
                 break;
             default:
                 break;
         }
+    }
+
+    /**
+     * A process of the browser failed. The app hears of its page's only; one
+     * that does not handle that (returns false) ends on Android. Here the
+     * page is loaded again first, once, when its renderer alone is gone.
+     */
+    private void processFailed(JSONObject e) {
+        String effect = e.optString("effect");
+        if (effect.equals("unresponsive")) {
+            WebViewRenderProcessClient client = mRenderClient;
+            if (client != null) {
+                Runnable r = () -> client.onRenderProcessUnresponsive(mWebView, null);
+                if (mRenderExecutor != null) {
+                    mRenderExecutor.execute(r);
+                } else {
+                    r.run();
+                }
+            }
+            return;
+        }
+        if (!effect.equals("gone")) return;
+        // Ended from outside (memory, a task manager) is no crash.
+        boolean crashed = !e.optString("reason").equals("terminated");
+        boolean handled = mClient.onRenderProcessGone(mWebView, new RenderProcessGoneDetail() {
+            @Override
+            public boolean didCrash() {
+                return crashed;
+            }
+
+            @Override
+            public int rendererPriorityAtExit() {
+                return WebView.RENDERER_PRIORITY_IMPORTANT;
+            }
+        });
+        if (handled || mDestroyed) return;
+        long now = SystemClock.uptimeMillis();
+        if (e.optString("what").equals("rendererExited")
+                && (mReloadedAt == 0 || now - mReloadedAt > RELOAD_AGAIN_MS)) {
+            mReloadedAt = now;
+            Log.w(TAG, "the page's process is gone; loading the page again");
+            reload();
+            return;
+        }
+        throw new IllegalStateException("The WebView's page process is gone ("
+                + e.optString("what") + ", " + e.optString("reason")
+                + ") and onRenderProcessGone did not handle it");
     }
 
     private void shouldOverride(String url, boolean redirect, boolean gesture) {

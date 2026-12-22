@@ -437,6 +437,60 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
         "{s:?}"
     );
 
+    // The page's process ends: the page is gone, and loads again.
+    d.send(r#"{"op":"load","id":1,"url":"edge://crash"}"#, b"");
+    let p = d.wait("the renderer's end", |e| e["ev"] == "processFailed");
+    assert_eq!(p["what"], "rendererExited", "{p}");
+    assert_eq!(p["effect"], "gone", "{p}");
+    d.seen.clear();
+    d.send(
+        r#"{"op":"loadData","id":1,"baseUrl":"https://example.invalid/again/","mime":"text/html"}"#,
+        b"<title>again</title>",
+    );
+    d.wait("a page after it", |e| {
+        e["ev"] == "title" && e["title"] == "again"
+    });
+    // The whole browser ends: a new view gets a new one.
+    d.send(
+        r#"{"op":"load","id":1,"url":"edge://inducebrowsercrashforrealz"}"#,
+        b"",
+    );
+    let p = d.wait("the browser's end", |e| e["ev"] == "processFailed");
+    assert_eq!(p["what"], "browserExited", "{p}");
+    assert_eq!(p["effect"], "gone", "{p}");
     d.send(r#"{"op":"destroy","id":1}"#, b"");
+    d.host.send(
+        Command::Create {
+            id: 2,
+            bounds: Bounds {
+                x: 50,
+                y: 50,
+                width: 480,
+                height: 360,
+                visible: true,
+                clip: None,
+                main: true,
+                holes: Vec::new(),
+            },
+            settings: Settings {
+                javascript: true,
+                scale: 1.0,
+                ..Default::default()
+            },
+            language: None,
+        },
+        Vec::new(),
+    );
+    let c = d.wait("the second view", |e| e["ev"] == "created" && e["id"] == 2);
+    assert_eq!(c["ok"], true, "{c}");
+    d.send(
+        r#"{"op":"loadData","id":2,"baseUrl":"https://example.invalid/new/","mime":"text/html"}"#,
+        b"<title>new browser</title>",
+    );
+    d.wait("its page", |e| {
+        e["ev"] == "title" && e["title"] == "new browser"
+    });
+
+    d.send(r#"{"op":"destroy","id":2}"#, b"");
     let _ = std::fs::remove_dir_all(&root);
 }
