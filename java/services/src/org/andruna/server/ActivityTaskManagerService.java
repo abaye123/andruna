@@ -2045,6 +2045,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         processes.forEach((pid, packageName) -> {
             if (!mTasks.running(packageName, pid)) {
+                // In a problem report this tells an app that closed its own
+                // screens from one that ended.
+                Slog.w(TAG, "process " + pid + " of " + packageName + " finished its last activity: "
+                        + all.stream().filter(r -> r.pid == pid)
+                                .map(r -> r.component.flattenToShortString())
+                                .collect(java.util.stream.Collectors.joining(", ")));
                 mTimer.schedule(() -> closeIfEmpty(packageName, pid, true), DESTROY_WAIT_MS,
                         TimeUnit.MILLISECONDS);
             }
