@@ -391,13 +391,23 @@ pub fn code_became_executable(addr: u64, len: u64, prot: u32) {
     ));
 }
 
-/// The bytes around the instruction at `pc` and where it is in them; from
-/// `pc` on when what is before it cannot be read.
+/// The bytes around the instruction at `pc` and where it is in them; on a
+/// side whose memory cannot be read, only those of the instruction's page.
 pub(crate) fn context(pc: u64) -> Option<(Vec<u8>, usize)> {
-    pc.checked_sub(CONTEXT as u64)
-        .and_then(|a| crate::debug::read_bytes(a, 2 * CONTEXT))
-        .map(|w| (w, CONTEXT))
-        .or_else(|| Some((crate::debug::read_bytes(pc, CONTEXT)?, 0)))
+    let far = CONTEXT as u64;
+    // The instruction's two bytes may lie on two pages.
+    let page_end = page_down(pc.checked_add(1)?).checked_add(PAGE)?;
+    let end = pc.checked_add(far)?;
+    [
+        pc.saturating_sub(far),
+        page_down(pc).max(pc.saturating_sub(far)),
+    ]
+    .into_iter()
+    .flat_map(|from| [(from, end), (from, end.min(page_end))])
+    .find_map(|(from, to)| {
+        let w = crate::debug::read_bytes(from, (to - from) as usize)?;
+        Some((w, (pc - from) as usize))
+    })
 }
 
 /// Whether the `ud2` at `pc`, in memory of no object, is a system call: one
@@ -415,8 +425,14 @@ fn is_runtime_site(pc: u64) -> bool {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .contains(&pc);
-    (known && is_call_context(&w[..at], &w[at + 2..]))
-        || copied_site(&w, at, crate::debug::read_bytes).is_some()
+    // Once the app has written other code over a site, its bytes no longer
+    // say that it is a call; the record alone, or the site as a copy of
+    // itself, decides nothing.
+    if is_call_context(&w[..at], &w[at + 2..]) {
+        known || copied_site(&w, at, crate::debug::read_bytes).is_some()
+    } else {
+        copy_of(&SITES, &w, at, crate::debug::read_bytes).is_some()
+    }
 }
 
 fn is_site(pc: u64) -> bool {
@@ -628,13 +644,21 @@ pub fn copied_site(
     if window.get(at..at + 2) != Some(&UD2[..]) {
         return None;
     }
-    let all = |s: &RwLock<BTreeSet<u64>>| -> Vec<u64> {
-        let s = s.read().unwrap_or_else(|e| e.into_inner());
+    copy_of(&SITES, window, at, &read).or_else(|| copy_of(&RUNTIME_SITES, window, at, &read))
+}
+
+/// The site of `sites` that `window` copies.
+fn copy_of(
+    sites: &RwLock<BTreeSet<u64>>,
+    window: &[u8],
+    at: usize,
+    read: impl Fn(u64, usize) -> Option<Vec<u8>>,
+) -> Option<u64> {
+    let all: Vec<u64> = {
+        let s = sites.read().unwrap_or_else(|e| e.into_inner());
         s.iter().copied().collect()
     };
-    all(&SITES)
-        .into_iter()
-        .chain(all(&RUNTIME_SITES))
+    all.into_iter()
         .find(|&s| s >= at as u64 && read(s - at as u64, window.len()).is_some_and(|b| b == window))
 }
 

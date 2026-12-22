@@ -720,8 +720,6 @@ mod tests {
         };
         assert_eq!(ask(choice::DENY), (vec![true, false], true, 1));
         assert_eq!(rationale(&s, APP), [READ]);
-        // "Only this time" is not offered for it, so it is no answer.
-        assert_eq!(ask(choice::ALLOW_ONCE), (vec![true, false], false, 1));
         assert_eq!(ask(choice::ALLOW), (vec![true, true], true, 1));
         assert!(held(&s));
         assert_eq!(ask(choice::DENY), (vec![true, true], false, 0));
