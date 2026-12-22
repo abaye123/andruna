@@ -37,7 +37,7 @@ public final class IntentSenders {
 
     private final List<Sender> mSenders = new ArrayList<>();
     private volatile Targets mTargets;
-    private volatile Runnable mGone = () -> { };
+    private volatile java.util.function.Consumer<Sender> mChanged = s -> { };
 
     /** Where sent pending intents go (the activity manager). */
     public interface Targets {
@@ -59,9 +59,12 @@ public final class IntentSenders {
         mTargets = t;
     }
 
-    /** {@code r} runs when a pending intent is gone (cancelled, or sent once); it must not wait. */
-    public void setGoneListener(Runnable r) {
-        mGone = r;
+    /**
+     * {@code c} gets a pending intent that is gone (cancelled, or sent once)
+     * or whose extras changed; it must not wait.
+     */
+    public void setChangeListener(java.util.function.Consumer<Sender> c) {
+        mChanged = c;
     }
 
     /** Who sends a pending intent, and what it wants of the activity. */
@@ -223,7 +226,7 @@ public final class IntentSenders {
 
     private synchronized void remove(Sender s) {
         mSenders.remove(s);
-        mGone.run();
+        mChanged.accept(s);
     }
 
     /**
@@ -242,8 +245,8 @@ public final class IntentSenders {
         }
         for (Sender s : gone) {
             s.cancel();
+            mChanged.accept(s);
         }
-        mGone.run();
         return java.util.Map.of("pending_intents", gone.size());
     }
 
@@ -278,6 +281,7 @@ public final class IntentSenders {
             } else {
                 if ((flags & PendingIntent.FLAG_UPDATE_CURRENT) != 0) {
                     existing.updateExtras(copies);
+                    mChanged.accept(existing);
                 }
                 return existing;
             }

@@ -141,6 +141,30 @@ public final class AlarmQueueTest {
                 AlarmQueue.Start.NO, "O", null) == null, "the newer alarm stays");
     }
 
+    /** An alarm at the end of time hides no other; a changed wall clock moves elapsed ones. */
+    static void farAndClockChanges() {
+        FakeClock c = new FakeClock();
+        AlarmQueue<String> q = new AlarmQueue<>(c);
+        for (int type : new int[] {AlarmQueue.ELAPSED_REALTIME_WAKEUP, AlarmQueue.RTC_WAKEUP}) {
+            AlarmQueue.Alarm<String> never = q.set("never" + type, "p", 10_000, type,
+                    Long.MAX_VALUE, 0, false, "N", null);
+            never.start = AlarmQueue.Start.ON_TIME;
+            check(q.wallTime(never) == Long.MAX_VALUE, "no overflow, type " + type);
+        }
+        check(q.firstWall(AlarmQueue.Start.ON_TIME) == -1, "never does not start Andruna");
+        AlarmQueue.Alarm<String> a = q.set("soon", "q", 10_001,
+                AlarmQueue.ELAPSED_REALTIME_WAKEUP, c.elapsed + 60_000, 0, false, "S", null);
+        a.start = AlarmQueue.Start.ON_TIME;
+        long due = c.wall + 60_000;
+        check(q.firstWall(AlarmQueue.Start.ON_TIME) == due, "the other app's alarm");
+        c.wall += 3;
+        check(!q.clockChanged() && q.wallTime(a) == due, "a little apart is no change");
+        c.wall -= 3_600_000;
+        check(q.clockChanged() && !q.clockChanged(), "a change, once");
+        check(q.wallTime(a) == due + 3 - 3_600_000, "due at the same moment");
+        check(q.delay() == 60_000, "in a minute");
+    }
+
     static void exactRules() {
         // Old apps and the system.
         check(ExactAlarms.allowed(false, 30, false, false, false), "target 30");
@@ -165,6 +189,7 @@ public final class AlarmQueueTest {
         repeating();
         alarmClock();
         restored();
+        farAndClockChanges();
         exactRules();
         if (sFailures > 0) {
             System.out.println(sFailures + " failure(s)");

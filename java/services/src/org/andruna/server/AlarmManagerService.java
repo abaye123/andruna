@@ -114,9 +114,15 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         mPackages = packages;
         mSenders = senders;
         mStore = store;
-        // An alarm of a cancelled pending intent must not come back.
-        senders.setGoneListener(this::changed);
+        senders.setChangeListener(this::senderChanged);
         mCoverage = new Coverage(NAME, getClass(), IAlarmManager.Stub.class);
+    }
+
+    /**
+     * Restores the kept alarms and starts delivering. Once every service is
+     * registered: a due alarm is sent at once.
+     */
+    void start() {
         Thread t = new Thread(this::run, "alarms");
         t.setDaemon(true);
         t.start();
@@ -194,13 +200,15 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
                     + android.Manifest.permission.USE_EXACT_ALARM + " to set exact alarms.");
         }
         IBinder key = operation != null ? operation.getTarget().asBinder() : listener.asBinder();
+        // One that cannot be kept does not start Andruna either.
+        boolean kept = operation != null && sent(operation.getTarget()) != null;
         awaitRestored();
         AlarmQueue.Alarm<IBinder> a;
         synchronized (mQueue) {
             a = mQueue.set(key, callingPackage, uid, type, triggerAtTime, interval, system,
                     new Payload(operation != null ? operation.getTarget() : null, listener,
                             listenerTag), alarmClock);
-            if (operation != null && a.wakeup()) {
+            if (kept && a.wakeup()) {
                 boolean onTime = exact || (flags & (AlarmManager.FLAG_ALLOW_WHILE_IDLE
                         | AlarmManager.FLAG_ALLOW_WHILE_IDLE_COMPAT)) != 0;
                 a.start = onTime ? AlarmQueue.Start.ON_TIME : AlarmQueue.Start.LATER;
@@ -219,6 +227,24 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
                         : a.when - SystemClock.elapsedRealtime()) + " ms"
                 + (interval > 0 ? ", every " + a.interval + " ms" : "")
                 + (exact ? ", exact" : "") + (listener != null ? ", listener" : ""));
+        changed();
+    }
+
+    /**
+     * A pending intent was cancelled, and its alarm with it (Android's
+     * rule), or has other extras, which are kept.
+     */
+    private void senderChanged(IntentSenders.Sender s) {
+        boolean ours = false;
+        for (AlarmQueue.Alarm<IBinder> a : mQueue.all()) {
+            ours |= a.key == s;
+        }
+        if (!ours) {
+            return;
+        }
+        if (s.canceled()) {
+            mQueue.remove(s);
+        }
         changed();
     }
 
@@ -343,7 +369,8 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         Parcel p = Parcel.obtain();
         try {
             p.writeTypedArray(s.intents(), 0);
-            AlarmStore.Sent r = new AlarmStore.Sent(s.type, s.requestCode, s.flags, p.marshall());
+            AlarmStore.Sent r = new AlarmStore.Sent(s.packageName, s.uid, s.type,
+                    s.requestCode, s.flags, p.marshall());
             return AlarmStore.fits(r) ? r : null;
         } catch (RuntimeException e) {
             // Parcel.marshall refuses Binders and file descriptors.
@@ -355,8 +382,19 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         }
     }
 
-    /** The pending intent {@code r} of a kept alarm, as the app gets it again. */
-    private IntentSenders.Sender sender(AlarmStore.Record a, AlarmStore.Sent r) {
+    /** Whether the package is still the one with {@code uid}; with {@link #mForgotten} held. */
+    private boolean still(String packageName, int uid) {
+        return !mForgotten.contains(packageName) && mPackages.uid(packageName) == uid;
+    }
+
+    /**
+     * The pending intent {@code r} of a kept alarm, as the apps get it
+     * again: its creator's, whoever set the alarm. Null when that is gone.
+     */
+    private IntentSenders.Sender sender(AlarmStore.Sent r) {
+        if (!still(r.packageName, r.uid)) {
+            return null;
+        }
         Parcel p = Parcel.obtain();
         try {
             p.unmarshall(r.intents, 0, r.intents.length);
@@ -365,9 +403,9 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
             // What the flags asked of an existing one is done.
             int flags = r.flags & ~(PendingIntent.FLAG_NO_CREATE
                     | PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_UPDATE_CURRENT);
-            return mSenders.get(r.type, a.packageName, a.uid, r.requestCode, intents, flags);
+            return mSenders.get(r.type, r.packageName, r.uid, r.requestCode, intents, flags);
         } catch (RuntimeException e) {
-            Slog.w(TAG, "a kept alarm of " + a.packageName + " is unreadable", e);
+            Slog.w(TAG, "a kept alarm of " + r.packageName + " is unreadable", e);
             return null;
         } finally {
             p.recycle();
@@ -381,17 +419,16 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         int n = 0;
         synchronized (mForgotten) {
             for (AlarmStore.Record r : kept) {
-                if (mForgotten.contains(r.packageName) || mPackages.uid(r.packageName) != r.uid
-                        || r.start < 0 || r.start >= AlarmQueue.Start.values().length) {
+                if (!still(r.packageName, r.uid) || r.start < 0 || r.start >= AlarmQueue.Start.values().length) {
                     continue;
                 }
-                IntentSenders.Sender s = sender(r, r.operation);
+                IntentSenders.Sender s = sender(r.operation);
                 if (s == null) {
                     continue;
                 }
                 AlarmManager.AlarmClockInfo clock = null;
                 if (r.clockMs >= 0) {
-                    IntentSenders.Sender show = r.show != null ? sender(r, r.show) : null;
+                    IntentSenders.Sender show = r.show != null ? sender(r.show) : null;
                     clock = new AlarmManager.AlarmClockInfo(r.clockMs,
                             show != null ? new PendingIntent((IIntentSender) show) : null);
                 }
@@ -439,6 +476,10 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
             mRestored.countDown();
         }
         while (true) {
+            if (mQueue.clockChanged()) {
+                // The file has wall-clock times.
+                changed();
+            }
             List<AlarmQueue.Alarm<IBinder>> due = mQueue.takeDue();
             for (AlarmQueue.Alarm<IBinder> a : due) {
                 deliver(a);
@@ -489,6 +530,11 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
                     + (a.count > 1 ? " (" + a.count + " due)" : ""));
         } catch (RemoteException e) {
             Slog.w(TAG, "alarm listener of " + a.packageName + " is gone");
+            mQueue.remove(a.key);
+        } catch (RuntimeException e) {
+            // One alarm must not end the system server, and with it be due
+            // again at every start.
+            Slog.e(TAG, "alarm of " + a.packageName + " not delivered", e);
             mQueue.remove(a.key);
         }
     }

@@ -40,6 +40,10 @@ const REPORT_WAIT: Duration = Duration::from_secs(120);
 /// try for a due alarm.
 const RETRY: Duration = Duration::from_secs(600);
 
+/// The task of an alarm that is due as sysd ends: by then sysd is gone (a
+/// second one ends at once), and Windows runs it.
+const AFTER_END_MS: u64 = 60 * 1000;
+
 /// The clock may be changed: it is looked at this often.
 const LOOK: Duration = Duration::from_secs(60);
 
@@ -84,6 +88,22 @@ impl Next {
     pub fn start(&self, now: u64) -> Option<u64> {
         let later = self.later.map(|t| t.max(now + LATER_SPACING_MS));
         [self.on_time, later].into_iter().flatten().min()
+    }
+
+    /// When Windows has to start sysd again after this one, which ends at
+    /// `now`: not for a time that has passed or passes meanwhile, and only
+    /// after a while when the system server just failed to start for it
+    /// (`failed`), or this would start it over and over.
+    fn after_end(&self, now: u64, failed: bool) -> Option<u64> {
+        let on_time = self.on_time.map(|t| match failed && t <= now {
+            true => now + LATER_SPACING_MS,
+            false => t.max(now + AFTER_END_MS),
+        });
+        let rest = Next {
+            on_time: None,
+            later: self.later,
+        };
+        [on_time, rest.start(now)].into_iter().flatten().min()
     }
 
     /// Whether a task for `task` still does what [`Next::start`] asks: an
@@ -220,17 +240,22 @@ impl Alarms {
             let now = now_ms();
             let try_again = failed.is_none_or(|t| t.elapsed() >= RETRY);
             if !stopping && next.due(now) && try_again && !host.system_server_runs() {
-                failed = (!self.start_for_alarm(host, reports)).then(Instant::now);
+                let ok = self.start_for_alarm(host, reports);
+                // Not started because sysd ends says nothing about the next.
+                failed = (!ok && !self.lock().stopping).then(Instant::now);
                 continue;
             }
             // The last word of a run is always as of its end.
             let served = !stopping && task.is_some_and(|t| next.served_by(t, now));
             let recent = task_pause.is_some_and(|t| Instant::now() < t);
-            if stopping && task == Some(next.start(now)) {
+            let at = match stopping {
+                true => next.after_end(now, failed.is_some()),
+                false => next.start(now),
+            };
+            if stopping && task == Some(at) {
                 return;
             }
             if !served && (stopping || !recent) {
-                let at = next.start(now);
                 let pause = match timer.set(at) {
                     Ok(()) => {
                         info!("alarm_task", at_ms = format!("{at:?}"), now_ms = now);
@@ -538,6 +563,16 @@ mod tests {
         );
         assert!(next(Some(now), None).due(now) && !next(Some(now + 1), None).due(now));
 
+        // As sysd ends: a time that has passed gets a new one, late enough
+        // for sysd to be gone, and much later after a failure.
+        let end = |n: Next, failed| n.after_end(now, failed);
+        assert_eq!(end(next(None, None), true), None);
+        assert_eq!(end(next(Some(now + HOUR), None), true), Some(now + HOUR));
+        assert_eq!(end(next(Some(now), None), false), Some(now + 60_000));
+        assert_eq!(end(next(Some(now + 5), None), false), Some(now + 60_000));
+        assert_eq!(end(next(Some(3), None), true), Some(now + HOUR));
+        assert_eq!(end(next(Some(3), Some(3)), false), Some(now + 60_000));
+
         // The task follows an exact alarm; for an inexact one it stays until
         // it has run.
         assert!(next(None, None).served_by(None, now));
@@ -614,6 +649,8 @@ mod tests {
     struct Fake {
         runs: AtomicBool,
         starts: AtomicU32,
+        /// The system server does not start.
+        broken: AtomicBool,
         held: AtomicBool,
         times: Mutex<Vec<Option<u64>>>,
         alarms: std::sync::OnceLock<std::sync::Weak<Alarms>>,
@@ -626,6 +663,9 @@ mod tests {
         fn start_system_server(&self) -> Result<(), String> {
             assert!(self.held.load(Ordering::SeqCst), "sysd is held");
             self.starts.fetch_add(1, Ordering::SeqCst);
+            if self.broken.load(Ordering::SeqCst) {
+                return Err("broken".into());
+            }
             self.runs.store(true, Ordering::SeqCst);
             // It delivers the alarm and has none left.
             if let Some(a) = self.alarms.get().and_then(|a| a.upgrade()) {
@@ -685,6 +725,30 @@ mod tests {
         assert!(!f.held.load(Ordering::SeqCst));
         // Nothing is left to start sysd for.
         assert_eq!(f.times.lock().unwrap().last(), Some(&None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A system server that does not start is not started over and over, and
+    /// the alarm still gets a task when sysd ends.
+    #[test]
+    fn a_failed_start_waits_and_keeps_the_alarm() {
+        let dir = root("failed");
+        let alarms = Arc::new(Alarms::load(&dir));
+        let fake = Arc::new(Fake::default());
+        fake.broken.store(true, Ordering::SeqCst);
+        alarms.report(Next {
+            on_time: Some(now_ms() - 5),
+            later: None,
+        });
+        alarms
+            .watch(Box::new(fake.clone()), Box::new(fake.clone()))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let before = now_ms();
+        alarms.finish();
+        assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
+        let last = fake.times.lock().unwrap().last().copied().flatten();
+        assert!(last.is_some_and(|t| t >= before + HOUR), "{last:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

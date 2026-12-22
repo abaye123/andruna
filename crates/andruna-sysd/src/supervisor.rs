@@ -665,6 +665,10 @@ impl Supervisor {
         if let Some(s) = self.system_server() {
             return Ok(s);
         }
+        let ending = || Failure::new(ErrorCode::HostStartFailed, "sysd is stopping");
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(ending());
+        }
         let pkg = self.system_package()?;
         let (stdin_r, stdin_w) =
             std::io::pipe().map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
@@ -863,6 +867,13 @@ impl Supervisor {
             false,
         )?;
         drop(stdin_r);
+        if self.stopping.load(Ordering::SeqCst) {
+            // `shutdown` may have looked for it before it was there.
+            if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
+                h.kill(StopCause::Shutdown);
+            }
+            return Err(ending());
+        }
         // Written only now that the system server runs and reads its control
         // channel: with many packages these lines are larger than the pipe's
         // buffer. A write before the start once blocked this thread, which

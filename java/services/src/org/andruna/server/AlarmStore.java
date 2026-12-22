@@ -24,14 +24,21 @@ final class AlarmStore {
     /** More than an intent can have crossed Binder with. */
     private static final int MAX_BYTES = 1 << 20;
 
-    /** A pending intent: its type, request code, flags and intents. */
+    /**
+     * A pending intent: its creator (an app may set an alarm with another
+     * app's), type, request code, flags and intents.
+     */
     static final class Sent {
+        final String packageName;
+        final int uid;
         final int type;
         final int requestCode;
         final int flags;
         final byte[] intents;
 
-        Sent(int type, int requestCode, int flags, byte[] intents) {
+        Sent(String packageName, int uid, int type, int requestCode, int flags, byte[] intents) {
+            this.packageName = packageName;
+            this.uid = uid;
             this.type = type;
             this.requestCode = requestCode;
             this.flags = flags;
@@ -53,7 +60,7 @@ final class AlarmStore {
         final Sent operation;
         /** setAlarmClock's time, or -1 for another alarm. */
         final long clockMs;
-        /** setAlarmClock's intent to show the alarm, or null; the creator's. */
+        /** setAlarmClock's intent to show the alarm, or null. */
         final Sent show;
 
         Record(String packageName, int uid, int type, long wallMs, long interval, int start,
@@ -117,6 +124,8 @@ final class AlarmStore {
     }
 
     private static Sent sent(DataInputStream in) throws IOException {
+        String packageName = in.readUTF();
+        int uid = in.readInt();
         int type = in.readInt();
         int code = in.readInt();
         int flags = in.readInt();
@@ -126,10 +135,12 @@ final class AlarmStore {
         }
         byte[] b = new byte[len];
         in.readFully(b);
-        return new Sent(type, code, flags, b);
+        return new Sent(packageName, uid, type, code, flags, b);
     }
 
     private static void write(DataOutputStream out, Sent s) throws IOException {
+        out.writeUTF(s.packageName);
+        out.writeInt(s.uid);
         out.writeInt(s.type);
         out.writeInt(s.requestCode);
         out.writeInt(s.flags);

@@ -356,6 +356,8 @@ public final class SystemServer {
                 am.intentSenders(), new AlarmStore(new java.io.File(
                         android.os.Environment.getDataSystemDirectory(), "alarms.bin")));
         control.addPackageListener(alarms::forgetPackage);
+        // A due alarm is delivered at once, which needs the other services.
+        whenRegistered.add(alarms::start);
         s.put(AlarmManagerService.NAME, alarms);
         return s;
     }

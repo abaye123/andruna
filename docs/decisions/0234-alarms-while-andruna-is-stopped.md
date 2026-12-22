@@ -13,7 +13,7 @@ unless an app was still open. On a phone the device sleeps meanwhile, and a
 A stopped Andruna is a sleeping device, not a rebooted one.
 - **Kept.** The system server keeps the PendingIntent alarms in its data
   (`alarms.bin`), with their time on the wall clock and what the pending
-  intent sends, and restores both at its start, for packages that still have
+  intent sends and as whom (its creator, whoever set the alarm), and restores both at its start, for packages that still have
   the same uid. Listener alarms end with their process, as on Android. An
   alarm of a cancelled pending intent, a reset or a removed package goes.
 - **Which start Andruna.** Only `_WAKEUP` alarms: exact ones, alarm clocks
@@ -48,6 +48,12 @@ A stopped Andruna is a sleeping device, not a rebooted one.
   server, the app's process and 45 s.
 - An app that sets one exact alarm after another keeps starting it; there is
   no quota (docs/plan/quality-debt.md).
+- An alarm counts as delivered when it is sent, as on Android: if the PC goes
+  off before the app's process has it, it is lost; between sending and
+  saving, it comes twice.
+- One that is due as sysd ends gets a task a minute later; one the system
+  server could not be started for, an hour later. "Never" (over ten years
+  away) starts nothing.
 - An alarm whose intent holds a Binder or a file descriptor is not kept.
 - Jobs (JobScheduler) do not start Andruna; persisted ones run when it does.
 - Tests: `AlarmStoreTest` and `AlarmQueueTest` (host), `alarms.rs` (when to
