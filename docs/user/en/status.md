@@ -105,7 +105,7 @@ DirGo also in ADR 0140. -->
 | Confirming it is you | An app that asks for a fingerprint, a face or the screen lock shows Windows Hello's dialog over its window, and can keep keys that work only after it. This needs a Windows Hello PIN set up in Windows. |
 | Native code | Apps with native libraries for x64 run them on x64 PCs. Apps whose native code is only for 64-bit ARM run on x64 PCs through Andruna's translation, which is slower than native code (see below). On ARM64 PCs, 64-bit ARM code runs directly. |
 | Notifications | An app's notifications appear as Windows notifications; clicking one opens the app. Short messages ("toasts") appear as a bubble at the bottom of the app's window. |
-| Alarms and scheduled work | Apps can set alarms and schedule work while Andruna runs. |
+| Alarms and scheduled work | Apps can set alarms and schedule work. An alarm or reminder also goes off after you closed the app and Andruna stopped, while you are signed in to Windows; less urgent ones may come up to an hour late. Scheduled work runs while Andruna runs. |
 | Internet and Wi-Fi | Apps with Android's Internet permission can reach the network, including HTTPS, using the certificates Windows trusts; certificates you or your organization added to Windows (for example a filtering service's) also count as certificates you added on the phone, and certificates Windows blocks are blocked. Apps use the proxy set in Windows, including a proxy that runs on this PC and automatic proxy configuration. Apps that ask about Wi-Fi see whether your PC is connected and its address (not the network's name). Apps can find services on your local network, such as printers and TVs, and announce their own, through Windows' discovery service. |
 | Staying awake | An app that keeps the screen or the PC awake (a wake lock) keeps Windows awake while it holds it. Battery saver in Windows is power save mode for apps. |
 | App keys | Apps can keep keys with Android's key store; Andruna protects them with your PC's TPM when it has one. |
@@ -133,7 +133,7 @@ permission RECORD_AUDIO, capture brokered by sysd, loopback never).
 Media controls: ADR 0133. WebView: ADR 0116, 0117,
 docs/plan/phase6/webview.md (Diary in app-sweep.md). Native code: ADR
 0112, 0113, 0118, 0119, docs/plan/phase5/native-libraries.md.
-Notifications and toasts: ADR 0096. Alarms: ADR 0104, 0105. Internet:
+Notifications and toasts: ADR 0096. Alarms: ADR 0104, 0105, 0234. Internet:
 ADR 0095, 0100, 0101, 0111, 0127 (Windows trusted roots as the CA store).
 Wi-Fi: ADR 0124 (SSID and BSSID redacted, no scans). Power: ADR 0123.
 Keys: ADR 0091. Clipboard and file picker: ADR 0073, 0074, 0090. Clear
@@ -170,7 +170,7 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 | Contacts: gaps | Apps cannot add, change or delete contacts. Contact groups and your own profile are empty. | Later |
 | Other permissions | The microphone, the camera, location, nearby devices, contacts, all files access, drawing over other apps and changing system settings are asked for, and can be taken back on the app's page; other permissions are granted when the app is installed. | Later |
 | Native code: gaps | Apps that need Vulkan, or the NDK's camera or neural network libraries, do not load their native code. Translated 64-bit ARM code on x64 is several times slower than native code in compute-heavy work (about 4 to 6 times in our measurements); app start is not noticeably slower. | Phase 5 |
-| Alarms while the PC sleeps or Andruna is closed | An alarm does not wake a sleeping PC; one that came due while the PC slept goes off when it wakes. Alarms set by apps are kept only while Andruna's service runs: they are lost when it stops, which it does by itself 45 seconds after the last app and the Andruna app were closed, and when you sign out or restart the PC. | Later |
+| Alarms while the PC sleeps | An alarm does not wake a sleeping PC; one that came due while the PC slept, was off or you were signed out goes off when you use the PC again. | Later |
 | Graphics processor choice | The app page shows "Not available yet". | Later |
 | Reinstalling over kept data | If you uninstall Andruna, keep your apps, and install Andruna again, the apps' Start menu entries are not recreated. | Later |
 | Apps that own their window | A preview setting, off by default: the app's own process draws its window. The start window, the first screen taking its place in front, and bringing a running app's window forward work with it; the start window is still drawn by Andruna. | Later |
@@ -187,7 +187,7 @@ switch, geocoder, geofences, GNSS status; background location never
 granted). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps: native-libraries.md "Not
 done"; ADR 0121 (Vulkan designed, not built); translation speed: ADR 0118
 amendment (merge 650747d: compute 5.5x to 3.8x native),
-native-libraries.md (first frames within the run-to-run spread). Alarms: ADR 0105, 0132. GPU choice:
+native-libraries.md (first frames within the run-to-run spread). Alarms: ADR 0105, 0234. GPU choice:
 ui/README.md "App page". Updates: ADR
 0193. Reinstall: e2e.md "Not done / not verified". adb: 01-product.md P-40.
 Apps that own their window: ADR 0172, docs/plan/app-owned-window.md (T7:

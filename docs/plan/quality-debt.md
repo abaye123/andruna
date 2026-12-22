@@ -868,12 +868,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stops its process and starts a new one, so what ran in it ends. Proper:
   the merged policy in BroadcastQueues; the sysd-owned window path goes
   away. (Broadcasts, crates/andruna-sysd/src/supervisor.rs)
-- **Alarms only while the system server runs** - no wakeup of a sleeping
-  PC, no persistence across a sysd restart (sysd also stops 45 s after
-  the last app, ADR 0132), no doze quotas; an alarm is delivered at the
-  start of its window. Proper: a Windows waitable timer or scheduled task
-  that starts sysd and wakes the PC for `_WAKEUP` alarms where the user
-  allows it, and alarms kept with the package database. (ADR 0105, 0132)
+- **Alarms do not wake the PC and have no quota** - an alarm starts a
+  stopped Andruna (ADR 0234), but not a sleeping PC: the setting that lets
+  the task wake it is missing. Android limits how often an app's alarms
+  allowed while idle go off; here an app that sets one exact alarm after
+  another starts Andruna each time. An alarm is delivered at the start of
+  its window. Persisted jobs do not start Andruna. Proper: the setting in
+  the manager (`WakeToRun` of the task), Android's quotas, and jobs whose
+  deadline comes. (ADR 0105, 0234)
 - **Exact alarm permission without a setting** - SCHEDULE_EXACT_ALARM for
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app

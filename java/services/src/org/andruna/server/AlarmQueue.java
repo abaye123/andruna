@@ -31,6 +31,16 @@ final class AlarmQueue<K> {
     /** AlarmManagerService's {@code MIN_INTERVAL} default. */
     static final long MIN_INTERVAL_MS = 60_000;
 
+    /** Whether an alarm starts Andruna while it is stopped (ADR 0234). */
+    enum Start {
+        /** Not: it is delivered when Andruna runs again. */
+        NO,
+        /** At its time: exact, an alarm clock, or allowed while idle. */
+        ON_TIME,
+        /** Soon after it, together with others: an inexact wakeup alarm. */
+        LATER
+    }
+
     /** The two clocks, injected by the tests. */
     interface Clock {
         /** {@code SystemClock.elapsedRealtime()}. */
@@ -53,6 +63,7 @@ final class AlarmQueue<K> {
         final Object payload;
         /** For setAlarmClock: what getNextAlarmClock reports. */
         final Object alarmClock;
+        Start start = Start.NO;
         /** Deliveries this alarm stands for (a repeating alarm that missed some). */
         int count;
 
@@ -111,6 +122,47 @@ final class AlarmQueue<K> {
                 payload, alarmClock);
         mAlarms.add(a);
         return a;
+    }
+
+    /**
+     * Puts back an alarm that was kept while Andruna was stopped, due at
+     * {@code wall} on the wall clock (at once when that has passed). One
+     * set since then with the same key stays.
+     */
+    synchronized Alarm<K> restore(K key, String packageName, int uid, int type, long wall,
+            long interval, Start start, Object payload, Object alarmClock) {
+        if (type < RTC_WAKEUP || type > ELAPSED_REALTIME) {
+            return null;
+        }
+        for (Alarm<K> a : mAlarms) {
+            if (a.key.equals(key)) {
+                return null;
+            }
+        }
+        boolean rtc = type == RTC_WAKEUP || type == RTC;
+        Alarm<K> a = new Alarm<>(key, packageName, uid, type,
+                rtc ? wall : mClock.elapsed() + (wall - mClock.wall()), Math.max(0, interval),
+                payload, alarmClock);
+        a.start = start;
+        mAlarms.add(a);
+        return a;
+    }
+
+    /** The alarms now, in no order. */
+    synchronized List<Alarm<K>> all() {
+        return new ArrayList<>(mAlarms);
+    }
+
+    /** The wall-clock time of the first alarm with {@code start}, or -1. */
+    synchronized long firstWall(Start start) {
+        long best = -1;
+        for (Alarm<K> a : mAlarms) {
+            if (a.start == start) {
+                long w = Math.max(0, wallTime(a));
+                best = best < 0 ? w : Math.min(best, w);
+            }
+        }
+        return best;
     }
 
     /** Removes the alarm with {@code key}; true when there was one. */

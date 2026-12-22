@@ -140,6 +140,8 @@ pub struct Supervisor {
     uri_handoff: Arc<crate::uri::UriHandoff>,
     /// The links Windows hands to apps (ADR 0199), set by sysd's start.
     app_links: std::sync::OnceLock<Arc<crate::links::AppLinks>>,
+    /// Apps' alarms while Andruna is stopped (ADR 0234).
+    alarms: std::sync::OnceLock<Arc<crate::alarms::Alarms>>,
     /// Installs and uninstalls apps ask for (ADR 0211).
     app_installs: std::sync::OnceLock<Arc<crate::app_installs::AppInstalls>>,
     /// Set by [`Supervisor::shutdown`]: hosts ending after it did not crash.
@@ -379,6 +381,7 @@ impl Supervisor {
             clipboard_wired: Once::new(),
             uri_handoff: Arc::new(crate::uri::UriHandoff::default()),
             app_links: std::sync::OnceLock::new(),
+            alarms: std::sync::OnceLock::new(),
             app_installs: std::sync::OnceLock::new(),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
                 layout_root.clone(),
@@ -721,6 +724,9 @@ impl Supervisor {
                 sup.media().update(update);
             }
         }));
+        if let Some(alarms) = self.alarms.get().cloned() {
+            server.set_alarms_handler(Box::new(move |next| alarms.report(next)));
+        }
         // Text toasts: the bubble over the app's window (ADR 0096).
         let me = Arc::downgrade(self);
         server.set_toast_handler(Box::new(move |package, text, ms| {
@@ -1619,6 +1625,22 @@ impl Supervisor {
     /// opened from now on.
     pub fn set_app_installs(&self, i: Arc<crate::app_installs::AppInstalls>) {
         let _ = self.app_installs.set(i);
+    }
+
+    /// Where the system server's next alarms go (ADR 0234).
+    pub fn set_alarms(&self, alarms: Arc<crate::alarms::Alarms>) {
+        let _ = self.alarms.set(alarms);
+    }
+
+    /// Starts the system server for an alarm that is due, without an app: it
+    /// delivers the alarm, which starts the app's process (ADR 0234).
+    pub fn start_system_server_for_alarm(self: &Arc<Self>) -> Result<(), Failure> {
+        self.wait_startup(framework::SYSTEM_PACKAGE)?;
+        let fw = self
+            .framework()
+            .ok_or_else(|| Failure::new(ErrorCode::HostStartFailed, "the framework is missing"))?;
+        let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        self.ensure_system_server(&fw).map(|_| ())
     }
 
     pub fn set_app_links(&self, links: Arc<crate::links::AppLinks>) {

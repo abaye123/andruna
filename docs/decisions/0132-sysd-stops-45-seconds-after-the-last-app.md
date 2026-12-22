@@ -46,8 +46,7 @@ to onResume instead of about 5 to 7 s with the system server's start).
   only while it runs: an alarm set by an app does not go off while
   Andruna is stopped, as it already did not after sign-out (ADR 0105, "No
   wakeups"). The user docs say so. Persisting alarms and starting sysd for
-  them (a scheduled wake, P-25) is later work, recorded in the quality
-  debt.
+  them (a scheduled wake, P-25) is later work, done for alarms in ADR 0234.
 - The first app after a stop pays the system server's start again.
 - Tests: `crates/andruna-sysd/tests/idle_stop.rs` (the executable with the
   framework: sysd waits the timeout after the app ended, stops the system

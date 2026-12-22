@@ -28,6 +28,8 @@ import android.util.Log;
  *       requests neither SCHEDULE_EXACT_ALARM nor USE_EXACT_ALARM);</li>
  *   <li>sets a 2 s inexact alarm whose PendingIntent broadcasts to the
  *       runtime receiver, and a 2 s exact listener alarm.</li>
+ *   <li>sets an alarm 60 s ahead that must outlive sysd (ADR 0234): it
+ *       broadcasts to {@link PingReceiver} with an extra.</li>
  * </ul>
  *
  * Each event is logged as a warning ("alarm-app: ..."), which sysd's log
@@ -93,6 +95,10 @@ public class MainActivity extends Activity {
         am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 2000, ring);
         am.setExact(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 2000,
                 "listener", () -> report("listener alarm"), new Handler(Looper.getMainLooper()));
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 60_000,
+                PendingIntent.getBroadcast(app, 2, new Intent(app, PingReceiver.class)
+                        .setAction(PingReceiver.KEPT).putExtra("text", "hello"),
+                        PendingIntent.FLAG_IMMUTABLE));
         report("alarms set");
         finish();
     }

@@ -12,6 +12,10 @@
 //! own (each host says so in the log when it has one), and the framework's
 //! boot image extension, when the ART root has it, must map.
 //!
+//! An alarm outlives that stop (ADR 0234): the test app sets one, its process
+//! and sysd end, and the next sysd starts the system server for it without
+//! anybody opening an app; the app's receiver gets it in a new process.
+//!
 //! Needs what `headless.rs` needs (the ART root with the framework and
 //! `andruna-services.jar`, andruna-app, the system root with servicemanager
 //! and andruna_inputd, andruna-elf). Without them the test is skipped unless
@@ -175,8 +179,12 @@ impl Sysd {
     }
 
     fn start(&self) -> u32 {
+        self.start_package(PACKAGE)
+    }
+
+    fn start_package(&self, package: &str) -> u32 {
         match self.client().request(&Request::StartPackage {
-            package: PACKAGE.into(),
+            package: package.into(),
         }) {
             Ok(Response::Started { pid, .. }) => pid,
             r => panic!("{r:?}\n{}", self.log()),
@@ -203,38 +211,36 @@ fn kill(pid: u32) {
     assert!(out.status.success(), "{out:?}");
 }
 
-#[test]
-fn stops_after_the_last_app_and_starts_again() {
-    let Some((art, _)) = common::guest() else {
-        return;
-    };
+/// A sysd over a new data root and the staged guest; None without it.
+fn setup(name: &str) -> Option<Sysd> {
+    let (art, _) = common::guest()?;
     if let Err(e) = andruna_sysd::framework_files(&art) {
         framework_missing(&format!("the framework is not staged: {e}"));
-        return;
+        return None;
     }
     let system = std::env::var_os("ANDRUNA_SYSTEM_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| common::repo().join(r"out\guest\x64\system-root"));
     let Some(app) = common::app_exe_quiet() else {
         common::missing("andruna-app.exe");
-        return;
+        return None;
     };
     let elf = std::env::var_os("ANDRUNA_ELF")
         .map(PathBuf::from)
         .unwrap_or_else(|| app.with_file_name("andruna-elf.exe"));
     if !system.join(r"bin\servicemanager").is_file() || !elf.is_file() {
         framework_missing("servicemanager or andruna-elf is not built");
-        return;
+        return None;
     }
     // Inside the build tree, never outside the repository.
     let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("andruna-sysd-idle-{}", std::process::id()));
+        .join(format!("andruna-sysd-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let config = common::host_config(&root, &art, true).unwrap();
     common::stage_graphics(&system, &config.exe);
-    let sysd = Sysd {
-        instance: format!("idle{}", std::process::id()),
+    Some(Sysd {
+        instance: format!("{name}{}", std::process::id()),
         root: root.clone(),
         env: vec![
             ("ANDRUNA_APP_EXE", config.exe.clone()),
@@ -242,7 +248,15 @@ fn stops_after_the_last_app_and_starts_again() {
             ("ANDRUNA_SYSTEM_ROOT", system.clone()),
             ("ANDRUNA_ELF", elf.clone()),
         ],
+    })
+}
+
+#[test]
+fn stops_after_the_last_app_and_starts_again() {
+    let Some(sysd) = setup("idle") else {
+        return;
     };
+    let (root, art) = (sysd.root.clone(), sysd.env[1].1.clone());
     let job = KillOnClose::new();
     eprintln!("log: {}", root.join(r"logs\sysd.log").display());
 
@@ -384,4 +398,53 @@ fn stops_after_the_last_app_and_starts_again() {
     let _ = second.wait();
     drop(job);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_alarm_outlives_the_stop() {
+    const APP: &str = "org.andruna.alarm";
+    /// When the test app's alarm is due after it was set.
+    const DUE: Duration = Duration::from_secs(60);
+    let Some(sysd) = setup("alarmstop") else {
+        return;
+    };
+    let job = KillOnClose::new();
+    eprintln!("log: {}", sysd.root.join(r"logs\sysd.log").display());
+    let mut first = sysd.spawn(&job);
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\alarm-app\alarm.apk");
+    let r = sysd.client().request(&Request::InstallPackage {
+        paths: vec![apk.display().to_string()],
+    });
+    assert!(matches!(r, Ok(Response::Installed(_))), "{r:?}");
+    let pid = sysd.start_package(APP);
+    let wait_line = |line: &str, limit: Duration| {
+        let t = Instant::now();
+        while !sysd.log().contains(line) {
+            assert!(t.elapsed() < limit, "no `{line}`:\n{}", sysd.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_line("alarm-app: alarms set", Duration::from_secs(180));
+    let set = Instant::now();
+    kill(pid);
+    wait_exit(&mut first, IDLE + Duration::from_secs(20))
+        .unwrap_or_else(|| panic!("sysd did not stop when idle:\n{}", sysd.log()));
+    assert!(set.elapsed() < DUE, "sysd stopped before the alarm was due");
+    assert!(!sysd.log().contains("alarm-app: kept alarm"));
+
+    // Windows' task would start sysd now; a test root has none.
+    std::thread::sleep((DUE + Duration::from_secs(1)).saturating_sub(set.elapsed()));
+    let mut second = sysd.spawn(&job);
+    wait_line("alarm-app: kept alarm hello", Duration::from_secs(180));
+    assert!(
+        sysd.log().contains("event=system_server_for_alarm"),
+        "{}",
+        sysd.log()
+    );
+    // Delivered once, and sysd stops again by itself.
+    wait_exit(&mut second, IDLE + Duration::from_secs(60))
+        .unwrap_or_else(|| panic!("sysd did not stop after the alarm:\n{}", sysd.log()));
+    assert_eq!(sysd.log().matches("alarm-app: kept alarm").count(), 1);
+    drop(job);
+    let _ = std::fs::remove_dir_all(&sysd.root);
 }

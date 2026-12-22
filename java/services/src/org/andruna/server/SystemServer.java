@@ -351,7 +351,10 @@ public final class SystemServer {
         control.addPackageListener(nms::forgetPackage);
         control.addRemovalListener(nms::packageRemoved);
         s.put(NotificationManagerService.NAME, nms);
-        AlarmManagerService alarms = new AlarmManagerService(control, packages);
+        // Kept across runs in the system server's data (ADR 0234).
+        AlarmManagerService alarms = new AlarmManagerService(control, packages,
+                am.intentSenders(), new AlarmStore(new java.io.File(
+                        android.os.Environment.getDataSystemDirectory(), "alarms.bin")));
         control.addPackageListener(alarms::forgetPackage);
         s.put(AlarmManagerService.NAME, alarms);
         return s;

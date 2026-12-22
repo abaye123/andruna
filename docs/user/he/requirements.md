@@ -21,8 +21,8 @@
 את אפליקציית Android האחרונה ואת האפליקציה Andruna, ואף אפליקציה לא עובדת
 ברקע (למשל משמיעה מוזיקה), השירות של Andruna
 ושירותי המערכת של Android ממשיכים לרוץ 45 שניות, כדי שאפליקציה שתיפתח
-שוב תעלה מהר, ואז נעצרים מעצמם. כשהם עצורים, התראות שעון שאפליקציות
-קבעו לא מופעלות.
+שוב תעלה מהר, ואז נעצרים מעצמם. כשמגיע זמן של התראת שעון או תזכורת
+של אפליקציה, Windows מפעיל אותם שוב, לזמן שהאפליקציה צריכה.
 
 <!-- Windows 11 check: installer/andruna.nsi (${AtLeastBuild} 22000).
 Processor: installer/README.md; docs/spec/00-overview.md non-goals.
@@ -35,6 +35,6 @@ the managed heap". Memory: docs/plan/phase4/memory.md "Apps with a window" (2026
 x64, one app 345 to 377 MiB private working set in all). Earlier:
 (2026-12-01, x64, one app without a window); 8 GB and 16 GB are proposals
 from it. Graphics: ADR 0029, 0085. Background: ADR 0132 (45 s after the last app
-and client; the system server stops with sysd); alarms: ADR 0105. -->
+and client; the system server stops with sysd); alarms: ADR 0234. -->
 
 </div>
