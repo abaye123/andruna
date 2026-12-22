@@ -881,6 +881,37 @@ mod tests {
         0
     }
 
+    /// Tells the test's log, also when the process then ends, how much
+    /// Windows writes for an exception here: with AMX (bits 17 and 18 of the
+    /// enabled state) 14.3 KiB of stack, else under 7 (ADR 0205).
+    fn tell_the_processor(stage: &str) {
+        use std::io::Write as _;
+        #[cfg(target_arch = "x86_64")]
+        let state = {
+            use core::arch::x86_64::{__cpuid, _xgetbv};
+            #[target_feature(enable = "xsave")]
+            fn xcr0() -> u64 {
+                // SAFETY: the caller checked OSXSAVE; register 0 always exists.
+                unsafe { _xgetbv(0) }
+            }
+            // SAFETY: every x86-64 processor has CPUID.
+            if unsafe { __cpuid(1) }.ecx & (1 << 27) == 0 {
+                0
+            } else {
+                // SAFETY: OSXSAVE is set, so `xgetbv` is usable.
+                unsafe { xcr0() }
+            }
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let state = 0;
+        let cpu = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default();
+        // Not the print macros, whose output the test harness keeps.
+        let _ = writeln!(
+            std::io::stderr(),
+            "stack overflow test: {stage}, enabled state {state:#x}, {cpu}"
+        );
+    }
+
     /// Host code that exhausts a guest thread's stack (here Rust code; the
     /// guest programs of tests/guest.rs do it in guest code): the handler
     /// runs on the alternate stack, ten times in a row, also when the stack
@@ -914,6 +945,7 @@ mod tests {
             (true, 16 << 10),
             (true, 64 << 10),
         ] {
+            tell_the_processor(&format!("split {split}, guard {guard:#x}"));
             let size = 1usize << 20;
             GUARD_SIZE.store(guard as u64, Ordering::SeqCst);
             OPENED.store(0, Ordering::SeqCst);
