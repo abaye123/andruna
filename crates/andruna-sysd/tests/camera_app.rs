@@ -297,6 +297,8 @@ fn camera_is_asked_for_and_captured_through_sysd() {
         // times still rise.
         assert!(num(back, "frames") >= 2, "frames arrive: {back}");
         assert!(back.contains("increasing=true"), "{back}");
+        // A SurfaceHolder without a surface yet (issue 156).
+        assert!(back.contains("holder=ok"), "{back}");
         assert!(
             back.contains("format=17 focus=fixed"),
             "NV21, fixed focus: {back}"

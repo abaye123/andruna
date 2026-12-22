@@ -15,6 +15,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
+import android.view.SurfaceView;
 import android.view.TextureView;
 
 import java.io.ByteArrayOutputStream;
@@ -53,6 +54,8 @@ public class MainActivity extends Activity {
     static final int FRAMES = 10;
     long mStart;
     static TextureView sView;
+    /** In no window: its holder never has a surface. */
+    static SurfaceView sUnattached;
     static final CountDownLatch sViewReady = new CountDownLatch(1);
     static MainActivity sActivity;
 
@@ -72,6 +75,7 @@ public class MainActivity extends Activity {
         mStart = SystemClock.uptimeMillis();
         sActivity = this;
         sView = new TextureView(this);
+        sUnattached = new SurfaceView(this);
         sView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) {
                 sViewReady.countDown();
@@ -316,6 +320,15 @@ public class MainActivity extends Activity {
                 frames.countDown();
                 cam.addCallbackBuffer(data);
             });
+            // A holder without a surface yet is no preview target, and no
+            // error (apps set it before surfaceCreated).
+            String holder;
+            try {
+                c.setPreviewDisplay(sUnattached.getHolder());
+                holder = "ok";
+            } catch (java.io.IOException e) {
+                holder = "threw";
+            }
             SurfaceTexture texture = null;
             if (onScreen) {
                 if (!sViewReady.await(30, TimeUnit.SECONDS)) return "no TextureView";
@@ -386,7 +399,7 @@ public class MainActivity extends Activity {
             String r = "frames=" + times.size() + " all=" + all + " increasing=" + increasing
                     + " size=" + size.width + "x" + size.height + " format="
                     + p.getPreviewFormat() + " focus=" + p.getFocusMode() + " luma=" + luma[0]
-                    + shown;
+                    + " holder=" + holder + shown;
             if (picture) {
                 byte[][] jpeg = new byte[1][];
                 CountDownLatch taken = new CountDownLatch(1);

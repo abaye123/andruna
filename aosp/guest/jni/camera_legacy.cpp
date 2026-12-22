@@ -485,12 +485,11 @@ Context* live(JNIEnv* env, jobject thiz) {
 void setPreviewSurface(JNIEnv* env, jobject thiz, jobject surface) {
     Context* c = live(env, thiz);
     if (c == nullptr) return;
-    ANativeWindow* w = surfaceWindow(env, surface);
-    if (surface != nullptr && w == nullptr) {
-        jniThrowException(env, "java/io/IOException", "setPreviewSurface failed");
-        return;
-    }
-    setWindow(c, w, nullptr, env);
+    // A Surface without a window (a SurfaceHolder before surfaceCreated or
+    // after surfaceDestroyed) is no preview target, not an error: AOSP's
+    // android_hardware_Camera_setPreviewSurface passes a null producer on.
+    // The preview runs without being drawn until a target is set.
+    setWindow(c, surfaceWindow(env, surface), nullptr, env);
 }
 
 void setPreviewTexture(JNIEnv* env, jobject thiz, jobject texture) {
