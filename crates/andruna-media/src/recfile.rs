@@ -213,6 +213,20 @@ impl FileBuilder {
             + 20 * (self.fragments.len() as u64 + 1)
     }
 
+    /// What an MPEG-4 file grows by when the encoder has given everything
+    /// of the `frames` it got so far, from the average size of its frames: a
+    /// busy PC's encoder can be far behind the sound.
+    pub fn bytes_to_come(&self, frames: u64) -> u64 {
+        let have = self.sizes.len() as u64;
+        if have == 0 {
+            return 0;
+        }
+        let all: u64 = self.sizes.iter().map(|s| u64::from(*s)).sum();
+        let due = frames.div_ceil(u64::from(self.samples_per_frame()));
+        // Each has its size in the fragment and in the index.
+        due.saturating_sub(have) * (all / have + 8)
+    }
+
     /// The file's length so far.
     pub fn len(&self) -> u64 {
         self.len
@@ -497,6 +511,25 @@ mod tests {
         ];
         b.extend(vec![v; n]);
         b
+    }
+
+    /// The size of a file whose encoder is behind is the size it has once
+    /// the encoder is done.
+    #[test]
+    fn a_file_counts_the_sound_not_encoded_yet() {
+        let mut f = FileBuilder::new(Container::Mpeg4, Codec::Aac, AAC);
+        assert_eq!(f.bytes_to_come(48_000), 0, "no frame to judge by");
+        for _ in 0..10 {
+            f.push(&adts(200, 1)).unwrap();
+        }
+        assert_eq!(f.bytes_to_come(10 * 1024), 0);
+        assert_eq!(f.bytes_to_come(9 * 1024), 0);
+        let expected = f.size_if_ended() + f.bytes_to_come(30 * 1024);
+        for _ in 0..20 {
+            f.push(&adts(200, 1)).unwrap();
+        }
+        assert_eq!(f.bytes_to_come(30 * 1024), 0);
+        assert_eq!(f.size_if_ended(), expected);
     }
 
     fn apply(file: &mut Vec<u8>, writes: Vec<FileWrite>) {

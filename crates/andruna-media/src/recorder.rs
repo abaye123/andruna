@@ -514,7 +514,7 @@ impl Encoder {
 
     /// The bytes the file has when it ends now, its index included.
     pub fn file_bytes(&self) -> u64 {
-        self.file.size_if_ended()
+        self.file.size_if_ended() + self.file.bytes_to_come(self.frames)
     }
 
     /// Ends the file; returns its last writes and its length. `ENODATA`
