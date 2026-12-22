@@ -1638,7 +1638,7 @@
     <value>Include the log</value>
   </data>
   <data name="SendRedactionNote" xml:space="preserve">
-    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses and Wi-Fi network names were replaced. App data is never included. Andruna connects to the report service only now, when you choose Send.</value>
+    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Andruna connects to the report service only now, when you choose Send.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>Send</value>

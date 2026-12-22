@@ -28,7 +28,9 @@ OpenStreetMap tiles of the manual location map, ADR 0136).
 - **Redaction.** Everything sent goes through the redactor of the manual
   report (profile paths, e-mail addresses, account SIDs, user and machine
   names), extended for both ways with IPv4 and IPv6 addresses (not
-  loopback), MAC addresses and Wi-Fi names written as `ssid=`. The log is
+  loopback), MAC addresses and Wi-Fi names written as `ssid=`; since
+  2026-12-22 also with passwords, tokens, cookies and keys, by their form
+  or by the name written before them. The log is
   the end of `sysd.log` and `host.log`, at most 50,000 characters, newest
   end kept.
 - **The server.** A Cloudflare Worker in `services/report-worker/` (plain

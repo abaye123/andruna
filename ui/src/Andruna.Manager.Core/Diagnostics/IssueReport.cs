@@ -34,7 +34,8 @@ public sealed record RedactionContext(string UserName, string MachineName, IRead
 /// (replaced by <c>%USERPROFILE%</c>), e-mail addresses, Windows account
 /// SIDs, IPv4 and IPv6 addresses (not loopback or unspecified ones), MAC
 /// addresses, Wi-Fi network names written as <c>ssid=</c>, the user name
-/// and the machine name (as whole words).
+/// and the machine name (as whole words), and what signs in: passwords,
+/// tokens, cookies and keys an app or microG wrote to its log.
 /// </summary>
 public static partial class Redactor
 {
@@ -46,6 +47,32 @@ public static partial class Redactor
     public const string IpToken = "<ip>";
     public const string MacToken = "<mac>";
     public const string SsidToken = "<wifi>";
+    public const string SecretToken = "<secret>";
+
+    // Tokens known by their own form: JWTs, Google's access, refresh,
+    // account, API and FCM registration tokens.
+    [GeneratedRegex(@"(?<![\w-])(?:eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)*|ya29\.[\w.-]{16,}|1//0[\w-]{16,}|(?:aas_et|oauth2(?:rt)?_\d+)/[\w./+=-]{8,}|AIza[\w-]{30,}|[\w-]{11,}:APA91b[\w-]{16,})")]
+    private static partial Regex KnownToken();
+
+    // An Authorization value: the scheme stays.
+    [GeneratedRegex(@"(?i)\b((?:bearer|basic|aidlogin|googlelogin\s+auth=|oauth)\s*)(?<=[\s=])[\w.~+/:=-]{16,}")]
+    private static partial Regex Authorization();
+
+    // A Cookie or Set-Cookie header, to the end of the quoted text or line.
+    [GeneratedRegex(@"(?i)(\b(?:set-)?cookie2?\\?[""']?\s*[:=]\s*\\?[""']?)(?!null\b)[^""'\\\r\n]+")]
+    private static partial Regex Cookie();
+
+    // password=..., "access_token":"...", X-Api-Key: ...; also inside a JSON
+    // string, where the quotes are escaped.
+    [GeneratedRegex(@"(?i)((?<![a-z])(?:[a-z\d]+[_.-])*(?:password|passwd|pwd|passcode|otp|secret|client_?secret|token|(?:access|refresh|id|auth|session|push|fcm|device|registration|security|csrf|xsrf|integrity|bearer|master)_?token|api_?key|auth_?key|private_?key|session_?id|jsessionid|phpsessid|authorization)\\?[""']?\s*[=:]\s*)(?:\\?""(?<v>[^""\\\r\n]*)|'(?<v>[^'\r\n]*)|(?<v>[^\s,;&""'<>()\[\]{}\\]+))")]
+    private static partial Regex NamedSecret();
+
+    // The parameters of a sign-in address.
+    [GeneratedRegex(@"(?i)([?&](?:code|sig|signature|key|state|ticket|auth|assertion|nonce)=)[^&\s""'\\<>]{6,}")]
+    private static partial Regex UrlSecret();
+
+    [GeneratedRegex(@"(?<![\w+/=.$-])[A-Za-z0-9+/_-]{40,}={0,2}(?![\w.$])")]
+    private static partial Regex Blob();
 
     [GeneratedRegex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")]
     private static partial Regex Email();
@@ -95,6 +122,12 @@ public static partial class Redactor
             }
         }
 
+        text = KnownToken().Replace(text, SecretToken);
+        text = Authorization().Replace(text, m => m.Groups[1].Value + SecretToken);
+        text = Cookie().Replace(text, m => m.Groups[1].Value + SecretToken);
+        text = NamedSecret().Replace(text, HideNamed);
+        text = UrlSecret().Replace(text, m => m.Groups[1].Value + SecretToken);
+        text = Blob().Replace(text, m => IsRandom(m.Value) ? SecretToken : m.Value);
         text = Email().Replace(text, EmailToken);
         text = Sid().Replace(text, SidToken);
         text = Ssid().Replace(text, m => m.Groups[1].Value + SsidToken);
@@ -104,6 +137,48 @@ public static partial class Redactor
         text = ReplaceWord(text, context.UserName, UserToken);
         text = ReplaceWord(text, context.MachineName, MachineToken);
         return text;
+    }
+
+    /// <summary>
+    /// Hides the value of a named secret. What says there is none stays (it
+    /// is often the reason of a failure), and so do short numbers of a token,
+    /// which are counters; a password or a code is hidden whatever it is.
+    /// </summary>
+    private static string HideNamed(Match m)
+    {
+        var value = m.Groups["v"];
+        var name = m.Groups[1].Value;
+        var always = new[] { "password", "passwd", "pwd", "passcode", "otp", "secret" }
+            .Any(n => name.Contains(n, StringComparison.OrdinalIgnoreCase));
+        if (value.Length == 0
+            || value.Value is "null" or "true" or "false" or "none" or "empty" or "Bearer" or "Basic" or "AidLogin" or "GoogleLogin" or "OAuth" or SecretToken
+            || (!always && value.Length < 8))
+        {
+            return m.Value;
+        }
+
+        return m.Value[..(value.Index - m.Index)] + SecretToken;
+    }
+
+    /// <summary>
+    /// Whether a long run of Base64 characters is data and not a name or a
+    /// path: upper case, lower case and digits mixed in one part of it.
+    /// Hashes and build ids (one case) and mangled symbols stay: a crash
+    /// report is read by them.
+    /// </summary>
+    private static bool IsRandom(string run)
+    {
+        if (run.StartsWith("_Z", StringComparison.Ordinal) || run.StartsWith("_R", StringComparison.Ordinal)
+            || run.StartsWith("Java_", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var part = run.Split('/').MaxBy(p => p.Length)!;
+        return part.Length >= 20
+            && part.Any(char.IsAsciiLetterUpper)
+            && part.Any(char.IsAsciiLetterLower)
+            && part.Count(char.IsAsciiDigit) * 16 >= part.Length;
     }
 
     /// <summary>
