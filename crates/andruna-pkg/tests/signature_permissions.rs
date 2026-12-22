@@ -117,6 +117,33 @@ fn signature_permissions_follow_the_declaring_package() {
     assert!(!env.held("org.example.friend") && !env.held("org.example.stranger"));
 }
 
+/// A permission the declarer calls `dangerous` waits for the user's answer,
+/// which outlives an update of the app and is worth nothing without the
+/// declarer.
+#[test]
+fn a_dangerous_permission_of_another_package_waits_for_the_user() {
+    let env = Env::new("dangerous");
+    env.install(&declarer("org.example.owner", 1, &[]), key());
+    let mut app = requester("org.example.app");
+    env.install(&app, other_key());
+    assert!(!env.held("org.example.app"));
+    assert!(env.store.refused("org.example.app").is_empty());
+    assert_eq!(env.store.declared_dangerous("org.example.app"), [PRIVATE]);
+    env.store
+        .update_runtime("org.example.app", |s| {
+            s.grant(PRIVATE, false);
+            true
+        })
+        .unwrap();
+    assert!(env.held("org.example.app"));
+    app.version_code = 2;
+    env.install(&app, other_key());
+    assert!(env.held("org.example.app"));
+    env.store.uninstall("org.example.owner", false).unwrap();
+    assert!(!env.held("org.example.app"));
+    assert!(env.store.declared_dangerous("org.example.app").is_empty());
+}
+
 /// Another signer's declaration of an installed package's permission is
 /// refused (Android's INSTALL_FAILED_DUPLICATE_PERMISSION) and leaves
 /// nothing; a system package takes the name over.

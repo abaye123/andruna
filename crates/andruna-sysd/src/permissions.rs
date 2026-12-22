@@ -32,7 +32,7 @@ use andruna_ipc::{
     DialogBody, ErrorCode, PermissionDialog, PermissionSetting, PermissionState, Response,
     WindowsLocation, choice, is_valid_package_name,
 };
-use andruna_pkg::permissions::{self as rt, RuntimePermission};
+use andruna_pkg::permissions as rt;
 
 use crate::apps::store::{PackageStore, RuntimeInfo};
 use crate::dialogs::{Dialogs, RequestError};
@@ -149,10 +149,20 @@ fn holds(info: &RuntimeInfo, name: &str) -> bool {
     if !info.requested.iter().any(|p| p == name) || info.refused.iter().any(|p| p == name) {
         return false;
     }
-    if rt::runtime(name).is_none() || !info.asks_at_runtime {
+    if group_of(info, name).is_none() || !info.asks_at_runtime {
         return true;
     }
     info.state.is_granted(name)
+}
+
+/// The group the user is asked about for the runtime permission `name`: its
+/// permission group, or the permission itself when a package declares it
+/// (ADR 0196). None for a permission nobody asks about.
+fn group_of<'a>(info: &RuntimeInfo, name: &'a str) -> Option<&'a str> {
+    match rt::runtime(name) {
+        Some(p) => Some(p.group),
+        None => info.declared.iter().any(|d| d == name).then_some(name),
+    }
 }
 
 /// Whether the package may be asked for `name`: it requests it, or `name`
@@ -211,7 +221,7 @@ pub fn request(
     // one dialog each, as Android's settings page asks for one app op.
     let mut specials: Vec<&'static rt::SpecialAccess> = Vec::new();
     // The groups to ask, in the order of their first permission.
-    let mut groups: Vec<(&'static RuntimePermission, Vec<String>)> = Vec::new();
+    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
     for name in asked {
         if holds(&info, name) || !requests(&info, name) {
             continue;
@@ -222,7 +232,7 @@ pub fn request(
             }
             continue;
         }
-        let Some(p) = rt::runtime(name) else {
+        let Some(group) = group_of(&info, name) else {
             continue;
         };
         if info.state.is_fixed(name) || name == rt::BACKGROUND_LOCATION {
@@ -234,24 +244,24 @@ pub fn request(
         let group_granted = name != rt::FINE_LOCATION
             && rt::RUNTIME
                 .iter()
-                .filter(|q| q.group == p.group && q.name != p.name)
+                .filter(|q| q.group == group && q.name != name)
                 .any(|q| info.state.granted.iter().any(|g| g == q.name));
         if group_granted {
             changed |= record(store, package, std::slice::from_ref(name), Answer::Allow);
             continue;
         }
-        match groups.iter_mut().find(|(g, _)| g.group == p.group) {
+        match groups.iter_mut().find(|(g, _)| *g == group) {
             Some((_, v)) if !v.contains(name) => v.push(name.clone()),
             Some(_) => {}
-            None => groups.push((p, vec![name.clone()])),
+            None => groups.push((group, vec![name.clone()])),
         }
     }
-    for (p, names) in groups {
-        let one_time = rt::RUNTIME.iter().any(|q| q.group == p.group && q.one_time);
+    for (group, names) in groups {
+        let one_time = rt::RUNTIME.iter().any(|q| q.group == group && q.one_time);
         let answer = ask(
             dialogs,
             package,
-            p.group,
+            group,
             names.clone(),
             one_time,
             note,
@@ -373,7 +383,7 @@ pub fn rationale(store: &dyn PackageStore, package: &str) -> Vec<String> {
     }
     info.requested
         .iter()
-        .filter(|p| rt::runtime(p).is_some())
+        .filter(|p| group_of(&info, p).is_some())
         .filter(|p| !info.state.is_granted(p) && info.state.denials(p) == 1)
         .cloned()
         .collect()
@@ -401,9 +411,16 @@ fn members(info: &RuntimeInfo, group: &str) -> Vec<String> {
     let own: Vec<String> = rt::RUNTIME
         .iter()
         .filter(|p| p.group == group && p.name != rt::BACKGROUND_LOCATION)
-        .filter(|p| info.requested.iter().any(|r| r == p.name))
-        .filter(|p| !info.refused.iter().any(|r| r == p.name))
-        .map(|p| p.name.to_string())
+        .map(|p| p.name)
+        .chain(
+            info.declared
+                .iter()
+                .map(String::as_str)
+                .filter(|d| *d == group),
+        )
+        .filter(|p| info.requested.iter().any(|r| r == p))
+        .filter(|p| !info.refused.iter().any(|r| r == p))
+        .map(str::to_string)
         .collect();
     let asked = |n: &String| info.state.is_granted(n) || info.state.denials(n) > 0;
     if info.asks_at_runtime || own.iter().any(asked) {
@@ -414,21 +431,23 @@ fn members(info: &RuntimeInfo, group: &str) -> Vec<String> {
 }
 
 /// What the user decides for a package and what they decided: the groups
-/// of its runtime permissions, then its special app accesses, without those
+/// of its runtime permissions, then the permissions other packages declare
+/// as dangerous, then its special app accesses, without those
 /// an app below API 23 holds from install.
 pub fn settings(info: &RuntimeInfo) -> Vec<PermissionSetting> {
     let mut out: Vec<PermissionSetting> = Vec::new();
-    for p in rt::RUNTIME {
-        if out.iter().any(|s| s.name == p.group) {
+    let groups = rt::RUNTIME.iter().map(|p| p.group);
+    for group in groups.chain(info.declared.iter().map(String::as_str)) {
+        if out.iter().any(|s| s.name == group) {
             continue;
         }
-        let names = members(info, p.group);
+        let names = members(info, group);
         if names.is_empty() {
             continue;
         }
         let in_list = |l: &[String]| names.iter().any(|n| l.contains(n));
         out.push(PermissionSetting {
-            name: p.group.to_string(),
+            name: group.to_string(),
             state: if in_list(&info.state.granted) {
                 PermissionState::On
             } else if in_list(&info.state.once) {
@@ -597,6 +616,7 @@ mod tests {
                         .filter(|p| **p == rt::MANAGE_EXTERNAL_STORAGE)
                         .map(|s| s.to_string())
                         .collect(),
+                    declared: Vec::new(),
                     asks_at_runtime: asks,
                     target_sdk: if asks { 34 } else { 22 },
                     state: RuntimeState::default(),
@@ -635,6 +655,15 @@ mod tests {
     /// A manager that answers every permission dialog with `answer` and
     /// counts them.
     fn manager(d: &Arc<Dialogs>, answer: u16) -> (Arc<Mutex<u32>>, std::thread::JoinHandle<()>) {
+        manager_for(d, answer, "android.permission-group.MICROPHONE", true)
+    }
+
+    fn manager_for(
+        d: &Arc<Dialogs>,
+        answer: u16,
+        group: &'static str,
+        one_time: bool,
+    ) -> (Arc<Mutex<u32>>, std::thread::JoinHandle<()>) {
         let n = Arc::new(Mutex::new(0));
         let (d, n2) = (d.clone(), n.clone());
         let t = std::thread::spawn(move || {
@@ -644,8 +673,8 @@ mod tests {
                     let DialogBody::Permission(p) = &c.body else {
                         panic!("{:?}", c.body)
                     };
-                    assert_eq!(p.group, "android.permission-group.MICROPHONE");
-                    assert!(p.one_time);
+                    assert_eq!(p.group, group);
+                    assert_eq!(p.one_time, one_time);
                     d.shown(77, c.id).unwrap();
                     d.finish(77, c.id, answer).unwrap();
                     *n2.lock().unwrap() += 1;
@@ -668,6 +697,47 @@ mod tests {
             &no_note,
             Duration::from_secs(5),
         )
+    }
+
+    /// A dangerous permission that another package declares is asked for on
+    /// its own, kept, and on the app's page (ADR 0196).
+    #[test]
+    fn a_declared_dangerous_permission_is_asked_for() {
+        const APP: &str = "org.example.a";
+        const READ: &str = "org.example.owner.READ";
+        let s = Fake::new(true, &[NET, READ]);
+        s.info.lock().unwrap().declared = vec![READ.into()];
+        let held = |s: &Fake| holds(&s.runtime(APP).unwrap(), READ);
+        assert!(!held(&s));
+        let ask = |answer| {
+            let d = dialogs();
+            let (n, t) = manager_for(&d, answer, READ, false);
+            let asked = [NET.to_string(), READ.to_string()];
+            let r = request(&s, &d, APP, &asked, &no_note, Duration::from_secs(5));
+            t.join().unwrap();
+            let shown = *n.lock().unwrap();
+            (r.results, r.changed, shown)
+        };
+        assert_eq!(ask(choice::DENY), (vec![true, false], true, 1));
+        assert_eq!(rationale(&s, APP), [READ]);
+        // "Only this time" is not offered for it, so it is no answer.
+        assert_eq!(ask(choice::ALLOW_ONCE), (vec![true, false], false, 1));
+        assert_eq!(ask(choice::ALLOW), (vec![true, true], true, 1));
+        assert!(held(&s));
+        assert_eq!(ask(choice::DENY), (vec![true, true], false, 0));
+        let on = settings(&s.runtime(APP).unwrap());
+        assert_eq!(on.len(), 1);
+        assert_eq!(
+            (on[0].name.as_str(), on[0].state),
+            (READ, PermissionState::On)
+        );
+        let off = set(&s, APP, READ, false).unwrap();
+        assert!(off.changed && off.ends_process && !held(&s));
+        // An app below API 23 holds it from install, without a setting.
+        let old = Fake::new(false, &[READ]);
+        old.info.lock().unwrap().declared = vec![READ.into()];
+        assert!(held(&old));
+        assert!(settings(&old.runtime(APP).unwrap()).is_empty());
     }
 
     /// A signature permission of another signer is requested, not held.

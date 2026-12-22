@@ -82,6 +82,18 @@ public sealed class PermissionSettingTests : IDisposable
         Assert.Equal(string.Empty, Assert.Single(on).Note);
     }
 
+    /// <summary>A permission another app declares is shown by its name (ADR 0196); an unknown one of Android's is not.</summary>
+    [Fact]
+    public void APermissionAnotherAppDeclares_HasASwitch()
+    {
+        const string Read = "org.example.owner.permission.READ";
+        var toggles = Permissions.Toggles(
+            [new PermissionSetting(Read, PermissionState.On), new PermissionSetting("android.permission-group.NEWER", PermissionState.On)],
+            Strings);
+        Assert.Equal([new PermissionToggle(Read, "PermDeclared:\u2068" + Read + "\u2069", string.Empty, true)], toggles);
+        Assert.True(Permissions.IsToggled(Read, toggles));
+    }
+
     [Fact]
     public async Task TheAppPage_TurnsPermissionsOnAndOff()
     {

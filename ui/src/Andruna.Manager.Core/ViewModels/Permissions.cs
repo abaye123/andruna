@@ -1,3 +1,4 @@
+using Andruna.Manager.Core.Dialogs;
 using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Sysd;
 
@@ -65,13 +66,16 @@ public static class Permissions
         ["android.permission-group.CONTACTS"] = ("PermGroupContacts", ["READ_CONTACTS", "WRITE_CONTACTS"]),
     };
 
-    /// <summary>sysd's permission settings of an app as the user reads them; one this version has no text for is left out.</summary>
+    /// <summary>
+    /// sysd's permission settings of an app as the user reads them. A permission another app declares (ADR 0196)
+    /// is shown by its name; one of Android's this version has no text for is left out.
+    /// </summary>
     public static IReadOnlyList<PermissionToggle> Toggles(IEnumerable<PermissionSetting> settings, IStrings strings) => settings
         .Select(s => (Setting: s, Key: Groups.TryGetValue(s.Name, out var g) ? g.Key : KeyOf(s.Name) is { } k && Known.ContainsKey(k) ? "Perm_" + k : null))
-        .Where(x => x.Key is not null)
+        .Where(x => x.Key is not null || !x.Setting.Name.StartsWith("android.", StringComparison.Ordinal))
         .Select(x => new PermissionToggle(
             x.Setting.Name,
-            strings.Get(x.Key!),
+            x.Key is null ? strings.Format("PermDeclared", PermissionPrompt.Isolate(x.Setting.Name)) : strings.Get(x.Key),
             x.Setting.State switch
             {
                 PermissionState.Once => strings.Get("PermissionOnlyThisTime"),

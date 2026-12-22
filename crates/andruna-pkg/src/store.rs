@@ -905,6 +905,19 @@ impl Store {
             .unwrap_or_default()
     }
 
+    /// The permissions `package` requests that other packages (or itself)
+    /// declare as `dangerous`: the user is asked for each
+    /// ([`crate::protection::Registry::declared_dangerous`]).
+    pub fn declared_dangerous(&self, package: &str) -> Vec<String> {
+        let db = self.db.packages();
+        db.get(package)
+            .map(|r| {
+                let asked = |p: &&String| db.registry().declared_dangerous(p);
+                r.permissions.iter().filter(asked).cloned().collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Records the link activities (ADR 0199) of every package installed
     /// before they were recorded; returns how many. A package whose APK
     /// cannot be read is tried again at the next start.

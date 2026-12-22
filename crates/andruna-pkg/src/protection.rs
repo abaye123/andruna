@@ -172,6 +172,16 @@ impl Registry {
         }
     }
 
+    /// Whether `name` is a `dangerous` permission that a package declares:
+    /// the user is asked for it, as for the platform's
+    /// ([`crate::permissions::RUNTIME`]). The platform's own names are not
+    /// answered here.
+    pub fn declared_dangerous(&self, name: &str) -> bool {
+        self.owners
+            .get(name)
+            .is_some_and(|o| o.permission.is_dangerous())
+    }
+
     /// The first permission of `declared` that another signer's package
     /// owns, with that package: Android refuses such an install
     /// (`INSTALL_FAILED_DUPLICATE_PERMISSION`), since the package's
@@ -288,6 +298,37 @@ mod tests {
             let owner = declares(rec("org.example.owner", "aa", &[]), PERM, level);
             assert!(held(&[&owner, &stranger], &stranger), "{level:#x}");
         }
+    }
+
+    #[test]
+    fn a_declared_dangerous_permission_waits_for_the_user() {
+        // dangerous, and dangerous|instant.
+        for level in [DANGEROUS, 0x1001] {
+            let owner = declares(rec("org.example.owner", "aa", &[PERM]), PERM, level);
+            let mut app = rec("org.example.app", "bb", &[PERM]);
+            app.target_sdk = 34;
+            assert!(!held(&[&owner, &app], &app), "{level:#x}");
+            // Neither the declarer nor its certificate gets it unasked.
+            let mut own = owner.clone();
+            own.target_sdk = 34;
+            assert!(!held(&[&own], &own), "{level:#x}");
+            app.runtime.grant(PERM, false);
+            assert!(held(&[&owner, &app], &app), "{level:#x}");
+            // The declarer is gone: nobody holds it.
+            assert!(!held(&[&app], &app), "{level:#x}");
+            // Below API 23 it is held from install.
+            let mut old = rec("org.example.old", "bb", &[PERM]);
+            old.target_sdk = 22;
+            assert!(held(&[&owner, &old], &old), "{level:#x}");
+        }
+        // A platform name that a package declares is not the package's.
+        let taker = declares(
+            rec("org.example.taker", "aa", &[]),
+            "android.permission.INTERNET",
+            DANGEROUS,
+        );
+        let r = Registry::new([&taker].into_iter());
+        assert!(!r.declared_dangerous("android.permission.INTERNET"));
     }
 
     #[test]

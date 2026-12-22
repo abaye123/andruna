@@ -1818,12 +1818,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   wait without an end, and uses microG's common WebView profile. Proper: sysd treats every start of microG's sign-in
   activity as a sign-in (its own profile, the limits, the message in a
   dialog). (crates/andruna-sysd/src/gms/signin.rs)
-- **An app's own dangerous permissions are granted without asking** - a
-  permission that another package declares as `dangerous` is granted at
-  install to every app that requests it, as the platform's dangerous
-  permissions without a dialog of ours are. Proper: the user is asked in
-  sysd's dialog with the declared label and group. (ADR 0196)
-  (crates/andruna-pkg/src/protection.rs)
+- **Dangerous permissions of apps are asked for by name** - the question
+  about a permission that another package declares as `dangerous` shows the
+  permission's name, not its declared label, description or declaring app,
+  and each is asked for on its own, also when their declarations share a
+  group. A grant is kept when the declaring package is removed, and counts
+  again when a package declares the name again. Proper: the declared label
+  and group in sysd's dialog, and the grant dropped with the declarer.
+  (ADR 0196) (crates/andruna-sysd/src/permissions.rs)
 - **A job does not keep the addresses of its clip data** -
   `JobInfo.Builder.setClipData` with grant flags gives nothing of its own:
   the job reads such an address only while the app still holds the grant it
