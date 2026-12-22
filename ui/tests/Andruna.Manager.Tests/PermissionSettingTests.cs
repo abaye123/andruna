@@ -21,7 +21,7 @@ public sealed class PermissionSettingTests : IDisposable
             ["android.permission-group.MICROPHONE"] = PermissionState.Once,
             [Location] = PermissionState.Off,
             [Overlay] = PermissionState.On,
-            ["org.example.group.LATER"] = PermissionState.On,
+            ["android.permission-group.LATER"] = PermissionState.On,
         };
         return TestServices.PackageSysd([TestServices.Info(Package)], (id, req) =>
         {

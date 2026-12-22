@@ -1869,7 +1869,7 @@
     <value>Allow &#x2068;{0}&#x2069; to use something another app protects?</value>
   </data>
   <data name="PermDeclared" xml:space="preserve">
-    <value>Something another app protects: {0}</value>
+    <value>Something another app protects: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="PermissionInstallAppsDetail" xml:space="preserve">
     <value>You still confirm each app it installs, updates or removes, and &#x2066;Andruna&#x2069; checks each one as it checks an app you install yourself.</value>

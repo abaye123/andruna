@@ -58,13 +58,17 @@ public static partial class Redactor
     [GeneratedRegex(@"(?i)\b((?:bearer|basic|aidlogin|googlelogin\s+auth=|oauth)\s*)(?<=[\s=])[\w.~+/:=-]{16,}")]
     private static partial Regex Authorization();
 
+    // An Authorization header of a scheme whose value may be short.
+    [GeneratedRegex(@"(?i)(authorization\\?[""']?\s*[:=]\s*\\?[""']?(?:basic|bearer|negotiate|ntlm)\s+)[^\s""'\\,;<]+")]
+    private static partial Regex AuthorizationHeader();
+
     // A Cookie or Set-Cookie header, to the end of the quoted text or line.
-    [GeneratedRegex(@"(?i)(\b(?:set-)?cookie2?\\?[""']?\s*[:=]\s*\\?[""']?)(?!null\b)[^""'\\\r\n]+")]
+    [GeneratedRegex(@"(?i)(\b(?:set-)?cookie2?\\?[""']?\s*[:=]\s*\\?[""']?)(?!null\b)(?:=\\?""[^""\\\r\n]*\\?""|[^""'\\\r\n])+")]
     private static partial Regex Cookie();
 
     // password=..., "access_token":"...", X-Api-Key: ...; also inside a JSON
     // string, where the quotes are escaped.
-    [GeneratedRegex(@"(?i)((?<![a-z])(?:[a-z\d]+[_.-])*(?:password|passwd|pwd|passcode|otp|secret|client_?secret|token|(?:access|refresh|id|auth|session|push|fcm|device|registration|security|csrf|xsrf|integrity|bearer|master)_?token|api_?key|auth_?key|private_?key|session_?id|jsessionid|phpsessid|authorization)\\?[""']?\s*[=:]\s*)(?:\\?""(?<v>[^""\\\r\n]*)|'(?<v>[^'\r\n]*)|(?<v>[^\s,;&""'<>()\[\]{}\\]+))")]
+    [GeneratedRegex(@"(?i)((?<![a-z\d_.-])[a-z\d_.-]{0,64}?(?:password|passwd|pwd|passcode|otp|secret|client_?secret|token|(?:access|refresh|id|auth|session|push|fcm|device|registration|security|csrf|xsrf|integrity|bearer|master)_?token|api_?key|auth_?key|private_?key|session_?id|jsessionid|phpsessid|authorization)\\?[""']?\s*[=:]\s*)(?:\\""(?<v>(?:[^""\\\r\n]|\\\\\\"")*)|""(?<v>(?:[^""\\\r\n]|\\[^\r\n])*)|'(?<v>[^'\r\n]*)|(?<v>(?:[^\s,;&""'<>()\[\]{}\\]|&(?![\w.%-]*=))+))")]
     private static partial Regex NamedSecret();
 
     // The parameters of a sign-in address.
@@ -124,6 +128,7 @@ public static partial class Redactor
 
         text = KnownToken().Replace(text, SecretToken);
         text = Authorization().Replace(text, m => m.Groups[1].Value + SecretToken);
+        text = AuthorizationHeader().Replace(text, m => m.Groups[1].Value + SecretToken);
         text = Cookie().Replace(text, m => m.Groups[1].Value + SecretToken);
         text = NamedSecret().Replace(text, HideNamed);
         text = UrlSecret().Replace(text, m => m.Groups[1].Value + SecretToken);

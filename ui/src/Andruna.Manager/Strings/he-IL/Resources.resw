@@ -1855,7 +1855,7 @@
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להשתמש במשהו שאפליקציה אחרת מגינה עליו?</value>
   </data>
   <data name="PermDeclared" xml:space="preserve">
-    <value>משהו שאפליקציה אחרת מגינה עליו: {0}</value>
+    <value>משהו שאפליקציה אחרת מגינה עליו: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="PermissionInstallAppsDetail" xml:space="preserve">
     <value>עדיין תאשרו כל אפליקציה שהיא מתקינה, מעדכנת או מסירה, ו-&#x2066;Andruna&#x2069; בודקת כל אחת מהן כמו אפליקציה שאתם מתקינים בעצמכם.</value>

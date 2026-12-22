@@ -868,6 +868,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stops its process and starts a new one, so what ran in it ends. Proper:
   the merged policy in BroadcastQueues; the sysd-owned window path goes
   away. (Broadcasts, crates/andruna-sysd/src/supervisor.rs)
+- **Generated code in a shared file mapping is trapped in place** - a raw
+  system call in executable `MAP_SHARED` memory is replaced there, so in the
+  app's file too, and a page's protection is put back as this `mprotect`
+  asked, over a change by another thread in between. Not seen with an app.
+  Proper: a private copy for such mappings, and the protection read under
+  lx's mapping lock. (ADR 0213, `rawsys::replace`)
 - **Alarms do not wake the PC and have no quota** - an alarm starts a
   stopped Andruna (ADR 0234), but not a sleeping PC: the setting that lets
   the task wake it is missing. Android limits how often an app's alarms

@@ -45,6 +45,13 @@ public class IssueReportTests
     [InlineData("Set-Cookie: SID=abc; Path=/; Secure\nnext", "Set-Cookie: <secret>\nnext")]
     [InlineData("https://a.example/cb?code=4a5b6c7d&x=1", "https://a.example/cb?code=<secret>&x=1")]
     [InlineData("body QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVoxMjM0NTY3ODkw== end", "body <secret> end")]
+    [InlineData("{\"userPassword\":\"hunter2\",\"n\":1}", "{\"userPassword\":\"<secret>\",\"n\":1}")]
+    [InlineData("newPassword=abc loginToken=abcdefgh1", "newPassword=<secret> loginToken=<secret>")]
+    [InlineData(@"{""password"":""ab\""cd99"",""n"":1}", @"{""password"":""<secret>"",""n"":1}")]
+    [InlineData("password=ab&cd next", "password=<secret> next")]
+    [InlineData("password=ab&user=x", "password=<secret>&user=x")]
+    [InlineData("Authorization: Basic " + "dXNlcjpwYXNz", "Authorization: Basic <secret>")]
+    [InlineData("Cookie: a=\"b\"; session=xyz12345\nnext", "Cookie: <secret>\nnext")]
     public void Redact_HidesWhatSignsIn(string text, string want)
     {
         Assert.Equal(want, Redactor.Redact(text, Pc));

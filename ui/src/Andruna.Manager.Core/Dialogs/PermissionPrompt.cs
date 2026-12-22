@@ -63,6 +63,12 @@ public sealed record PermissionPrompt(
         var p = (DialogBody.Permission)dialog.Body;
         var label = Isolate(string.IsNullOrWhiteSpace(dialog.Label) ? dialog.Package : dialog.Label);
         var group = p.Group.StartsWith(GroupPrefix, StringComparison.Ordinal) ? p.Group[GroupPrefix.Length..] : p.Group;
+        if (IsDeclaredByApp(p))
+        {
+            // Never read as one of Android's groups, whatever its name.
+            group = string.Empty;
+        }
+
         var question = group switch
         {
             "CALENDAR" => strings.Format("PermissionAskCalendar", label),
@@ -139,7 +145,7 @@ public sealed record PermissionPrompt(
 
     /// <summary>Whether sysd asks for one permission that an app, not Android, declares.</summary>
     private static bool IsDeclaredByApp(DialogBody.Permission p) =>
-        !p.Group.StartsWith("android.", StringComparison.Ordinal) && p.Permissions.Count == 1 && p.Permissions[0] == p.Group;
+        !Permissions.IsAndroid(p.Group) && p.Permissions.Count == 1 && p.Permissions[0] == p.Group;
 
     /// <summary>
     /// The camera source question (ADR 0175), shown as a permission request

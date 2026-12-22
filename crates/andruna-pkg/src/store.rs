@@ -907,12 +907,15 @@ impl Store {
 
     /// The permissions `package` requests that other packages (or itself)
     /// declare as `dangerous`: the user is asked for each
-    /// ([`crate::protection::Registry::declared_dangerous`]).
+    /// ([`crate::protection::Registry::declared_dangerous`]). One whose
+    /// name would mislead in that question is not held, nor asked for.
     pub fn declared_dangerous(&self, package: &str) -> Vec<String> {
         let db = self.db.packages();
         db.get(package)
             .map(|r| {
-                let asked = |p: &&String| db.registry().declared_dangerous(p);
+                let asked = |p: &&String| {
+                    db.registry().declared_dangerous(p) && crate::protection::can_be_shown(p)
+                };
                 r.permissions.iter().filter(asked).cloned().collect()
             })
             .unwrap_or_default()

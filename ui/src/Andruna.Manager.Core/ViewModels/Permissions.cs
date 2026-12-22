@@ -66,13 +66,17 @@ public static class Permissions
         ["android.permission-group.CONTACTS"] = ("PermGroupContacts", ["READ_CONTACTS", "WRITE_CONTACTS"]),
     };
 
+    /// <summary>Whether the name is one of Android's permissions or groups; an app may declare others under <c>android.</c>.</summary>
+    internal static bool IsAndroid(string name) =>
+        name.StartsWith(AndroidPrefix, StringComparison.Ordinal) || name.StartsWith("android.permission-group.", StringComparison.Ordinal);
+
     /// <summary>
     /// sysd's permission settings of an app as the user reads them. A permission another app declares (ADR 0196)
     /// is shown by its name; one of Android's this version has no text for is left out.
     /// </summary>
     public static IReadOnlyList<PermissionToggle> Toggles(IEnumerable<PermissionSetting> settings, IStrings strings) => settings
         .Select(s => (Setting: s, Key: Groups.TryGetValue(s.Name, out var g) ? g.Key : KeyOf(s.Name) is { } k && Known.ContainsKey(k) ? "Perm_" + k : null))
-        .Where(x => x.Key is not null || !x.Setting.Name.StartsWith("android.", StringComparison.Ordinal))
+        .Where(x => x.Key is not null || !IsAndroid(x.Setting.Name))
         .Select(x => new PermissionToggle(
             x.Setting.Name,
             x.Key is null ? strings.Format("PermDeclared", PermissionPrompt.Isolate(x.Setting.Name)) : strings.Get(x.Key),

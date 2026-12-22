@@ -202,6 +202,19 @@ impl Registry {
     }
 }
 
+/// Whether the user can be asked about a declared permission by its name: a
+/// qualified name of plain characters (no line breaks or direction marks
+/// that change the question's text), and none that looks like one of the
+/// platform's groups.
+pub fn can_be_shown(name: &str) -> bool {
+    name.len() <= 255
+        && name.contains('.')
+        && !name.starts_with("android.permission-group.")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Keeps the level of a permission an update turns from another level into
 /// a `dangerous` one, as Android does: what was protected by a signature
 /// does not open by an update.
@@ -329,6 +342,27 @@ mod tests {
         );
         let r = Registry::new([&taker].into_iter());
         assert!(!r.declared_dangerous("android.permission.INTERNET"));
+    }
+
+    #[test]
+    fn misleading_names_are_not_asked_for() {
+        for ok in [
+            "org.example.owner.READ",
+            "android.vendor.SECRET",
+            "a.b-c_D9",
+        ] {
+            assert!(can_be_shown(ok), "{ok}");
+        }
+        for bad in [
+            "CAMERA",
+            "",
+            "android.permission-group.CAMERA",
+            "a.b\nall your files",
+            "a.b\u{2069} c",
+        ] {
+            assert!(!can_be_shown(bad), "{bad:?}");
+        }
+        assert!(!can_be_shown(&"a.".repeat(200)));
     }
 
     #[test]
