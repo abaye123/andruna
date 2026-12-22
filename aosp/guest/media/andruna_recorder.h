@@ -1,8 +1,9 @@
 // Andruna: the host's MediaRecorder for guest code (ADR 0176): the default
 // microphone, captured by sysd after the package's RECORD_AUDIO check
 // (ADR 0134), encoded by Windows Media Foundation into an AAC (MPEG-4,
-// 3GPP, ADTS) or AMR-NB (3GPP, raw AMR) file held by the host until
-// stop; the guest then copies it to the app's file descriptor.
+// 3GPP, ADTS) or AMR-NB (3GPP, raw AMR) file. The guest takes the file's
+// writes while it is recorded and does them on the app's file descriptor
+// (ADR 0235).
 //
 // Implemented by andruna-media (crates/andruna-media/src/host_recorder.rs),
 // bound by andruna-linker from its host table, declared weak like the
@@ -57,10 +58,12 @@ ANDRUNA_RECORDER_WEAK int32_t andruna_recorder_prepare(const struct andruna_reco
 // Starts, or resumes after a pause.
 ANDRUNA_RECORDER_WEAK int32_t andruna_recorder_start(uint64_t handle);
 ANDRUNA_RECORDER_WEAK int32_t andruna_recorder_pause(uint64_t handle);
-// Ends the file; its length in `bytes`. -ENODATA: nothing was recorded.
+// Ends the file; its length in `bytes`, once the writes left are taken and
+// done. -ENODATA: nothing was recorded.
 ANDRUNA_RECORDER_WEAK int32_t andruna_recorder_stop(uint64_t handle, uint64_t* bytes);
-// Copies the finished file from `offset`; returns the bytes copied.
-ANDRUNA_RECORDER_WEAK int64_t andruna_recorder_read(uint64_t handle, uint64_t offset, void* data,
+// The next bytes for the app's file, to be written at `offset`; returns how
+// many, 0 when there are none now. They must be written in this order.
+ANDRUNA_RECORDER_WEAK int64_t andruna_recorder_take(uint64_t handle, uint64_t* offset, void* data,
                                                     uint32_t len);
 // The largest sample magnitude since the last call (0 to 32767).
 ANDRUNA_RECORDER_WEAK int32_t andruna_recorder_max_amplitude(uint64_t handle);

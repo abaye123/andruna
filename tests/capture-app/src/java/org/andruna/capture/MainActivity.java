@@ -197,6 +197,8 @@ public class MainActivity extends Activity {
             SystemClock.sleep(ms / 2);
             int amplitude = m.getMaxAmplitude();
             SystemClock.sleep(ms - ms / 2);
+            // The file grows while it is recorded (ADR 0235).
+            long during = f.length();
             m.stop();
             byte[] head = new byte[8];
             try (FileInputStream in = new FileInputStream(f)) {
@@ -205,7 +207,7 @@ public class MainActivity extends Activity {
                 }
             }
             return "bytes=" + f.length() + " box=" + new String(head, 4, 4, "US-ASCII")
-                    + " amplitude=" + amplitude;
+                    + " during=" + during + " amplitude=" + amplitude;
         } catch (IOException | RuntimeException e) {
             return "threw " + e;
         } finally {

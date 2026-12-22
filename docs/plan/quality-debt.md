@@ -671,15 +671,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Windows processes it (no unprocessed source, no echo cancellation of
   Andruna's own output). Each capture is a sysd stream plus one copy and
   a pipe hop per period. Proper: each as an app needs it. (ADR 0134)
-- **MediaRecorder: audio only, file in memory** - MediaRecorder records
+- **MediaRecorder: audio only** - MediaRecorder records
   AAC (MPEG-4, 3GPP, ADTS) and AMR-NB (3GPP, raw) from the default
-  microphone (ADR 0176). The file is built in host memory and written to
-  the app's descriptor at `stop`, so a crash loses the recording and a
-  long one holds its whole size in memory; `setNextOutputFile`, video
+  microphone (ADR 0176, ADR 0235). `setNextOutputFile`, video
   sources, AMR-WB, HE-AAC, Opus and Vorbis fail (IllegalStateException
   or `prepare`'s IOException); rates and bit rates are rounded to what
   Windows' AAC encoder takes; routing (`setPreferredDevice`) keeps the
-  default input. Proper: a byte stream over the app's descriptor, the
+  default input. Proper: the
   missing encoders in the process, video through the camera broker.
   (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
 - **Runtime permissions only for some groups** - `RUNTIME` lists the

@@ -144,7 +144,8 @@ gfn! {
 
 gfn! {
     /// `int32_t andruna_recorder_stop(uint64_t, uint64_t* bytes)`: ends the
-    /// file; `-ENODATA` when nothing was recorded.
+    /// file, whose last writes are then there to take; `-ENODATA` when
+    /// nothing was recorded.
     ///
     /// # Safety
     ///
@@ -169,13 +170,14 @@ gfn! {
 }
 
 gfn! {
-    /// `int64_t andruna_recorder_read(uint64_t, uint64_t offset, void*,
-    /// uint32_t len)`: bytes of the finished file copied.
+    /// `int64_t andruna_recorder_take(uint64_t, uint64_t* offset, void*,
+    /// uint32_t len)`: the next bytes for the app's file and where they
+    /// go; 0 when there are none now.
     ///
     /// # Safety
     ///
-    /// `data` has room for `len` bytes.
-    pub unsafe fn recorder_read(h: u64, offset: u64, data: *mut c_void, len: u32) -> i64 {
+    /// `data` has room for `len` bytes; `offset` is valid.
+    pub unsafe fn recorder_take(h: u64, offset: *mut u64, data: *mut c_void, len: u32) -> i64 {
         guard(i64::from(errno::EIO), || {
             let Some(r) = get(h) else {
                 return i64::from(errno::EINVAL);
@@ -183,12 +185,15 @@ gfn! {
             if len == 0 {
                 return 0;
             }
-            if data.is_null() {
+            if data.is_null() || offset.is_null() {
                 return i64::from(errno::EINVAL);
             }
             // SAFETY: the caller passes room for `len` bytes.
             let dst = unsafe { std::slice::from_raw_parts_mut(data as *mut u8, len as usize) };
-            r.read_output(offset, dst) as i64
+            let (n, at) = r.take(dst);
+            // SAFETY: the caller passes a valid out pointer.
+            unsafe { *offset = at };
+            n as i64
         })
     }
 }
@@ -256,7 +261,7 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ("andruna_recorder_start", recorder_start as usize as u64),
         ("andruna_recorder_pause", recorder_pause as usize as u64),
         ("andruna_recorder_stop", recorder_stop as usize as u64),
-        ("andruna_recorder_read", recorder_read as usize as u64),
+        ("andruna_recorder_take", recorder_take as usize as u64),
         (
             "andruna_recorder_max_amplitude",
             recorder_max_amplitude as usize as u64,
