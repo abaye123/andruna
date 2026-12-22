@@ -32,22 +32,25 @@ of files that Andruna did not make.
   them keep their access. An app sees no other app's files; that needs a
   permission and comes with an index over all apps' files.
 - **Paths do not change.** The folders are mounted at `/sdcard/<directory>`
-  and `/storage/emulated/0/<directory>`, also with the directory's name in
-  lower case (names on shared storage have no case). sysd resolves the same
-  paths for the media store and the downloads.
+  and `/storage/emulated/0/<directory>`. Mount points on shared storage are
+  found without case, as names there have none on Android. sysd resolves the
+  same paths for the media store and the downloads.
 - **A folder belongs to one app.** Its name is kept with the package and its
   signers. A name that is taken, by another app or by a folder of the user,
   gets a number. The same developer's app gets its folder again after a new
   install, with access for the new container; another developer's app of that
-  package name gets another folder.
+  package name gets another folder. A folder found under another name than its
+  own (a short name such as `WHATSA~1`) is not used.
 - **Files stay** when the app is uninstalled or its data cleared, as on
   Android. Folders are made when the app starts, and those still empty go
-  when it ends.
-- **What earlier versions kept moves** at the app's next start, by renaming:
-  a file is always in one of the two places. One whose name is taken stays
-  where it was, and is logged.
+  when it ends. While the app runs they cannot be deleted or renamed: the app
+  could not make them again.
+- **What earlier versions kept moves** at the app's next start, or before
+  sysd first uses its files, by renaming: a file is always in one of the two
+  places. One whose name is taken gets a number.
 - **Files the user puts in the folder** are opened to the app at its next
-  start (Windows lets a moved file keep its access), up to 4000 entries.
+  start (Windows lets a moved file keep its access), up to 4000 entries. No file is
+  replaced: moves and downloads take a free name.
 - **When a folder cannot be used**, that directory stays in the app's data and
   the log says why: a link or a file in its place, a volume without access
   lists, damaged names, or old files that cannot be moved there (another

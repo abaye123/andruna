@@ -850,28 +850,36 @@ impl Downloads {
         if std::fs::create_dir_all(root).is_err() {
             return status::FILE_ERROR;
         }
-        let Some(path) = (0..1000)
-            .map(|n| numbered(&place.path, n))
-            .find(|p| !root.join(p).exists())
-        else {
-            return status::FILE_ERROR;
-        };
-        let dir = root.join(&path);
+        let dir = root.join(&place.path);
         let dir = dir.parent().unwrap_or(root);
         if let (Some(len), Some(free)) = (length, disk::free(nearest_dir(dir, root)))
             && len > free
         {
             return status::INSUFFICIENT_SPACE;
         }
-        place.path = path;
-        let path = format!("{}{}", place.prefix, place.path);
-        let mut file = match place.open("w") {
-            Ok((f, _)) => f,
-            Err(e) => {
-                warn!("download_file_failed", path = path, error = e);
-                return status::FILE_ERROR;
+        // Never a file that is there, also one that comes this moment.
+        let name = place.path.clone();
+        let mut made = None;
+        for n in 0..1000 {
+            place.path = numbered(&name, n);
+            match place.create() {
+                Ok(f) => {
+                    made = Some(f);
+                    break;
+                }
+                Err(DocError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                // A folder of that name.
+                Err(_) if root.join(&place.path).is_dir() => {}
+                Err(e) => {
+                    warn!("download_file_failed", path = place.path, error = e);
+                    return status::FILE_ERROR;
+                }
             }
+        }
+        let Some(mut file) = made else {
+            return status::FILE_ERROR;
         };
+        let path = format!("{}{}", place.prefix, place.path);
         *written = Some(place);
         end.path = path;
         self.tell(job, end);

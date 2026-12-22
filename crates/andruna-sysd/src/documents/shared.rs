@@ -23,6 +23,9 @@ use crate::warn;
 /// `/sdcard`, andruna-app's `framework::SHARED_STORAGE`).
 pub const DIR: &str = "sdcard";
 
+/// `FILE_FLAG_OPEN_REPARSE_POINT`.
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
 /// The deepest relative path accepted.
 const MAX_DEPTH: usize = 16;
 /// The longest relative path accepted, in bytes.
@@ -107,6 +110,12 @@ impl Place {
         open(&self.root, &self.path, mode)
     }
 
+    /// Makes a new file at this place and opens it for writing: an
+    /// `AlreadyExists` error when something has that name.
+    pub fn create(&self) -> Result<File, DocError> {
+        open_as(&self.root, &self.path, "w", true).map(|(f, _)| f)
+    }
+
     /// [`delete`] at this place.
     pub fn delete(&self) -> Result<(), DocError> {
         delete(&self.root, &self.path)
@@ -118,12 +127,18 @@ pub type SharedStorage = Box<dyn Fn(&str, &str) -> Result<Place, DocError> + Sen
 
 /// The final path of `root`. The app may change its own directory: a link
 /// in its place would make any other directory the root.
-fn root_path(root: &Path) -> Result<PathBuf, DocError> {
-    if fs::symlink_metadata(root)?.file_type().is_symlink() {
+pub(crate) fn root_path(root: &Path) -> Result<PathBuf, DocError> {
+    // One handle for the check and the path: nothing can change in between.
+    let f = File::options()
+        .access_mode(READ_ATTRIBUTES)
+        .share_mode(SHARE_ALL)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .open(root)?;
+    if f.metadata()?.file_type().is_symlink() {
         warn!("shared_storage_link_refused", path = root.display());
         return Err(DocError::Denied);
     }
-    Ok(win::final_path(&open_dir(root)?)?)
+    Ok(win::final_path(&f)?)
 }
 
 fn open_dir(path: &Path) -> io::Result<File> {
@@ -149,6 +164,11 @@ fn inside(f: &File, root: &Path) -> Result<(), DocError> {
 /// mode; a write creates it and its folders. Returns the file and its
 /// size.
 pub fn open(root: &Path, path: &str, mode: &str) -> Result<(File, u64), DocError> {
+    open_as(root, path, mode, false)
+}
+
+/// [`open`]; with `new`, only a file that is not there yet.
+fn open_as(root: &Path, path: &str, mode: &str, new: bool) -> Result<(File, u64), DocError> {
     let m = Mode::parse(mode).ok_or_else(|| DocError::Invalid(format!("bad mode `{mode}`")))?;
     let names = names(path)?;
     if m.write {
@@ -175,7 +195,7 @@ pub fn open(root: &Path, path: &str, mode: &str) -> Result<(File, u64), DocError
         o.read(m.read).write(m.write);
     }
     if m.write {
-        o.create(true);
+        o.create(true).create_new(new);
     }
     let f = o.open(&at)?;
     inside(&f, &root_final)?;

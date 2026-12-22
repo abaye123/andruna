@@ -70,7 +70,7 @@ pub const MAX_PERSISTED: usize = 512;
 /// using the file, as on Android.
 const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
 /// `FILE_FLAG_BACKUP_SEMANTICS`: needed to open a folder.
-const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+pub(crate) const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 /// `FILE_READ_ATTRIBUTES`.
 const READ_ATTRIBUTES: u32 = 0x80;
 /// `FILE_APPEND_DATA` (with `SYNCHRONIZE` and attribute access).
@@ -324,7 +324,7 @@ fn tree_document_uri(token: &str, rel: &[String]) -> String {
 
 /// Compares Windows paths as the file system does for the user's
 /// folders (case-insensitive).
-fn starts_with_ci(path: &Path, base: &Path) -> bool {
+pub(crate) fn starts_with_ci(path: &Path, base: &Path) -> bool {
     let p: Vec<String> = path
         .components()
         .map(|c| c.as_os_str().to_string_lossy().to_lowercase())

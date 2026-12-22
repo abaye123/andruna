@@ -20,16 +20,18 @@
 //! it ends ([`InUse`]).
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Value, json};
 
 use crate::appcontainer::{self, Sid};
-use crate::documents::DocError;
 use crate::documents::shared::{self, Place};
-use crate::documents::win::{Folder, known_folder};
+use crate::documents::win::{self, Folder, known_folder};
+use crate::documents::{BACKUP_SEMANTICS, DocError, starts_with_ci};
 use crate::{info, state_file, warn};
 
 /// The folder of all apps in each of the user's folders.
@@ -39,6 +41,9 @@ const MAX_NAME: usize = 60;
 /// How many entries of the app's folders are looked at before a start, for
 /// files the user moved there.
 const LOOK_AT: usize = 4000;
+/// `FILE_LIST_DIRECTORY`; `FILE_SHARE_READ | FILE_SHARE_WRITE`.
+const LIST_DIRECTORY: u32 = 0x1;
+const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
 
 /// The directories of shared storage that are in the user's folders: the
 /// directory, the Windows folder, and what follows the app's name there.
@@ -111,15 +116,37 @@ struct Inner {
 struct State {
     /// `None` until read.
     entries: Option<Entries>,
-    /// The folders in use, by package: how many [`InUse`]s, and the
-    /// directories mapped (index in [`MAPPED`], folder).
+    /// The folders in use, by package.
     used: HashMap<String, Used>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Used {
+    /// How many [`InUse`]s.
     holders: usize,
-    folders: Vec<(usize, PathBuf)>,
+    folders: Vec<Mapped>,
+}
+
+/// A directory of [`MAPPED`] and the app's folder for it.
+struct Mapped {
+    index: usize,
+    path: PathBuf,
+    /// Keeps the folder from being deleted or renamed, by the app or the
+    /// user: the app could not make it again.
+    keep: Option<File>,
+}
+
+impl Mapped {
+    fn new(index: usize, path: PathBuf) -> Self {
+        let keep = File::options()
+            .access_mode(LIST_DIRECTORY)
+            .share_mode(SHARE_READ_WRITE)
+            .custom_flags(BACKUP_SEMANTICS)
+            .open(&path)
+            .inspect_err(|e| warn!("user_folder_not_kept", path = path.display(), error = e))
+            .ok();
+        Self { index, path, keep }
+    }
 }
 
 /// The apps' folders in the user's folders.
@@ -146,6 +173,9 @@ fn folder_name(label: &str, package: &str) -> String {
             .chars()
             .map(|c| match c {
                 '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
+                // Windows' short names have it: `WHATSA~1` can be the name
+                // of another app's folder.
+                '~' => ' ',
                 // Marks that change how the name beside them is read.
                 '\u{200b}'..='\u{200f}'
                 | '\u{202a}'..='\u{202e}'
@@ -159,40 +189,49 @@ fn folder_name(label: &str, package: &str) -> String {
         let s: String = s.chars().take(MAX_NAME).collect();
         s.trim_matches(['.', ' ']).to_string()
     };
-    let name = clean(label);
-    if shared::name_ok(&name) {
-        name
-    } else {
-        package.to_string()
-    }
+    // A package name may be a device's (`con.example`), a label anything.
+    [
+        clean(label),
+        clean(package),
+        clean(&format!("app {package}")),
+    ]
+    .into_iter()
+    .find(|n| kept_name_ok(n))
+    .unwrap_or_else(|| "app".to_string())
+}
+
+/// Whether a kept name may be a folder's.
+fn kept_name_ok(name: &str) -> bool {
+    shared::name_ok(name) && !name.contains('~') && name.chars().count() <= MAX_NAME + 8
 }
 
 fn parse(data: &[u8]) -> Option<Entries> {
     let v: Value = serde_json::from_slice(data).ok()?;
-    v.get("apps")?
-        .as_object()?
-        .iter()
-        .map(|(package, e)| {
-            let name = e.get("name")?.as_str()?;
-            // The name goes into paths.
-            if !shared::name_ok(name) {
-                return None;
-            }
+    let mut out = Entries::new();
+    for (package, e) in v.get("apps")?.as_object()? {
+        // One bad entry is not the others' loss. Its app gets a new name,
+        // never a folder that is there.
+        let entry = || {
+            let name = e.get("name")?.as_str().filter(|n| kept_name_ok(n))?;
             let signers = e
                 .get("signers")?
                 .as_array()?
                 .iter()
                 .map(|s| s.as_str().map(str::to_string))
                 .collect::<Option<Vec<_>>>()?;
-            Some((
-                package.clone(),
-                Entry {
-                    name: name.to_string(),
-                    signers,
-                },
-            ))
-        })
-        .collect()
+            Some(Entry {
+                name: name.to_string(),
+                signers,
+            })
+        };
+        match entry() {
+            Some(e) => {
+                out.insert(package.clone(), e);
+            }
+            None => warn!("user_folder_name_refused", package = package),
+        }
+    }
+    Some(out)
 }
 
 fn text(entries: &Entries) -> Vec<u8> {
@@ -208,41 +247,56 @@ fn exists(path: &Path) -> bool {
     !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
-/// Moves what is in the directory `from` into `to`, which exists: a name
-/// that both have stays in `from`, except directories, whose contents are
-/// moved. Returns how many entries moved and how many did not.
+/// The `n`th name for a file called `name` that is taken.
+fn numbered(name: &str, n: usize) -> String {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => format!("{} ({n}){}", &name[..dot], &name[dot..]),
+        _ => format!("{name} ({n})"),
+    }
+}
+
+/// Moves what is in the directory `from` into `to`, which exists. A file
+/// whose name is taken gets another one, a directory's contents go into the
+/// one that is there. Returns how many entries moved and how many did not.
 fn move_into(from: &Path, to: &Path) -> io::Result<(usize, usize)> {
     let (mut moved, mut left) = (0, 0);
     let entries = match std::fs::read_dir(from) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
         r => r?,
     };
+    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
     for e in entries {
         let e = e?;
         let target = to.join(e.file_name());
-        if !exists(&target) {
-            match std::fs::rename(e.path(), &target) {
-                Ok(()) => moved += 1,
-                Err(err) => {
-                    warn!(
-                        "user_folder_move_failed",
-                        path = e.path().display(),
-                        error = err
-                    );
-                    left += 1;
-                }
-            }
-            continue;
-        }
-        let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
         if real_dir(&e.path()) && real_dir(&target) {
             let (m, l) = move_into(&e.path(), &target)?;
             moved += m;
             left += l;
             // Only an empty one goes.
             let _ = std::fs::remove_dir(e.path());
-        } else {
-            left += 1;
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        let mut r = win::rename_new(&e.path(), &target);
+        for n in 1..1000 {
+            if !r
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists)
+            {
+                break;
+            }
+            r = win::rename_new(&e.path(), &to.join(numbered(&name, n)));
+        }
+        match r {
+            Ok(()) => moved += 1,
+            Err(err) => {
+                warn!(
+                    "user_folder_move_failed",
+                    path = e.path().display(),
+                    error = err
+                );
+                left += 1;
+            }
         }
     }
     Ok((moved, left))
@@ -353,15 +407,25 @@ impl UserFolders {
 
     fn write(&self, entries: &Entries) -> io::Result<()> {
         state_file::keep(&self.0.file, &text(entries))?;
-        // Else the state kept beside the file is read.
-        let _ = state_file::settle(&self.0.file);
+        // It is read from beside the file until then. Replacing the file can
+        // take long (ADR 0204), and an app's start waits here.
+        let file = self.0.file.clone();
+        std::thread::spawn(move || {
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = state_file::settle(&file) {
+                warn!("user_folders_not_settled", error = e);
+            }
+        });
         Ok(())
     }
 
-    /// Makes the app's folders and says where they are. A directory that
-    /// cannot have one (no access lists on the volume, a link in its place)
-    /// stays in the app's data.
-    fn open(&self, state: &mut State, app: &App) -> Vec<(usize, PathBuf)> {
+    /// Makes the app's folders, moves there what earlier versions kept in
+    /// its data, and says where they are. A directory that cannot have one
+    /// (no access lists on the volume, a link in its place, files that
+    /// cannot be moved there) stays in the app's data. While no process of
+    /// the app runs.
+    fn open(&self, state: &mut State, app: &App) -> Vec<Mapped> {
         let name = match self.name(state, app) {
             Ok(n) => n,
             Err(e) => {
@@ -384,9 +448,74 @@ impl UserFolders {
                 );
                 continue;
             }
-            out.push((i, path));
+            let mut moved = 0;
+            let mut left = 0;
+            // Where apps wrote by the fixed path, too.
+            for old in [shared::DIR, "storage/emulated/0"] {
+                match self.take_old(&app.data, &app.data.join(old).join(dir), &path) {
+                    Ok((m, l)) => {
+                        moved += m;
+                        left += l;
+                    }
+                    Err(e) => {
+                        left += 1;
+                        warn!(
+                            "user_folder_move_failed",
+                            package = app.package,
+                            dir = dir,
+                            error = e
+                        );
+                    }
+                }
+            }
+            if moved + left > 0 {
+                info!(
+                    "user_folder_moved",
+                    package = app.package,
+                    dir = dir,
+                    moved = moved,
+                    left = left
+                );
+            }
+            if left > 0 && moved == 0 && is_empty(&path) {
+                // Another volume, for example: all of it stays there.
+                warn!("user_folder_not_used", package = app.package, dir = dir);
+                let _ = std::fs::remove_dir(&path);
+                continue;
+            }
+            if moved > 0 {
+                self.give_access(app, &path, &mut LOOK_AT.clone());
+            }
+            out.push(Mapped::new(i, path));
         }
         out
+    }
+
+    /// Moves the contents of `old`, a directory in the app's `data`.
+    fn take_old(&self, data: &Path, old: &Path, folder: &Path) -> io::Result<(usize, usize)> {
+        if !exists(old) || is_empty(old) {
+            return Ok((0, 0));
+        }
+        // The app may have put a link in the way.
+        let at = |p: &Path| shared::root_path(p).map_err(|e| io::Error::other(e.to_string()));
+        if !starts_with_ci(&at(old)?, &at(data)?) {
+            return Err(io::Error::other("a link leads out of the app's data"));
+        }
+        move_into(old, folder)
+    }
+
+    /// Opens to the app what is in its folder and is not.
+    fn give_access(&self, app: &App, folder: &Path, budget: &mut usize) {
+        match appcontainer::open_some_below(folder, app.sid, budget) {
+            Ok(0) => {}
+            Ok(n) => info!("user_folder_access", package = app.package, entries = n),
+            Err(e) => warn!(
+                "user_folder_access_failed",
+                package = app.package,
+                path = folder.display(),
+                error = e
+            ),
+        }
     }
 
     /// Before the app starts, while no process of it runs: makes its
@@ -396,53 +525,12 @@ impl UserFolders {
     pub fn prepare(&self, app: &App) -> (Vec<(String, PathBuf)>, InUse) {
         let started = std::time::Instant::now();
         let mut state = self.state();
-        let mut folders = self.open(&mut state, app);
+        let folders = self.open(&mut state, app);
+        // Files the user put there.
         let mut budget = LOOK_AT;
-        folders.retain(|(i, folder)| {
-            let dir = MAPPED[*i].0;
-            let old = app.data.join(shared::DIR).join(dir);
-            // A link the app made in its data is not followed.
-            if std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) && !is_empty(&old) {
-                match move_into(&old, folder) {
-                    // Another volume, for example: all of it stays there.
-                    Ok((0, left)) if left > 0 && is_empty(folder) => {
-                        warn!(
-                            "user_folder_not_used",
-                            package = app.package,
-                            dir = dir,
-                            left = left
-                        );
-                        let _ = std::fs::remove_dir(folder);
-                        return false;
-                    }
-                    Ok((moved, left)) => info!(
-                        "user_folder_moved",
-                        package = app.package,
-                        dir = dir,
-                        moved = moved,
-                        left = left
-                    ),
-                    Err(e) => {
-                        warn!(
-                            "user_folder_move_failed",
-                            package = app.package,
-                            dir = dir,
-                            error = e
-                        )
-                    }
-                }
-            }
-            // The files just moved, and those the user put there.
-            if let Err(e) = appcontainer::inherit_some_below(folder, &mut budget) {
-                warn!(
-                    "user_folder_access_failed",
-                    package = app.package,
-                    dir = dir,
-                    error = e
-                );
-            }
-            true
-        });
+        for f in &folders {
+            self.give_access(app, &f.path, &mut budget);
+        }
         if budget == 0 {
             info!(
                 "user_folder_access_partly",
@@ -450,19 +538,16 @@ impl UserFolders {
                 looked_at = LOOK_AT
             );
         }
-        let mut mounts = Vec::new();
-        // The last of two mounts of a folder names its files, and names on
-        // shared storage have no case: so the usual name comes last.
-        for (i, folder) in &folders {
-            let dir = MAPPED[*i].0;
-            for name in [dir.to_lowercase(), dir.to_string()] {
-                // Where an app wrote by the fixed path before, that stays.
-                if is_empty(&app.data.join("storage/emulated/0").join(dir)) {
-                    mounts.push((format!("/storage/emulated/0/{name}"), folder.clone()));
-                }
-                mounts.push((format!("/{}/{name}", shared::DIR), folder.clone()));
-            }
-        }
+        let mounts = folders
+            .iter()
+            .flat_map(|f| {
+                let dir = MAPPED[f.index].0;
+                [
+                    (format!("/storage/emulated/0/{dir}"), f.path.clone()),
+                    (format!("/{}/{dir}", shared::DIR), f.path.clone()),
+                ]
+            })
+            .collect();
         let used = state.used.entry(app.package.to_string()).or_default();
         used.holders += 1;
         used.folders = folders;
@@ -493,33 +578,28 @@ impl UserFolders {
         };
         let mut state = self.state();
         // While the app runs its mounts decide; else as its start would.
-        let folders = match state.used.get(app.package) {
-            Some(u) => u.folders.clone(),
-            None => {
-                let f = self.open(&mut state, app);
-                // What its start has not moved yet is still there.
-                f.into_iter()
-                    .filter(|(i, _)| is_empty(&data.join(MAPPED[*i].0)))
-                    .collect()
+        if !state.used.contains_key(app.package) {
+            let folders = self.open(&mut state, app);
+            if !folders.iter().any(|f| f.index == i) {
+                return Ok(Place::new(data, path));
             }
-        };
-        let Some((_, folder)) = folders.iter().find(|(j, _)| *j == i) else {
+            state.used.insert(
+                app.package.to_string(),
+                Used {
+                    holders: 0,
+                    folders,
+                },
+            );
+        }
+        let used = state.used.entry(app.package.to_string()).or_default();
+        let Some(f) = used.folders.iter().find(|f| f.index == i) else {
             return Ok(Place::new(data, path));
         };
-        // The user may have deleted it meanwhile.
-        if !exists(folder)
-            && let Err(e) = appcontainer::secure_user_folder(folder, app.sid)
-        {
-            return Err(DocError::Io(io::Error::other(e.to_string())));
-        }
-        let used = state.used.entry(app.package.to_string()).or_insert(Used {
-            holders: 0,
-            folders: folders.clone(),
-        });
+        let folder = f.path.clone();
         used.holders += 1;
         drop(state);
         Ok(Place::mapped(
-            folder.clone(),
+            folder,
             names[0],
             &names[1..].join("/"),
             InUse {
@@ -552,9 +632,10 @@ impl UserFolders {
         };
         // With the lock held: nobody makes them meanwhile. Windows removes
         // only an empty directory.
-        for (_, f) in &u.folders {
-            if std::fs::remove_dir(f).is_ok()
-                && let Some(parent) = f.parent()
+        for f in u.folders {
+            drop(f.keep);
+            if std::fs::remove_dir(&f.path).is_ok()
+                && let Some(parent) = f.path.parent()
             {
                 let _ = std::fs::remove_dir(parent);
             }

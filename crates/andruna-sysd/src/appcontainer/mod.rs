@@ -409,6 +409,18 @@ pub fn user_folder_sddl(user: &Sid, package: &Sid) -> String {
     )
 }
 
+/// Whether Windows calls the directory `path` by the name it has there.
+fn is_named(path: &Path) -> io::Result<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = std::fs::File::options()
+        .access_mode(0x80) // FILE_READ_ATTRIBUTES
+        .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+        .open(path)?;
+    let at = crate::documents::win::final_path(&f)?;
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    Ok(name(&at) == name(path))
+}
+
 /// Makes the directory `path`, or secures the one that is there, for the
 /// container `package` ([`user_folder_sddl`]). Fails for a link, and where
 /// the volume does not keep the access.
@@ -427,6 +439,12 @@ pub fn secure_user_folder(path: &Path, package: &Sid) -> Result<(), SandboxError
         }
         Some(_) if !path.is_dir() => {
             return Err(access(io::Error::other("a file is in the folder's place")));
+        }
+        // A short name (`WHATSA~1`) or other alias of another app's folder.
+        Some(_) if !is_named(path).map_err(access)? => {
+            return Err(access(io::Error::other(
+                "the folder there has another name",
+            )));
         }
         Some(e) if want.holds_at_root(&e) => return Ok(()),
         Some(_) => win::set_descriptor(path, &sddl).map_err(access)?,
@@ -452,11 +470,22 @@ pub fn secure_user_folder(path: &Path, package: &Sid) -> Result<(), SandboxError
 }
 
 /// [`inherit_below`] for a directory the user puts files in: a file moved
-/// there keeps the access it had, which the app is not part of. Looks at
+/// there keeps the access it had, which `package` is not part of. Looks at
 /// `budget` entries at most, those nearest to `dir` first, and takes them
 /// off it. Only while no process of the app runs, which could put a link in
 /// the way.
-pub fn inherit_some_below(dir: &Path, budget: &mut usize) -> Result<usize, SandboxError> {
+pub fn open_some_below(
+    dir: &Path,
+    package: &Sid,
+    budget: &mut usize,
+) -> Result<usize, SandboxError> {
+    let low = Expected::new(package)?.low;
+    let open_to = |e: &EntrySecurity| {
+        e.allowed
+            .iter()
+            .any(|a| a.sid == *package && a.mask & FULL_ACCESS == FULL_ACCESS)
+            && e.labels.iter().any(|l| l.sid == low)
+    };
     let access = |path: &Path| {
         let path = path.to_path_buf();
         move |e| SandboxError::Access { path, source: e }
@@ -471,22 +500,28 @@ pub fn inherit_some_below(dir: &Path, budget: &mut usize) -> Result<usize, Sandb
             *budget -= 1;
             let entry = entry.map_err(access(&d))?;
             let path = entry.path();
-            let Some(e) = win::entry_security(&path).map_err(access(&path))? else {
-                continue; // Gone meanwhile.
-            };
-            if e.reparse_point {
-                continue;
-            }
-            let own = |a: &win::Ace| a.flags & INHERITED == 0;
-            if e.protected || e.allowed.is_empty() || e.allowed.iter().any(own) {
-                match win::inherit_from_parent(&path, Some(LOW_LABEL_SDDL)) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                    r => r.map_err(access(&path))?,
+            // One that cannot be changed does not keep the others closed.
+            let mut one = || -> io::Result<()> {
+                let Some(e) = win::entry_security(&path)? else {
+                    return Ok(()); // Gone meanwhile.
+                };
+                if e.reparse_point {
+                    return Ok(());
                 }
-                changed += 1;
-            }
-            if entry.file_type().map_err(access(&path))?.is_dir() {
-                dirs.push_back(path);
+                if !open_to(&e) {
+                    win::inherit_from_parent(&path, Some(LOW_LABEL_SDDL))?;
+                    changed += 1;
+                }
+                if entry.file_type()?.is_dir() {
+                    dirs.push_back(path.clone());
+                }
+                Ok(())
+            };
+            match one() {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    crate::warn!("access_not_inherited", path = path.display(), error = e);
+                }
+                _ => {}
             }
         }
     }
