@@ -93,7 +93,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   it places in the view) and, on x86_64, the oat file's
   quick-to-interpreter bridge trampoline in place of the nterp
   trampoline; the nterp entry point itself cannot be written ahead,
-  because libart has no fixed address (ADR 0171 not in place). On arm64
+  because libart has no fixed address (ADR 0171's file views do not give
+  it one). On arm64
   the oat file's nterp trampoline stays as the entry point, so the
   nterp-to-nterp fast call is lost; its cost is not measured. sysd finds
   that libart accepts a fixed-up view by a text in libart
@@ -104,7 +105,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   from the image file (its ArtMethods section, once per image) and write
   every `data_`. lx knows that an unmapped copy-on-write run was never
   written only from Windows still reporting its pages as copy-on-write,
-  and only for runs it did not re-protect. Proper: libart at a fixed address (ADR 0171)
+  and only for runs it did not re-protect. Proper: libart at a fixed address
   and the nterp entry point in the view; the ART build's checksum in the
   view file's name. (crates/andruna-sysd/src/apps/artfix.rs,
   patches/art/0007-boot-image-fixup-writes-only-changes.patch,
@@ -285,12 +286,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   store and the conditional UI on Windows' WebAuthn API version 7+.
   (java/services CredentialManagerService, hello/passkeys, ADR 0177)
 
-- **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
-  ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
-  mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and
-  of the system server 1133 -> 248 MB, working sets unchanged. Raising the heap
-  limits to a current phone's (ADR 0140) is a separate decision.
-  (crates/andruna-lx/src/mem/lazy.rs, ADR 0140, ADR 0143)
 - **Thread stacks and I/O on lazily committed memory** - Windows writes
   a fault's exception record onto the faulting thread's stack and cannot
   commit a page for it, so the mapping a thread's stack or a signal stack
@@ -625,21 +620,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   libunwindstack, and read the frames of compiled code from the oat
   file's method headers and those of translated code from the translator's
   guest state.
-- **System call instructions in app libraries** - bionic's system calls go
-  through the loader (ADR 0016), but an x86_64 library of an app that
-  executes `syscall` itself enters the Windows kernel, which takes the
-  Linux number for one of its own. Measured on Windows 26300: number 9
-  (Linux `mmap`) answers 0xC0000005, sign-extended, which is not in
-  Linux's error range, so the caller takes 0xffffffffc0000005 for the
-  address and faults there. Reports #51, #59 and #69 have that address;
-  that their libraries do this is inferred, no APK was examined. Crash
-  reports now name the cause. Windows has no way to see such an
-  instruction before the kernel does. Proper, for the maintainer to
-  decide: make the instruction reach andruna-lx by replacing it when a
-  library is loaded or a mapping becomes executable. That changes app code
-  in memory, which libraries that check themselves will notice, can hit
-  bytes that are no instruction, and costs a scan of every library.
-  (crates/andruna-linker/src/debug.rs `is_windows_status`)
 - **Descriptor history without stacks** - crash reports after an fdsan
   error list the last operations on the descriptor; only descriptors 0 to
   2 have the stack of each, because taking one on every open and close
@@ -654,14 +634,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   message, a failed allocation with the memory state). Proper: sysd, or a
   Windows Error Reporting runtime module, reads the stack from outside.
   (crates/andruna-linker/src/debug.rs)
-- **Framework build stubs** - compile-only stubs (InlineMe, LoggingOnly,
-  NoLogging, ChecksSdkIntAtLeast) and reproduced annotation processors in
+- **Framework build stubs** - compile-only stubs in
+  `aosp/framework/stubs/` (among them InlineMe, LoggingOnly, NoLogging and
+  ChecksSdkIntAtLeast) and reproduced annotation processors in
   `aosp/framework/build.py`. Proper: build the real annotation libraries
   or keep the reproductions under test. (ADR 0075)
-- **Missing classes** - BluetoothDevice and MediaStore are not on the boot
-  class path (reached only by specific intents). (startup-blockers.md)
-- **HardwareBuffer parcel natives** - not registered until gralloc exists
-  in app processes.
+- **HardwareBuffer natives** - the natives of
+  `android.hardware.HardwareBuffer` are not built, so no Java
+  HardwareBuffer can hold a buffer or cross a parcel, and the NDK's
+  conversions answer null. Gralloc exists now (ADR 0072). Proper: build
+  them on it. (aosp/guest/jni/libandroid_window.cpp)
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
@@ -1390,21 +1372,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
   wake-ups (shared-memory futex-like wait, priority hints). (ADR 0102)
-- **Memory per app** - about 170 to 200 MiB private working set for an
-  app with its window (Notally, 2048), 173 MiB headless; target is 60 MB
-  beyond the app's own use. (docs/plan/phase4/memory.md) Measured
-  breakdown and ranked fixes in docs/plan/memory-baseline.md (about 136
-  MiB beyond the app on 2026-12-04).
-- **Guest libraries copied into every process** - the linker maps ELF
-  segments read-write at a fixed address and lx makes a shared view only
-  when address and file offset agree modulo 64 KiB, so every guest `.so`
-  page (48 MiB per framework process: libhwui 14.6, libart 12.0) is
-  private memory filled from the file; executable mappings of a
-  non-executable view (app odex, 1 to 8 MiB) are converted to copies too.
-  Proper: shared section views for text and read-only segments (64 KiB
-  placement or alignment, sections with execute access), copies only for
-  data and RELRO. (crates/andruna-linker/src/image.rs,
-  crates/andruna-lx/src/mem/file.rs, docs/plan/memory-baseline.md)
+- **Memory per app** - 87.3 MiB private working set for Editor with its
+  window, 81.6 for Notally and 39.7 for the system server, one run on
+  2026-12-04 after the shared library views (ADR 0171) and the compact
+  symbol table; the clean boot image pages (ADR 0173) came after that.
+  The target is 60 MB beyond the app's own use. Open: the graphics memory
+  of a window, and not reading `.symtab` at load.
+  (docs/plan/memory-baseline.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
 - **arm64 translation speed** - JIT only (dynarmic): about 3.8x native x64
@@ -1482,12 +1456,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Android has it. (java/services InstallRequests, PackageInstallerService;
   crates/andruna-sysd `app_installs`)
 
-- **Installer of record: the guest test runs only locally** - no PR job
-  compiles `java/services` against the framework or runs
-  `crates/andruna-sysd/tests/installer_source_app.rs`, which skips
-  without it. Proper: a job with the farm's framework that builds the
-  services (`python java/services/build.py`) and runs the test.
-  (tests/installer-app, installer-of-record/code)
+- **Installer of record: the guest test does not run on PRs** -
+  `installer_source_app` runs nightly and on demand on x64
+  (`framework.yml`, with `java/services` built against the farm's
+  framework); a PR runs only the host tests of `java/services`. Proper: a
+  PR job with the farm's framework. (.github/workflows/framework.yml,
+  crates/andruna-sysd/tests/guest-tests.toml)
 
 - **Starting window** (ADR 0165) - the launcher reads ADR 0109's window
   settings by compiling sysd's `wm/settings.rs` as its own module
@@ -1576,8 +1550,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Remembered placement** - the maximized state and Snap arrangement are
   not remembered (the snapped size is); a "Reset saved size" while the app
   runs is overwritten by the next move of its window. (ADR 0109)
-- **Letterbox input** - pointer input over the backdrop of a letterboxed
-  window (ADR 0110) is not filtered out; not tested.
 - **Absent device features** (ADR 0125) - `appwidget` has no widget host; `search` indexes no searchable
   activities; `launcherapps` keeps change listeners but never calls them.
   (`power` and `thermalservice` are ADR 0123's.)
@@ -1766,8 +1738,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 - **Timing test tolerance** - `display_events` uses the slow-adapter bound
   on CI runners. Proper: a hardware runner for timing tests.
-- **Local-only end-to-end tests** - headless, window, clipboard and
-  notification tests run locally, not in CI; ARM64 not run.
+- **End-to-end tests not on PRs** - the headless, window, clipboard and
+  notification tests run nightly and on demand on x64 (`framework.yml`),
+  not on PRs. On arm64 only the framework tests and the installer's
+  end-to-end test run, not the sysd guest tests. `audio_app` and
+  `audio_giant_stopwatch` run only locally, because the runners have no
+  sound device. (crates/andruna-sysd/tests/guest-tests.toml)
 - **Manager end to end in CI** - `tests/manager-e2e/run.ps1` runs in CI
   without the guest, so Open and uninstalling a running app are checked
   only locally (`-Launch`); it uses the committed test app, not a real
@@ -1785,12 +1761,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   removed by `cargo xtask clean-profiles --apply` or `s7 cleanup`. The
   proper fix: one shared test-directory helper (a small dev-only crate)
   used by every crate's tests. (p6-profile-ledger, ADR 0162)
-- **Google wire goldens copied into the manager's tests** - the Rust
-  goldens `crates/andruna-ipc/tests/golden/v1-google.txt` come with the
-  account store (gms/account-store); until that lands,
-  `ui/tests/Andruna.Manager.Tests/GoogleWireTests.cs` holds the same lines
-  and checks them against the file only when it exists. Proper: read the
-  file, as `GoldenWireTests` does, once it is on main. (gms/manager-page)
+- **Google wire goldens copied into the manager's tests** -
+  `ui/tests/Andruna.Manager.Tests/GoogleWireTests.cs` holds the lines of
+  `crates/andruna-ipc/tests/golden/v1-google.txt` a second time and
+  checks them against the file only when it exists. Proper: read the
+  file, as `GoldenWireTests` does.
 - **Google page not in the manager end-to-end run** - the page is checked
   by view model tests against a test sysd and by screenshots; the CI
   manager end-to-end run uses a sysd without the Google account requests.
