@@ -767,8 +767,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing
   from an app (`createBond` false), LE advertising and the GATT server
   role, scans for a PendingIntent, `CALLBACK_TYPE_MATCH_LOST`, periodic
-  advertising, profiles (A2DP, headset, HID: Windows uses those devices
-  itself), the remote RSSI of a connection, PHY and connection priority
+  advertising, profiles other than A2DP and headset, and of these two all
+  but the devices and their state (no broadcast when one connects, no
+  codec, no active device: Windows uses them itself), the remote RSSI of a
+  connection, PHY and connection priority
   choices, the remote device's SDP UUIDs and battery level, turning the
   radio on or off from an app (Android's enable dialog). Proper: classic
   discovery on `DeviceWatcher` and RFCOMM on `StreamSocket` first (serial

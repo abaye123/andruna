@@ -90,6 +90,8 @@ INTERFACES = [
     "android.bluetooth.IBluetooth",
     "android.bluetooth.IBluetoothScan",
     "android.bluetooth.IBluetoothGatt",
+    "android.bluetooth.IBluetoothA2dp",
+    "android.bluetooth.IBluetoothHeadset",
     # The services apps ask for by name (ADR 0138).
     "android.app.IUiModeManager",
     "android.app.ILocaleManager",

@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.IBluetoothGatt;
 import android.bluetooth.IBluetoothGattCallback;
+import android.bluetooth.IBluetoothGattServerCallback;
 import android.content.AttributionSource;
 import android.os.Binder;
 import android.os.IBinder;
@@ -38,7 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>A connection that does not come up within {@link #CONNECT_TIMEOUT_MS}
  * reports {@code GATT_ERROR} (133), as Android's does. Not supported: the
- * GATT server role, PHY changes (reads report LE 1M), reliable writes,
+ * GATT server role (its calls fail), PHY changes (reads report LE 1M), reliable writes,
  * the remote RSSI, connection priority (accepted, no change).
  */
 public final class BluetoothGattClientService extends UnsupportedIBluetoothGatt {
@@ -174,6 +175,34 @@ public final class BluetoothGattClientService extends UnsupportedIBluetoothGatt 
     @Override
     public void unregisterClient(IBluetoothGattCallback callback, AttributionSource source) {
         unregister(callback);
+    }
+
+    /**
+     * There is no GATT server, and each of its calls fails at once.
+     * {@code openGattServer} waits for this answer on the app's thread, 10 s
+     * without one. Android's client hands the server out with any status, so
+     * the app learns of the failure when it adds a service.
+     */
+    @Override
+    public void registerServer(IBluetoothGattServerCallback callback, boolean eattSupport,
+            int transport, AttributionSource source) throws RemoteException {
+        mRadio.enforceConnect("registerServer");
+        callback.onServerRegistered(BluetoothGatt.GATT_FAILURE);
+    }
+
+    @Override
+    public void addService(IBluetoothGattServerCallback callback, BluetoothGattService service,
+            AttributionSource source) throws RemoteException {
+        mRadio.enforceConnect("addService");
+        callback.onServiceAdded(BluetoothGatt.GATT_FAILURE, service);
+    }
+
+    @Override
+    public void serverConnect(IBluetoothGattServerCallback callback, BluetoothDevice device,
+            int addressType, boolean isDirect, int transport, AttributionSource source)
+            throws RemoteException {
+        mRadio.enforceConnect("serverConnect");
+        callback.onServerConnectionState(BluetoothGatt.GATT_FAILURE, false, device);
     }
 
     private void unregister(IBluetoothGattCallback callback) {
