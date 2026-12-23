@@ -9,9 +9,9 @@
 //! drag source, which drops by itself.
 
 use std::process::Command;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use andruna_ipc::broker::{DragStep, Notice};
 use andruna_sysd::dialogs::Dialogs;
@@ -19,25 +19,43 @@ use andruna_sysd::documents::Documents;
 use andruna_sysd::drag::win::{Target, run};
 use andruna_sysd::drag::{Drags, HOLDER};
 
+#[path = "common/contained.rs"]
+mod contained;
 #[path = "common/ole.rs"]
 mod ole;
 
 const APP: &str = "com.example.notes";
 const SOURCE: &str = "ANDRUNA_TEST_DRAG_FILE";
+/// How long the source takes to give the file, in ms: before the drop, at
+/// it; and how long it hangs by itself.
+const SLOW: &str = "ANDRUNA_TEST_DRAG_SLOW";
 
 /// Not a test of its own: the program that drags, started by the test.
 #[test]
 fn drag_source() {
     if let Ok(file) = std::env::var(SOURCE) {
-        ole::source(ole::Data::files(&[&file]));
+        let slow = std::env::var(SLOW).unwrap_or_default();
+        let mut slow = slow
+            .split(',')
+            .map(|n| Duration::from_millis(n.parse().unwrap_or(0)));
+        ole::source(ole::Data {
+            slow: [(); 2].map(|()| slow.next().unwrap_or_default()),
+            hang: slow.next().unwrap_or_default(),
+            ..ole::Data::files(&[&file])
+        });
     }
 }
 
 /// Runs a whole drag of `file` in another process.
 fn drag(file: &str) {
+    drag_slowly(file, [0, 0, 0]);
+}
+
+fn drag_slowly(file: &str, slow: [u32; 3]) {
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "drag_source", "--nocapture"])
         .env(SOURCE, file)
+        .env(SLOW, slow.map(|n| n.to_string()).join(","))
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
@@ -137,6 +155,88 @@ fn a_drag_from_another_process_reaches_the_window_it_is_over() {
     assert!(matches!(s.first(), Some(DragStep::Enter { .. })), "{s:?}");
     assert_eq!(s[s.len() - 2..], [DragStep::Leave, DragStep::End], "{s:?}");
     *takes.lock().unwrap() = true;
+
+    // A program in a container: no cover at any time, which it could keep
+    // over other apps with a drag that never ends.
+    {
+        let pkg = contained::Pkg::new();
+        let args = ["--exact", "drag_source", "--nocapture"].map(String::from);
+        let source = pkg.start(&args, &[format!("{SOURCE}={file}")]);
+        let mut done = false;
+        while let Ok(l) = source
+            .lines
+            .recv_timeout(Duration::from_millis(20))
+            .or_else(|e| {
+                assert_eq!(ole::window_at(100, 100), window.hwnd, "a cover");
+                match e {
+                    RecvTimeoutError::Timeout => Ok(String::new()),
+                    e => Err(e),
+                }
+            })
+        {
+            done |= l.contains("DoDragDrop");
+        }
+        assert!(done, "the contained drag did not run");
+        assert_eq!(steps(&rx), []);
+    }
+
+    // A window with a region shows nothing at most of its rectangle.
+    ole::clip(window.hwnd, true);
+    drag(file);
+    assert_eq!(steps(&rx), []);
+    ole::clip(window.hwnd, false);
+
+    // The program takes long to give the file at the drop, and meanwhile
+    // another one drags: the app's window has the mouse, and the drop is
+    // the first one's.
+    let other = dir.join("other.txt");
+    std::fs::write(&other, "other").unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| drag_slowly(file, [0, 4000, 0]));
+        let mut seen = Vec::new();
+        while !seen.iter().any(|s| matches!(s, DragStep::Enter { .. })) {
+            seen.push(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        }
+        // It lets go 800 ms after it began.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(ole::window_at(100, 100), window.hwnd, "still covered");
+        drag(other.to_str().unwrap());
+        assert_eq!(ole::window_at(100, 100), window.hwnd, "covered again");
+    });
+    let s = steps(&rx);
+    let drops: Vec<_> = s
+        .iter()
+        .filter_map(|s| match s {
+            DragStep::Drop { clip, .. } => clip.items[0].uri.as_deref(),
+            _ => None,
+        })
+        .collect();
+    let [uri] = drops.as_slice() else {
+        panic!("{s:?}");
+    };
+    let (mut f, _) = documents.open(HOLDER, uri, "r").unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut f, &mut text).unwrap();
+    assert_eq!(text, "dragged");
+
+    // A program that hangs does not keep the mouse, neither when it is asked
+    // what it drags nor in its own code.
+    for slow in [[8_000, 0, 0], [0, 0, 10_000]] {
+        std::thread::scope(|s| {
+            s.spawn(move || drag_slowly(file, slow));
+            let covered = |on: bool, within| {
+                let end = Instant::now() + Duration::from_secs(within);
+                while (ole::window_at(100, 100) != window.hwnd) != on {
+                    assert!(Instant::now() < end, "{slow:?}: covered is not {on}");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            };
+            covered(true, 10);
+            covered(false, 7);
+        });
+        steps(&rx);
+        assert_eq!(ole::window_at(100, 100), window.hwnd, "covered again");
+    }
 
     // Beside the content (its title bar) it is not over the app.
     *targets.lock().unwrap() = vec![Target {

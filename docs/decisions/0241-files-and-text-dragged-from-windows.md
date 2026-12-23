@@ -42,7 +42,15 @@ measured.
   nothing from an AppContainer, from below medium integrity or from an
   unknown caller: such a program could name a file it may not read itself.
   A window that moves or grows during the drag gets no drags at its new
-  place, and a layered or cloaked one gets none.
+  place, and a layered or cloaked one, or one with a window region (it may
+  show nothing there), gets none. One that comes into view during the drag
+  gets them after half a second.
+- **The covers do not keep the mouse.** A program sysd does not trust gets
+  none, by the token of its process: it could drag without end. They go when
+  the user lets go, before the program is asked for the files; when it takes
+  longer than 3 seconds to say what it drags; and when it hangs. Another
+  drag that begins while a drop is still being fetched waits for it, so a
+  drop cannot reach the app of the next drag.
 - **What an app hears.** The system server follows `DragState`: `STARTED`
   for all shown windows of the app the drag came over, with the MIME types
   only; positions for the window that touch input would go to; `DROP`;
@@ -53,7 +61,13 @@ measured.
 - **Access.** sysd grants each dropped file, read-only, to the system
   (package `android`) as a document of ADR 0074. The app has no access until
   it takes the drop's permissions; they end with the activity, with
-  `release()`, or with the process, and cannot be persisted.
+  `release()`, or with the process, and cannot be persisted. While it has
+  them the app can pass a file on, to itself or to another app, with
+  `grantUriPermission` or an intent, as Android lets any holder of a grant
+  (`checkGrantUriPermissionUnlocked`). Such a grant is read-only too, but
+  does not end with the drop's.
+- **One drag at a time per app**, as on Android: while an app has a drop to
+  answer (at most 5 seconds), a new drag over it waits for the answer.
 - **What is taken**: up to 500 files, or else text and HTML up to 100,000
   characters. **A drag with a folder in it is not taken**: a dropped address
   gives no access to what is in a folder, and leaving it out silently would

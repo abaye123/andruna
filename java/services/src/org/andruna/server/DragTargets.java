@@ -202,6 +202,11 @@ final class DragTargets<W> {
         }
     }
 
+    /** Whether a window has the drop and did not answer yet. */
+    boolean awaitsResult() {
+        return !mEnded && mDropped != null;
+    }
+
     boolean ended() {
         return mEnded;
     }

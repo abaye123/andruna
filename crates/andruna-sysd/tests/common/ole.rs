@@ -276,20 +276,27 @@ pub fn target() {
 pub struct Data {
     pub files: Vec<String>,
     pub text: Option<String>,
+    /// How long the program takes to give it: before the drop, and at it.
+    pub slow: [Duration; 2],
+    /// How long it hangs in its own code while it drags.
+    pub hang: Duration,
 }
+
+/// The source of this process has let go.
+static DROPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl Data {
     pub fn files(files: &[&str]) -> Self {
         Self {
             files: files.iter().map(|f| f.to_string()).collect(),
-            text: None,
+            ..Self::default()
         }
     }
 
     pub fn text(text: &str) -> Self {
         Self {
-            files: Vec::new(),
             text: Some(text.into()),
+            ..Self::default()
         }
     }
 
@@ -338,6 +345,8 @@ impl IDataObject_Impl for Data_Impl {
         if !self.formats().iter().any(|h| h.cfFormat == cf) {
             return Err(DV_E_FORMATETC.into());
         }
+        let dropping = DROPPING.load(std::sync::atomic::Ordering::Relaxed);
+        std::thread::sleep(self.slow[usize::from(dropping)]);
         Ok(STGMEDIUM {
             tymed: TYMED_HGLOBAL.0 as u32,
             u: STGMEDIUM_0 {
@@ -383,13 +392,18 @@ impl IDataObject_Impl for Data_Impl {
 struct Source {
     since: Instant,
     calls: Cell<u32>,
+    hang: Cell<Duration>,
 }
 
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, _esc: BOOL, _k: MODIFIERKEYS_FLAGS) -> HRESULT {
         self.calls.set(self.calls.get() + 1);
+        if self.since.elapsed() > Duration::from_millis(400) {
+            std::thread::sleep(self.hang.take());
+        }
         if self.since.elapsed() > Duration::from_millis(800) {
             println!("dropping after {} queries", self.calls.get());
+            DROPPING.store(true, std::sync::atomic::Ordering::Relaxed);
             return DRAGDROP_S_DROP;
         }
         S_OK
@@ -405,10 +419,12 @@ pub fn source(data: Data) {
     // SAFETY: OLE calls on this thread.
     unsafe {
         OleInitialize(None).unwrap();
+        let hang = Cell::new(data.hang);
         let data: IDataObject = data.into();
         let src: IDropSource = Source {
             since: Instant::now(),
             calls: Cell::new(0),
+            hang,
         }
         .into();
         let me = windows::Win32::System::Threading::GetCurrentThreadId();
@@ -417,7 +433,7 @@ pub fn source(data: Data) {
         // this thread only.
         std::thread::spawn(move || {
             enter_desktop();
-            for _ in 0..100 {
+            for _ in 0..600 {
                 std::thread::sleep(Duration::from_millis(50));
                 let mut g = GUITHREADINFO {
                     cbSize: size_of::<GUITHREADINFO>() as u32,
@@ -654,6 +670,16 @@ impl Plain {
                 LPARAM(0),
             );
         }
+    }
+}
+
+/// Gives a window of this process a region of one pixel, or none.
+pub fn clip(hwnd: isize, on: bool) {
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+    // SAFETY: the region is the window's from here on.
+    unsafe {
+        let r = on.then(|| CreateRectRgn(0, 0, 1, 1));
+        assert_ne!(SetWindowRgn(HWND(hwnd as *mut c_void), r, true), 0);
     }
 }
 

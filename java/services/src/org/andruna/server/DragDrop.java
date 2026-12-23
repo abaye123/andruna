@@ -79,6 +79,11 @@ final class DragDrop {
         final DragTargets<IBinder> targets = new DragTargets<>(this);
         ClipDescription description;
         ClipData data;
+        /**
+         * Another drag that came over the app while this one's drop is not
+         * answered: its entering, where it is now.
+         */
+        BrokerCodec.Message next;
 
         Drag(long id, String packageName, int uid) {
             this.id = id;
@@ -163,6 +168,13 @@ final class DragDrop {
         }
         synchronized (mDrags) {
             Drag d = mDrags.get(m.name);
+            if (d != null && d.id != m.drag && d.targets.awaitsResult()) {
+                // One drag at a time, as DragDropController: the app's
+                // answer names none, and would count for the wrong one. The
+                // new one starts with the answer, if it is still there.
+                hold(d, m);
+                return;
+            }
             if (d != null && (d.id != m.drag || d.targets.ended())) {
                 d.targets.end(false);
                 mDrags.remove(m.name);
@@ -210,13 +222,40 @@ final class DragDrop {
         }
     }
 
+    private void hold(Drag d, BrokerCodec.Message m) {
+        switch (m.action) {
+            case BrokerCodec.DRAG_ENTER -> {
+                d.next = m;
+                new Drag(m.drag, m.name, d.uid).accepting(false);
+            }
+            case BrokerCodec.DRAG_MOVE -> {
+                if (d.next != null) {
+                    d.next.x = m.x;
+                    d.next.y = m.y;
+                }
+            }
+            case BrokerCodec.DRAG_DROP -> {
+                Slog.w(TAG, m.name + " did not answer a drop yet: another is lost");
+                d.next = null;
+            }
+            default -> d.next = null;
+        }
+    }
+
+    /** The drop of {@code d} is answered, or was not in time. */
+    private void done(Drag d) {
+        if (mDrags.remove(d.packageName, d) && d.next != null) {
+            notice(d.next);
+        }
+    }
+
     private void timeout(Drag d) {
         synchronized (mDrags) {
             if (!d.targets.ended()) {
                 Slog.w(TAG, d.packageName + " did not answer a drop");
                 d.targets.end(false);
             }
-            mDrags.remove(d.packageName, d);
+            done(d);
         }
     }
 
@@ -242,7 +281,7 @@ final class DragDrop {
             if (!d.targets.result(window, consumed)) {
                 throw new IllegalStateException("reportDropResult() by non-recipient");
             }
-            mDrags.remove(packageName, d);
+            done(d);
         }
     }
 

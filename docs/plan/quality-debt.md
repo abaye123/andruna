@@ -2057,12 +2057,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   of its own that ends with the drop's permissions.
   (crates/andruna-sysd/src/drag/win.rs `offer`)
 - **Elevated programs** - a drag from a program run as administrator was not
-  measured. When its token or its mouse capture cannot be read, the drag is
-  not taken. (crates/andruna-sysd/src/drag/win.rs)
+  measured. When its process's token or its mouse capture cannot be read, the
+  drag is not taken. (crates/andruna-sysd/src/drag/win.rs)
 - **Dropped files stay granted to the system** - sysd keeps a record per
   dropped file until it ends; no app reaches it once its permissions ended.
   Proper: the system server tells sysd when the last grant of a drop ends.
   (crates/andruna-sysd/src/documents/mod.rs, DragDrop.java)
+- **One thread for all drags** - while a program takes long to give the
+  files of a drop, or hangs in it, no other drag reaches an app. Proper: a
+  thread per drag. (crates/andruna-sysd/src/drag/win.rs)
 - **The disk is asked while Windows drags** - sysd looks whether each file is
   a folder when the drag comes over a window; on a network drive that does
   not answer, the drag stops for that time. Proper: ask on another thread and

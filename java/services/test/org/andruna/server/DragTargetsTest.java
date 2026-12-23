@@ -70,7 +70,9 @@ public final class DragTargetsTest {
         heard("a view takes it, told once", "accepting true");
         d.at(List.of(MAIN), 11, 20);
         heard("move", "main at 11,20");
+        check(!d.awaitsResult(), "nothing to answer before the drop");
         check(d.drop(List.of(MAIN), 12, 20), "the drop went to a window");
+        check(d.awaitsResult(), "the drop is to be answered");
         heard("drop", "main drop 12,20");
         d.at(List.of(MAIN), 13, 20);
         d.leave();
@@ -91,6 +93,7 @@ public final class DragTargetsTest {
         sLog.clear();
         d.result("main", false);
         heard("a refused drop", "main ended false");
+        check(!d.awaitsResult(), "answered");
 
         d = drag();
         d.at(List.of(MAIN), 1, 1);

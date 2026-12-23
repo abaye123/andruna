@@ -230,7 +230,7 @@ impl Drags {
         offer: &Offer,
         at: (i32, i32),
     ) -> bool {
-        self.leave();
+        self.left(None);
         let clip = match check(source, offer) {
             Ok(c) => c,
             Err(why) => {
@@ -273,32 +273,37 @@ impl Drags {
         true
     }
 
-    /// The drag is at `at` over the window it entered. Returns whether a
-    /// view there takes it.
-    pub fn over(&self, at: (i32, i32)) -> bool {
+    /// The drag is at `at` over `package`'s window, which it entered.
+    /// Returns whether a view there takes it.
+    pub fn over(&self, package: &str, at: (i32, i32)) -> bool {
         let mut s = self.lock();
         let Some((id, o)) = s
             .current
             .as_mut()
             .and_then(|c| c.over.as_mut().map(|o| (c.id, o)))
+            .filter(|(_, o)| o.package == package)
         else {
             return false;
         };
         let taken = o.taken(Instant::now());
         if o.at != at {
             o.at = at;
-            let package = o.package.clone();
             drop(s);
-            self.send(id, &package, DragStep::Move { x: at.0, y: at.1 });
+            self.send(id, package, DragStep::Move { x: at.0, y: at.1 });
         }
         taken
     }
 
-    /// The drag left the window it was over.
-    pub fn leave(&self) {
+    /// The drag left `package`'s window.
+    pub fn leave(&self, package: &str) {
+        self.left(Some(package));
+    }
+
+    /// It left the window it was over, when that is `package`'s or any.
+    fn left(&self, package: Option<&str>) {
         let mut s = self.lock();
         if let Some(c) = &mut s.current
-            && let Some(o) = c.over.take()
+            && let Some(o) = c.over.take_if(|o| package.is_none_or(|p| o.package == p))
         {
             let id = c.id;
             drop(s);
@@ -306,20 +311,26 @@ impl Drags {
         }
     }
 
-    /// The drop, at `at` over the window the drag entered: `offer` is what
-    /// the program gives now (one that packs files makes them only here).
-    /// Returns whether the app got it.
-    pub fn drop_at(&self, source: Option<Source>, offer: &Offer, at: (i32, i32)) -> bool {
-        let (id, package) = {
+    /// The drop, at `at` over `package`'s window, which the drag entered:
+    /// `offer` is what the program gives now (one that packs files makes
+    /// them only here). Returns whether the app got it.
+    pub fn drop_at(
+        &self,
+        package: &str,
+        source: Option<Source>,
+        offer: &Offer,
+        at: (i32, i32),
+    ) -> bool {
+        let id = {
             let mut s = self.lock();
             let Some(c) = &mut s.current else {
                 return false;
             };
-            let Some(o) = c.over.take() else {
+            if c.over.take_if(|o| o.package == package).is_none() {
                 return false;
-            };
-            c.told.retain(|p| *p != o.package);
-            (c.id, o.package)
+            }
+            c.told.retain(|p| p != package);
+            c.id
         };
         match self.dropped_clip(source, offer) {
             Ok(clip) => {
@@ -330,12 +341,12 @@ impl Drags {
                     items = clip.items.len()
                 );
                 let (x, y) = at;
-                self.send(id, &package, DragStep::Drop { x, y, clip });
+                self.send(id, package, DragStep::Drop { x, y, clip });
                 true
             }
             Err(why) => {
                 warn!("drop_failed", package = package, error = why);
-                self.send(id, &package, DragStep::End);
+                self.send(id, package, DragStep::End);
                 false
             }
         }
@@ -365,7 +376,7 @@ impl Drags {
 
     /// The drag is over: the apps it was not dropped on hear its end.
     pub fn end(&self) {
-        self.leave();
+        self.left(None);
         let current = self.lock().current.take();
         if let Some(c) = current {
             for p in &c.told {

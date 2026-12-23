@@ -22,6 +22,8 @@ use std::ffi::c_void;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
@@ -29,7 +31,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, IntersectRect, RGN_DIFF, SetWindowRgn,
+    ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, GetWindowRgnBox, IntersectRect,
+    RGN_DIFF, SetWindowRgn,
 };
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
@@ -46,7 +49,10 @@ use windows::Win32::System::Ole::{
     IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
@@ -56,12 +62,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_CAPTUREEND,
     EVENT_SYSTEM_CAPTURESTART, EnumChildWindows, GUITHREADINFO, GW_HWNDNEXT, GW_HWNDPREV,
     GWL_EXSTYLE, GetClassNameW, GetClientRect, GetGUIThreadInfo, GetMessageW, GetPropW, GetWindow,
-    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IsIconic,
-    IsWindowVisible, KillTimer, LWA_ALPHA, MSG, RegisterClassW, SW_HIDE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST,
+    IsHungAppWindow, IsIconic, IsWindowVisible, KillTimer, LWA_ALPHA, MSG, RegisterClassW, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync,
+    WINEVENT_OUTOFCONTEXT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Ref, implement, w};
 
@@ -77,6 +83,12 @@ const OLE_TARGET: PCWSTR = w!("OleDropTargetInterface");
 const TICK_MS: u32 = 50;
 /// How long after its end a drag may still bring its drop.
 const LATE_DROP: Duration = Duration::from_secs(2);
+/// How long a program may take to say what it drags before the covers go:
+/// it may hang, and the user has let go.
+const PATIENCE: Duration = Duration::from_secs(3);
+/// How long a window that came into view during the drag must have been
+/// there before the drag can go to it: the user has to have seen it.
+const SETTLED: Duration = Duration::from_millis(500);
 
 /// An app's window drags can go to.
 #[derive(Clone, Debug)]
@@ -127,11 +139,20 @@ impl DropTarget {
 
 /// `COPY` when it is taken and the program that drags allows a copy: never
 /// a move, after which it would delete its files.
+///
+/// While another call is handled nothing is taken: that one waits for its
+/// program, and what arrives meanwhile is another program's drag.
 fn answer(effect: *mut DROPEFFECT, taken: impl FnOnce() -> bool) {
     if effect.is_null() {
         return;
     }
+    if busy() {
+        // SAFETY: OLE's out pointer for this call.
+        unsafe { *effect = DROPEFFECT_NONE };
+        return;
+    }
     let _busy = Busy::new();
+    let _patience = Patience::new();
     // SAFETY: OLE's in and out pointer for this call.
     let allowed = unsafe { *effect };
     let copy = allowed.0 & DROPEFFECT_COPY.0 != 0;
@@ -168,12 +189,16 @@ impl IDropTarget_Impl for DropTarget_Impl {
         at: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
-        answer(effect, || self.drags.over(self.place.get().local(at)));
+        answer(effect, || {
+            self.drags.over(&self.package, self.place.get().local(at))
+        });
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        self.drags.leave();
+        if !busy() {
+            self.drags.leave(&self.package);
+        }
         Ok(())
     }
 
@@ -184,14 +209,20 @@ impl IDropTarget_Impl for DropTarget_Impl {
         at: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        let nested = busy();
+        let at = self.place.get().local(at);
+        // The user has let go: the program may take long to give its files,
+        // and the apps' windows get the mouse meanwhile.
+        with_ui(Ui::hide);
         answer(effect, || {
             let source = self.source();
             let offer = offer(data.as_ref(), source);
-            self.drags
-                .drop_at(source, &offer, self.place.get().local(at))
+            self.drags.drop_at(&self.package, source, &offer, at)
         });
-        // Not taken (a move only): the app still hears that it left.
-        self.drags.leave();
+        if !nested {
+            // Not taken (a move only): the app still hears that it left.
+            self.drags.leave(&self.package);
+        }
         Ok(())
     }
 }
@@ -234,6 +265,22 @@ fn caller() -> Option<Source> {
             warn!("drag_revert_failed", error = e);
             std::process::abort();
         }
+        opened.ok()?;
+    }
+    let source = token_facts(token);
+    // SAFETY: opened above.
+    let _ = unsafe { CloseHandle(token) };
+    source
+}
+
+/// The token of the process `pid`; `None` when it may not be read.
+fn process(pid: u32) -> Option<Source> {
+    let mut token = HANDLE::default();
+    // SAFETY: handles opened here and closed here.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let opened = OpenProcessToken(p, TOKEN_QUERY, &mut token);
+        let _ = CloseHandle(p);
         opened.ok()?;
     }
     let source = token_facts(token);
@@ -370,6 +417,10 @@ struct Cover {
     /// window that moves or grows under the pointer meanwhile gets no drag
     /// there: the user did not aim at it.
     first: Option<RECT>,
+    /// Whether the window was out of view at some time of this drag, and
+    /// since when it is in view again.
+    hidden: bool,
+    back: Option<Instant>,
     /// The cover's place on the screen and the holes in it, as last set.
     shape: Option<(RECT, Vec<RECT>)>,
 }
@@ -397,6 +448,9 @@ struct Ui {
     targets: Targets,
     active: Option<Active>,
     timer: usize,
+    /// A drag that began while a call of the one before was handled: its
+    /// thread and process.
+    waiting: Option<(u32, u32)>,
 }
 
 thread_local! {
@@ -419,6 +473,63 @@ impl Drop for Busy {
     fn drop(&mut self) {
         BUSY.with(|b| b.set(b.get() - 1));
     }
+}
+
+/// Hides the covers when the call being handled takes long. On a thread of
+/// its own: this one's timer does not run while COM waits for the other
+/// program (measured), only what other threads send its windows.
+struct Patience {
+    /// Dropped, it ends the wait.
+    call: Option<Sender<()>>,
+    thread: Option<JoinHandle<bool>>,
+}
+
+impl Patience {
+    fn new() -> Self {
+        let mut covers: Vec<isize> = Vec::new();
+        with_ui(|u| {
+            let all = u.active.iter().flat_map(|a| &a.covers);
+            covers.extend(all.map(|c| c.hwnd.0 as isize));
+        });
+        let mut me = Self {
+            call: None,
+            thread: None,
+        };
+        if covers.is_empty() {
+            return me;
+        }
+        let (tx, rx) = channel::<()>();
+        me.thread = std::thread::Builder::new()
+            .name("drag-patience".into())
+            .spawn(move || {
+                if rx.recv_timeout(PATIENCE) != Err(RecvTimeoutError::Timeout) {
+                    return false;
+                }
+                for c in covers {
+                    // SAFETY: a request to a window of this process, which
+                    // is there until the call ends; it waits for nothing.
+                    let _ = unsafe { ShowWindowAsync(HWND(c as *mut c_void), SW_HIDE) };
+                }
+                true
+            })
+            .ok();
+        me.call = Some(tx);
+        me
+    }
+}
+
+impl Drop for Patience {
+    fn drop(&mut self) {
+        self.call = None;
+        if self.thread.take().is_some_and(|t| t.join().unwrap_or(true)) {
+            // The covers that go on being wanted are shown again.
+            with_ui(Ui::hide);
+        }
+    }
+}
+
+fn busy() -> bool {
+    BUSY.with(Cell::get) > 0
 }
 
 /// Runs `f` on the thread's state, unless it is in use (an event that
@@ -445,16 +556,16 @@ fn class_of(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
-/// Whether OLE drags on `thread` now.
-fn dragging(thread: u32) -> bool {
+/// The window OLE holds the mouse with if it drags on `thread` now.
+fn dragging(thread: u32) -> Option<HWND> {
     let mut g = GUITHREADINFO {
         cbSize: size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: a query with a sized structure.
-    unsafe { GetGUIThreadInfo(thread, &mut g) }.is_ok()
-        && !g.hwndCapture.is_invalid()
-        && class_of(g.hwndCapture) == OLE_CAPTURE
+    let known = unsafe { GetGUIThreadInfo(thread, &mut g) }.is_ok();
+    (known && !g.hwndCapture.is_invalid() && class_of(g.hwndCapture) == OLE_CAPTURE)
+        .then_some(g.hwndCapture)
 }
 
 extern "system" fn on_event(
@@ -511,9 +622,11 @@ fn ex_style(h: HWND) -> u32 {
 }
 
 /// Whether the user sees the window: shown, not minimized, on this virtual
-/// desktop, and not made see-through by its process.
+/// desktop, and not made see-through by its process. One with a region is
+/// not: it may show nothing of what its rectangle covers.
 fn seen(h: HWND) -> bool {
     let mut cloaked = 0u32;
+    let mut region = RECT::default();
     // SAFETY: queries of a window handle; the attribute is a u32.
     unsafe {
         let _ = DwmGetWindowAttribute(
@@ -525,6 +638,8 @@ fn seen(h: HWND) -> bool {
         IsWindowVisible(h).as_bool()
             && !IsIconic(h).as_bool()
             && cloaked == 0
+            // An error: there is none.
+            && GetWindowRgnBox(h, &mut region).0 == 0
             && ex_style(h) & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) == 0
     }
 }
@@ -538,10 +653,22 @@ fn intersect(a: &RECT, b: &RECT) -> RECT {
 
 impl Ui {
     fn start(&mut self, thread: u32, pid: u32) {
-        self.stop();
         if pid == 0 || pid == std::process::id() {
             return;
         }
+        // A program whose drags are not taken anyway gets no covers: it
+        // could keep them up, over other apps, for as long as it likes.
+        if !process(pid).is_some_and(|s| s.trusted()) {
+            info!("drag_ignored", pid = pid);
+            return;
+        }
+        if busy() {
+            // The drop before is still being fetched; it stays its app's.
+            self.hide();
+            self.waiting = Some((thread, pid));
+            return;
+        }
+        self.stop();
         let covers: Vec<Cover> = (self.targets)()
             .into_iter()
             .filter(|t| {
@@ -571,6 +698,12 @@ impl Ui {
         self.tick();
     }
 
+    fn hide(&mut self) {
+        for c in self.active.iter_mut().flat_map(|a| &mut a.covers) {
+            c.hide();
+        }
+    }
+
     fn stop(&mut self) {
         if self.timer != 0 {
             // SAFETY: this thread's timer.
@@ -583,19 +716,32 @@ impl Ui {
     }
 
     fn tick(&mut self) {
-        if BUSY.with(Cell::get) > 0 {
+        let holder = self.active.as_ref().and_then(|a| dragging(a.thread));
+        // A program that hangs in its drag does not keep the mouse from
+        // the apps' windows.
+        // SAFETY: a query of a window handle.
+        let alive = holder.is_some_and(|h| !unsafe { IsHungAppWindow(h) }.as_bool());
+        if busy() {
             return;
+        }
+        if let Some((thread, pid)) = self.waiting.take()
+            && dragging(thread).is_some()
+        {
+            return self.start(thread, pid);
         }
         let Some(a) = &mut self.active else {
             return;
         };
-        if !dragging(a.thread) {
+        if holder.is_none() {
             let since = *a.ended.get_or_insert_with(Instant::now);
             // The mouse is let go before the drop comes.
             if !self.drags.is_over() || since.elapsed() > LATE_DROP {
                 self.stop();
             }
             return;
+        }
+        if !alive {
+            return self.hide();
         }
         for c in &mut a.covers {
             c.follow();
@@ -641,6 +787,8 @@ fn cover(drags: &Arc<Drags>, target: Target) -> windows::core::Result<Cover> {
         app: HWND(target.hwnd as *mut c_void),
         place: place.clone(),
         first: None,
+        hidden: false,
+        back: None,
         shape: None,
         target: target.clone(),
     };
@@ -661,13 +809,17 @@ fn cover(drags: &Arc<Drags>, target: Target) -> windows::core::Result<Cover> {
 }
 
 impl Cover {
+    fn hide(&mut self) {
+        if self.shape.take().is_some() {
+            // SAFETY: this thread's window.
+            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+        }
+    }
+
     /// Lies over the app's content where that is now, or hides.
     fn follow(&mut self) {
         let Some((rect, holes)) = self.wanted() else {
-            if self.shape.take().is_some() {
-                // SAFETY: this thread's window.
-                let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
-            }
+            self.hide();
             return;
         };
         let topmost = ex_style(self.app) & WS_EX_TOPMOST.0 != 0;
@@ -708,6 +860,11 @@ impl Cover {
     /// Where the cover goes, and what it leaves out, on the screen.
     fn wanted(&mut self) -> Option<(RECT, Vec<RECT>)> {
         if !seen(self.app) {
+            self.hidden = true;
+            self.back = None;
+            return None;
+        }
+        if self.hidden && self.back.get_or_insert_with(Instant::now).elapsed() < SETTLED {
             return None;
         }
         let mut origin = POINT::default();
@@ -820,6 +977,7 @@ pub fn run(drags: Arc<Drags>, targets: Targets, ready: impl FnOnce()) -> io::Res
                 targets,
                 active: None,
                 timer: 0,
+                waiting: None,
             });
         });
         ready();

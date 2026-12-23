@@ -103,12 +103,12 @@ fn only_a_program_with_the_users_rights_may_name_files() {
     let file = f.file("a.txt", "a");
     for who in [Some(s(true, 0x1000)), Some(s(false, 0x1000)), None] {
         assert!(!f.drags.enter(APP, who, &of(&[&file]), (1, 1)));
-        assert!(!f.drags.drop_at(who, &of(&[&file]), (1, 1)));
+        assert!(!f.drags.drop_at(APP, who, &of(&[&file]), (1, 1)));
     }
     f.quiet();
     // One program enters, another drops.
     assert!(f.drags.enter(APP, USER, &of(&[&file]), (1, 1)));
-    assert!(!f.drags.drop_at(None, &of(&[&file]), (1, 1)));
+    assert!(!f.drags.drop_at(APP, None, &of(&[&file]), (1, 1)));
     assert!(matches!(f.step(), DragStep::Enter { .. }));
     assert_eq!(f.step(), DragStep::End);
     f.quiet();
@@ -132,7 +132,7 @@ fn nothing_but_the_types_is_told_before_the_drop() {
     assert_eq!(clip.mime_types, ["image/png", "text/plain"]);
     assert!(clip.items.is_empty() && clip.label.is_empty() && clip.source.is_empty());
 
-    assert!(f.drags.drop_at(USER, &offer, (5, 6)));
+    assert!(f.drags.drop_at(APP, USER, &offer, (5, 6)));
     let (dropped, _, step) = f.next();
     let DragStep::Drop { x: 5, y: 6, clip } = step else {
         panic!("{step:?}");
@@ -169,7 +169,7 @@ fn text_and_html() {
     };
     assert_eq!(clip.mime_types, ["text/plain", "text/html"]);
     assert!(clip.items.is_empty());
-    assert!(f.drags.drop_at(USER, &offer, (0, 0)));
+    assert!(f.drags.drop_at(APP, USER, &offer, (0, 0)));
     let DragStep::Drop { clip, .. } = f.step() else {
         panic!()
     };
@@ -212,7 +212,7 @@ fn what_is_not_taken() {
     // A file that is gone at the drop fails it whole.
     assert!(f.drags.enter(APP, USER, &of(&[&file]), (0, 0)));
     let gone = f.dir.join("gone.txt");
-    assert!(!f.drags.drop_at(USER, &of(&[&file, &gone]), (0, 0)));
+    assert!(!f.drags.drop_at(APP, USER, &of(&[&file, &gone]), (0, 0)));
     f.drags.end();
     let steps: Vec<DragStep> = std::iter::from_fn(|| {
         f.notices
@@ -235,26 +235,26 @@ fn the_views_answer_decides_what_windows_shows() {
     assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
     let id = f.next().0;
     assert!(
-        f.drags.over((0, 0)),
+        f.drags.over(APP, (0, 0)),
         "taken until the app can have answered"
     );
     f.quiet();
     f.drags.accept(APP, id, false);
-    assert!(!f.drags.over((1, 0)));
+    assert!(!f.drags.over(APP, (1, 0)));
     assert_eq!(f.step(), DragStep::Move { x: 1, y: 0 });
     f.drags.accept(APP, id, true);
-    assert!(f.drags.over((1, 0)));
+    assert!(f.drags.over(APP, (1, 0)));
     // Another app, or another drag, does not answer for it.
     f.drags.accept("com.example.other", id, false);
     f.drags.accept(APP, id + 1, false);
-    assert!(f.drags.over((1, 0)));
+    assert!(f.drags.over(APP, (1, 0)));
     // The answer goes with the window: back over it, the views are asked
     // again; and no answer in time is none.
-    f.drags.leave();
-    assert!(!f.drags.over((1, 0)));
+    f.drags.leave(APP);
+    assert!(!f.drags.over(APP, (1, 0)));
     assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
     std::thread::sleep(ANSWER + Duration::from_millis(50));
-    assert!(!f.drags.over((0, 0)));
+    assert!(!f.drags.over(APP, (0, 0)));
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn every_app_the_drag_came_over_hears_its_end_once() {
     // Without a leave in between.
     assert!(f.drags.enter(other, USER, &offer, (0, 0)));
     assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
-    f.drags.leave();
+    f.drags.leave(APP);
     f.drags.end();
     f.drags.end();
     let id = f.next();
@@ -293,12 +293,31 @@ fn every_app_the_drag_came_over_hears_its_end_once() {
 }
 
 #[test]
+fn what_is_over_one_app_does_not_reach_another() {
+    let f = Fixture::new("other");
+    let file = f.file("a.txt", "a");
+    let offer = of(&[&file]);
+    let other = "com.example.other";
+    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    assert!(matches!(f.step(), DragStep::Enter { .. }));
+    // A late call of another window's drop target.
+    assert!(!f.drags.over(other, (1, 1)));
+    assert!(!f.drags.drop_at(other, USER, &offer, (1, 1)));
+    f.drags.leave(other);
+    f.quiet();
+    assert!(f.drags.drop_at(APP, USER, &offer, (0, 0)));
+    let (_, package, step) = f.next();
+    assert_eq!(package, APP);
+    assert!(matches!(step, DragStep::Drop { .. }));
+}
+
+#[test]
 fn without_a_system_server_nothing_is_taken() {
     let f = Fixture::new("none");
     f.drags.set_sink(None);
     assert!(!f.drags.enter(APP, USER, &text("t"), (0, 0)));
-    assert!(!f.drags.over((0, 0)));
-    assert!(!f.drags.drop_at(USER, &text("t"), (0, 0)));
+    assert!(!f.drags.over(APP, (0, 0)));
+    assert!(!f.drags.drop_at(APP, USER, &text("t"), (0, 0)));
 }
 
 #[test]
