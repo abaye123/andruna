@@ -20,6 +20,10 @@ pub(super) struct Says {
     pub running: HashMap<String, Option<u32>>,
     /// The app ends while the user is asked.
     pub ends: bool,
+    /// The folders' names cannot be read.
+    pub broken: bool,
+    /// The drive does not answer.
+    pub hangs: bool,
     pub asked: Vec<(String, MediaAction, Vec<String>)>,
 }
 
@@ -41,28 +45,36 @@ impl FakeHost {
 }
 
 impl Host for FakeHost {
-    fn folders(&self) -> io::Result<Vec<SharedFolder>> {
-        Ok(self
-            .made
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(name, dir, package)| SharedFolder {
+    fn folders(&self) -> io::Result<Listing> {
+        while self.says().hangs {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if self.says().broken {
+            return Err(io::Error::other("the names cannot be read"));
+        }
+        let mut l = Listing::default();
+        for (name, dir, package) in self.made.lock().unwrap().iter() {
+            let f = SharedFolder {
                 name: name.clone(),
                 dir,
                 path: self.path(dir, name),
                 // Every app here was made for the signer "aa".
                 made_for: (!package.is_empty()).then(|| (package.clone(), vec!["aa".into()])),
-            })
-            .collect())
+            };
+            if self.root.join("user").join(dir).is_dir() {
+                l.folders.push(f);
+            } else {
+                l.unseen.push(dir);
+                // Whose a folder of the user's own is, nobody knows.
+                l.away.extend(f.made_for.is_some().then_some(f));
+            }
+        }
+        Ok(l)
     }
     fn parents(&self) -> Vec<PathBuf> {
         ["Pictures", "Music", "Download"]
             .map(|d| self.root.join("user").join(d).join("Andruna"))
             .into()
-    }
-    fn there(&self, dir: &str) -> bool {
-        self.root.join("user").join(dir).is_dir()
     }
     fn running(&self, package: &str) -> Option<u32> {
         self.says().running.get(package).copied().unwrap_or(Some(1))
@@ -287,7 +299,7 @@ fn taken_back_is_gone_at_once() {
     assert_eq!(w.read(V, PIC).unwrap(), b"picture");
     w.allow(V, 0);
     assert_eq!(w.read(V, PIC), Err(2));
-    let folder = &w.host.folders().unwrap()[0];
+    let folder = &w.host.folders().unwrap().folders[0];
     let at = w.host.path("Pictures", "Camera/a.jpg");
     let f = File::open(&at).unwrap();
     assert!(matches!(

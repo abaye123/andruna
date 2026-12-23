@@ -137,7 +137,7 @@ fn what_is_kept_is_used_again() {
         &b"{"[..],
         b"",
         b"[]",
-        b"{\"version\":2,\"files\":[[1,2],{}]}",
+        b"{\"version\":3,\"files\":[[1,2],{}]}",
     ]
     .into_iter()
     .enumerate()
@@ -176,39 +176,200 @@ fn old_changes_are_forgotten_not_lost() {
     assert_eq!(s.changes.values().filter(|k| **k == key(0)).count(), 1);
 }
 
+/// An index without its thread, whose watch holds the folders.
+fn still(w: &World) -> Arc<Index> {
+    let system = w.host.root.join("system");
+    fs::create_dir_all(&system).unwrap();
+    let i = Index::new(w.host.clone(), &system);
+    i.lock().running = true;
+    i
+}
+
+fn read_all(i: &Index) {
+    let places = i.lock().folders.clone();
+    let places = places
+        .iter()
+        .map(|f| ((f.name.clone(), f.dir.to_string()), f.path.clone()))
+        .collect();
+    while i.read_some(&places) {}
+}
+
+fn told(i: &Arc<Index>) -> Vec<MediaItem> {
+    match i.sync(0, 0).unwrap() {
+        Response::Items { items, .. } => items,
+        r => panic!("{r:?}"),
+    }
+}
+
+const AS_BEFORE: Scan = Scan {
+    changed: false,
+    whole: false,
+};
+
 /// A drive that is away, or a folder that cannot be read: nothing is gone.
 #[test]
 fn what_cannot_be_seen_is_not_gone() {
     let w = World::new("away");
-    // Without the thread, whose watch holds the folders.
-    let system = w.host.root.join("system");
-    fs::create_dir_all(&system).unwrap();
-    let new = || Index::new(w.host.clone(), &system);
-    let i = new();
-    i.scan(&HashMap::new()).unwrap();
-    let places = w.host.folders().unwrap().into_iter();
-    let places = places
-        .map(|f| ((f.name, f.dir.to_string()), f.path))
-        .collect();
-    while i.read_some(&places) {}
+    let i = still(&w);
+    assert!(i.scan(&HashMap::new()).unwrap().whole);
+    read_all(&i);
     i.keep().unwrap();
     let before = i.lock().last;
-    let (music, away) = (w.host.root.join("user/Music"), w.host.root.join("away"));
-    fs::rename(&music, &away).unwrap();
-    assert!(!i.scan(&HashMap::new()).unwrap());
+    let user = w.host.root.join("user");
+    let away = w.host.root.join("away");
+    fs::create_dir_all(&away).unwrap();
+    let all = ["Music", "Pictures"];
+    for d in all {
+        fs::rename(user.join(d), away.join(d)).unwrap();
+    }
+    assert_eq!(i.scan(&HashMap::new()).unwrap(), AS_BEFORE);
     assert_eq!(i.lock().last, before);
     assert_eq!(i.lock().entries.len(), 5);
-    // Another run, while it is still away.
-    let i = new();
+    // Another run, while it is still away: also whose they are.
+    let i = still(&w);
     let kept = i.kept();
     assert_eq!(kept.len(), 5);
     i.scan(&kept).unwrap();
-    assert_eq!(i.lock().entries.len(), 5);
+    let items = told(&i);
+    assert_eq!(items.len(), 5);
+    for m in items {
+        let owner = match &*m.folder {
+            "Camera" => "org.cam",
+            "Notes" => "org.notes",
+            _ => "",
+        };
+        assert_eq!(m.owner, owner, "{}", m.path);
+    }
     // Back, and without the file.
-    fs::rename(&away, &music).unwrap();
+    for d in all {
+        fs::rename(away.join(d), user.join(d)).unwrap();
+    }
     fs::remove_file(w.host.path("Music", "Mine/song.mp3")).unwrap();
-    i.scan(&kept).unwrap();
+    assert!(i.scan(&kept).unwrap().whole);
     assert_eq!(i.lock().entries.len(), 4);
+}
+
+/// What was listed and not read yet is kept too, and read when it can be.
+#[test]
+fn what_was_not_read_is_kept() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let w = World::new("unread");
+    let picture = super::super::meta::tests::jpeg_file(40, 30, 1, true);
+    w.put("Pictures", "Camera/a.jpg", &picture);
+    let key = ("Camera".to_string(), "Pictures/a.jpg".to_string());
+    let path = w.host.path("Pictures", "Camera/a.jpg");
+    let used = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    let i = still(&w);
+    i.scan(&HashMap::new()).unwrap();
+    // Ends, though the file cannot be read.
+    read_all(&i);
+    assert_eq!(i.lock().entries[&key].info, None);
+    i.keep().unwrap();
+    // The next run, with its drive away.
+    let user = w.host.root.join("user/Pictures");
+    let away = w.host.root.join("away");
+    drop(used);
+    fs::rename(&user, &away).unwrap();
+    let i = still(&w);
+    let kept = i.kept();
+    assert_eq!(kept.len(), 5);
+    i.scan(&kept).unwrap();
+    read_all(&i);
+    assert_eq!(i.lock().entries[&key].info, None);
+    fs::rename(&away, &user).unwrap();
+    i.scan(&kept).unwrap();
+    read_all(&i);
+    let info = i.lock().entries[&key].info.clone();
+    assert_eq!(info.unwrap().width, 40);
+}
+
+/// Lets everybody list `path`, or nobody.
+fn listable(path: &Path, yes: bool) {
+    let mut c = std::process::Command::new("icacls");
+    c.arg(path);
+    if yes {
+        c.args(["/remove:d", "*S-1-1-0"]);
+    } else {
+        c.args(["/deny", "*S-1-1-0:(RD)"]);
+    }
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// Windows refuses to list a folder: that is no link, and its files are
+/// there.
+#[test]
+fn a_folder_without_access_keeps_its_files() {
+    let w = World::new("refused");
+    let i = still(&w);
+    i.scan(&HashMap::new()).unwrap();
+    for folder in ["Camera/sub", "Camera"] {
+        let path = w.host.path("Pictures", folder);
+        listable(&path, false);
+        let refused = fs::read_dir(&path).is_err();
+        let scan = i.scan(&HashMap::new());
+        listable(&path, true);
+        assert!(refused, "the test can refuse nothing here");
+        assert_eq!(scan.unwrap(), AS_BEFORE, "{folder}");
+        assert_eq!(i.lock().entries.len(), 5, "{folder}");
+    }
+    // A link in its place is nobody's file, and one that went is gone.
+    fs::remove_dir_all(w.host.path("Pictures", "Camera/sub")).unwrap();
+    let scan = i.scan(&HashMap::new()).unwrap();
+    assert!(scan.changed && scan.whole);
+    assert_eq!(i.lock().entries.len(), 4);
+}
+
+/// A drive that does not answer stops the walk, not the apps' questions.
+#[test]
+fn questions_do_not_wait_for_the_disk() {
+    let w = World::new("hangs");
+    let first = sync_all(&w, 0, 0);
+    assert_eq!(keys(&first.items).len(), 5);
+    w.host.says().hangs = true;
+    w.media.index().poke();
+    // The walk hangs by now.
+    std::thread::sleep(Duration::from_secs(2));
+    let index = w.media.index().clone();
+    let (tell, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(index.sync(0, 0).is_ok()));
+    let got = answer.recv_timeout(Duration::from_secs(5));
+    w.host.says().hangs = false;
+    assert_eq!(got, Ok(true));
+}
+
+/// A first walk that failed is tried again without a change.
+#[test]
+fn a_failed_walk_is_tried_again() {
+    let w = World::new("again");
+    let system = w.host.root.join("system-again");
+    fs::create_dir_all(&system).unwrap();
+    w.host.says().broken = true;
+    let i = Index::with(w.host.clone(), &system, Duration::from_millis(300));
+    assert!(i.sync(0, 0).is_err());
+    w.host.says().broken = false;
+    until(|| i.sync(0, 0).is_ok(), |ok| *ok);
+    assert_eq!(told(&i).len(), 5);
+}
+
+/// The directories of one app are bounded as its files are.
+#[test]
+fn too_many_directories_end_the_walk() {
+    let w = World::new("dirs");
+    let folders = w.host.folders().unwrap().folders;
+    let camera = folders.iter().find(|f| f.name == "Camera").unwrap();
+    let walked = |dirs| {
+        let mut count = Count { files: 0, dirs };
+        let mut out = BTreeMap::new();
+        let whole = walk(camera, &mut count, &mut out, &mut HashSet::new());
+        (whole, out.len())
+    };
+    assert_eq!(walked(0), (true, 2));
+    assert_eq!(walked(MAX_DIRS - 1), (false, 1));
 }
 
 /// One app with very many files takes no place of the others.

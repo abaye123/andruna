@@ -1277,7 +1277,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   artists, genres and playlists are missing; a picture's location is given to
   apps without `ACCESS_MEDIA_LOCATION`; an app can learn that an item id is
   in use, and by which app, from `checkUriPermission` for another uid and
-  from the addresses in change notices; each change of a folder has all
+  from the addresses in change notices; `MediaStore.setIncludePending` is not
+  followed (`QUERY_ARG_MATCH_PENDING` is); each change of a folder has all
   folders listed again. Files that do not lie in
   the user's folders are items only after `scan_file`. Proper: each of these,
   and an incremental watch. (MediaStoreProvider, andruna-sysd

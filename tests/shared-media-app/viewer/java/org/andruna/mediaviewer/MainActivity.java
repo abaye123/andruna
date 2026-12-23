@@ -3,10 +3,13 @@ package org.andruna.mediaviewer;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.app.RecoverableSecurityException;
+import android.content.ContentProviderOperation;
+import android.content.ContentProviderResult;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.OperationApplicationException;
 import android.content.SharedPreferences;
 import android.database.ContentObserver;
 import android.database.Cursor;
@@ -24,6 +27,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.SynchronousQueue;
@@ -137,6 +141,106 @@ public class MainActivity extends Activity {
         return r != null ? r : -99;
     }
 
+    /** The names in Pictures/Batch and a column, as {@code args} choose them. */
+    private String batch(String column, String selection, Bundle args) {
+        Bundle a = args != null ? args : new Bundle();
+        a.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "relative_path = 'Pictures/Batch/'"
+                + (selection != null ? " AND (" + selection + ")" : ""));
+        a.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "_display_name");
+        StringBuilder b = new StringBuilder();
+        try (Cursor c = mResolver.query(IMAGES, new String[] {"_display_name", column}, a, null)) {
+            while (c.moveToNext()) {
+                b.append(b.length() > 0 ? "," : "").append(c.getString(0)).append('=')
+                        .append(c.getString(1));
+            }
+        }
+        return b.toString();
+    }
+
+    /** What to delete: the pictures of Pictures/Batch, with one more argument. */
+    private static Bundle inBatch(String key, int value) {
+        Bundle a = new Bundle();
+        a.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "relative_path = ?");
+        a.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                new String[] {"Pictures/Batch/"});
+        if (key != null) {
+            a.putInt(key, value);
+        }
+        return a;
+    }
+
+    private int set(Uri uri, String column) {
+        ContentValues v = new ContentValues();
+        v.put(column, 1);
+        return mResolver.update(uri, v, null, null);
+    }
+
+    /** Changes to several items of its own, which are gone at the end. */
+    private void changes() throws Exception {
+        ArrayList<ContentProviderOperation> ops = new ArrayList<>();
+        for (String name : new String[] {"b1.jpg", "b2.jpg", "b3.jpg"}) {
+            ops.add(ContentProviderOperation.newInsert(IMAGES).withValue("_display_name", name)
+                    .withValue("mime_type", "image/jpeg")
+                    .withValue("relative_path", "Pictures/Batch").build());
+        }
+        // Some of the rows, and as many as it expects.
+        ops.add(ContentProviderOperation.newUpdate(IMAGES).withValue("description", "x")
+                .withSelection("relative_path = ? AND _display_name <> ?",
+                        new String[] {"Pictures/Batch/", "b3.jpg"})
+                .withExpectedCount(2).build());
+        // The row that an operation before made.
+        ops.add(ContentProviderOperation.newUpdate(IMAGES).withValue("description", "y")
+                .withSelection("_id = ?", new String[] {""}).withSelectionBackReference(0, 2)
+                .withExpectedCount(1).build());
+        // One that fails, which is allowed.
+        ops.add(ContentProviderOperation.newDelete(IMAGES)
+                .withSelection("_display_name = ?", new String[] {"none.jpg"})
+                .withExpectedCount(5).withExceptionAllowed(true).build());
+        ops.add(ContentProviderOperation.newAssertQuery(IMAGES)
+                .withSelection("relative_path = 'Pictures/Batch/'", null)
+                .withExpectedCount(3).build());
+        ContentProviderResult[] r = mResolver.applyBatch(MediaStore.AUTHORITY, ops);
+        say("batch: " + r.length + " " + r[3].count + " " + r[4].count + " "
+                + (r[5].exception instanceof OperationApplicationException));
+        say("batch rows", () -> batch("description", null, null));
+        say("batch refused", () -> mResolver.applyBatch(MediaStore.AUTHORITY, new ArrayList<>(
+                List.of(ContentProviderOperation.newUpdate(IMAGES).withValue("description", "z")
+                        .withSelection("_display_name = 'none.jpg'", null)
+                        .withExpectedCount(1).build()))).length);
+
+        // Written by the store: its size counts at once.
+        try (OutputStream o = mResolver.openOutputStream(r[0].uri)) {
+            o.write("12345".getBytes());
+        }
+        say("with a size", () -> batch("_size", "_size > 0", null));
+
+        // The trash is emptied, and nothing else.
+        say("trashed: " + set(r[0].uri, "is_trashed") + " " + batch("is_trashed", null, null));
+        say("trash emptied: " + mResolver.delete(IMAGES, inBatch(
+                MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)));
+        say("not trashed", () -> batch("is_trashed", null,
+                inBatch(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)));
+
+        // What cannot be followed deletes nothing.
+        say("with a limit", () -> mResolver.delete(IMAGES, inBatch(
+                ContentResolver.QUERY_ARG_LIMIT, 1)));
+        for (String s : new String[] {"`no_such` = 'no_such'", "\"no_such\" = 'no_such'",
+                "lower(".repeat(5000) + "1" + ")".repeat(5000), "_id IN (SELECT _id FROM files)"}) {
+            say("bad selection", () -> mResolver.delete(IMAGES, s, null));
+        }
+        say("deep query", () -> {
+            try (Cursor c = mResolver.query(IMAGES, null, "1" + "+1".repeat(9000), null, null)) {
+                return c.getCount();
+            }
+        });
+
+        // A pending item is deleted when it is asked for.
+        set(r[1].uri, "is_pending");
+        say("deleted: " + mResolver.delete(IMAGES, inBatch(null, 0)) + " " + mResolver.delete(
+                IMAGES, inBatch(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)));
+        say("files left", () -> new File("/sdcard/Pictures/Batch").list().length);
+    }
+
     private void look() throws Exception {
         if (!new File("/sdcard/Pictures/own.jpg").exists()) {
             ContentValues v = new ContentValues();
@@ -146,6 +250,7 @@ public class MainActivity extends Activity {
             try (OutputStream o = mResolver.openOutputStream(own)) {
                 o.write("own".getBytes());
             }
+            changes();
         }
         say("manager " + Environment.isExternalStorageManager());
         say("images", () -> names(IMAGES));

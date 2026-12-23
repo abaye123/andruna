@@ -163,6 +163,70 @@ public final class MediaIndexTest {
         check(at(x, "App", dir + "one.jpg").dirty, "to be looked at");
     }
 
+    /**
+     * The files an app deletes by their paths leave no rows behind; what the
+     * index only does not see stays.
+     */
+    private static void lost(File file) throws IOException {
+        Files.deleteIfExists(file.toPath());
+        MediaIndex x = new MediaIndex(file);
+        int n = 1_000;
+        MediaWire.Item[] files = new MediaWire.Item[n];
+        for (int i = 0; i < n; i++) {
+            files[i] = file("App", "DCIM/" + i + ".jpg", "a.b", 10_001, i);
+        }
+        x.merge(items(n, true, false, files));
+        check(x.lost(5).isEmpty(), "nothing is lost");
+        MediaIndex.Row pending = at(x, "App", "DCIM/7.jpg");
+        pending.pending = true;
+        MediaWire.Response gone = items(2 * n, false, false);
+        for (MediaWire.Item i : files) {
+            gone.removed.add(new String[] {i.folder, i.path});
+        }
+        x.merge(gone);
+        check(x.rows().size() == n, "not before sysd was asked");
+        // It is known across a run which ones are to be looked for.
+        written();
+        x = new MediaIndex(file);
+        check(x.lost(n + 1).size() == n && x.lost(3).size() == 3, "still to be looked for");
+        // One is there, for the next one sysd cannot say.
+        MediaIndex.Row there = x.lost(1).get(0);
+        x.looked(there, there.path(), true);
+        MediaIndex.Row away = x.lost(1).get(0);
+        x.looked(away, away.path(), null);
+        x.looked(x.lost(1).get(0), "DCIM/before-it-was-renamed.jpg", false);
+        check(x.lost(1).get(0) != away && x.lost(n).size() == n - 1
+                && x.rows().size() == n, "behind the others");
+        while (x.lost(1).get(0) != away) {
+            for (MediaIndex.Row r : x.lost(100)) {
+                if (r != away) {
+                    x.looked(r, r.path(), false);
+                }
+            }
+        }
+        check(x.rows().size() == 3 && x.get(there.id) == there && x.get(away.id) == away
+                && x.get(pending.id).pending, "gone but for these: " + x.rows().size());
+        x.looked(there, there.path(), false);
+        check(x.get(there.id) == there, "only a lost one");
+        // Found again by the index: not looked for any more.
+        x.merge(items(3 * n, false, false, files[1]));
+        check(x.lost(1).isEmpty() && x.get(away.id) == away && away.folder.equals("App"), "found");
+
+        // Without an answer they do not pile up without an end.
+        x = new MediaIndex(null);
+        int most = MediaIndex.MAX_LOST;
+        for (int round = 0; round < 3; round++) {
+            files = new MediaWire.Item[most / 2];
+            for (int i = 0; i < files.length; i++) {
+                files[i] = file("App", "DCIM/" + round + "-" + i + ".jpg", "a.b", 10_001, i);
+            }
+            x.merge(items(1, true, false, files));
+            x.merge(items(2, true, false));
+        }
+        check(x.rows().size() == most && x.lost(1).get(0).displayName.equals("1-0.jpg"),
+                "the oldest went: " + x.rows().size());
+    }
+
     public static void main(String[] args) throws IOException {
         File dir = new File(args[0]);
         Files.createDirectories(dir.toPath());
@@ -227,6 +291,7 @@ public final class MediaIndexTest {
         x = new MediaIndex(file);
         check(x.rows().size() == 1 && x.get(99) == null, "a broken line is no item");
         merges(new File(dir, "media-merge.txt"));
+        lost(new File(dir, "media-lost.txt"));
         System.out.println("MediaIndexTest: ok");
     }
 }

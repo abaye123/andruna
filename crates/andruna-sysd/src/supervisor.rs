@@ -4168,7 +4168,7 @@ impl MediaHost {
 }
 
 impl crate::shared_media::Host for MediaHost {
-    fn folders(&self) -> io::Result<Vec<crate::user_folders::SharedFolder>> {
+    fn folders(&self) -> io::Result<crate::user_folders::Listing> {
         self.sysd()?.user_folders().all()
     }
 
@@ -4177,12 +4177,6 @@ impl crate::shared_media::Host for MediaHost {
             .upgrade()
             .map(|s| s.user_folders().parents())
             .unwrap_or_default()
-    }
-
-    fn there(&self, dir: &str) -> bool {
-        self.0
-            .upgrade()
-            .is_some_and(|s| s.user_folders().there(dir))
     }
 
     fn running(&self, package: &str) -> Option<u32> {

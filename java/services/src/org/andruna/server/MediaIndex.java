@@ -21,7 +21,8 @@ import java.util.TreeMap;
  * </pre>
  *
  * (a row is one line; texts are URL-encoded; with the flag 8 the app's
- * folder follows the type, and a file without an app has the package "-"). The address an app kept must
+ * folder follows the type, with 16 the item is {@link Row#lost}, and a file
+ * without an app has the package "-"). The address an app kept must
  * never mean another item, also when the process ended before the last
  * change was written: the next run begins {@link #SPARE} ids further on.
  *
@@ -68,6 +69,11 @@ final class MediaIndex {
          * be from before.
          */
         boolean written;
+        /**
+         * An app's item that sysd's index does not have any more: sysd is
+         * still to be asked for the file itself ({@link #lost(int)}).
+         */
+        boolean lost;
         /** Other columns the app set: String or Long. */
         final Map<String, Object> extra = new TreeMap<>();
 
@@ -83,11 +89,16 @@ final class MediaIndex {
         }
     }
 
+    /** The most lost items that wait to be looked for; the oldest go. */
+    static final int MAX_LOST = 50_000;
+
     /** How many ids a run may give beyond the ones that are on disk. */
     static final int SPARE = 1000;
 
     private final StateFile mFile;
     private final Map<Long, Row> mRows = new LinkedHashMap<>();
+    /** The rows that are {@link Row#lost}, the longest first. */
+    private final java.util.LinkedHashSet<Long> mLost = new java.util.LinkedHashSet<>();
     private long mNextId = 1;
     private long mGeneration;
 
@@ -136,7 +147,8 @@ final class MediaIndex {
     /**
      * Takes over a part of what sysd's index says ({@link MediaWire#ITEMS}).
      * A file the app made an item of keeps its id and what the app said of
-     * it; an item whose file is gone goes, unless it is still pending.
+     * it. An app's item that the index does not have (any more) is looked for
+     * ({@link #lost(int)}).
      */
     synchronized void merge(MediaWire.Response r) {
         if (r.reset) {
@@ -186,20 +198,73 @@ final class MediaIndex {
     }
 
     /**
-     * sysd's index does not have the file of {@code x} (any more). An app's
-     * item is only its own from now on, and stays until the app looks for it
-     * and sysd has no file: the index may not see all there is.
+     * sysd's index does not have the file of {@code x} (any more). That does
+     * not say that it is gone: the index has a limit, a drive can be away, and
+     * an older change can be told of a file that is there again. An app's
+     * item is only its own from now on, and stays until sysd, asked for the
+     * file itself, has none.
      */
     private void lose(Row x) {
         if (x.uid >= 0) {
             x.folder = "";
             x.file = null;
             x.dirty = true;
+            x.lost = true;
+            mLost.add(x.id);
+            while (mLost.size() > MAX_LOST) {
+                long oldest = mLost.iterator().next();
+                mLost.remove(oldest);
+                Row r = mRows.get(oldest);
+                if (r != null && r.pending) {
+                    r.lost = false;
+                } else {
+                    mRows.remove(oldest);
+                }
+            }
             mGeneration++;
         } else {
             mRows.remove(x.id);
             mGeneration++;
         }
+    }
+
+    /** Up to {@code most} lost items, to ask sysd for their files. */
+    synchronized java.util.List<Row> lost(int most) {
+        java.util.List<Row> out = new java.util.ArrayList<>();
+        for (Long id : mLost) {
+            if (out.size() == most) {
+                break;
+            }
+            out.add(mRows.get(id));
+        }
+        return out;
+    }
+
+    /**
+     * What sysd said of the file {@code path} of the lost item {@code r}:
+     * {@code there}, or not, or null when it could not say. Then, or when the
+     * item was renamed meanwhile, it waits behind the others. One without a
+     * file goes, unless it is still pending.
+     */
+    synchronized void looked(Row r, String path, Boolean there) {
+        if (!r.lost || !mLost.remove(r.id)) {
+            return;
+        }
+        if (there == null || !r.path().equals(path)) {
+            mLost.add(r.id);
+            return;
+        }
+        r.lost = false;
+        if (there || r.pending) {
+            mFile.write(this::bytes);
+        } else {
+            remove(r.id);
+        }
+    }
+
+    private void found(Row r) {
+        r.lost = false;
+        mLost.remove(r.id);
     }
 
     private Row take(Row x, MediaWire.Item i) {
@@ -223,6 +288,7 @@ final class MediaIndex {
         x.uid = uid;
         x.packageName = i.owner;
         x.folder = i.folder;
+        found(x);
         x.relativePath = i.path.substring(0, slash + 1);
         x.displayName = i.path.substring(slash + 1);
         if (x.written) {
@@ -306,6 +372,7 @@ final class MediaIndex {
         if (mRows.remove(id) == null) {
             return false;
         }
+        mLost.remove(id);
         mGeneration++;
         mFile.write(this::bytes);
         return true;
@@ -318,6 +385,7 @@ final class MediaIndex {
     synchronized int forget(String packageName) {
         int before = mRows.size();
         mRows.values().removeIf(r -> r.packageName.equals(packageName) && r.folder.isEmpty());
+        mLost.removeIf(id -> !mRows.containsKey(id));
         int n = before - mRows.size();
         boolean left = false;
         for (Row r : mRows.values()) {
@@ -376,6 +444,10 @@ final class MediaIndex {
                 if ((flags & 8) != 0) {
                     r.folder = decode(w[extras++]);
                 }
+                if ((flags & 16) != 0) {
+                    r.lost = true;
+                    mLost.add(r.id);
+                }
                 // Nobody told of what happened to the file since.
                 r.dirty = true;
                 for (int i = extras; i < w.length; i++) {
@@ -399,7 +471,7 @@ final class MediaIndex {
                 .append(' ').append(r.packageName.isEmpty() ? "-" : r.packageName)
                 .append(' ').append(r.mediaType).append(' ')
                 .append((r.pending ? 1 : 0) | (r.trashed ? 2 : 0) | (r.favorite ? 4 : 0)
-                        | (r.folder.isEmpty() ? 0 : 8))
+                        | (r.folder.isEmpty() ? 0 : 8) | (r.lost ? 16 : 0))
                 .append(' ').append(r.dateAdded).append(' ').append(r.dateModified).append(' ')
                 .append(r.size).append(' ').append(r.generationAdded).append(' ')
                 .append(r.generationModified).append(' ').append(encode(r.relativePath))

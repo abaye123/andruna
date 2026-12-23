@@ -363,11 +363,9 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     private Broker mNoticeSource;
     /**
      * The items of other apps that the user let an app change ({@code
-     * MediaStore.create*Request}), by uid. For what only this store keeps of
-     * them; the files themselves sysd decides about.
+     * MediaStore.create*Request}).
      */
-    private final java.util.Map<Integer, java.util.Set<Long>> mAllowed =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private final MediaChanges.Allowed mAllowed = new MediaChanges.Allowed();
 
     /** An app that asks, and what it may do with other apps' items. */
     private static final class Viewer {
@@ -470,10 +468,63 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
                     }
                     mRows.merge(r);
                 } while (r.more);
+                look();
             } catch (IOException | RuntimeException e) {
                 // From the beginning the next time: a part may be missing.
                 mRows.resync();
                 android.util.Log.w(TAG, "the media index: " + e);
+            }
+        }
+    }
+
+    /** The most files that one question of an app has sysd asked for. */
+    private static final int LOOK_AT = 100;
+
+    /**
+     * Asks sysd for the files of items that its index does not have any more:
+     * those that apps deleted by their paths go, however many, a few with each
+     * question. On a thread of its own: a drive that does not answer must not
+     * stop the questions of all apps.
+     */
+    private void look() {
+        if (mRows.lost(1).isEmpty() || !mLooking.compareAndSet(false, true)) {
+            return;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                lookNow();
+            } finally {
+                mLooking.set(false);
+            }
+        }, "andruna-media-lost");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private final java.util.concurrent.atomic.AtomicBoolean mLooking =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private void lookNow() {
+        for (Row r : mRows.lost(LOOK_AT)) {
+            BrokerCodec.Caller owner;
+            String path;
+            synchronized (mRows) {
+                owner = new BrokerCodec.Caller(r.uid, r.packageName);
+                path = r.path();
+            }
+            Boolean there = null;
+            try {
+                size(owner, path);
+                there = true;
+            } catch (FileNotFoundException e) {
+                there = false;
+            } catch (IOException | RuntimeException e) {
+                // Its drive is away, or it is in use: another time.
+            }
+            mRows.looked(r, path, there);
+            if (there == null) {
+                // The others are perhaps on the same drive.
+                break;
             }
         }
     }
@@ -493,13 +544,13 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     /** The app's process ended, or it is gone: what the user allowed it ends. */
     @Override
     public void appEnded(int uid) {
-        mAllowed.remove(uid);
+        mAllowed.ended(uid);
     }
 
     /** Whether {@code v} may change {@code r} without a question. */
     private boolean writes(Viewer v, Row r) {
         return v.owns(r) || v.sees(r) && ((v.access & MediaWire.WRITE) != 0
-                || mAllowed.getOrDefault(v.app.uid, java.util.Set.of()).contains(r.id));
+                || mAllowed.has(v.app.uid, r.id));
     }
 
     /** What an app gets that may not change {@code uri}: the way to ask the user. */
@@ -532,9 +583,11 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
      */
     boolean request(BrokerCodec.Caller c, int action, List<Uri> uris, boolean on)
             throws IOException {
+        int process = mAllowed.process(c.uid);
         sync(c);
         Viewer v = viewer(c);
-        List<Row> rows = new ArrayList<>();
+        // Each once, however often the app names it.
+        java.util.Map<Row, Uri> rows = new java.util.LinkedHashMap<>();
         List<String> foreign = new ArrayList<>();
         for (Uri u : uris) {
             Target t = parse(u);
@@ -542,8 +595,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             if (r == null || !v.sees(r)) {
                 throw new FileNotFoundException("no media item " + u);
             }
-            rows.add(r);
-            if (!writes(v, r)) {
+            if (rows.put(r, u) == null && !writes(v, r)) {
                 foreign.add(v.path(r));
             }
         }
@@ -554,28 +606,24 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         }
         switch (action) {
             case MediaRequests.WRITE:
-                java.util.Set<Long> mine = mAllowed.computeIfAbsent(c.uid,
-                        u -> java.util.concurrent.ConcurrentHashMap.newKeySet());
-                rows.forEach(r -> mine.add(r.id));
-                break;
-            case MediaRequests.DELETE:
-                boolean all = true;
-                for (Row r : rows) {
-                    try {
-                        remove(v, r);
-                    } catch (IOException e) {
-                        all = false;
-                        android.util.Log.w(TAG, "cannot delete " + v.path(r) + ": " + e);
-                    }
-                }
-                if (!all) {
-                    notify(uris.toArray(new Uri[0]));
+                List<Long> ids = new ArrayList<>();
+                rows.keySet().forEach(r -> ids.add(r.id));
+                if (!mAllowed.add(c.uid, process, ids)) {
                     return false;
                 }
                 break;
+            case MediaRequests.DELETE:
+                List<Row> done = MediaChanges.each(rows.keySet(), r -> remove(v, r), (r, e) ->
+                        android.util.Log.w(TAG, "cannot delete " + v.path(r) + ": " + e));
+                if (!done.isEmpty()) {
+                    List<Uri> gone = new ArrayList<>();
+                    done.forEach(r -> gone.add(rows.get(r)));
+                    notify(gone.toArray(new Uri[0]));
+                }
+                return done.size() == rows.size();
             default:
                 synchronized (mRows) {
-                    for (Row r : rows) {
+                    for (Row r : rows.keySet()) {
                         if (action == MediaRequests.TRASH) {
                             r.trashed = on;
                         } else {
@@ -733,15 +781,41 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         }
     }
 
-    /** The rows of {@code t} that {@code v} sees, matching {@code where}. */
-    private List<Row> rows(Viewer v, Target t, MediaSelection where, int pending, int trashed) {
+    /**
+     * The rows of {@code t} that {@code v} sees, matching {@code where} and
+     * the {@code MATCH_*} arguments {@code a}. As on Android, items that are
+     * pending or in the trash belong to it only when they are asked for, and
+     * an item's own address always means it.
+     */
+    private List<Row> rows(Viewer v, Target t, MediaSelection where, Bundle a) {
+        if (where != null && where.uses(MediaStore.MediaColumns.SIZE)) {
+            // The size of a file written since is not known before it is read.
+            List<Row> written = new ArrayList<>();
+            for (Row r : rows(v, t, null, a)) {
+                if (r.dirty) {
+                    written.add(r);
+                }
+            }
+            written.forEach(r -> fresh(v, r));
+        }
+        int all = MediaStore.MATCH_INCLUDE;
+        int pending = t.id >= 0 ? all : a.getInt(MediaStore.QUERY_ARG_MATCH_PENDING,
+                MediaStore.MATCH_DEFAULT);
+        int trashed = t.id >= 0 ? all : a.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED,
+                MediaStore.MATCH_DEFAULT);
+        // Favorites are taken with the others by default.
+        int favorite = a.getInt(MediaStore.QUERY_ARG_MATCH_FAVORITE, MediaStore.MATCH_DEFAULT);
+        if (t.id >= 0 || favorite == MediaStore.MATCH_DEFAULT) {
+            favorite = all;
+        }
         List<Row> out = new ArrayList<>();
         synchronized (mRows) {
             for (Row r : mRows.rows()) {
                 if (!v.sees(r) || !in(r, t) || (t.id >= 0 && r.id != t.id)) {
                     continue;
                 }
-                if (!match(r.pending, pending) || !match(r.trashed, trashed)) {
+                if (!match(r.pending, pending) || !match(r.trashed, trashed)
+                        || !match(r.favorite, favorite)) {
                     continue;
                 }
                 if (where != null && !where.test(c -> value(v, r, c))) {
@@ -900,7 +974,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         try {
             where = MediaSelection.parse(a.getString(ContentResolver.QUERY_ARG_SQL_SELECTION),
                     a.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS),
-                    COLUMNS::contains);
+                    COLUMNS::contains, false);
             order = MediaSelection.order(sortOf(a));
             String group = a.getString(ContentResolver.QUERY_ARG_SQL_GROUP_BY);
             groups = group != null ? group.split("\\s*,\\s*") : a.getStringArray(
@@ -918,9 +992,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         sync(own);
         Viewer v = viewer(own, t.id < 0 ? own : via(own, uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        List<Row> rows = rows(v, t, where,
-                a.getInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_DEFAULT),
-                a.getInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_DEFAULT));
+        List<Row> rows = rows(v, t, where, a);
         if (t.id >= 0) {
             // Asked for by its address: the app may have deleted or written
             // the file itself. A list does not look at every file.
@@ -1280,11 +1352,18 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         return n;
     }
 
+    /** The arguments of an update or delete that are followed, or change nothing. */
+    private static final java.util.Set<String> CHANGE_ARGS = java.util.Set.of(
+            ContentResolver.QUERY_ARG_SQL_SELECTION, ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+            MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.QUERY_ARG_MATCH_TRASHED,
+            MediaStore.QUERY_ARG_MATCH_FAVORITE, MediaStore.QUERY_ARG_RELATED_URI);
+
     /**
-     * The rows an update or delete applies to (pending and trashed too). An
+     * The rows an update or delete applies to, chosen as by a query. An
      * item asked for by its address that the app may see but not change
      * throws the way to ask the user, as on Android; of a collection, only
-     * what the app may change is meant.
+     * what the app may change is meant. A selection or an argument that
+     * cannot be followed throws: it would be other items than the app means.
      */
     private List<Row> targets(Viewer v, Uri uri, Target t, Bundle extras) {
         if (t == null) {
@@ -1293,15 +1372,19 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         Bundle a = extras != null ? extras : Bundle.EMPTY;
         MediaSelection where;
         try {
+            for (String k : a.keySet()) {
+                if (k != null && k.startsWith("android:query-arg") && !CHANGE_ARGS.contains(k)) {
+                    throw new IllegalArgumentException(k + " in an update or delete");
+                }
+            }
             where = MediaSelection.parse(a.getString(ContentResolver.QUERY_ARG_SQL_SELECTION),
                     a.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS),
-                    COLUMNS::contains);
+                    COLUMNS::contains, true);
         } catch (IllegalArgumentException e) {
-            // A selection this store cannot read changes nothing.
-            Missing.count(Binder.getCallingUid(), "media.selection");
-            return new ArrayList<>();
+            Missing.count(v.app.uid, "media.selection");
+            throw e;
         }
-        List<Row> rows = rows(v, t, where, MediaStore.MATCH_INCLUDE, MediaStore.MATCH_INCLUDE);
+        List<Row> rows = rows(v, t, where, a);
         if (t.id >= 0 && !rows.isEmpty() && !writes(v, rows.get(0))) {
             throw ask(v, uri);
         }
@@ -1324,20 +1407,13 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     public int delete(AttributionSource as, Uri uri, Bundle extras) {
         Target t = parse(uri);
         Viewer v = writer(as, uri, t);
-        int n = 0;
-        for (Row r : targets(v, uri, t, extras)) {
-            try {
-                remove(v, r);
-                n++;
-            } catch (SecurityException e) {
+        int n = MediaChanges.each(targets(v, uri, t, extras), r -> remove(v, r), (r, e) -> {
+            if (t.id >= 0 && e instanceof SecurityException) {
                 // The user's answer was for another file, or is over.
-                if (t.id >= 0) {
-                    throw ask(v, uri);
-                }
-            } catch (IOException e) {
-                android.util.Log.w(TAG, "cannot delete " + v.path(r) + ": " + e);
+                throw ask(v, uri);
             }
-        }
+            android.util.Log.w(TAG, "cannot delete " + v.path(r) + ": " + e);
+        }).size();
         if (n > 0) {
             notify(uri);
         }
@@ -1352,69 +1428,77 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         if (rows.isEmpty() || values == null) {
             return 0;
         }
-        for (Row r : rows) {
-            if (values.containsKey(MediaStore.MediaColumns.DISPLAY_NAME)
-                    || values.containsKey(MediaStore.MediaColumns.RELATIVE_PATH)) {
-                rename(v, r, uri, values);
-            }
-            boolean wasPending;
-            synchronized (mRows) {
-                wasPending = r.pending;
-                for (String k : values.keySet()) {
-                    switch (k) {
-                        case MediaStore.MediaColumns.IS_PENDING: {
-                            Integer p = values.getAsInteger(k);
-                            r.pending = p != null && p != 0;
-                            break;
-                        }
-                        case MediaStore.MediaColumns.IS_TRASHED: {
-                            Integer p = values.getAsInteger(k);
-                            r.trashed = p != null && p != 0;
-                            break;
-                        }
-                        case MediaStore.MediaColumns.IS_FAVORITE: {
-                            Integer p = values.getAsInteger(k);
-                            r.favorite = p != null && p != 0;
-                            break;
-                        }
-                        case MediaStore.MediaColumns.DISPLAY_NAME:
-                        case MediaStore.MediaColumns.RELATIVE_PATH:
-                            break;
-                        case MediaStore.MediaColumns.MIME_TYPE: {
-                            // Of the same sort: the item stays in its collections.
-                            String m = values.getAsString(k);
-                            if (m != null && mediaTypeOf(m) == r.mediaType) {
-                                r.mimeType = m.toLowerCase(Locale.ROOT);
-                            } else {
-                                Missing.count(v.app.uid, "media.update." + k);
-                            }
-                            break;
-                        }
-                        case MediaStore.MediaColumns.DATA:
-                            Missing.count(v.app.uid, "media.update." + k);
-                            break;
-                        case BaseColumns._ID:
-                        case MediaStore.MediaColumns.SIZE:
-                        case MediaStore.MediaColumns.OWNER_PACKAGE_NAME:
-                            // The store's own.
-                            break;
-                        default:
-                            extra(r, k, values);
-                    }
+        int n = 0;
+        try {
+            for (Row r : rows) {
+                if (values.containsKey(MediaStore.MediaColumns.DISPLAY_NAME)
+                        || values.containsKey(MediaStore.MediaColumns.RELATIVE_PATH)) {
+                    rename(v, r, uri, values);
                 }
-                r.dateModified = now();
-                mRows.change(r);
-            }
-            if (wasPending && !r.pending) {
-                // Published: the file is final, as MediaProvider rescans it.
+                boolean wasPending;
                 synchronized (mRows) {
-                    r.dirty = true;
+                    wasPending = r.pending;
+                    for (String k : values.keySet()) {
+                        switch (k) {
+                            case MediaStore.MediaColumns.IS_PENDING: {
+                                Integer p = values.getAsInteger(k);
+                                r.pending = p != null && p != 0;
+                                break;
+                            }
+                            case MediaStore.MediaColumns.IS_TRASHED: {
+                                Integer p = values.getAsInteger(k);
+                                r.trashed = p != null && p != 0;
+                                break;
+                            }
+                            case MediaStore.MediaColumns.IS_FAVORITE: {
+                                Integer p = values.getAsInteger(k);
+                                r.favorite = p != null && p != 0;
+                                break;
+                            }
+                            case MediaStore.MediaColumns.DISPLAY_NAME:
+                            case MediaStore.MediaColumns.RELATIVE_PATH:
+                                break;
+                            case MediaStore.MediaColumns.MIME_TYPE: {
+                                // Of the same sort: the item stays in its collections.
+                                String m = values.getAsString(k);
+                                if (m != null && mediaTypeOf(m) == r.mediaType) {
+                                    r.mimeType = m.toLowerCase(Locale.ROOT);
+                                } else {
+                                    Missing.count(v.app.uid, "media.update." + k);
+                                }
+                                break;
+                            }
+                            case MediaStore.MediaColumns.DATA:
+                                Missing.count(v.app.uid, "media.update." + k);
+                                break;
+                            case BaseColumns._ID:
+                            case MediaStore.MediaColumns.SIZE:
+                            case MediaStore.MediaColumns.OWNER_PACKAGE_NAME:
+                                // The store's own.
+                                break;
+                            default:
+                                extra(r, k, values);
+                        }
+                    }
+                    r.dateModified = now();
+                    mRows.change(r);
                 }
-                fresh(v, r);
+                if (wasPending && !r.pending) {
+                    // Published: the file is final, as MediaProvider rescans it.
+                    synchronized (mRows) {
+                        r.dirty = true;
+                    }
+                    fresh(v, r);
+                }
+                n++;
+            }
+        } finally {
+            // Also when one of them could not be renamed.
+            if (n > 0) {
+                notify(uri);
             }
         }
-        notify(uri);
-        return rows.size();
+        return n;
     }
 
     /**
@@ -1585,8 +1669,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
 
     /** The item {@code uri} as {@code v} sees it. */
     private Row row(Uri uri, Viewer v) throws FileNotFoundException {
-        List<Row> rows = rows(v, parse(uri), null, MediaStore.MATCH_INCLUDE,
-                MediaStore.MATCH_INCLUDE);
+        List<Row> rows = rows(v, parse(uri), null, Bundle.EMPTY);
         if (rows.isEmpty()) {
             throw none(uri);
         }

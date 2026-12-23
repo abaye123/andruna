@@ -31,7 +31,7 @@ use andruna_ipc::media::{
 use crate::documents::shared::{self, How, Place};
 use crate::documents::{DocError, Mode, mime, win as files};
 use crate::info;
-use crate::user_folders::SharedFolder;
+use crate::user_folders::{Listing, SharedFolder};
 
 pub mod index;
 mod meta;
@@ -51,13 +51,10 @@ const LIST_PAGE: usize = 1000;
 
 /// What this needs of sysd.
 pub trait Host: Send + Sync {
-    /// The apps' folders that are there now.
-    fn folders(&self) -> io::Result<Vec<SharedFolder>>;
+    /// The apps' folders that are there now, and what cannot be seen.
+    fn folders(&self) -> io::Result<Listing>;
     /// Where they are.
     fn parents(&self) -> Vec<PathBuf>;
-    /// Whether [`Host::folders`] can say all there is of the directory
-    /// `dir`: not while its drive is away.
-    fn there(&self, dir: &str) -> bool;
     /// The process of the app that runs now.
     fn running(&self, package: &str) -> Option<u32>;
     /// The installed app whose folder it is, and its uid: the package it was
@@ -145,7 +142,7 @@ impl SharedMedia {
         let Some((folder, rest)) = rest.split_first() else {
             return Ok(At::Root);
         };
-        let mut all = self.host.folders()?;
+        let mut all = self.host.folders()?.folders;
         all.retain(|f| same(&f.name, folder));
         let Some((dir, rest)) = rest.split_first() else {
             return if all.is_empty() {
@@ -468,6 +465,7 @@ impl SharedMedia {
             At::Root => self
                 .host
                 .folders()?
+                .folders
                 .into_iter()
                 .map(|f| directory(f.name))
                 .collect(),

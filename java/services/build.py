@@ -307,6 +307,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-media-broker.txt"),
               ("org.andruna.server.MediaSelectionTest",
                ["org/andruna/server/MediaSelection.java"], None),
+              ("org.andruna.server.MediaChangesTest",
+               ["org/andruna/server/MediaChanges.java"], None),
               # The download manager's rows and queries (ADR 0220).
               ("org.andruna.server.DownloadRowsTest",
                [*STATE, "org/andruna/server/DownloadRows.java",

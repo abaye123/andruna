@@ -388,7 +388,8 @@ fn a_folder_in_use_stays() {
 #[test]
 fn all_folders_say_whose_they_are() {
     let w = World::new("all");
-    assert!(w.folders.all().unwrap().is_empty());
+    let none = w.folders.all().unwrap();
+    assert!(none.folders.is_empty());
     let (s1, s2) = (sid(1), sid(2));
     let a = app(&w, "org.a", "App", &s1);
     write(&w.folders.place(&a, "Download/x").unwrap(), b"1");
@@ -413,6 +414,7 @@ fn all_folders_say_whose_they_are() {
         .folders
         .all()
         .unwrap()
+        .folders
         .into_iter()
         .map(|f| {
             assert!(f.path.is_dir());
@@ -444,4 +446,67 @@ fn all_folders_say_whose_they_are() {
     fs::write(w.root.join("system/user-folders.json"), "{").unwrap();
     assert!(World::open(&w.root).all().is_err());
     fs::remove_dir(w.downloads("Link")).unwrap();
+}
+
+/// While the user's folder or its drive is away, nobody can say that a file
+/// is gone: not to who asks for it, and not to who deletes it.
+#[test]
+fn a_file_of_a_drive_that_is_away_is_not_gone() {
+    let w = World::new("place-away");
+    let s = sid(1);
+    let a = app(&w, "org.a", "App", &s);
+    write(&w.folders.place(&a, "Download/x").unwrap(), b"1");
+    let gone = |p: &Place| matches!(p.open("r"), Err(DocError::NotFound));
+    // One that never was, with the folder there.
+    let none = w.folders.place(&a, "Download/none").unwrap();
+    assert!(gone(&none));
+    none.delete().unwrap();
+    drop(none);
+
+    // The drive is away, and another run of sysd.
+    let (user, away) = (w.root.join("user"), w.root.join("away"));
+    fs::rename(&user, &away).unwrap();
+    fs::write(&user, b"no folder can be made here").unwrap();
+    let folders = World::open(&w.root);
+    let x = folders.place(&a, "Download/x").unwrap();
+    assert!(!gone(&x));
+    assert!(matches!(x.delete(), Err(DocError::Io(_))));
+    let to = folders.place(&a, "Download/y").unwrap();
+    let moved = shared::rename_checked(&x, &to, &|_, _| Ok(()));
+    assert!(matches!(moved, Err(DocError::Io(_))), "{moved:?}");
+    drop((x, to));
+    // Its owner is known also now.
+    let l = folders.all().unwrap();
+    assert!(l.folders.is_empty());
+    assert_eq!(l.unseen.len(), MAPPED.len());
+    assert_eq!(l.away.len(), MAPPED.len());
+    assert!(
+        l.away.iter().all(|f| f.name == "App"
+            && f.made_for == Some(("org.a".to_string(), vec!["aa".to_string()])))
+    );
+
+    // Back: the file is there, and can be deleted; twice is no error.
+    fs::remove_file(&user).unwrap();
+    fs::rename(&away, &user).unwrap();
+    let folders = World::open(&w.root);
+    assert!(folders.all().unwrap().unseen.is_empty());
+    let x = folders.place(&a, "Download/x").unwrap();
+    assert!(!gone(&x) && x.open("r").is_ok());
+    x.delete().unwrap();
+    x.delete().unwrap();
+    assert!(gone(&x));
+    drop(x);
+
+    // It goes while it is used.
+    let lost = Place::mapped(
+        w.downloads("No such folder"),
+        "Download",
+        "x",
+        InUse {
+            folders: folders.clone(),
+            package: "none".into(),
+        },
+    );
+    assert!(!gone(&lost));
+    assert!(matches!(lost.delete(), Err(DocError::Io(_))));
 }

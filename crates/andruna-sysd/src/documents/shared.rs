@@ -87,8 +87,11 @@ pub struct Place {
     pub prefix: String,
     /// The file, relative to `root`.
     pub path: String,
+    /// The app has a folder of the user's for it, which is not in use now:
+    /// that a file is not here does not say that there is none.
+    away: bool,
     /// Keeps the user's folder there while it is used.
-    _in_use: Option<InUse>,
+    in_use: Option<InUse>,
 }
 
 impl Place {
@@ -97,7 +100,17 @@ impl Place {
             root,
             prefix: String::new(),
             path: path.to_string(),
-            _in_use: None,
+            away: false,
+            in_use: None,
+        }
+    }
+
+    /// [`Place::new`] in the app's data, for a file that may lie in a folder
+    /// of the user's that cannot be used now.
+    pub(crate) fn instead(root: PathBuf, path: &str) -> Self {
+        Self {
+            away: true,
+            ..Self::new(root, path)
         }
     }
 
@@ -108,13 +121,28 @@ impl Place {
             root,
             prefix: format!("{dir}/"),
             path: path.to_string(),
-            _in_use: Some(in_use),
+            away: false,
+            in_use: Some(in_use),
+        }
+    }
+
+    /// The error `e` of a file here. `NotFound` says that the file is gone,
+    /// and who asked forgets it; while the user's folder or its drive is not
+    /// there, nobody knows.
+    fn told(&self, e: DocError) -> DocError {
+        let there = || self.in_use.is_none() || self.root.is_dir();
+        match e {
+            DocError::NotFound if self.away || !there() => DocError::Io(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "the user's folder is not there now",
+            )),
+            e => e,
         }
     }
 
     /// [`open`] at this place.
     pub fn open(&self, mode: &str) -> Result<(File, u64), DocError> {
-        open(&self.root, &self.path, mode)
+        open(&self.root, &self.path, mode).map_err(|e| self.told(e))
     }
 
     /// Makes a new file at this place and opens it for writing: an
@@ -123,9 +151,13 @@ impl Place {
         open_as(&self.root, &self.path, "w", true).map(|(f, _)| f)
     }
 
-    /// [`delete`] at this place.
+    /// Deletes the file at this place; no file is not an error, a folder
+    /// that is not there is.
     pub fn delete(&self) -> Result<(), DocError> {
-        delete(&self.root, &self.path)
+        match delete_checked(&self.root, &self.path, &|_, _| Ok(())).map_err(|e| self.told(e)) {
+            Err(DocError::NotFound) => Ok(()),
+            r => r,
+        }
     }
 }
 
@@ -135,17 +167,22 @@ pub type SharedStorage = Box<dyn Fn(&str, &str) -> Result<Place, DocError> + Sen
 /// The final path of `root`. The app may change its own directory: a link
 /// in its place would make any other directory the root.
 pub(crate) fn root_path(root: &Path) -> Result<PathBuf, DocError> {
+    root_path_or(root, DocError::from)
+}
+
+fn root_path_or(root: &Path, error: fn(io::Error) -> DocError) -> Result<PathBuf, DocError> {
     // One handle for the check and the path: nothing can change in between.
     let f = File::options()
         .access_mode(READ_ATTRIBUTES)
         .share_mode(SHARE_ALL)
         .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-        .open(root)?;
-    if f.metadata()?.file_type().is_symlink() {
+        .open(root)
+        .map_err(error)?;
+    if f.metadata().map_err(error)?.file_type().is_symlink() {
         warn!("shared_storage_link_refused", path = root.display());
         return Err(DocError::Denied);
     }
-    Ok(win::final_path(&f)?)
+    win::final_path(&f).map_err(error)
 }
 
 fn open_dir(path: &Path) -> io::Result<File> {
@@ -328,9 +365,16 @@ pub fn look(root: &Path, path: &str) -> Result<(File, PathBuf), DocError> {
 }
 
 /// The entries of the directory at `path` below `root` (an empty path:
-/// `root` itself): of the one directory that was checked.
+/// `root` itself): of the one directory that was checked. `Denied` is a
+/// link that leads out; that Windows refuses is an `Io` error.
 pub fn list(root: &Path, path: &str) -> Result<Vec<win::Listed>, DocError> {
-    let root_final = root_path(root)?;
+    fn refused(e: io::Error) -> DocError {
+        match e.kind() {
+            io::ErrorKind::PermissionDenied => DocError::Io(e),
+            _ => e.into(),
+        }
+    }
+    let root_final = root_path_or(root, refused)?;
     let mut at = root.to_path_buf();
     if !path.is_empty() {
         names(path)?.iter().for_each(|n| at.push(n));
@@ -339,11 +383,12 @@ pub fn list(root: &Path, path: &str) -> Result<Vec<win::Listed>, DocError> {
         .access_mode(LIST_DIRECTORY | READ_ATTRIBUTES | SYNCHRONIZE)
         .share_mode(SHARE_ALL)
         .custom_flags(BACKUP_SEMANTICS)
-        .open(&at)?;
-    if !starts_with_ci(&win::final_path(&d)?, &root_final) {
+        .open(&at)
+        .map_err(refused)?;
+    if !starts_with_ci(&win::final_path(&d).map_err(refused)?, &root_final) {
         return Err(DocError::Denied);
     }
-    Ok(win::list_open(&d)?)
+    win::list_open(&d).map_err(refused)
 }
 
 /// The file at `path` below `root`, open to be deleted or renamed: what is
@@ -384,7 +429,7 @@ pub fn delete_checked(root: &Path, path: &str, check: Check) -> Result<(), DocEr
 /// folders of `to`. An `AlreadyExists` error when something has that name;
 /// nothing is replaced.
 pub fn rename_checked(from: &Place, to: &Place, check: Check) -> Result<(), DocError> {
-    let (f, _) = open_to_change(&from.root, &from.path, check)?;
+    let (f, _) = open_to_change(&from.root, &from.path, check).map_err(|e| from.told(e))?;
     let names = names(&to.path)?;
     let (name, folders) = names.split_last().ok_or(DocError::NotFound)?;
     fs::create_dir_all(&to.root)?;

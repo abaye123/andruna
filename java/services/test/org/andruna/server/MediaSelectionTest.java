@@ -53,6 +53,60 @@ public final class MediaSelectionTest {
                 + " " + o.limit + " " + o.offset;
     }
 
+    /** Whether an app's text is answered or refused, on a small stack. */
+    private static void small(String what, Runnable r) {
+        Throwable[] failed = new Throwable[1];
+        Thread t = new Thread(null, () -> {
+            try {
+                r.run();
+            } catch (IllegalArgumentException e) {
+                // Refused: as good.
+            } catch (Throwable e) {
+                failed[0] = e;
+            }
+        }, "small", 512 << 10);
+        t.start();
+        try {
+            t.join();
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+        if (failed[0] != null) {
+            throw new AssertionError(what, failed[0]);
+        }
+    }
+
+    /** No nesting and no chain uses up the stack: that would end the system server. */
+    private static void depth() {
+        for (int n : new int[] {30, 63, 64, 65, 3_000, 9_000}) {
+            String[] deep = {"lower(".repeat(n) + "_display_name" + ")".repeat(n),
+                    "ifnull(1,".repeat(n) + "1" + ")".repeat(n), "(".repeat(n) + "1" + ")".repeat(n),
+                    "1" + "+1".repeat(n), "1" + "*1".repeat(n), "_id" + " IS NULL".repeat(n),
+                    "_id" + " NOTNULL".repeat(n), "_id" + " IS TRUE".repeat(n),
+                    "_id" + " = 1".repeat(n), "_id" + " NOT IN (1)".repeat(n),
+                    "_id" + " LIKE 1".repeat(n), "_id" + " BETWEEN 0 AND 1".repeat(n),
+                    "NOT ".repeat(n) + "_id", "- ".repeat(n) + "1",
+                    "_id = 0" + " OR _id = 0".repeat(n), "_id = 1" + " AND _id = 1".repeat(n),
+                    "(1" + "+1".repeat(n) + ")" + " IS NULL".repeat(n),
+                    "_id IN (0" + ",0".repeat(n) + ")",
+                    ("(1" + "+1".repeat(50) + "+").repeat(n / 50) + "1" + ")".repeat(n / 50)};
+            for (String s : deep) {
+                String what = n + " " + s.substring(0, Math.min(20, s.length()));
+                small(what, () -> MediaSelection.parse(s, null).test(ROWS.get(0)::get));
+                small("order " + what, () -> MediaSelection.order(s).by
+                        .compare(ROWS.get(0)::get, ROWS.get(1)::get));
+                small("limit " + what, () -> MediaSelection.order("_id LIMIT " + s));
+            }
+            small("columns", () -> MediaSelection.order("media_type" + ",media_type".repeat(n)).by
+                    .compare(ROWS.get(0)::get, ROWS.get(0)::get));
+        }
+        // What apps really write is no problem: many items, many tests.
+        is("1", "_id IN (1" + ",77".repeat(5_000) + ")");
+        is("1", "_id = 1" + " OR _id = 77".repeat(2_000));
+        refused("_id IN (1" + ",7".repeat(20_000) + ")");
+        refused("_display_name = '" + "x".repeat(1 << 18) + "'");
+    }
+
     public static void main(String[] args) {
         is("1,2,3,10", null);
         is("1,2,3,10", " ");
@@ -103,16 +157,32 @@ public final class MediaSelectionTest {
         is("", "_id = '1d'");
         // A name that is no column: refused, and quoted a text, as by SQLite.
         java.util.function.Predicate<String> known = List.of("_id", "_display_name")::contains;
-        for (String s : new String[] {"no_such IS NULL", "_id=1 OR no_such=1", "a.no_such=1"}) {
+        // In backticks and brackets it is a name in any case.
+        for (String s : new String[] {"no_such IS NULL", "_id=1 OR no_such=1", "a.no_such=1",
+                "`no_such` = 'no_such'", "[no_such] IS NOT NULL", "`_size` != 0"}) {
             try {
-                MediaSelection.parse(s, null, known);
+                MediaSelection.parse(s, null, known, false);
                 throw new AssertionError("accepted: " + s);
             } catch (IllegalArgumentException e) {
                 // As it should.
             }
         }
-        MediaSelection quoted = MediaSelection.parse("_display_name IS NOT \"a.jpg\"", null, known);
+        MediaSelection quoted = MediaSelection.parse("_display_name IS NOT \"a.jpg\"", null, known,
+                false);
         check(!quoted.test(ROWS.get(0)::get) && quoted.test(ROWS.get(1)::get), "a quoted text");
+        check(MediaSelection.parse("`_id` = [_id] AND \"_id\" = 1", null, known, true)
+                .test(ROWS.get(0)::get), "quoted names of columns");
+        // What changes items takes no name for a text: it could match each row.
+        for (String s : new String[] {"\"no_such\" = 'no_such'", "_id != \"no_such\""}) {
+            try {
+                MediaSelection.parse(s, null, known, true);
+                throw new AssertionError("accepted: " + s);
+            } catch (IllegalArgumentException e) {
+                // As it should.
+            }
+        }
+        MediaSelection uses = MediaSelection.parse("lower(files._SIZE) > 0", null);
+        check(uses.uses("_size") && !uses.uses("_id"), "the columns it uses");
         for (String s : new String[] {"_id = ", "_id = ?", "(_id = 1", "_id = 1)", "'open",
                 "_id IN (SELECT _id FROM files)", "1) UNION SELECT * FROM x --", "_id = 1; DROP",
                 "1) GROUP BY (bucket_id", "EXISTS (SELECT 1)", "a b", "_id = 0x10", "AND",
@@ -120,6 +190,7 @@ public final class MediaSelectionTest {
                 "CASE WHEN 1 THEN 1 END", "_id = ?99999999999"}) {
             refused(s);
         }
+        depth();
         // An expensive pattern is no way to stop the store.
         long start = System.nanoTime();
         check(!MediaSelection.matches("a".repeat(20_000), "%a".repeat(100) + "b", '%', '_', -1,

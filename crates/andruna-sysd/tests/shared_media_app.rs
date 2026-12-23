@@ -238,6 +238,28 @@ fn apps_reach_each_others_files_as_the_user_allows() {
         "plan by path: FileNotFoundException ENOENT",
     ];
     let got = view(&[], &nothing);
+    // First, at its first start only, changes to several items of its own.
+    let bad = "bad selection: IllegalArgumentException";
+    expect(
+        &got,
+        &[
+            "batch: 7 2 1 true",
+            "batch rows: b1.jpg=x,b2.jpg=x,b3.jpg=y",
+            "batch refused: OperationApplicationException",
+            "with a size: b1.jpg=5",
+            "trashed: 1 b2.jpg=0,b3.jpg=0",
+            "trash emptied: 1",
+            "not trashed: b2.jpg=0,b3.jpg=0",
+            "with a limit: IllegalArgumentException",
+            bad,
+            bad,
+            bad,
+            bad,
+            "deep query: 0",
+            "deleted: 1 1",
+            "files left: 0",
+        ],
+    );
     expect(&got, &without);
     expect(&got, &["nothing of others"]);
 

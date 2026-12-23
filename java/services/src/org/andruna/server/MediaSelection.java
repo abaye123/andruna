@@ -21,39 +21,79 @@ final class MediaSelection {
     interface Columns extends Function<String, Object> {
     }
 
-    private interface Value {
+    private interface Eval {
         Object of(Columns row);
     }
 
-    /** A longer selection is refused. */
-    private static final int MAX_LENGTH = 1 << 20;
-    private static final int MAX_DEPTH = 100;
+    /**
+     * An expression. It knows how deep it is, so that what an app nests or
+     * chains cannot use up the stack of the thread that evaluates it.
+     */
+    private static final class Value {
+        private final Eval mEval;
+        private final int mHeight;
+
+        Value(Eval eval, Value... parts) {
+            this(eval, List.of(parts));
+        }
+
+        Value(Eval eval, List<Value> parts) {
+            int h = 0;
+            for (Value p : parts) {
+                h = Math.max(h, p.mHeight);
+            }
+            if (h >= MAX_DEPTH) {
+                throw unknown("too deep");
+            }
+            mEval = eval;
+            mHeight = h + 1;
+        }
+
+        Object of(Columns row) {
+            return mEval.of(row);
+        }
+    }
+
+    /** What is longer, has more words or is deeper is refused. */
+    private static final int MAX_LENGTH = 1 << 18;
+    private static final int MAX_TOKENS = 20_000;
+    private static final int MAX_DEPTH = 64;
 
     private final Value mWhole;
+    private final java.util.Set<String> mColumns;
 
-    private MediaSelection(Value whole) {
+    private MediaSelection(Value whole, java.util.Set<String> columns) {
         mWhole = whole;
+        mColumns = columns;
     }
 
     static MediaSelection parse(String selection, String[] args) {
-        return parse(selection, args, c -> true);
+        return parse(selection, args, c -> true, false);
     }
 
     /**
      * The selection, or null for one that takes every row. {@code known}
      * says whether there is a column (in small letters): with another one a
      * selection is refused, as by SQLite, and does not match by accident.
+     * SQLite takes an unknown name in double quotes for a text; {@code
+     * strict}, for what changes items, refuses that too.
      */
     static MediaSelection parse(String selection, String[] args,
-            java.util.function.Predicate<String> known) {
+            java.util.function.Predicate<String> known, boolean strict) {
         if (selection == null || selection.isBlank()) {
             return null;
         }
         Parser p = new Parser(selection, args);
         p.mKnown = known;
+        p.mStrict = strict;
         Value v = p.or();
         p.end();
-        return new MediaSelection(v);
+        return new MediaSelection(v, p.mColumns);
+    }
+
+    /** Whether the answer depends on {@code column}. */
+    boolean uses(String column) {
+        return mColumns.contains(column);
     }
 
     boolean test(Columns row) {
@@ -188,8 +228,8 @@ final class MediaSelection {
         return new IllegalArgumentException("selection: " + what);
     }
 
-    /** One token: its kind is {@code 'w'} word, {@code 'q'} quoted name, {@code 's'} text,
-     * {@code 'n'} number, {@code '?'} argument, {@code 'o'} operator. */
+    /** One token: its kind is {@code 'w'} word, {@code 'q'} name in double quotes, {@code 'b'}
+     * in backticks or brackets, {@code 's'} text, {@code 'n'} number, {@code '?'} argument, {@code 'o'} operator. */
     private static final class Token {
         final char kind;
         final String text;
@@ -211,6 +251,9 @@ final class MediaSelection {
         List<Token> out = new ArrayList<>();
         int i = 0;
         while (i < s.length()) {
+            if (out.size() == MAX_TOKENS) {
+                throw unknown("too long");
+            }
             char c = s.charAt(i);
             if (Character.isWhitespace(c)) {
                 i++;
@@ -231,7 +274,7 @@ final class MediaSelection {
                         break;
                     }
                 }
-                out.add(new Token(c == '\'' ? 's' : 'q', b.toString()));
+                out.add(new Token(c == '\'' ? 's' : c == '"' ? 'q' : 'b', b.toString()));
             } else if (c >= '0' && c <= '9' || c == '.' && i + 1 < s.length()
                     && Character.isDigit(s.charAt(i + 1))) {
                 int from = i;
@@ -277,6 +320,8 @@ final class MediaSelection {
         private int mNext;
         private int mDepth;
         private java.util.function.Predicate<String> mKnown = c -> true;
+        private boolean mStrict;
+        private final java.util.Set<String> mColumns = new java.util.HashSet<>();
 
         Parser(String s, String[] args) {
             mTokens = tokens(s);
@@ -308,15 +353,20 @@ final class MediaSelection {
         }
 
         Value or() {
-            if (++mDepth > MAX_DEPTH) {
-                throw unknown("too deep");
-            }
+            deeper();
             List<Value> all = new ArrayList<>();
             do {
                 all.add(and());
             } while (take("OR"));
             mDepth--;
-            return all.size() == 1 ? all.get(0) : row -> any(all, row, true);
+            return all.size() == 1 ? all.get(0) : new Value(row -> any(all, row, true), all);
+        }
+
+        /** Each expression inside another one; the parser calls itself for it. */
+        private void deeper() {
+            if (++mDepth > MAX_DEPTH) {
+                throw unknown("too deep");
+            }
         }
 
         private Value and() {
@@ -324,7 +374,7 @@ final class MediaSelection {
             do {
                 all.add(not());
             } while (take("AND"));
-            return all.size() == 1 ? all.get(0) : row -> any(all, row, false);
+            return all.size() == 1 ? all.get(0) : new Value(row -> any(all, row, false), all);
         }
 
         /** OR ({@code stop} true) and AND (false), with SQL's unknown. */
@@ -351,10 +401,10 @@ final class MediaSelection {
         }
 
         private static Value negate(Value v) {
-            return row -> {
+            return new Value(row -> {
                 Boolean b = truth(v.of(row));
                 return b == null ? null : !b;
-            };
+            }, v);
         }
 
         private Value predicate() {
@@ -367,22 +417,22 @@ final class MediaSelection {
                     if (peek().is("TRUE") || peek().is("FALSE")) {
                         Boolean want = peek().is("TRUE");
                         mAt++;
-                        left = row -> want.equals(truth(v.of(row))) != not;
+                        left = new Value(row -> want.equals(truth(v.of(row))) != not, v);
                         continue;
                     }
                     Value right = sum();
-                    left = row -> {
+                    left = new Value(row -> {
                         Object a = v.of(row);
                         Object b = right.of(row);
                         boolean same = a == null || b == null ? a == b : compare(a, b) == 0;
                         return same != not;
-                    };
+                    }, v, right);
                     continue;
                 }
                 if (take("ISNULL") || take("NOTNULL")) {
                     boolean not = t.is("NOTNULL");
                     Value v = left;
-                    left = row -> (v.of(row) == null) != not;
+                    left = new Value(row -> (v.of(row) == null) != not, v);
                     continue;
                 }
                 int back = mAt;
@@ -406,7 +456,7 @@ final class MediaSelection {
                 boolean glob = t.is("GLOB");
                 Value pattern = sum();
                 Value escape = !glob && take("ESCAPE") ? sum() : null;
-                return row -> {
+                return new Value(row -> {
                     Object a = left.of(row);
                     Object b = pattern.of(row);
                     if (a == null || b == null) {
@@ -416,19 +466,20 @@ final class MediaSelection {
                     int esc = e != null && e.toString().length() == 1 ? e.toString().charAt(0) : -1;
                     return glob ? matches(a.toString(), b.toString(), '*', '?', -1, false)
                             : matches(a.toString(), b.toString(), '%', '_', esc, true);
-                };
+                }, escape != null ? new Value[] {left, pattern, escape}
+                        : new Value[] {left, pattern});
             }
             if (take("BETWEEN")) {
                 Value low = sum();
                 need("AND");
                 Value high = sum();
-                return row -> {
+                return new Value(row -> {
                     Object v = left.of(row);
                     Object a = low.of(row);
                     Object b = high.of(row);
                     return v == null || a == null || b == null ? null
                             : compare(v, a) >= 0 && compare(v, b) <= 0;
-                };
+                }, left, low, high);
             }
             if (take("IN")) {
                 need("(");
@@ -439,7 +490,9 @@ final class MediaSelection {
                     }
                     list.add(sum());
                 }
-                return row -> {
+                List<Value> parts = new ArrayList<>(list);
+                parts.add(left);
+                return new Value(row -> {
                     Object v = left.of(row);
                     if (v == null) {
                         return list.isEmpty() ? Boolean.FALSE : null;
@@ -454,7 +507,7 @@ final class MediaSelection {
                         }
                     }
                     return out;
-                };
+                }, parts);
             }
             if (t.kind != 'o' || !List.of("=", "==", "!=", "<>", "<", ">", "<=", ">=")
                     .contains(t.text)) {
@@ -463,7 +516,7 @@ final class MediaSelection {
             mAt++;
             Value right = sum();
             String op = t.text;
-            return row -> {
+            return new Value(row -> {
                 Object a = left.of(row);
                 Object b = right.of(row);
                 if (a == null || b == null) {
@@ -478,7 +531,7 @@ final class MediaSelection {
                     case "<=" -> c <= 0;
                     default -> c >= 0;
                 };
-            };
+            }, left, right);
         }
 
         private Value sum() {
@@ -498,7 +551,7 @@ final class MediaSelection {
         }
 
         private static Value arithmetic(Value left, char op, Value right) {
-            return row -> {
+            return new Value(row -> {
                 Object a = left.of(row);
                 Object b = right.of(row);
                 if (a == null || b == null) {
@@ -526,7 +579,7 @@ final class MediaSelection {
                         p = op == '%' ? p % q : p / q;
                 }
                 return whole ? (Object) (long) p : (Object) p;
-            };
+            }, left, right);
         }
 
         private Value operand() {
@@ -534,7 +587,7 @@ final class MediaSelection {
             mAt++;
             switch (t.kind) {
                 case 's':
-                    return row -> t.text;
+                    return new Value(row -> t.text);
                 case 'n': {
                     Object n;
                     try {
@@ -543,7 +596,7 @@ final class MediaSelection {
                     } catch (NumberFormatException e) {
                         throw unknown("number " + t.text);
                     }
-                    return row -> n;
+                    return new Value(row -> n);
                 }
                 case '?': {
                     int i = mNext;
@@ -558,12 +611,14 @@ final class MediaSelection {
                         throw unknown("too few arguments");
                     }
                     String a = mArgs[i];
-                    return row -> a;
+                    return new Value(row -> a);
                 }
+                case 'b':
+                    return column(t.text);
                 case 'q':
-                    if (!peek().is(".") && !mKnown.test(t.text.toLowerCase(Locale.ROOT))) {
+                    if (!mStrict && !peek().is(".") && !mKnown.test(t.text.toLowerCase(Locale.ROOT))) {
                         // To SQLite a quoted name that no column has is a text.
-                        return row -> t.text;
+                        return new Value(row -> t.text);
                     }
                     return column(t.text);
                 case 'o':
@@ -573,21 +628,19 @@ final class MediaSelection {
                         return v;
                     }
                     if (t.text.equals("-") || t.text.equals("+")) {
-                        if (++mDepth > MAX_DEPTH) {
-                            throw unknown("too deep");
-                        }
+                        deeper();
                         Value v = operand();
                         mDepth--;
-                        return t.text.equals("+") ? v : arithmetic(row -> 0L, '-', v);
+                        return t.text.equals("+") ? v : arithmetic(new Value(row -> 0L), '-', v);
                     }
                     break;
                 case 'w': {
                     String w = t.text.toUpperCase(Locale.ROOT);
                     if (w.equals("NULL")) {
-                        return row -> null;
+                        return new Value(row -> null);
                     }
                     if ((w.equals("TRUE") || w.equals("FALSE")) && !peek().is(".")) {
-                        return row -> w.equals("TRUE") ? 1L : 0L;
+                        return new Value(row -> w.equals("TRUE") ? 1L : 0L);
                     }
                     if (peek().is("(")) {
                         return function(w);
@@ -607,6 +660,7 @@ final class MediaSelection {
         /** The functions apps use in selections. */
         private Value function(String name) {
             need("(");
+            deeper();
             List<Value> args = new ArrayList<>();
             while (!take(")")) {
                 if (!args.isEmpty()) {
@@ -614,8 +668,9 @@ final class MediaSelection {
                 }
                 args.add(sum());
             }
+            mDepth--;
             if (List.of("IFNULL", "COALESCE").contains(name) && args.size() >= 2) {
-                return row -> {
+                return new Value(row -> {
                     for (Value a : args) {
                         Object o = a.of(row);
                         if (o != null) {
@@ -623,7 +678,7 @@ final class MediaSelection {
                         }
                     }
                     return null;
-                };
+                }, args);
             }
             if (args.size() != 1) {
                 throw unknown("function " + name);
@@ -636,10 +691,10 @@ final class MediaSelection {
                 case "TRIM" -> o -> o.toString().trim();
                 default -> throw unknown("function " + name);
             };
-            return row -> {
+            return new Value(row -> {
                 Object o = a.of(row);
                 return o == null ? null : f.apply(o);
-            };
+            }, a);
         }
 
         /** A column, whose name may have its table's before it. */
@@ -647,7 +702,7 @@ final class MediaSelection {
             String last = name;
             while (take(".")) {
                 Token t = peek();
-                if (t.kind != 'w' && t.kind != 'q') {
+                if (t.kind != 'w' && t.kind != 'q' && t.kind != 'b') {
                     throw unknown("column " + name);
                 }
                 last = t.text;
@@ -657,7 +712,8 @@ final class MediaSelection {
             if (!mKnown.test(c)) {
                 throw unknown("no column " + c);
             }
-            return row -> row.apply(c);
+            mColumns.add(c);
+            return new Value(row -> row.apply(c));
         }
     }
 
@@ -678,8 +734,9 @@ final class MediaSelection {
             return out;
         }
         Parser p = new Parser(sort, null);
+        List<Comparator<Columns>> all = new ArrayList<>();
         while (p.mAt < p.mTokens.size() && !p.peek().is("LIMIT")) {
-            if (out.by != null) {
+            if (!all.isEmpty()) {
                 p.need(",");
             }
             Value v = p.or();
@@ -697,7 +754,17 @@ final class MediaSelection {
             if (p.take("NULLS")) {
                 throw unknown("NULLS");
             }
-            out.by = out.by == null ? one : out.by.thenComparing(one);
+            all.add(one);
+        }
+        if (!all.isEmpty()) {
+            // Not one inside the other, however many there are.
+            out.by = (x, y) -> {
+                int c = 0;
+                for (int i = 0; c == 0 && i < all.size(); i++) {
+                    c = all.get(i).compare(x, y);
+                }
+                return c;
+            };
         }
         if (p.take("LIMIT")) {
             out.limit = whole(p);
