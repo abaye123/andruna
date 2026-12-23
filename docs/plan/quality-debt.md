@@ -993,17 +993,48 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (offset, scale) and cuts it by the opaque part of what is above, or
   hosts the WebView2 visual in the composition tree once a cross-process
   visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)
-- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
-  (loaded with GET), web message ports, saved state, find in page,
+- **WebView API gaps** - not backed by WebView2 yet: saved state, find in page,
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
   as repeated back or forward), DOM storage and database switches, text
-  zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
-  (requests are denied), objects returned from JavaScript interface
+  zoom, `clearCache` and `clearHistory` (no-ops), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
   load from an https origin), a translucent `setBackgroundColor` (shown
   opaque: WebView2 takes only opaque or fully transparent base colors). Proper: implement each on the matching
-  WebView2 API (PostWebMessage, CallDevToolsProtocolMethod for find and
-  state, ClearBrowsingData). (p6-webview2, ADR 0117)
+  WebView2 API (CallDevToolsProtocolMethod for find and state,
+  ClearBrowsingData). (p6-webview2, ADR 0117)
+- **WebView message ports and POST** - ports carry strings only: a page's
+  message that is not a string (an ArrayBuffer, an object) is dropped with
+  a log line, as the framework's `WebMessage` holds text. The page's ends
+  live in a script of the host's in the page (`ports.js`): the page can
+  see the binding's name, and one that replaces `MessageChannel` or
+  `window.dispatchEvent` for itself breaks its own ports. androidx.webkit's
+  `WebMessageListener` and array buffer messages are not offered. A 307 or
+  308 redirect of a POST in a WebView whose client overrides
+  `shouldOverrideUrlLoading` is offered to the app and then goes on as a
+  GET (WebView2 does not tell the method of a redirected navigation);
+  without such a client it keeps its body. A target origin with a host
+  outside ASCII matches no page (the page's origin has its punycode form,
+  and Windows' own conversion maps some names to others). A message sent
+  while the app decides on the credentials of the next page is dropped:
+  WebView2 has already taken the page before it away, which Android still
+  shows. Proper: a WebView2 API for
+  message ports and for a navigation's method, should it offer them.
+  (crates/andruna-webview/src/ui/messages.rs, ADR 0117)
+- **A page's camera and microphone do not pass sysd** - after the app's
+  grant and its `CAMERA` / `RECORD_AUDIO` check in the provider, WebView2
+  captures itself, in the app's container, not through sysd's broker
+  (ADR 0134, 0151). So sysd shows no "is using the microphone" (ADR 0176),
+  the question and the chosen image in place of a camera (ADR 0175) do not
+  apply, the PC's own camera is used, and Windows' microphone switch is
+  left to the browser (sysd's check is not made). The permission check is
+  in the app's process, as strong as ADR 0114's bypass allows. An app
+  targeting an API level below 23 is refused, since sysd's question at the
+  first use would be skipped. Protected media and MIDI requests are denied
+  without `onPermissionRequest`. Tests use the browser's fake devices; a
+  real camera and microphone were not tried. Proper: sysd told of the
+  capture's start and end and asked before the grant, then frames from the
+  broker. (crates/andruna-webview/src/ui/permission.rs, java/webkit
+  MediaPermission, ADR 0117)
 - **WebView back/forward list and darkening** -
   `copyBackForwardList` is the list DevTools gives after each history
   change; until that answer arrives (it is asynchronous) the list is
@@ -1077,13 +1108,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the DevTools protocol (`Input.dispatchKeyEvent`; IME text through the
   WebView's `InputConnection`, but the IME sees no surrounding text: the
   page's field content is not reported back to it);
-  `onCreateWindow` is always told `isDialog` false; page permission
-  requests (camera, microphone) are denied without calling
-  `onPermissionRequest`; Alt+Left inside WebView2's own
+  `onCreateWindow` is always told `isDialog` false; Alt+Left inside WebView2's own
   window is turned into the back key but no test drives it (it needs real
   keyboard input in the foreground). Proper: stream chosen files from a
-  file handle, an IME connection for the WebView view, the permission
-  callbacks once WebView device access exists. (p6-webview-followups,
+  file handle, an IME connection for the WebView view. (p6-webview-followups,
   ADR 0117)
 - **WebView page geolocation by a page script** - `navigator.geolocation`
   is replaced at document creation by the provider's script

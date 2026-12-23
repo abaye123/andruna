@@ -6,6 +6,9 @@
     <!-- The features page's location request (granted by the test). -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- The message page's getUserMedia (the test allows them midway). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application android:label="WebView test" android:hasCode="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density"
@@ -25,6 +28,10 @@
         <!-- Downloads, HTTP authentication and certificates against the
              app's own servers on the loopback. -->
         <activity android:name=".AuthActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+        <!-- postUrl, web message ports and a page's camera and microphone
+             requests, against the app's own server on the loopback. -->
+        <activity android:name=".MessageActivity" android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
     </application>
 </manifest>
