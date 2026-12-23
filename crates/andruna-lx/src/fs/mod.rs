@@ -23,6 +23,7 @@ pub mod mounts;
 mod names;
 pub mod path;
 pub mod proc;
+pub mod shared;
 pub mod statfs;
 pub mod stream;
 pub mod times;
@@ -122,6 +123,10 @@ fn resolve_at(dirfd: i32, path: &[u8]) -> SysResult<Resolved> {
     let linux = linux_at(dirfd, path)?;
     if proc::is_proc(&linux) {
         // `/proc` is lx's own; names in it cannot be created or removed.
+        return Err(Errno::EACCES);
+    }
+    if shared::shows(&linux) {
+        // The callers that know the tree asked it before.
         return Err(Errno::EACCES);
     }
     let windows = util::read(&MOUNTS).resolve(&linux)?;
@@ -376,6 +381,11 @@ pub fn openat(dirfd: i32, path: &[u8], flags: u32, mode: u32) -> SysResult<i32> 
         let file = Arc::new(OpenFile::new(open(flags)?, flags));
         return FDS.insert(file, flags & O_CLOEXEC != 0, 0);
     }
+    if let Ok(linux) = linux_at(dirfd, path)
+        && let Some(r) = shared::open(&linux, flags)
+    {
+        return r;
+    }
     let r = resolve_at(dirfd, path)?;
     let creat = flags & O_CREAT != 0;
     let trunc = flags & O_TRUNC != 0;
@@ -502,6 +512,11 @@ pub fn fstatat(dirfd: i32, path: &[u8], flags: u32) -> SysResult<StatData> {
         && let Some(st) = dev::registered_stat(&linux)
     {
         return Ok(st);
+    }
+    if let Ok(linux) = linux_at(dirfd, path)
+        && let Some(st) = shared::stat(&linux)
+    {
+        return st;
     }
     let r = resolve_at(dirfd, path)?;
     let open = |access: u32| {

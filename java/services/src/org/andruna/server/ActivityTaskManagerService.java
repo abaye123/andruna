@@ -364,6 +364,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mSpeech = speech;
     }
 
+    private volatile MediaRequests mMediaRequests;
+
+    /** What asks the user about other apps' media (ADR 0255). */
+    void setMediaRequests(MediaRequests requests) {
+        mMediaRequests = requests;
+    }
+
     void setPickers(Pickers pickers) {
         mPickers = pickers;
     }
@@ -749,6 +756,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     mPackages != null
                             && mPackages.uid(AccountManagerService.MICROG) >= 0)) {
                 return chooseAccount(last);
+            }
+            if (all.size() == 1 && last.packageName != null && mMediaRequests != null
+                    && MediaRequests.matches(last.intent)) {
+                return mediaRequest(last);
             }
             if (all.size() == 1 && last.uid == android.os.Process.SYSTEM_UID
                     && PrintManagerService.asks(last.intent)) {
@@ -1240,6 +1251,28 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * pending intent of another app was sent.
      */
     private int chooseAccount(Start s) {
+        return askUser(s, answer -> AccountPicker.ask(answered(s), s.intent, data ->
+                answer.accept(data != null ? Activity.RESULT_OK : Activity.RESULT_CANCELED,
+                        data)));
+    }
+
+    /**
+     * Asks the user about other apps' media for the app whose request it is
+     * (ADR 0255): a pending intent's is its creator's, whoever sends it.
+     */
+    private int mediaRequest(Start s) {
+        return askUser(s, answer -> mMediaRequests.ask(
+                new BrokerCodec.Caller(s.uid, s.packageName), s.intent, yes ->
+                        answer.accept(yes ? Activity.RESULT_OK : Activity.RESULT_CANCELED,
+                                null)));
+    }
+
+    /**
+     * Has {@code ask} ask the user in front of the activity of {@code s},
+     * which pauses meanwhile; the answer is the activity's result.
+     */
+    private int askUser(Start s,
+            java.util.function.Consumer<java.util.function.BiConsumer<Integer, Intent>> ask) {
         if (!allowed(s)) {
             Slog.w(TAG, "startActivity " + Links.describe(s.intent) + " from " + s.packageName
                     + " in the background: not started");
@@ -1252,11 +1285,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord top = s.source != null ? s.source : topOf(s.uid);
         // One that finishes meanwhile is not waited for.
         ActivityRecord page = top != null && hold(top) ? top : null;
-        AccountPicker.ask(answered(s), s.intent, data -> {
+        ask.accept((code, data) -> {
             try {
                 if (s.result != null) {
-                    deliverResult(s.result, s.resultWho, s.requestCode,
-                            data != null ? Activity.RESULT_OK : Activity.RESULT_CANCELED, data);
+                    deliverResult(s.result, s.resultWho, s.requestCode, code, data);
                 }
             } finally {
                 if (page != null) {

@@ -46,6 +46,8 @@ use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use andruna_ipc::host::{self, Attach, Entry, FromHost, ToHost};
+use andruna_ipc::media::{FileReply, FileRequest};
+use andruna_lx::fs::shared;
 
 use crate::framework::{self, Role, SystemRoot};
 use crate::{
@@ -161,6 +163,112 @@ fn on_connected(id: u32, result: Result<Vec<u8>, i32>) {
 fn enable_local_proxies(a: &Attach) {
     set_local_proxies(&a.local_proxies);
     andruna_lx::inet::set_loopback_connector(Box::new(connect_through_sysd));
+}
+
+/// Files of the apps' shared storage asked of sysd and not answered yet.
+static STORAGE: Mutex<Option<HashMap<u32, mpsc::Sender<FileReply>>>> = Mutex::new(None);
+
+/// How long sysd may take for one file.
+const STORAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Linux `EIO`.
+const EIO: i32 = 5;
+
+/// `/sdcard/Andruna` in this process: sysd opens each file, after it
+/// checked what this app may do (ADR 0255).
+struct SysdTree;
+
+impl SysdTree {
+    fn ask(request: FileRequest) -> Result<FileReply, i32> {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        STORAGE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(id, tx);
+        send(&FromHost::Storage { id, request });
+        let r = rx.recv_timeout(STORAGE_TIMEOUT);
+        if let Some(m) = STORAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            m.remove(&id);
+        }
+        // An answer that came between the two is dropped with its handle.
+        match r.or_else(|_| rx.try_recv()) {
+            Ok(FileReply::Error(e)) => Err(e),
+            Ok(r) => Ok(r),
+            Err(_) => Err(EIO),
+        }
+    }
+
+    fn handle(value: u64) -> std::os::windows::io::OwnedHandle {
+        // SAFETY: sysd duplicated the handle into this process for this one
+        // answer, and nothing else in the process knows it.
+        unsafe { std::os::windows::io::FromRawHandle::from_raw_handle(value as *mut _) }
+    }
+}
+
+impl shared::Tree for SysdTree {
+    fn open(
+        &self,
+        path: &str,
+        how: shared::Open,
+    ) -> Result<std::os::windows::io::OwnedHandle, i32> {
+        match Self::ask(FileRequest::Open {
+            path: path.into(),
+            read: how.read,
+            write: how.write,
+            append: how.append,
+            create: how.create,
+            new: how.new,
+            truncate: how.truncate,
+        })? {
+            FileReply::Handle(h) => Ok(Self::handle(h)),
+            _ => Err(EIO),
+        }
+    }
+
+    fn find(&self, path: &str) -> Result<shared::Found, i32> {
+        match Self::ask(FileRequest::Stat { path: path.into() })? {
+            FileReply::Handle(h) => Ok(shared::Found::File(Self::handle(h))),
+            FileReply::Directory { modified_ms } => Ok(shared::Found::Directory { modified_ms }),
+            _ => Err(EIO),
+        }
+    }
+
+    fn list(&self, path: &str, from: usize) -> Result<(Vec<(String, bool)>, bool), i32> {
+        match Self::ask(FileRequest::List {
+            path: path.into(),
+            from: from as u32,
+        })? {
+            FileReply::Entries { entries, more } => Ok((
+                entries.into_iter().map(|e| (e.name, e.directory)).collect(),
+                more,
+            )),
+            _ => Err(EIO),
+        }
+    }
+
+    fn delete(&self, path: &str) -> Result<(), i32> {
+        match Self::ask(FileRequest::Delete { path: path.into() })? {
+            FileReply::Done => Ok(()),
+            _ => Err(EIO),
+        }
+    }
+}
+
+fn on_stored(id: u32, reply: FileReply) {
+    let tx = STORAGE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|m| m.remove(&id));
+    let left = match tx {
+        Some(tx) => tx.send(reply).err().map(|e| e.0),
+        None => Some(reply),
+    };
+    if let Some(FileReply::Handle(h)) = left {
+        // Nobody waits for it any more.
+        drop(SysdTree::handle(h));
+    }
 }
 
 fn on_exit(code: i32) {
@@ -637,6 +745,7 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
     keep_std_streams(!matches!(a.entry, Entry::System))?;
     connect_window(a.window.as_deref())?;
     if matches!(a.entry, Entry::Framework { .. }) {
+        shared::set(Box::new(SysdTree));
         let profile = if a.google_sign_in {
             host::SIGN_IN_WEBVIEW_PROFILE
         } else {
@@ -679,6 +788,7 @@ fn run_attached(p: crate::Plan, mut from_sysd: File) -> Result<std::convert::Inf
                     Ok(Some(ToHost::LocalProxies(v))) => set_local_proxies(&v),
                     Ok(Some(ToHost::Window { read, write })) => open_next_window(read, write),
                     Ok(Some(ToHost::Connected { id, result })) => on_connected(id, result),
+                    Ok(Some(ToHost::Stored { id, reply })) => on_stored(id, reply),
                     // sysd closed the channel: it ends the process through
                     // the job when it needs to.
                     Ok(None) | Err(_) => break,

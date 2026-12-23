@@ -298,8 +298,17 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                "android-ids"),
               ("org.andruna.server.SystemSettingsTest", [*STATE, "org/andruna/server/SystemSettings.java"],
                "system-settings"),
-              ("org.andruna.server.MediaIndexTest", [*STATE, "org/andruna/server/MediaIndex.java"],
+              ("org.andruna.server.MediaIndexTest",
+               [*STATE, "org/andruna/server/MediaWire.java", "org/andruna/server/MediaIndex.java"],
                "media-index"),
+              # sysd's index of the apps' files, and the queries over it (ADR
+              # 0256).
+              ("org.andruna.server.MediaWireTest", ["org/andruna/server/MediaWire.java"],
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-media-broker.txt"),
+              ("org.andruna.server.MediaSelectionTest",
+               ["org/andruna/server/MediaSelection.java"], None),
+              ("org.andruna.server.MediaChangesTest",
+               ["org/andruna/server/MediaChanges.java"], None),
               # The download manager's rows and queries (ADR 0220).
               ("org.andruna.server.DownloadRowsTest",
                [*STATE, "org/andruna/server/DownloadRows.java",

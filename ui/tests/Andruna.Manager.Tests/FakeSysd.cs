@@ -661,6 +661,17 @@ internal static class TestWire
                 Str(a.Account);
                 Str(a.App);
                 break;
+            case DialogBody.MediaRequest m:
+                type = SysdWire.DialogType.MediaRequest;
+                b.Add((byte)m.Action);
+                b.AddRange(BitConverter.GetBytes(m.Count));
+                b.AddRange(BitConverter.GetBytes((uint)m.Names.Count));
+                foreach (var s in m.Names)
+                {
+                    Str(s);
+                }
+
+                break;
             case DialogBody.TakePicture t:
                 type = SysdWire.DialogType.TakePicture;
                 Str(t.Folder);
@@ -796,6 +807,7 @@ internal static class TestWire
                 SysdWire.DialogType.Chooser => Chooser(),
                 SysdWire.DialogType.Accounts => new DialogBody.Accounts(Strs(), Strs()),
                 SysdWire.DialogType.AccountAccess => new DialogBody.AccountAccess(Str(), Str()),
+                SysdWire.DialogType.MediaRequest => new DialogBody.MediaRequest((MediaAction)payload[at++], U32(), Strs()),
                 SysdWire.DialogType.TakePicture => new DialogBody.TakePicture(Str(), payload[at++] == 1),
                 SysdWire.DialogType.FrameImage => new DialogBody.FrameImage(Str(), U32(), U32()),
                 _ => new DialogBody.Unknown(type),

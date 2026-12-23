@@ -99,6 +99,9 @@ pub struct Broker {
     /// Windows' contacts for the contacts provider (ADR 0231).
     contacts: Option<ContactsHandler>,
     contacts_changes: Option<ContactsWatch>,
+    /// The shared storage of all apps (ADR 0255, ADR 0256).
+    shared_media: Option<Arc<crate::shared_media::SharedMedia>>,
+    media_changes: Option<MediaWatch>,
     /// Windows' voices for the text to speech service (ADR 0239).
     speech: Option<Arc<crate::speech::SpeechService>>,
     /// What apps share with Windows (ADR 0229).
@@ -124,6 +127,9 @@ pub type LocationHandler =
 /// (ADR 0153): the function sends the notice for a package (empty for
 /// every app).
 pub type LocationWatch = Box<dyn Fn(crate::location::ChangeSink) + Send + Sync>;
+
+/// Hands the channel's `MediaChanged` sender to the shared storage's index.
+pub type MediaWatch = Box<dyn Fn(Arc<dyn Fn() + Send + Sync>) + Send + Sync>;
 
 /// Answers a `Contacts` call for a caller (ADR 0231).
 pub type ContactsHandler =
@@ -225,6 +231,8 @@ impl Broker {
             downloads: None,
             contacts: None,
             contacts_changes: None,
+            shared_media: None,
+            media_changes: None,
             speech: None,
             share: None,
             print: None,
@@ -270,6 +278,18 @@ impl Broker {
     pub fn with_contacts(mut self, h: ContactsHandler, w: ContactsWatch) -> Self {
         self.contacts = Some(h);
         self.contacts_changes = Some(w);
+        self
+    }
+
+    /// Serves the shared storage of all apps too, and tells the system
+    /// server when it changes (ADR 0255, ADR 0256).
+    pub fn with_shared_media(
+        mut self,
+        m: Arc<crate::shared_media::SharedMedia>,
+        w: MediaWatch,
+    ) -> Self {
+        self.shared_media = Some(m);
+        self.media_changes = Some(w);
         self
     }
 
@@ -400,6 +420,7 @@ impl Broker {
             Call::Account { caller, .. }
             | Call::Passwords { caller, .. }
             | Call::Contacts { caller, .. }
+            | Call::Media { caller, .. }
             | Call::Speech { caller, .. } => caller,
             Call::InstallWrite { caller, .. }
             | Call::InstallCommit { caller, .. }
@@ -534,6 +555,25 @@ impl Broker {
                 Ok(()) => Reply::Done,
                 Err(e) => doc_error(e),
             },
+            // Another app's file, which the shared storage decides about.
+            Call::MediaOpen { caller, path, mode } if crate::shared_media::in_tree(&path) => {
+                match &self.shared_media {
+                    Some(m) => handle(
+                        m.open_mode(&caller.package, &path, &mode)
+                            .map_err(doc_error),
+                    ),
+                    None => doc_error(DocError::NotFound),
+                }
+            }
+            Call::MediaDelete { caller, path } if crate::shared_media::in_tree(&path) => {
+                match &self.shared_media {
+                    Some(m) => match m.delete(&caller.package, &path) {
+                        Ok(()) => Reply::Done,
+                        Err(e) => doc_error(e),
+                    },
+                    None => doc_error(DocError::NotFound),
+                }
+            }
             Call::MediaOpen { caller, path, mode } => match &self.shared_storage {
                 Some(place) => handle(
                     place(&caller.package, &path)
@@ -749,6 +789,16 @@ impl Broker {
                 Some(d) => d.delete(&caller, area, &path),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
             },
+            Call::Media { caller, request } => match &self.shared_media {
+                Some(m) => match andruna_ipc::media::Request::decode(&request) {
+                    Ok(r) => match m.answer(&caller.package, r) {
+                        Ok(r) => Reply::Media(r.encode()),
+                        Err(e) => doc_error(e),
+                    },
+                    Err(e) => Reply::error(ErrorCode::Invalid, e.to_string()),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no shared storage in this sysd"),
+            },
             Call::Contacts { caller, request } => match &self.contacts {
                 Some(h) => match andruna_ipc::contacts::Request::decode(request.expose()) {
                     Ok(r) => h(&caller, &r),
@@ -939,6 +989,12 @@ impl Broker {
             let s9 = sender.clone();
             watch(Arc::new(move || {
                 s9.send(0, &Message::Notice(Notice::ContactsChanged));
+            }));
+        }
+        if let Some(watch) = &self.media_changes {
+            let s11 = sender.clone();
+            watch(Arc::new(move || {
+                s11.send(0, &Message::Notice(Notice::MediaChanged));
             }));
         }
         if let Some(watch) = &self.location_changes {

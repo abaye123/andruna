@@ -1266,30 +1266,38 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process is ranked TOP instead of one step lower; neither is ever ended.
   Proper: the focused window from sysd's `window-state`.
   (ActivityManagerService.processFacts)
-- **Shared storage holds the app's own files only** - its folders are in the
-  user's (ADR 0236), but no permission opens other apps' files yet, and the
-  media store does not list what the user put there. A file the user puts
-  there while the app runs is opened to it at its next start, and only the
-  first 4000 entries are looked at. When Windows has a folder on another
-  volume than Andruna's data, files of earlier versions stay in the app's
-  data (and with them that directory), and a rename between the two fails
-  with `EXDEV`. The manager has no button that opens the folders. Proper: an
-  index over the folders with access by permission; sysd copies what cannot
-  be renamed, with a check before the source goes; the button.
-  (andruna-sysd `user_folders`, MediaStoreProvider)
-- **The media store has only simple queries and no renames** - an app's
-  media store items (ADR 0128, amendments of 2026-12-03 and 2026-12-11)
-  are kept across restarts, but: `update` does not rename or move an
-  item's file; a pending item's file has its final name (Android names it
-  `.pending-`); no thumbnails are made (`openTypedAssetFile` gives the item
-  itself); selections are the simple `AND`ed forms (anything else matches
-  nothing, counted as missing); `applyBatch` passes no selection; a file
-  the app wrote itself is an item only after `scan_file`, and one it
-  deleted stays in lists until its address is queried or the system server
-  restarts. Proper: an index
-  over the files themselves (per user folder with D-19) with
-  MediaProvider's SQL. (MediaStoreProvider, MediaIndex, andruna-sysd
-  `documents::shared`)
+- **Other apps' files are in a tree of their own** - an app with the
+  permission has them at `/sdcard/Andruna/<app>/...`, not merged into
+  `/sdcard/<directory>` as on Android (ADR 0255), so a fixed path of another
+  app is not found. `mkdir`, `rename`, `chmod` and hard links by path there
+  are refused; the media store renames. Photos the user selected
+  (`READ_MEDIA_VISUAL_USER_SELECTED`) give nothing, and
+  `requestLegacyExternalStorage` is not followed for an app that targets 29.
+  Proper: a merged view, those calls through sysd, a picker of photos whose
+  choice is kept, and the flag. (andruna-lx `fs::shared`, andruna-sysd
+  `shared_media`)
+- **What the user puts into an app's folder is opened to that app at its
+  next start** (ADR 0236), and only the first 4000 entries are looked at. When
+  Windows has a folder on another volume than Andruna's data, files of
+  earlier versions stay in the app's data (and with them that directory), and
+  a rename by path between the two fails with `EXDEV`. The manager has no
+  button that opens the folders. Proper: the index's watch opens new files to
+  the owner; sysd copies what cannot be renamed, with a check before the
+  source goes; the button. (andruna-sysd `user_folders`)
+- **The media store is not all of Android's** (ADR 0256): an item that is
+  pending or in the trash keeps its file's name and place (Android names it
+  `.pending-` or `.trashed-`, and empties the trash after 30 days); videos
+  have no thumbnail and music no album art; the details of Matroska and WebM
+  files are not read; `album_id`, `artist_id` and the collections of albums,
+  artists, genres and playlists are missing; a picture's location is given to
+  apps without `ACCESS_MEDIA_LOCATION`; an app can learn that an item id is
+  in use, and by which app, from `checkUriPermission` for another uid and
+  from the addresses in change notices; `MediaStore.setIncludePending` is not
+  followed (`QUERY_ARG_MATCH_PENDING` is); each change of a folder has all
+  folders listed again. Files that do not lie in
+  the user's folders are items only after `scan_file`. Proper: each of these,
+  and an incremental watch. (MediaStoreProvider, andruna-sysd
+  `shared_media`)
 - **Values of system settings are checked for a few names** - Android
   validates every public `Settings.System` value; its validators are not
   in framework.jar, so `SystemSettings.valid` checks the switches, the

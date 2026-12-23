@@ -890,6 +890,7 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::TakePicture(_) => "take_picture",
         andruna_ipc::DialogBody::AccountAccess(_) => "account_access",
         andruna_ipc::DialogBody::FrameImage(_) => "frame_image",
+        andruna_ipc::DialogBody::MediaRequest(_) => "media_request",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

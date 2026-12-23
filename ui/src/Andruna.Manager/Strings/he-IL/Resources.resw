@@ -795,6 +795,48 @@
   <data name="AccountsFailedTitle" xml:space="preserve">
     <value>החשבון לא השתנה</value>
   </data>
+  <data name="MediaAskWriteOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ לשנות את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskWrite" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ לשנות ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskTrashOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להעביר לאשפה שלה את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskTrash" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להעביר לאשפה שלה ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskUntrashOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להוציא מהאשפה את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskUntrash" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להוציא מהאשפה ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskFavoriteOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להוסיף למועדפים את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskFavorite" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להוסיף למועדפים ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskUnfavoriteOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להסיר מהמועדפים את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskUnfavorite" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להסיר מהמועדפים ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskDeleteOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ למחוק את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskDelete" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ למחוק ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaMoreFiles" xml:space="preserve">
+    <value>ועוד ⁨{0}⁩</value>
+  </data>
+  <data name="MediaDeleteDetail" xml:space="preserve">
+    <value>הקבצים נמחקים מהתיקיות שלכם ב-⁦Windows⁩ ולא עוברים לסל המיחזור.</value>
+  </data>
   <data name="AccountAccessAsk" xml:space="preserve">
     <value>לאפשר לאפליקציה ⁨{0}⁩ להשתמש בחשבון שלכם ב-⁨{1}⁩?</value>
   </data>
@@ -1462,10 +1504,10 @@
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לגשת לתמונות, למדיה ולקבצים במחשב?</value>
   </data>
   <data name="PermissionAskAllFiles" xml:space="preserve">
-    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לנהל את כל הקבצים שלה?</value>
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לנהל את הקבצים של כל אפליקציות ה-&#x2066;Android&#x2069; שלכם?</value>
   </data>
   <data name="PermissionAllFilesDetail" xml:space="preserve">
-    <value>&#x200F;&#x2066;Andruna&#x2069; שומרת תיקיות משותפות עבור &#x2068;{0}&#x2069;, כמו &#x2066;Download&#x2069;, &#x2066;Pictures&#x2069; ו-&#x2066;Documents&#x2069;. אפליקציות אחרות ו-&#x2066;Windows&#x2069; לא רואות אותן. עם הגישה הזו &#x2068;{0}&#x2069; יכולה לקרוא, לשנות ולמחוק כל קובץ בתיקיות האלה.</value>
+    <value>הקבצים שאפליקציות &#x2066;Android&#x2069; שומרות נמצאים בתיקיות &#x2066;Andruna&#x2069; שבתוך ההורדות, התמונות, הסרטונים, המוזיקה והמסמכים שלכם. עם הגישה הזו &#x2068;{0}&#x2069; יכולה לקרוא, לשנות ולמחוק כל קובץ בתיקיות האלה, גם של אפליקציות אחרות. היא לא רואה את שאר הקבצים שלכם.</value>
   </data>
   <data name="PermissionAskOverlay" xml:space="preserve">
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להציג את החלונות שלה מעל אפליקציות אחרות?</value>

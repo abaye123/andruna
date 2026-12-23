@@ -68,6 +68,7 @@ mod dialog_type {
     pub const TAKE_PICTURE: u16 = 12;
     pub const ACCOUNT_ACCESS: u16 = 13;
     pub const FRAME_IMAGE: u16 = 14;
+    pub const MEDIA_REQUEST: u16 = 15;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -454,6 +455,28 @@ pub struct FrameImageDialog {
     pub height: u32,
 }
 
+/// Whether the app may do something with files of other apps (type 15, ADR
+/// 0255). Answered with [`choice::ALLOW`], [`choice::DENY`] or
+/// [`choice::DISMISSED`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct MediaRequestDialog {
+    /// [`crate::media::MediaAction`] as a number.
+    pub action: u8,
+    /// How many files.
+    pub count: u32,
+    /// The names of the first ones.
+    pub names: Vec<String>,
+}
+
+impl fmt::Debug for MediaRequestDialog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MediaRequestDialog")
+            .field("action", &self.action)
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -485,6 +508,8 @@ pub enum DialogBody {
     AccountAccess(AccountAccessDialog),
     /// Type 14.
     FrameImage(FrameImageDialog),
+    /// Type 15.
+    MediaRequest(MediaRequestDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -514,7 +539,7 @@ impl DialogBody {
             Self::Uninstall(_) => matches!(c, choice::DISMISSED | choice::UNINSTALL),
             Self::InstallFailed(_) => c == choice::DISMISSED,
             Self::Accounts(d) => usize::from(c) <= d.names.len(),
-            Self::AccountAccess(_) => {
+            Self::AccountAccess(_) | Self::MediaRequest(_) => {
                 matches!(c, choice::DISMISSED | choice::ALLOW | choice::DENY)
             }
             // PICTURE_TAKEN comes with a path (`FinishPicker`).
@@ -640,6 +665,12 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.str(&d.app);
             dialog_type::ACCOUNT_ACCESS
         }
+        DialogBody::MediaRequest(d) => {
+            body.u8(d.action);
+            body.u32(d.count);
+            body.strs(&d.names);
+            dialog_type::MEDIA_REQUEST
+        }
         DialogBody::TakePicture(d) => {
             body.str(&d.folder);
             body.u8(u8::from(d.image));
@@ -720,6 +751,11 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
         dialog_type::ACCOUNT_ACCESS => DialogBody::AccountAccess(AccountAccessDialog {
             account: b.str()?,
             app: b.str()?,
+        }),
+        dialog_type::MEDIA_REQUEST => DialogBody::MediaRequest(MediaRequestDialog {
+            action: b.u8()?,
+            count: b.u32()?,
+            names: b.strs()?,
         }),
         dialog_type::TAKE_PICTURE => DialogBody::TakePicture(TakePictureDialog {
             folder: b.str()?,

@@ -409,6 +409,9 @@ pub struct StartContext<'a> {
     /// An image the user chooses in place of a camera (ADR 0175); `None`:
     /// never.
     pub camera_images: Option<Arc<dyn andruna_media::camera_remote::ImageSource>>,
+    /// Answers for files of other apps in shared storage (ADR 0255);
+    /// `None`: there are none for this process.
+    pub storage: Option<StorageSink>,
     /// The PC's cameras.
     pub cameras: Arc<dyn andruna_media::camera_remote::Opener>,
     /// Start the process in a job of its package with UI limits, nested in
@@ -416,6 +419,17 @@ pub struct StartContext<'a> {
     /// 0172). Else it is directly in `job`.
     pub package_job: bool,
 }
+
+/// Answers what a process asks about files of other apps; the second
+/// argument puts a file into the process.
+pub type StorageSink = Arc<
+    dyn Fn(
+            andruna_ipc::media::FileRequest,
+            &dyn Fn(File) -> io::Result<u64>,
+        ) -> andruna_ipc::media::FileReply
+        + Send
+        + Sync,
+>;
 
 /// Whether the app may capture now (it may ask the user first).
 pub type CaptureCheck = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -903,6 +917,7 @@ pub fn start_host(
         attach,
         ctx.on_missing.clone(),
         fw.and_then(|f| f.google_sign_in.clone()),
+        ctx.storage.clone(),
     );
     let on_stdout = fw.and_then(|f| f.on_stdout.clone());
     let out = spawn_output(h.clone(), "stdout", out_r, on_stdout);
@@ -994,14 +1009,41 @@ fn exit_report(h: &HostProcess, code: u32, ended: Instant) -> ExitReport {
     }
 }
 
+/// How many questions about files a process may have waiting.
+const STORAGE_QUEUE: usize = 64;
+
+type StorageQueue = std::sync::mpsc::SyncSender<(u32, andruna_ipc::media::FileRequest)>;
+
+/// Answers a process' questions about files of other apps, beside the
+/// channel's own thread: a disk can take long.
+fn storage_thread(h: Arc<HostProcess>, storage: StorageSink) -> Option<StorageQueue> {
+    use std::os::windows::io::AsRawHandle;
+    let (tx, rx) = std::sync::mpsc::sync_channel(STORAGE_QUEUE);
+    thread::Builder::new()
+        .name(format!("host-storage-{}", h.pid))
+        .spawn(move || {
+            for (id, request) in rx {
+                let give = |f: File| {
+                    crate::documents::duplicate_into(f.as_raw_handle(), h.process().as_raw_handle())
+                };
+                let reply = storage(request, &give);
+                let _ = h.send(&ToHost::Stored { id, reply });
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
 fn spawn_channel(
     h: Arc<HostProcess>,
     mut from_host: File,
     attach: Attach,
     on_missing: MissingSink,
     on_sign_in: Option<SignInSink>,
+    storage: Option<StorageSink>,
 ) -> Option<thread::JoinHandle<()>> {
     let mut attach = Some(attach);
+    let storage = storage.and_then(|s| storage_thread(h.clone(), s));
     thread::Builder::new()
         .name(format!("host-channel-{}", h.pid))
         .spawn(move || {
@@ -1077,6 +1119,21 @@ fn spawn_channel(
                     }
                     FromHost::Exit { code, crash } => {
                         p.exit_status = Some((code, crash));
+                    }
+                    FromHost::Storage { id, request } => {
+                        drop(p);
+                        // A process that asks faster than it is answered
+                        // waits here.
+                        let left = match &storage {
+                            Some(q) => q.send((id, request)).is_err(),
+                            None => true,
+                        };
+                        if left {
+                            // ENOENT: no such tree.
+                            let reply = andruna_ipc::media::FileReply::Error(2);
+                            let _ = h.send(&ToHost::Stored { id, reply });
+                        }
+                        continue;
                     }
                     FromHost::Connect { id, family, target } => {
                         drop(p);

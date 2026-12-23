@@ -163,6 +163,7 @@ public static class SysdWire
         public const ushort TakePicture = 12;
         public const ushort AccountAccess = 13;
         public const ushort FrameImage = 14;
+        public const ushort MediaRequest = 15;
         public const ushort SavePassword = 7;
         public const ushort Install = 8;
         public const ushort Uninstall = 9;
@@ -530,6 +531,12 @@ public static class SysdWire
                     type = DialogType.AccountAccess;
                     b.Str(a.Account);
                     b.Str(a.App);
+                    break;
+                case DialogBody.MediaRequest m:
+                    type = DialogType.MediaRequest;
+                    b.U8((byte)m.Action);
+                    b.U32(m.Count);
+                    b.Strs(m.Names);
                     break;
                 case DialogBody.TakePicture t:
                     type = DialogType.TakePicture;
@@ -1059,6 +1066,7 @@ public static class SysdWire
                 DialogType.Chooser => body.ChooserOf(),
                 DialogType.Accounts => new DialogBody.Accounts(body.StrList(), body.StrList()),
                 DialogType.AccountAccess => new DialogBody.AccountAccess(body.Str(), body.Str()),
+                DialogType.MediaRequest => new DialogBody.MediaRequest((MediaAction)body.U8(), body.U32(), body.StrList()),
                 DialogType.TakePicture => new DialogBody.TakePicture(body.Str(), body.Bool()),
                 DialogType.FrameImage => new DialogBody.FrameImage(body.Str(), body.U32(), body.U32()),
                 DialogType.SignInOffer => new DialogBody.SignInOffer(body.I32(), body.I32(), body.U32(), body.U32(), body.Bool(), body.StrList()),

@@ -149,6 +149,30 @@ impl Mapped {
     }
 }
 
+/// One app's folder for one directory of its shared storage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedFolder {
+    /// The app's folder name, the same for all its directories.
+    pub name: String,
+    /// The directory of shared storage (`DCIM`).
+    pub dir: &'static str,
+    pub path: PathBuf,
+    /// The package it was made for and that app's signers; `None` for one
+    /// nobody knows.
+    pub made_for: Option<(String, Vec<String>)>,
+}
+
+/// What [`UserFolders::all`] finds.
+#[derive(Clone, Debug, Default)]
+pub struct Listing {
+    pub folders: Vec<SharedFolder>,
+    /// The directories of shared storage of which `folders` may not be all
+    /// there is: their drive is away, or Windows does not list them.
+    pub unseen: Vec<&'static str>,
+    /// The folders the apps have for those, whether they made them or not.
+    pub away: Vec<SharedFolder>,
+}
+
 /// The apps' folders in the user's folders.
 #[derive(Clone)]
 pub struct UserFolders(Arc<Inner>);
@@ -306,6 +330,72 @@ fn is_empty(dir: &Path) -> bool {
     std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_none())
 }
 
+/// Adds the folders in `parent` (the `Andruna` of the user's folder `base`)
+/// to `out`; whether these are all.
+fn list_folders(
+    parent: &Path,
+    base: Folder,
+    entries: &Entries,
+    out: &mut Vec<SharedFolder>,
+) -> bool {
+    let list = match std::fs::read_dir(parent) {
+        Ok(l) => l,
+        // No app has one, if the user's own folder is there.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return parent
+                .parent()
+                .is_some_and(|b| std::fs::read_dir(b).is_ok());
+        }
+        Err(e) => {
+            warn!(
+                "user_folders_not_listed",
+                path = parent.display(),
+                error = e
+            );
+            return false;
+        }
+    };
+    let mut whole = true;
+    for e in list {
+        let Ok((e, kind)) = e.and_then(|e| e.file_type().map(|t| (e, t))) else {
+            whole = false;
+            continue;
+        };
+        // Not a link: it could lead anywhere.
+        if !kind.is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        let known = entries.iter().find_map(|(package, entry)| {
+            MAPPED.iter().find_map(|(d, b, suffix)| {
+                let theirs = format!("{}{suffix}", entry.name);
+                (*b == base && theirs.to_lowercase() == name.to_lowercase())
+                    .then_some((*d, package, entry))
+            })
+        });
+        out.push(match known {
+            Some((dir, package, entry)) => SharedFolder {
+                name: entry.name.clone(),
+                dir,
+                path: e.path(),
+                made_for: Some((package.clone(), entry.signers.clone())),
+            },
+            // The user's own, or of an earlier installation.
+            None if shared::name_ok(&name) => SharedFolder {
+                name,
+                dir: MAPPED
+                    .iter()
+                    .find(|(_, b, _)| *b == base)
+                    .map_or("", |(d, _, _)| d),
+                path: e.path(),
+                made_for: None,
+            },
+            None => continue,
+        });
+    }
+    whole
+}
+
 impl UserFolders {
     /// `system` is where the names are kept.
     pub fn new(base: Base, system: &Path) -> Self {
@@ -332,10 +422,8 @@ impl UserFolders {
         )
     }
 
-    /// The name of the app's folder, kept from the first time. An error
-    /// when what is kept cannot be read or written: a guess could give the
-    /// app another's folder.
-    fn name(&self, state: &mut State, app: &App) -> io::Result<String> {
+    /// What is kept of the apps' folders.
+    fn load<'a>(&self, state: &'a mut State) -> io::Result<&'a mut Entries> {
         if state.entries.is_none() {
             state.entries = Some(match state_file::read(&self.0.file) {
                 Ok((data, _)) => parse(&data).ok_or_else(|| {
@@ -345,7 +433,14 @@ impl UserFolders {
                 Err(e) => return Err(e),
             });
         }
-        let entries = state.entries.get_or_insert_default();
+        Ok(state.entries.get_or_insert_default())
+    }
+
+    /// The name of the app's folder, kept from the first time. An error
+    /// when what is kept cannot be read or written: a guess could give the
+    /// app another's folder.
+    fn name(&self, state: &mut State, app: &App) -> io::Result<String> {
+        let entries = self.load(state)?;
         if let Some(e) = entries.get(app.package) {
             if e.signers == app.signers {
                 return Ok(e.name.clone());
@@ -565,6 +660,28 @@ impl UserFolders {
         (mounts, hold)
     }
 
+    /// The place of `path` in the app's `data`, as [`MAPPED`]'s `i` has no
+    /// folder in use. When the app's folder or its drive only cannot be
+    /// reached now, its files are there still.
+    fn instead(&self, app: &App, i: usize, data: PathBuf, path: &str) -> Place {
+        let name = {
+            let mut state = self.state();
+            self.load(&mut state)
+                .ok()
+                .and_then(|e| Some(e.get(app.package)?.name.clone()))
+        };
+        let folder = name.and_then(|n| self.path(i, &n));
+        let away = folder.is_none_or(|f| {
+            let base = f.parent().and_then(Path::parent);
+            exists(&f) || !base.is_some_and(Path::is_dir)
+        });
+        if away {
+            Place::instead(data, path)
+        } else {
+            Place::new(data, path)
+        }
+    }
+
     /// Where the file `path` of the app's shared storage is, for sysd's own
     /// work (the media store, downloads).
     pub fn place(&self, app: &App, path: &str) -> Result<Place, DocError> {
@@ -581,7 +698,8 @@ impl UserFolders {
         if !state.used.contains_key(app.package) {
             let folders = self.open(&mut state, app);
             if !folders.iter().any(|f| f.index == i) {
-                return Ok(Place::new(data, path));
+                drop(state);
+                return Ok(self.instead(app, i, data, path));
             }
             state.used.insert(
                 app.package.to_string(),
@@ -593,7 +711,8 @@ impl UserFolders {
         }
         let used = state.used.entry(app.package.to_string()).or_default();
         let Some(f) = used.folders.iter().find(|f| f.index == i) else {
-            return Ok(Place::new(data, path));
+            drop(state);
+            return Ok(self.instead(app, i, data, path));
         };
         let folder = f.path.clone();
         used.holders += 1;
@@ -616,6 +735,61 @@ impl UserFolders {
         let (data, _) = state_file::read(&self.0.file).ok()?;
         let name = parse(&data)?.remove(package)?.name;
         self.path(i, &name)
+    }
+
+    /// The folders of all apps in the user's folders, for the apps the user
+    /// lets reach them (ADR 0255). Nothing when the names cannot be read:
+    /// whose a folder is would be a guess.
+    pub fn all(&self) -> io::Result<Listing> {
+        let entries = {
+            let mut state = self.state();
+            self.load(&mut state)?.clone()
+        };
+        let mut out = Listing::default();
+        let mut seen = Vec::new();
+        for (_, base, _) in MAPPED {
+            if seen.contains(&base) {
+                continue;
+            }
+            seen.push(base);
+            let parent = self.0.base.folder(base).map(|b| b.join(PARENT));
+            let whole = parent
+                .as_deref()
+                .is_some_and(|p| list_folders(p, base, &entries, &mut out.folders));
+            if whole {
+                continue;
+            }
+            for (dir, _, suffix) in MAPPED.iter().filter(|(_, b, _)| *b == base) {
+                out.unseen.push(dir);
+                for (package, e) in &entries {
+                    let there = |f: &SharedFolder| f.name == e.name && f.dir == *dir;
+                    if !out.folders.iter().any(there) {
+                        out.away.push(SharedFolder {
+                            name: e.name.clone(),
+                            dir,
+                            path: parent
+                                .as_deref()
+                                .map(|p| p.join(format!("{}{suffix}", e.name)))
+                                .unwrap_or_default(),
+                            made_for: Some((package.clone(), e.signers.clone())),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The directories whose folders [`UserFolders::all`] lists.
+    pub fn parents(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = MAPPED
+            .iter()
+            .filter_map(|(_, base, _)| self.0.base.folder(*base))
+            .map(|b| b.join(PARENT))
+            .collect();
+        v.sort();
+        v.dedup();
+        v
     }
 
     fn release(&self, package: &str) {
