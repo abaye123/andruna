@@ -81,6 +81,12 @@ public static class Permissions
     internal static bool IsAndroid(string name) =>
         name.StartsWith(AndroidPrefix, StringComparison.Ordinal) || name.StartsWith("android.permission-group.", StringComparison.Ordinal);
 
+    /// <summary>Whether a setting is a special access this version has a text for, not a permission group.</summary>
+    internal static bool IsSpecialAccess(string name) =>
+        name.StartsWith(AndroidPrefix, StringComparison.Ordinal) && Known.ContainsKey(name[AndroidPrefix.Length..]);
+
+    internal static string SpecialAccessTitle(string name, IStrings strings) => strings.Get("Perm_" + name[AndroidPrefix.Length..]);
+
     /// <summary>
     /// sysd's permission settings of an app as the user reads them. A permission another app declares (ADR 0196)
     /// is shown by its name; one of Android's this version has no text for is left out.

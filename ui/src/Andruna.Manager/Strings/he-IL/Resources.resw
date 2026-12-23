@@ -717,6 +717,30 @@
   <data name="UpdateReleasesButton" xml:space="preserve">
     <value>פתיחת דף ההורדות</value>
   </data>
+  <data name="SettingsAppsHeader" xml:space="preserve">
+    <value>אפליקציות</value>
+  </data>
+  <data name="SettingsSpecialAccessDescription" xml:space="preserve">
+    <value>אילו אפליקציות רשאיות להציג חלונות מעל אחרות, לגשת לכל הקבצים, להתקין אפליקציות ועוד</value>
+  </data>
+  <data name="SettingsSpecialAccessButton" xml:space="preserve">
+    <value>פתיחה</value>
+  </data>
+  <data name="SpecialAccessTitle" xml:space="preserve">
+    <value>גישה מיוחדת</value>
+  </data>
+  <data name="SpecialAccessDescription" xml:space="preserve">
+    <value>מתחת לכל גישה מופיעות האפליקציות שמבקשות אותה. אפליקציה שאין לה את הגישה פועלת, רק בלי היכולת הזו.</value>
+  </data>
+  <data name="SpecialAccessLoading" xml:space="preserve">
+    <value>קריאת האפליקציות</value>
+  </data>
+  <data name="SpecialAccessEmpty" xml:space="preserve">
+    <value>אף אחת מהאפליקציות המותקנות אינה מבקשת גישה מיוחדת.</value>
+  </data>
+  <data name="SpecialAccessUnreadTitle" xml:space="preserve">
+    <value>לא ניתן היה לקרוא את הגישות של האפליקציות האלה</value>
+  </data>
   <data name="SettingsAboutHeader" xml:space="preserve">
     <value>אודות</value>
   </data>

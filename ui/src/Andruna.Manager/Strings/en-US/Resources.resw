@@ -717,6 +717,30 @@
   <data name="UpdateReleasesButton" xml:space="preserve">
     <value>Open the download page</value>
   </data>
+  <data name="SettingsAppsHeader" xml:space="preserve">
+    <value>Apps</value>
+  </data>
+  <data name="SettingsSpecialAccessDescription" xml:space="preserve">
+    <value>Which apps may show windows over others, reach all files, install apps and more</value>
+  </data>
+  <data name="SettingsSpecialAccessButton" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="SpecialAccessTitle" xml:space="preserve">
+    <value>Special access</value>
+  </data>
+  <data name="SpecialAccessDescription" xml:space="preserve">
+    <value>Every app that asks for one of these is listed below it. An app without the access works, only without that ability.</value>
+  </data>
+  <data name="SpecialAccessLoading" xml:space="preserve">
+    <value>Reading the apps</value>
+  </data>
+  <data name="SpecialAccessEmpty" xml:space="preserve">
+    <value>None of the installed apps asks for a special access.</value>
+  </data>
+  <data name="SpecialAccessUnreadTitle" xml:space="preserve">
+    <value>The accesses of these apps could not be read</value>
+  </data>
   <data name="SettingsAboutHeader" xml:space="preserve">
     <value>About</value>
   </data>

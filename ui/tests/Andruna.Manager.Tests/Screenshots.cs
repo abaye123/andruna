@@ -175,6 +175,7 @@ public class Screenshots
                              ("install-many", ["--install", bigApk]),
                              ("diagnostics", ["--diagnostics", "com.example.notes"]),
                              ("settings", ["--page", "settings"]),
+                             ("special-access", ["--page", "special-access"]),
                              ("notices", ["--page", "notices"]),
                          })
                 {
