@@ -32,6 +32,8 @@
 #                           and MediaExtractor's natives on the host's
 #                           extractors, decoders and output (jni/media_*.cpp,
 #                           ADR 0150)
+#   libaudioeffect_jni.so   AudioEffect's and Visualizer's natives: no
+#                           effects (jni/audioeffect_none.cpp)
 #   libaaudio.so            the NDK's AAudio on the host's WASAPI streams
 #   libOpenSLES.so          and its OpenSL ES (media/aaudio.cpp,
 #                           media/opensles.cpp, ADR 0114)
@@ -271,10 +273,13 @@ target_link_options(mediaparser_jni PRIVATE -Wl,--no-undefined)
 
 # SoundPool's natives, and MediaPlayer's, MediaCodec's and MediaExtractor's,
 # on the host's decoders and output (ADR 0114, ADR 0150;
-# aosp/guest/jni/soundpool.cpp, media_*.cpp).
-foreach(t soundpool media_jni)
+# aosp/guest/jni/soundpool.cpp, media_*.cpp), and AudioEffect's and
+# Visualizer's without effects (audioeffect_none.cpp).
+foreach(t soundpool audioeffect_jni media_jni)
   if(t STREQUAL "soundpool")
     set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/soundpool.cpp")
+  elseif(t STREQUAL "audioeffect_jni")
+    set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/audioeffect_none.cpp")
   else()
     set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_player.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_common.cpp"
@@ -438,10 +443,11 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:mediaparser_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
+    $<TARGET_FILE:audioeffect_jni_none>
     $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
     $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> $<TARGET_FILE:mediandk>
     $<TARGET_FILE:sync_so> $<TARGET_FILE:amidi> ${_fw_ndk} ${_rs_files} "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni mediaparser_jni
-    connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client pdfclient mediandk
+    connectivity_jni soundpool_none audioeffect_jni_none media_jni_none aaudio OpenSLES netd_client pdfclient mediandk
     sync_so amidi ${_fw_ndk_target} ${_rs_targets}
   VERBATIM)
