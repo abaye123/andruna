@@ -214,6 +214,20 @@ struct State {
     settings: Settings,
     /// Loopback endpoints PAC answers named.
     pac_local: Vec<SocketAddr>,
+    /// Why Windows last had no answer, to log a reason once and not with
+    /// every request.
+    pac_error: Option<String>,
+}
+
+impl State {
+    /// Whether `error` is news: the last request did not fail with it.
+    fn pac_failed(&mut self, error: &str) -> bool {
+        if self.pac_error.as_deref() == Some(error) {
+            return false;
+        }
+        self.pac_error = Some(error.into());
+        true
+    }
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -248,6 +262,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
             settings: parse(&config),
             config,
             pac_local: vec![],
+            pac_error: None,
         }
     });
     f(st)
@@ -302,6 +317,7 @@ pub fn reload(why: &str) {
         st.settings = parse(&config);
         st.config = config;
         st.pac_local.clear();
+        st.pac_error = None;
         true
     });
     if changed {
@@ -418,9 +434,17 @@ pub fn resolve(url: &str) -> String {
     };
     let from_pac = if config.auto_detect || config.pac_url.is_some() {
         match win::proxy_for_url(url, config.auto_detect, config.pac_url.as_deref()) {
-            Ok(r) => Some(r.map_or("DIRECT".to_string(), |l| pac_answer(&l, scheme))),
+            Ok(r) => {
+                with_state(|st| st.pac_error = None);
+                Some(r.map_or("DIRECT".to_string(), |l| pac_answer(&l, scheme)))
+            }
+            // Also where Windows looks for a proxy and the network names
+            // none, as on most home networks.
             Err(e) => {
-                warn!("proxy_pac_failed", error = e);
+                let e = e.to_string();
+                if with_state(|st| st.pac_failed(&e)) {
+                    warn!("proxy_pac_failed", error = e);
+                }
                 None
             }
         }
@@ -699,6 +723,21 @@ mod tests {
             bypass: bypass.map(String::from),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_failure_is_news_once() {
+        let mut st = State {
+            config: WinConfig::default(),
+            settings: Settings::default(),
+            pac_local: vec![],
+            pac_error: None,
+        };
+        assert!(st.pac_failed("a"));
+        assert!(!st.pac_failed("a"));
+        assert!(st.pac_failed("b"), "another reason");
+        st.pac_error = None;
+        assert!(st.pac_failed("b"), "after an answer");
     }
 
     #[test]

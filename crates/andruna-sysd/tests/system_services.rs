@@ -569,6 +569,11 @@ fn with_inputd(r: &[String]) {
         "running count=1 own=true importance=100",
         // The PC's memory from sysinfo (GlobalMemoryStatusEx).
         "meminfo sane=true",
+        // Debug.getMemoryInfo, from /proc/self/smaps.
+        "debug_memory heaps=true total=true code=true grows=true held=1",
+        // RESTRICT_BACKGROUND_STATUS_DISABLED.
+        "data_saver status=1",
+        "user_serial same=true other=null",
         // A manifest receiver, from the parsed package.
         "receiver_info name=org.andruna.services.ProbeReceiver exported=false",
         // Installed by Andruna, not by an installer app: null.
