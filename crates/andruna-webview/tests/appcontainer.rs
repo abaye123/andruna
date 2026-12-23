@@ -8,8 +8,8 @@
 //!   made a child of a window of this (higher integrity) process by
 //!   `andruna_compositor::sys::win::adopt_child`, as sysd's compositor
 //!   does with a task window, and the page shows inside it (screenshot);
-//! - a page's camera and microphone request that is granted gives it
-//!   tracks (the browser's fake devices; ADR 0117);
+//! - a page's camera and microphone requests get what the app grants (the
+//!   browser's fake devices; ADR 0117);
 //! - without the `internetClient` capability (no `INTERNET` permission)
 //!   a page cannot reach a host on the internet.
 
@@ -278,34 +278,122 @@ fn a_contained_view_is_adopted_into_another_process_window() {
     }
 }
 
-/// The capture path works in the container without further capabilities.
-/// Fake devices of the browser: no camera or microphone is opened.
+/// Asks in turn, telling the probe how to answer; reloads itself while a
+/// request waits.
+const CAPTURE_PAGE: &str = r#"html:<title>capture</title><script>
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function answer(what) { console.log('ANSWER ' + what); await sleep(300); }
+async function ask(name, constraints) {
+  let result;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia(constraints);
+    result = s.getTracks().map(t => t.kind + (/^fake/i.test(t.label) ? '' : ' REAL')).sort();
+    s.getTracks().forEach(t => t.stop());
+  } catch (e) { result = e.name; }
+  console.log('CAPTURE ' + name + ' ' + result);
+}
+const both = {audio: true, video: true};
+(async () => {
+  if (!sessionStorage.reloaded) {
+    await answer('all');
+    await ask('both', both);
+    await answer('none');
+    await ask('camera', {video: true});
+    await answer('audio');
+    await ask('microphone', {audio: true});
+    await ask('part', both);
+    await Promise.all([ask('sound', {audio: true}), ask('picture', {video: true})]);
+    await answer('late');
+    ask('gone', {video: true});
+    await sleep(700);
+    console.log('CAPTURE leaving');
+    sessionStorage.reloaded = 1;
+    location.reload();
+  } else {
+    await answer('none');
+    await ask('next', {video: true});
+    console.log('CAPTURE notification ' + await Notification.requestPermission());
+    console.log('CAPTURE done');
+  }
+})();
+</script>"#;
+
+/// A page's camera and microphone requests (ADR 0117), in the container
+/// as an app's page makes them: it captures only what is granted, nothing
+/// is remembered, and a request ends with its page. Fake devices of the
+/// browser: no camera or microphone is opened, and none is needed. (Asked
+/// for through the environment of the contained process: in a test's own
+/// process on the CI runners WebView2 does not take it.)
 #[test]
-fn a_contained_page_captures_when_it_is_granted() {
+fn a_contained_page_captures_only_what_is_granted() {
     let pkg = Pkg::install("capture");
-    let page = "html:<title>capture</title><script>\
-         navigator.mediaDevices.getUserMedia({audio: true, video: true}).then(\
-         s => console.log('CAPTURE ' + s.getTracks().map(t => t.kind).sort()),\
-         e => console.log('CAPTURE ' + e.name))</script>";
     let (p, rx) = start_with(
         &pkg,
         &[Capability::Runtime],
         "top",
-        page,
-        20_000,
+        CAPTURE_PAGE,
+        60_000,
         &[(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
             "--use-fake-device-for-media-stream",
         )],
     );
-    let result = pump_until(|| {
+    let (mut results, mut asked, mut canceled) = (Vec::new(), Vec::new(), Vec::new());
+    let done = pump_until(|| {
         let l = rx.try_recv().ok()?;
         fail_on_process_failure(&l);
-        l.contains("CAPTURE ").then_some(l)
-    })
-    .expect("the page reports its capture");
-    assert!(result.contains("CAPTURE audio,video"), "{result}");
+        let e: serde_json::Value = serde_json::from_str(&l).ok()?;
+        match e["ev"].as_str() {
+            Some("permission") => asked.push(e),
+            Some("permissionCanceled") => canceled.push(e["request"].clone()),
+            Some("console") => {
+                let r = e["message"].as_str()?.strip_prefix("CAPTURE ")?;
+                if r == "done" {
+                    return Some(());
+                }
+                results.push(r.to_string());
+            }
+            _ => {}
+        }
+        None
+    });
     p.kill();
+    assert!(done.is_some(), "results {results:?}, asked {asked:?}");
+    // Two calls at once end in either order.
+    results[4..6].sort();
+    assert_eq!(
+        results,
+        [
+            "both audio,video",
+            "camera NotAllowedError",
+            "microphone audio",
+            // One of the two devices: a call for both gets nothing,
+            "part NotAllowedError",
+            // separate calls get their own answers.
+            "picture NotAllowedError",
+            "sound audio",
+            // No result while the app decides.
+            "leaving",
+            // The late grant gave the next page nothing.
+            "next NotAllowedError",
+            // Denied without a request.
+            "notification denied",
+        ]
+    );
+    let devices = |e: &serde_json::Value| (e["video"] == true, e["audio"] == true);
+    // One request for both devices.
+    let first: Vec<_> = asked[..4].iter().map(devices).collect();
+    assert_eq!(
+        first,
+        [(true, true), (true, false), (false, true), (true, true)]
+    );
+    assert!(
+        asked
+            .iter()
+            .all(|e| e["origin"] == "https://probe.invalid/")
+    );
+    // The request of the page that left, and no other, was canceled.
+    assert_eq!(canceled, [asked[asked.len() - 2]["token"].clone()]);
 }
 
 #[test]

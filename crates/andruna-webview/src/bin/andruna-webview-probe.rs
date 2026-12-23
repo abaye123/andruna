@@ -20,7 +20,9 @@
 //! title (`title <json>`), keeps the window for `linger` milliseconds
 //! (default 0; the host's events are still printed meanwhile) and exits
 //! with 0, or with 1 when the view could not be created. A page's camera
-//! and microphone requests are granted (the tests use fake devices).
+//! and microphone requests are granted (the tests use fake devices), or
+//! answered as the page's last console message `ANSWER <what>` says: `all`,
+//! `audio`, `none`, or `late` (granted only once it was canceled).
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -202,15 +204,33 @@ fn main() {
         println!("{e}");
         let _ = std::io::stdout().flush();
     };
-    let grant = |e: &serde_json::Value| {
+    let grant = |token: &serde_json::Value, what: &str| {
         host.send(
             Command::Permission {
-                token: e["token"].as_u64().unwrap_or(0),
-                video: true,
-                audio: true,
+                token: token.as_u64().unwrap_or(0),
+                video: matches!(what, "all" | "late"),
+                audio: what != "none",
             },
             Vec::new(),
         );
+    };
+    let answers = std::cell::RefCell::new("all".to_string());
+    // What the page asks for, and the answers it wants.
+    let capture = |e: &serde_json::Value| {
+        let what = answers.borrow().clone();
+        match e["ev"].as_str() {
+            Some("console") => {
+                if let Some(w) = e["message"]
+                    .as_str()
+                    .and_then(|m| m.strip_prefix("ANSWER "))
+                {
+                    *answers.borrow_mut() = w.to_string();
+                }
+            }
+            Some("permission") if what != "late" => grant(&e["token"], &what),
+            Some("permissionCanceled") => grant(&e["request"], "late"),
+            _ => {}
+        }
     };
     let end = Instant::now() + Duration::from_secs(60);
     while Instant::now() < end {
@@ -218,9 +238,9 @@ fn main() {
             continue;
         };
         print(&e);
+        capture(&e);
         match e["ev"].as_str() {
             Some("created") if e["ok"] != true => std::process::exit(1),
-            Some("permission") => grant(&e),
             Some("pageFinished") => {
                 host.send(
                     Command::Eval {
@@ -240,9 +260,7 @@ fn main() {
                 while let Some(left) = until.checked_duration_since(Instant::now()) {
                     if let Some(e) = host.next_event(left.min(Duration::from_millis(100))) {
                         print(&e);
-                        if e["ev"] == "permission" {
-                            grant(&e);
-                        }
+                        capture(&e);
                     }
                 }
                 std::process::exit(0);
