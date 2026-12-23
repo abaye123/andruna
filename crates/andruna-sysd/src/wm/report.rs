@@ -99,6 +99,12 @@ impl WindowManager {
         s.server
     }
 
+    /// The last process of `package` ended: what it said of its windows is
+    /// not the next one's.
+    pub fn forget_secure_of(&self, package: &str) {
+        lock(&self.reports.secure).packages.remove(package);
+    }
+
     fn may_capture(&self, package: &str) -> bool {
         lock(&self.reports.secure).packages.get(package) == Some(&false)
     }
@@ -274,6 +280,9 @@ mod tests {
         wm.set_secure(server, "a.b", false);
         assert_eq!(wm.report_capture("a.b", w, &dir), "none");
         assert_eq!(wm.report_capture("c.d", w, &dir), "protected");
+        // The app's next process has not said anything yet.
+        wm.forget_secure_of("a.b");
+        assert_eq!(wm.report_capture("a.b", w, &dir), "protected");
         // The next system server; a late line of the last one changes nothing.
         wm.forget_secure();
         wm.set_secure(server, "a.b", false);

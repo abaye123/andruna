@@ -240,7 +240,8 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
     }
 
     @Override
-    public void onTaskDisplay(String packageName, Control.DisplaySpec display) {
+    public void onTaskDisplay(ProcessRun run, Control.DisplaySpec display) {
+        String packageName = run.key.packageName;
         // The new monitor of one app's task window: only that app's
         // callbacks hear about it (other apps' display 0 is unchanged).
         int uid = -1;
@@ -283,7 +284,7 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
     }
 
     @Override
-    public void onTaskConfig(String packageName, TaskConfig config) {
+    public void onTaskConfig(ProcessRun run, TaskConfig config) {
         // Configurations are the activity manager's.
     }
 

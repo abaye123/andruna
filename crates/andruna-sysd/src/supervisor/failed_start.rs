@@ -21,6 +21,7 @@ use super::{STOP_GRACE, Supervisor};
 use crate::apps::ExitReport;
 use crate::exits::StopCause;
 use crate::framework::{Attach, SystemServer};
+use crate::processes::ProcessKey;
 use crate::{info, warn};
 
 /// How long an app with a window may take from its process's start until it
@@ -30,20 +31,20 @@ use crate::{info, warn};
 const ATTACH_LIMIT: Duration = Duration::from_secs(60);
 
 impl Supervisor {
-    /// Follows the launch `seq` of `package`, which has a window, until its
+    /// Follows the launch `seq` of the process `key`, which has a window, until its
     /// process attached to `server`.
     pub(super) fn watch_attach(
         self: &Arc<Self>,
         server: &Arc<SystemServer>,
-        package: &str,
+        key: &ProcessKey,
         seq: u64,
     ) {
         let me = Arc::downgrade(self);
-        let (server, name) = (Arc::clone(server), package.to_string());
+        let (server, process) = (Arc::clone(server), key.clone());
         let spawned = std::thread::Builder::new()
             .name("start-watch".into())
             .spawn(move || {
-                let reason = match server.wait_attached(&name, seq, ATTACH_LIMIT) {
+                let reason = match server.wait_attached(&process, seq, ATTACH_LIMIT) {
                     Attach::Attached | Attach::Over => return,
                     Attach::ServerEnded => "the system server ended".to_string(),
                     Attach::TimedOut => {
@@ -51,29 +52,38 @@ impl Supervisor {
                     }
                 };
                 if let Some(sup) = me.upgrade() {
-                    let windowed = !sup.windows.windows_of(&name).is_empty();
-                    sup.start_refused(&name, seq, false, windowed, &reason);
+                    let windowed = !sup.windows.windows_of(&process.package).is_empty();
+                    sup.start_refused(&process, seq, false, windowed, &reason);
                 }
             });
         if let Err(e) = spawned {
-            warn!("start_not_watched", package = package, error = e);
+            warn!(
+                "start_not_watched",
+                package = key.package,
+                error = e,
+                process = key
+            );
         }
     }
 
-    /// The launch `seq` of `package` came to nothing. Unless its process
+    /// The launch `seq` of the process `key` came to nothing. Unless its process
     /// `attached` before (it goes on with its other work, and the system
     /// server closes the window), the window closes and the process, which
     /// has nothing to do, ends. The user is told when there was a window
     /// (`windowed`) that they did not close themselves.
     pub(super) fn start_refused(
         &self,
-        package: &str,
+        key: &ProcessKey,
         seq: u64,
         attached: bool,
         windowed: bool,
         reason: &str,
     ) {
-        let find = || self.host(package).filter(|h| h.start_seq() == seq);
+        let package = key.package.as_str();
+        let find = || {
+            let host = self.processes().host(key);
+            host.filter(|h| h.start_seq() == seq)
+        };
         // The refusal can come while the start is not done: the process is
         // among the hosts after it.
         let host = find().or_else(|| {

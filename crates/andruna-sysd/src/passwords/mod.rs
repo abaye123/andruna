@@ -105,6 +105,8 @@ struct Offer {
     request: u32,
     at: passwords::Rect,
     since: Instant,
+    /// The app process that asked, if it is known.
+    asker: Option<u32>,
     /// The manager has it now; not while the app is behind another window.
     shown: bool,
 }
@@ -327,11 +329,14 @@ impl PasswordService {
         self.moved.notify_all();
     }
 
-    /// The app's process that ran before `before` ended: so does its list.
-    pub fn process_ended(&self, package: &str, before: Instant) {
+    /// A process of `package` ended: so does the list it asked for.
+    pub fn process_ended(&self, package: &str, ended: crate::dialogs::AskerEnded) {
         {
             let mut s = self.state();
-            if s.offers.get(package).is_some_and(|o| o.since < before) {
+            if s.offers
+                .get(package)
+                .is_some_and(|o| ended.ends(o.asker, o.since))
+            {
                 s.offers.remove(package);
             }
         }
@@ -410,6 +415,7 @@ impl PasswordService {
                     request,
                     at,
                     since: Instant::now(),
+                    asker: crate::dialogs::asker(package),
                     shown: false,
                 },
             );

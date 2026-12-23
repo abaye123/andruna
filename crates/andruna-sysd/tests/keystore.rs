@@ -32,6 +32,7 @@ impl Client {
             caller: Caller {
                 uid: 10_077,
                 package: package.into(),
+                pid: 0,
             },
             request: req.encode(),
         };
@@ -134,6 +135,7 @@ fn apps_use_the_keystore_through_the_system_server() {
         caller: Caller {
             uid: 10_077,
             package: "com.example.wallet".into(),
+            pid: 0,
         },
         request: vec![0xEE],
     };
