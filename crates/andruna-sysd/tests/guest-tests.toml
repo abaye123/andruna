@@ -70,6 +70,7 @@ services = [
     "notification",
     "notification_actions",
     "nsd_app",
+    "own_drag",
     "pdf_app",
     "platform_services",
     "sensors_app",

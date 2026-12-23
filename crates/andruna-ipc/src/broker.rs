@@ -107,6 +107,8 @@ mod kind {
     pub const DRAG_ACCEPT: u16 = 0x0352;
     pub const INSTALL_COPY: u16 = 0x0353;
     pub const INSTALL_SYNC: u16 = 0x0354;
+    pub const DRAG_START: u16 = 0x0355;
+    pub const DRAG_FINISH: u16 = 0x0356;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
     pub const NSD: u16 = 0x037E;
@@ -134,6 +136,7 @@ mod kind {
     pub const GRANTS: u16 = 0x0387;
     pub const KEYSTORE_REPLY: u16 = 0x0388;
     pub const PERM_RESULTS: u16 = 0x0389;
+    pub const DRAG_STARTED: u16 = 0x03A5;
     pub const LOCATION_REPLY: u16 = 0x038B;
     pub const BLUETOOTH_REPLY: u16 = 0x038A;
     pub const URI_HANDLER: u16 = 0x038C;
@@ -908,6 +911,26 @@ pub enum Call {
     /// longer takes a drop (`dragRecipientEntered`, `dragRecipientExited`):
     /// what Windows shows at the pointer (ADR 0241). [`Reply::Done`].
     DragAccept { caller: Caller, drag: u64, on: bool },
+    /// The system server's: the caller drags something of its own
+    /// (`View.startDragAndDrop`, ADR 0262) with the pointer `pointer` of
+    /// the Android device `device`, which is down in its window:
+    /// [`Reply::DragStarted`]. The system server names the drag (`drag`,
+    /// at least [`OWN_DRAG`]): [`Notice::Drag`] tells of it from here on,
+    /// also before the answer. `shadow` is the app's surface with the
+    /// picture shown at the pointer (0: none), `hot` that picture's pixel
+    /// at the pointer, `per_mille` its opacity.
+    DragStart {
+        caller: Caller,
+        drag: u64,
+        device: i32,
+        pointer: i32,
+        shadow: u64,
+        hot: (i32, i32),
+        per_mille: u32,
+    },
+    /// The drag of [`Call::DragStart`] is over, its drop answered or not:
+    /// its picture goes. [`Reply::Done`], also when there is none.
+    DragFinish { caller: Caller, drag: u64 },
     /// Shows Windows' print dialog over the caller's window for the
     /// caller's print job `job` (ADR 0242): [`Reply::PrintSetup`] with the
     /// paper the user chose, or [`Reply::Done`] when they closed it.
@@ -935,8 +958,14 @@ pub enum Call {
     },
 }
 
-/// What happens to a drag from Windows over an app's window (ADR 0241). A
-/// position is in the app's pixels from the task window's corner.
+/// The numbers of apps' own drags ([`Call::DragStart`]) start here; those
+/// of drags from Windows, which sysd counts, stay below.
+pub const OWN_DRAG: u64 = 1 << 62;
+
+/// What happens to a drag over an app's window: one from Windows (ADR
+/// 0241), or the app's own (ADR 0262), which has no clip here: the system
+/// server knows it. A position is in the app's pixels from the task
+/// window's corner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DragStep {
     /// The drag came over the window. The clip has no items: nothing is
@@ -1109,6 +1138,10 @@ pub enum Reply {
     PrintDrawn {
         drawn: bool,
     },
+    /// Where the pointer of [`Call::DragStart`] is, in the app's pixels
+    /// from its window's corner; `None`: there is no drag, the pointer is
+    /// not down.
+    DragStarted(Option<(i32, i32)>),
     Location(LocationAnswer),
     /// An `andruna_bluetooth::wire::Response`.
     Bluetooth(Vec<u8>),
@@ -1846,6 +1879,30 @@ impl Message {
                     w.bool(*on);
                     kind::DRAG_ACCEPT
                 }
+                Call::DragStart {
+                    caller,
+                    drag,
+                    device,
+                    pointer,
+                    shadow,
+                    hot,
+                    per_mille,
+                } => {
+                    w.caller(caller);
+                    w.u64(*drag);
+                    w.i64(i64::from(*device));
+                    w.i64(i64::from(*pointer));
+                    w.u64(*shadow);
+                    w.i64(i64::from(hot.0));
+                    w.i64(i64::from(hot.1));
+                    w.u32(*per_mille);
+                    kind::DRAG_START
+                }
+                Call::DragFinish { caller, drag } => {
+                    w.caller(caller);
+                    w.u64(*drag);
+                    kind::DRAG_FINISH
+                }
                 Call::PrintOpen {
                     caller,
                     job,
@@ -2029,6 +2086,14 @@ impl Message {
                 Reply::PrintDrawn { drawn } => {
                     w.bool(*drawn);
                     kind::PRINT_DRAWN
+                }
+                Reply::DragStarted(at) => {
+                    w.bool(at.is_some());
+                    if let Some((x, y)) = at {
+                        w.i64(i64::from(*x));
+                        w.i64(i64::from(*y));
+                    }
+                    kind::DRAG_STARTED
                 }
                 Reply::Location(a) => {
                     w.bool(a.enabled);
@@ -2470,6 +2535,19 @@ impl Message {
                 drag: r.u64()?,
                 on: r.bool()?,
             }),
+            kind::DRAG_START => Message::Call(Call::DragStart {
+                caller: r.caller()?,
+                drag: r.u64()?,
+                device: r.pixel()?,
+                pointer: r.pixel()?,
+                shadow: r.u64()?,
+                hot: (r.pixel()?, r.pixel()?),
+                per_mille: r.u32()?,
+            }),
+            kind::DRAG_FINISH => Message::Call(Call::DragFinish {
+                caller: r.caller()?,
+                drag: r.u64()?,
+            }),
             kind::DRAG => {
                 let drag = r.u64()?;
                 let package = r.str()?;
@@ -2542,6 +2620,11 @@ impl Message {
                 },
             })),
             kind::PRINT_DRAWN => Message::Reply(Reply::PrintDrawn { drawn: r.bool()? }),
+            kind::DRAG_STARTED => Message::Reply(Reply::DragStarted(if r.bool()? {
+                Some((r.pixel()?, r.pixel()?))
+            } else {
+                None
+            })),
             kind::SHARE_RESULT => Message::Reply(Reply::ShareResult {
                 shared: r.bool()?,
                 target: r.str()?,
