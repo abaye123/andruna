@@ -31,8 +31,6 @@ pub(super) struct State {
     next: u64,
     /// Views with the binding.
     bound: HashSet<u32>,
-    /// Commands of views that wait for credentials (see [`hold`]).
-    held: Vec<(u32, Command, Vec<u8>)>,
 }
 
 /// The binding's name. Pages see it; a call is only worth the port names
@@ -93,38 +91,18 @@ fn call(
     }
 }
 
-/// Whether the command waits: a DevTools call cancels an HTTP
-/// authentication request the app has not answered, and the page such a
-/// view shows is about to be replaced. [`flush`] runs it.
-fn hold(id: u32, c: &Command, data: &[u8]) -> bool {
-    with_ui(|ui| {
-        let wait = auth::auth_waiting(ui, id) || ui.views.get(&id).is_some_and(|v| v.auth_resume);
-        if wait {
-            ui.messages.held.push((id, c.clone(), data.to_vec()));
-        }
-        wait
-    })
-    .unwrap_or(false)
-}
-
-/// The view's navigation completed: runs what waited for it.
-pub(super) fn flush(id: u32) {
-    let held: Vec<_> = with_ui(|ui| {
-        let (mine, rest) = std::mem::take(&mut ui.messages.held)
-            .into_iter()
-            .partition(|h| h.0 == id);
-        ui.messages.held = rest;
-        mine
-    })
-    .unwrap_or_default();
-    for (id, c, data) in held {
-        view_command(id, c, data);
-    }
-}
-
 /// `postMessage`, `portMessage` and `portClose` of view `id`.
 pub(super) fn command(id: u32, wv: &ICoreWebView2, c: Command, data: Vec<u8>) {
-    if hold(id, &c, &data) {
+    // While the app decides on the credentials of the view's next page, the
+    // page the message was for is gone (WebView2 shows an empty document),
+    // and a DevTools call would cancel the request.
+    if with_ui(|ui| auth::page_waiting(ui, id)).unwrap_or(false) {
+        log(format_args!(
+            "view {id}: a message to a page that is gone is dropped"
+        ));
+        if let Command::PostMessage { ports, .. } | Command::PortMessage { ports, .. } = c {
+            closed(id, ports);
+        }
         return;
     }
     let text = String::from_utf8_lossy(&data);
@@ -132,12 +110,14 @@ pub(super) fn command(id: u32, wv: &ICoreWebView2, c: Command, data: Vec<u8>) {
         Command::PostMessage { origin, ports, .. } => post(id, wv, &origin, &text, ports),
         Command::PortMessage { port, ports, .. } => {
             let args = arguments("post", &port, &text, &ports);
-            to_port(wv, &port, args, ports)
+            to_port(id, wv, &port, args, ports)
         }
         Command::PortClose { port, .. } => {
             let args = arguments("close", &port, "", &[]);
-            to_port(wv, &port, args, Vec::new());
-            with_ui(|ui| ui.messages.ports.remove(&port));
+            to_port(id, wv, &port, args, Vec::new());
+            if let Some(Some(group)) = with_ui(|ui| ui.messages.ports.remove(&port)) {
+                release(wv, group);
+            }
         }
         _ => {}
     }
@@ -147,8 +127,8 @@ fn arguments(op: &str, port: &str, data: &str, ports: &[String]) -> Value {
     json!([{"value": op}, {"value": port}, {"value": data}, {"value": ports}])
 }
 
-/// The script that gives a message to the document, if its origin is
-/// `target` (a browser origin or `*`).
+/// The script that gives a message (the JSON text of a string) to the
+/// document, if its origin is `target` (a browser origin or `*`).
 fn post_script(target: &str, data: &str, ports: &[String]) -> String {
     format!(
         "{}({},{},{},{})",
@@ -225,6 +205,29 @@ fn opened(id: u32, group: u64, object: Option<String>) {
         for args in queued {
             call_object(&wv, &object, args);
         }
+        release(&wv, group);
+    }
+}
+
+/// Lets the page's function go when no port of its group is left.
+fn release(wv: &ICoreWebView2, group: u64) {
+    let object = with_ui(|ui| {
+        let m = &mut ui.messages;
+        if m.ports.values().any(|g| *g == group) {
+            return None;
+        }
+        // Without its object yet, it is released when that comes.
+        m.groups.get(&group)?.object.as_ref()?;
+        m.groups.remove(&group)?.object
+    })
+    .flatten();
+    if let Some(o) = object {
+        call(
+            wv,
+            w!("Runtime.releaseObject"),
+            &json!({"objectId": o}),
+            |_| (),
+        );
     }
 }
 
@@ -241,10 +244,14 @@ fn call_object(wv: &ICoreWebView2, object: &str, args: Value) {
 }
 
 /// A call for a port a page holds; `new` are the ports sent with it.
-fn to_port(wv: &ICoreWebView2, port: &str, args: Value, new: Vec<String>) {
+fn to_port(id: u32, wv: &ICoreWebView2, port: &str, args: Value, new: Vec<String>) {
+    let Some(Some(group)) = with_ui(|ui| ui.messages.ports.get(port).copied()) else {
+        // Its document is gone.
+        closed(id, new);
+        return;
+    };
     let object = with_ui(|ui| {
         let m = &mut ui.messages;
-        let group = *m.ports.get(port)?;
         for p in new {
             m.ports.insert(p, group);
         }
@@ -289,7 +296,7 @@ fn from_page(id: u32, params: &str) {
     }
 }
 
-/// The port, data (`null`: not a string) and sent ports of a binding call.
+/// The port, data (JSON text; `null`: not a string) and sent ports of a binding call.
 fn page_message(params: &str) -> Option<(String, Value, Vec<String>)> {
     let p: Value = serde_json::from_str(params).ok()?;
     if p["name"] != BINDING {
@@ -314,7 +321,6 @@ fn document_gone(id: u32) {
 /// A view closes.
 pub(super) fn drop_view(id: u32) {
     with_ui(|ui| {
-        ui.messages.held.retain(|h| h.0 != id);
         ui.messages.bound.remove(&id);
     });
     drop_groups(id, |_, _| true);

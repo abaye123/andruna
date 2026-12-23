@@ -574,7 +574,11 @@ fn command(c: Command, data: Vec<u8>) {
         } => auth::answer_auth(token, user, password),
         Command::SslError { token, proceed } => auth::answer_ssl(token, proceed),
         Command::ClientCert { token, abort } => auth::answer_cert(token, abort),
-        Command::Permission { token, grant } => permission::answer(token, grant),
+        Command::Permission {
+            token,
+            video,
+            audio,
+        } => permission::answer(token, video, audio),
         other => {
             let Some(id) = view_of(&other) else { return };
             // Commands for a view whose controller is not ready wait.
@@ -1851,10 +1855,7 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
     // navigation with an empty document (the 401): not the page's end. It
     // may come just after the app's answer too, before WebView2 loads the
     // page again.
-    let empty = with_ui(|ui| {
-        auth::auth_waiting(ui, id) || ui.views.get(&id).is_some_and(|v| v.auth_resume)
-    })
-    .unwrap_or(false);
+    let empty = with_ui(|ui| auth::page_waiting(ui, id)).unwrap_or(false);
     if empty {
         // The navigation goes on (no DevTools call yet: it would cancel
         // the credentials request or the one WebView2 makes next).
@@ -1864,7 +1865,6 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
     request_history_list(id, s);
     // A darkening change that waited for the navigation.
     dark::update(id, s);
-    messages::flush(id);
     let note = with_ui(|ui| {
         let v = ui.views.get_mut(&id)?;
         v.nav = None;

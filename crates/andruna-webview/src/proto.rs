@@ -212,7 +212,8 @@ pub enum Command {
         id: u32,
         url: String,
     },
-    /// `postWebMessage`: the payload is the text for the main frame's
+    /// `postWebMessage`: the payload is the text (as a JSON string, which
+    /// can hold unpaired surrogates: escaped) for the main frame's
     /// document, if its origin is `origin` (`*` or empty: any). `ports`
     /// name the ports it gets; the names are unguessable.
     PostMessage {
@@ -221,7 +222,7 @@ pub enum Command {
         #[serde(default)]
         ports: Vec<String>,
     },
-    /// A message (the payload) for the port `port` that a page of the view
+    /// A message (the payload, as above) for the port `port` that a page of the view
     /// holds.
     PortMessage {
         id: u32,
@@ -234,10 +235,15 @@ pub enum Command {
         id: u32,
         port: String,
     },
-    /// The answer to a `permission` event (`PermissionRequest`).
+    /// The answer to a `permission` event (`PermissionRequest`): what the
+    /// page may capture. One `getUserMedia` call gets all it asked for or
+    /// nothing.
     Permission {
         token: u64,
-        grant: bool,
+        #[serde(default)]
+        video: bool,
+        #[serde(default)]
+        audio: bool,
     },
     /// `loadDataWithBaseURL`: the payload is the document, served as the
     /// response for `base_url` (or shown as a string without one).

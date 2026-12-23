@@ -43,7 +43,7 @@ fn a_page_captures_only_what_the_app_grants() {
     v.load(&url);
 
     let answer = |v: &View, e: &Value, grant: bool| {
-        v.send(json!({"op": "permission", "token": e["token"], "grant": grant}));
+        v.send(json!({"op": "permission", "token": e["token"], "video": grant, "audio": grant}));
     };
     // One request for both devices; granted, the page gets both tracks.
     v.eval("ask('both', {audio: true, video: true}), 0");
@@ -69,6 +69,25 @@ fn a_page_captures_only_what_the_app_grants() {
     assert_eq!((&e["video"], &e["audio"]), (&json!(false), &json!(true)));
     answer(&v, &e, true);
     assert_eq!(v.console("G "), "microphone audio");
+
+    // One device of the two: a call for both gets nothing, separate calls
+    // get their own answers.
+    let audio = |v: &View, e: &Value| {
+        v.send(json!({"op": "permission", "token": e["token"], "audio": true}));
+    };
+    v.eval("ask('part', {audio: true, video: true}), 0");
+    let e = request(&mut v);
+    audio(&v, &e);
+    assert_eq!(v.console("G "), "part NotAllowedError");
+    v.eval("ask('sound', {audio: true}), ask('picture', {video: true}), 0");
+    let e = request(&mut v);
+    audio(&v, &e);
+    if e["video"] != true || e["audio"] != true {
+        let e = request(&mut v);
+        audio(&v, &e);
+    }
+    assert_eq!(v.console("G sound "), "audio");
+    assert_eq!(v.console("G picture "), "NotAllowedError");
 
     // The page goes away while the app decides: canceled; a late grant
     // gives the next page nothing.

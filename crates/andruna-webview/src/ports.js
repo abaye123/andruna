@@ -6,11 +6,12 @@
 // messages to and from the host. The result is the function the host calls
 // for these ports from then on, by its DevTools object: it ends with the
 // document, so nothing reaches the document that replaces this one.
+// Data travels as the JSON text of a string, which keeps every UTF-16 unit.
 // `target` is an origin or '*', `names` are the host's unguessable names of
 // the ports, `binding` is the host's DevTools binding.
 (function (target, data, names, binding) {
   if (target !== '*' && location.origin !== target) return null;
-  var send = window[binding], stringify = JSON.stringify, count = 0;
+  var send = window[binding], stringify = JSON.stringify, parse = JSON.parse, count = 0;
   var ports = {__proto__: null};
   function hold(name, port) {
     ports[name] = port;
@@ -21,7 +22,7 @@
       });
       send(stringify({
         port: name,
-        data: typeof e.data === 'string' ? e.data : null,
+        data: typeof e.data === 'string' ? stringify(e.data) : null,
         ports: held.map(function (h) { return h[0]; })
       }));
       held.forEach(function (h) { hold(h[0], h[1]); });
@@ -35,7 +36,7 @@
     });
   }
   window.dispatchEvent(new MessageEvent('message',
-      {data: data, origin: '', ports: open(names)}));
+      {data: parse(data), origin: '', ports: open(names)}));
   return names.length === 0 ? null : function (op, name, data, names) {
     var p = ports[name];
     if (!p) return;
@@ -43,7 +44,7 @@
       delete ports[name];
       p.close();
     } else {
-      p.postMessage(data, open(names));
+      p.postMessage(parse(data), open(names));
     }
   };
 })

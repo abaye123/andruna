@@ -59,15 +59,20 @@ final class MediaPermission extends PermissionRequest {
         return mResources.toArray(new String[0]);
     }
 
-    /** Granted when {@code resources} has everything the page asked for. */
+    /**
+     * A {@code getUserMedia} call gets everything it asked for or nothing:
+     * the host answers for each device, and the browser refuses the call
+     * when one is refused.
+     */
     @Override
     public void grant(String[] resources) {
-        answer(Arrays.asList(resources).containsAll(mResources) && appHolds());
+        List<String> granted = Arrays.asList(resources);
+        answer(granted.contains(RESOURCE_VIDEO_CAPTURE), granted.contains(RESOURCE_AUDIO_CAPTURE));
     }
 
     @Override
     public void deny() {
-        answer(false);
+        answer(false, false);
     }
 
     /** The page is gone: the app's answer changes nothing any more. */
@@ -75,7 +80,9 @@ final class MediaPermission extends PermissionRequest {
         mCanceled = true;
     }
 
-    private boolean appHolds() {
+    /** Whether the page asked for {@code resource} and the app holds it. */
+    private boolean mayGive(String resource, String permission) {
+        if (!mResources.contains(resource)) return false;
         // An app below API 23 holds every permission from its install, and
         // the user is asked at its first capture through sysd (ADR 0134),
         // which a page's capture does not pass.
@@ -83,12 +90,6 @@ final class MediaPermission extends PermissionRequest {
             Log.w(HostBridge.TAG, "page capture denied: the app targets an API level below 23");
             return false;
         }
-        return (!mResources.contains(RESOURCE_VIDEO_CAPTURE) || holds(Manifest.permission.CAMERA))
-                && (!mResources.contains(RESOURCE_AUDIO_CAPTURE)
-                        || holds(Manifest.permission.RECORD_AUDIO));
-    }
-
-    private boolean holds(String permission) {
         if (mContext.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
             return true;
         }
@@ -96,7 +97,7 @@ final class MediaPermission extends PermissionRequest {
         return false;
     }
 
-    private void answer(boolean grant) {
+    private void answer(boolean video, boolean audio) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             throw new IllegalStateException(
                     "Either grant() or deny() should be called on UI thread");
@@ -110,7 +111,10 @@ final class MediaPermission extends PermissionRequest {
         mDone.accept(this);
         JSONObject c = HostBridge.op("permission");
         Json.put(c, "token", mToken);
-        Json.put(c, "grant", grant);
+        Json.put(c, "video",
+                video && mayGive(RESOURCE_VIDEO_CAPTURE, Manifest.permission.CAMERA));
+        Json.put(c, "audio",
+                audio && mayGive(RESOURCE_AUDIO_CAPTURE, Manifest.permission.RECORD_AUDIO));
         HostBridge.send(c, null);
     }
 }

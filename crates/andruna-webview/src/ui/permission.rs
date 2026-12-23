@@ -1,7 +1,9 @@
 //! A page's requests for the camera and the microphone, asked of the app
 //! (`WebChromeClient.onPermissionRequest`, ADR 0117). WebView2 raises one
 //! event for each device; Android asks once for both, so the events of one
-//! `getUserMedia` call are gathered. Everything else a page asks for is
+//! `getUserMedia` call are gathered. Two calls at once, one for each
+//! device, look the same, so each device gets its own answer: a call for
+//! both fails when either is refused. Everything else a page asks for is
 //! denied, and nothing is remembered: every request reaches the app.
 
 use super::*;
@@ -110,17 +112,17 @@ pub(super) fn ask(id: u32) {
 }
 
 /// The app's answer.
-pub(super) fn answer(token: u64, grant: bool) {
+pub(super) fn answer(token: u64, video: bool, audio: bool) {
     if let Some(q) = with_ui(|ui| ui.asked.remove(&token)).flatten() {
-        complete(q, grant);
+        complete(q, video, audio);
     }
 }
 
-fn complete(q: Asked, grant: bool) {
+fn complete(q: Asked, video: bool, audio: bool) {
     for d in q.devices {
         // SAFETY: a setter and the deferral of the event's arguments.
         unsafe {
-            if grant {
+            if if d.camera { video } else { audio } {
                 let _ = d.args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
             }
             let _ = d.deferral.Complete();
@@ -137,6 +139,6 @@ pub(super) fn cancel(id: u32) {
         if q.sent {
             emit("permissionCanceled", json!({"id": id, "request": t}));
         }
-        complete(q, false);
+        complete(q, false, false);
     }
 }

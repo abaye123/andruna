@@ -1011,7 +1011,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   308 redirect of a POST in a WebView whose client overrides
   `shouldOverrideUrlLoading` is offered to the app and then goes on as a
   GET (WebView2 does not tell the method of a redirected navigation);
-  without such a client it keeps its body. Proper: a WebView2 API for
+  without such a client it keeps its body. A target origin with a host
+  outside ASCII matches no page (the page's origin has its punycode form,
+  and Windows' own conversion maps some names to others). A message sent
+  while the app decides on the credentials of the next page is dropped:
+  WebView2 has already taken the page before it away, which Android still
+  shows. Proper: a WebView2 API for
   message ports and for a navigation's method, should it offer them.
   (crates/andruna-webview/src/ui/messages.rs, ADR 0117)
 - **A page's camera and microphone do not pass sysd** - after the app's

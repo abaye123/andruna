@@ -147,7 +147,7 @@ final class MessagePorts {
         Json.put(c, "id", view);
         Json.put(c, "ports", names);
         String data = m.data == null ? "" : m.data;
-        HostBridge.send(c, data.getBytes(StandardCharsets.UTF_8));
+        HostBridge.send(c, Json.text(data).getBytes(StandardCharsets.UTF_8));
         for (End e : m.ends) {
             // What was posted on the other end before this one moved.
             for (Message w; (w = e.waiting.poll()) != null; ) deliver(e, w);
@@ -199,7 +199,7 @@ final class MessagePorts {
                 for (End x : ends) close(x);
                 return;
             }
-            deliver(from.peer, new Message(e.optString("data"), ends));
+            deliver(from.peer, new Message(Json.parse(e.optString("data")), ends));
         }
     }
 

@@ -19,6 +19,8 @@ pub(super) enum Pending {
         key: String,
         /// Host and realm, as `auth_tried` keeps them.
         scope: String,
+        /// It is for the page being loaded, not for something a page loads.
+        page: bool,
         waiting: Vec<(
             ICoreWebView2BasicAuthenticationRequestedEventArgs,
             ICoreWebView2Deferral,
@@ -152,10 +154,16 @@ fn auth_requested(id: u32, a: ICoreWebView2BasicAuthenticationRequestedEventArgs
             .views
             .get(&id)
             .is_none_or(|v| !v.auth_tried.contains(&scope));
+        let page = ui
+            .views
+            .get(&id)
+            .and_then(|v| v.nav.as_deref())
+            .is_some_and(|n| same_document(n, &uri));
         let t = new_token(ui);
         ui.pending.insert(
             t,
             Pending::Auth {
+                page,
                 id,
                 key,
                 scope,
@@ -182,19 +190,30 @@ fn auth_requested(id: u32, a: ICoreWebView2BasicAuthenticationRequestedEventArgs
     }
 }
 
-/// Whether the view waits for the app's answer to a credentials request.
+/// Whether the view waits for credentials for its next page, or for
+/// WebView2 to load that page again with them.
+pub(super) fn page_waiting(ui: &Ui, id: u32) -> bool {
+    auth_waiting(ui, id) || ui.views.get(&id).is_some_and(|v| v.auth_resume)
+}
+
+/// Whether the view waits for the app's answer to a credentials request
+/// for the page being loaded.
 /// WebView2 completes the navigation with an empty document (the 401)
 /// while it waits; that completion is not the page's.
 pub(super) fn auth_waiting(ui: &Ui, id: u32) -> bool {
     ui.pending
         .values()
-        .any(|p| matches!(p, Pending::Auth { id: i, .. } if *i == id))
+        .any(|p| matches!(p, Pending::Auth { id: i, page: true, .. } if *i == id))
 }
 
 /// The Java side's answer to `httpAuth`.
 pub(super) fn answer_auth(token: u64, user: Option<String>, password: Option<String>) {
     let Some(Some(Pending::Auth {
-        id, scope, waiting, ..
+        id,
+        scope,
+        page,
+        waiting,
+        ..
     })) = with_ui(|ui| ui.pending.remove(&token))
     else {
         return;
@@ -220,7 +239,9 @@ pub(super) fn answer_auth(token: u64, user: Option<String>, password: Option<Str
             // WebView2 loads the page again with the answer (the server's
             // 401 page, or the request with the credentials): the same
             // page to the app, not a new one.
-            v.auth_resume = true;
+            if page {
+                v.auth_resume = true;
+            }
         }
     });
     for (a, d) in waiting {

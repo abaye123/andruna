@@ -206,7 +206,8 @@ fn main() {
         host.send(
             Command::Permission {
                 token: e["token"].as_u64().unwrap_or(0),
-                grant: true,
+                video: true,
+                audio: true,
             },
             Vec::new(),
         );

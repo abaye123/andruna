@@ -51,7 +51,7 @@ fn serve(r: &Request) -> (&'static str, String, String) {
             std::thread::sleep(Duration::from_millis(400));
             ("200 OK", String::new(), PAGE.into())
         }
-        "/private" if r.authorization.is_none() => (
+        "/private" | "/private?page" if r.authorization.is_none() => (
             "401 Unauthorized",
             "WWW-Authenticate: Basic realm=\"ports\"\r\n".into(),
             String::new(),
@@ -68,21 +68,26 @@ fn serve(r: &Request) -> (&'static str, String, String) {
 fn post(origin: &str, text: &str, ports: &[&str]) {
     call(
         json!({"op": "postMessage", "id": 1, "origin": origin, "ports": ports}),
-        text.as_bytes(),
+        json!(text).to_string().as_bytes(),
     );
 }
 
 fn to_port(port: &str, text: &str, ports: &[&str]) {
     call(
         json!({"op": "portMessage", "id": 1, "port": port, "ports": ports}),
-        text.as_bytes(),
+        json!(text).to_string().as_bytes(),
     );
 }
 
 fn from_port(v: &mut View, port: &str) -> Value {
-    v.wait(&format!("a message on {port}"), |e| {
+    let mut e = v.wait(&format!("a message on {port}"), |e| {
         e["ev"] == "portMessage" && e["port"] == port
-    })
+    });
+    // The data is JSON text.
+    if let Some(d) = e["data"].as_str() {
+        e["data"] = serde_json::from_str(d).unwrap();
+    }
+    e
 }
 
 #[test]
@@ -204,6 +209,13 @@ fn messages_reach_only_their_page_and_post_sends_its_body() {
     to_port("p1", "object", &[]);
     assert_eq!(from_port(&mut v, "p1")["data"], Value::Null);
     assert_eq!(from_port(&mut v, "p1")["data"], "after the object");
+    // Half of a surrogate pair survives both ways.
+    call(
+        json!({"op": "portMessage", "id": 1, "port": "p1", "ports": []}),
+        br#""half \ud83d""#,
+    );
+    let e = v.wait("the half", |e| e["ev"] == "portMessage");
+    assert_eq!(e["data"], r#""echo half \ud83d""#);
     // The page sends a port; it works both ways.
     to_port("p1", "channel", &[]);
     let e = from_port(&mut v, "p1");
@@ -251,16 +263,44 @@ fn messages_reach_only_their_page_and_post_sends_its_body() {
         "a page spoke for another page's port"
     );
 
-    // A message while the app decides on credentials does not end the
-    // request; the page behind it gets the message.
-    let url = format!("{}/private", a.origin);
-    v.send(json!({"op": "load", "id": 1, "url": url}));
+    // Something the page loads asks for credentials: messages go on, and
+    // the request still gets its answer.
+    v.load(&page_a);
+    v.eval(
+        "fetch('/private').then(function (r) { console.log('F ' + r.status); }, \
+         function (e) { console.log('F ' + e); }), 0",
+    );
     let e = v.wait("httpAuth", |e| e["ev"] == "httpAuth");
     v.console_clear();
-    post(&a.origin, "behind the credentials", &["p5"]);
-    to_port("p5", "too", &[]);
+    post(&a.origin, "during the request", &["p5"]);
+    to_port("p5", "one", &[]);
+    assert_eq!(v.console("M "), r#"["during the request","",true,1]"#);
+    assert_eq!(from_port(&mut v, "p5")["data"], "echo one");
+    v.send(json!({"op": "httpAuth", "token": e["token"], "user": "u", "password": "p"}));
+    to_port("p5", "two", &[]);
+    assert_eq!(from_port(&mut v, "p5")["data"], "echo two");
+    assert_eq!(v.console("F "), "200");
+
+    // The next page asks for them: what is sent meanwhile was for the page
+    // before it. The next page never gets it, and the request goes on.
+    // (The other server: WebView2 remembers the credentials of this one.)
+    let url = format!("{}/private?page", b.origin);
+    v.send(json!({"op": "load", "id": 1, "url": url}));
+    let e = v.wait("httpAuth", |e| e["ev"] == "httpAuth");
+    post("*", "for the page before", &["p6"]);
+    to_port("p5", "for the page before", &["p7"]);
+    v.wait("portsClosed", |e| {
+        e["ev"] == "portsClosed" && e["ports"] == json!(["p6"])
+    });
+    v.wait("portsClosed", |e| {
+        e["ev"] == "portsClosed" && e["ports"] == json!(["p7"])
+    });
     v.send(json!({"op": "httpAuth", "token": e["token"], "user": "u", "password": "p"}));
     v.finished(&url);
-    assert_eq!(v.console("M "), r#"["behind the credentials","",true,1]"#);
-    assert_eq!(from_port(&mut v, "p5")["data"], "echo too");
+    assert_eq!(v.eval("window.got"), json!([]));
+    // A port sent on a port whose page is gone is reported too.
+    to_port("p5", "gone", &["p8"]);
+    v.wait("portsClosed", |e| {
+        e["ev"] == "portsClosed" && e["ports"] == json!(["p8"])
+    });
 }

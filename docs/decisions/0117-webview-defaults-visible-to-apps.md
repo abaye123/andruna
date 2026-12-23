@@ -45,7 +45,9 @@ behavior an app sees where the two differ.
   grants every resource asked for and itself holds `CAMERA` /
   `RECORD_AUDIO` at that moment; without an override, on `deny()`, or when
   the page is gone (`onPermissionRequestCanceled`) it gets
-  `NotAllowedError`. No answer is remembered. An app targeting an API
+  `NotAllowedError`. Two calls at the same moment, one for each device,
+  reach the app as one request, and each call gets the answer for its
+  device. No answer is remembered. An app targeting an API
   level below 23 is refused (sysd's own question at the first capture
   would be skipped). WebView2 captures, not sysd's broker: what that
   leaves out is in the quality debt. Other permissions (notifications,
