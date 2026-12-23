@@ -91,6 +91,10 @@ public sealed partial class MainWindow : Window
             case "passwords":
                 Nav.SelectedItem = PasswordsItem;
                 break;
+            case "get-apps":
+                Nav.SelectedItem = LibraryItem;
+                Navigate(typeof(GetAppsPage), null);
+                break;
             case "special-access":
                 Nav.SelectedItem = SettingsItem;
                 Navigate(typeof(SpecialAccessPage), null);
@@ -237,7 +241,7 @@ public sealed partial class MainWindow : Window
         // Keep the selected menu item in step with the page shown (also after Back).
         _syncingSelection = true;
         Nav.SelectedItem = e.SourcePageType == typeof(SettingsPage) || e.SourcePageType == typeof(NoticesPage) || e.SourcePageType == typeof(SpecialAccessPage) ? SettingsItem
-            : e.SourcePageType == typeof(LibraryPage) ? LibraryItem
+            : e.SourcePageType == typeof(LibraryPage) || e.SourcePageType == typeof(GetAppsPage) ? LibraryItem
             : e.SourcePageType == typeof(DiagnosticsPage) ? DiagnosticsItem
             : e.SourcePageType == typeof(GooglePage) ? GoogleItem
             : e.SourcePageType == typeof(PasswordsPage) ? PasswordsItem

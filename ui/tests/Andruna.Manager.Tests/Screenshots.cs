@@ -176,6 +176,7 @@ public class Screenshots
                              ("diagnostics", ["--diagnostics", "com.example.notes"]),
                              ("settings", ["--page", "settings"]),
                              ("special-access", ["--page", "special-access"]),
+                             ("get-apps", ["--page", "get-apps"]),
                              ("notices", ["--page", "notices"]),
                          })
                 {

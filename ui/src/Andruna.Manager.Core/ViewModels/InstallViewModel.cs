@@ -1,5 +1,6 @@
 using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Mvvm;
+using Andruna.Manager.Core.Platform;
 using Andruna.Manager.Core.Sysd;
 
 namespace Andruna.Manager.Core.ViewModels;
@@ -85,6 +86,9 @@ public sealed class InstallViewModel : ObservableObject
         _strings = strings;
         _locale = locale;
     }
+
+    /// <summary>What the file must turn out to be when Andruna itself got it, or null for a file the user chose.</summary>
+    public ExpectedApp? Expected { get; init; }
 
     /// <summary>All files of the install.</summary>
     public IReadOnlyList<string> FilePaths { get; }
@@ -315,6 +319,14 @@ public sealed class InstallViewModel : ObservableObject
         }
 
         var r = await _service.Client.InspectPackageAsync(FilePaths, _locale);
+        if (r.IsOk && Expected is { } e
+            && (r.Value!.Package != e.Package || !string.Equals(r.Value.SignerSha256, e.SignerSha256, StringComparison.OrdinalIgnoreCase)))
+        {
+            Problem = new UserMessage(_strings.Get("InstallFailedTitle"), _strings.Get("InstallNotExpected"));
+            Stage = InstallStage.Failed;
+            return;
+        }
+
         if (r.IsOk)
         {
             Details = r.Value;

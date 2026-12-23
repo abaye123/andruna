@@ -1,3 +1,4 @@
+using Andruna.Manager.Core.Platform;
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Dispatching;
@@ -24,7 +25,7 @@ internal static class InstallDialog
     /// <summary>The dialog is open: an app may be being installed. Readable from any thread.</summary>
     public static bool IsOpen => _open;
 
-    public static async Task ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> paths, ElementTheme theme)
+    public static async Task ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> paths, ElementTheme theme, ExpectedApp? expected = null)
     {
         // One dialog at a time (WinUI allows only one ContentDialog per window).
         if (_open)
@@ -35,7 +36,7 @@ internal static class InstallDialog
         _open = true;
         try
         {
-            var vm = new InstallViewModel(paths, App.Service, Loc.Strings, App.Language);
+            var vm = new InstallViewModel(paths, App.Service, Loc.Strings, App.Language) { Expected = expected };
             var view = new View(vm);
             var dialog = new ContentDialog
             {

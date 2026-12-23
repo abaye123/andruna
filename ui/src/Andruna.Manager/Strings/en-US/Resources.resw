@@ -741,6 +741,54 @@
   <data name="SpecialAccessUnreadTitle" xml:space="preserve">
     <value>The accesses of these apps could not be read</value>
   </data>
+  <data name="GetAppsTitle" xml:space="preserve">
+    <value>Where to get apps</value>
+  </data>
+  <data name="GetAppsDescription" xml:space="preserve">
+    <value>Andruna has no app store of its own. These are places others run; what they offer is theirs, and Andruna does not check it.</value>
+  </data>
+  <data name="GetAppsAuroraDescription" xml:space="preserve">
+    <value>A store app that shows and installs the free apps of Google Play. It is made by the Aurora OSS project, not by Google.</value>
+  </data>
+  <data name="GetAppsAuroraNote" xml:space="preserve">
+    <value>Andruna downloads the newest version from the project's page at GitLab (about 10 MB) and installs it only if its developers signed it.</value>
+  </data>
+  <data name="GetAppsAuroraInstall" xml:space="preserve">
+    <value>Download and install</value>
+  </data>
+  <data name="GetAppsAuroraFailed" xml:space="preserve">
+    <value>Aurora Store was not downloaded</value>
+  </data>
+  <data name="GetAppsProjectPage" xml:space="preserve">
+    <value>Project page</value>
+  </data>
+  <data name="GetAppsFdroidDescription" xml:space="preserve">
+    <value>A catalog of free and open source apps. Each app's page has a file to download.</value>
+  </data>
+  <data name="GetAppsOpenSite" xml:space="preserve">
+    <value>Open the website</value>
+  </data>
+  <data name="GetAppsMakerTitle" xml:space="preserve">
+    <value>The website of the app's maker</value>
+  </data>
+  <data name="GetAppsMakerDescription" xml:space="preserve">
+    <value>Many makers offer an APK file on their own website. Drag the file to the library, or press "Install an APK" there.</value>
+  </data>
+  <data name="GetAppsFailNetwork" xml:space="preserve">
+    <value>Andruna could not reach GitLab. Check the internet connection.</value>
+  </data>
+  <data name="GetAppsFailBlocked" xml:space="preserve">
+    <value>The answer did not come from GitLab. The internet filter or the network may block it.</value>
+  </data>
+  <data name="GetAppsFailServer" xml:space="preserve">
+    <value>GitLab answered with an error. Try again later, or download the file from the project page.</value>
+  </data>
+  <data name="GetAppsFailDisk" xml:space="preserve">
+    <value>The file could not be saved to the drive.</value>
+  </data>
+  <data name="InstallNotExpected" xml:space="preserve">
+    <value>The downloaded file is not signed by the developers of the app. Andruna did not install it.</value>
+  </data>
   <data name="SettingsAboutHeader" xml:space="preserve">
     <value>About</value>
   </data>
