@@ -474,7 +474,12 @@ impl Framed {
                 Some(&DATA) => {
                     // Fails when the peer closed. The writer may still be
                     // sending what that one sent before, and ends this.
-                    let _ = s.send(bridge, &m[1..], SendAnc::default(), None, MSG_NOSIGNAL);
+                    // `EAGAIN`: the app limited its own sends (`SO_SNDTIMEO`),
+                    // and this message was accepted already.
+                    while s.send(bridge, &m[1..], SendAnc::default(), None, MSG_NOSIGNAL)
+                        == Err(Errno::EAGAIN)
+                        && !self.stop.load(Ordering::SeqCst)
+                    {}
                 }
                 Some(&STARTED) => {
                     let mut u = lock(&self.unclaimed);
@@ -720,6 +725,40 @@ mod tests {
         let (x, y) = (run(b), run(there));
         x.join().unwrap();
         y.join().unwrap();
+        FDS.close(b).unwrap();
+        FDS.close(there).unwrap();
+    }
+
+    /// The limit is the app's for its own calls: what the other process
+    /// sent waits for room however long that takes.
+    #[test]
+    fn a_send_timeout_of_the_passed_end_loses_no_message() {
+        let (a, b) = pair();
+        let mut tv = [0u8; 16];
+        tv[8..].copy_from_slice(&10_000u64.to_le_bytes());
+        FDS.get(a)
+            .unwrap()
+            .downcast::<Socket>()
+            .unwrap()
+            .setsockopt(crate::socket::SOL_SOCKET, crate::socket::SO_SNDTIMEO, &tv)
+            .unwrap();
+        let there = passed(a);
+        FDS.close(a).unwrap();
+        // More than the queue of `b` holds, which nobody reads yet.
+        let (mut sent, t) = (0u32, Instant::now());
+        while t.elapsed() < Duration::from_millis(500) {
+            let mut m = [7u8; 1000];
+            m[..4].copy_from_slice(&sent.to_le_bytes());
+            match send(there, &m) {
+                Ok(_) => sent += 1,
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert!(sent > 250, "{sent}");
+        for i in 0..sent {
+            until(b, POLLIN);
+            assert_eq!(recv(b).unwrap()[..4], i.to_le_bytes());
+        }
         FDS.close(b).unwrap();
         FDS.close(there).unwrap();
     }
