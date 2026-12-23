@@ -11,7 +11,8 @@ synthesizeToFile are Android's code, played by the app itself. Its
 default language is the system's, not the app's, for which
 TextToSpeechService.getSettingsLocale is no longer private. A session with
 any other engine is unchanged, except that a session made after shutdown()
-is ended at once, with every engine.
+is ended at once, with every engine; and speech that finds no sound output
+no longer holds up what is spoken after it.
 
 --- /dev/null
 +++ b/core/java/android/speech/tts/AndrunaSpeechService.java
@@ -702,3 +703,22 @@ is ended at once, with every engine.
          final Locale locale = mEngineHelper.getLocalePrefForEngine(mPackageName);
          return TtsEngines.toOldLocaleStringFormat(locale);
      }
+--- a/core/java/android/speech/tts/SynthesisPlaybackQueueItem.java
++++ b/core/java/android/speech/tts/SynthesisPlaybackQueueItem.java
+@@ -104,6 +104,16 @@
+ 
+         if (!mAudioTrack.init()) {
+             dispatcher.dispatchOnError(TextToSpeech.ERROR_OUTPUT);
++            // ANDRUNA (docs/decisions/0239): a PC may have no sound output. Nobody
++            // will take the sound, so put() must not wait for it: it would hold up
++            // every later utterance.
++            mListLock.lock();
++            try {
++                mStopped = true;
++                mNotFull.signal();
++            } finally {
++                mListLock.unlock();
++            }
+             return;
+         }
+ 

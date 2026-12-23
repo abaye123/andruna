@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
@@ -166,6 +168,14 @@ public class MainActivity extends Activity {
         return v == null ? null : v.getName();
     }
 
+    /** Sets the language: the answer, and the voice when it was set; else nothing changed. */
+    private String set(Locale l) {
+        String before = voice();
+        int r = mTts.setLanguage(l);
+        String after = voice();
+        return r + " " + (r < 0 && java.util.Objects.equals(before, after) ? "unchanged" : after);
+    }
+
     private String speak(String text, String id) {
         int r = mTts.speak(text, TextToSpeech.QUEUE_ADD, null, id);
         return r == TextToSpeech.SUCCESS ? mEvents.until(id, null) : "refused " + r;
@@ -210,7 +220,7 @@ public class MainActivity extends Activity {
             report("voices " + voices);
             mTts.setOnUtteranceProgressListener(mEvents);
             if (all.isEmpty()) {
-                report("set en-US " + mTts.setLanguage(Locale.US) + " " + voice());
+                report("set en-US " + set(Locale.US));
                 report("nothing speaks " + speak("one xyzzy", "none"));
                 report("silence " + silence(100, "quiet"));
             } else {
@@ -286,10 +296,14 @@ public class MainActivity extends Activity {
     }
 
     private void speech() throws Exception {
-        report("set en-US " + mTts.setLanguage(Locale.US) + " " + voice());
-        report("set he-IL " + mTts.setLanguage(Locale.forLanguageTag("he-IL")) + " " + voice());
+        // A PC may have none, as CI's do: what is played fails, the rest works.
+        boolean output = AudioTrack.getMinBufferSize(16_000, AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT) > 0;
+        report("sound output " + output);
+        report("set en-US " + set(Locale.US));
+        report("set he-IL " + set(Locale.forLanguageTag("he-IL")));
         // Not set: the language stays.
-        report("set ja-JP " + mTts.setLanguage(Locale.JAPAN) + " " + voice());
+        report("set ja-JP " + set(Locale.JAPAN));
         mTts.setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
@@ -316,12 +330,14 @@ public class MainActivity extends Activity {
         String end = mEvents.until("q3", null);
         report("queue " + mEvents.order + (end.endsWith("done]") ? "" : " " + end));
 
-        // Flush: what is spoken stops, what waits never starts.
-        mTts.speak("long", TextToSpeech.QUEUE_ADD, null, "f1");
-        mTts.speak("one", TextToSpeech.QUEUE_ADD, null, "f2");
-        mEvents.until("f1", "start");
-        mTts.speak("one", TextToSpeech.QUEUE_FLUSH, null, "f3");
-        report("flushed " + last("f1") + ", " + last("f2") + ", " + last("f3"));
+        if (output) {
+            // Flush: what is spoken stops, what waits never starts.
+            mTts.speak("long", TextToSpeech.QUEUE_ADD, null, "f1");
+            mTts.speak("one", TextToSpeech.QUEUE_ADD, null, "f2");
+            mEvents.until("f1", "start");
+            mTts.speak("one", TextToSpeech.QUEUE_FLUSH, null, "f3");
+            report("flushed " + last("f1") + ", " + last("f2") + ", " + last("f3"));
+        }
 
         // A stopped utterance that is still synthesized keeps a place for a
         // while; the last one waits for it and is heard.
@@ -330,19 +346,24 @@ public class MainActivity extends Activity {
             SystemClock.sleep(60);
         }
         mTts.speak("one", TextToSpeech.QUEUE_FLUSH, null, "typed");
-        report("typed " + mEvents.until("typed", null));
+        report("typed " + last("k0").split(" ")[0] + ", " + last("k7").split(" ")[0] + ", "
+                + mEvents.until("typed", null));
 
         // A second object of the app has the same engine and its own queue.
         TextToSpeech other = open("second init");
-        mTts.speak("long", TextToSpeech.QUEUE_ADD, null, "s1");
-        mEvents.until("s1", "start");
-        other.stop();
-        SystemClock.sleep(300);
-        report("other speaking=" + other.isSpeaking());
+        if (output) {
+            mTts.speak("long", TextToSpeech.QUEUE_ADD, null, "s1");
+            mEvents.until("s1", "start");
+            other.stop();
+            SystemClock.sleep(300);
+            report("other speaking=" + other.isSpeaking());
+        }
         other.shutdown();
-        long t = SystemClock.uptimeMillis();
-        report("stop " + mTts.stop() + " " + last("s1") + " soon="
-                + (SystemClock.uptimeMillis() - t < 2000));
+        if (output) {
+            long t = SystemClock.uptimeMillis();
+            report("stop " + mTts.stop() + " " + last("s1") + " soon="
+                    + (SystemClock.uptimeMillis() - t < 2000));
+        }
 
         report("file " + file("one two", "file"));
         mTts.setSpeechRate(2f);

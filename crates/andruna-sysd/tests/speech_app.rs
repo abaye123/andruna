@@ -180,25 +180,45 @@ const ENGINE: &[&str] = &[
     "shut down early leaves 1 synthesis and 1 event threads",
     "own engine without a binder -1",
     "own engine 0",
-    "own engine speaks [begin 16000/2/1, start, done]",
     "after shutdown -1",
 ];
 
 /// What the app hears of its utterances with any voice.
 const SPEECH: &[&str] = &[
-    "speak [begin 16000/2/1, start, range 0-3@0, range 4-7@3200, range 8-13@6400, done]",
-    "blank [begin 16000/2/1, start, done]",
     "fail [error -3]",
     "silence [start, done]",
     "too long refused -1",
-    "queue [q1, q2, q3]",
-    "flushed stop true, stop false, done",
-    "typed [begin 16000/2/1, start, range 0-3@0, done]",
     "second init 0",
-    "other speaking=true",
-    "stop 0 stop true soon=true",
     "no voice -1",
 ];
+
+/// And with a sound output.
+const PLAYED: &[&str] = &[
+    "speak [begin 16000/2/1, start, range 0-3@0, range 4-7@3200, range 8-13@6400, done]",
+    "blank [begin 16000/2/1, start, done]",
+    "queue [q1, q2, q3]",
+    "flushed stop true, stop false, done",
+    "typed stop, stop, [begin 16000/2/1, start, range 0-3@0, done]",
+    "other speaking=true",
+    "stop 0 stop true soon=true",
+    "own engine speaks [begin 16000/2/1, start, done]",
+];
+
+/// Without one, as on CI: each utterance ends with ERROR_OUTPUT, and the
+/// next one is spoken.
+const NOT_PLAYED: &[&str] = &[
+    "speak [begin 16000/2/1, start, error -5]",
+    "blank [begin 16000/2/1, start, error -5]",
+    "queue [q1, q2, q3] [begin 16000/2/1, start, error -5]",
+    "typed stop, stop, [begin 16000/2/1, start, error -5]",
+    "own engine speaks [begin 16000/2/1, start, error -5]",
+];
+
+fn expect_speech(seen: &[String]) {
+    expect(seen, SPEECH);
+    let output = seen.iter().any(|e| e == "sound output true");
+    expect(seen, if output { PLAYED } else { NOT_PLAYED });
+}
 
 #[test]
 fn apps_speak_with_the_installed_voices() {
@@ -282,7 +302,7 @@ fn apps_speak_with_the_installed_voices() {
             "check 0 [] missing 35",
             "languages en-US=-1 en-AU=-1 en=-1 he-IL=-1 ja-JP=-1 sw-KE=-2",
             "voices []",
-            "set en-US -1 null",
+            "set en-US -1 unchanged",
             "nothing speaks [error -9]",
             "silence [start, done]",
         ],
@@ -290,16 +310,16 @@ fn apps_speak_with_the_installed_voices() {
 
     let seen = run(&sup, &log_file, &[("Asaf", "he-IL")]);
     expect(&seen, ENGINE);
-    expect(&seen, SPEECH);
+    expect_speech(&seen);
     expect(
         &seen,
         &[
             "check 1 [heb-ISR] missing 34",
             "languages en-US=-1 en-AU=-1 en=-1 he-IL=1 ja-JP=-1 sw-KE=-2",
             "voices [Asaf|he-IL|false]",
-            "set en-US -1 null",
+            "set en-US -1 unchanged",
             "set he-IL 1 Asaf",
-            "set ja-JP -1 Asaf",
+            "set ja-JP -1 unchanged",
             "file [begin 16000/2/1, start, done] 16000 Hz 6400 frames 6400 sample 12",
             "fast file [begin 16000/2/1, start, done] 16000 Hz 3200 frames 3200 sample 11",
             "voice Asaf 0 [begin 16000/2/1, start, done] 16000 Hz 3200 frames 3200 sample 12",
@@ -317,7 +337,7 @@ fn apps_speak_with_the_installed_voices() {
         ],
     );
     expect(&seen, ENGINE);
-    expect(&seen, SPEECH);
+    expect_speech(&seen);
     expect(
         &seen,
         &[
@@ -326,7 +346,7 @@ fn apps_speak_with_the_installed_voices() {
             "voices [Asaf|he-IL|false, David|en-US|false, Hazel|en-GB|false, Zira|en-US|false]",
             "set en-US 1 David",
             "set he-IL 1 Asaf",
-            "set ja-JP -1 Asaf",
+            "set ja-JP -1 unchanged",
             "file [begin 16000/2/1, start, done] 16000 Hz 6400 frames 6400 sample 42",
             "fast file [begin 16000/2/1, start, done] 16000 Hz 3200 frames 3200 sample 41",
             "voice Zira 0 [begin 16000/2/1, start, done] 16000 Hz 3200 frames 3200 sample 22",

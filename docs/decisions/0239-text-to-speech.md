@@ -53,6 +53,8 @@ shipped. Hebrew speaks only when the user installed a Hebrew voice.
 - `synthesizeToFile` reports no `onRangeStart`: Android's
   `FileSynthesisCallback` hands the numbers on in the wrong order (the sound
   frame as the start of the word), so the event would name wrong words.
+- Without a sound output an utterance ends with `ERROR_OUTPUT`, and what
+  follows is not held up by it (Android's playback queue would wait for ever).
 - An object shut down before it is connected ends its session when the
   connection comes and never gets `onInit`; on a phone it would be connected
   and stay so.
