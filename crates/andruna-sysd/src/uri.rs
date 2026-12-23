@@ -626,6 +626,7 @@ mod tests {
         Caller {
             uid: 10_042,
             package: "com.example.mail".into(),
+            pid: 0,
         }
     }
 
@@ -829,6 +830,7 @@ mod tests {
         let other = Caller {
             uid: 10_043,
             package: "org.example.b".into(),
+            pid: 0,
         };
         assert_eq!(h.handoff(&other, add, true), Err(Refused::NotAdded));
         // Windows' pages as before, and nothing for unknown names.
@@ -874,6 +876,7 @@ mod tests {
         let other = Caller {
             uid: 10_043,
             package: "org.example.b".into(),
+            pid: 0,
         };
         assert!(h.handoff(&other, "whatsapp://send?text=hi", true).is_ok());
         let end = Instant::now() + Duration::from_secs(5);

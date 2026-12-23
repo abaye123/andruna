@@ -4235,9 +4235,12 @@ impl Supervisor {
         let left = self.processes().remove(h);
         self.closed.notify_all();
         // The dialogs this process asked for (a permission question, a
-        // file picker, the image in place of a camera) end with it; a
-        // newer process of the package keeps its own.
-        let ended = left.successor.unwrap_or_else(Instant::now);
+        // file picker, the image in place of a camera) end with it; the
+        // package's other processes and a newer run keep their own.
+        let ended = crate::dialogs::AskerEnded {
+            pid: r.pid,
+            all_before: (!left.siblings).then(|| left.successor.unwrap_or_else(Instant::now)),
+        };
         let withdrawn = self.dialogs.withdraw(package, ended);
         if withdrawn > 0 {
             info!("dialogs_withdrawn", package = package, count = withdrawn);

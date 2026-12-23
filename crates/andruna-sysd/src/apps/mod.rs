@@ -46,6 +46,7 @@ use andruna_ipc::host::{self, Attach, Crash, Entry, FromHost, ToHost};
 
 use crate::Layout;
 use crate::appcontainer::{self, ContainedProcess, Launch, SandboxError};
+use crate::dialogs::asking_for;
 use crate::exits::StopCause;
 use crate::processes::ProcessKey;
 use crate::{error, info, warn};
@@ -937,7 +938,7 @@ pub fn start_host(
         (ctx.capture.clone(), capture_channel)
     {
         drop((control_client, data_client));
-        let package = pkg.name.clone();
+        let (package, pid) = (pkg.name.clone(), p.pid);
         let hooks = CaptureHooks {
             package: pkg.name.clone(),
             on_use: ctx.microphone_use.clone(),
@@ -946,6 +947,7 @@ pub fn start_host(
         let served = thread::Builder::new()
             .name(format!("capture-{}", p.pid))
             .spawn(move || {
+                let _asking = asking_for(&package, pid);
                 andruna_media::remote::serve_with(
                     File::from(control),
                     File::from(data),
@@ -968,7 +970,7 @@ pub fn start_host(
         (ctx.camera.clone(), camera_channel)
     {
         drop((control_client, data_client));
-        let package = pkg.name.clone();
+        let (package, pid) = (pkg.name.clone(), p.pid);
         let images = ctx.camera_images.clone();
         let cameras = ctx.cameras.clone();
         let hooks = CameraHooks {
@@ -978,6 +980,7 @@ pub fn start_host(
         let served = thread::Builder::new()
             .name(format!("camera-{}", p.pid))
             .spawn(move || {
+                let _asking = asking_for(&package, pid);
                 andruna_media::camera_remote::serve_with(
                     File::from(control),
                     File::from(data),
@@ -1190,6 +1193,7 @@ fn storage_thread(h: Arc<HostProcess>, storage: StorageSink) -> Option<StorageQu
     thread::Builder::new()
         .name(format!("host-storage-{}", h.pid))
         .spawn(move || {
+            let _asking = asking_for(&h.key.package, h.pid);
             for (id, request) in rx {
                 let give = |f: File| {
                     crate::documents::duplicate_into(f.as_raw_handle(), h.process().as_raw_handle())
@@ -1333,6 +1337,7 @@ fn spawn_channel(
                         let asked = thread::Builder::new()
                             .name("local-network-ask".into())
                             .spawn(move || {
+                                let _asking = asking_for(&me.key.package, me.pid);
                                 (l.ask)(&me);
                                 me.asking_local.store(false, Ordering::SeqCst);
                             });

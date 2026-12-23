@@ -12,12 +12,15 @@
 //! (`cancelled`) and closes the dialog. When the app process a dialog
 //! was asked for ends, sysd withdraws it ([`Dialogs::withdraw`]): a
 //! pending question or file picker never outlives the process that asked.
+//! Which one that is, the thread that asks says ([`asking_for`]).
 //!
 //! When a dialog is queued and no manager is polling, the handler set
 //! with [`Dialogs::set_no_host_handler`] runs; sysd starts the manager in
 //! the background with it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::marker::PhantomData;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -39,6 +42,63 @@ const CHECK_SLICE: Duration = Duration::from_millis(250);
 
 /// How often a queued dialog that no one takes asks again for a manager.
 const NO_HOST_RETRY: Duration = Duration::from_secs(1);
+
+thread_local! {
+    /// The package and the process this thread works for.
+    static ASKER: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
+}
+
+/// Until it is dropped, this thread works for one app process.
+#[must_use]
+pub struct Asking {
+    before: Option<(String, u32)>,
+    /// It stays on its thread.
+    _here: PhantomData<*const ()>,
+}
+
+/// What this thread asks the user for `package` from now on, its process
+/// `pid` asks (0: not known): the dialogs end with that process. A thread
+/// started meanwhile does not know it; its dialogs end with the app's last
+/// process.
+pub fn asking_for(package: &str, pid: u32) -> Asking {
+    let new = (pid != 0).then(|| (package.to_string(), pid));
+    Asking {
+        before: ASKER.replace(new),
+        _here: PhantomData,
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        ASKER.set(self.before.take());
+    }
+}
+
+/// The process of `package` this thread works for, if it is known.
+pub fn asker(package: &str) -> Option<u32> {
+    ASKER.with_borrow(|a| {
+        a.as_ref()
+            .filter(|(p, _)| p == package)
+            .map(|(_, pid)| *pid)
+    })
+}
+
+/// An app process ended: what of its package's questions ends with it.
+#[derive(Clone, Copy, Debug)]
+pub struct AskerEnded {
+    pub pid: u32,
+    /// Set when no process of the package was left then, but perhaps a
+    /// newer run that started at this time: every question from before it
+    /// ends, also one whose process is not known.
+    pub all_before: Option<Instant>,
+}
+
+impl AskerEnded {
+    /// Whether what the process `asker` asked at `at` ends.
+    pub fn ends(&self, asker: Option<u32>, at: Instant) -> bool {
+        asker == Some(self.pid) || self.all_before.is_some_and(|t| at < t)
+    }
+}
 
 /// A dialog handed to a manager.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +149,8 @@ pub enum ReportError {
 struct Entry {
     id: u64,
     package: String,
+    /// The app process that asked, if it is known.
+    asker: Option<u32>,
     body: DialogBody,
     created: Instant,
     /// An entry no one holds is dropped after this.
@@ -194,6 +256,7 @@ impl Dialogs {
             s.entries.push(Entry {
                 id,
                 package: package.to_string(),
+                asker: asker(package),
                 body,
                 created: Instant::now(),
                 expires,
@@ -460,14 +523,13 @@ impl Dialogs {
         Ok(done)
     }
 
-    /// Withdraws the dialogs requested for `package` before `before` that
-    /// someone still waits for: the app process they were asked for
-    /// ended. Each requester gets [`RequestError::Withdrawn`], and a
+    /// Withdraws the dialogs requested for `package` that someone still
+    /// waits for and that end with the process `ended`. Each requester gets [`RequestError::Withdrawn`], and a
     /// manager showing one is told to close it (`cancelled`). Dialogs no
     /// one waits for (a crash dialog) stay, and so does the question to save
     /// a password: it is about the user's sign-in, not the process. Returns
     /// how many.
-    pub fn withdraw(&self, package: &str, before: Instant) -> usize {
+    pub fn withdraw(&self, package: &str, ended: AskerEnded) -> usize {
         let mut n = 0;
         {
             let mut s = self.lock();
@@ -477,7 +539,7 @@ impl Dialogs {
                     && !matches!(e.body, DialogBody::SavePassword(_))
                     && !e.withdrawn
                     && e.choice.is_none()
-                    && e.created < before
+                    && ended.ends(e.asker, e.created)
                 {
                     e.withdrawn = true;
                     n += 1;
@@ -564,7 +626,7 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         let t = Instant::now();
-        assert_eq!(d.withdraw("a.b", Instant::now()), 1);
+        assert_eq!(d.withdraw("a.b", last(Instant::now())), 1);
         assert_eq!(req.join().unwrap(), Err(RequestError::Withdrawn));
         assert!(t.elapsed() < Duration::from_secs(1));
         let (cancelled, first) = d.wait(7, Duration::from_secs(5));
@@ -635,7 +697,7 @@ mod tests {
         });
         let req = thread::spawn(move || d2.request("a.b", body, Duration::from_secs(60)));
         let shown = d.wait(7, Duration::from_secs(5)).1.unwrap();
-        assert_eq!(d.withdraw("a.b", Instant::now()), 0);
+        assert_eq!(d.withdraw("a.b", last(Instant::now())), 0);
         d.finish(7, shown.id, choice::PASSWORD_SAVE).unwrap();
         assert_eq!(req.join().unwrap().unwrap().choice, choice::PASSWORD_SAVE);
     }
@@ -649,10 +711,74 @@ mod tests {
         let d2 = d.clone();
         let req = thread::spawn(move || d2.request("a.b", picker(), Duration::from_secs(60)));
         let shown = d.wait(7, Duration::from_secs(5)).1.unwrap();
-        assert_eq!(d.withdraw("a.b", cutoff), 0);
+        assert_eq!(d.withdraw("a.b", last(cutoff)), 0);
         d.finish_picked(7, shown.id, vec!["C:\\x.png".into()])
             .unwrap();
         assert_eq!(req.join().unwrap().unwrap().choice, choice::PICKED);
+    }
+
+    /// The only process of the package ended before `t`.
+    fn last(t: Instant) -> AskerEnded {
+        AskerEnded {
+            pid: 1,
+            all_before: Some(t),
+        }
+    }
+
+    /// Of two processes of one package, the end of one closes what it asked;
+    /// what an unknown one asked ends with the last.
+    #[test]
+    fn a_dialog_ends_with_the_process_that_asked() {
+        let d = Arc::new(all_alive());
+        let ask = |package: &'static str, pid: u32| {
+            let d2 = d.clone();
+            let before = d.len();
+            let t = thread::spawn(move || {
+                let _asking = asking_for(package, pid);
+                d2.request("a.b", picker(), Duration::from_secs(60))
+            });
+            while d.len() == before {
+                thread::sleep(Duration::from_millis(2));
+            }
+            t
+        };
+        let (first, second, unknown) = (ask("a.b", 11), ask("a.b", 12), ask("a.b", 0));
+        // A thread that works for another app says nothing of this one.
+        let other = ask("c.d", 11);
+        // A sibling runs on.
+        let one = |pid| AskerEnded {
+            pid,
+            all_before: None,
+        };
+        assert_eq!(d.withdraw("a.b", one(11)), 1);
+        assert_eq!(first.join().unwrap(), Err(RequestError::Withdrawn));
+        assert_eq!(d.withdraw("a.b", one(11)), 0);
+        assert_eq!(d.withdraw("c.d", one(12)), 0);
+        assert!(!second.is_finished() && !unknown.is_finished() && !other.is_finished());
+        // The last one ends.
+        let end = AskerEnded {
+            pid: 12,
+            all_before: Some(Instant::now()),
+        };
+        assert_eq!(d.withdraw("a.b", end), 3);
+        for t in [second, unknown, other] {
+            assert_eq!(t.join().unwrap(), Err(RequestError::Withdrawn));
+        }
+    }
+
+    #[test]
+    fn a_thread_works_for_one_process_at_a_time() {
+        assert_eq!(asker("a.b"), None);
+        let a = asking_for("a.b", 1);
+        assert_eq!((asker("a.b"), asker("c.d")), (Some(1), None));
+        {
+            let _b = asking_for("c.d", 2);
+            assert_eq!((asker("a.b"), asker("c.d")), (None, Some(2)));
+            assert_eq!(thread::spawn(|| asker("c.d")).join().unwrap(), None);
+        }
+        assert_eq!(asker("a.b"), Some(1));
+        drop(a);
+        assert_eq!(asker("a.b"), None);
     }
 
     fn all_alive() -> Dialogs {

@@ -544,6 +544,7 @@ mod tests {
         Caller {
             uid: 10_001,
             package: p.into(),
+            pid: 0,
         }
     }
 

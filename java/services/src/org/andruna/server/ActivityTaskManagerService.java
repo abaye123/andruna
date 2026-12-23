@@ -1149,7 +1149,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (source != null && !hold(source)) {
             return ActivityManager.START_CANCELED;
         }
-        Chooser.ask(new BrokerCodec.Caller(s.uid, s.packageName), s.question, target -> {
+        Chooser.ask(asker(s), s.question, target -> {
             try {
                 if (target == null) {
                     cancelResult(s);
@@ -1239,8 +1239,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     private static BrokerCodec.Caller answered(Start s) {
         return s.result != null
-                ? new BrokerCodec.Caller(s.result.uid, s.result.component.getPackageName())
-                : new BrokerCodec.Caller(s.uid, s.packageName);
+                ? new BrokerCodec.Caller(s.result.uid, s.result.component.getPackageName(),
+                        s.result.pid)
+                : asker(s);
+    }
+
+    /**
+     * The app whose start {@code s} is, with the process of the activity
+     * that starts it when that is one of the app.
+     */
+    private static BrokerCodec.Caller asker(Start s) {
+        boolean own = s.source != null && s.source.uid == s.uid;
+        return new BrokerCodec.Caller(s.uid, s.packageName, own ? s.source.pid : 0);
     }
 
     /**
@@ -1262,7 +1272,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     private int mediaRequest(Start s) {
         return askUser(s, answer -> mMediaRequests.ask(
-                new BrokerCodec.Caller(s.uid, s.packageName), s.intent, yes ->
+                asker(s), s.intent, yes ->
                         answer.accept(yes ? Activity.RESULT_OK : Activity.RESULT_CANCELED,
                                 null)));
     }
@@ -1326,7 +1336,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord source = s.source != null && hold(s.source) ? s.source : null;
         Thread t = new Thread(() -> {
             try {
-                boolean shared = sheet.share(new BrokerCodec.Caller(s.uid, s.packageName),
+                boolean shared = sheet.share(asker(s),
                         s.intent);
                 Slog.i(TAG, "share of " + s.packageName + " with Windows: "
                         + (shared ? "shared" : "closed"));
@@ -1397,7 +1407,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             return ActivityManager.START_PERMISSION_DENIED;
         }
         ActivityRecord page = s.source != null && hold(s.source) ? s.source : null;
-        capture.start(new BrokerCodec.Caller(s.uid, s.packageName), s.intent, a -> {
+        capture.start(asker(s), s.intent, a -> {
             try {
                 if (s.result != null) {
                     deliverResult(s.result, s.resultWho, s.requestCode,
@@ -1452,7 +1462,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             return r;
         }
-        BrokerCodec.Caller caller = new BrokerCodec.Caller(s.uid, s.packageName);
+        BrokerCodec.Caller caller = asker(s);
         if (UriHandoff.addAccount(this, s.handler.uri, caller, s.source, s.result,
                 s.resultWho, s.requestCode)) {
             return ActivityManager.START_SUCCESS;

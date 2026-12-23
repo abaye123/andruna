@@ -21,7 +21,7 @@ import java.util.Objects;
  * a {@code u8} flag and the value.
  */
 public final class BrokerCodec {
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
     public static final int PART_HEADER = 9;
     public static final int PART_BODY = 60 * 1024;
     public static final int MAX_MESSAGE = 64 * 1024 * 1024;
@@ -349,14 +349,29 @@ public final class BrokerCodec {
         }
     }
 
-    /** The app a call is made for. */
+    /**
+     * The app a call is made for. Two are equal when they are the same app,
+     * whatever process of it calls: an app may stop in one process what it
+     * began in another.
+     */
     public static final class Caller {
         public final int uid;
         public final String packageName;
+        /**
+         * The process that asks, or 0 when it is not known; sysd ends the
+         * question it asks the user with it (ADR 0262).
+         */
+        public final int pid;
 
+        /** An app whose process is not known, or does not ask the user anything. */
         public Caller(int uid, String packageName) {
+            this(uid, packageName, 0);
+        }
+
+        public Caller(int uid, String packageName, int pid) {
             this.uid = uid;
             this.packageName = packageName;
+            this.pid = pid;
         }
 
         @Override
@@ -614,7 +629,7 @@ public final class BrokerCodec {
         }
 
         public Writer caller(Caller c) {
-            return u32(c.uid & 0xFFFFFFFFL).str(c.packageName);
+            return u32(c.uid & 0xFFFFFFFFL).str(c.packageName).u32(c.pid & 0xFFFFFFFFL);
         }
 
         public Writer clip(Clip c) {
@@ -915,7 +930,8 @@ public final class BrokerCodec {
 
         Caller caller() throws DecodeException {
             int uid = (int) u32();
-            return new Caller(uid, str());
+            String packageName = str();
+            return new Caller(uid, packageName, (int) u32());
         }
 
         /** A pixel position, an i32 in 8 bytes. */

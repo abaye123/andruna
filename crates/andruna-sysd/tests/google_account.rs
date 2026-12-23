@@ -48,6 +48,7 @@ fn caller(package: &str) -> Caller {
     Caller {
         uid: identity(package).and_then(|i| i.uid).unwrap_or(0),
         package: package.into(),
+        pid: 0,
     }
 }
 
@@ -209,6 +210,7 @@ fn apps_get_only_their_own_tokens_over_the_broker_channel() {
         caller: Caller {
             uid: 10_121,
             package: NOTES.into(),
+            pid: 0,
         },
         request: account::Request::List.encode(),
     });

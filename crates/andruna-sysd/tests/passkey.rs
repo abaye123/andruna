@@ -138,6 +138,7 @@ fn caller(package: &str) -> Caller {
     Caller {
         uid: 10_077,
         package: package.into(),
+        pid: 0,
     }
 }
 

@@ -360,6 +360,7 @@ fn the_account_is_chosen_for_the_app_that_gets_it(env: &Setup) {
         let caller = Caller {
             uid,
             package: package.into(),
+            pid: 0,
         };
         match google.call(&caller, &r.encode()) {
             Reply::Account(b) => Response::decode(b.expose()).expect("an answer"),

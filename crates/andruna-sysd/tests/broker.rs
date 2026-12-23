@@ -19,7 +19,7 @@ use andruna_ipc::{DialogBody, choice};
 use andruna_seqpacket::{Send as How, SeqPacket};
 use andruna_sysd::broker::{self, Broker, Peer};
 use andruna_sysd::clipboard::{Backend, Clipboard, Content};
-use andruna_sysd::dialogs::Dialogs;
+use andruna_sysd::dialogs::{AskerEnded, Dialogs};
 use andruna_sysd::documents::Documents;
 
 const APP: &str = "com.example.notes";
@@ -93,6 +93,7 @@ fn caller(p: &str) -> Caller {
     Caller {
         uid: 10_050,
         package: p.into(),
+        pid: 0,
     }
 }
 
@@ -403,5 +404,59 @@ fn an_old_channels_end_leaves_the_new_one() {
     assert!(!missing(&r), "{r:?}");
     drop(new);
     second.join().unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Two processes of one app each open a picker: the one that ends closes
+/// its own only.
+#[test]
+fn a_picker_ends_with_the_process_that_asked() {
+    let root = andruna_sysd::appcontainer::ledger::test_data_dir("broker-pids");
+    let _ = fs::remove_dir_all(&root);
+    let dialogs = Arc::new(Dialogs::new(Box::new(|_| true)));
+    let documents = Arc::new(Documents::new(root.join("state"), dialogs.clone()));
+    let memory = Box::new(Memory::default());
+    let clipboard = Arc::new(Clipboard::new(memory, root.join("clip")));
+    let b = Arc::new(Broker::new(clipboard, documents));
+    let (ours, theirs) = SeqPacket::pair().unwrap();
+    let served = b.serve(ours, Peer::current().unwrap()).unwrap();
+    let mut c = Client {
+        pipe: theirs,
+        seq: 0,
+        asm: Assembler::default(),
+        notices: Vec::new(),
+    };
+    let mut pick = |pid| {
+        let caller = Caller { pid, ..caller(APP) };
+        let seq = c.send(Call::DocPick {
+            caller,
+            action: PickAction::Open,
+            mime_types: vec![],
+            multiple: false,
+            suggested_name: String::new(),
+            initial_uri: String::new(),
+        });
+        (
+            seq,
+            dialogs.wait(MANAGER, Duration::from_secs(10)).1.unwrap(),
+        )
+    };
+    let (first, second) = (pick(41), pick(42));
+    let one = |pid| AskerEnded {
+        pid,
+        all_before: None,
+    };
+    assert_eq!(dialogs.withdraw(APP, one(43)), 0);
+    assert_eq!(dialogs.withdraw(APP, one(41)), 1);
+    let ended = c.reply_to(first.0);
+    assert!(matches!(ended, Reply::Error { .. }), "{ended:?}");
+    let (closed, _) = dialogs.wait(MANAGER, Duration::from_secs(10));
+    assert_eq!(closed, [first.1.id]);
+    dialogs
+        .finish(MANAGER, second.1.id, choice::DISMISSED)
+        .unwrap();
+    assert_eq!(c.reply_to(second.0), Reply::Docs(vec![]));
+    drop(c);
+    served.join().unwrap();
     let _ = fs::remove_dir_all(&root);
 }
