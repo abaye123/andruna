@@ -39,13 +39,14 @@ pub use pipe::{
 };
 pub use proto::{
     AccountsDialog, AppLink, CameraSourceDialog, ChooserDialog, ChooserTarget, CompileStatus,
-    CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, FilePickerDialog, InstallDialog,
-    InstallFailedDialog, InstallOutcome, InstallProgress, InstallStage, LinkApp, LinkState,
-    LocationUses, MAX_NOTIFICATION_ACTIONS, MAX_REPLY, ManualLocation, MissingFunction,
-    Notification, NotificationAction, PROTOCOL_VERSION, PackageDetails, PackageInfo, PasswordApp,
-    PasswordOwner, PasswordsRequest, PasswordsResponse, PermissionDialog, PermissionSetting,
-    PermissionState, PickedDocument, PickerMode, Progress, Request, Response, RunState, RunningApp,
-    SavePasswordDialog, SavedSignIn, SignInOfferDialog, Status, TakePictureDialog, TaskWindowState,
-    UninstallDialog, WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
+    CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, FilePickerDialog,
+    FrameImageDialog, InstallDialog, InstallFailedDialog, InstallOutcome, InstallProgress,
+    InstallStage, LinkApp, LinkState, LocationUses, MAX_NOTIFICATION_ACTIONS, MAX_REPLY,
+    ManualLocation, MissingFunction, Notification, NotificationAction, PROTOCOL_VERSION,
+    PackageDetails, PackageInfo, PasswordApp, PasswordOwner, PasswordsRequest, PasswordsResponse,
+    PermissionDialog, PermissionSetting, PermissionState, PickedDocument, PickerMode, Progress,
+    Request, Response, RunState, RunningApp, SavePasswordDialog, SavedSignIn, SignInOfferDialog,
+    Status, TakePictureDialog, TaskWindowState, UninstallDialog, WindowsLocation, choice,
+    is_valid_activity_name, is_valid_package_name,
 };
 pub use sys::{Sid, process_is_app_container};

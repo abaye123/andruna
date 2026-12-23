@@ -190,7 +190,7 @@ impl Pictures {
     /// The image the user chooses in place of a camera, as a JPEG.
     fn chosen(&self, package: &str, folder: &Path) -> Result<Option<(File, u64)>, PictureError> {
         let images = UserImages::new(package.into(), self.root.clone(), self.dialogs.clone());
-        let Choice::Image(img) = images.choose_image() else {
+        let Choice::Image(img) = images.choose_image((0, 0)) else {
             return Ok(None);
         };
         let failed = |_| PictureError::Refused("the image could not be written as a JPEG");
@@ -435,6 +435,14 @@ mod tests {
         };
         r.dialogs
             .finish_picked(me(), id, vec![bmp.display().to_string()])
+            .unwrap();
+        // The framing (ADR 0252), of any shape.
+        let (id, DialogBody::FrameImage(d)) = r.dialog() else {
+            panic!("not the framing window");
+        };
+        assert_eq!((d.width, d.height), (0, 0));
+        r.dialogs
+            .finish_picked(me(), id, vec!["0 0 0 65536 65536".into()])
             .unwrap();
         let (mut f, _) = t.join().unwrap().unwrap().unwrap();
         fs::remove_file(&bmp).unwrap();

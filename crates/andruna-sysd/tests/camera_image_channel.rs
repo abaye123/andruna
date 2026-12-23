@@ -53,7 +53,7 @@ impl ImageSource for Answers {
     fn offers_image(&self) -> bool {
         self.on.load(Ordering::SeqCst)
     }
-    fn ask(&self, camera: &str) -> Choice {
+    fn ask(&self, camera: &str, _frame: (u32, u32)) -> Choice {
         if !self.offers_image() {
             return Choice::Camera;
         }
@@ -63,7 +63,7 @@ impl ImageSource for Answers {
         }
         self.next.lock().unwrap().pop_front().expect("an answer")
     }
-    fn pick(&self) -> Choice {
+    fn pick(&self, _frame: (u32, u32)) -> Choice {
         self.picked.fetch_add(1, Ordering::SeqCst);
         Choice::Image(self.image.clone())
     }

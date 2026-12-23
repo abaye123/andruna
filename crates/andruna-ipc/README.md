@@ -224,6 +224,7 @@ u16 type, u32 body length, body
 | 7 | Save a password (ADR 0208) | `str` user name, `bool` a saved one is updated | 0 not now, 1 save, 2 never for this app |
 | 8 | Install an app another app asks for ([ADR 0211](../../docs/decisions/0211-apps-that-install-apps.md); the header's package is the app that asks) | `str` package, `str` label, `str` icon PNG path, `str` version name, `u64` version code, `str` installed version name, `u64` installed version code (both empty or 0: not installed), `strs` permissions, `strs` permissions the installed version does not request | 0 dismissed (Cancel), 1 install |
 | 9 | Uninstall an app another app asks for (ADR 0211) | `str` package, `str` label, `str` icon PNG path | 0 dismissed (Cancel), 1 uninstall |
+| 14 | Frame an image ([ADR 0252](../../docs/decisions/0252-framing-an-image-for-an-app.md)) | `str` JPEG path, `u32` width, `u32` height of the frame (0 by 0: the image's own shape) | 0 dismissed, 1 framed (only through FinishPicker with one text: quarters clockwise, left, top, width, height in 1/65536 of the turned image) |
 
 Unknown types are skipped and answered 0. RequestDialog is a test
 trigger: sysd accepts it only with `--test-dialogs` (else NotPermitted)

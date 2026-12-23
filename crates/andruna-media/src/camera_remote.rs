@@ -808,10 +808,12 @@ pub trait ImageSource: Send + Sync {
     /// An app starts the PC camera `camera` (its `CAMERA` check was at the
     /// open): asks whether it gets the camera or an image.
     /// [`Choice::Camera`] without asking while the setting is off.
-    fn ask(&self, camera: &str) -> Choice;
+    /// `frame` is the size of the frames it gets.
+    fn ask(&self, camera: &str, frame: (u32, u32)) -> Choice;
     /// An app starts the camera "Andruna image": the image the user picks
-    /// ([`Choice::Image`]), else [`Choice::Cancel`].
-    fn pick(&self) -> Choice;
+    /// ([`Choice::Image`]) for frames of the size `frame`, else
+    /// [`Choice::Cancel`].
+    fn pick(&self, frame: (u32, u32)) -> Choice;
 }
 
 /// No image in place of a camera.
@@ -821,10 +823,10 @@ impl ImageSource for NoImages {
     fn offers_image(&self) -> bool {
         false
     }
-    fn ask(&self, _camera: &str) -> Choice {
+    fn ask(&self, _camera: &str, _frame: (u32, u32)) -> Choice {
         Choice::Camera
     }
-    fn pick(&self) -> Choice {
+    fn pick(&self, _frame: (u32, u32)) -> Choice {
         Choice::Cancel
     }
 }
@@ -1198,11 +1200,12 @@ pub fn serve_with(
                         }
                         continue;
                     };
+                    let frame = (s.mode.width, s.mode.height);
                     let changed = answers.picture(s.device, Instant::now(), || {
                         if device.panel == Panel::Image {
-                            images.pick()
+                            images.pick(frame)
                         } else {
-                            images.ask(&device.name)
+                            images.ask(&device.name, frame)
                         }
                     });
                     // The next start opens what the new answer names.
@@ -1282,11 +1285,17 @@ struct OpenContext<'a, A: Fn() -> bool> {
 impl<A: Fn() -> bool> OpenContext<'_, A> {
     /// The source of a stream of `device`: the answer that holds, else the
     /// user is asked.
-    fn choose(&self, index: usize, device: &Device, answers: &Answers) -> Choice {
+    fn choose(
+        &self,
+        index: usize,
+        device: &Device,
+        frame: (u32, u32),
+        answers: &Answers,
+    ) -> Choice {
         match answers.held(index, Instant::now()) {
             Some(c) => c,
-            None if device.panel == Panel::Image => self.images.pick(),
-            None => self.images.ask(&device.name),
+            None if device.panel == Panel::Image => self.images.pick(frame),
+            None => self.images.ask(&device.name, frame),
         }
     }
 }
@@ -1362,7 +1371,7 @@ fn open_served<A: Fn() -> bool>(
     if waits {
         return Ok(s);
     }
-    let choice = ctx.choose(index, device, answers);
+    let choice = ctx.choose(index, device, (w, h), answers);
     let (capture, mode) = connect(id, &s, device, &choice, ctx)?;
     s.capture = Some(capture);
     s.mode = mode;
@@ -1384,7 +1393,7 @@ fn first_start<A: Fn() -> bool>(
         return Err(errno::ECANCELED);
     }
     let fresh = answers.held(s.device, Instant::now()).is_none();
-    let choice = ctx.choose(s.device, device, answers);
+    let choice = ctx.choose(s.device, device, (s.mode.width, s.mode.height), answers);
     if matches!(choice, Choice::Cancel) {
         answers.cancelled(s.device, Instant::now());
         return Err(errno::ECANCELED);

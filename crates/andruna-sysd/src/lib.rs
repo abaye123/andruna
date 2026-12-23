@@ -940,6 +940,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         art_root = host.art_root.display()
     );
     let layout_root = layout.root.clone();
+    camera_source::clean(&layout.root.join("system"));
     let store = Arc::new(open_store(&layout, cfg.root.is_none())?);
     let packages = Box::new(apps::store::DatabaseStore::new(
         store.clone(),

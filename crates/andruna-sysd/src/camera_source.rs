@@ -21,6 +21,11 @@
 //! image, and one inside Andruna's data folder (the apps' own files) are
 //! refused, as if the user cancelled.
 //!
+//! The chosen image is then shown in the manager's framing window (ADR
+//! 0252): the user zooms, moves and turns it, and the app gets that part.
+//! The window shows a JPEG made for it in `system\framing`, gone with the
+//! window.
+//!
 //! The question and the picker belong to the app process that opened the
 //! camera: when it ends (the user closed its window), sysd withdraws them
 //! ([`crate::dialogs::Dialogs::withdraw`]) and the manager closes them, so
@@ -32,8 +37,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use andruna_ipc::{CameraSourceDialog, DialogBody, FilePickerDialog, PickerMode, choice};
-use andruna_media::camera_image::{self, Image};
+use andruna_ipc::{
+    CameraSourceDialog, DialogBody, FilePickerDialog, FrameImageDialog, PickerMode, choice,
+};
+use andruna_media::camera_image::{self, Framing, Image};
 use andruna_media::camera_remote::{Choice, ImageSource};
 
 use crate::dialogs::Dialogs;
@@ -128,6 +135,27 @@ fn read_at_most(path: &Path, max: u64) -> io::Result<Vec<u8>> {
     Ok(v)
 }
 
+/// The longest side of what the framing window shows.
+const PREVIEW_SIDE: u32 = 2048;
+
+/// The folder of the framing windows' images in `system`.
+const FRAMING_DIR: &str = "framing";
+
+/// Removes what an earlier sysd left when it ended with a framing window
+/// open.
+pub fn clean(system: &Path) {
+    let _ = fs::remove_dir_all(system.join(FRAMING_DIR));
+}
+
+/// A file that ends with this value.
+struct Temporary(PathBuf);
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// The user's image in place of a camera for one app process.
 pub struct UserImages {
     package: String,
@@ -149,8 +177,49 @@ impl UserImages {
         image_in_place(&self.root.join("system"))
     }
 
-    /// The file picker for an image, then the image (or cancel).
-    pub(crate) fn choose_image(&self) -> Choice {
+    /// `img` as the user frames it for frames of the size `frame` (0 by 0:
+    /// for a picture of any shape); `None` when they closed the window.
+    fn framed(&self, img: Image, frame: (u32, u32)) -> Option<Image> {
+        let shown = match self.preview(&img) {
+            Ok(f) => f,
+            // The image itself is fine: the app gets all of it.
+            Err(e) => {
+                warn!("camera_image_not_framed", package = self.package, error = e);
+                return Some(img);
+            }
+        };
+        let body = DialogBody::FrameImage(FrameImageDialog {
+            path: shown.0.display().to_string(),
+            width: frame.0,
+            height: frame.1,
+        });
+        let answer = self.dialogs.request(&self.package, body, ASK_TIMEOUT);
+        let framing = match &answer {
+            Ok(o) if o.choice == choice::PICKED => o.paths.first().and_then(|t| Framing::parse(t)),
+            _ => None,
+        };
+        info!(
+            "camera_image_framed",
+            package = self.package,
+            used = framing.is_some()
+        );
+        framing.map(|f| f.of(&img))
+    }
+
+    fn preview(&self, img: &Image) -> io::Result<Temporary> {
+        let jpeg = camera_image::preview(img, PREVIEW_SIDE)
+            .map_err(|e| io::Error::other(format!("preview: errno {e}")))?;
+        let dir = self.root.join("system").join(FRAMING_DIR);
+        fs::create_dir_all(&dir)?;
+        let name = crate::cacerts::hex(&crate::appcontainer::random_bytes(16)?);
+        let file = Temporary(dir.join(format!("{name}.jpg")));
+        fs::write(&file.0, jpeg)?;
+        Ok(file)
+    }
+
+    /// The file picker for an image, then the part of it the user frames
+    /// for `frame` (or cancel).
+    pub(crate) fn choose_image(&self, frame: (u32, u32)) -> Choice {
         let picker = FilePickerDialog {
             mode: PickerMode::Open,
             mime_types: vec!["image/*".into()],
@@ -184,7 +253,8 @@ impl UserImages {
                     width = img.width,
                     height = img.height
                 );
-                Choice::Image(Arc::new(img))
+                self.framed(img, frame)
+                    .map_or(Choice::Cancel, |i| Choice::Image(Arc::new(i)))
             }
             Err(r) => {
                 warn!(
@@ -203,7 +273,7 @@ impl ImageSource for UserImages {
         self.on()
     }
 
-    fn ask(&self, camera: &str) -> Choice {
+    fn ask(&self, camera: &str, frame: (u32, u32)) -> Choice {
         if !self.on() {
             return Choice::Camera;
         }
@@ -215,7 +285,7 @@ impl ImageSource for UserImages {
                 info!("camera_source", package = self.package, source = "camera");
                 Choice::Camera
             }
-            Ok(o) if o.choice == choice::CAMERA_CHOOSE_IMAGE => self.choose_image(),
+            Ok(o) if o.choice == choice::CAMERA_CHOOSE_IMAGE => self.choose_image(frame),
             Ok(_) => {
                 info!("camera_source", package = self.package, source = "cancel");
                 Choice::Cancel
@@ -231,11 +301,11 @@ impl ImageSource for UserImages {
         }
     }
 
-    fn pick(&self) -> Choice {
+    fn pick(&self, frame: (u32, u32)) -> Choice {
         if !self.on() {
             return Choice::Cancel;
         }
-        self.choose_image()
+        self.choose_image(frame)
     }
 }
 
@@ -323,6 +393,8 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    const FRAME: (u32, u32) = (640, 480);
+
     /// Answers the next dialog as a manager (process 7) would.
     fn answer(d: &Dialogs, f: impl FnOnce(&Dialogs, crate::dialogs::Claimed)) {
         let (_, c) = d.wait(7, Duration::from_secs(10));
@@ -345,8 +417,11 @@ mod tests {
 
         // Off: no image camera, no question.
         assert!(!images.offers_image());
-        assert!(matches!(images.ask("Integrated Camera"), Choice::Camera));
-        assert!(matches!(images.pick(), Choice::Cancel));
+        assert!(matches!(
+            images.ask("Integrated Camera", FRAME),
+            Choice::Camera
+        ));
+        assert!(matches!(images.pick(FRAME), Choice::Cancel));
         assert!(dialogs.is_empty());
 
         fs::write(
@@ -358,7 +433,7 @@ mod tests {
 
         // "Use the camera".
         let i2 = images.clone();
-        let t = thread::spawn(move || i2.ask("Integrated Camera"));
+        let t = thread::spawn(move || i2.ask("Integrated Camera", FRAME));
         answer(&dialogs, |d, c| {
             assert_eq!(c.package, "com.example.bank");
             assert_eq!(
@@ -373,7 +448,7 @@ mod tests {
 
         // "Cancel".
         let i2 = images.clone();
-        let t = thread::spawn(move || i2.ask("Integrated Camera"));
+        let t = thread::spawn(move || i2.ask("Integrated Camera", FRAME));
         answer(&dialogs, |d, c| {
             d.finish(7, c.id, choice::DISMISSED).unwrap();
         });
@@ -381,7 +456,7 @@ mod tests {
 
         // "Choose an image", then the picker.
         let i2 = images.clone();
-        let t = thread::spawn(move || i2.ask("Integrated Camera"));
+        let t = thread::spawn(move || i2.ask("Integrated Camera", FRAME));
         answer(&dialogs, |d, c| {
             d.finish(7, c.id, choice::CAMERA_CHOOSE_IMAGE).unwrap();
         });
@@ -395,14 +470,48 @@ mod tests {
             d.finish_picked(7, c.id, vec![file.display().to_string()])
                 .unwrap();
         });
+        // Then the framing, of an image of its own.
+        let mut shown = PathBuf::new();
+        answer(&dialogs, |d, c| {
+            let DialogBody::FrameImage(f) = &c.body else {
+                panic!("a framing: {:?}", c.body);
+            };
+            assert_eq!((f.width, f.height), FRAME);
+            shown = PathBuf::from(&f.path);
+            let seen = camera_image::decode(&fs::read(&shown).unwrap()).unwrap();
+            assert_eq!((seen.width, seen.height), (8, 8));
+            assert!(d.finish_picked(7, c.id, vec![]).is_err());
+            d.finish_picked(7, c.id, vec!["0 0 0 65536 32768".into()])
+                .unwrap();
+        });
         let Choice::Image(img) = t.join().unwrap() else {
             panic!("an image");
         };
-        assert_eq!((img.width, img.height), (8, 8));
+        assert_eq!((img.width, img.height), (8, 4));
+        assert!(!shown.exists(), "the framing's image stays");
+
+        // Closing the framing is a cancel, and so is what is no framing.
+        for text in [None, Some("0 0 0 0 0")] {
+            let i2 = images.clone();
+            let t = thread::spawn(move || i2.pick(FRAME));
+            answer(&dialogs, |d, c| {
+                d.finish_picked(7, c.id, vec![file.display().to_string()])
+                    .unwrap();
+            });
+            answer(&dialogs, |d, c| match text {
+                None => {
+                    d.finish(7, c.id, choice::DISMISSED).unwrap();
+                }
+                Some(text) => {
+                    d.finish_picked(7, c.id, vec![text.into()]).unwrap();
+                }
+            });
+            assert!(matches!(t.join().unwrap(), Choice::Cancel));
+        }
 
         // The image camera: the picker at once; closing it cancels.
         let i2 = images.clone();
-        let t = thread::spawn(move || i2.pick());
+        let t = thread::spawn(move || i2.pick(FRAME));
         answer(&dialogs, |d, c| {
             assert!(matches!(c.body, DialogBody::FilePicker(_)));
             d.finish(7, c.id, choice::DISMISSED).unwrap();

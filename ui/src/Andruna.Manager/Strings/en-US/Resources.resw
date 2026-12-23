@@ -378,6 +378,24 @@
   <data name="CameraSourceCancel" xml:space="preserve">
     <value>Cancel</value>
   </data>
+  <data name="FrameImageWindowTitle" xml:space="preserve">
+    <value>Frame the image</value>
+  </data>
+  <data name="FrameImageHeading" xml:space="preserve">
+    <value>The image for &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="FrameImageHint" xml:space="preserve">
+    <value>Zoom in and drag the image until the frame shows what the app should see.</value>
+  </data>
+  <data name="FrameImageName" xml:space="preserve">
+    <value>The image in the frame. Move it with the arrow keys, zoom with plus and minus.</value>
+  </data>
+  <data name="FrameImageZoom" xml:space="preserve">
+    <value>Zoom</value>
+  </data>
+  <data name="FrameImageTurn" xml:space="preserve">
+    <value>Rotate</value>
+  </data>
   <data name="TakePictureWindowTitle" xml:space="preserve">
     <value>Take a picture</value>
   </data>

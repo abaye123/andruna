@@ -849,6 +849,7 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::InstallFailed(_) => "install_failed",
         andruna_ipc::DialogBody::Accounts(_) => "accounts",
         andruna_ipc::DialogBody::TakePicture(_) => "take_picture",
+        andruna_ipc::DialogBody::FrameImage(_) => "frame_image",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

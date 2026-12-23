@@ -108,6 +108,15 @@ pub fn answer(
             };
             true
         }
+        // The whole image, as it opens.
+        DialogBody::FrameImage(f) => {
+            assert!(Path::new(&f.path).is_file(), "{f:?}");
+            dialogs.shown(me, c.id).unwrap();
+            dialogs
+                .finish_picked(me, c.id, vec!["0 0 0 65536 65536".into()])
+                .unwrap();
+            true
+        }
         _ => false,
     }
 }

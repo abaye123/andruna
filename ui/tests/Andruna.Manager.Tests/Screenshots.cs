@@ -275,6 +275,7 @@ public class Screenshots
                              ("chooser-open", new DialogBody.Chooser(string.Empty, [notes, Target("com.example.bank", "Bank", "הבנק", 0x00838F), windows], true)),
                              ("chooser-none", new DialogBody.Chooser(string.Empty, [], false)),
                              ("take-picture", new DialogBody.TakePicture(work, true)),
+                             ("frame-image", new DialogBody.FrameImage(WriteIcon(Path.Combine(work, "framed.png"), 0x00838F), 1280, 720)),
                              ("accounts", new DialogBody.Accounts(["someone@example.org"])),
                          })
                 {
