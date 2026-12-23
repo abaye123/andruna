@@ -635,9 +635,118 @@ fn clear_names(n: &mut BTreeMap<usize, (usize, Vec<u8>)>, start: usize, end: usi
     }
 }
 
-/// `/proc/self/maps` for lx's mappings: one line per run of pages with
-/// the same protection, sharing, file offset and name.
+/// A line of `/proc/self/maps`.
+struct MapLine {
+    start: usize,
+    end: usize,
+    prot: u32,
+    shared: bool,
+    /// The file offset of `start`.
+    offset: Option<u64>,
+    name: Option<Vec<u8>>,
+}
+
+impl MapLine {
+    fn write(&self, out: &mut String) {
+        let p = |bit: u32, c: char| if self.prot & bit != 0 { c } else { '-' };
+        out.push_str(&format!(
+            "{:08x}-{:08x} {}{}{}{} {:08x} 00:00 0",
+            self.start,
+            self.end,
+            p(PROT_READ, 'r'),
+            p(PROT_WRITE, 'w'),
+            p(PROT_EXEC, 'x'),
+            if self.shared { 's' } else { 'p' },
+            self.offset.unwrap_or(0),
+        ));
+        if let Some(n) = &self.name {
+            out.push_str("                          ");
+            out.push_str(&String::from_utf8_lossy(n));
+        }
+        out.push('\n');
+    }
+}
+
+/// `/proc/self/maps` for lx's mappings.
 pub fn maps() -> Vec<u8> {
+    let mut out = String::new();
+    for l in map_lines() {
+        l.write(&mut out);
+    }
+    out.into_bytes()
+}
+
+/// `/proc/self/smaps` for lx's mappings, or with `rollup` the sum of them
+/// (`smaps_rollup`), from what Windows says of each page
+/// ([`crate::sys::sysinfo::usage`]).
+///
+/// Windows does not tell a process which of its pages were written. A page
+/// of its own (written memory, or a changed page of a file) counts as
+/// dirty, as nothing else holds its content; so do the pages of shared
+/// memory. A page of a file as it is on disk is clean. Pages in the page
+/// file are not counted as swapped out: Windows does not tell those either.
+pub fn smaps(rollup: bool) -> Vec<u8> {
+    let mut out = String::new();
+    let mut all = crate::sys::sysinfo::Usage::default();
+    let lines = map_lines();
+    for l in &lines {
+        let u = crate::sys::sysinfo::usage(l.start, l.end);
+        if rollup {
+            all.add(&u);
+        } else {
+            l.write(&mut out);
+            write_usage(&mut out, Some(l.end - l.start), &u, l.shared);
+        }
+    }
+    if rollup {
+        let (start, end) = match (lines.first(), lines.last()) {
+            (Some(a), Some(b)) => (a.start, b.end),
+            _ => (0, 0),
+        };
+        out.push_str(&format!(
+            "{start:08x}-{end:08x} ---p 00000000 00:00 0                          [rollup]\n"
+        ));
+        write_usage(&mut out, None, &all, false);
+    }
+    out.into_bytes()
+}
+
+fn write_usage(
+    out: &mut String,
+    size: Option<usize>,
+    u: &crate::sys::sysinfo::Usage,
+    shared: bool,
+) {
+    let mut kb = |name: &str, bytes: u64| {
+        out.push_str(&format!(
+            "{:<16}{:>8} kB\n",
+            format!("{name}:"),
+            bytes / 1024
+        ));
+    };
+    if let Some(s) = size {
+        kb("Size", s as u64);
+        kb("KernelPageSize", PAGE_SIZE as u64);
+        kb("MMUPageSize", PAGE_SIZE as u64);
+    }
+    let dirty = |bytes: u64| if shared { (0, bytes) } else { (bytes, 0) };
+    let (shared_clean, shared_dirty) = dirty(u.shared);
+    let (single_clean, single_dirty) = dirty(u.single);
+    kb("Rss", u.private + u.single + u.shared);
+    kb("Pss", u.private + u.single + u.shared_part);
+    kb("Shared_Clean", shared_clean);
+    kb("Shared_Dirty", shared_dirty);
+    kb("Private_Clean", single_clean);
+    kb("Private_Dirty", u.private + single_dirty);
+    kb("Referenced", u.private + u.single + u.shared);
+    kb("Anonymous", u.private);
+    kb("Swap", 0);
+    kb("SwapPss", 0);
+}
+
+/// lx's mappings: one line per run of pages with the same protection,
+/// sharing, file offset and name.
+fn map_lines() -> Vec<MapLine> {
     // The region lock is taken before (never while holding) the table lock.
     let image = crate::image::mapped_runs();
     let s = lock(&SPACE);
@@ -649,9 +758,7 @@ pub fn maps() -> Vec<u8> {
             .filter(|(_, (e, _))| *e > a)
             .map(|(_, (_, n))| n.clone())
     };
-    // (start, end, protection, shared, file offset of start, name)
-    type Line = (usize, usize, u32, bool, Option<u64>, Option<Vec<u8>>);
-    let mut lines: Vec<Line> = Vec::new();
+    let mut lines: Vec<MapLine> = Vec::new();
     // (start, end, protection, file of the span); the boot image region's
     // runs have no lx file.
     let mut all: Vec<(usize, usize, u32, Option<&FileMap>)> = s
@@ -681,36 +788,26 @@ pub fn maps() -> Vec<u8> {
             let off = fm.map(|f| f.offset(a));
             match lines.last_mut() {
                 Some(l)
-                    if l.1 == a
-                        && l.2 == prot
-                        && l.3 == shared
-                        && l.4.map(|o| o + (a - l.0) as u64) == off
-                        && l.5 == name =>
+                    if l.end == a
+                        && l.prot == prot
+                        && l.shared == shared
+                        && l.offset.map(|o| o + (a - l.start) as u64) == off
+                        && l.name == name =>
                 {
-                    l.1 = b
+                    l.end = b
                 }
-                _ => lines.push((a, b, prot, shared, off, name)),
+                _ => lines.push(MapLine {
+                    start: a,
+                    end: b,
+                    prot,
+                    shared,
+                    offset: off,
+                    name,
+                }),
             }
         }
     }
-    let mut out = String::new();
-    for (a, b, prot, shared, off, name) in lines {
-        let p = |bit: u32, c: char| if prot & bit != 0 { c } else { '-' };
-        out.push_str(&format!(
-            "{a:08x}-{b:08x} {}{}{}{} {:08x} 00:00 0",
-            p(PROT_READ, 'r'),
-            p(PROT_WRITE, 'w'),
-            p(PROT_EXEC, 'x'),
-            if shared { 's' } else { 'p' },
-            off.unwrap_or(0),
-        ));
-        if let Some(n) = name {
-            out.push_str("                          ");
-            out.push_str(&String::from_utf8_lossy(&n));
-        }
-        out.push('\n');
-    }
-    out.into_bytes()
+    lines
 }
 
 /// The table for the signal layer: waits a little for another thread to
@@ -2309,6 +2406,43 @@ mod tests {
             let e = usize::from_str_radix(e, 16).unwrap();
             s <= big && e >= big + 4 * MIB && rest.starts_with("rw-p")
         }));
+        // smaps tells what of it is there: only the pages that were written.
+        for i in 0..64 {
+            // SAFETY: inside `big`, a live writable mapping.
+            unsafe { ((big + i * PAGE_SIZE) as *mut u8).write_volatile(1) };
+        }
+        let kb = |usage: &str, field: &str| -> u64 {
+            let l = usage.lines().find_map(|l| l.strip_prefix(field)).unwrap();
+            let l = l.strip_prefix(':').unwrap().trim();
+            l.strip_suffix(" kB").unwrap().parse().unwrap()
+        };
+        let u = crate::sys::sysinfo::usage(big, big + 4 * MIB);
+        assert!(
+            (64 * 4096..MIB as u64).contains(&u.private),
+            "64 pages written: {u:?}"
+        );
+        assert_eq!((u.single, u.shared, u.shared_part), (0, 0, 0));
+        let mut text = String::new();
+        write_usage(&mut text, Some(4 * MIB), &u, false);
+        assert_eq!(kb(&text, "Size"), 4096);
+        assert_eq!(kb(&text, "Rss"), u.private / 1024);
+        assert_eq!(kb(&text, "Pss"), u.private / 1024);
+        assert_eq!(kb(&text, "Private_Dirty"), u.private / 1024);
+        assert_eq!(kb(&text, "Private_Clean"), 0);
+        // Every mapping has its sizes, and the rollup is one entry.
+        let all = String::from_utf8(smaps(false)).unwrap();
+        let count = |s: &str, field: &str| s.lines().filter(|l| l.starts_with(field)).count();
+        let ranges = all
+            .lines()
+            .filter(|l| l.split(' ').next().is_some_and(|r| r.contains('-')))
+            .count();
+        assert!(ranges > 0);
+        assert_eq!(count(&all, "Pss:"), ranges);
+        assert_eq!(count(&all, "Private_Dirty:"), ranges);
+        let sum = String::from_utf8(smaps(true)).unwrap();
+        assert!(sum.lines().next().unwrap().ends_with("[rollup]"));
+        assert_eq!(count(&sum, "Pss:"), 1);
+        assert!(kb(&sum, "Private_Dirty") >= u.private / 1024);
         for (a, l) in [
             (small, 64 << 10),
             (big, 4 * MIB),

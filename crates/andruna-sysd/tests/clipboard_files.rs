@@ -9,7 +9,8 @@
 //! onActivityResult and reads the file through the documents provider (the
 //! handle sysd opened, adopted in the system server and passed by Binder).
 //! Then it picks two documents at once (their result is ClipData only, as
-//! DocumentsUI answers), asks for a role and to become a device
+//! DocumentsUI answers) and pictures with Android's photo picker (one, then
+//! at most two of the three chosen) and with `ACTION_PICK`, asks for a role and to become a device
 //! administrator, which Andruna declines without a screen (ADR 0215).
 //!
 //! The app shows no window, so the focus rule of the clipboard is given the
@@ -39,6 +40,12 @@ const DOCUMENT: &str =
     "\u{5de}\u{5e1}\u{5de}\u{5da} \u{5de}\u{5d4}\u{5d1}\u{5d3}\u{5d9}\u{5e7}\u{5d4}";
 /// The second document of the picker of several.
 const SECOND: &str = "second";
+/// What the pictures hold (their type goes by the name).
+const PICTURE: &str = "picture";
+
+/// A picker the app opens: the types, whether it takes several, and what
+/// the user chooses.
+type Pick = (&'static [&'static str], bool, Vec<String>);
 
 fn framework_missing(what: &str) -> bool {
     if std::env::var_os("ANDRUNA_REQUIRE_FRAMEWORK").is_some() {
@@ -175,15 +182,31 @@ fn copy_paste_and_open_a_document_from_an_app() {
     let second = docs.join("second.txt");
     std::fs::write(&second, SECOND).unwrap();
 
-    // The manager: answers the app's picker with the document, then its
-    // picker of several documents with both.
+    // The manager: answers the app's picker with the document, its picker
+    // of several documents with both, then the pickers of pictures.
     let dialogs = supervisor.dialogs().clone();
     let path = file.display().to_string();
     let path2 = second.display().to_string();
+    let pictures: Vec<String> = ["1.png", "2.png", "3.png"]
+        .iter()
+        .map(|n| {
+            let p = docs.join(n);
+            std::fs::write(&p, PICTURE).unwrap();
+            p.display().to_string()
+        })
+        .collect();
+    let one = vec![pictures[0].clone()];
+    let picks: Vec<Pick> = vec![
+        (&["text/plain"], false, vec![path.clone()]),
+        (&["text/plain"], true, vec![path, path2]),
+        (&["image/*", "video/*"], false, one.clone()),
+        (&["image/*"], true, pictures),
+        (&["image/*"], false, one),
+    ];
     let manager = std::thread::spawn(move || {
         let me = std::process::id();
         let end = Instant::now() + Duration::from_secs(240);
-        for (multiple, answer) in [(false, vec![path.clone()]), (true, vec![path, path2])] {
+        for (types, multiple, answer) in picks {
             // Other dialogs (a crash report) are not the manager's test here.
             let claimed = loop {
                 let left = end.saturating_duration_since(Instant::now());
@@ -198,10 +221,15 @@ fn copy_paste_and_open_a_document_from_an_app() {
                 unreachable!()
             };
             assert_eq!(claimed.package, PACKAGE);
-            assert_eq!(p.mime_types, ["text/plain"]);
+            assert_eq!(p.mime_types, types);
             assert_eq!(p.multiple, multiple);
+            let pattern = if types[0] == "text/plain" {
+                "*.txt"
+            } else {
+                "*.png"
+            };
             assert!(
-                p.patterns.contains(&"*.txt".to_string()),
+                p.patterns.contains(&pattern.to_string()),
                 "{:?}",
                 p.patterns
             );
@@ -254,6 +282,28 @@ fn copy_paste_and_open_a_document_from_an_app() {
     assert_eq!(
         wait_line(&log, "many result ", Duration::from_secs(60)),
         format!("many result -1 data - clip 2 {DOCUMENT} {SECOND}")
+    );
+    // Something picks files and pictures, and says so when asked; nothing
+    // here picks a contact.
+    assert_eq!(
+        wait_line(&log, "resolves ", Duration::from_secs(60)),
+        "resolves true true 1 contacts false"
+    );
+    // One picture: the data and the ClipData, as PhotoPicker answers, to
+    // read only. Several: the ClipData, no more than the app takes.
+    for (request, data, count) in [
+        ("photo", true, 1),
+        ("photos", false, 2),
+        ("gallery", true, 1),
+    ] {
+        assert_eq!(
+            wait_line(&log, &format!("{request} result "), Duration::from_secs(60)),
+            format!("{request} result -1 data {data} clip {count} image/png {PICTURE} read-only")
+        );
+    }
+    assert_eq!(
+        wait_line(&log, "limit result ", Duration::from_secs(60)),
+        "limit result 0"
     );
     // A role and a device administrator: declined without a screen
     // (ADR 0215), as on a device that offers neither.

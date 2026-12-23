@@ -890,6 +890,31 @@ public class MainActivity extends Activity {
             return "sane=" + (mi.totalMem > (256L << 20) && mi.availMem > 0
                     && mi.availMem <= mi.totalMem && mi.threshold > 0 && mi.threshold < mi.totalMem);
         });
+        // The process's own memory by heap, from /proc/self/smaps.
+        call("debug_memory", () -> {
+            android.os.Debug.MemoryInfo mi = new android.os.Debug.MemoryInfo();
+            android.os.Debug.getMemoryInfo(mi);
+            int total = mi.getTotalPss();
+            byte[] held = new byte[16 << 20];
+            java.util.Arrays.fill(held, (byte) 1);
+            android.os.Debug.MemoryInfo more = new android.os.Debug.MemoryInfo();
+            android.os.Debug.getMemoryInfo(more);
+            // In kB; the summary is of the same numbers.
+            return "heaps=" + (mi.dalvikPss > 0 && mi.nativePss > 0 && mi.otherPss > 0)
+                    + " total=" + (total == mi.dalvikPss + mi.nativePss + mi.otherPss
+                            && total > (10 << 10) && total < (4 << 20))
+                    + " code=" + (Integer.parseInt(mi.getMemoryStat("summary.code")) > 0)
+                    + " grows=" + (more.dalvikPss - mi.dalvikPss >= (12 << 10))
+                    + " held=" + held[held.length - 1];
+        });
+        call("data_saver", () -> "status=" + getSystemService(android.net.ConnectivityManager.class)
+                .getRestrictBackgroundStatus());
+        call("user_serial", () -> {
+            android.os.UserManager um = getSystemService(android.os.UserManager.class);
+            android.os.UserHandle me = Process.myUserHandle();
+            return "same=" + me.equals(um.getUserForSerialNumber(um.getSerialNumberForUser(me)))
+                    + " other=" + um.getUserForSerialNumber(7);
+        });
         call("receiver_info", () -> {
             ActivityInfo ri = getPackageManager().getReceiverInfo(
                     new ComponentName(this, ProbeReceiver.class), 0);

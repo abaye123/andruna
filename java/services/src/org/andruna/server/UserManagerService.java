@@ -12,7 +12,7 @@ import org.andruna.server.gen.UnsupportedIUserManager;
  * administrator user (the Windows user who runs Andruna). It is running and
  * unlocked while Andruna runs (Windows has unlocked the session).
  *
- * <p>Implemented: getUserInfo, getProfileIds, getUserSerialNumber,
+ * <p>Implemented: getUserInfo, getProfileIds, getUserSerialNumber, getUserHandle,
  * isUserRunning, isUserUnlocked, isUserUnlockingOrUnlocked. Other methods:
  * Android's unsupported path.
  */
@@ -57,6 +57,12 @@ public final class UserManagerService extends UnsupportedIUserManager {
     @Override
     public int getUserSerialNumber(int userId) {
         return userId == Packages.USER ? 0 : -1;
+    }
+
+    /** The user with a serial number, as getUserSerialNumber gives it; USER_NULL for none. */
+    @Override
+    public int getUserHandle(int userSerialNumber) {
+        return userSerialNumber == 0 ? Packages.USER : android.os.UserHandle.USER_NULL;
     }
 
     @Override

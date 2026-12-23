@@ -331,6 +331,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         if (InstallRequests.kind(intent, resolvedType) != InstallRules.NONE) {
             return InstallRequests.resolveInfo(intent, (int) flags);
         }
+        if (Pickers.action(intent) != 0) {
+            return Pickers.info();
+        }
         intent = Chooser.implicit(intent);
         ComponentName c = intent.getComponent();
         if (c == null && intent.getPackage() != null
@@ -520,6 +523,10 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
             if (handler != null) {
                 out.add(UriHandoff.resolveInfo(handler, intent, (int) flags));
             }
+        }
+        if (Pickers.action(intent) != 0) {
+            // First, as what startActivity does with it.
+            out.add(0, Pickers.info());
         }
         if (WindowsShare.takes(intent) && callerPackage(Binder.getCallingUid()) != null) {
             // For an app with a share sheet of its own (ADR 0229).

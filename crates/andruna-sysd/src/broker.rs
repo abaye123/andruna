@@ -434,11 +434,12 @@ impl Broker {
                     &caller.package,
                     action,
                     &mime_types,
-                    multiple && action == PickAction::Open,
+                    multiple,
                     &suggested_name,
                     &initial_uri,
                 );
-                match self.documents.pick(&caller.package, picker) {
+                let write = action != PickAction::Media;
+                match self.documents.pick(&caller.package, picker, write) {
                     Ok((docs, _)) => Reply::Docs(docs),
                     Err(e) => doc_error(e),
                 }

@@ -1147,14 +1147,17 @@ fn spawn_output(
                         .unwrap_or_else(|e| e.into_inner())
                         .push(text);
                 // View dumps of the test automation are data, not log lines;
-                // what notifications and toasts say is private, and the log
-                // goes into problem reports.
+                // what notifications and toasts say and the addresses apps
+                // connect to are private, and the log goes into problem
+                // reports.
                 let bulk = on_line.is_some()
-                    && ["views", "notify", "unnotify", "toast"].iter().any(|k| {
-                        text.strip_prefix(crate::framework::REPLY_PREFIX)
-                            .and_then(|l| l.strip_prefix(k))
-                            .is_some_and(|l| l.starts_with(' '))
-                    });
+                    && ["views", "notify", "unnotify", "toast", "proxy-resolve"]
+                        .iter()
+                        .any(|k| {
+                            text.strip_prefix(crate::framework::REPLY_PREFIX)
+                                .and_then(|l| l.strip_prefix(k))
+                                .is_some_and(|l| l.starts_with(' '))
+                        });
                 if bulk {
                     // Not logged.
                 } else if report || logged < max_logged_lines() {

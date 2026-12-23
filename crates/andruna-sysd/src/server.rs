@@ -625,7 +625,7 @@ impl Context {
         if let andruna_ipc::DialogBody::FilePicker(picker) = body {
             // Through the documents service, as the system server's
             // picker call goes: the answer is the granted documents.
-            return match self.supervisor.documents().pick(&package, picker) {
+            return match self.supervisor.documents().pick(&package, picker, true) {
                 Ok((docs, shown_us)) => Response::PickResult {
                     shown_us,
 

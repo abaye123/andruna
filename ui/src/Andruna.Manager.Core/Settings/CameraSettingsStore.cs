@@ -27,38 +27,8 @@ public sealed class CameraSettingsStore(string systemDir)
     }
 
     /// <summary>Saves the choice, keeping lines this version does not know.</summary>
-    public void SaveImageInPlace(bool on)
-    {
-        var lines = new List<string>();
-        try
-        {
-            lines.AddRange(File.ReadAllLines(SettingsFile)
-                .Where(l => !l.Split('=', 2)[0].Trim().Equals(Key, StringComparison.Ordinal) && l.Trim().Length > 0));
-        }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-        {
-        }
-
-        lines.Add($"{Key}={(on ? "yes" : "no")}");
-        Directory.CreateDirectory(systemDir);
-        var tmp = SettingsFile + ".tmp";
-        File.WriteAllText(tmp, string.Join('\n', lines) + "\n");
-        File.Move(tmp, SettingsFile, overwrite: true);
-    }
+    public void SaveImageInPlace(bool on) => KeyValueFile.Save(SettingsFile, Key, on);
 
     /// <summary>The last <c>image_in_place</c> line decides; only <c>yes</c> is on.</summary>
-    public static bool Parse(string text)
-    {
-        var on = false;
-        foreach (var line in text.Split('\n'))
-        {
-            var kv = line.Split('=', 2);
-            if (kv.Length == 2 && kv[0].Trim() == Key)
-            {
-                on = kv[1].Trim() == "yes";
-            }
-        }
-
-        return on;
-    }
+    public static bool Parse(string text) => KeyValueFile.IsYes(text, Key);
 }

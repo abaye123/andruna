@@ -348,10 +348,11 @@ fn default_folder(action: PickAction, mime_types: &[String]) -> Option<PathBuf> 
     let f = match action {
         PickAction::OpenTree => Folder::Documents,
         _ if top("image") => Folder::Pictures,
+        PickAction::Media if !top("video") => Folder::Pictures,
         _ if top("video") => Folder::Videos,
         _ if top("audio") => Folder::Music,
         PickAction::Create => Folder::Documents,
-        PickAction::Open => Folder::Downloads,
+        PickAction::Open | PickAction::Media => Folder::Downloads,
     };
     win::known_folder(f)
 }
@@ -450,7 +451,7 @@ impl Documents {
         }
         FilePickerDialog {
             mode: match action {
-                PickAction::Open => PickerMode::Open,
+                PickAction::Open | PickAction::Media => PickerMode::Open,
                 PickAction::Create => PickerMode::Create,
                 PickAction::OpenTree => PickerMode::OpenTree,
             },
@@ -460,20 +461,21 @@ impl Documents {
             } else {
                 mime::patterns(mime_types)
             },
-            multiple: multiple && action == PickAction::Open,
+            multiple: multiple && matches!(action, PickAction::Open | PickAction::Media),
             suggested_name: name,
             initial_dir: initial.map(|p| p.display().to_string()).unwrap_or_default(),
         }
     }
 
     /// Shows a file picker for `package` (through the manager) and grants
-    /// what the user chose (empty: the picker was closed without a
-    /// choice), with the time from the request until the picker was on
+    /// what the user chose, to read and with `write` to change it (empty:
+    /// the picker was closed without a choice), with the time from the request until the picker was on
     /// screen in microseconds.
     pub fn pick(
         &self,
         package: &str,
         picker: FilePickerDialog,
+        write: bool,
     ) -> Result<(Vec<DocumentInfo>, u64), DocError> {
         let mode = picker.mode;
         let filters = picker.mime_types.clone();
@@ -491,7 +493,7 @@ impl Documents {
             return Ok((Vec::new(), outcome.shown_us));
         }
         let paths: Vec<PathBuf> = outcome.paths.iter().map(PathBuf::from).collect();
-        let docs = self.grant_paths(package, mode, &filters, &paths)?;
+        let docs = self.grant_paths(package, mode, &filters, &paths, write)?;
         info!(
             "picker_granted",
             package = package,
@@ -511,6 +513,7 @@ impl Documents {
         mode: PickerMode,
         filters: &[String],
         paths: &[PathBuf],
+        write: bool,
     ) -> Result<Vec<DocumentInfo>, DocError> {
         let mut out = Vec::new();
         for p in paths {
@@ -560,7 +563,7 @@ impl Documents {
                 package: package.to_string(),
                 path: p.clone(),
                 tree,
-                write: true,
+                write,
                 persisted_ms: None,
             };
             let mut info = self.info_at(&rec, &[], p)?;

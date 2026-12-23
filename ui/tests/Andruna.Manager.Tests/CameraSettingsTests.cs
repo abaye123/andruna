@@ -61,4 +61,25 @@ public sealed class CameraSettingsTests : IDisposable
         vm.ImageInPlaceOfCamera = false;
         Assert.False(camera.LoadImageInPlace());
     }
+
+    [Fact]
+    public void AlarmsWakeThePc_OnlyOnceSwitchedOn()
+    {
+        var system = Path.Combine(_dir, "system");
+        var settings = new SettingsStore(Path.Combine(_dir, "system", "manager.json"));
+        var alarms = new AlarmSettingsStore(system);
+        SettingsViewModel Page() => new(
+            settings, settings.Load(), AppLanguage.System, new AppIdentity("1.0", "x64"),
+            new ServiceConnection(new SysdClient("andruna-tests-none-" + Guid.NewGuid().ToString("N")), new FakeHost(false)),
+            new KeyStrings(), new WindowSizeStore(system), alarms: alarms);
+        Assert.False(Page().AlarmsWakePc);
+        Assert.False(File.Exists(alarms.SettingsFile));
+        Page().AlarmsWakePc = true;
+        Assert.Equal("wake=yes\n", File.ReadAllText(alarms.SettingsFile));
+        var page = Page();
+        Assert.True(page.AlarmsWakePc);
+        page.AlarmsWakePc = false;
+        Assert.Equal("wake=no\n", File.ReadAllText(alarms.SettingsFile));
+        Assert.False(page.HasSaveError);
+    }
 }

@@ -63,7 +63,8 @@ import org.andruna.server.gen.UnsupportedIConnectivityManager;
  * getNetworkInfoForUid, getAllNetworkInfo, getNetworkForType,
  * getAllNetworks, isNetworkSupported, getNetworkCapabilities,
  * getLinkProperties, getLinkPropertiesForType, getActiveLinkProperties,
- * isActiveNetworkMetered, getProxyForNetwork, getGlobalProxy,
+ * isActiveNetworkMetered, getRestrictBackgroundStatusByCaller (no Data
+ * Saver), getProxyForNetwork, getGlobalProxy,
  * getEnabledConnectivityManagerFeatures (none), requestNetwork (with its
  * timeout), listenForNetwork, releaseNetworkRequest. Every other method,
  * callbacks by PendingIntent included: Android's unsupported path.
@@ -652,6 +653,12 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
         NetworkState n = active();
         // No network: Android answers true (treat as metered).
         return n == null || n.metered;
+    }
+
+    /** There is no Data Saver to turn on: no app's background data is restricted. */
+    @Override
+    public int getRestrictBackgroundStatusByCaller() {
+        return android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED;
     }
 
     /** Android's ProxyInfo for sysd's proxy line; null for none. */

@@ -345,6 +345,15 @@
   <data name="SettingsAppTitleBarDescription" xml:space="preserve">
     <value>The title bar of each app's window takes the app's color. Off: the Windows style. Open windows change at once</value>
   </data>
+  <data name="SettingsAlarmsHeader" xml:space="preserve">
+    <value>Alarms</value>
+  </data>
+  <data name="SettingsAlarmsWakeTitle" xml:space="preserve">
+    <value>Alarms wake the PC from sleep</value>
+  </data>
+  <data name="SettingsAlarmsWakeDescription" xml:space="preserve">
+    <value>An alarm clock or an exact reminder of an app also goes off while the PC sleeps, as long as you are signed in to Windows. Windows' power settings may not allow it, for example on battery. A PC that is switched off does not start.</value>
+  </data>
   <data name="SettingsCameraHeader" xml:space="preserve">
     <value>Camera</value>
   </data>
