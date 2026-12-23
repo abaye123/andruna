@@ -87,9 +87,11 @@ fn task_window_notices_for_the_window_service() {
     let caption = andruna_compositor::config::dip_to_px(32, dpi);
     assert_eq!((info.width, info.height), (640, 480 - caption - bar));
     assert_eq!(layout.content.top, caption);
-    let line = andruna_sysd::framework::window_line("org.andruna.windowservice", 7, &info);
+    let package = "org.andruna.windowservice";
+    let run = andruna_sysd::processes::Run::new(package, package, 7);
+    let line = andruna_sysd::framework::window_line(&run, &info);
     assert!(
-        line.starts_with(&format!("window org.andruna.windowservice 7 {} ", sid.0)),
+        line.starts_with(&format!("window {package} {package} 7 {} ", sid.0)),
         "{line}"
     );
 

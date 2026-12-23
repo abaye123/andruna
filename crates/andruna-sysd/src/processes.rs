@@ -58,6 +58,32 @@ impl fmt::Display for ProcessKey {
     }
 }
 
+/// One run of an app process, as the lines of the control channel name it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Run {
+    pub key: ProcessKey,
+    /// 0 for a task window whose process is not there yet.
+    pub pid: u32,
+}
+
+impl Run {
+    pub fn new(package: &str, process: &str, pid: u32) -> Self {
+        Self {
+            key: ProcessKey::new(package, process),
+            pid,
+        }
+    }
+
+    pub fn package(&self) -> &str {
+        &self.key.package
+    }
+
+    /// `<package> <process> <pid>`, its words in a line.
+    pub fn words(&self) -> String {
+        format!("{} {} {}", self.key.package, self.key.process, self.pid)
+    }
+}
+
 /// What [`Processes`] needs to know of a process.
 pub trait Hosted {
     fn key(&self) -> &ProcessKey;
@@ -235,6 +261,24 @@ impl<H: Hosted> Processes<H> {
     /// of a process of another package, or of one that ended, finds none.
     pub fn host_of(&self, package: &str, pid: u32) -> Option<Arc<H>> {
         self.host_by_pid(pid).filter(|h| h.key().package == package)
+    }
+
+    /// The process of `run`, while that run goes on.
+    pub fn host_of_run(&self, run: &Run) -> Option<Arc<H>> {
+        self.host(&run.key).filter(|h| h.pid() == run.pid)
+    }
+
+    /// Whether `run` is known to be over: it ended, or another run of the
+    /// process took its place. What is said of it then is for nobody. Not so
+    /// for one that is not known: its start may not be finished here.
+    pub fn is_over(&self, run: &Run) -> bool {
+        match self.host(&run.key) {
+            Some(h) => h.pid() != run.pid,
+            None => {
+                let ends = self.ended.get(&run.key);
+                ends.is_some_and(|e| e.iter().any(|r| r.pid == run.pid))
+            }
+        }
     }
 
     /// Whether the process `pid` runs without a task window.
@@ -472,6 +516,35 @@ mod tests {
         assert_eq!(p.exit_of("a.b", 9).unwrap().start_seq, 2);
         assert_eq!(p.exit_of("a.b", 1).unwrap().start_seq, 1);
         assert!(p.exit_of("c.d", 1).is_none());
+    }
+
+    #[test]
+    fn a_line_reaches_the_run_it_names() {
+        let mut p = Processes::<Fake>::default();
+        let (main, side) = (
+            |pid| Run::new("a.b", "a.b", pid),
+            |pid| Run::new("a.b", "a.b:c", pid),
+        );
+        // Nothing is known of a run whose start is not finished here.
+        assert!(!p.is_over(&main(1)) && p.host_of_run(&main(1)).is_none());
+        let old = host("a.b", "a.b", 1, 1);
+        p.add(old.clone(), false);
+        p.add(host("a.b", "a.b:c", 2, 2), true);
+        assert_eq!(p.host_of_run(&main(1)).unwrap().pid, 1);
+        assert_eq!(p.host_of_run(&side(2)).unwrap().pid, 2);
+        assert!(!p.is_over(&main(1)) && !p.is_over(&side(2)));
+        // One process is not reached by the name of the other, nor by the
+        // name of another package's.
+        assert!(p.host_of_run(&side(1)).is_none() && p.is_over(&side(1)));
+        assert!(p.host_of_run(&Run::new("c.d", "a.b", 1)).is_none());
+        // It ended, and then another run took its place.
+        p.remove(&old);
+        p.record(end(&old));
+        assert!(p.is_over(&main(1)) && !p.is_over(&main(3)) && !p.is_over(&side(2)));
+        p.add(host("a.b", "a.b", 3, 3), false);
+        assert!(p.is_over(&main(1)) && p.host_of_run(&main(1)).is_none());
+        assert_eq!(p.host_of_run(&main(3)).unwrap().pid, 3);
+        assert_eq!(main(3).words(), "a.b a.b 3");
     }
 
     #[test]

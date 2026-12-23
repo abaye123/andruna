@@ -40,6 +40,14 @@ public final class SecureWindowsTest {
         s.remove("c.d", other);
         check(lines, "secure c.d 0");
 
+        // A process that ended is told of again only as a new one, and what is
+        // left of its windows says nothing any more.
+        s.set("g.h g.h 7", activity, true);
+        s.ended("g.h g.h 7");
+        s.remove("g.h g.h 7", activity);
+        s.set("g.h g.h 8", other, false);
+        check(lines, "secure g.h g.h 7 1", "secure g.h g.h 8 0");
+
         // A window of no known package, and one never added.
         s.set(null, activity, true);
         s.remove(null, activity);

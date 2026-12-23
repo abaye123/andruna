@@ -148,7 +148,7 @@ fn cause(r: &ExitReport) -> (i32, &'static str, &str) {
     }
 }
 
-/// `process-exit <package> <pid> <seq> <code> <cause> <text|->`.
+/// `process-exit <package> <process> <pid> <seq> <code> <cause> <text|->`.
 pub fn process_exit_line(r: &ExitReport) -> String {
     let (code, cause, text) = cause(r);
     let mut text: String = text
@@ -168,8 +168,8 @@ pub fn process_exit_line(r: &ExitReport) -> String {
         t => t,
     };
     format!(
-        "process-exit {} {} {} {code} {cause} {text}\n",
-        r.key.package, r.pid, r.start_seq
+        "process-exit {} {} {} {} {code} {cause} {text}\n",
+        r.key.package, r.key.process, r.pid, r.start_seq
     )
 }
 
@@ -203,7 +203,7 @@ mod tests {
 
     fn line(r: &ExitReport) -> String {
         let l = process_exit_line(r);
-        l.strip_prefix("process-exit a.b 42 7 ")
+        l.strip_prefix("process-exit a.b a.b 42 7 ")
             .and_then(|l| l.strip_suffix('\n'))
             .unwrap_or_else(|| panic!("{l:?}"))
             .to_string()

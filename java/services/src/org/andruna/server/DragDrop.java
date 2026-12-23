@@ -43,9 +43,9 @@ final class DragDrop {
     /** How long a window has to answer a drop (DragDropController). */
     private static final long DROP_TIMEOUT_MS = 5000;
 
-    /** The shown windows of a package, top first, relative to its task window. */
+    /** The shown windows of a process, top first, relative to its task window. */
     interface Windows {
-        List<DragTargets.Window<IBinder>> shown(String packageName);
+        List<DragTargets.Window<IBinder>> shown(ProcessKey process);
     }
 
     private final Packages mPackages;
@@ -201,12 +201,12 @@ final class DragDrop {
             }
             switch (m.action) {
                 case BrokerCodec.DRAG_ENTER, BrokerCodec.DRAG_MOVE ->
-                        d.targets.at(mWindows.shown(m.name), m.x, m.y);
+                        d.targets.at(mWindows.shown(mPackages.mainProcess(m.name)), m.x, m.y);
                 case BrokerCodec.DRAG_LEAVE -> d.targets.leave();
                 case BrokerCodec.DRAG_DROP -> {
                     d.data = ClipboardService.fromBroker(m.clip, true);
                     d.description = d.data.getDescription();
-                    if (d.targets.drop(mWindows.shown(m.name), m.x, m.y)) {
+                    if (d.targets.drop(mWindows.shown(mPackages.mainProcess(m.name)), m.x, m.y)) {
                         Drag dropped = d;
                         mWork.schedule(() -> timeout(dropped), DROP_TIMEOUT_MS,
                                 TimeUnit.MILLISECONDS);

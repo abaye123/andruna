@@ -259,6 +259,14 @@ impl HostProcess {
         self.start
     }
 
+    /// This run, as the control channel names it.
+    pub fn run(&self) -> crate::processes::Run {
+        crate::processes::Run {
+            key: self.key.clone(),
+            pid: self.pid,
+        }
+    }
+
     /// Its launch, as in [`ExitReport::start_seq`].
     pub fn start_seq(&self) -> u64 {
         self.start_seq

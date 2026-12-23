@@ -114,7 +114,7 @@ public final class SlowDiskTest {
         String lines = "installer-source " + APP + " default\n"
                 + "fill " + APP + "\n"
                 + "installer-source " + APP + " on\n"
-                + "process-exit " + APP + " 42 1 0 exit -\n"
+                + "process-exit " + APP + " " + APP + " 42 1 0 exit -\n"
                 + "package-reset " + GONE + " removed\n"
                 + "open-link secret\n"
                 + "launch 3 " + APP + "\n";
@@ -136,7 +136,7 @@ public final class SlowDiskTest {
                             s.fill(w[1]);
                             return true;
                         case "process-exit":
-                            s.exits.exited(w[1], 42, 1, 0, w[5], null, UID);
+                            s.exits.exited(ProcessRun.parse(w, 1), 1, 0, w[6], null, UID);
                             return true;
                         case "package-reset":
                             s.forget(w[1]);

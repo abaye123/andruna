@@ -12,7 +12,7 @@
 //! needs):
 //!
 //! ```text
-//! andruna-system 2                                    first line, protocol version
+//! andruna-system 3                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <n> <network>...        (the networks apps have, crate::network::line)
 //! network-others <n> <network>... (the PC's other ones, ADR 0250)
@@ -28,19 +28,20 @@
 //! package-signers <name> <sha256,...|->               a package's signing certificate digests
 //! package-links <name> <on|off> <installed, ms> <host,...|->
 //!                                                     the hosts whose sites confirmed the package (ADR 0249)
-//! launch <seq> <package> <uid> <activity|->           before the app's process starts
+//! launch <seq> <package> <process> <uid> <activity|-> [background]
+//!                                                     before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
-//! window <package> <pid> <surface> <left> <top> <width> <height> <density>
+//! window <run> <surface> <left> <top> <width> <height> <density>
 //!                                                     the app's task window: its surface and frame
-//! window-closed <package> <pid>                       the task window is gone
+//! window-closed <run>                                 the task window is gone
 //! input-channel <token> <handle|->                    the answer to an input-channel request
 //! surface <token> <surface|->                         the answer to a surface request (ADR 0108)
 //! child-input <token> <id> <handle> | <token> -       the answer to a child-input request (ADR 0108)
-//! task-display <package> <width> <height> <dpi> <Hz>  the monitor of the package's task window
-//! task-config <package> <changes> <configuration...>  its window's configuration (ADR 0088)
-//! window-state <package> <task> <focused|visible|minimized>
+//! task-display <run> <width> <height> <dpi> <Hz>      the monitor of the task window
+//! task-config <run> <changes> <configuration...>      its window's configuration (ADR 0088)
+//! window-state <run> <task> <focused|visible|minimized>
 //!                                                     how Windows shows the task window (ADR 0187)
-//! close-request <package> <task>                      the user closed the task window (ADR 0187)
+//! close-request <run> <task>                          the user closed the task window (ADR 0187)
 //! start-activity <package> <activity|-> user          the user opened the running package (its start
 //!                                                     screen, or that activity; ADR 0187)
 //! notification-click <package> <id> <tag hex|->       the user clicked that notification (ADR 0187)
@@ -48,14 +49,19 @@
 //! shortcut-open <package> <id hex>               the user chose that shortcut of the app (ADR 0251)
 //!                                                     the user pressed that button of it, with the
 //!                                                     text they typed (ADR 0207)
-//! process-exit <package> <pid> <seq> <code> <cause> <text|->
+//! process-exit <run> <seq> <code> <cause> <text|->
 //!                                                     an app process ended, and why (ADR 0187)
-//! window-opened <package> <pid> <activity|->          a running process got its window: launch
+//! window-opened <run> <activity|->                    a running process got its window: launch
 //!                                                     the activity there (ADR 0187)
-//! start-failed <package> <reason...>                  a `start-process` or `start` was refused
+//! start-failed <package> <process> <reason...>        a `start-process` or `start` was refused
 //!                                                     (ADR 0187)
 //! open-link <seq> <package,...> <uri>                 a link from Windows for one of these packages (ADR 0199)
 //! ```
+//!
+//! `<run>` is one run of an app process: `<package> <process> <pid>`, the
+//! package, the resolved name of the process in its manifest and its process
+//! id ([`Run`], ADR 0262). The id is 0 in the lines of a task window whose
+//! process is not there yet. Lines without it are about the package.
 //!
 //! The `window` lines (ADR 0085) are sent when the app's process got its
 //! task window's main surface and again after each configuration change of
@@ -74,7 +80,7 @@
 //! screenHeightDp smallestScreenWidthDp orientation screenLayout uiMode
 //! touchscreen keyboard keyboardHidden hardKeyboardHidden navigation
 //! navigationHidden fontScale bounds appBounds maxBounds windowingMode`,
-//! rectangles as `left,top,right,bottom` in pixels; `task-config <package>
+//! rectangles as `left,top,right,bottom` in pixels; `task-config <run>
 //! none` when the package has no task window.
 //!
 //! The system server answers with lines on its standard output that start
@@ -82,53 +88,57 @@
 //!
 //! ```text
 //! @andruna ready                                      services registered
-//! @andruna attached <package> <pid> <seq>             attachApplication matched a launch
-//! @andruna created <package> <pid> <seq>              Application.onCreate returned (finishAttachApplication)
-//! @andruna resumed <package> <component> <pid>        the activity reported it resumed
-//! @andruna failed <package> <reason...>               a launch could not be done
+//! @andruna attached <run> <seq>                       attachApplication matched a launch
+//! @andruna created <run> <seq>                        Application.onCreate returned (finishAttachApplication)
+//! @andruna resumed <run> <component>                  the activity reported it resumed
+//! @andruna failed <package> <process> <seq> <reason...>
+//!                                                     the launch `seq` could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
-//! @andruna drawn <package>                            a window of the package finished drawing
-//! @andruna secure <package> <0|1>                     whether a window of the package has FLAG_SECURE
+//! @andruna drawn <run>                                a window of the process finished drawing
+//! @andruna secure <run> <0|1>                         whether a window of the process has FLAG_SECURE
 //!                                                     (ADR 0261): with its first window, then changes
 //! @andruna awake <none|system|display>              the strongest wake lock apps hold (ADR 0123)
 //! @andruna alarms <ms|-> <ms|->                       when the first alarms that start Andruna are due
 //!                                                     (ADR 0234)
-//! @andruna input-channel <token> <package>            the package's window wants its InputChannel
-//! @andruna activity <package> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
+//! @andruna input-channel <token> <run>                the process's window wants its InputChannel
+//! @andruna activity <run> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
 //!                                                     the launched activity's window attributes
-//! @andruna configured <package> <component> <relaunch|configuration-changed> <changes hex>
+//! @andruna configured <run> <component> <relaunch|configuration-changed> <changes hex>
 //!                                                     a window configuration reached an activity
 //! @andruna broker connected | failed <reason...>      the broker channel was opened (or not)
-//! @andruna surface <token> <package> <z> <opaque|translucent> <left> <top> <width> <height>
+//! @andruna surface <token> <run> <z> <opaque|translucent> <left> <top> <width> <height>
 //!                                                     a surface for another window of the package
-//! @andruna surface-layout <package> <surface> <left> <top> <width> <height>
+//! @andruna surface-layout <run> <surface> <left> <top> <width> <height>
 //!                                                     that window's new frame
-//! @andruna surface-remove <package> <surface>         that window is gone or hidden
-//! @andruna surface-dim <package> <surface> <per mille>
+//! @andruna surface-remove <run> <surface>             that window is gone or hidden
+//! @andruna surface-dim <run> <surface> <per mille>
 //!                                                     that window dims what is below it
 //!                                                     (FLAG_DIM_BEHIND, dimAmount x 1000; 0: no dim)
-//! @andruna child-input <token> <package>              an InputChannel for another window of the package
-//! @andruna child-input-bind <package> <id> <surface> <left> <top> <width> <height> <flags hex>
+//! @andruna child-input <token> <run>                  an InputChannel for another window of the package
+//! @andruna child-input-bind <run> <id> <surface> <left> <top> <width> <height> <flags hex>
 //!                                                     that window's frame, surface and input flags
-//! @andruna child-input-remove <package> <id>          that window is gone
-//! @andruna start <package> <activity>                 an activity was started in a package without a
+//! @andruna child-input-remove <run> <id>              that window is gone
+//! @andruna start <package> <process> <activity>       an activity was started in a package without a
 //!                                                     window: start its process (ADR 0104, ADR 0187)
-//! @andruna kill-process <package> <pid> <idle|memory|package-changed>
+//! @andruna start-process <package> <process> <broadcast|service|job|provider>
+//!                                                     background work needs that process, which
+//!                                                     does not run: start it without a window
+//! @andruna kill-process <run> <idle|memory|package-changed>
 //!                                                     end that process (ADR 0187): nobody needs it,
 //!                                                     the PC is short of memory, or its enabled
 //!                                                     state changed
-//! @andruna process-state <package> <pid> <used|cached> <state>
+//! @andruna process-state <run> <used|cached> <state>
 //!                                                     how important the process is now: cached when
 //!                                                     nobody needs it, with Android's PROCESS_STATE_*
-//! @andruna while-in-use <package> <pid> <uses|->      what the process may use now of `location`,
+//! @andruna while-in-use <run> <uses|->      what the process may use now of `location`,
 //!                                                     `camera` and `microphone`, joined by commas
 //!                                                     (ADR 0248)
-//! @andruna focus <package> <task>                     an activity was started in a package whose window
+//! @andruna focus <run> <task>                         an activity was started in a package whose window
 //!                                                     is open: bring it forward (ADR 0187)
-//! @andruna task-to-back <package> <task>              minimize the package's task window (ADR 0187)
-//! @andruna task-empty <package> <task> <pid>          the process has no activity left: close its
+//! @andruna task-to-back <run> <task>                  minimize the package's task window (ADR 0187)
+//! @andruna task-empty <run> <task>                    the process has no activity left: close its
 //!                                                     window, keep the process (ADR 0187)
-//! @andruna caption <package> <RRGGBB|->               the title bar color of the package's resumed
+//! @andruna caption <run> <RRGGBB|->                   the title bar color of the process's resumed
 //!                                                     activity, or none (ADR 0166)
 //! @andruna link <seq> delivered <package> | start <package> <activity> | choose <package,...> | none
 //!                                                     what became of an open-link (ADR 0199)
@@ -187,6 +197,11 @@
 //! server opens it as `/dev/andruna-handle/<handle>` (ADR 0089) and returns
 //! it from `addToDisplay` through Binder.
 //!
+//! A line about a run that is over does nothing (it was on its way when the
+//! process ended), also when the process runs again meanwhile. Every package
+//! has its main process only so far: a `start-process` or `start` for
+//! another one is answered with `start-failed`.
+//!
 //! sysd answers `activity` with the task window's `task-config` once the
 //! compositor applied the attributes (a non-resizable activity's fixed
 //! size), so the activity is launched with its window's configuration.
@@ -201,6 +216,7 @@ use std::time::{Duration, Instant};
 use andruna_compositor::config::{ActivitySpec, RequestedOrientation, WindowLayout};
 
 use crate::apps::in_use::Uses;
+use crate::processes::{ProcessKey, Run};
 use crate::wm::{TaskChange, TaskDisplay};
 
 /// The system server's package name (the framework's own, as on Android).
@@ -212,7 +228,7 @@ pub const SYSTEM_UID: u32 = crate::binder::AID_SYSTEM;
 /// The `<task>` of the task lines: a package has one task window.
 const ONLY_TASK: &str = "1";
 /// Version of the control protocol.
-pub const CONTROL_VERSION: u32 = 2;
+pub const CONTROL_VERSION: u32 = 3;
 /// Prefix of the system server's replies.
 pub const REPLY_PREFIX: &str = "@andruna ";
 /// How long the system server may take from `Running` to `ready`.
@@ -223,24 +239,23 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(120);
 pub enum Reply {
     Ready,
     Attached {
-        package: String,
-        pid: u32,
+        run: Run,
         seq: u64,
     },
     /// The app's `finishAttachApplication`, which ActivityThread calls
     /// after `Application.onCreate` returned.
     Created {
-        package: String,
-        pid: u32,
+        run: Run,
         seq: u64,
     },
     Resumed {
-        package: String,
+        run: Run,
         component: String,
-        pid: u32,
     },
+    /// The launch `seq` of the process was refused.
     Failed {
-        package: String,
+        key: ProcessKey,
+        seq: u64,
         reason: String,
     },
     Missing {
@@ -249,7 +264,7 @@ pub enum Reply {
         calls: u64,
     },
     Drawn {
-        package: String,
+        run: Run,
     },
     /// The strongest wake lock apps hold (ADR 0123).
     Awake(crate::power::Wake),
@@ -259,14 +274,14 @@ pub enum Reply {
     Window(Request),
     InputChannel {
         token: u64,
-        package: String,
+        run: Run,
     },
     Activity {
-        package: String,
+        run: Run,
         spec: ActivitySpec,
     },
     Configured {
-        package: String,
+        run: Run,
         component: String,
         relaunch: bool,
         changes: u32,
@@ -302,38 +317,34 @@ pub enum Reply {
         count: u32,
         data: Option<Vec<u8>>,
     },
-    /// A pending intent starts `activity` (a full class name) of `package`,
-    /// whose process is not running (ADR 0104).
+    /// A pending intent starts `activity` (a full class name) in the process
+    /// `key`, which is not running (ADR 0104).
     Start {
-        package: String,
+        key: ProcessKey,
         activity: String,
     },
     /// Background work (`reason`: a broadcast to a manifest receiver, a
-    /// service, a job) needs `package`'s process, which is not running:
-    /// `start-process <package> <reason>`. The process starts without a
-    /// task window.
+    /// service, a job) needs the process `key`, which is not running:
+    /// `start-process <package> <process> <reason>`. The process starts
+    /// without a task window.
     StartProcess {
-        package: String,
+        key: ProcessKey,
         reason: String,
     },
-    /// End a process ([`KILL_REASONS`]): `kill-process <package> <pid>
-    /// <reason>`.
+    /// End a process ([`KILL_REASONS`]): `kill-process <run> <reason>`.
     KillProcess {
-        package: String,
-        pid: u32,
+        run: Run,
         reason: String,
     },
-    /// `process-state <package> <pid> <used|cached> <state>`.
+    /// `process-state <run> <used|cached> <state>`.
     ProcessState {
-        package: String,
-        pid: u32,
+        run: Run,
         cached: bool,
         state: i32,
     },
-    /// `while-in-use <package> <pid> <uses>` (ADR 0248).
+    /// `while-in-use <run> <uses>` (ADR 0248).
     WhileInUse {
-        package: String,
-        pid: u32,
+        run: Run,
         uses: Uses,
     },
     /// What a package's media session shows in Windows' media controls
@@ -427,15 +438,15 @@ pub enum Request {
     /// The services' files are without `package` after one `package-reset`
     /// (ADR 0204).
     PackageKept { package: String },
-    /// The task window's `InputChannel` for `package`, answered with
+    /// The task window's `InputChannel` of `run`, answered with
     /// [`SystemServer::input_channel_reply`].
-    InputChannel { token: u64, package: String },
-    /// A surface for another window of `package` (ADR 0108), answered with
+    InputChannel { token: u64, run: Run },
+    /// A surface for another window of `run` (ADR 0108), answered with
     /// [`SystemServer::surface_reply`]: `z` above the main surface, `rect`
     /// relative to the task window's frame.
     Surface {
         token: u64,
-        package: String,
+        run: Run,
         z: i32,
         /// The window's content has alpha to show (PixelFormat with alpha).
         translucent: bool,
@@ -443,57 +454,83 @@ pub enum Request {
     },
     /// Moves or resizes such a surface.
     SurfaceLayout {
-        package: String,
+        run: Run,
         surface: u64,
         rect: andruna_compositor::geom::Rect,
     },
     /// Removes such a surface.
-    SurfaceRemove { package: String, surface: u64 },
+    SurfaceRemove { run: Run, surface: u64 },
     /// Such a surface's window dims what is below it (`FLAG_DIM_BEHIND`),
     /// by `per_mille` / 1000 (`dimAmount`); 0: it does not.
     SurfaceDim {
-        package: String,
+        run: Run,
         surface: u64,
         per_mille: u16,
     },
-    /// An InputChannel for another window of `package` (ADR 0108),
+    /// An InputChannel for another window of `run` (ADR 0108),
     /// answered with [`SystemServer::child_input_reply`].
-    ChildInput { token: u64, package: String },
+    ChildInput { token: u64, run: Run },
     /// Places such a channel: the window's frame relative to the task
     /// window, its surface and its flags.
     ChildInputBind {
-        package: String,
+        run: Run,
         id: u64,
         surface: u64,
         rect: andruna_compositor::geom::Rect,
         flags: andruna_compositor::child_input::ChildFlags,
     },
     /// Removes such a channel.
-    ChildInputRemove { package: String, id: u64 },
+    ChildInputRemove { run: Run, id: u64 },
     /// Takes such a channel out of input while its window is hidden.
-    ChildInputHide { package: String, id: u64 },
+    ChildInputHide { run: Run, id: u64 },
     /// The PAC answer for `url` (ADR 0148), answered with
     /// [`SystemServer::proxy_reply`].
     ProxyResolve { token: u64, url: String },
     /// The PC's traffic counters (ADR 0155), answered with
     /// [`SystemServer::netstats_reply`].
     NetStats { token: u64 },
-    /// The title bar color of `package`'s resumed activity, 0xRRGGBB, or
+    /// The title bar color of `run`'s resumed activity, 0xRRGGBB, or
     /// none (ADR 0166); the system server coalesces these.
-    Caption { package: String, color: Option<u32> },
-    /// Whether a window of `package` has `FLAG_SECURE` (ADR 0261).
-    Secure { package: String, secure: bool },
-    /// An activity was started in `package`, whose window is open: it comes
+    Caption { run: Run, color: Option<u32> },
+    /// Whether a window of `run` has `FLAG_SECURE` (ADR 0261).
+    Secure { run: Run, secure: bool },
+    /// An activity was started in `run`, whose window is open: it comes
     /// forward (ADR 0187).
-    Focus { package: String },
-    /// `package`'s task moves to the back: its window is minimized (ADR 0187).
-    TaskToBack { package: String },
-    /// Process `pid` of `package` has no activity left: its window closes
+    Focus { run: Run },
+    /// `run`'s task moves to the back: its window is minimized (ADR 0187).
+    TaskToBack { run: Run },
+    /// `run` has no activity left: its window closes
     /// and the process goes on without one (ADR 0187).
-    TaskEmpty { package: String, pid: u32 },
+    TaskEmpty { run: Run },
     /// `components-changed <package>`: an app changed the enabled state of
     /// its components or package (the links it takes may differ, ADR 0199).
     ComponentsChanged { package: String },
+}
+
+impl Request {
+    /// The run of an app process that a request about its window names.
+    pub fn run(&self) -> Option<&Run> {
+        match self {
+            Request::InputChannel { run, .. }
+            | Request::Surface { run, .. }
+            | Request::SurfaceLayout { run, .. }
+            | Request::SurfaceRemove { run, .. }
+            | Request::SurfaceDim { run, .. }
+            | Request::ChildInput { run, .. }
+            | Request::ChildInputBind { run, .. }
+            | Request::ChildInputRemove { run, .. }
+            | Request::ChildInputHide { run, .. }
+            | Request::Caption { run, .. }
+            | Request::Secure { run, .. }
+            | Request::Focus { run }
+            | Request::TaskToBack { run }
+            | Request::TaskEmpty { run } => Some(run),
+            Request::PackageKept { .. }
+            | Request::ProxyResolve { .. }
+            | Request::NetStats { .. }
+            | Request::ComponentsChanged { .. } => None,
+        }
+    }
 }
 
 /// Handles [`Request`]s; called on the system server's output thread, so
@@ -602,6 +639,24 @@ fn media_text(w: &str) -> Option<String> {
     String::from_utf8(unbase64(w)?).ok()
 }
 
+/// `<package> <process>`: a name that is not one of the package's processes
+/// is refused with its line. The system's own process is named by the
+/// `failed` of a process no launch was for.
+fn parse_key<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<ProcessKey> {
+    let (package, process) = (w.next()?, w.next()?);
+    let known = (package, process) == (SYSTEM_PACKAGE, SYSTEM_PROCESS)
+        || (andruna_ipc::is_valid_package_name(package)
+            && andruna_pkg::process::is_valid_process_name(package, process));
+    known.then(|| ProcessKey::new(package, process))
+}
+
+/// `<package> <process> <pid>` of an app process.
+fn parse_run<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<Run> {
+    let key = parse_key(w).filter(|k| k.package != SYSTEM_PACKAGE)?;
+    let pid = w.next()?.parse().ok().filter(|pid| *pid != 0)?;
+    Some(Run { key, pid })
+}
+
 pub fn parse_reply(line: &str) -> Option<Reply> {
     let rest = line.strip_prefix(REPLY_PREFIX)?;
     let mut w = rest.split(' ');
@@ -609,24 +664,22 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
     let r = match kind {
         "ready" => Reply::Ready,
         "attached" => Reply::Attached {
-            package: w.next()?.to_string(),
-            pid: w.next()?.parse().ok()?,
+            run: parse_run(&mut w)?,
             seq: w.next()?.parse().ok()?,
         },
         "created" => Reply::Created {
-            package: w.next()?.to_string(),
-            pid: w.next()?.parse().ok()?,
+            run: parse_run(&mut w)?,
             seq: w.next()?.parse().ok()?,
         },
         "resumed" => Reply::Resumed {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
             component: w.next()?.to_string(),
-            pid: w.next()?.parse().ok()?,
         },
         "failed" => {
-            let package = w.next()?.to_string();
+            let key = parse_key(&mut w)?;
+            let seq = w.next()?.parse().ok()?;
             let reason = w.collect::<Vec<_>>().join(" ");
-            return Some(Reply::Failed { package, reason });
+            return Some(Reply::Failed { key, seq, reason });
         }
         "broker" => {
             return match w.next()? {
@@ -641,7 +694,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             calls: w.next()?.parse().ok()?,
         },
         "drawn" => Reply::Drawn {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
         },
         "alarms" => {
             let rest: Vec<&str> = w.collect();
@@ -658,7 +711,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         }),
         "surface" => {
             let token = w.next()?.parse().ok()?;
-            let package = w.next()?.to_string();
+            let run = parse_run(&mut w)?;
             let z: i32 = w.next()?.parse().ok()?;
             let translucent = match w.next()? {
                 "opaque" => false,
@@ -669,7 +722,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             (z > 0).then_some(())?;
             Reply::Window(Request::Surface {
                 token,
-                package,
+                run,
                 z,
                 translucent,
                 rect,
@@ -683,21 +736,21 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             url: w.next()?.to_string(),
         }),
         "surface-layout" => Reply::Window(Request::SurfaceLayout {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
             surface: w.next()?.parse().ok()?,
             rect: parse_frame(&mut w)?,
         }),
         "caption" => {
-            let package = w.next()?.to_string();
+            let run = parse_run(&mut w)?;
             let color = match w.next()? {
                 "-" => None,
                 c if c.len() == 6 => Some(u32::from_str_radix(c, 16).ok()?),
                 _ => return None,
             };
-            Reply::Window(Request::Caption { package, color })
+            Reply::Window(Request::Caption { run, color })
         }
         "secure" => Reply::Window(Request::Secure {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
             secure: match w.next()? {
                 "0" => false,
                 "1" => true,
@@ -705,26 +758,26 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             },
         }),
         "surface-dim" => Reply::Window(Request::SurfaceDim {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
             surface: w.next()?.parse().ok()?,
             per_mille: w.next()?.parse().ok().filter(|v| *v <= 1000)?,
         }),
         "surface-remove" => Reply::Window(Request::SurfaceRemove {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
             surface: w.next()?.parse().ok()?,
         }),
         "child-input" => Reply::Window(Request::ChildInput {
             token: w.next()?.parse().ok()?,
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
         }),
         "child-input-bind" => {
-            let package = w.next()?.to_string();
+            let run = parse_run(&mut w)?;
             let id = w.next()?.parse().ok()?;
             let surface = w.next()?.parse().ok()?;
             let rect = parse_frame(&mut w)?;
             let bits = u32::from_str_radix(w.next()?, 16).ok()?;
             Reply::Window(Request::ChildInputBind {
-                package,
+                run,
                 id,
                 surface,
                 rect,
@@ -736,11 +789,11 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             })
         }
         "child-input-remove" => Reply::Window(Request::ChildInputRemove {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
             id: w.next()?.parse().ok()?,
         }),
         "child-input-hide" => Reply::Window(Request::ChildInputHide {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
             id: w.next()?.parse().ok()?,
         }),
         "views" => {
@@ -761,10 +814,10 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         }
         "input-channel" => Reply::InputChannel {
             token: w.next()?.parse().ok()?,
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
         },
         "activity" => Reply::Activity {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
             spec: parse_activity(&mut w)?,
         },
         "notify" => Reply::Notify(Box::new(crate::notifications::parse_posted(&mut w)?)),
@@ -842,16 +895,13 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             }
         }
         "start" => {
-            let package = w.next()?;
+            let key = parse_key(&mut w)?;
             let activity = w.next()?;
-            if !andruna_ipc::is_valid_package_name(package)
-                || !andruna_ipc::is_valid_activity_name(activity)
-                || w.next().is_some()
-            {
+            if !andruna_ipc::is_valid_activity_name(activity) || w.next().is_some() {
                 return None;
             }
             Reply::Start {
-                package: package.to_string(),
+                key,
                 activity: activity.to_string(),
             }
         }
@@ -863,79 +913,47 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             package: w.next()?.to_string(),
         }),
         "start-process" => {
-            let package = w.next()?;
-            let reason = w.next()?;
-            if !andruna_ipc::is_valid_package_name(package) || !BACKGROUND_REASONS.contains(&reason)
-            {
-                return None;
-            }
+            let key = parse_key(&mut w)?;
+            let reason = w.next().filter(|r| BACKGROUND_REASONS.contains(r))?;
             Reply::StartProcess {
-                package: package.to_string(),
+                key,
                 reason: reason.to_string(),
             }
         }
         "focus" | "task-to-back" | "task-empty" => {
-            let package = w.next()?;
-            if !andruna_ipc::is_valid_package_name(package) || w.next()? != ONLY_TASK {
+            let run = parse_run(&mut w)?;
+            if w.next()? != ONLY_TASK {
                 return None;
             }
-            let package = package.to_string();
             Reply::Window(match kind {
-                "task-empty" => Request::TaskEmpty {
-                    package,
-                    pid: w.next()?.parse().ok()?,
-                },
-                "focus" => Request::Focus { package },
-                _ => Request::TaskToBack { package },
+                "task-empty" => Request::TaskEmpty { run },
+                "focus" => Request::Focus { run },
+                _ => Request::TaskToBack { run },
             })
         }
         "kill-process" => {
-            let package = w.next()?;
-            let pid = w.next()?.parse().ok()?;
-            let reason = w.next()?;
-            if !andruna_ipc::is_valid_package_name(package) || !KILL_REASONS.contains(&reason) {
-                return None;
-            }
+            let run = parse_run(&mut w)?;
+            let reason = w.next().filter(|r| KILL_REASONS.contains(r))?;
             Reply::KillProcess {
-                package: package.to_string(),
-                pid,
+                run,
                 reason: reason.to_string(),
             }
         }
-        "while-in-use" => {
-            let package = w.next()?;
-            let pid = w.next()?.parse().ok()?;
-            let uses = Uses::parse(w.next()?)?;
-            if !andruna_ipc::is_valid_package_name(package) {
-                return None;
-            }
-            Reply::WhileInUse {
-                package: package.to_string(),
-                pid,
-                uses,
-            }
-        }
-        "process-state" => {
-            let package = w.next()?;
-            let pid = w.next()?.parse().ok()?;
-            let cached = match w.next()? {
+        "while-in-use" => Reply::WhileInUse {
+            run: parse_run(&mut w)?,
+            uses: Uses::parse(w.next()?)?,
+        },
+        "process-state" => Reply::ProcessState {
+            run: parse_run(&mut w)?,
+            cached: match w.next()? {
                 "cached" => true,
                 "used" => false,
                 _ => return None,
-            };
-            let state = w.next()?.parse().ok()?;
-            if !andruna_ipc::is_valid_package_name(package) {
-                return None;
-            }
-            Reply::ProcessState {
-                package: package.to_string(),
-                pid,
-                cached,
-                state,
-            }
-        }
+            },
+            state: w.next()?.parse().ok()?,
+        },
         "configured" => Reply::Configured {
-            package: w.next()?.to_string(),
+            run: parse_run(&mut w)?,
             component: w.next()?.to_string(),
             relaunch: match w.next()? {
                 "relaunch" => true,
@@ -1086,24 +1104,27 @@ pub const KILL_REASONS: [&str; 3] = ["idle", "memory", "package-changed"];
 /// and no window.
 pub fn launch_line(
     seq: u64,
-    package: &str,
+    key: &ProcessKey,
     uid: u32,
     activity: Option<&str>,
     background: bool,
 ) -> String {
+    let (package, process) = (&key.package, &key.process);
     if background {
-        format!("launch {seq} {package} {uid} - background\n")
+        format!("launch {seq} {package} {process} {uid} - background\n")
     } else {
-        format!("launch {seq} {package} {uid} {}\n", activity.unwrap_or("-"))
+        let activity = activity.unwrap_or("-");
+        format!("launch {seq} {package} {process} {uid} {activity}\n")
     }
 }
 
-/// The control line saying that the running process `pid` of `package` has
-/// a task window now, for `activity` (`None`: the launcher activity). The
+/// The control line saying that the running process of `run` has a task
+/// window now, for `activity` (`None`: the launcher activity). The
 /// window's `window` line comes before it.
-pub fn window_opened_line(package: &str, pid: u32, activity: Option<&str>) -> String {
+pub fn window_opened_line(run: &Run, activity: Option<&str>) -> String {
     format!(
-        "window-opened {package} {pid} {}\n",
+        "window-opened {} {}\n",
+        run.words(),
         activity.unwrap_or("-")
     )
 }
@@ -1115,15 +1136,15 @@ pub fn memory_line(low: bool) -> String {
 }
 
 /// The control line answering a `start-process` or `start` that sysd
-/// refused: no process of `package` comes for it.
-pub fn start_failed_line(package: &str, reason: &str) -> String {
+/// refused: the process `key` does not come.
+pub fn start_failed_line(key: &ProcessKey, reason: &str) -> String {
     let words: Vec<&str> = reason.split_whitespace().collect();
     let reason = if words.is_empty() {
         "-".to_string()
     } else {
         words.join(" ")
     };
-    format!("start-failed {package} {reason}\n")
+    format!("start-failed {} {} {reason}\n", key.package, key.process)
 }
 
 /// The control line passing the broker channel: the value of the pipe end
@@ -1134,29 +1155,36 @@ pub fn broker_line(handle: u64) -> String {
 }
 
 /// The control line describing a package's task window.
-pub fn window_line(package: &str, pid: u32, w: &WindowInfo) -> String {
+pub fn window_line(run: &Run, w: &WindowInfo) -> String {
     format!(
-        "window {package} {pid} {} {} {} {} {} {}\n",
-        w.surface, w.left, w.top, w.width, w.height, w.density
+        "window {} {} {} {} {} {} {}\n",
+        run.words(),
+        w.surface,
+        w.left,
+        w.top,
+        w.width,
+        w.height,
+        w.density
     )
 }
 
 /// The control line saying a package's task window is gone.
-pub fn window_closed_line(package: &str, pid: u32) -> String {
-    format!("window-closed {package} {pid}\n")
+pub fn window_closed_line(run: &Run) -> String {
+    format!("window-closed {}\n", run.words())
 }
-
-/// The one task window of a package, in the lines that name it.
-const WINDOW_TASK: u32 = 1;
 
 /// The control line saying how Windows shows a package's task window.
-pub fn window_state_line(package: &str, state: crate::wm::TaskWindowState) -> String {
-    format!("window-state {package} {WINDOW_TASK} {}\n", state.word())
+pub fn window_state_line(run: &Run, state: crate::wm::TaskWindowState) -> String {
+    format!(
+        "window-state {} {ONLY_TASK} {}\n",
+        run.words(),
+        state.word()
+    )
 }
 
-/// The control line saying the user closed a package's task window.
-pub fn close_request_line(package: &str) -> String {
-    format!("close-request {package} {WINDOW_TASK}\n")
+/// The control line saying the user closed the task window of `run`.
+pub fn close_request_line(run: &Run) -> String {
+    format!("close-request {} {ONLY_TASK}\n", run.words())
 }
 
 /// The control line saying the user opened `package` while it runs: its
@@ -1269,10 +1297,14 @@ pub fn input_channel_line(token: u64, handle: Option<u64>) -> String {
 }
 
 /// The control line describing the monitor a package's task window is on.
-pub fn task_display_line(package: &str, d: &TaskDisplay) -> String {
+pub fn task_display_line(run: &Run, d: &TaskDisplay) -> String {
     format!(
-        "task-display {package} {} {} {} {:.2}\n",
-        d.width, d.height, d.dpi, d.refresh_hz
+        "task-display {} {} {} {} {:.2}\n",
+        run.words(),
+        d.width,
+        d.height,
+        d.dpi,
+        d.refresh_hz
     )
 }
 
@@ -1281,10 +1313,11 @@ fn rect(r: &andruna_compositor::geom::Rect) -> String {
 }
 
 /// The control line carrying a package's task window configuration.
-pub fn task_config_line(package: &str, layout: &WindowLayout, changes: u32) -> String {
+pub fn task_config_line(run: &Run, layout: &WindowLayout, changes: u32) -> String {
     let c = &layout.config;
     format!(
-        "task-config {package} {changes} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+        "task-config {} {changes} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+        run.words(),
         c.density_dpi,
         c.screen_width_dp,
         c.screen_height_dp,
@@ -1318,8 +1351,8 @@ pub enum ActivityApplied {
     NoWindow,
 }
 
-/// Applies an activity's window attributes to its package's task window.
-pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> ActivityApplied + Send + Sync>;
+/// Applies an activity's window attributes to its process's task window.
+pub type ActivityHandler = Box<dyn Fn(&Run, ActivitySpec) -> ActivityApplied + Send + Sync>;
 
 /// Receives the system server's notification events (ADR 0096): sysd
 /// publishes them to its event stream, which the manager shows.
@@ -1337,40 +1370,37 @@ pub type AlarmsHandler = Box<dyn Fn(crate::alarms::Next) + Send + Sync>;
 /// Without a text, the package's toast goes at once.
 pub type ToastHandler = Box<dyn Fn(&str, Option<String>, u32) + Send + Sync>;
 
-/// Starts an activity (package, full class name) for the system server: a
-/// pending intent of a package whose process is not running (ADR 0104).
-pub type StartHandler = Box<dyn Fn(&str, &str) + Send + Sync>;
+/// Starts an activity (its process, full class name) for the system server:
+/// a pending intent of a package whose process is not running (ADR 0104).
+pub type StartHandler = Box<dyn Fn(&ProcessKey, &str) + Send + Sync>;
 
 /// A process the system server wants started for background work
 /// (broadcasts, services, jobs), or ended ([`KILL_REASONS`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProcessRequest {
     Start {
-        package: String,
+        key: ProcessKey,
         reason: String,
     },
     Kill {
-        package: String,
-        pid: u32,
+        run: Run,
     },
     /// Nobody needs the process now (`cached`), or somebody does.
     State {
-        package: String,
-        pid: u32,
+        run: Run,
         cached: bool,
     },
     /// What the process may use now of the camera, the microphone and the
     /// location (ADR 0248).
     Uses {
-        package: String,
-        pid: u32,
+        run: Run,
         uses: Uses,
     },
     /// The launch `seq` was refused (`failed`). `attached`: its process
     /// serves the system server already and goes on; else it has nothing to
     /// do.
     Refused {
-        package: String,
+        key: ProcessKey,
         seq: u64,
         attached: bool,
         reason: String,
@@ -1407,17 +1437,17 @@ pub struct Resumed {
 struct State {
     ready: bool,
     closed: bool,
-    /// The sequence number of each package's last launch.
-    launched: HashMap<String, u64>,
-    /// The launch of each package's last process that attached.
-    attached: HashMap<String, u64>,
-    resumed: HashMap<String, Resumed>,
-    failed: HashMap<String, String>,
-    /// When a window of each package first finished drawing (since its
+    /// The sequence number of each process's last launch.
+    launched: HashMap<ProcessKey, u64>,
+    /// The launch of each process's last run that attached, and its id.
+    attached: HashMap<ProcessKey, (u64, u32)>,
+    resumed: HashMap<ProcessKey, Resumed>,
+    failed: HashMap<ProcessKey, String>,
+    /// When a window of each process first finished drawing (since its
     /// last launch).
-    drawn: HashMap<String, Instant>,
-    /// Configuration deliveries per package: (relaunch, changes).
-    configured: HashMap<String, Vec<(bool, u32)>>,
+    drawn: HashMap<ProcessKey, Instant>,
+    /// Configuration deliveries per process: (relaunch, changes).
+    configured: HashMap<ProcessKey, Vec<(bool, u32)>>,
     /// View dumps being received, by request: the parts so far.
     views: HashMap<u64, Vec<Option<Vec<u8>>>>,
     /// The last `package-reset` answer per package.
@@ -1426,6 +1456,28 @@ struct State {
     granted: HashMap<String, Vec<String>>,
     /// The links asked for: the answer, once it came.
     links: HashMap<u64, Option<crate::links::LinkAnswer>>,
+}
+
+impl State {
+    /// Whether `run` is the process of its last launch: what an earlier one
+    /// still says is not about that launch.
+    fn is_last(&self, run: &Run) -> bool {
+        let last = self.launched.get(&run.key).map(|seq| (*seq, run.pid));
+        let last = last.is_some_and(|l| self.attached.get(&run.key) == Some(&l));
+        if !last {
+            crate::info!("late_line", process = run.key, pid = run.pid);
+        }
+        last
+    }
+}
+
+/// What `package`'s process has in `m`: the main one's first, which has the
+/// package's activities.
+fn of_package<'a, V>(m: &'a HashMap<ProcessKey, V>, package: &str) -> Option<&'a V> {
+    m.iter()
+        .filter(|(k, _)| k.package == package)
+        .min_by_key(|(k, _)| (k.process.contains(':'), *k))
+        .map(|(_, v)| v)
 }
 
 /// At most this many bytes of control lines wait for the system server
@@ -1711,14 +1763,14 @@ impl SystemServer {
             }
             return;
         }
-        if let Reply::InputChannel { token, package } = r {
+        if let Reply::InputChannel { token, run } = r {
             let h = self
                 .requests
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             match h {
-                Some(h) => h(Request::InputChannel { token, package }),
+                Some(h) => h(Request::InputChannel { token, run }),
                 None => {
                     let _ = self.input_channel_reply(token, None);
                 }
@@ -1760,9 +1812,11 @@ impl SystemServer {
                     *a = Some(answer);
                 }
             }
-            Reply::Drawn { package } => {
-                if let std::collections::hash_map::Entry::Vacant(e) = s.drawn.entry(package) {
-                    crate::info!("window_drawn", package = e.key());
+            Reply::Drawn { run } => {
+                if s.is_last(&run)
+                    && let std::collections::hash_map::Entry::Vacant(e) = s.drawn.entry(run.key)
+                {
+                    crate::info!("window_drawn", package = e.key().package);
                     e.insert(Instant::now());
                 }
             }
@@ -1770,53 +1824,62 @@ impl SystemServer {
                 crate::info!("system_server_ready");
                 s.ready = true;
             }
-            Reply::Attached { package, pid, seq } => {
-                crate::info!("app_attached", package = package, pid = pid, seq = seq);
-                s.attached.insert(package, seq);
+            Reply::Attached { run, seq } => {
+                crate::info!(
+                    "app_attached",
+                    package = run.key.package,
+                    pid = run.pid,
+                    seq = seq
+                );
+                if s.launched.get(&run.key) == Some(&seq) {
+                    s.attached.insert(run.key, (seq, run.pid));
+                }
             }
-            Reply::Created { package, pid, seq } => {
+            Reply::Created { run, seq } => {
                 crate::info!(
                     "application_created",
-                    package = package,
-                    pid = pid,
+                    package = run.key.package,
+                    pid = run.pid,
                     seq = seq
                 );
             }
-            Reply::Resumed {
-                package,
-                component,
-                pid,
-            } => {
+            Reply::Resumed { run, component } => {
                 crate::info!(
                     "activity_resumed",
-                    package = package,
+                    package = run.key.package,
                     component = component,
-                    pid = pid
+                    pid = run.pid
                 );
-                s.failed.remove(&package);
-                s.resumed.insert(
-                    package,
-                    Resumed {
+                if s.is_last(&run) {
+                    s.failed.remove(&run.key);
+                    let resumed = Resumed {
                         component,
-                        pid,
+                        pid: run.pid,
                         at: Instant::now(),
-                    },
-                );
+                    };
+                    s.resumed.insert(run.key, resumed);
+                }
             }
-            Reply::Failed { package, reason } => {
-                crate::warn!("launch_failed", package = package, reason = reason);
-                // Not for a process no launch was for (`failed android`).
-                let refused = s.launched.get(&package).map(|seq| ProcessRequest::Refused {
-                    package: package.clone(),
-                    seq: *seq,
-                    attached: s.attached.get(&package) == Some(seq),
-                    reason: reason.clone(),
-                });
-                s.failed.insert(package, reason);
-                if let Some(r) = refused {
+            Reply::Failed { key, seq, reason } => {
+                crate::warn!(
+                    "launch_failed",
+                    package = key.package,
+                    seq = seq,
+                    reason = reason
+                );
+                // Not for a process no launch was for (`failed android`),
+                // and not for a launch that a newer one followed.
+                if s.launched.get(&key) == Some(&seq) {
+                    let attached = s.attached.get(&key).is_some_and(|a| a.0 == seq);
+                    s.failed.insert(key.clone(), reason.clone());
                     drop(s);
                     self.changed.notify_all();
-                    self.process_request(r);
+                    self.process_request(ProcessRequest::Refused {
+                        key,
+                        seq,
+                        attached,
+                        reason,
+                    });
                     return;
                 }
             }
@@ -1869,11 +1932,11 @@ impl SystemServer {
                 self.toast(&package, None, 0);
                 return;
             }
-            Reply::Start { package, activity } => {
+            Reply::Start { key, activity } => {
                 drop(s);
                 crate::info!(
                     "pending_intent_start",
-                    package = package,
+                    package = key.package,
                     activity = activity
                 );
                 if let Some(h) = self
@@ -1882,63 +1945,50 @@ impl SystemServer {
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
                 {
-                    h(&package, &activity);
+                    h(&key, &activity);
                 }
                 return;
             }
-            Reply::StartProcess { package, reason } => {
+            Reply::StartProcess { key, reason } => {
                 drop(s);
-                crate::info!("background_start", package = package, reason = reason);
-                self.process_request(ProcessRequest::Start { package, reason });
+                crate::info!("background_start", process = key, reason = reason);
+                self.process_request(ProcessRequest::Start { key, reason });
                 return;
             }
-            Reply::KillProcess {
-                package,
-                pid,
-                reason,
-            } => {
+            Reply::KillProcess { run, reason } => {
                 drop(s);
                 crate::info!(
                     "kill_process",
-                    package = package,
-                    pid = pid,
+                    package = run.key.package,
+                    pid = run.pid,
                     reason = reason
                 );
-                self.process_request(ProcessRequest::Kill { package, pid });
+                self.process_request(ProcessRequest::Kill { run });
                 return;
             }
-            Reply::ProcessState {
-                package,
-                pid,
-                cached,
-                state,
-            } => {
+            Reply::ProcessState { run, cached, state } => {
                 drop(s);
                 crate::info!(
                     "process_state",
-                    package = package,
-                    pid = pid,
+                    package = run.key.package,
+                    pid = run.pid,
                     cached = cached,
                     state = state
                 );
-                self.process_request(ProcessRequest::State {
-                    package,
-                    pid,
-                    cached,
-                });
+                self.process_request(ProcessRequest::State { run, cached });
                 return;
             }
-            Reply::WhileInUse { package, pid, uses } => {
+            Reply::WhileInUse { run, uses } => {
                 drop(s);
                 crate::info!(
                     "while_in_use",
-                    package = package,
-                    pid = pid,
+                    package = run.key.package,
+                    pid = run.pid,
                     location = uses.location,
                     camera = uses.camera,
                     microphone = uses.microphone
                 );
-                self.process_request(ProcessRequest::Uses { package, pid, uses });
+                self.process_request(ProcessRequest::Uses { run, uses });
                 return;
             }
             Reply::PackageReset { package, dropped } => {
@@ -1957,28 +2007,28 @@ impl SystemServer {
                 return;
             }
             Reply::Configured {
-                package,
+                run,
                 component,
                 relaunch,
                 changes,
             } => {
                 crate::info!(
                     "activity_configured",
-                    package = package,
+                    package = run.key.package,
                     component = component,
                     relaunch = relaunch,
                     changes = format!("{changes:#x}")
                 );
-                s.configured
-                    .entry(package)
-                    .or_default()
-                    .push((relaunch, changes));
+                if s.is_last(&run) {
+                    let seen = s.configured.entry(run.key).or_default();
+                    seen.push((relaunch, changes));
+                }
             }
-            Reply::Activity { package, spec } => {
+            Reply::Activity { run, spec } => {
                 drop(s);
                 crate::info!(
                     "activity_window",
-                    package = package,
+                    package = run.key.package,
                     resizeable = spec.resizeable,
                     target_sdk = spec.target_sdk
                 );
@@ -1987,14 +2037,14 @@ impl SystemServer {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
-                    .map_or(ActivityApplied::NoWindow, |h| h(&package, spec));
+                    .map_or(ActivityApplied::NoWindow, |h| h(&run, spec));
                 // Always answered, so the system server does not wait for
                 // a configuration that will not come; without a task window
                 // it launches with the display's configuration.
                 let line = match applied {
-                    ActivityApplied::Now(l) => task_config_line(&package, &l, 0),
+                    ActivityApplied::Now(l) => task_config_line(&run, &l, 0),
                     ActivityApplied::Later => return,
-                    ActivityApplied::NoWindow => format!("task-config {package} none\n"),
+                    ActivityApplied::NoWindow => format!("task-config {} none\n", run.words()),
                 };
                 let _ = self.send(&line);
                 return;
@@ -2009,42 +2059,40 @@ impl SystemServer {
         self.send(&crate::exits::process_exit_line(r))
     }
 
-    /// Tells the system server that the process of `package` it asked for
-    /// does not come.
-    pub fn start_failed(&self, package: &str, reason: &str) -> io::Result<()> {
-        self.send(&start_failed_line(package, reason))
+    /// Tells the system server that the process `key` it asked for does not
+    /// come.
+    pub fn start_failed(&self, key: &ProcessKey, reason: &str) -> io::Result<()> {
+        self.send(&start_failed_line(key, reason))
     }
 
     /// The app process of launch `seq` ended. If that launch still waits
     /// for its activity it fails with `reason` instead of waiting for a
     /// resume that cannot come. The end of an earlier process says nothing
     /// about a launch made since.
-    pub fn app_ended(&self, package: &str, seq: u64, reason: &str) {
+    pub fn app_ended(&self, key: &ProcessKey, seq: u64, reason: &str) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if s.launched.get(package) == Some(&seq)
-            && !s.resumed.contains_key(package)
-            && !s.failed.contains_key(package)
+        if s.launched.get(key) == Some(&seq)
+            && !s.resumed.contains_key(key)
+            && !s.failed.contains_key(key)
         {
-            s.failed.insert(
-                package.to_string(),
-                format!("the app's process ended: {reason}"),
-            );
+            let reason = format!("the app's process ended: {reason}");
+            s.failed.insert(key.clone(), reason);
         }
         drop(s);
         self.changed.notify_all();
     }
 
-    /// Waits until the process of `package`'s launch `seq` attached or
-    /// cannot any more, at most `limit`. Time the PC sleeps does not count.
-    pub fn wait_attached(&self, package: &str, seq: u64, limit: Duration) -> Attach {
+    /// Waits until the process of `key`'s launch `seq` attached or cannot
+    /// any more, at most `limit`. Time the PC sleeps does not count.
+    pub fn wait_attached(&self, key: &ProcessKey, seq: u64, limit: Duration) -> Attach {
         const SLICE: Duration = Duration::from_secs(1);
         let mut left = limit;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if s.attached.get(package) == Some(&seq) {
+            if s.attached.get(key).is_some_and(|a| a.0 == seq) {
                 return Attach::Attached;
             }
-            if s.launched.get(package) != Some(&seq) || s.failed.contains_key(package) {
+            if s.launched.get(key) != Some(&seq) || s.failed.contains_key(key) {
                 return Attach::Over;
             }
             if s.closed {
@@ -2181,20 +2229,20 @@ impl SystemServer {
     }
 
     /// Tells the system server about a change of a package's task window.
-    pub fn task_changed(&self, package: &str, change: &TaskChange) -> io::Result<()> {
+    pub fn task_changed(&self, run: &Run, change: &TaskChange) -> io::Result<()> {
         match change {
             TaskChange::Configuration { layout, changes } => {
-                self.send(&task_config_line(package, layout, *changes))
+                self.send(&task_config_line(run, layout, *changes))
             }
-            TaskChange::Display(d) => self.send(&task_display_line(package, d)),
-            TaskChange::State(s) => self.send(&window_state_line(package, *s)),
+            TaskChange::Display(d) => self.send(&task_display_line(run, d)),
+            TaskChange::State(s) => self.send(&window_state_line(run, *s)),
         }
     }
 
-    /// The user closed the package's task window: its activities are to be
+    /// The user closed the task window of `run`: its activities are to be
     /// destroyed; answered with `task-empty`.
-    pub fn close_request(&self, package: &str) -> io::Result<()> {
-        self.send(&close_request_line(package))
+    pub fn close_request(&self, run: &Run) -> io::Result<()> {
+        self.send(&close_request_line(run))
     }
 
     /// The user opened `package`, which runs: its start screen, or
@@ -2352,34 +2400,33 @@ impl SystemServer {
     pub fn launch(
         &self,
         seq: u64,
-        package: &str,
+        key: &ProcessKey,
         uid: u32,
         activity: Option<&str>,
         background: bool,
     ) -> io::Result<()> {
-        self.begin_launch(package, Some(seq));
-        self.send(&launch_line(seq, package, uid, activity, background))
+        self.begin_launch(key, Some(seq));
+        self.send(&launch_line(seq, key, uid, activity, background))
     }
 
-    /// What the last launch of `package` came to is of no use any more.
+    /// What the last launch of `key` came to is of no use any more.
     /// `seq` is the new process's launch; without one the process of the
     /// last launch goes on, and its end still fails what waits for it
     /// ([`Self::app_ended`]).
-    fn begin_launch(&self, package: &str, seq: Option<u64>) {
+    fn begin_launch(&self, key: &ProcessKey, seq: Option<u64>) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(seq) = seq {
-            s.launched.insert(package.to_string(), seq);
+            s.launched.insert(key.clone(), seq);
         }
-        s.resumed.remove(package);
-        s.failed.remove(package);
-        s.drawn.remove(package);
+        s.resumed.remove(key);
+        s.failed.remove(key);
+        s.drawn.remove(key);
     }
 
-    /// Has `activity` launched in the running process `pid` of `package`,
-    /// which has a window now ([`window_opened_line`]).
-    pub fn window_opened(&self, package: &str, pid: u32, activity: Option<&str>) -> io::Result<()> {
-        self.begin_launch(package, None);
-        self.send(&window_opened_line(package, pid, activity))
+    /// Has `activity` launched in the running process of `run`, which has a window now ([`window_opened_line`]).
+    pub fn window_opened(&self, run: &Run, activity: Option<&str>) -> io::Result<()> {
+        self.begin_launch(&run.key, None);
+        self.send(&window_opened_line(run, activity))
     }
 
     /// Tells the activity manager whether the PC is short of memory.
@@ -2389,13 +2436,13 @@ impl SystemServer {
 
     /// Tells the window service about the package's task window (after
     /// its surface was handed to the app, and after each change).
-    pub fn window(&self, package: &str, pid: u32, w: &WindowInfo) -> io::Result<()> {
-        self.send(&window_line(package, pid, w))
+    pub fn window(&self, run: &Run, w: &WindowInfo) -> io::Result<()> {
+        self.send(&window_line(run, w))
     }
 
     /// Tells the window service that the package's task window is gone.
-    pub fn window_closed(&self, package: &str, pid: u32) -> io::Result<()> {
-        self.send(&window_closed_line(package, pid))
+    pub fn window_closed(&self, run: &Run) -> io::Result<()> {
+        self.send(&window_closed_line(run))
     }
 
     /// Answers a child-input request (ADR 0108).
@@ -2478,7 +2525,7 @@ impl SystemServer {
         let end = Instant::now() + timeout;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(t) = s.drawn.get(package) {
+            if let Some(t) = of_package(&s.drawn, package) {
                 return Some(*t);
             }
             if s.closed {
@@ -2505,7 +2552,7 @@ impl SystemServer {
         let end = Instant::now() + timeout;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(v) = s.configured.get(package)
+            if let Some(v) = of_package(&s.configured, package)
                 && v.len() > seen
             {
                 return Ok(v.clone());
@@ -2531,10 +2578,10 @@ impl SystemServer {
         let end = Instant::now() + timeout;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(r) = s.resumed.get(package) {
+            if let Some(r) = of_package(&s.resumed, package) {
                 return Ok(r.clone());
             }
-            if let Some(f) = s.failed.get(package) {
+            if let Some(f) = of_package(&s.failed, package) {
                 return Err(format!("the launch of {package} failed: {f}"));
             }
             if s.closed {
@@ -2562,6 +2609,15 @@ mod tests {
     const START_LINES: usize = 6;
     use std::sync::Arc;
 
+    /// The main process of `package`, which has its name.
+    fn key(package: &str) -> ProcessKey {
+        ProcessKey::new(package, package)
+    }
+
+    fn run(package: &str, pid: u32) -> Run {
+        Run::new(package, package, pid)
+    }
+
     #[test]
     fn netstats_requests_and_answers() {
         assert!(matches!(
@@ -2580,63 +2636,67 @@ mod tests {
     fn surface_requests() {
         use andruna_compositor::geom::Rect;
         assert_eq!(
-            parse_reply("@andruna surface 3 com.example.app 2 translucent 10 20 300 200"),
+            parse_reply(
+                "@andruna surface 3 com.example.app com.example.app 42 2 translucent 10 20 300 200"
+            ),
             Some(Reply::Window(Request::Surface {
                 token: 3,
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 z: 2,
                 translucent: true,
                 rect: Rect::new(10, 20, 310, 220),
             }))
         );
         assert_eq!(
-            parse_reply("@andruna surface-layout com.example.app 7 -5 0 40 30"),
+            parse_reply("@andruna surface-layout com.example.app com.example.app 42 7 -5 0 40 30"),
             Some(Reply::Window(Request::SurfaceLayout {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 surface: 7,
                 rect: Rect::new(-5, 0, 35, 30),
             }))
         );
         assert_eq!(
-            parse_reply("@andruna surface-remove com.example.app 7"),
+            parse_reply("@andruna surface-remove com.example.app com.example.app 42 7"),
             Some(Reply::Window(Request::SurfaceRemove {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 surface: 7,
             }))
         );
         assert_eq!(
-            parse_reply("@andruna surface-dim com.example.app 7 600"),
+            parse_reply("@andruna surface-dim com.example.app com.example.app 42 7 600"),
             Some(Reply::Window(Request::SurfaceDim {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 surface: 7,
                 per_mille: 600,
             }))
         );
         for bad in [
             // More than full dim, and no amount.
-            "@andruna surface-dim com.example.app 7 1001",
-            "@andruna surface-dim com.example.app 7",
+            "@andruna surface-dim com.example.app com.example.app 42 7 1001",
+            "@andruna surface-dim com.example.app com.example.app 42 7",
             // At or below the main surface.
-            "@andruna surface 3 com.example.app 0 opaque 0 0 10 10",
+            "@andruna surface 3 com.example.app com.example.app 42 0 opaque 0 0 10 10",
             // No opacity.
-            "@andruna surface 3 com.example.app 1 0 0 10 10",
+            "@andruna surface 3 com.example.app com.example.app 42 1 0 0 10 10",
             // An empty frame.
-            "@andruna surface 3 com.example.app 1 opaque 0 0 0 10",
-            "@andruna surface-layout com.example.app 7 0 0 10",
+            "@andruna surface 3 com.example.app com.example.app 42 1 opaque 0 0 0 10",
+            "@andruna surface-layout com.example.app com.example.app 42 7 0 0 10",
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
         }
         assert_eq!(
-            parse_reply("@andruna child-input 5 com.example.app"),
+            parse_reply("@andruna child-input 5 com.example.app com.example.app 42"),
             Some(Reply::Window(Request::ChildInput {
                 token: 5,
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
             }))
         );
         assert_eq!(
-            parse_reply("@andruna child-input-bind com.example.app 2 7 10 20 300 200 3"),
+            parse_reply(
+                "@andruna child-input-bind com.example.app com.example.app 42 2 7 10 20 300 200 3"
+            ),
             Some(Reply::Window(Request::ChildInputBind {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 id: 2,
                 surface: 7,
                 rect: Rect::new(10, 20, 310, 220),
@@ -2648,16 +2708,16 @@ mod tests {
             }))
         );
         assert_eq!(
-            parse_reply("@andruna child-input-remove com.example.app 2"),
+            parse_reply("@andruna child-input-remove com.example.app com.example.app 42 2"),
             Some(Reply::Window(Request::ChildInputRemove {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 id: 2,
             }))
         );
         assert_eq!(
-            parse_reply("@andruna child-input-hide com.example.app 2"),
+            parse_reply("@andruna child-input-hide com.example.app com.example.app 42 2"),
             Some(Reply::Window(Request::ChildInputHide {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 id: 2,
             }))
         );
@@ -2670,15 +2730,18 @@ mod tests {
     #[test]
     fn start_replies() {
         assert_eq!(
-            parse_reply("@andruna start org.example.app org.example.app.Main"),
+            parse_reply("@andruna start org.example.app org.example.app org.example.app.Main"),
             Some(Reply::Start {
-                package: "org.example.app".into(),
+                key: key("org.example.app"),
                 activity: "org.example.app.Main".into(),
             })
         );
-        assert_eq!(parse_reply("@andruna start org.example.app"), None);
+        assert_eq!(
+            parse_reply("@andruna start org.example.app org.example.app"),
+            None
+        );
         assert_eq!(parse_reply("@andruna start ..\\x org.example.Main"), None);
-        assert_eq!(parse_reply("@andruna start a.b a.b.Main extra"), None);
+        assert_eq!(parse_reply("@andruna start a.b a.b a.b.Main extra"), None);
     }
 
     #[test]
@@ -2761,38 +2824,37 @@ mod tests {
     #[test]
     fn task_replies() {
         assert_eq!(
-            parse_reply("@andruna focus org.example.app 1"),
+            parse_reply("@andruna focus org.example.app org.example.app 42 1"),
             Some(Reply::Window(Request::Focus {
-                package: "org.example.app".into(),
+                run: run("org.example.app", 42),
             }))
         );
         assert_eq!(
-            parse_reply("@andruna task-to-back org.example.app 1"),
+            parse_reply("@andruna task-to-back org.example.app org.example.app 42 1"),
             Some(Reply::Window(Request::TaskToBack {
-                package: "org.example.app".into(),
+                run: run("org.example.app", 42),
             }))
         );
         assert_eq!(
-            parse_reply("@andruna task-empty org.example.app 1 4242"),
+            parse_reply("@andruna task-empty org.example.app org.example.app 4242 1"),
             Some(Reply::Window(Request::TaskEmpty {
-                package: "org.example.app".into(),
-                pid: 4242,
+                run: run("org.example.app", 4242),
             }))
         );
         for bad in [
-            "@andruna focus org.example.app",
-            "@andruna focus org.example.app 2",
+            "@andruna focus org.example.app org.example.app 42",
+            "@andruna focus org.example.app org.example.app 42 2",
             "@andruna focus ..\\x 1",
-            "@andruna focus a.b 1 extra",
-            "@andruna task-to-back org.example.app",
-            "@andruna task-to-back org.example.app 2",
+            "@andruna focus a.b a.b 42 1 extra",
+            "@andruna task-to-back org.example.app org.example.app 42",
+            "@andruna task-to-back org.example.app org.example.app 42 2",
             "@andruna task-to-back ..\\x 1",
-            "@andruna task-to-back a.b 1 extra",
+            "@andruna task-to-back a.b a.b 42 1 extra",
             "@andruna task-empty org.example.app 1",
-            "@andruna task-empty org.example.app 1 -1",
-            "@andruna task-empty org.example.app 2 7",
+            "@andruna task-empty org.example.app org.example.app -1 1",
+            "@andruna task-empty org.example.app org.example.app 7 2",
             "@andruna task-empty ..\\x 1 7",
-            "@andruna task-empty a.b 1 7 extra",
+            "@andruna task-empty a.b a.b 7 1 extra",
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
         }
@@ -2802,28 +2864,30 @@ mod tests {
     fn background_process_replies() {
         for reason in BACKGROUND_REASONS {
             assert_eq!(
-                parse_reply(&format!("@andruna start-process org.example.app {reason}")),
+                parse_reply(&format!(
+                    "@andruna start-process org.example.app org.example.app {reason}"
+                )),
                 Some(Reply::StartProcess {
-                    package: "org.example.app".into(),
+                    key: key("org.example.app"),
                     reason: reason.into(),
                 })
             );
         }
         assert_eq!(
-            parse_reply("@andruna kill-process org.example.app 4242 idle"),
+            parse_reply("@andruna kill-process org.example.app org.example.app 4242 idle"),
             Some(Reply::KillProcess {
-                package: "org.example.app".into(),
-                pid: 4242,
+                run: run("org.example.app", 4242),
                 reason: "idle".into(),
             })
         );
-        assert!(parse_reply("@andruna kill-process a.b 7 package-changed").is_some());
-        assert!(parse_reply("@andruna kill-process a.b 7 memory").is_some());
+        assert!(parse_reply("@andruna kill-process a.b a.b 7 package-changed").is_some());
+        assert!(parse_reply("@andruna kill-process a.b a.b 7 memory").is_some());
         assert_eq!(
-            parse_reply("@andruna while-in-use org.example.app 7 camera,microphone"),
+            parse_reply(
+                "@andruna while-in-use org.example.app org.example.app 7 camera,microphone"
+            ),
             Some(Reply::WhileInUse {
-                package: "org.example.app".into(),
-                pid: 7,
+                run: run("org.example.app", 7),
                 uses: Uses {
                     location: false,
                     camera: true,
@@ -2832,10 +2896,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_reply("@andruna process-state org.example.app 7 cached 19"),
+            parse_reply("@andruna process-state org.example.app org.example.app 7 cached 19"),
             Some(Reply::ProcessState {
-                package: "org.example.app".into(),
-                pid: 7,
+                run: run("org.example.app", 7),
                 cached: true,
                 state: 19,
             })
@@ -2843,21 +2906,21 @@ mod tests {
         assert_eq!(memory_line(true), "memory low\n");
         assert_eq!(memory_line(false), "memory normal\n");
         for bad in [
-            "@andruna start-process org.example.app",
-            "@andruna start-process org.example.app activity",
+            "@andruna start-process org.example.app org.example.app",
+            "@andruna start-process org.example.app org.example.app activity",
             "@andruna start-process ..\\x broadcast",
-            "@andruna start-process a.b broadcast extra",
+            "@andruna start-process a.b a.b broadcast extra",
             "@andruna kill-process org.example.app",
-            "@andruna kill-process org.example.app 7",
-            "@andruna kill-process org.example.app -1 idle",
-            "@andruna kill-process org.example.app 7 because",
+            "@andruna kill-process org.example.app org.example.app 7",
+            "@andruna kill-process org.example.app org.example.app -1 idle",
+            "@andruna kill-process org.example.app org.example.app 7 because",
             "@andruna kill-process ..\\x 7 idle",
-            "@andruna kill-process a.b 7 idle extra",
+            "@andruna kill-process a.b a.b 7 idle extra",
             "@andruna stop-process org.example.app 7",
-            "@andruna process-state org.example.app 7 idle 19",
-            "@andruna while-in-use org.example.app 7",
-            "@andruna while-in-use org.example.app 7 everything",
-            "@andruna while-in-use org.example.app x camera",
+            "@andruna process-state org.example.app org.example.app 7 idle 19",
+            "@andruna while-in-use org.example.app org.example.app 7",
+            "@andruna while-in-use org.example.app org.example.app 7 everything",
+            "@andruna while-in-use org.example.app org.example.app x camera",
             "@andruna while-in-use ..\\x 7 camera",
             "@andruna process-state ..\\x 7 used 2",
         ] {
@@ -2879,33 +2942,33 @@ mod tests {
         assert_eq!(parse_reply("@andruna broker later"), None);
         assert_eq!(parse_reply("@andruna ready"), Some(Reply::Ready));
         assert_eq!(
-            parse_reply("@andruna resumed com.example.app com.example.app/.Main 42"),
+            parse_reply(
+                "@andruna resumed com.example.app com.example.app 42 com.example.app/.Main"
+            ),
             Some(Reply::Resumed {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 component: "com.example.app/.Main".into(),
-                pid: 42
             })
         );
         assert_eq!(
-            parse_reply("@andruna attached com.example.app 42 7"),
+            parse_reply("@andruna attached com.example.app com.example.app 42 7"),
             Some(Reply::Attached {
-                package: "com.example.app".into(),
-                pid: 42,
+                run: run("com.example.app", 42),
                 seq: 7
             })
         );
         assert_eq!(
-            parse_reply("@andruna created com.example.app 42 7"),
+            parse_reply("@andruna created com.example.app com.example.app 42 7"),
             Some(Reply::Created {
-                package: "com.example.app".into(),
-                pid: 42,
+                run: run("com.example.app", 42),
                 seq: 7
             })
         );
         assert_eq!(
-            parse_reply("@andruna failed com.example.app no activity named .X"),
+            parse_reply("@andruna failed com.example.app com.example.app 7 no activity named .X"),
             Some(Reply::Failed {
-                package: "com.example.app".into(),
+                key: key("com.example.app"),
+                seq: 7,
                 reason: "no activity named .X".into()
             })
         );
@@ -2918,79 +2981,96 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_reply("@andruna caption com.example.app 6200EE"),
+            parse_reply("@andruna caption com.example.app com.example.app 42 6200EE"),
             Some(Reply::Window(Request::Caption {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 color: Some(0x62_00EE)
             }))
         );
         assert_eq!(
-            parse_reply("@andruna caption com.example.app -"),
+            parse_reply("@andruna caption com.example.app com.example.app 42 -"),
             Some(Reply::Window(Request::Caption {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 color: None
             }))
         );
-        assert_eq!(parse_reply("@andruna caption com.example.app red"), None);
+        assert_eq!(
+            parse_reply("@andruna caption com.example.app com.example.app 42 red"),
+            None
+        );
         for (flag, secure) in [("0", false), ("1", true)] {
             assert_eq!(
-                parse_reply(&format!("@andruna secure com.example.app {flag}")),
+                parse_reply(&format!(
+                    "@andruna secure com.example.app com.example.app 42 {flag}"
+                )),
                 Some(Reply::Window(Request::Secure {
-                    package: "com.example.app".into(),
+                    run: run("com.example.app", 42),
                     secure
                 }))
             );
         }
-        assert_eq!(parse_reply("@andruna secure com.example.app no"), None);
-        assert_eq!(parse_reply("@andruna secure com.example.app"), None);
         assert_eq!(
-            parse_reply("@andruna drawn com.example.app"),
+            parse_reply("@andruna secure com.example.app com.example.app 42 no"),
+            None
+        );
+        assert_eq!(
+            parse_reply("@andruna secure com.example.app com.example.app 42"),
+            None
+        );
+        assert_eq!(
+            parse_reply("@andruna drawn com.example.app com.example.app 42"),
             Some(Reply::Drawn {
-                package: "com.example.app".into()
+                run: run("com.example.app", 42)
             })
         );
         assert_eq!(
-            parse_reply("@andruna input-channel 7 com.example.app"),
+            parse_reply("@andruna input-channel 7 com.example.app com.example.app 42"),
             Some(Reply::InputChannel {
                 token: 7,
-                package: "com.example.app".into()
+                run: run("com.example.app", 42)
             })
         );
         for bad in [
             "@andruna drawn",
-            "@andruna drawn a b",
+            "@andruna drawn a.b a.b 7 more",
             "@andruna input-channel x com.example.app",
             "@andruna input-channel 7",
             "ready",
             "@andruna",
             "@andruna bogus",
             "@andruna ready extra",
-            "@andruna resumed a b notapid",
+            "@andruna resumed a.b a.b notapid a.b/.Main",
             "I/ActivityThread: @andruna ready",
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
         }
-        assert_eq!(hello_line(), "andruna-system 2\n");
+        assert_eq!(hello_line(), "andruna-system 3\n");
         assert_eq!(
-            launch_line(3, "com.example.app", 10_001, None, false),
-            "launch 3 com.example.app 10001 -\n"
+            launch_line(3, &key("com.example.app"), 10_001, None, false),
+            "launch 3 com.example.app com.example.app 10001 -\n"
         );
         assert_eq!(
-            launch_line(4, "com.example.app", 10_001, None, true),
-            "launch 4 com.example.app 10001 - background\n"
+            launch_line(4, &key("com.example.app"), 10_001, None, true),
+            "launch 4 com.example.app com.example.app 10001 - background\n"
         );
         assert_eq!(
-            start_failed_line("com.example.app", "32 app processes\nare  already running"),
-            "start-failed com.example.app 32 app processes are already running\n"
-        );
-        assert_eq!(start_failed_line("a.b", " "), "start-failed a.b -\n");
-        assert_eq!(
-            window_opened_line("a.b", 42, Some("a.b.Main")),
-            "window-opened a.b 42 a.b.Main\n"
+            start_failed_line(
+                &ProcessKey::new("com.example.app", "com.example.app:push"),
+                "32 app processes\nare  already running"
+            ),
+            "start-failed com.example.app com.example.app:push 32 app processes are already running\n"
         );
         assert_eq!(
-            window_opened_line("a.b", 42, None),
-            "window-opened a.b 42 -\n"
+            start_failed_line(&key("a.b"), " "),
+            "start-failed a.b a.b -\n"
+        );
+        assert_eq!(
+            window_opened_line(&run("a.b", 42), Some("a.b.Main")),
+            "window-opened a.b a.b 42 a.b.Main\n"
+        );
+        assert_eq!(
+            window_opened_line(&run("a.b", 42), None),
+            "window-opened a.b a.b 42 -\n"
         );
         assert_eq!(
             display_line(2560, 1600, 144, 120),
@@ -3114,20 +3194,23 @@ mod tests {
             density: 240,
         };
         assert_eq!(
-            window_line("com.example.app", 42, &w),
-            "window com.example.app 42 5 0 0 1600 1000 240\n"
+            window_line(&run("com.example.app", 42), &w),
+            "window com.example.app com.example.app 42 5 0 0 1600 1000 240\n"
         );
         assert_eq!(
-            window_state_line("com.example.app", crate::wm::TaskWindowState::Minimized),
-            "window-state com.example.app 1 minimized\n"
+            window_state_line(
+                &run("com.example.app", 0),
+                crate::wm::TaskWindowState::Minimized
+            ),
+            "window-state com.example.app com.example.app 0 1 minimized\n"
         );
         assert_eq!(
-            close_request_line("com.example.app"),
-            "close-request com.example.app 1\n"
+            close_request_line(&run("com.example.app", 42)),
+            "close-request com.example.app com.example.app 42 1\n"
         );
         assert_eq!(
-            window_closed_line("com.example.app", 42),
-            "window-closed com.example.app 42\n"
+            window_closed_line(&run("com.example.app", 42)),
+            "window-closed com.example.app com.example.app 42\n"
         );
         assert_eq!(input_channel_line(3, Some(41)), "input-channel 3 41\n");
         assert_eq!(input_channel_line(3, None), "input-channel 3 -\n");
@@ -3180,17 +3263,17 @@ mod tests {
             next(&mut reader);
         }
         // Without a handler a request is answered as failed.
-        s.on_line("@andruna input-channel 4 com.example.app");
+        s.on_line("@andruna input-channel 4 com.example.app com.example.app 42");
         assert_eq!(next(&mut reader), "input-channel 4 -\n");
         let seen: Arc<Mutex<Vec<Request>>> = Arc::default();
         let v = seen.clone();
         s.set_request_handler(Some(Arc::new(move |r| v.lock().unwrap().push(r))));
-        s.on_line("@andruna input-channel 5 com.example.app");
+        s.on_line("@andruna input-channel 5 com.example.app com.example.app 42");
         assert_eq!(
             *seen.lock().unwrap(),
             vec![Request::InputChannel {
                 token: 5,
-                package: "com.example.app".into()
+                run: run("com.example.app", 42)
             }]
         );
         s.input_channel_reply(5, Some(33)).unwrap();
@@ -3203,28 +3286,42 @@ mod tests {
             height: 4,
             density: 160,
         };
-        s.window("com.example.app", 8, &w).unwrap();
+        s.window(&run("com.example.app", 8), &w).unwrap();
         assert_eq!(
             next(&mut reader),
-            "window com.example.app 8 2 1 2 3 4 160\n"
+            "window com.example.app com.example.app 8 2 1 2 3 4 160\n"
         );
-        s.window_closed("com.example.app", 8).unwrap();
-        assert_eq!(next(&mut reader), "window-closed com.example.app 8\n");
+        s.window_closed(&run("com.example.app", 8)).unwrap();
+        assert_eq!(
+            next(&mut reader),
+            "window-closed com.example.app com.example.app 8\n"
+        );
         assert!(
             s.wait_drawn("com.example.app", Duration::from_millis(10))
                 .is_none()
         );
-        s.on_line("@andruna drawn com.example.app");
+        // One of a process that is not the last launch's says nothing.
+        s.on_line("@andruna drawn com.example.app com.example.app 42");
+        s.launch(1, &key("com.example.app"), 10_001, None, false)
+            .unwrap();
+        s.on_line("@andruna attached com.example.app com.example.app 42 1");
+        s.on_line("@andruna drawn com.example.app com.example.app 41");
+        assert!(
+            s.wait_drawn("com.example.app", Duration::from_millis(10))
+                .is_none()
+        );
+        s.on_line("@andruna drawn com.example.app com.example.app 42");
         let first = s
             .wait_drawn("com.example.app", Duration::from_secs(1))
             .unwrap();
-        s.on_line("@andruna drawn com.example.app");
+        s.on_line("@andruna drawn com.example.app com.example.app 42");
         assert_eq!(
             s.wait_drawn("com.example.app", Duration::from_secs(1)),
             Some(first)
         );
         // A new launch waits for a new first draw.
-        s.launch(1, "com.example.app", 10_001, None, false).unwrap();
+        s.launch(2, &key("com.example.app"), 10_001, None, false)
+            .unwrap();
         assert!(
             s.wait_drawn("com.example.app", Duration::from_millis(10))
                 .is_none()
@@ -3234,9 +3331,11 @@ mod tests {
     #[test]
     fn activity_replies_and_task_lines() {
         assert_eq!(
-            parse_reply("@andruna activity com.example.app 0 320 - portrait 34 - 2.5"),
+            parse_reply(
+                "@andruna activity com.example.app com.example.app 42 0 320 - portrait 34 - 2.5"
+            ),
             Some(Reply::Activity {
-                package: "com.example.app".into(),
+                run: run("com.example.app", 42),
                 spec: ActivitySpec {
                     resizeable: false,
                     min_width_dp: Some(320),
@@ -3249,16 +3348,16 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_reply("@andruna configured a.b a.b/.Main relaunch 480"),
+            parse_reply("@andruna configured a.b a.b 42 a.b/.Main relaunch 480"),
             Some(Reply::Configured {
-                package: "a.b".into(),
+                run: run("a.b", 42),
                 component: "a.b/.Main".into(),
                 relaunch: true,
                 changes: 0x480
             })
         );
         assert_eq!(
-            parse_reply("@andruna configured a.b a.b/.Main maybe 480"),
+            parse_reply("@andruna configured a.b a.b 42 a.b/.Main maybe 480"),
             None
         );
         for bad in [
@@ -3277,8 +3376,8 @@ mod tests {
             refresh_hz: 120.0,
         };
         assert_eq!(
-            task_display_line("com.example.app", &d),
-            "task-display com.example.app 2880 1800 144 120.00\n"
+            task_display_line(&run("com.example.app", 42), &d),
+            "task-display com.example.app com.example.app 42 2880 1800 144 120.00\n"
         );
         use andruna_compositor::config::{self, DeviceTraits, WindowMetrics};
         use andruna_compositor::geom::{Rect, Size};
@@ -3297,10 +3396,15 @@ mod tests {
             font_scale: 1.0,
         };
         let l = config::compute(&m, &ActivitySpec::default(), None, &traits);
-        let line = task_config_line("com.example.app", &l, 0x480);
+        let line = task_config_line(&run("com.example.app", 42), &l, 0x480);
         let w: Vec<&str> = line.trim_end().split(' ').collect();
-        assert_eq!(w.len(), 21, "{line}");
-        assert_eq!(&w[..4], ["task-config", "com.example.app", "1152", "240"]);
+        assert_eq!(w.len(), 23, "{line}");
+        assert_eq!(
+            w[..4],
+            ["task-config", "com.example.app", "com.example.app", "42"]
+        );
+        let w = &w[2..];
+        assert_eq!(w[2..4], ["1152", "240"]);
         // 1200 x 900 px at 240 dpi, less the 48 px title bar: 800 x 568
         // dp, landscape.
         assert_eq!(&w[4..8], ["800", "568", "568", "2"]);
@@ -3326,25 +3430,30 @@ mod tests {
             io::BufRead::read_line(&mut reader, &mut line).unwrap();
         }
         // No handler, or no task window: "none", so the launch goes on.
-        s.on_line("@andruna activity com.example.app 1 - - unspecified 36 - -");
+        s.on_line("@andruna activity com.example.app com.example.app 42 1 - - unspecified 36 - -");
         line.clear();
         io::BufRead::read_line(&mut reader, &mut line).unwrap();
-        assert_eq!(line, "task-config com.example.app none\n");
+        assert_eq!(
+            line,
+            "task-config com.example.app com.example.app 42 none\n"
+        );
         let seen: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
         let v = seen.clone();
         s.set_activity_handler(Box::new(move |p, spec| {
-            v.lock().unwrap().push((p.to_string(), spec.resizeable));
-            if p == "com.example.app" {
+            v.lock()
+                .unwrap()
+                .push((p.package().to_string(), spec.resizeable));
+            if p.package() == "com.example.app" {
                 return ActivityApplied::Later;
             }
             ActivityApplied::NoWindow
         }));
         // The app that owns the window answers with its next configuration.
-        s.on_line("@andruna activity com.example.app 1 - - landscape 36 - -");
-        s.on_line("@andruna activity com.example.b 0 - - landscape 30 - -");
+        s.on_line("@andruna activity com.example.app com.example.app 42 1 - - landscape 36 - -");
+        s.on_line("@andruna activity com.example.b com.example.b 42 0 - - landscape 30 - -");
         line.clear();
         io::BufRead::read_line(&mut reader, &mut line).unwrap();
-        assert_eq!(line, "task-config com.example.b none\n");
+        assert_eq!(line, "task-config com.example.b com.example.b 42 none\n");
         assert_eq!(
             *seen.lock().unwrap(),
             [
@@ -3413,7 +3522,7 @@ mod tests {
         drop(reader);
         let t = Instant::now();
         while s
-            .launch(1, "com.example.p0000", 10_000, None, false)
+            .launch(1, &key("com.example.p0000"), 10_000, None, false)
             .is_ok()
         {
             assert!(
@@ -3439,20 +3548,20 @@ mod tests {
             .unwrap(),
         );
         s.network_now(&Default::default(), &[], &[]).unwrap();
-        s.launch(1, "com.example.app", 10_001, Some(".Main"), false)
+        s.launch(1, &key("com.example.app"), 10_001, Some(".Main"), false)
             .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
         for _ in 0..START_LINES + 4 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
-        assert!(text.starts_with("andruna-system 2\ndisplay "), "{text}");
+        assert!(text.starts_with("andruna-system 3\ndisplay "), "{text}");
         assert!(
             text.contains("\nwifi absent -\nnetwork-others 0\nnetwork 0\n"),
             "{text}"
         );
         assert!(
-            text.ends_with("\nlaunch 1 com.example.app 10001 .Main\n"),
+            text.ends_with("\nlaunch 1 com.example.app com.example.app 10001 .Main\n"),
             "{text}"
         );
         assert!(!s.wait_ready(Duration::from_millis(10)));
@@ -3460,7 +3569,8 @@ mod tests {
         let t = std::thread::spawn(move || {
             s2.on_line("@andruna ready");
             s2.on_line("@andruna missing com.example.app window.getTasks 2");
-            s2.on_line("@andruna resumed com.example.app com.example.app/.Main 9");
+            s2.on_line("@andruna attached com.example.app com.example.app 9 1");
+            s2.on_line("@andruna resumed com.example.app com.example.app 9 com.example.app/.Main");
         });
         assert!(s.wait_ready(Duration::from_secs(5)));
         let r = s
@@ -3469,42 +3579,47 @@ mod tests {
         assert_eq!((r.component.as_str(), r.pid), ("com.example.app/.Main", 9));
         t.join().unwrap();
         assert_eq!(missing.lock().unwrap().len(), 1);
-        s.on_line("@andruna failed com.example.b no launcher activity");
+        s.launch(6, &key("com.example.b"), 10_003, None, false)
+            .unwrap();
+        s.on_line("@andruna failed com.example.b com.example.b 6 no launcher activity");
         assert!(
             s.wait_resumed("com.example.b", Duration::from_secs(1))
                 .is_err()
         );
         // An app process that ends before its activity resumed fails the
         // wait; one that resumed keeps its report.
-        s.launch(2, "com.example.d", 10_002, None, false).unwrap();
-        s.app_ended("com.example.d", 2, "UncaughtException");
+        s.launch(2, &key("com.example.d"), 10_002, None, false)
+            .unwrap();
+        s.app_ended(&key("com.example.d"), 2, "UncaughtException");
         let e = s
             .wait_resumed("com.example.d", Duration::from_secs(1))
             .unwrap_err();
         assert!(e.contains("UncaughtException"), "{e}");
         // The end of the process before it, told after the new launch.
-        s.launch(3, "com.example.d", 10_002, None, false).unwrap();
-        s.app_ended("com.example.d", 2, "stopped");
+        s.launch(3, &key("com.example.d"), 10_002, None, false)
+            .unwrap();
+        s.app_ended(&key("com.example.d"), 2, "stopped");
         let e = s
             .wait_resumed("com.example.d", Duration::from_millis(10))
             .unwrap_err();
         assert!(e.contains("no activity"), "{e}");
-        s.app_ended("com.example.app", 1, "stopped");
+        s.app_ended(&key("com.example.app"), 1, "stopped");
         assert!(
             s.wait_resumed("com.example.app", Duration::from_secs(1))
                 .is_ok()
         );
-        s.launch(4, "com.example.d", 10_002, None, false).unwrap();
+        s.launch(4, &key("com.example.d"), 10_002, None, false)
+            .unwrap();
         s.closed();
         assert_eq!(
-            s.wait_attached("com.example.d", 4, Duration::from_secs(60)),
+            s.wait_attached(&key("com.example.d"), 4, Duration::from_secs(60)),
             Attach::ServerEnded
         );
         assert!(
             s.wait_resumed("com.example.c", Duration::from_secs(5))
                 .is_err()
         );
-        assert!(s.launch(5, "com.example.c", 1, None, false).is_err());
+        assert!(s.launch(5, &key("com.example.c"), 1, None, false).is_err());
     }
 
     /// What becomes of a launch's process, and the refusals passed on:
@@ -3520,27 +3635,30 @@ mod tests {
         let refused = Arc::new(Mutex::new(Vec::new()));
         let sink = refused.clone();
         s.set_process_handler(Box::new(move |r| sink.lock().unwrap().push(r)));
-        let app = "com.example.app";
+        let app = &key("com.example.app");
         let soon = Duration::from_millis(10);
         s.launch(1, app, 10_001, None, false).unwrap();
         assert_eq!(s.wait_attached(app, 1, soon), Attach::TimedOut);
-        s.on_line("@andruna failed com.example.app the package cannot be read");
+        s.on_line("@andruna failed com.example.app com.example.app 1 the package cannot be read");
         assert_eq!(s.wait_attached(app, 1, soon), Attach::Over);
         // The next one, for background work; it gets a window later.
         s.launch(2, app, 10_001, None, true).unwrap();
         assert_eq!(s.wait_attached(app, 1, soon), Attach::Over);
         assert_eq!(s.wait_attached(app, 2, soon), Attach::TimedOut);
-        s.on_line("@andruna attached com.example.app 9 2");
+        s.on_line("@andruna attached com.example.app com.example.app 9 2");
         assert_eq!(s.wait_attached(app, 2, soon), Attach::Attached);
-        s.window_opened(app, 9, None).unwrap();
-        s.on_line("@andruna failed com.example.app it has no launcher activity");
-        s.on_line("@andruna failed android attach without a matching launch (seq 9)");
+        s.window_opened(&run("com.example.app", 9), None).unwrap();
+        s.on_line("@andruna failed com.example.app com.example.app 2 it has no launcher activity");
+        s.on_line("@andruna failed android system 0 attach without a matching launch (seq 9)");
+        // Told of the launch before it, which is over; of another process.
+        s.on_line("@andruna failed com.example.app com.example.app 1 too late");
+        s.on_line("@andruna failed com.example.app com.example.app:push 2 not launched");
         // One that ended has been dealt with.
         s.launch(3, app, 10_001, None, false).unwrap();
         s.app_ended(app, 3, "killed");
         assert_eq!(s.wait_attached(app, 3, soon), Attach::Over);
         let refusal = |seq, attached, reason: &str| ProcessRequest::Refused {
-            package: app.into(),
+            key: app.clone(),
             seq,
             attached,
             reason: reason.into(),
@@ -3552,5 +3670,66 @@ mod tests {
                 refusal(2, true, "it has no launcher activity"),
             ]
         );
+    }
+    /// A line names a process of its package, or it is none.
+    #[test]
+    fn a_line_names_a_process_of_its_package() {
+        let ok = |line: &str| parse_reply(line).is_some();
+        assert!(ok("@andruna start-process a.b a.b:push service"));
+        assert!(ok("@andruna start-process a.b a.b.shared service"));
+        assert!(ok("@andruna kill-process a.b a.b:push 7 idle"));
+        for bad in [
+            // Another package's private process, and names that are none.
+            "@andruna start-process a.b c.d:push service",
+            "@andruna start-process a.b a.b: service",
+            "@andruna start-process a.b push service",
+            "@andruna kill-process a.b c.d:push 7 idle",
+            "@andruna attached a.b c.d:push 7 1",
+            "@andruna surface 3 a.b c.d:push 7 1 opaque 0 0 10 10",
+            // The system server's own process, and no process.
+            "@andruna kill-process android system 7 idle",
+            "@andruna kill-process a.b a.b 0 idle",
+            // The lines of version 2.
+            "@andruna kill-process a.b 7 idle",
+            "@andruna attached a.b 7 1",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+    }
+
+    /// Two processes of one package, and a late line of a run that ended.
+    #[test]
+    fn a_line_is_about_one_run_of_one_process() {
+        let (_r, w) = io::pipe().unwrap();
+        let s = SystemServer::new(
+            File::from(std::os::windows::io::OwnedHandle::from(w)),
+            Arc::new(|_: &str, _: &[(String, u64)]| {}),
+        )
+        .unwrap();
+        let soon = Duration::from_millis(10);
+        let (main, push) = (&key("a.b"), &ProcessKey::new("a.b", "a.b:push"));
+        s.launch(1, main, 10_001, None, false).unwrap();
+        s.launch(2, push, 10_001, None, true).unwrap();
+        s.on_line("@andruna attached a.b a.b:push 72 2");
+        assert_eq!(s.wait_attached(main, 1, soon), Attach::TimedOut);
+        assert_eq!(s.wait_attached(push, 2, soon), Attach::Attached);
+        // The end of the other process does not fail the main one's start.
+        s.on_line("@andruna attached a.b a.b 71 1");
+        s.app_ended(push, 2, "killed");
+        assert_eq!(s.wait_attached(main, 1, soon), Attach::Attached);
+        s.on_line("@andruna resumed a.b a.b 71 a.b/.Main");
+        assert_eq!(s.wait_resumed("a.b", soon).unwrap().pid, 71);
+        // The main one starts again: what its last run still says is not
+        // about the new one.
+        s.launch(3, main, 10_001, None, false).unwrap();
+        s.on_line("@andruna resumed a.b a.b 71 a.b/.Late");
+        s.on_line("@andruna attached a.b a.b 71 1");
+        s.on_line("@andruna drawn a.b a.b 71");
+        assert_eq!(s.wait_attached(main, 3, soon), Attach::TimedOut);
+        assert!(s.wait_drawn("a.b", soon).is_none());
+        s.on_line("@andruna attached a.b a.b 73 3");
+        s.on_line("@andruna resumed a.b a.b 71 a.b/.Late");
+        s.on_line("@andruna resumed a.b a.b 73 a.b/.Main");
+        assert_eq!(s.wait_resumed("a.b", soon).unwrap().pid, 73);
     }
 }

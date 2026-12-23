@@ -345,9 +345,20 @@ public final class BroadcastQueuesTest {
         w.pump();
         same(w.events(), List.of(), "the new one is not meant");
         w.send("3", "a/r");
-        w.queues.forget("a");
+        w.queues.forget("a"::equals);
         w.pump();
         same(w.events(), List.of("2 a/r DIED", "3 a/r DIED"), "a removed package");
+
+        // A package with two processes goes with both; another one stays.
+        w = new World();
+        w.run("a");
+        w.run("a:p");
+        w.run("b");
+        w.send("4", "a/r", "a:p/r", "b/r");
+        w.events();
+        w.queues.forget(n -> n.startsWith("a"));
+        w.pump();
+        same(w.events(), List.of("4 a/r DIED", "4 a:p/r DIED"), "both processes");
     }
 
     private static void replacePending() {

@@ -38,7 +38,7 @@ use crate::clipboard::Clipboard;
 use crate::dialogs::Dialogs;
 use crate::documents::Documents;
 use crate::pending_resets::PendingResets;
-use crate::processes::{InUseBy, ProcessKey, Processes};
+use crate::processes::{InUseBy, ProcessKey, Processes, Run};
 
 use crate::events::Events;
 use crate::exits::{self, End, StopCause};
@@ -733,8 +733,10 @@ impl Supervisor {
         // back before it launches the activity (ADR 0088).
         let me = Arc::downgrade(self);
         let srv = Arc::downgrade(&server);
-        server.set_activity_handler(Box::new(move |package, spec| {
-            let Some(sup) = me.upgrade() else {
+        server.set_activity_handler(Box::new(move |run, spec| {
+            let package = run.package();
+            let sup = me.upgrade().filter(|sup| !sup.is_over(run));
+            let Some(sup) = sup else {
                 return framework::ActivityApplied::NoWindow;
             };
             let applied = sup
@@ -744,7 +746,7 @@ impl Supervisor {
                 .unwrap_or(framework::ActivityApplied::NoWindow);
             if let (Some((_, Some(d))), Some(s)) = (sup.windows.task_state(package), srv.upgrade())
             {
-                let _ = s.task_changed(package, &crate::wm::TaskChange::Display(d));
+                let _ = s.task_changed(run, &crate::wm::TaskChange::Display(d));
             }
             applied
         }));
@@ -811,28 +813,30 @@ impl Supervisor {
         // runs on its own thread: a start waits for the system server,
         // whose output thread this is.
         let me = Arc::downgrade(self);
-        server.set_start_handler(Box::new(move |package, activity| {
-            let (me, package, activity) = (me.clone(), package.to_string(), activity.to_string());
+        server.set_start_handler(Box::new(move |key, activity| {
+            let (me, key, activity) = (me.clone(), key.clone(), activity.to_string());
             let _ = std::thread::Builder::new()
                 .name("pending-start".into())
                 .spawn(move || {
                     let Some(sup) = me.upgrade() else {
                         return;
                     };
+                    let package = key.package.as_str();
                     sup.windows.take_foreground();
-                    if let Err(e) =
-                        sup.start_from(&package, Some(&activity), &StartOrigin::new(PENDING_INTENT))
-                    {
+                    let started = sup.may_start(&key).and_then(|()| {
+                        sup.start_from(package, Some(&activity), &StartOrigin::new(PENDING_INTENT))
+                    });
+                    if let Err(e) = started {
                         warn!(
                             "pending_intent_start_failed",
                             package = package,
                             error = e.message
                         );
-                        sup.tell_start_failed(&package, &e);
+                        sup.tell_start_failed(&key, &e);
                         if e.window_shown {
                             // The caller is an app: nobody else tells the
                             // user, who saw the window open.
-                            sup.tell_not_opened(&package, &e.message, None);
+                            sup.tell_not_opened(package, &e.message, None);
                         }
                     }
                 });
@@ -844,35 +848,31 @@ impl Supervisor {
             // Marked at once: a start asked for after this line waits for
             // the process to end instead of finding it running.
             let ending = match &r {
-                framework::ProcessRequest::Kill { package, pid } => {
-                    let Some(h) = me.upgrade().and_then(|s| s.host_to_end(package, *pid)) else {
+                framework::ProcessRequest::Kill { run } => {
+                    let Some(h) = me.upgrade().and_then(|s| s.host_to_end(run)) else {
                         return;
                     };
                     Some(h)
                 }
-                framework::ProcessRequest::State {
-                    package,
-                    pid,
-                    cached,
-                } => {
+                framework::ProcessRequest::State { run, cached } => {
                     // In the order of the lines.
                     if let Some(s) = me.upgrade() {
-                        s.set_cached(package, *pid, *cached);
+                        s.set_cached(run, *cached);
                     }
                     return;
                 }
-                framework::ProcessRequest::Uses { package, pid, uses } => {
+                framework::ProcessRequest::Uses { run, uses } => {
                     if let Some(s) = me.upgrade() {
-                        s.set_uses(package, *pid, *uses);
+                        s.set_uses(run, *uses);
                     }
                     return;
                 }
-                framework::ProcessRequest::Refused { package, .. } => {
+                framework::ProcessRequest::Refused { key, .. } => {
                     // Asked in the order of the lines: the system server
                     // may close the window with its next one.
                     windowed = me
                         .upgrade()
-                        .is_some_and(|s| !s.windows.windows_of(package).is_empty());
+                        .is_some_and(|s| !s.windows.windows_of(&key.package).is_empty());
                     None
                 }
                 framework::ProcessRequest::Start { .. } => None,
@@ -884,15 +884,18 @@ impl Supervisor {
                 .spawn(move || {
                     let Some(sup) = me.upgrade() else { return };
                     match r {
-                        framework::ProcessRequest::Start { package, reason } => {
-                            if let Err(e) = sup.start_background(&package, &reason) {
+                        framework::ProcessRequest::Start { key, reason } => {
+                            let started = sup
+                                .may_start(&key)
+                                .and_then(|()| sup.start_background(&key.package, &reason));
+                            if let Err(e) = started {
                                 warn!(
                                     "background_start_failed",
-                                    package = package,
+                                    process = key,
                                     reason = reason,
                                     error = e.message
                                 );
-                                sup.tell_start_failed(&package, &e);
+                                sup.tell_start_failed(&key, &e);
                             }
                         }
                         framework::ProcessRequest::Kill { .. } => {
@@ -901,11 +904,11 @@ impl Supervisor {
                             }
                         }
                         framework::ProcessRequest::Refused {
-                            package,
+                            key,
                             seq,
                             attached,
                             reason,
-                        } => sup.start_refused(&package, seq, attached, windowed, &reason),
+                        } => sup.start_refused(&key, seq, attached, windowed, &reason),
                         framework::ProcessRequest::State { .. }
                         | framework::ProcessRequest::Uses { .. } => {}
                     }
@@ -989,10 +992,13 @@ impl Supervisor {
         let me = Arc::downgrade(self);
         server.set_request_handler(Some(Arc::new(move |r| {
             if let Some(sup) = me.upgrade() {
-                if let framework::Request::Secure { package, secure } = &r {
+                if let framework::Request::Secure { run, secure } = &r {
                     // Here, in the order of the lines: a later "secure" must
                     // not be overtaken by the "not secure" before it.
-                    sup.windows.set_secure(server_number, package, *secure);
+                    if !sup.is_over(run) {
+                        sup.windows
+                            .set_secure(server_number, run.package(), *secure);
+                    }
                     return;
                 }
                 sup.server_request(r);
@@ -1144,7 +1150,7 @@ impl Supervisor {
             })));
         let me = Arc::downgrade(self);
         self.windows
-            .set_task_handler(Box::new(move |package: &str, change| {
+            .set_task_handler(Box::new(move |package: &str, pid, change| {
                 let Some(sup) = me.upgrade() else { return };
                 let Some(s) = sup.system_server() else {
                     warn!(
@@ -1154,7 +1160,7 @@ impl Supervisor {
                     );
                     return;
                 };
-                match s.task_changed(package, &change) {
+                match s.task_changed(&sup.window_run(package, pid), &change) {
                     Ok(()) => {
                         if let crate::wm::TaskChange::Configuration { layout, changes } = &change {
                             info!(
@@ -1203,7 +1209,7 @@ impl Supervisor {
         if let Some(server) = server
             && self.windows.hide_for_close(package, h.pid)
         {
-            if server.close_request(package).is_ok() && self.wait_closed(h.pid, CLOSE_LIMIT) {
+            if server.close_request(&h.run()).is_ok() && self.wait_closed(h.pid, CLOSE_LIMIT) {
                 info!(
                     "task_window_app_closed",
                     package = package,
@@ -1242,10 +1248,11 @@ impl Supervisor {
     /// The system server says that nobody needs `package`'s process `pid`
     /// (`cached`), or that somebody does: a cached one does not keep sysd
     /// running, and runs in Windows' efficiency mode.
-    fn set_cached(&self, package: &str, pid: u32, cached: bool) {
+    fn set_cached(&self, run: &Run, cached: bool) {
+        let (package, pid) = (run.package(), run.pid);
         // Held to the end: the process may end meanwhile (`ended`).
         let mut set = self.cached.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(h) = self.processes().host_of(package, pid) else {
+        let Some(h) = self.processes().host_of_run(run) else {
             return;
         };
         let changed = if cached {
@@ -1331,11 +1338,12 @@ impl Supervisor {
                 surface,
                 layout,
             } => server.window(
-                package,
-                *pid,
+                &self.window_run(package, Some(*pid)),
                 &framework::WindowInfo::from_layout(surface.0, layout),
             ),
-            WindowNotice::Closed { package, pid } => server.window_closed(package, *pid),
+            WindowNotice::Closed { package, pid } => {
+                server.window_closed(&self.window_run(package, Some(*pid)))
+            }
         };
         if let Err(e) = r {
             warn!("window_service_unreachable", package = package, error = e);
@@ -1359,7 +1367,7 @@ impl Supervisor {
             return;
         };
         let w = framework::WindowInfo::from_layout(sid.0, &layout);
-        match server.window(package, pid, &w) {
+        match server.window(&self.window_run(package, Some(pid)), &w) {
             Ok(()) => info!(
                 "window_announced",
                 package = package,
@@ -1373,21 +1381,75 @@ impl Supervisor {
         }
     }
 
+    /// The run of `package`'s task window, whose process `pid` can be on its
+    /// way in or out; without one, the window is the main process's.
+    fn window_run(&self, package: &str, pid: Option<u32>) -> Run {
+        let host = {
+            let p = self.processes();
+            pid.and_then(|pid| p.host_of(package, pid))
+                .or_else(|| p.main_host(package))
+        };
+        Run {
+            key: host.map_or_else(|| self.main_key_of(package), |h| h.key.clone()),
+            pid: pid.unwrap_or(0),
+        }
+    }
+
+    /// The main process of `package`; the default name when its APK cannot
+    /// be read.
+    fn main_key_of(&self, package: &str) -> ProcessKey {
+        let name = self
+            .store
+            .main_process(package)
+            .inspect_err(|e| warn!("process_name_failed", package = package, error = e));
+        ProcessKey::new(package, name.as_deref().unwrap_or(package))
+    }
+
+    /// Whether `run` is over ([`Processes::is_over`]).
+    fn is_over(&self, run: &Run) -> bool {
+        self.processes().is_over(run)
+    }
+
+    /// Answers a request about the window of a run that is over: there is
+    /// nothing for it.
+    fn refuse_request(&self, r: &framework::Request) {
+        use framework::Request;
+        let Some(server) = self.system_server() else {
+            return;
+        };
+        let _ = match r {
+            Request::InputChannel { token, .. } => server.input_channel_reply(*token, None),
+            Request::Surface { token, .. } => server.surface_reply(*token, None),
+            Request::ChildInput { token, .. } => server.child_input_reply(*token, None),
+            _ => Ok(()),
+        };
+    }
+
     /// Answers the window service's requests (ADR 0086), off the system
     /// server's output thread.
     fn server_request(self: &Arc<Self>, r: framework::Request) {
-        if let framework::Request::TaskEmpty { package, pid } = &r {
+        // The window of a run that is over can be its successor's by now.
+        // Its `task-empty` finds its own windows only.
+        if let Some(run) = r.run()
+            && !matches!(r, framework::Request::TaskEmpty { .. })
+            && self.is_over(run)
+        {
+            info!("late_request", process = run.key, pid = run.pid);
+            self.refuse_request(&r);
+            return;
+        }
+        if let framework::Request::TaskEmpty { run } = &r {
             // At once, in the order of the system server's lines: a start
             // that follows gives the process a new window instead of
             // bringing one forward that is about to close.
-            self.window_given_up(package, *pid);
+            self.window_given_up(run);
         }
         // The windows that process has now: one that a start opens meanwhile
         // stays, and so does the window of the process that came after it
         // (the line can come after the process has ended).
         let emptied = match &r {
-            framework::Request::TaskEmpty { package, pid } => {
-                self.windows.windows_of_process(package, *pid)
+            framework::Request::TaskEmpty { run } => {
+                self.windows.windows_of_process(run.package(), run.pid)
             }
             _ => Vec::new(),
         };
@@ -1405,11 +1467,11 @@ impl Supervisor {
                             let _ = s.proxy_reply(token, &answer);
                         }
                     }
-                    framework::Request::InputChannel { token, package } => {
+                    framework::Request::InputChannel { token, run } => {
                         let handle = sup
-                            .input_channel_for(&package)
+                            .input_channel_for(&run)
                             .inspect_err(|e| {
-                                warn!("input_channel_failed", package = package, error = e)
+                                warn!("input_channel_failed", package = run.key.package, error = e)
                             })
                             .ok();
                         if let Some(s) = sup.system_server() {
@@ -1418,54 +1480,56 @@ impl Supervisor {
                     }
                     framework::Request::Surface {
                         token,
-                        package,
+                        run,
                         z,
                         translucent,
                         rect,
                     } => {
                         let id = sup
-                            .child_surface_for(&package, z, translucent, rect)
-                            .inspect_err(|e| warn!("surface_failed", package = package, error = e))
+                            .child_surface_for(&run, z, translucent, rect)
+                            .inspect_err(|e| {
+                                warn!("surface_failed", package = run.key.package, error = e)
+                            })
                             .ok();
                         if let Some(s) = sup.system_server() {
                             let _ = s.surface_reply(token, id);
                         }
                     }
-                    framework::Request::SurfaceLayout {
-                        package,
-                        surface,
-                        rect,
-                    } => {
-                        if let Some(w) = sup.windows.window_of(&package)
+                    framework::Request::SurfaceLayout { run, surface, rect } => {
+                        if let Some(w) = sup.windows.window_of_process(run.package(), run.pid)
                             && let Err(e) = sup.windows.layout_child_surface(
                                 w,
                                 andruna_compositor::compositor::SurfaceId(surface),
                                 rect,
                             )
                         {
-                            warn!("surface_layout_failed", package = package, error = e);
+                            warn!(
+                                "surface_layout_failed",
+                                package = run.key.package,
+                                error = e
+                            );
                         }
                     }
                     framework::Request::SurfaceDim {
-                        package,
+                        run,
                         surface,
                         per_mille,
                     } => {
-                        if let Some(w) = sup.windows.window_of(&package)
+                        if let Some(w) = sup.windows.window_of_process(run.package(), run.pid)
                             && let Err(e) = sup.windows.dim_child_surface(
                                 w,
                                 andruna_compositor::compositor::SurfaceId(surface),
                                 per_mille as f32 / 1000.0,
                             )
                         {
-                            warn!("surface_dim_failed", package = package, error = e);
+                            warn!("surface_dim_failed", package = run.key.package, error = e);
                         }
                     }
-                    framework::Request::ChildInput { token, package } => {
+                    framework::Request::ChildInput { token, run } => {
                         let channel = sup
-                            .child_input_for(&package)
+                            .child_input_for(&run)
                             .inspect_err(|e| {
-                                warn!("child_input_failed", package = package, error = e)
+                                warn!("child_input_failed", package = run.key.package, error = e)
                             })
                             .ok();
                         if let Some(s) = sup.system_server() {
@@ -1473,13 +1537,13 @@ impl Supervisor {
                         }
                     }
                     framework::Request::ChildInputBind {
-                        package,
+                        run,
                         id,
                         surface,
                         rect,
                         flags,
                     } => {
-                        if let Some(w) = sup.windows.window_of(&package)
+                        if let Some(w) = sup.windows.window_of_process(run.package(), run.pid)
                             && let Err(e) = sup.windows.bind_child_input(
                                 w,
                                 id,
@@ -1488,25 +1552,29 @@ impl Supervisor {
                                 flags,
                             )
                         {
-                            warn!("child_input_bind_failed", package = package, error = e);
+                            warn!(
+                                "child_input_bind_failed",
+                                package = run.key.package,
+                                error = e
+                            );
                         }
                     }
-                    framework::Request::ChildInputRemove { package, id } => {
-                        if let Some(w) = sup.windows.window_of(&package) {
+                    framework::Request::ChildInputRemove { run, id } => {
+                        if let Some(w) = sup.windows.window_of_process(run.package(), run.pid) {
                             let _ = sup.windows.remove_child_input(w, id);
                         }
                     }
-                    framework::Request::ChildInputHide { package, id } => {
-                        if let Some(w) = sup.windows.window_of(&package) {
+                    framework::Request::ChildInputHide { run, id } => {
+                        if let Some(w) = sup.windows.window_of_process(run.package(), run.pid) {
                             let _ = sup.windows.unplace_child_input(w, id);
                         }
                     }
-                    framework::Request::Focus { package } => {
+                    framework::Request::Focus { run } => {
                         sup.windows.take_foreground();
-                        let done = sup.windows.focus_package(&package);
+                        let done = sup.windows.focus_package(run.package());
                         info!(
                             "focus_task",
-                            package = package,
+                            package = run.key.package,
                             focused = done == Some(true)
                         );
                     }
@@ -1516,18 +1584,18 @@ impl Supervisor {
                             warn!("pending_resets_failed", package = package, error = e);
                         }
                     }
-                    framework::Request::TaskToBack { package } => {
-                        let done = sup.windows.minimize_package(&package);
-                        info!("task_to_back", package = package, minimized = done);
+                    framework::Request::TaskToBack { run } => {
+                        let done = sup.windows.minimize_package(run.package());
+                        info!("task_to_back", package = run.key.package, minimized = done);
                     }
-                    framework::Request::TaskEmpty { package, pid } => {
-                        info!("task_empty", package = package, pid = pid);
+                    framework::Request::TaskEmpty { run } => {
+                        info!("task_empty", package = run.key.package, pid = run.pid);
                         for w in emptied {
                             sup.windows.close(w);
                         }
                         // After the user's close: a start that waited for
                         // it gives the process a new window.
-                        sup.close_done(&package, pid);
+                        sup.close_done(run.package(), run.pid);
                     }
                     framework::Request::ComponentsChanged { package } => {
                         info!("components_changed", package = package);
@@ -1535,19 +1603,23 @@ impl Supervisor {
                             l.reconcile();
                         }
                     }
-                    framework::Request::Caption { package, color } => {
-                        sup.windows.set_app_color(&package, color);
+                    framework::Request::Caption { run, color } => {
+                        sup.windows.set_app_color(run.package(), color);
                     }
                     // Taken in the order of the lines, before this.
                     framework::Request::Secure { .. } => {}
-                    framework::Request::SurfaceRemove { package, surface } => {
-                        if let Some(w) = sup.windows.window_of(&package)
+                    framework::Request::SurfaceRemove { run, surface } => {
+                        if let Some(w) = sup.windows.window_of_process(run.package(), run.pid)
                             && let Err(e) = sup.windows.remove_child_surface(
                                 w,
                                 andruna_compositor::compositor::SurfaceId(surface),
                             )
                         {
-                            warn!("surface_remove_failed", package = package, error = e);
+                            warn!(
+                                "surface_remove_failed",
+                                package = run.key.package,
+                                error = e
+                            );
                         }
                     }
                 }
@@ -1557,18 +1629,19 @@ impl Supervisor {
         }
     }
 
-    /// The task window's `InputChannel` of `package`: the app's end of the
+    /// The task window's `InputChannel` of `run`: the app's end of the
     /// pipe duplicated into the system server, which opens it as
     /// `/dev/andruna-handle/<value>` (ADR 0089). The system server owns the
     /// duplicate from the answer on.
-    fn input_channel_for(&self, package: &str) -> io::Result<u64> {
+    fn input_channel_for(&self, run: &Run) -> io::Result<u64> {
         use std::os::windows::io::AsRawHandle;
-        let pipe = match self.windows.window_of(package) {
+        let package = run.package();
+        let pipe = match self.windows.window_of_process(package, run.pid) {
             Some(window) => self
                 .windows
                 .input_channel(window)
-                .or_else(|e| self.closed_input_channel(package, e))?,
-            None => self.closed_input_channel(package, io::Error::other("no task window"))?,
+                .or_else(|e| self.closed_input_channel(run, e))?,
+            None => self.closed_input_channel(run, io::Error::other("no task window"))?,
         };
         let server = self
             .main_host(framework::SYSTEM_PACKAGE)
@@ -1584,29 +1657,31 @@ impl Supervisor {
     /// Fails with `why` when the task window is there.
     fn closed_input_channel(
         &self,
-        package: &str,
+        run: &Run,
         why: io::Error,
     ) -> io::Result<andruna_seqpacket::SeqPacket> {
-        if self.windows.window_of(package).is_some() {
+        let window = self.windows.window_of_process(run.package(), run.pid);
+        if window.is_some() {
             return Err(why);
         }
-        info!("input_channel_closed", package = package, why = why);
+        info!("input_channel_closed", package = run.key.package, why = why);
         Ok(andruna_seqpacket::SeqPacket::pair()?.0)
     }
 
-    /// An InputChannel for another window of `package` (ADR 0108): its id
+    /// An InputChannel for another window of `run` (ADR 0108): its id
     /// and the app's end duplicated into the system server, which opens it
     /// as `/dev/andruna-handle/<value>` (ADR 0089).
-    fn child_input_for(&self, package: &str) -> io::Result<(u64, u64)> {
+    fn child_input_for(&self, run: &Run) -> io::Result<(u64, u64)> {
         use std::os::windows::io::AsRawHandle;
-        let (id, pipe) = match self.windows.window_of(package) {
+        let package = run.package();
+        let (id, pipe) = match self.windows.window_of_process(package, run.pid) {
             Some(window) => self.windows.child_input(window).or_else(|e| {
-                self.closed_input_channel(package, e)
+                self.closed_input_channel(run, e)
                     .map(|pipe| (NO_CHILD_INPUT, pipe))
             })?,
             None => (
                 NO_CHILD_INPUT,
-                self.closed_input_channel(package, io::Error::other("no task window"))?,
+                self.closed_input_channel(run, io::Error::other("no task window"))?,
             ),
         };
         let server = self
@@ -1622,22 +1697,23 @@ impl Supervisor {
         Ok((id, value as u64))
     }
 
-    /// A surface for another window of `package` in its task window (ADR
-    /// 0108), handed to the app's process.
+    /// A surface for another window of `run` in its task window (ADR 0108),
+    /// handed to that process.
     fn child_surface_for(
         &self,
-        package: &str,
+        run: &Run,
         z: i32,
         translucent: bool,
         rect: andruna_compositor::geom::Rect,
     ) -> io::Result<u64> {
+        let package = run.package();
         let window = self
             .windows
-            .window_of(package)
+            .window_of_process(package, run.pid)
             .ok_or_else(|| io::Error::other(format!("{package} has no task window")))?;
-        // The window's process shows its other windows too: the main one.
         let host = self
-            .main_host(package)
+            .processes()
+            .host_of_run(run)
             .ok_or_else(|| io::Error::other(format!("{package} is not running")))?;
         let sid = self
             .windows
@@ -2680,13 +2756,13 @@ impl Supervisor {
     }
 
     /// What the process `pid` of `package` may use from now on (ADR 0248).
-    fn set_uses(&self, package: &str, pid: u32, uses: crate::apps::in_use::Uses) {
+    fn set_uses(&self, run: &Run, uses: crate::apps::in_use::Uses) {
         // Held to the end: the start is finished under it.
         let processes = self.processes();
-        match processes.host_of(package, pid) {
+        match processes.host_of_run(run) {
             Some(h) => h.in_use.set(uses),
             // Its start is not finished here: kept until it is.
-            None => self.early_uses.said(package, pid, uses),
+            None => self.early_uses.said(run, uses),
         }
     }
 
@@ -3248,26 +3324,42 @@ impl Supervisor {
         self.start_with(package, None, true)
     }
 
+    /// Whether the system server may have the process `key` started: only a
+    /// package's main process is so far (ADR 0262).
+    fn may_start(&self, key: &ProcessKey) -> Result<(), Failure> {
+        let main = self
+            .store
+            .main_process(&key.package)
+            .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
+        if key.process == main && key.instance.is_none() {
+            return Ok(());
+        }
+        Err(Failure::new(
+            ErrorCode::HostStartFailed,
+            format!("the process {key} is not started: only {main} is"),
+        ))
+    }
+
     /// Tells the system server that a process it asked for does not come,
     /// so that what waits for it goes on.
-    fn tell_start_failed(&self, package: &str, e: &Failure) {
+    fn tell_start_failed(&self, key: &ProcessKey, e: &Failure) {
         let Some(fw) = self.framework() else { return };
         let server = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(s) = server
-            && let Err(err) = s.start_failed(package, &e.message)
+            && let Err(err) = s.start_failed(key, &e.message)
         {
-            warn!("start_failed_not_told", package = package, error = err);
+            warn!("start_failed_not_told", process = key, error = err);
         }
     }
 
-    /// The process `pid` of `package`, which the system server wants ended,
-    /// marked as ending; `None` when it is not one of the package's any more
-    /// (it ended, or a newer one took its place).
-    fn host_to_end(&self, package: &str, pid: u32) -> Option<Arc<HostProcess>> {
-        let h = self.processes().host_of(package, pid);
+    /// The process of `run`, which the system server wants ended, marked as
+    /// ending; `None` when that run is over (it ended, or a newer one took
+    /// its place).
+    fn host_to_end(&self, run: &Run) -> Option<Arc<HostProcess>> {
+        let h = self.processes().host_of_run(run);
         match &h {
             Some(h) => h.stopping(StopCause::Requested),
-            None => info!("kill_process_ignored", package = package, pid = pid),
+            None => info!("kill_process_ignored", process = run.key, pid = run.pid),
         }
         h
     }
@@ -3276,10 +3368,10 @@ impl Supervisor {
     /// closes: from now on it is a process for background work, stopped when
     /// the system server says it is idle (`kill-process`), and given a new
     /// window when the user opens the app.
-    fn window_given_up(&self, package: &str, pid: u32) {
+    fn window_given_up(&self, run: &Run) {
         let mut p = self.processes();
-        if p.host_of(package, pid).is_some() {
-            p.set_background(pid, true);
+        if p.host_of_run(run).is_some() {
+            p.set_background(run.pid, true);
         }
     }
 
@@ -3507,7 +3599,7 @@ impl Supervisor {
             return None;
         }
         // Cached or not, it works for the user from here on.
-        self.set_cached(package, h.pid, false);
+        self.set_cached(&h.run(), false);
         // The one its last activity left, when that is still on its way out.
         self.windows.close_package(package, Some(h.pid));
         self.wire_close();
@@ -3538,12 +3630,12 @@ impl Supervisor {
         };
         self.processes().set_background(h.pid, false);
         self.window_attached(package, h.pid, window);
-        if let Err(e) = server.window_opened(package, h.pid, activity) {
+        if let Err(e) = server.window_opened(&h.run(), activity) {
             warn!("window_service_unreachable", package = package, error = e);
             self.windows.close(window);
             return None;
         }
-        self.watch_attach(&server, package, h.start_seq());
+        self.watch_attach(&server, &h.key, h.start_seq());
         info!(
             "window_given",
             package = package,
@@ -3896,7 +3988,7 @@ impl Supervisor {
                 &crate::permissions::allowed_ops(&*self.store, &pkg.name),
             )
             .and_then(|_| server.announce_signers(&pkg.name, &self.store.signers(&pkg.name)))
-            .and_then(|_| server.launch(seq, &pkg.name, uid, activity, background))
+            .and_then(|_| server.launch(seq, &key, uid, activity, background))
             .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;
         // Its shared storage in the user's folders (ADR 0236), for as long
         // as the process runs.
@@ -3963,7 +4055,7 @@ impl Supervisor {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&key);
         } else if !background {
-            self.watch_attach(&server, &pkg.name, seq);
+            self.watch_attach(&server, &key, seq);
         }
         r
     }
@@ -4157,11 +4249,11 @@ impl Supervisor {
             }
             this.ended(h, r)
         });
-        self.early_uses.begin(package);
+        self.early_uses.begin(&ctx.key);
         let h = match apps::start_host(&ctx, pkg, activity, on_exit) {
             Ok(h) => h,
             Err(e) => {
-                self.early_uses.end(package, 0);
+                self.early_uses.end(&ctx.key, 0);
                 // A host that was created ends through `ended`, which
                 // balances the count; one that never existed does not.
                 if counted && matches!(e, StartError::Launch(_)) {
@@ -4202,7 +4294,7 @@ impl Supervisor {
         let pid = h.pid;
         let mut processes = self.processes();
         // Under the lock: a later line finds the process.
-        if let Some(u) = self.early_uses.end(package, pid) {
+        if let Some(u) = self.early_uses.end(&h.key, pid) {
             h.in_use.set(u);
         }
         // It may have ended already (a short program); `ended` then ran.
@@ -4348,7 +4440,7 @@ impl Supervisor {
             && let Some(fw) = self.framework()
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
-            server.app_ended(package, r.start_seq, &end.describe());
+            server.app_ended(&r.key, r.start_seq, &end.describe());
         }
         // Also when the app runs again already: what was allowed was for the
         // run that ended. It holds while another process of the app runs.

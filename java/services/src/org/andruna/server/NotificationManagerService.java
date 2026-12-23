@@ -667,7 +667,7 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         if (callback == null) {
             return false;
         }
-        if (TaskWindows.INSTANCE.get(pkg) == null) {
+        if (TaskWindows.INSTANCE.of(Binder.getCallingPid()) == null) {
             // The toast is a window in the app's task window. Android does
             // not show one of an app in the background either, when it
             // targets Android 11 or later.
