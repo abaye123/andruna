@@ -47,6 +47,9 @@ describes.
   thread's guard grows from 4 to 32 KiB.
 - Translated arm64 code runs on a stack of its own, where the JIT finds the
   fault. Its signal frames now go to the alternate stack for `SA_ONSTACK`.
+  Amended 2026-12-24: the handlers of signals sent to the thread too, with
+  the registers of the interrupted call in their `ucontext`. The
+  translator's own x64 handler for them stays on the host's stack.
 
 `PAGE_GUARD` and `SetThreadStackGuarantee` are documented. The TEB fields
 `DeallocationStack` and `GuaranteedStackBytes`, and what the kernel does with

@@ -121,9 +121,10 @@ pub struct Cpu {
     /// The guest frame of the host call in progress (setjmp needs the
     /// caller's callee-saved registers).
     pub(crate) last_event: XlEvent,
-    /// The guest stack pointer of the signal frame of a handler run as a
-    /// nested call (`signal::deliver_nested`), 0 outside one.
-    pub(crate) nested_signal_sp: u64,
+    /// The stack of a handler run as a nested call
+    /// (`signal::deliver_nested`): its lowest address (0 if it is not the
+    /// alternate one) and the signal frame's.
+    pub(crate) nested_handler: Option<(u64, u64)>,
 }
 
 thread_local! {
@@ -243,7 +244,7 @@ impl Cpu {
             parked: Vec::new(),
             spares: Vec::new(),
             last_event: XlEvent::default(),
-            nested_signal_sp: 0,
+            nested_handler: None,
         })
     }
 
@@ -279,6 +280,25 @@ impl Cpu {
         s.sp = c.sp;
         s.v[..16].copy_from_slice(&c.v);
         s.pc = f;
+        s
+    }
+
+    /// The registers of the guest code that waits for the host on this
+    /// thread: at the host function it called, or after its system call.
+    /// Without guest code, only the stack pointer of the free guest stack.
+    pub(crate) fn waiting_state(&self) -> XlState {
+        if self.depth == 0 {
+            return XlState {
+                sp: self.stack_top,
+                ..XlState::default()
+            };
+        }
+        let mut s = self.state();
+        if let Some(f) = self.host_call_in_progress() {
+            // SAFETY: the frame of a call in progress on this thread is
+            // live (`call_host_with`).
+            s.pc = unsafe { (*f).func };
+        }
         s
     }
 
@@ -323,16 +343,6 @@ impl Cpu {
             )
         } else {
             String::new()
-        }
-    }
-
-    /// Where guest stack space is free below: the current guest stack
-    /// pointer inside guest code, else the top of the guest stack.
-    pub fn free_sp(&self) -> u64 {
-        if self.depth > 0 {
-            self.reg(31)
-        } else {
-            self.stack_top
         }
     }
 
