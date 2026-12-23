@@ -403,6 +403,7 @@ try {
     Invoke-El (Find-Id $w 'SaveReportToFile' 60)
     Wait-Until { @(Get-ChildItem $reports -Filter *.zip).Count -gt $before } 'the report saved after the failed send' | Out-Null
     Check (-not $p.HasExited) 'the failed send left the manager running and saved the report'
+    Start-Sleep -Milliseconds 800  # the page scrolls to the result
     Snap 'report-failed-he'
     Write-Host "manager end to end: passed; screenshots in $Shots"
 } catch {
