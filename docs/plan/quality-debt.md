@@ -707,12 +707,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   dequeued buffers, AE and AWB state from the camera's controls.
   (`aosp/guest/jni/image_reader.cpp`, `aosp/guest/jni/camera2_device.cpp`,
   `patches/frameworks/base/0009-camera2-in-process-camera-service.patch`)
-- **Camera gaps** - the legacy camera (ADR 0151) does not write the JPEG
-  `rotation` parameter into EXIF, and Camera2 (ADR 0156) does not apply
-  `JPEG_ORIENTATION`; there is no thumbnail, no video recording
+- **Camera gaps** - a picture's EXIF block has its orientation only: no
+  thumbnail, time, size or camera name; there is no video recording
   (`MediaRecorder` has no camera source, `CamcorderProfile` lists none), and draws the preview with the
   CPU (a 720p NV12 to RGBA conversion per frame in the app process).
-  Proper: EXIF orientation and thumbnails in the host's encoder, a video
+  Proper: the rest of EXIF and thumbnails in the host's encoder, a video
   source for the encoder, and a GPU conversion into the preview buffer.
   A camera Media Foundation reads slowly (5 to 9 frames in 15 s from a
   laptop camera in a dim room, where DirectShow got 10 a second; ADR

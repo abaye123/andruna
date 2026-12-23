@@ -322,6 +322,8 @@ fn camera_is_asked_for_and_captured_through_sysd() {
             );
         }
         assert!(back.contains("soi=true"), "a JPEG picture: {back}");
+        // The rotation the app asked for, in the picture's EXIF block.
+        assert_eq!(num(back, "orientation"), 8, "{back}");
         assert!(num(back, "jpeg") > 1000, "{back}");
         // The picture saved as camera apps save on Android 10 and later
         // (ADR 0128): a pending item in DCIM/Camera, hidden from queries,
@@ -410,6 +412,8 @@ fn camera_is_asked_for_and_captured_through_sysd() {
         "the preview shows the image: {back}"
     );
     assert!(back.contains("soi=true"), "a JPEG picture: {back}");
+    // The rotation the app asked for, in the picture's EXIF block.
+    assert_eq!(num(back, "orientation"), 8, "{back}");
     let dir = sup
         .user_folders()
         .folder_of(PACKAGE, "DCIM")
@@ -417,7 +421,7 @@ fn camera_is_asked_for_and_captured_through_sysd() {
         .join("Camera");
     let picture = common::camera_image::newest_file_of_size(&dir, num(back, "jpeg") as u64)
         .expect("the picture is in the app's shared storage");
-    common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &image);
+    common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &image, 8);
     let log = std::fs::read_to_string(&log_file).unwrap();
     assert!(
         log.contains("event=camera_image_chosen package=org.andruna.camera width=800 height=600"),
@@ -450,9 +454,15 @@ fn camera_is_asked_for_and_captured_through_sysd() {
     assert!(back.contains(" size=640x480 "), "{back}");
     assert!(num(back, "diff") <= 24, "{back}");
     assert!(back.contains("soi=true"), "a JPEG picture: {back}");
+    // The rotation the app asked for, in the picture's EXIF block.
+    assert_eq!(num(back, "orientation"), 8, "{back}");
     let picture = common::camera_image::newest_file_of_size(&dir, num(back, "jpeg") as u64)
         .expect("the picture is in the app's shared storage");
-    common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &cameras.picture);
+    common::camera_image::assert_picture_shows(
+        &std::fs::read(&picture).unwrap(),
+        &cameras.picture,
+        8,
+    );
     assert!(num(find(&seen, "front "), "frames") >= 2);
     assert_eq!(
         asked,

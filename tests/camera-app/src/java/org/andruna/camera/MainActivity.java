@@ -11,6 +11,7 @@ import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.hardware.camera2.CameraManager;
+import android.media.ExifInterface;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -18,6 +19,7 @@ import android.util.Log;
 import android.view.SurfaceView;
 import android.view.TextureView;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -401,6 +403,9 @@ public class MainActivity extends Activity {
                     + p.getPreviewFormat() + " focus=" + p.getFocusMode() + " luma=" + luma[0]
                     + " holder=" + holder + shown;
             if (picture) {
+                Camera.Parameters turned = c.getParameters();
+                turned.setRotation(270);
+                c.setParameters(turned);
                 byte[][] jpeg = new byte[1][];
                 CountDownLatch taken = new CountDownLatch(1);
                 c.takePicture(null, null, (data, cam) -> {
@@ -411,7 +416,10 @@ public class MainActivity extends Activity {
                 byte[] j = jpeg[0];
                 r += " jpeg=" + (j == null ? 0 : j.length) + " soi="
                         + (j != null && j.length > 2 && (j[0] & 0xff) == 0xff
-                                && (j[1] & 0xff) == 0xd8);
+                                && (j[1] & 0xff) == 0xd8)
+                        + " orientation=" + (j == null ? -1 : new ExifInterface(
+                                new ByteArrayInputStream(j)).getAttributeInt(
+                                        ExifInterface.TAG_ORIENTATION, 0));
                 sPicture = j;
             }
             if (texture != null) texture.release();

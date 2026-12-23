@@ -17,6 +17,7 @@ import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.Uri;
@@ -31,6 +32,7 @@ import android.util.Size;
 import android.util.SparseArray;
 import android.view.Surface;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -363,6 +365,7 @@ public class MainActivity extends Activity {
         CaptureRequest.Builder cb = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
         cb.addTarget(jpeg.getSurface());
         cb.set(CaptureRequest.JPEG_QUALITY, (byte) 90);
+        cb.set(CaptureRequest.JPEG_ORIENTATION, 90);
         long[] stillTime = {0};
         s.capture(cb.build(), new CameraCaptureSession.CaptureCallback() {
             public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest req,
@@ -374,7 +377,10 @@ public class MainActivity extends Activity {
         byte[] j = picture[0];
         report("still jpeg=" + (j == null ? 0 : j.length) + " soi="
                 + (j != null && j.length > 2 && (j[0] & 0xff) == 0xff && (j[1] & 0xff) == 0xd8)
-                + " size=" + jpegSize.getWidth() + "x" + jpegSize.getHeight());
+                + " size=" + jpegSize.getWidth() + "x" + jpegSize.getHeight()
+                + " orientation=" + (j == null ? -1 : new ExifInterface(
+                        new ByteArrayInputStream(j)).getAttributeInt(
+                                ExifInterface.TAG_ORIENTATION, 0)));
         s.close();
         d.close();
         yuv.close();

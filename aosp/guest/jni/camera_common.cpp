@@ -221,6 +221,25 @@ void nv12ToPlanes(const uint8_t* src, int w, int h, uint8_t* yp, int yStride, ui
     }
 }
 
+size_t setJpegRotation(std::vector<uint8_t>* jpeg, size_t size, int degrees) {
+    const int turn = ((degrees % 360) + 360) % 360;
+    const uint8_t orientation = turn == 90 ? 6 : turn == 180 ? 3 : turn == 270 ? 8 : 0;
+    if (orientation == 0 || size < 2 || size > jpeg->size() || (*jpeg)[0] != 0xff ||
+        (*jpeg)[1] != 0xd8) {
+        return size;
+    }
+    // APP1: "Exif", a big-endian TIFF header, and one directory with one
+    // entry, 0x0112 (Orientation), a SHORT.
+    const uint8_t app1[] = {0xff, 0xe1, 0x00, 0x22,        'E',  'x',  'i',  'f',  0x00,
+                            0x00, 'M',  'M',  0x00,        0x2a, 0x00, 0x00, 0x00, 0x08,
+                            0x00, 0x01, 0x01, 0x12,        0x00, 0x03, 0x00, 0x00, 0x00,
+                            0x01, 0x00, orientation, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    static_assert(sizeof(app1) == 2 + 0x22);
+    jpeg->resize(size);
+    jpeg->insert(jpeg->begin() + 2, app1, app1 + sizeof(app1));
+    return jpeg->size();
+}
+
 namespace {
 pthread_key_t gDetachKey;
 pthread_once_t gDetachOnce = PTHREAD_ONCE_INIT;

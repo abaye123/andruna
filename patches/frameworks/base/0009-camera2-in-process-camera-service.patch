@@ -29,7 +29,7 @@ without a camera service. The new classes are hidden.
                  return;
 --- /dev/null
 +++ b/core/java/android/hardware/camera2/impl/AndrunaCameraDevice.java
-@@ -0,0 +1,810 @@
+@@ -0,0 +1,816 @@
 +package android.hardware.camera2.impl;
 +
 +import android.hardware.ICameraService;
@@ -237,6 +237,12 @@ without a camera service. The new classes are hidden.
 +                /*partialResultCount*/ 1, errorStreamId, null, lastCompleted, -1, -1, false, 0);
 +    }
 +
++    /** How far the request wants the JPEG turned, in degrees clockwise. */
++    private static int turn(CameraMetadataNative settings) {
++        Integer t = settings.get(CaptureRequest.JPEG_ORIENTATION);
++        return t != null ? t : 0;
++    }
++
 +    /** Sends a callback on the callbacks thread, in order. */
 +    private void send(CallbackCall call) {
 +        try {
@@ -346,7 +352,7 @@ without a camera service. The new classes are hidden.
 +        CaptureResultExtras started = extras(c, -1, lastCompleted);
 +        send(() -> mCallbacks.onCaptureStarted(started, timestamp));
 +        Byte q = c.settings.get(CaptureRequest.JPEG_QUALITY);
-+        int quality = q != null ? q & 0xff : 95;
++        int quality = q != null ? q & 0xff : 95, turn = turn(c.settings);
 +        for (Surface s : c.request.getTargets()) {
 +            long id = SurfaceUtils.getSurfaceId(s);
 +            int streamId = -1;
@@ -361,7 +367,7 @@ without a camera service. The new classes are hidden.
 +                    }
 +                }
 +                if (output != 0) {
-+                    int d = AndrunaCameraNative.nativeDeliver(mFrame, output, quality);
++                    int d = AndrunaCameraNative.nativeDeliver(mFrame, output, quality, turn);
 +                    if (d != 0) {
 +                        // The consumer holds every image, or it went away:
 +                        // the buffer is lost, as the camera service reports.
@@ -914,7 +920,7 @@ without a camera service. The new classes are hidden.
 +    static native void nativeReleaseOutput(long output);
 +
 +    /** Delivers a frame: 0, -ENOBUFS, -ENODEV, -EIO. */
-+    static native int nativeDeliver(long frame, long output, int jpegQuality);
++    static native int nativeDeliver(long frame, long output, int jpegQuality, int turn);
 +}
 --- /dev/null
 +++ b/core/java/android/hardware/camera2/impl/AndrunaCameraService.java
