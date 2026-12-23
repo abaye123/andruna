@@ -1540,18 +1540,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   signal needs framework code in the app process (Dialog, Activity and
   Toast text). (java/services Control.java, crates/andruna-sysd,
   ui/src/Andruna.Manager, installer-of-record/code)
-- **Installs by apps: first stage only** (ADR 0211) - apps install
-  through `ACTION_INSTALL_PACKAGE`, `ACTION_VIEW` of an APK and
-  `PackageInstaller` sessions, and uninstall through `ACTION_DELETE` and
-  `PackageInstaller.uninstall`, each confirmed by the user in sysd's
-  dialog. Not yet: `MODE_INHERIT_EXISTING` (an app's split update without
-  its base fails with `INSTALL_FAILED_INVALID_APK`), `openWrite` from an
-  offset other than 0 and `write` from one (IllegalArgumentException),
-  multi-package and staged sessions and `transfer`, `file://` addresses of apps
-  below API 24 (refused), sessions
-  across a restart of the system server (sysd deletes their files at its
-  start), the session size limit checked at commit rather than while
-  writing, a progress or "installed, open" window, the start of an install
+- **Installs by apps: what is left** (ADR 0211, amendment of
+  2026-12-23) - `setDontKillApp` does not keep the app running (its files
+  are replaced in place; proper: a directory per version); writing in the
+  middle of a staged file is refused (a descriptor's position does not
+  cross processes); what an app writes through its own descriptor is
+  measured at its next `openWrite` and at commit, not while it writes; a
+  session counts to the limit of 8 per app also as a child and for the 3
+  days it is kept (Android: 50 for an app without `INSTALL_PACKAGES`);
+  `Session.openRead` is missing. Not yet: a progress or "installed,
+  open" window, the start of an install
   request from a pending intent with several activities, and the install
   source's package source (`PACKAGE_SOURCE_UNSPECIFIED`). Proper: each as
   Android has it. (java/services InstallRequests, PackageInstallerService;

@@ -436,6 +436,8 @@ impl Broker {
             | Call::Media { caller, .. }
             | Call::Speech { caller, .. } => caller,
             Call::InstallWrite { caller, .. }
+            | Call::InstallCopy { caller, .. }
+            | Call::InstallSync { caller, .. }
             | Call::InstallCommit { caller, .. }
             | Call::InstallAbandon { caller, .. }
             | Call::Uninstall { caller, .. }
@@ -471,11 +473,13 @@ impl Broker {
         // the NFC service (the readers, ADR 0230). It also holds the files
         // dropped on apps' windows, and opens them for the apps it granted
         // them to (ADR 0241). The text to speech service asks for the list
-        // of voices (ADR 0239).
+        // of voices (ADR 0239), and the package installer says which sessions
+        // it kept (ADR 0211).
         let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
             | Call::Nfc { caller, .. }
             | Call::DocOpen { caller, .. } | Call::DocQuery { caller, .. }
             | Call::Speech { caller, .. }
+            | Call::InstallSync { caller, .. }
             | Call::Account { caller, .. } if caller.package == "android");
         if !system && let Err(r) = package_ok(Self::caller(&call)) {
             return r;
@@ -760,16 +764,32 @@ impl Broker {
                 caller,
                 session,
                 name,
+                offset,
+                length,
             } => match &self.installs {
-                Some(i) => handle(i.write(&caller, session, &name)),
+                Some(i) => handle(i.write(&caller, session, &name, offset, length)),
+                None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
+            },
+            Call::InstallCopy {
+                caller,
+                session,
+                path,
+            } => match &self.installs {
+                Some(i) => i.copy(&caller, session, &path),
+                None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
+            },
+            Call::InstallSync { caller, kept } => match &self.installs {
+                Some(i) if caller.package == "android" => i.sync(&kept),
+                Some(_) => Reply::error(ErrorCode::Denied, "only the system server keeps sessions"),
                 None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
             },
             Call::InstallCommit {
                 caller,
                 session,
                 intent,
+                parts,
             } => match &self.installs {
-                Some(i) => i.commit(&caller, session, intent),
+                Some(i) => i.commit(&caller, session, intent, &parts),
                 None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
             },
             Call::InstallAbandon { caller, session } => match &self.installs {

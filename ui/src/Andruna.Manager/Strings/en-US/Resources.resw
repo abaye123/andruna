@@ -2360,6 +2360,15 @@
   <data name="InstallRequestUpdateNote" xml:space="preserve">
     <value>&#x2066;Andruna&#x2069; checked this package as it checks any app you install: it is signed by the same developer as the installed version, and it is not an older version.</value>
   </data>
+  <data name="InstallRequestSetWindowTitle" xml:space="preserve">
+    <value>Install apps</value>
+  </data>
+  <data name="InstallRequestAskSet" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; wants to install these apps together.</value>
+  </data>
+  <data name="InstallRequestSetNote" xml:space="preserve">
+    <value>&#x2066;Andruna&#x2069; checked these packages as it checks any app you install. Either all of them are installed, or none.</value>
+  </data>
   <data name="InstallRequestInstall" xml:space="preserve">
     <value>Install</value>
   </data>

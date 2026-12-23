@@ -176,6 +176,7 @@ public static class SysdWire
         public const ushort Install = 8;
         public const ushort Uninstall = 9;
         public const ushort InstallFailed = 10;
+        public const ushort InstallSet = 16;
     }
 
     /// <summary>Encodes a request payload (without the length prefix).</summary>
@@ -599,15 +600,16 @@ public static class SysdWire
                     break;
                 case DialogBody.Install i:
                     type = DialogType.Install;
-                    b.Str(i.Package);
-                    b.Str(i.Label);
-                    b.Str(i.IconPngPath);
-                    b.Str(i.VersionName);
-                    b.U64(i.VersionCode);
-                    b.Str(i.InstalledVersionName);
-                    b.U64(i.InstalledVersionCode);
-                    b.Strs(i.Permissions);
-                    b.Strs(i.NewPermissions);
+                    b.Install(i);
+                    break;
+                case DialogBody.InstallSet set:
+                    type = DialogType.InstallSet;
+                    b.U32((uint)set.Apps.Count);
+                    foreach (var app in set.Apps)
+                    {
+                        b.Install(app);
+                    }
+
                     break;
                 case DialogBody.Uninstall un:
                     type = DialogType.Uninstall;
@@ -632,6 +634,19 @@ public static class SysdWire
             U16(type);
             U32((uint)b._bytes.Count);
             _bytes.AddRange(b._bytes);
+        }
+
+        private void Install(DialogBody.Install i)
+        {
+            Str(i.Package);
+            Str(i.Label);
+            Str(i.IconPngPath);
+            Str(i.VersionName);
+            U64(i.VersionCode);
+            Str(i.InstalledVersionName);
+            U64(i.InstalledVersionCode);
+            Strs(i.Permissions);
+            Strs(i.NewPermissions);
         }
 
         public byte[] ToArray() => [.. _bytes];
@@ -1131,7 +1146,8 @@ public static class SysdWire
                 DialogType.FrameImage => new DialogBody.FrameImage(body.Str(), body.U32(), body.U32()),
                 DialogType.SignInOffer => new DialogBody.SignInOffer(body.I32(), body.I32(), body.U32(), body.U32(), body.Bool(), body.StrList()),
                 DialogType.SavePassword => new DialogBody.SavePassword(body.Str(), body.Bool()),
-                DialogType.Install => new DialogBody.Install(body.Str(), body.Str(), body.Str(), body.Str(), body.U64(), body.Str(), body.U64(), body.StrList(), body.StrList()),
+                DialogType.Install => body.InstallOf(),
+                DialogType.InstallSet => body.InstallSetOf(),
                 DialogType.Uninstall => new DialogBody.Uninstall(body.Str(), body.Str(), body.Str()),
                 DialogType.InstallFailed => new DialogBody.InstallFailed(body.Str(), body.Str(), body.Str(), body.I32()),
                 _ => new DialogBody.Unknown(type),
@@ -1142,6 +1158,20 @@ public static class SysdWire
             }
 
             return d;
+        }
+
+        private DialogBody.Install InstallOf() =>
+            new(Str(), Str(), Str(), Str(), U64(), Str(), U64(), StrList(), StrList());
+
+        private DialogBody.InstallSet InstallSetOf()
+        {
+            var apps = new List<DialogBody.Install>();
+            for (var n = U32(); n > 0; n--)
+            {
+                apps.Add(InstallOf());
+            }
+
+            return new DialogBody.InstallSet(apps);
         }
 
         private DialogBody.Chooser ChooserOf()

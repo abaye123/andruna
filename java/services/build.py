@@ -292,6 +292,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                None),
               ("org.andruna.server.InstallRulesTest", ["org/andruna/server/InstallRules.java"],
                None),
+              ("org.andruna.server.InstallSessionsTest",
+               [*STATE, "org/andruna/server/InstallSessions.java"], "install-sessions"),
               ("org.andruna.server.PermissionRulesTest",
                ["org/andruna/server/PermissionRules.java"], None),
               ("org.andruna.server.ActivityStartsTest",
@@ -377,7 +379,8 @@ def host_tests(out):
         if arg in ("alarms", "component-states", "app-locales", "jobs", "shortcuts", "installer-sources",
                    "state-writer", "slow-disk", "uri-grants",
                    "android-ids", "exit-records", "receivers", "notifications",
-                   "system-settings", "media-index", "downloads", "download-retry"):
+                   "system-settings", "media-index", "downloads", "download-retry",
+                   "install-sessions"):
             arg = out / arg
         extra = []
         if cls == "org.andruna.server.InstallerSourcesTest":

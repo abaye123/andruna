@@ -1824,7 +1824,7 @@ impl Supervisor {
     }
 
     /// Where `path` of the shared storage of `package` is.
-    fn shared_place(
+    pub(crate) fn shared_place(
         &self,
         package: &str,
         path: &str,

@@ -8,9 +8,9 @@
 use andruna_ipc::{
     AccountAccessDialog, AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget,
     CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog, FrameImageDialog, InstallDialog,
-    InstallFailedDialog, LocationUses, ManualLocation, MediaRequestDialog, PermissionDialog,
-    PickedDocument, PickerMode, Request, Response, TakePictureDialog, UninstallDialog,
-    WindowsLocation, choice,
+    InstallFailedDialog, InstallSetDialog, LocationUses, ManualLocation, MediaRequestDialog,
+    PermissionDialog, PickedDocument, PickerMode, Request, Response, TakePictureDialog,
+    UninstallDialog, WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -393,6 +393,41 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                             "android.permission.CAMERA".into(),
                         ],
                         new_permissions: vec!["android.permission.CAMERA".into()],
+                    }),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_install_set",
+            44,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 15,
+                    package: "org.example.store".into(),
+                    label: "Store".into(),
+                    icon_png: String::new(),
+                    body: DialogBody::InstallSet(InstallSetDialog {
+                        apps: vec![
+                            InstallDialog {
+                                package: "org.example.notes".into(),
+                                label: "Notes".into(),
+                                icon_png: r"C:\Andruna\cache\inspect\0a1b\icon.png".into(),
+                                version_name: "2.1".into(),
+                                version_code: 21,
+                                installed_version_name: "2.0".into(),
+                                installed_version_code: 20,
+                                permissions: vec!["android.permission.CAMERA".into()],
+                                new_permissions: vec!["android.permission.CAMERA".into()],
+                            },
+                            InstallDialog {
+                                package: "org.example.extra".into(),
+                                label: "Extra".into(),
+                                version_name: "1".into(),
+                                version_code: 1,
+                                ..InstallDialog::default()
+                            },
+                        ],
                     }),
                 }),
             },

@@ -398,7 +398,7 @@ public final class SystemServer {
         InstallRequests installs = new InstallRequests(control, uriGrants,
                 authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
                         Packages.USER, true));
-        pm.installer().start(control, installs);
+        pm.installer().start(control, installs, pm);
         atm.setInstallRequests(installs);
         // Windows' share sheet (ADR 0229): what an app shares is read with
         // its access.

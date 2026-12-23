@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A second app, installed together with the target. Built with
+     ../target/java by ../build.py. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.installextra">
+    <application android:label="Install extra" android:hasCode="true">
+        <activity android:name="org.andruna.installtarget.MainActivity" android:exported="true" />
+    </application>
+</manifest>

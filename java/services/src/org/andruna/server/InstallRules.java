@@ -1,5 +1,8 @@
 package org.andruna.server;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.Locale;
 
 /**
@@ -66,9 +69,65 @@ final class InstallRules {
         }
     }
 
-    /** Whether an APK at an address of {@code scheme} is read: only content addresses. */
-    static boolean readable(String scheme) {
+    /** Whether {@code scheme} is one an APK is read from a provider by. */
+    static boolean isContent(String scheme) {
         return "content".equalsIgnoreCase(scheme);
+    }
+
+    /**
+     * Whether {@code scheme} names a file, which sysd copies for an app
+     * below API 24 from that app's own files.
+     */
+    static boolean isFile(String scheme) {
+        return "file".equalsIgnoreCase(scheme);
+    }
+
+    /** Most bytes of one session's files; sysd checks the same. */
+    static final long MAX_BYTES = 4L << 30;
+
+    /** Copies {@code in} to its end, or {@code count} bytes of it. */
+    static void copy(InputStream in, OutputStream out, long count) throws IOException {
+        byte[] b = new byte[65536];
+        while (count > 0) {
+            int n = in.read(b, 0, (int) Math.min(b.length, count));
+            if (n < 0) {
+                return;
+            }
+            out.write(b, 0, n);
+            count -= n;
+        }
+    }
+
+    /** Fails before more than {@code limit} bytes go to {@code out}. */
+    static final class LimitedOutput extends OutputStream {
+        private final OutputStream mOut;
+        private final String mWhy;
+        private long mLeft;
+
+        LimitedOutput(OutputStream out, long limit, String why) {
+            mOut = out;
+            mLeft = limit;
+            mWhy = why;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            write(new byte[] {(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (len > mLeft) {
+                throw new IOException(mWhy);
+            }
+            mOut.write(b, off, len);
+            mLeft -= len;
+        }
+
+        @Override
+        public void flush() throws IOException {
+            mOut.flush();
+        }
     }
 
     /** Activity.RESULT_OK, RESULT_CANCELED and RESULT_FIRST_USER. */

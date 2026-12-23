@@ -75,6 +75,14 @@ final class StateFile {
         return read(true);
     }
 
+    /**
+     * As {@link #read}, for a reader that must not take a file it cannot
+     * read now for none: null only when there is no file.
+     */
+    byte[] readOrFail() throws IOException {
+        return newest(true);
+    }
+
     /** The file's lines; null without a readable file. */
     String[] readLines() {
         byte[] b = read(false);
@@ -82,6 +90,15 @@ final class StateFile {
     }
 
     private byte[] read(boolean orFresh) {
+        try {
+            return newest(orFresh);
+        } catch (IOException e) {
+            System.err.println(e.getMessage());
+            return null;
+        }
+    }
+
+    private byte[] newest(boolean orFresh) throws IOException {
         if (mFile == null) {
             return null;
         }
@@ -102,15 +119,14 @@ final class StateFile {
                     return null;
                 }
                 if (left == 0) {
-                    System.err.println("cannot read " + file + ": " + e);
-                    return null;
+                    throw new IOException("cannot read " + file + ": " + e, e);
                 }
             }
             try {
                 Thread.sleep(left < READS - 1 ? ATTEMPT_MS : 0);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return null;
+                throw new IOException("cannot read " + file + ": interrupted", e);
             }
         }
     }

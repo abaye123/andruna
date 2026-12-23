@@ -24,6 +24,7 @@ internal sealed class InstallRequestWindow : Window
 {
     private const int Width = 460;
     private const int MaxListHeight = 220;
+    private const int MaxAppsHeight = 360;
     private readonly DialogSession _session;
     private bool _rendered;
 
@@ -64,6 +65,58 @@ internal sealed class InstallRequestWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
         });
 
+        if (prompt.Apps.Count > 0)
+        {
+            var apps = new StackPanel { Spacing = 14 };
+            foreach (var one in prompt.Apps)
+            {
+                AddApp(apps, one, false);
+            }
+
+            root.Children.Add(new ScrollViewer { Content = apps, MaxHeight = MaxAppsHeight, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        }
+        else
+        {
+            AddApp(root, prompt, true);
+        }
+
+        root.Children.Add(new TextBlock { Text = prompt.Note, TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
+
+        var buttons = new StackPanel { Spacing = 8 };
+        foreach (var b in prompt.Buttons)
+        {
+            var button = new Button { Content = b.Text, HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(12, 8, 12, 8) };
+            var choice = b.Choice;
+            button.Click += (_, _) => Answer(choice);
+            buttons.Children.Add(button);
+        }
+
+        root.Children.Add(buttons);
+
+        var escape = new KeyboardAccelerator { Key = VirtualKey.Escape };
+        escape.Invoked += (_, e) =>
+        {
+            e.Handled = true;
+            Answer(DialogChoice.Dismissed);
+        };
+        root.KeyboardAccelerators.Add(escape);
+
+        Content = root;
+        var scale = NativeWindow.GetScale(this);
+        var height = 260 + (prompt.Buttons.Count * 44) + Math.Min(prompt.Permissions.Count * 22, MaxListHeight)
+            + Math.Min(prompt.Apps.Count * 120, MaxAppsHeight);
+        NativeWindow.CenterOverForeground(this, (int)(Width * scale), (int)(height * scale));
+        root.Loaded += (_, _) => FitHeight(root, scale);
+        Closed += (_, _) => _session.Finish(DialogChoice.Dismissed);
+        CompositionTarget.Rendering += OnRendering;
+#if DEBUG
+        DebugSnapshot.ScheduleIfRequested(root, "ANDRUNA_MANAGER_SNAPSHOT_DIALOG");
+#endif
+    }
+
+    /// <summary>An app with its icon, version and permissions, whose list <paramref name="scrolls"/> by itself or not.</summary>
+    private static void AddApp(StackPanel to, InstallRequestPrompt prompt, bool scrolls)
+    {
         // The app the request is about (none for an APK that was not read).
         var app = new Grid { ColumnSpacing = 12, Visibility = prompt.AppLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed };
         app.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -84,11 +137,11 @@ internal sealed class InstallRequestWindow : Window
 
         Grid.SetColumn(names, 1);
         app.Children.Add(names);
-        root.Children.Add(app);
+        to.Children.Add(app);
 
         if (prompt.PermissionsHeader.Length > 0)
         {
-            root.Children.Add(new TextBlock
+            to.Children.Add(new TextBlock
             {
                 Text = prompt.PermissionsHeader,
                 Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
@@ -122,42 +175,13 @@ internal sealed class InstallRequestWindow : Window
                     list.Children.Add(row);
                 }
 
-                // Only the list scrolls when an app asks for many permissions.
-                root.Children.Add(new ScrollViewer { Content = list, MaxHeight = MaxListHeight, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+                // Only the list scrolls when an app asks for many permissions;
+                // of several apps, all of them together.
+                to.Children.Add(scrolls
+                    ? new ScrollViewer { Content = list, MaxHeight = MaxListHeight, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }
+                    : list);
             }
         }
-
-        root.Children.Add(new TextBlock { Text = prompt.Note, TextWrapping = TextWrapping.Wrap, Opacity = 0.8 });
-
-        var buttons = new StackPanel { Spacing = 8 };
-        foreach (var b in prompt.Buttons)
-        {
-            var button = new Button { Content = b.Text, HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(12, 8, 12, 8) };
-            var choice = b.Choice;
-            button.Click += (_, _) => Answer(choice);
-            buttons.Children.Add(button);
-        }
-
-        root.Children.Add(buttons);
-
-        var escape = new KeyboardAccelerator { Key = VirtualKey.Escape };
-        escape.Invoked += (_, e) =>
-        {
-            e.Handled = true;
-            Answer(DialogChoice.Dismissed);
-        };
-        root.KeyboardAccelerators.Add(escape);
-
-        Content = root;
-        var scale = NativeWindow.GetScale(this);
-        var height = 260 + (prompt.Buttons.Count * 44) + Math.Min(prompt.Permissions.Count * 22, MaxListHeight);
-        NativeWindow.CenterOverForeground(this, (int)(Width * scale), (int)(height * scale));
-        root.Loaded += (_, _) => FitHeight(root, scale);
-        Closed += (_, _) => _session.Finish(DialogChoice.Dismissed);
-        CompositionTarget.Rendering += OnRendering;
-#if DEBUG
-        DebugSnapshot.ScheduleIfRequested(root, "ANDRUNA_MANAGER_SNAPSHOT_DIALOG");
-#endif
     }
 
     private void Answer(ushort choice)

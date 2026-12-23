@@ -13,7 +13,9 @@
 //! `app\.staging-<random>\` from copies of the given files (so the files
 //! verified are the files installed), then swaps it in and records it; any
 //! failure before the record is written rolls back, and an update restores
-//! the previous version. Installs and uninstalls are serialized. An
+//! the previous version, also when the process ends in the middle
+//! ([`crate::transaction`]); several packages of one install are recorded
+//! together or not at all. Installs and uninstalls are serialized. An
 //! install reports its progress and can be cancelled until it registers
 //! the package ([`crate::progress`]); a cancel is a failure like any
 //! other and rolls back the same way.
@@ -37,6 +39,7 @@ use crate::error::{Code, Error, Result};
 use crate::hooks::{InstallHooks, InstalledPackage};
 use crate::progress::{self, InstallObserver, NoObserver, Progress, Step, Tracker};
 use crate::sys::{self, MappedFile};
+use crate::transaction::{self, Journal};
 use crate::tree::{self, Moves};
 use crate::zip::{self, Archive};
 use crate::{icon, manifest};
@@ -105,6 +108,47 @@ impl StoreConfig {
             features: self.features.clone(),
         }
     }
+}
+
+/// One package of an install by an app ([`Store::install_parts`]): what a
+/// `PackageInstaller` session holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallPart {
+    /// The files given: APKs or bundles.
+    pub paths: Vec<PathBuf>,
+    /// The package it is for; files of another one are refused. `None`: the
+    /// one the files are of.
+    pub package: Option<String>,
+    /// Adds to the installed version of the package
+    /// (`MODE_INHERIT_EXISTING`): its APKs stay, except those a given one
+    /// replaces and those in `remove`. All must have the installed
+    /// version code and signers.
+    pub inherit: bool,
+    /// Names of installed splits the new version does not have.
+    pub remove: Vec<String>,
+}
+
+impl InstallPart {
+    /// A whole app in `paths`.
+    pub fn full(paths: &[PathBuf]) -> Self {
+        Self {
+            paths: paths.to_vec(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A package ready to be put in place ([`Store::prepare`]).
+struct Prepared<'a> {
+    old: Option<PackageRecord>,
+    rec: PackageRecord,
+    staging: PathBuf,
+    obb_staging: PathBuf,
+    obbs: Vec<StagedObb>,
+    compile: Outcome,
+    warnings: Vec<String>,
+    timings: Timings,
+    _replacing: Replacing<'a>,
 }
 
 /// What [`Store::inspect`] reports.
@@ -179,8 +223,8 @@ pub struct Store {
     /// install, update, uninstall or recompile at a time. Reading the
     /// packages does not need it.
     files: Mutex<()>,
-    /// The package whose files that is; `settled` tells when it ends.
-    replacing: Mutex<Option<String>>,
+    /// The packages whose files those are; `settled` tells when one ends.
+    replacing: Mutex<Vec<String>>,
     settled: Condvar,
     /// Held while a shortcut on the desktop is made or removed.
     on_desktop: Mutex<()>,
@@ -189,11 +233,11 @@ pub struct Store {
 }
 
 /// The end of [`Store::replace_files`].
-struct Replacing<'a>(&'a Store);
+struct Replacing<'a>(&'a Store, String);
 
 impl Drop for Replacing<'_> {
     fn drop(&mut self) {
-        *self.0.replacing() = None;
+        self.0.replacing().retain(|p| *p != self.1);
         self.0.settled.notify_all();
     }
 }
@@ -252,30 +296,6 @@ fn remove_tree(p: &Path) {
     let _ = std::fs::remove_dir_all(p);
 }
 
-/// The files of a package directory being replaced: the previous version
-/// moved aside, the new one moved in, each move recorded for a rollback.
-struct Swap<'a> {
-    app_dir: &'a Path,
-    old_dir: PathBuf,
-    had_dir: bool,
-    old: Moves,
-    new: Moves,
-}
-
-impl Swap<'_> {
-    /// Puts the new files back into staging and the previous ones back
-    /// into the package directory.
-    fn restore(&mut self) {
-        self.new.undo();
-        tree::remove_empty_dirs(self.app_dir);
-        self.old.undo();
-        if !self.had_dir {
-            let _ = std::fs::remove_dir_all(self.app_dir);
-        }
-        let _ = std::fs::remove_dir_all(&self.old_dir);
-    }
-}
-
 /// The OBB directory of `package` in its data directory (the guest's
 /// `/storage/emulated/0/Android/obb/<package>`).
 pub fn obb_dir(data_dir: &Path, package: &str) -> PathBuf {
@@ -288,53 +308,26 @@ pub fn obb_dir(data_dir: &Path, package: &str) -> PathBuf {
         .join(package)
 }
 
-/// Expansion files moved into an app's OBB directory, with the files of
-/// the same names they replaced moved aside, so a failed install can put
-/// everything back.
-#[derive(Default)]
-struct ObbMoves {
-    /// (from, to) in the order done.
-    done: Vec<(PathBuf, PathBuf)>,
-    /// Replaced files, deleted at commit.
-    replaced: Vec<PathBuf>,
+/// The file an installed split is kept in.
+fn split_file(split: &str) -> String {
+    let safe: String = split
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("split_{safe}.apk")
 }
 
-impl ObbMoves {
-    /// Moves `obbs` into `dir`; a file of the same name (an earlier
-    /// install's) goes to `aside` first.
-    fn place(&mut self, obbs: &[StagedObb], dir: &Path, aside: &Path) -> std::io::Result<()> {
-        if obbs.is_empty() {
-            return Ok(());
-        }
-        std::fs::create_dir_all(dir)?;
-        std::fs::create_dir_all(aside)?;
-        for (i, o) in obbs.iter().enumerate() {
-            let to = dir.join(&o.name);
-            if to.exists() {
-                let old = aside.join(format!("{i}.old"));
-                tree::rename_file(&to, &old)?;
-                self.done.push((to.clone(), old.clone()));
-                self.replaced.push(old);
-            }
-            tree::rename_file(&o.path, &to)?;
-            self.done.push((o.path.clone(), to));
-        }
-        Ok(())
-    }
-
-    fn undo(&mut self) {
-        for (from, to) in self.done.drain(..).rev() {
-            let _ = tree::rename_file(&to, &from);
-        }
-        self.replaced.clear();
-    }
-
-    fn commit(&mut self) {
-        self.done.clear();
-        for f in self.replaced.drain(..) {
-            let _ = std::fs::remove_file(f);
-        }
-    }
+/// The report of an install of one package.
+fn only(reports: Vec<InstallReport>) -> Result<InstallReport> {
+    let mut r = reports.into_iter();
+    r.next()
+        .ok_or_else(|| Error::new(Code::InvalidSplits, "no APK was given"))
 }
 
 /// Labels, icon and activity labels from the base APK's resources, and
@@ -533,12 +526,12 @@ impl Store {
             cfg,
             db,
             files: Mutex::new(()),
-            replacing: Mutex::new(None),
+            replacing: Mutex::new(Vec::new()),
             settled: Condvar::new(),
             on_desktop: Mutex::new(()),
             framework: std::sync::OnceLock::new(),
         };
-        store.clean_leftovers();
+        store.recover();
         store.finish_removals();
         store.read_missing_declarations()?;
         store.db.update_all(crate::permissions::adopt)?;
@@ -625,20 +618,20 @@ impl Store {
         }
     }
 
-    fn replacing(&self) -> MutexGuard<'_, Option<String>> {
+    fn replacing(&self) -> MutexGuard<'_, Vec<String>> {
         self.replacing.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Marks the files of `package` as being replaced until the answer is
-    /// dropped. Called with `files` held, so there is one at a time.
+    /// dropped. Called with `files` held, once for a package.
     fn replace_files(&self, package: &str) -> Replacing<'_> {
-        *self.replacing() = Some(package.to_string());
-        Replacing(self)
+        self.replacing().push(package.to_string());
+        Replacing(self, package.to_string())
     }
 
     /// Whether an install, update or uninstall of `package` goes on.
     pub fn is_changing(&self, package: &str) -> bool {
-        self.replacing().as_deref() == Some(package)
+        self.replacing().iter().any(|p| p == package)
     }
 
     /// Waits until no install, update or uninstall of `package` goes on: its
@@ -646,8 +639,35 @@ impl Store {
     /// here; the changes of other packages do not hold it up.
     pub fn wait_settled(&self, package: &str) {
         let mut g = self.replacing();
-        while g.as_deref() == Some(package) {
+        while g.iter().any(|p| p == package) {
             g = self.settled.wait(g).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+
+    /// Settles an install the last run was cut off in, then removes what
+    /// it left. What cannot be settled now keeps its files and its journal
+    /// for the next start or install.
+    fn recover(&self) {
+        let app_root = self.app_root();
+        match Journal::read(&app_root) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                if self.settle_transaction().is_err() {
+                    return;
+                }
+            }
+            Err(e) if e.code == Code::Database => {
+                // It says nothing any more. The files it was about stay
+                // for a look at them; installs go on.
+                let _ = tree::rename_file(
+                    &app_root.join(transaction::FILE_NAME),
+                    &app_root.join(transaction::DAMAGED_NAME),
+                );
+            }
+            Err(_) => return,
+        }
+        if !app_root.join(transaction::DAMAGED_NAME).exists() {
+            self.clean_leftovers();
         }
     }
 
@@ -1121,6 +1141,11 @@ impl Store {
 
     /// Parses and verifies an APK set without installing it.
     pub fn inspect(&self, paths: &[PathBuf], locale: &str) -> Result<Inspection> {
+        self.inspect_part(&InstallPart::full(paths), locale)
+    }
+
+    /// [`Store::inspect`] of what [`Store::install_parts`] would install.
+    pub fn inspect_part(&self, part: &InstallPart, locale: &str) -> Result<Inspection> {
         let dir = self
             .cfg
             .root
@@ -1128,13 +1153,7 @@ impl Store {
             .join("inspect")
             .join(random_hex(8));
         let result = (|| {
-            let staged = bundle::stage(paths, &dir.join("in"), &self.cfg.device(), None)?;
-            let apks = staged
-                .apks
-                .iter()
-                .map(|p| apk::parse_file(p))
-                .collect::<Result<Vec<_>>>()?;
-            let set = apk::assemble(apks, &self.cfg.abis)?;
+            let (set, _) = self.assemble(part, &dir.join("in"), None, &NoObserver, None)?;
             let pres = presentation(&set.base, None)?;
             let icon_png = match &pres.icon {
                 Ok(i) => {
@@ -1164,6 +1183,130 @@ impl Store {
         result
     }
 
+    /// The verified APKs of `part`, copied into `dir`: the files given and,
+    /// for a partial install, those of the installed version that are
+    /// neither replaced nor removed. These are verified again as the given
+    /// ones are, from their copies.
+    fn assemble(
+        &self,
+        part: &InstallPart,
+        dir: &Path,
+        obb_dir: Option<&Path>,
+        observer: &dyn InstallObserver,
+        mut timings: Option<&mut Timings>,
+    ) -> Result<(ApkSet, Vec<StagedObb>)> {
+        let mut staged = if part.paths.is_empty() && !part.remove.is_empty() {
+            std::fs::create_dir_all(dir).map_err(io_err(dir))?;
+            bundle::Staged::default()
+        } else {
+            bundle::stage_observed(&part.paths, dir, &self.cfg.device(), obb_dir, observer)?
+        };
+        // What each given file is says which installed ones stay.
+        let mut names = Vec::new();
+        let kept = if part.inherit || !part.remove.is_empty() {
+            let mut package = part.package.clone();
+            for p in &staged.apks {
+                let m = apk::manifest_of(p)?;
+                package.get_or_insert(m.package);
+                names.push(m.split);
+            }
+            let old = package.as_deref().and_then(|p| self.get(p));
+            let old = old.ok_or_else(|| {
+                Error::new(
+                    Code::MissingBase,
+                    format!(
+                        "{} is not installed: there is nothing to add to",
+                        package.as_deref().unwrap_or("the app")
+                    ),
+                )
+            })?;
+            if let Some(s) = part.remove.iter().find(|s| !old.splits.contains(s)) {
+                return Err(Error::new(
+                    Code::InvalidSplits,
+                    format!("{} has no split `{s}` to remove", old.package),
+                ));
+            }
+            part.inherit.then_some(old)
+        } else {
+            None
+        };
+        if let Some(t) = timings.as_deref_mut() {
+            t.mark("stage");
+        }
+        let given = staged.apks.len();
+        if let Some(old) = &kept {
+            let app = self.app_dir(&old.package);
+            let base = std::iter::once(None);
+            for split in base.chain(old.splits.iter().map(Some)) {
+                if names.iter().any(|n| n.as_ref() == split)
+                    || split.is_some_and(|s| part.remove.contains(s))
+                {
+                    continue;
+                }
+                let file = split.map_or_else(|| "base.apk".to_string(), |s| split_file(s));
+                let to = dir.join(format!("installed-{}.apk", staged.apks.len()));
+                let from = app.join(file);
+                std::fs::copy(&from, &to).map_err(io_err(&from))?;
+                staged.apks.push(to);
+            }
+        }
+        // One APK's check reports no fraction; several report their bytes.
+        let sizes: Vec<u64> = staged
+            .apks
+            .iter()
+            .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+            .collect();
+        let total = if sizes.len() > 1 {
+            sizes.iter().sum()
+        } else {
+            0
+        };
+        let mut verify = Tracker::start(observer, Step::Verifying, total)?;
+        let mut apks = Vec::with_capacity(staged.apks.len());
+        for (p, size) in staged.apks.iter().zip(&sizes) {
+            apks.push(apk::parse_file(p)?);
+            verify.advance(*size)?;
+        }
+        if let Some(want) = &part.package
+            && let Some(a) = apks[..given].iter().find(|a| a.manifest.package != *want)
+        {
+            return Err(Error::new(
+                Code::MixedPackages,
+                format!(
+                    "the install is for {want}, and a file given is part of {}",
+                    a.manifest.package
+                ),
+            ));
+        }
+        if let Some(old) = &kept {
+            for a in &apks {
+                if a.manifest.version_code != old.version_code {
+                    return Err(Error::new(
+                        Code::InvalidSplits,
+                        format!(
+                            "a part of {} has version code {}, the installed app {}",
+                            old.package, a.manifest.version_code, old.version_code
+                        ),
+                    ));
+                }
+                if a.signing.signers != old.signing.signers {
+                    return Err(Error::new(
+                        Code::MixedSigners,
+                        format!(
+                            "a part of {} is signed by another key than the installed app",
+                            old.package
+                        ),
+                    ));
+                }
+            }
+        }
+        let set = apk::assemble(apks, &self.cfg.abis)?;
+        if let Some(t) = timings {
+            t.mark("parse_verify");
+        }
+        Ok((set, staged.obbs))
+    }
+
     /// Installs or updates a package from an APK set.
     pub fn install(&self, paths: &[PathBuf]) -> Result<InstallReport> {
         self.install_unless_running(paths, &|_| false)
@@ -1190,7 +1333,8 @@ impl Store {
         running: &dyn Fn(&str) -> bool,
         observer: &dyn InstallObserver,
     ) -> Result<InstallReport> {
-        self.install_with(paths, running, observer, false)
+        let parts = [InstallPart::full(paths)];
+        only(self.install_with(&parts, running, observer, None, false)?)
     }
 
     /// Installs or updates a system package Andruna ships (microG, ADR
@@ -1202,71 +1346,97 @@ impl Store {
         paths: &[PathBuf],
         running: &dyn Fn(&str) -> bool,
     ) -> Result<InstallReport> {
-        self.install_with(paths, running, &NoObserver, true)
+        let parts = [InstallPart::full(paths)];
+        only(self.install_with(&parts, running, &NoObserver, None, true)?)
+    }
+
+    /// Installs or updates the packages of `parts` together for the app
+    /// `installer`, their installer of record: all of them, or none, also
+    /// when the process ends in the middle ([`crate::transaction`]). The
+    /// reports are in the order of `parts`.
+    pub fn install_parts(
+        &self,
+        parts: &[InstallPart],
+        running: &dyn Fn(&str) -> bool,
+        installer: Option<&str>,
+    ) -> Result<Vec<InstallReport>> {
+        self.install_with(parts, running, &NoObserver, installer, false)
     }
 
     fn install_with(
         &self,
-        paths: &[PathBuf],
+        parts: &[InstallPart],
         running: &dyn Fn(&str) -> bool,
         observer: &dyn InstallObserver,
+        installer: Option<&str>,
         system: bool,
-    ) -> Result<InstallReport> {
+    ) -> Result<Vec<InstallReport>> {
         let _files = self.lock_observed(observer)?;
         let app_root = self.app_root();
         std::fs::create_dir_all(&app_root).map_err(io_err(&app_root))?;
-        let hex = random_hex(8);
-        let staging = app_root.join(format!(".staging-{hex}"));
-        // Expansion files are staged on the data directories' side (they
-        // are moved, not copied, into the app's data).
-        let obb_staging = self.cfg.root.join("data").join(format!(".staging-{hex}"));
-        let result = self.install_locked(paths, &staging, &obb_staging, running, observer, system);
-        // After a successful install only empty directories are left.
-        let _ = std::fs::remove_dir_all(&staging);
-        let _ = std::fs::remove_dir_all(&obb_staging);
+        // One change at a time has a journal.
+        self.settle_transaction()?;
+        let mut dirs = Vec::new();
+        let result = (|| {
+            let mut ready: Vec<Prepared<'_>> = Vec::with_capacity(parts.len());
+            for part in parts {
+                let hex = random_hex(8);
+                let staging = app_root.join(format!(".staging-{hex}"));
+                // Expansion files are staged on the data directories' side
+                // (they are moved, not copied, into the app's data).
+                let obb_staging = self.cfg.root.join("data").join(format!(".staging-{hex}"));
+                dirs.push((staging.clone(), obb_staging.clone()));
+                let p = self.prepare(
+                    part,
+                    staging,
+                    obb_staging,
+                    &ready,
+                    running,
+                    observer,
+                    installer,
+                    system,
+                )?;
+                ready.push(p);
+            }
+            self.commit_prepared(ready, observer)
+        })();
+        // A change that could not be undone needs its files: the journal
+        // is there, and the next start or install goes on with it.
+        if !app_root.join(transaction::FILE_NAME).exists() {
+            for (staging, obb_staging) in &dirs {
+                // After a successful install only empty directories are left.
+                let _ = std::fs::remove_dir_all(staging);
+                let _ = std::fs::remove_dir_all(obb_staging);
+            }
+        }
         result
     }
 
+    /// Everything of an install that changes nothing installed yet: the
+    /// new version's directory, complete in `staging`, and its record.
+    /// `before`: the packages prepared for the same install.
     #[allow(clippy::too_many_arguments)]
-    fn install_locked(
-        &self,
-        paths: &[PathBuf],
-        staging: &Path,
-        obb_staging: &Path,
+    fn prepare<'a>(
+        &'a self,
+        part: &InstallPart,
+        staging: PathBuf,
+        obb_staging: PathBuf,
+        before: &[Prepared<'_>],
         running: &dyn Fn(&str) -> bool,
         observer: &dyn InstallObserver,
+        installer: Option<&str>,
         system: bool,
-    ) -> Result<InstallReport> {
+    ) -> Result<Prepared<'a>> {
         let mut t = Timings::start();
-        let staged = bundle::stage_observed(
-            paths,
+        let (set, obbs) = self.assemble(
+            part,
             &staging.join("in"),
-            &self.cfg.device(),
             Some(&obb_staging.join("in")),
             observer,
+            Some(&mut t),
         )?;
-        t.mark("stage");
-        // One APK's check reports no fraction; several report their bytes.
-        let sizes: Vec<u64> = staged
-            .apks
-            .iter()
-            .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
-            .collect();
-        let total = if sizes.len() > 1 {
-            sizes.iter().sum()
-        } else {
-            0
-        };
-        let mut verify = Tracker::start(observer, Step::Verifying, total)?;
-        let mut apks = Vec::with_capacity(staged.apks.len());
-        for (p, size) in staged.apks.iter().zip(&sizes) {
-            apks.push(apk::parse_file(p)?);
-            verify.advance(*size)?;
-        }
-        let set = apk::assemble(apks, &self.cfg.abis)?;
-        t.mark("parse_verify");
         let package = set.package().to_string();
-        if let Some(o) = staged.obbs.iter().find(|o| o.package != package) {
+        if let Some(o) = obbs.iter().find(|o| o.package != package) {
             return Err(Error::new(
                 Code::MixedPackages,
                 format!(
@@ -1275,10 +1445,16 @@ impl Store {
                 ),
             ));
         }
+        if before.iter().any(|p| p.rec.package == package) {
+            return Err(Error::new(
+                Code::InvalidSplits,
+                format!("{package} is in the install twice"),
+            ));
+        }
         // From here to the end a start of this app waits. Only the user's
         // answers for permissions change in `db` meanwhile, and `put` keeps
         // those.
-        let _replacing = self.replace_files(&package);
+        let replacing = self.replace_files(&package);
         if self.get(&package).is_none() && !self.finish_removal(&package) {
             let dir = self.app_dir(&package);
             let held: Vec<PathBuf> = tree::files(&dir)
@@ -1335,9 +1511,20 @@ impl Store {
             crate::protection::keep_levels(known, &mut declared);
         }
         // A system package is the owner of what it declares, whoever
-        // declared it before.
-        let duplicate = db
-            .registry()
+        // declared it before. The other packages of this install count as
+        // installed.
+        let together;
+        let registry = if before.is_empty() {
+            db.registry()
+        } else {
+            let new = before.iter().map(|p| &p.rec);
+            let others = db
+                .iter()
+                .filter(|r| before.iter().all(|p| p.rec.package != r.package));
+            together = crate::protection::Registry::new(others.chain(new));
+            &together
+        };
+        let duplicate = registry
             .duplicate(&package, &set.base.signing, &declared)
             .filter(|_| !system);
         if let Some((name, owner)) = duplicate {
@@ -1354,17 +1541,7 @@ impl Store {
         set.base.path = base_path.clone();
         for s in &mut set.splits {
             let name = s.manifest.split.clone().unwrap_or_default();
-            let safe: String = name
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            let dst = staging.join(format!("split_{safe}.apk"));
+            let dst = staging.join(split_file(&name));
             tree::rename_file(&s.path, &dst).map_err(io_err(&dst))?;
             s.path = dst;
         }
@@ -1376,8 +1553,8 @@ impl Store {
         let pres = presentation(&set.base, self.framework())?;
         let has_icon = match &pres.icon {
             Ok(i) => {
-                std::fs::write(staging.join("icon.ico"), &i.ico).map_err(io_err(staging))?;
-                std::fs::write(staging.join(ICON_PNG), &i.png256).map_err(io_err(staging))?;
+                std::fs::write(staging.join("icon.ico"), &i.ico).map_err(io_err(&staging))?;
+                std::fs::write(staging.join(ICON_PNG), &i.png256).map_err(io_err(&staging))?;
                 true
             }
             Err(e) => {
@@ -1393,7 +1570,9 @@ impl Store {
             std::fs::write(&p, &i.ico).map_err(io_err(&p))?;
         }
         t.mark("icon");
-        verify.check()?;
+        if observer.cancelled() {
+            return Err(progress::cancelled_error());
+        }
         // Native libraries.
         if let Some(abi) = &set.abi
             && extracts_libraries(set.base.manifest.extract_native_libs, abi, &self.cfg.abis)
@@ -1424,25 +1603,8 @@ impl Store {
             Outcome::NoCode
         };
         t.mark("compile");
-        // The installed version's files must move aside: another program
-        // that holds them open (a scan of the files just written, a
-        // preview) is waited for, as long as the install can be cancelled.
-        if old.is_some() {
-            self.wait_for_held(&package, observer)?;
-        }
-        t.mark("wait_held");
-        // The last moment a cancel is honored: from here on the package
-        // is moved into place and recorded. Asked after the report, so an
-        // observer that refuses cancels once it has seen it never answers
-        // a cancel the install then ignores.
-        observer.progress(Progress {
-            step: Step::Registering,
-            done: 0,
-            total: 0,
-        });
-        if observer.cancelled() {
-            return Err(progress::cancelled_error());
-        }
+        let new_uids = before.iter().filter(|p| p.old.is_none()).count() as u32;
+        let uid = db.uid_for(&package) + if old.is_none() { new_uids } else { 0 };
         let now = now_ms();
         let m = &set.base.manifest;
         let launchers: Vec<Launcher> = m
@@ -1456,7 +1618,7 @@ impl Store {
             .collect();
         let mut rec = PackageRecord {
             package: package.clone(),
-            uid: db.uid_for(&package),
+            uid,
             install_salt: old
                 .as_ref()
                 .map(|o| o.install_salt.clone())
@@ -1479,7 +1641,7 @@ impl Store {
             declared: Some(declared),
             installed_ms: old.as_ref().map(|o| o.installed_ms).unwrap_or(now),
             updated_ms: now,
-            size_bytes: dir_size(staging),
+            size_bytes: dir_size(&staging),
             has_icon,
             compile: compile.as_str().into(),
             uninstall_key: None,
@@ -1489,8 +1651,7 @@ impl Store {
             system: system || old.as_ref().is_some_and(|o| o.system),
             links: Some(pres.links.clone()),
             verify_hosts: Some(pres.verify_hosts.clone()),
-            // The caller of an install by an app sets it afterwards.
-            installer: None,
+            installer: installer.map(str::to_string),
             rings: Some(crate::permissions::rings(m)),
             accounts: Some(accounts),
             rules: crate::permissions::RULES,
@@ -1501,151 +1662,259 @@ impl Store {
             rec.runtime = crate::permissions::after_update(o, &rec);
         }
         t.mark("record");
+        Ok(Prepared {
+            old,
+            rec,
+            staging,
+            obb_staging,
+            obbs,
+            compile,
+            warnings,
+            timings: t,
+            _replacing: replacing,
+        })
+    }
 
-        // Swap the files: the previous version aside, the new one in.
-        let app_dir = self.app_dir(&package);
-        let mut swap = Swap {
-            app_dir: &app_dir,
+    /// Puts what was prepared in place and records it, all or nothing.
+    fn commit_prepared(
+        &self,
+        mut ready: Vec<Prepared<'_>>,
+        observer: &dyn InstallObserver,
+    ) -> Result<Vec<InstallReport>> {
+        // The installed version's files must move aside: another program
+        // that holds them open (a scan of the files just written, a
+        // preview) is waited for, as long as the install can be cancelled.
+        for p in &mut ready {
+            if p.old.is_some() {
+                self.wait_for_held(&p.rec.package, observer)?;
+            }
+            p.timings.mark("wait_held");
+        }
+        // The last moment a cancel is honored: from here on the packages
+        // are moved into place and recorded. Asked after the report, so an
+        // observer that refuses cancels once it has seen it never answers
+        // a cancel the install then ignores.
+        observer.progress(Progress {
+            step: Step::Registering,
+            done: 0,
+            total: 0,
+        });
+        if observer.cancelled() {
+            return Err(progress::cancelled_error());
+        }
+        let app_root = self.app_root();
+        let entries = ready
+            .iter()
+            .map(|p| self.journal_entry(p))
+            .collect::<Result<Vec<_>>>()?;
+        let journal = Journal::new(random_hex(16), entries);
+        journal.write(&app_root)?;
+        let done = (|| {
+            for (p, e) in ready.iter_mut().zip(&journal.packages) {
+                p.timings.mark("journal");
+                e.apply()?;
+                p.timings.mark("swap");
+                self.cfg
+                    .hooks
+                    .installed(&InstalledPackage {
+                        record: &p.rec,
+                        app_dir: &e.app_dir,
+                        data_dir: &e.data_dir,
+                        update: p.old.is_some(),
+                    })
+                    .map_err(|e| Error::new(Code::Io, format!("install hook failed: {e}")))?;
+                p.timings.mark("hook");
+            }
+            let recs = ready.iter().map(|p| p.rec.clone()).collect();
+            self.db.put_all(recs, &journal.id)
+        })();
+        let recs = match done {
+            Ok(recs) => recs,
+            Err(e) => {
+                return Err(match self.undo(&journal) {
+                    Ok(()) => e,
+                    Err(u) => Error::new(
+                        e.code,
+                        format!("{}; the previous files come back later: {u}", e.message),
+                    ),
+                });
+            }
+        };
+        // Installed. What follows is not fatal, and a start after an
+        // interruption does it again.
+        let mut settled = true;
+        let mut reports = Vec::with_capacity(ready.len());
+        for ((mut p, e), rec) in ready.into_iter().zip(&journal.packages).zip(recs) {
+            p.timings.mark("database");
+            let mut warnings = std::mem::take(&mut p.warnings);
+            let (rec, shortcuts, kept) = self.integrate_desktop(rec, e, &mut warnings);
+            settled &= kept;
+            p.timings.mark("desktop");
+            for o in &e.obbs {
+                if let Some(aside) = &o.aside {
+                    let _ = std::fs::remove_file(aside);
+                }
+            }
+            // Already under a leftover name: no rename first.
+            let _ = std::fs::remove_dir_all(&e.old_dir);
+            p.timings.mark("cleanup");
+            reports.push(InstallReport {
+                record: rec,
+                updated: p.old.is_some(),
+                compile: p.compile,
+                shortcuts,
+                obbs: p.obbs.len(),
+                warnings,
+                timings: p.timings,
+            });
+        }
+        if settled {
+            // One that stays is dropped by the next start or install.
+            let _ = Journal::remove(&app_root);
+        }
+        observer.progress(Progress {
+            step: Step::Finished,
+            done: 0,
+            total: 0,
+        });
+        Ok(reports)
+    }
+
+    fn journal_entry(&self, p: &Prepared<'_>) -> Result<transaction::Entry> {
+        let app_dir = self.app_dir(&p.rec.package);
+        let data_dir = self.data_dir(&p.rec.package);
+        let obb = obb_dir(&data_dir, &p.rec.package);
+        let aside = p.obb_staging.join("old");
+        let obbs = p.obbs.iter().enumerate().map(|(i, o)| {
+            let to = obb.join(&o.name);
+            transaction::ObbMove {
+                from: o.path.clone(),
+                aside: to.exists().then(|| aside.join(format!("{i}.old"))),
+                to,
+            }
+        });
+        Ok(transaction::Entry {
+            update: p.old.is_some(),
             old_dir: self.app_root().join(format!(".old-{}", random_hex(8))),
             had_dir: app_dir.exists(),
-            old: Moves::new(),
-            new: Moves::new(),
-        };
-        if swap.had_dir {
-            let moved = swap.old.move_tree(&app_dir, &swap.old_dir);
-            if let Err(e) = moved {
-                swap.restore();
-                return Err(Error::new(
-                    Code::Io,
-                    format!(
-                        "cannot replace {} (is the app running?): {e}",
-                        app_dir.display()
-                    ),
-                ));
-            }
-            tree::remove_empty_dirs(&app_dir);
-        }
-        if let Err(e) = swap.new.move_tree(staging, &app_dir) {
-            swap.restore();
-            return Err(io_err(&app_dir)(e));
-        }
-        t.mark("swap");
-        let data_dir = self.data_dir(&package);
-        if let Err(e) = std::fs::create_dir_all(&data_dir) {
-            swap.restore();
-            return Err(io_err(&data_dir)(e));
-        }
-        // Expansion files, before the hook secures the data directory.
-        let mut obbs = ObbMoves::default();
-        let obb = obb_dir(&data_dir, &package);
-        if let Err(e) = obbs.place(&staged.obbs, &obb, &obb_staging.join("old")) {
-            obbs.undo();
-            swap.restore();
-            return Err(io_err(&obb)(e));
-        }
-        t.mark("obb");
-        let hook = self.cfg.hooks.installed(&InstalledPackage {
-            record: &rec,
-            app_dir: &app_dir,
-            data_dir: &data_dir,
-            update: old.is_some(),
-        });
-        if let Err(e) = hook {
-            obbs.undo();
-            swap.restore();
-            return Err(Error::new(Code::Io, format!("install hook failed: {e}")));
-        }
-        t.mark("hook");
-
-        // Desktop integration (non-fatal).
-        let mut shortcuts = 0;
-        if let Some(d) = &self.cfg.desktop
-            && rec.system
-        {
-            // A system package is not on the desktop (ADR 0178): what an
-            // earlier install by the user put there goes.
-            if let Some(o) = &old {
-                d.remove_shortcuts(
-                    &o.launchers
-                        .iter()
-                        .filter_map(|l| l.shortcut.clone())
-                        .collect::<Vec<_>>(),
-                );
-                if let Some(k) = &o.uninstall_key {
-                    d.remove_uninstall_entry(k);
-                }
-            }
-        } else if let Some(d) = &self.cfg.desktop {
-            let label =
-                apk::label_for(&rec.labels, &self.cfg.ui_locale).unwrap_or_else(|| package.clone());
-            let icon = has_icon.then(|| app_dir.join("icon.ico"));
-            let old_links: Vec<PathBuf> = old
+            had_data: data_dir.exists(),
+            old_files: tree::files(&app_dir).map_err(io_err(&app_dir))?,
+            new_files: tree::files(&p.staging).map_err(io_err(&p.staging))?,
+            obbs: obbs.collect(),
+            old_shortcuts: p
+                .old
                 .iter()
                 .flat_map(|o| o.launchers.iter().filter_map(|l| l.shortcut.clone()))
-                .collect();
-            d.remove_shortcuts(&old_links);
-            let multi = rec.launchers.len() > 1;
-            let wanted: Vec<LauncherShortcut<'_>> = rec
-                .launchers
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    let own = apk::label_for(&l.labels, &self.cfg.ui_locale);
-                    let name = match own {
-                        Some(n) if n != label => n,
-                        _ if multi && i > 0 => {
-                            format!(
-                                "{label} ({})",
-                                l.activity.rsplit('.').next().unwrap_or(&l.activity)
-                            )
-                        }
-                        _ => label.clone(),
-                    };
-                    LauncherShortcut {
-                        activity: &l.activity,
-                        name,
-                        primary: i == 0,
-                    }
-                })
-                .collect();
-            match d.create_shortcuts(&package, &wanted, icon.as_deref(), &label, &old_links) {
-                Ok(paths) => {
-                    shortcuts = paths.len();
-                    for (l, p) in rec.launchers.iter_mut().zip(paths) {
-                        l.shortcut = Some(p);
-                    }
+                .collect(),
+            old_uninstall_key: p.old.as_ref().and_then(|o| o.uninstall_key.clone()),
+            record: p.rec.clone(),
+            staging: p.staging.clone(),
+            app_dir,
+            data_dir,
+        })
+    }
+
+    /// Undoes the change of `journal`, which is not recorded; the journal
+    /// goes once every file is back.
+    fn undo(&self, journal: &Journal) -> Result<()> {
+        let app_root = self.app_root();
+        journal
+            .undo()
+            .map_err(|e| Error::new(Code::Io, e.to_string()))?;
+        for e in journal.packages.iter().rev().filter(|e| !e.update) {
+            self.cfg.hooks.removed(&e.record, false);
+        }
+        Journal::remove(&app_root)
+    }
+
+    /// Finishes what an install that was cut off left ([`Journal`]): undoes
+    /// it, or completes one that is recorded. An error leaves the journal,
+    /// and nothing else may change the packages' files until it is settled.
+    fn settle_transaction(&self) -> Result<()> {
+        let app_root = self.app_root();
+        let Some(journal) = Journal::read(&app_root)? else {
+            return Ok(());
+        };
+        if self.db.packages().transaction() != Some(&journal.id) {
+            return self.undo(&journal);
+        }
+        for e in &journal.packages {
+            // As it is now: an answer or an uninstall can have come since.
+            let now = self.get(&e.record.package);
+            if let Some(rec) = now.filter(|r| r.updated_ms == e.record.updated_ms) {
+                let (_, _, kept) = self.integrate_desktop(rec, e, &mut Vec::new());
+                if !kept {
+                    return Err(Error::new(
+                        Code::Database,
+                        format!("the shortcuts of {} were not recorded", e.record.package),
+                    ));
                 }
-                Err(e) => warnings.push(format!("shortcuts: {e}")),
             }
-            match d.write_uninstall_entry(&rec, &label, icon.as_deref(), &app_dir) {
-                Ok(k) => rec.uninstall_key = k,
-                Err(e) => warnings.push(format!("uninstall entry: {e}")),
+            let _ = std::fs::remove_dir_all(&e.old_dir);
+        }
+        Journal::remove(&app_root)
+    }
+
+    /// The Start menu shortcuts and the uninstall entry of the package just
+    /// recorded as `rec`, in place of the previous version's; returns the
+    /// record with them, how many shortcuts there are, and whether the
+    /// record was written. A problem with them does not fail the install.
+    fn integrate_desktop(
+        &self,
+        mut rec: PackageRecord,
+        entry: &transaction::Entry,
+        warnings: &mut Vec<String>,
+    ) -> (PackageRecord, usize, bool) {
+        let package = rec.package.clone();
+        let app_dir = self.app_dir(&package);
+        let mut links: Vec<Option<PathBuf>> = vec![None; rec.launchers.len()];
+        let mut uninstall_key = None;
+        let mut old_links = entry.old_shortcuts.clone();
+        old_links.extend(rec.launchers.iter().filter_map(|l| l.shortcut.clone()));
+        if let Some(d) = &self.cfg.desktop {
+            d.remove_shortcuts(&old_links);
+            if rec.system {
+                // A system package is not on the desktop (ADR 0178): what an
+                // earlier install by the user put there goes.
+                if let Some(k) = &entry.old_uninstall_key {
+                    d.remove_uninstall_entry(k);
+                }
+            } else {
+                let label = apk::label_for(&rec.labels, &self.cfg.ui_locale)
+                    .unwrap_or_else(|| package.clone());
+                let icon = rec.has_icon.then(|| app_dir.join("icon.ico"));
+                let wanted = self.launcher_shortcuts(&rec, &label);
+                match d.create_shortcuts(&package, &wanted, icon.as_deref(), &label, &old_links) {
+                    Ok(paths) => {
+                        for (l, p) in links.iter_mut().zip(paths) {
+                            *l = Some(p);
+                        }
+                    }
+                    Err(e) => warnings.push(format!("shortcuts: {e}")),
+                }
+                match d.write_uninstall_entry(&rec, &label, icon.as_deref(), &app_dir) {
+                    Ok(k) => uninstall_key = k,
+                    Err(e) => warnings.push(format!("uninstall entry: {e}")),
+                }
             }
         }
-
-        t.mark("desktop");
-        rec = match self.db.put(rec.clone()) {
-            Ok(put) => put,
-            Err(e) => {
-                if let Some(d) = &self.cfg.desktop {
-                    d.remove_shortcuts(
-                        &rec.launchers
-                            .iter()
-                            .filter_map(|l| l.shortcut.clone())
-                            .collect::<Vec<_>>(),
-                    );
-                    if old.is_none()
-                        && let Some(k) = &rec.uninstall_key
-                    {
-                        d.remove_uninstall_entry(k);
-                    }
-                }
-                obbs.undo();
-                swap.restore();
-                return Err(e);
+        let mut kept = true;
+        let put = self.db.update(&package, |r| {
+            let before = (r.launchers.clone(), r.uninstall_key.clone());
+            for (l, p) in r.launchers.iter_mut().zip(&links) {
+                l.shortcut.clone_from(p);
             }
-        };
-        t.mark("database");
+            r.uninstall_key.clone_from(&uninstall_key);
+            before != (r.launchers.clone(), r.uninstall_key.clone())
+        });
+        match put {
+            Ok(Some(r)) => rec = r,
+            Ok(None) => {}
+            Err(e) => {
+                kept = false;
+                warnings.push(format!("shortcuts are not recorded: {e}"));
+            }
+        }
         // Nothing left to open from the desktop.
         if rec.desktop_shortcut.is_some() && (rec.system || rec.launchers.is_empty()) {
             match self.set_desktop_shortcut(&package, false) {
@@ -1653,26 +1922,39 @@ impl Store {
                 Err(e) => warnings.push(format!("desktop shortcut: {e}")),
             }
         }
-        swap.old.commit();
-        swap.new.commit();
-        obbs.commit();
-        // Already under a leftover name: no rename first.
-        let _ = std::fs::remove_dir_all(&swap.old_dir);
-        t.mark("cleanup");
-        observer.progress(Progress {
-            step: Step::Finished,
-            done: 0,
-            total: 0,
-        });
-        Ok(InstallReport {
-            record: rec,
-            updated: old.is_some(),
-            compile,
-            shortcuts,
-            obbs: staged.obbs.len(),
-            warnings,
-            timings: t,
-        })
+        (rec, links.iter().flatten().count(), kept)
+    }
+
+    /// The Start menu entries of a package called `label`: one for each
+    /// activity a launcher shows.
+    fn launcher_shortcuts<'r>(
+        &self,
+        rec: &'r PackageRecord,
+        label: &str,
+    ) -> Vec<LauncherShortcut<'r>> {
+        let multi = rec.launchers.len() > 1;
+        rec.launchers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let own = apk::label_for(&l.labels, &self.cfg.ui_locale);
+                let name = match own {
+                    Some(n) if n != label => n,
+                    _ if multi && i > 0 => {
+                        format!(
+                            "{label} ({})",
+                            l.activity.rsplit('.').next().unwrap_or(&l.activity)
+                        )
+                    }
+                    _ => label.to_string(),
+                };
+                LauncherShortcut {
+                    activity: &l.activity,
+                    name,
+                    primary: i == 0,
+                }
+            })
+            .collect()
     }
 
     /// Waits until no other program holds the files of the installed
@@ -1724,6 +2006,7 @@ impl Store {
             ));
         }
         let _files = self.lock_files();
+        self.settle_transaction()?;
         let _replacing = self.replace_files(package);
         let rec = self
             .get(package)

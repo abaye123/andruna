@@ -9,8 +9,8 @@ use andruna_ipc::account;
 use andruna_ipc::broker::{
     Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, DownloadArea,
     DownloadEvent, DownloadPart, DownloadRequest, DragStep, ErrorCode, Fix, Grant, HelloState,
-    LocationAnswer, LocationMode, Message, Notice, PickAction, PrintOutcome, PrintSetup, Reply,
-    Secret, decode_single, doc_flags, fix_source, hello, passkey,
+    InstallPart, KeptInstall, LocationAnswer, LocationMode, Message, Notice, PickAction,
+    PrintOutcome, PrintSetup, Reply, Secret, decode_single, doc_flags, fix_source, hello, passkey,
 };
 use andruna_ipc::contacts;
 use andruna_ipc::passwords;
@@ -344,7 +344,48 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 caller: c.clone(),
                 session: 0x1234_5678,
                 name: "base.apk".into(),
+                offset: 0x1_0000_0002,
+                length: 0x2_0000_0003,
             }),
+        ),
+        (
+            "call.install_copy",
+            90,
+            Message::Call(Call::InstallCopy {
+                caller: c.clone(),
+                session: 0x1234_5678,
+                path: "/sdcard/Download/a.apk".into(),
+            }),
+        ),
+        (
+            "call.install_sync",
+            90,
+            Message::Call(Call::InstallSync {
+                caller: Caller {
+                    uid: 1000,
+                    package: "android".into(),
+                },
+                kept: vec![
+                    KeptInstall {
+                        owner: c.clone(),
+                        session: 0x1234_5678,
+                        files: true,
+                    },
+                    KeptInstall {
+                        owner: Caller {
+                            uid: 10_050,
+                            package: "org.example.b".into(),
+                        },
+                        session: 7,
+                        files: false,
+                    },
+                ],
+            }),
+        ),
+        (
+            "reply.install_sessions",
+            90,
+            Message::Reply(Reply::InstallSessions(vec![0x1234_5678, 7])),
         ),
         (
             "call.install_commit",
@@ -353,6 +394,20 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 caller: c.clone(),
                 session: 0x1234_5678,
                 intent: true,
+                parts: vec![
+                    InstallPart {
+                        session: 0x1234_5679,
+                        package: "org.example.notes".into(),
+                        inherit: true,
+                        remove: vec!["config.de".into(), "extra".into()],
+                    },
+                    InstallPart {
+                        session: 0x1234_567a,
+                        package: String::new(),
+                        inherit: false,
+                        remove: vec![],
+                    },
+                ],
             }),
         ),
         (
@@ -378,6 +433,17 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 status: -25,
                 package: "org.example.notes".into(),
                 message: "INSTALL_FAILED_VERSION_DOWNGRADE: 3 is older than 4".into(),
+                installed: vec![],
+            }),
+        ),
+        (
+            "reply.install_result_set",
+            94,
+            Message::Reply(Reply::InstallResult {
+                status: 1,
+                package: String::new(),
+                message: String::new(),
+                installed: vec!["org.example.notes".into(), "org.example.b".into()],
             }),
         ),
         (
