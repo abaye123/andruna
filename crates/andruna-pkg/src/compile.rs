@@ -390,6 +390,7 @@ mod tests {
             has_code: true,
             extract_native_libs: true,
             activities: Vec::new(),
+            services: Vec::new(),
             permissions: Vec::new(),
             declared: Vec::new(),
             uses_libraries: vec!["androidx.window.extensions".into()],

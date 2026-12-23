@@ -176,17 +176,30 @@ public abstract record DialogBody
     }
 
     /// <summary>
-    /// Which of the user's accounts the app gets (type 11, ADR 0238).
-    /// Answered with the account's number, from 1.
+    /// Which of the user's accounts the app gets (type 11, ADR 0238), each
+    /// with the name of the app whose account it is, empty for Google's (ADR
+    /// 0245). Answered with the account's number, from 1.
     /// </summary>
-    public sealed record Accounts(IReadOnlyList<string> Names) : DialogBody
+    public sealed record Accounts(IReadOnlyList<string> Names, IReadOnlyList<string> Apps) : DialogBody
     {
-        public bool Equals(Accounts? other) => other is not null && Names.SequenceEqual(other.Names);
+        public bool Equals(Accounts? other) => other is not null && Names.SequenceEqual(other.Names) && Apps.SequenceEqual(other.Apps);
 
         public override int GetHashCode() => Names.Count;
 
         // Addresses are in no log.
         public override string ToString() => $"Accounts {{ {Names.Count} }}";
+    }
+
+    /// <summary>
+    /// Whether the dialog's app gets access to the user's account
+    /// <paramref name="Account"/> of the app named <paramref name="App"/> (type
+    /// 13, ADR 0245): what that app gives for it, without its password.
+    /// Answered with <see cref="DialogChoice.Allow"/> or <see cref="DialogChoice.Deny"/>.
+    /// </summary>
+    public sealed record AccountAccess(string Account, string App) : DialogBody
+    {
+        // The account's name is in no log.
+        public override string ToString() => $"AccountAccess {{ {App} }}";
     }
 
     /// <summary>

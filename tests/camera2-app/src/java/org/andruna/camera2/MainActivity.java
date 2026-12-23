@@ -12,7 +12,9 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
@@ -322,20 +324,35 @@ public class MainActivity extends Activity {
         // Repeating preview to the SurfaceTexture and the YUV reader.
         List<Long> resultTimes = new ArrayList<>();
         String[] state = {""};
+        // The AF states after a trigger, each change once.
+        List<Integer> triggered = new ArrayList<>();
+        boolean[] watch = {false};
+        CountDownLatch[] locked = {null};
         CaptureRequest.Builder pb = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
         pb.addTarget(preview);
         pb.addTarget(yuv.getSurface());
         mWait = yuvFrames;
-        s.setRepeatingRequest(pb.build(), new CameraCaptureSession.CaptureCallback() {
+        CameraCaptureSession.CaptureCallback repeating = new CameraCaptureSession.CaptureCallback() {
             public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest req,
                     TotalCaptureResult result) {
                 synchronized (resultTimes) {
                     resultTimes.add(result.get(TotalCaptureResult.SENSOR_TIMESTAMP));
                     state[0] = "ae=" + result.get(TotalCaptureResult.CONTROL_AE_MODE)
                             + " af=" + result.get(TotalCaptureResult.CONTROL_AF_STATE);
+                    if (!watch[0]) return;
+                    Integer af = result.get(TotalCaptureResult.CONTROL_AF_STATE);
+                    if (triggered.isEmpty()
+                            || !triggered.get(triggered.size() - 1).equals(af)) {
+                        triggered.add(af);
+                    }
+                    if (af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                            || af == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) {
+                        locked[0].countDown();
+                    }
                 }
             }
-        }, mHandler);
+        };
+        s.setRepeatingRequest(pb.build(), repeating, mHandler);
         boolean all = yuvFrames.await(60, TimeUnit.SECONDS);
         mWait = null;
         if (mLost != null) {
@@ -345,6 +362,42 @@ public class MainActivity extends Activity {
             preview.release();
             texture.release();
             return false;
+        }
+        String passive;
+        synchronized (resultTimes) {
+            passive = state[0];
+        }
+        int[] afModes = mManager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if (afModes[0] == CameraMetadata.CONTROL_AF_MODE_AUTO) {
+            // Focus and lock, in the template's continuous mode and then in
+            // AUTO: a trigger in one capture, then the states of the
+            // repeating request, whose mode is the same.
+            String states = "";
+            for (int mode : new int[] {CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                    CameraMetadata.CONTROL_AF_MODE_AUTO}) {
+                pb.set(CaptureRequest.CONTROL_AF_MODE, mode);
+                pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
+                locked[0] = new CountDownLatch(1);
+                s.setRepeatingRequest(pb.build(), repeating, mHandler);
+                pb.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
+                s.capture(pb.build(), new CameraCaptureSession.CaptureCallback() {
+                    public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest req,
+                            TotalCaptureResult result) {
+                        synchronized (resultTimes) {
+                            watch[0] = true;
+                            triggered.add(result.get(TotalCaptureResult.CONTROL_AF_STATE));
+                        }
+                    }
+                }, mHandler);
+                locked[0].await(20, TimeUnit.SECONDS);
+                synchronized (resultTimes) {
+                    states += " " + mode + "=" + triggered;
+                    triggered.clear();
+                    watch[0] = false;
+                }
+            }
+            report("focus passive " + passive + states);
         }
         // A stream the repeating request uses cannot be deleted.
         report("delete " + deleteInUse(d));

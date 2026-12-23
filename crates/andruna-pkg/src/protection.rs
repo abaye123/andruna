@@ -279,6 +279,26 @@ mod tests {
         r
     }
 
+    #[test]
+    fn accounts_are_shared_along_a_rotated_certificate() {
+        let shares =
+            |a: &PackageRecord, b: &PackageRecord| a.signing.shares_accounts_with(&b.signing);
+        let old = rec("org.example.a", "aa", &[]);
+        let new = |flags| rotated(rec("org.example.b", "bb", &[]), "aa", flags);
+        let stranger = rec("org.example.c", "cc", &[]);
+        assert!(shares(&old, &old) && !shares(&old, &stranger));
+        // The authenticator rotated: with the older key only while it
+        // still trusts that one with its accounts.
+        assert!(shares(&new(crate::sig::CAP_AUTH), &old));
+        assert!(!shares(&new(crate::sig::CAP_PERMISSION), &old));
+        // The other app rotated from the authenticator's key.
+        assert!(shares(&old, &new(0)));
+        assert!(!shares(&new(0x17), &stranger) && !shares(&stranger, &new(0x17)));
+        let mut none = stranger.clone();
+        none.signing.signers.clear();
+        assert!(!shares(&none, &none));
+    }
+
     fn held(all: &[&PackageRecord], who: &PackageRecord) -> bool {
         holds(who, &Registry::new(all.iter().copied()), PERM)
     }

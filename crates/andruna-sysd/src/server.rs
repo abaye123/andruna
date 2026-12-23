@@ -489,6 +489,15 @@ impl Context {
                     Err((code, message)) => Response::error(code, message),
                 }
             }
+            Request::Accounts(r) => {
+                if !self.manages_passwords(peer_pid) {
+                    return Response::error(
+                        ErrorCode::NotPermitted,
+                        "this process does not manage the accounts",
+                    );
+                }
+                self.accounts(r)
+            }
             Request::GetGoogleAccount => self.google(peer_pid, |g| Ok(g.state())),
             Request::BeginGoogleSignIn => self.google(peer_pid, |g| Ok(g.begin_sign_in())),
             Request::CancelGoogleSignIn => self.google(peer_pid, |g| Ok(g.cancel_sign_in())),
@@ -541,6 +550,36 @@ impl Context {
         }
         match f(self.supervisor.google()) {
             Ok(s) => Response::GoogleAccount(s),
+            Err(e) => Response::error(ErrorCode::Internal, e),
+        }
+    }
+
+    /// The accounts' page (ADR 0245).
+    fn accounts(&self, r: andruna_ipc::AccountsRequest) -> Response {
+        use andruna_ipc::{AccountApp, AccountEntry, AccountsRequest, AccountsResponse};
+        let accounts = self.supervisor.accounts();
+        let done = match r {
+            AccountsRequest::List { locale } => {
+                let app = |package: String| {
+                    let (label, icon_png) = pkg::label_and_icon(&self.store, &package, &locale);
+                    AccountApp {
+                        label,
+                        icon_png,
+                        package,
+                    }
+                };
+                let entries = accounts.listed().into_iter().map(|l| AccountEntry {
+                    account: l.account,
+                    app: app(l.package),
+                    seen_by: l.seen_by.into_iter().map(app).collect(),
+                });
+                return Response::Accounts(AccountsResponse::List(entries.collect()));
+            }
+            AccountsRequest::Remove { account } => accounts.remove(&account),
+            AccountsRequest::Hide { account, package } => accounts.hide(&account, &package),
+        };
+        match done {
+            Ok(()) => Response::Accounts(AccountsResponse::Changed),
             Err(e) => Response::error(ErrorCode::Internal, e),
         }
     }
@@ -849,6 +888,7 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::InstallFailed(_) => "install_failed",
         andruna_ipc::DialogBody::Accounts(_) => "accounts",
         andruna_ipc::DialogBody::TakePicture(_) => "take_picture",
+        andruna_ipc::DialogBody::AccountAccess(_) => "account_access",
         andruna_ipc::DialogBody::FrameImage(_) => "frame_image",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }

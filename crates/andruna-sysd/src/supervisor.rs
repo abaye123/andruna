@@ -215,6 +215,7 @@ pub struct Supervisor {
     /// The Google account and the tier (ADR 0181), made on first use
     /// ([`Supervisor::google`]).
     google: std::sync::OnceLock<Arc<crate::gms::GoogleServices>>,
+    accounts: std::sync::OnceLock<Arc<crate::accounts::Accounts>>,
     /// Windows Hello (ADR 0169), made on first use ([`Supervisor::hello`]).
     hello: std::sync::OnceLock<Arc<crate::hello::HelloService>>,
     /// The saved passwords (ADR 0208), made on first use
@@ -437,6 +438,7 @@ impl Supervisor {
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             nfc_readers: Mutex::new(andruna_nfc::system_readers()),
             google: std::sync::OnceLock::new(),
+            accounts: std::sync::OnceLock::new(),
             hello: std::sync::OnceLock::new(),
             passwords: std::sync::OnceLock::new(),
             downloads: std::sync::OnceLock::new(),
@@ -695,6 +697,7 @@ impl Supervisor {
             SystemServer::with_image_camera(
                 std::fs::File::from(std::os::windows::io::OwnedHandle::from(stdin_w)),
                 self.missing_sink(),
+                Some(&self.layout.root.join("system")),
                 crate::camera_source::image_in_place(&self.layout.root.join("system")),
                 &*self.nfc_readers(),
             )
@@ -1864,11 +1867,72 @@ impl Supervisor {
             .show_toast(package, text, Duration::from_secs(6));
     }
 
-    /// Forgets that `package`, now uninstalled, sees the user's account,
-    /// and its tokens.
+    /// Forgets that `package`, now uninstalled, sees the user's accounts,
+    /// its tokens, and the accounts of its own types.
     pub(crate) fn forget_account_of(self: &Arc<Self>, package: &str) -> std::io::Result<()> {
+        self.accounts().forget_uninstalled();
         // Not through the file: a second store of it would race with this one.
         self.google().forget_package(package)
+    }
+
+    /// Asks the user which of the accounts `names`, of the apps `apps`
+    /// (empty for a Google account), `package` gets.
+    fn ask_account(&self, package: &str, names: Vec<String>, apps: Vec<String>) -> Option<usize> {
+        let body = andruna_ipc::DialogBody::Accounts(andruna_ipc::AccountsDialog { names, apps });
+        usize::from(self.ask_about_account(package, body)?).checked_sub(1)
+    }
+
+    fn ask_about_account(&self, package: &str, body: andruna_ipc::DialogBody) -> Option<u16> {
+        let timeout = crate::permissions::DIALOG_TIMEOUT;
+        match self.dialogs.request(package, body, timeout) {
+            Ok(o) => Some(o.choice),
+            Err(e) => {
+                warn!(
+                    "account_dialog_failed",
+                    package = package,
+                    error = format!("{e:?}")
+                );
+                None
+            }
+        }
+    }
+
+    /// The accounts of apps beside the Google account (ADR 0245).
+    pub fn accounts(self: &Arc<Self>) -> &Arc<crate::accounts::Accounts> {
+        self.accounts.get_or_init(|| {
+            let me = Arc::downgrade(self);
+            let (b, c, d) = (me.clone(), me.clone(), me.clone());
+            crate::accounts::Accounts::new(
+                &self.layout.root.join("system"),
+                self.google().clone(),
+                crate::accounts::Hooks {
+                    packages: Box::new(move || {
+                        me.upgrade().map(|s| s.store.records()).unwrap_or_default()
+                    }),
+                    label: Box::new(move |package| {
+                        let label = b.upgrade().and_then(|s| {
+                            let p = s.store.get_installed(package).ok()??;
+                            s.store.presentation(&p).label
+                        });
+                        label.unwrap_or_else(|| package.to_string())
+                    }),
+                    choose: Box::new(move |package, names, apps| {
+                        c.upgrade()?
+                            .ask_account(package, names.to_vec(), apps.to_vec())
+                    }),
+                    grant: Box::new(move |package, account, app| {
+                        let body = andruna_ipc::DialogBody::AccountAccess(
+                            andruna_ipc::AccountAccessDialog {
+                                account: account.into(),
+                                app: app.into(),
+                            },
+                        );
+                        d.upgrade().and_then(|s| s.ask_about_account(package, body))
+                            == Some(andruna_ipc::choice::ALLOW)
+                    }),
+                },
+            )
+        })
     }
 
     /// The Google account, its tokens and the tier (ADR 0181, ADR 0182).
@@ -1920,23 +1984,7 @@ impl Supervisor {
                     s.settings_notice(package, "settings_account_exists");
                     return None;
                 }
-                let body = andruna_ipc::DialogBody::Accounts(andruna_ipc::AccountsDialog {
-                    names: names.to_vec(),
-                });
-                match s
-                    .dialogs
-                    .request(package, body, crate::permissions::DIALOG_TIMEOUT)
-                {
-                    Ok(o) => usize::from(o.choice).checked_sub(1),
-                    Err(e) => {
-                        warn!(
-                            "account_dialog_failed",
-                            package = package,
-                            error = format!("{e:?}")
-                        );
-                        None
-                    }
-                }
+                s.ask_account(package, names.to_vec(), vec![String::new(); names.len()])
             }));
             g.set_microg_listener(Box::new(move |on| {
                 if let Some(s) = me3.upgrade() {
@@ -2332,7 +2380,7 @@ impl Supervisor {
         Arc::new(
             broker
                 .with_keystore(self.keystore.clone())
-                .with_accounts(self.google().clone())
+                .with_accounts(self.accounts().clone())
                 .with_uri_handoff(self.uri_handoff.clone())
                 .with_passkeys(self.passkeys())
                 .with_hello(self.hello().clone())

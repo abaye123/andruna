@@ -15,6 +15,7 @@ use andruna_ipc::proto::SignInOutcome;
 use andruna_ipc::proto::google::tier;
 use andruna_ipc::{Request, Response};
 use andruna_seqpacket::{Send as How, SeqPacket};
+use andruna_sysd::accounts::Accounts;
 use andruna_sysd::apps::HostConfig;
 use andruna_sysd::apps::store::RecordStore;
 use andruna_sysd::broker::{Broker, Peer};
@@ -131,7 +132,16 @@ fn apps_get_only_their_own_tokens_over_the_broker_channel() {
             Arc::new(Clipboard::windows(root.join("clip"))),
             Arc::new(Documents::new(root.join("documents"), dialogs)),
         )
-        .with_accounts(google.clone()),
+        .with_accounts(Accounts::new(
+            &root.join("system"),
+            google.clone(),
+            andruna_sysd::accounts::Hooks {
+                packages: Box::new(Default::default),
+                label: Box::new(|p: &str| p.to_string()),
+                choose: Box::new(|_: &str, _: &[String], _: &[String]| None),
+                grant: Box::new(|_: &str, _: &str, _: &str| false),
+            },
+        )),
     );
     let (ours, theirs) = SeqPacket::pair().unwrap();
     let served = b.serve(ours, Peer::current().unwrap()).unwrap();

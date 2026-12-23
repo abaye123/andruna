@@ -262,12 +262,19 @@ fn camera2_lists_previews_and_captures_through_sysd() {
     assert_eq!(find(&seen, "ids="), "ids=0,1;");
     for (id, facing) in [("0", 1), ("1", 0)] {
         let c = find(&seen, &format!("camera id={id} "));
-        // LEGACY, BACKWARD_COMPATIBLE only, fixed focus, no flash, upright.
+        // LEGACY, BACKWARD_COMPATIBLE only, no flash, upright. The
+        // synthetic back camera focuses (ADR 0253): AUTO and both
+        // continuous modes; the front one does not: OFF.
+        let af = match (real, id) {
+            (true, _) => "af=[",
+            (false, "0") => "af=[1,4,3] ",
+            (false, _) => "af=[0] ",
+        };
         for want in [
             "level=2 ".to_string(),
             format!("facing={facing} "),
             "caps=[0] ".to_string(),
-            "af=[0] ".to_string(),
+            af.to_string(),
             "flash=false ".to_string(),
             "orientation=0 ".to_string(),
         ] {
@@ -306,10 +313,21 @@ fn camera2_lists_previews_and_captures_through_sysd() {
     let results = find(&seen, "preview results=");
     assert!(num(results, "results") >= 2, "{results}");
     assert!(results.contains("increasing=true"), "{results}");
-    assert!(
-        results.contains("ae=1 af=0"),
-        "AE on, AF inactive: {results}"
-    );
+    assert!(results.contains("ae=1 af="), "AE on: {results}");
+    if !real {
+        // Focused while nobody asks (PASSIVE_FOCUSED); after the trigger
+        // PASSIVE_SCAN in the continuous mode and ACTIVE_SCAN in AUTO, then
+        // FOCUSED_LOCKED.
+        assert_eq!(
+            find(&seen, "focus "),
+            "focus passive ae=1 af=2 4=[1, 4] 1=[3, 4]"
+        );
+        let lens = cameras.lens.lock().unwrap().clone();
+        assert!(
+            lens.starts_with(&["run".to_string(), "hold 40".to_string()]),
+            "{lens:?}"
+        );
+    }
     // A stream the repeating request uses is not deleted, as
     // Camera3Device::deleteStream refuses it; the capture goes on.
     assert_eq!(

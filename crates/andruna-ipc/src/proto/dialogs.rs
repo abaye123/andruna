@@ -66,7 +66,7 @@ mod dialog_type {
     pub const INSTALL_FAILED: u16 = 10;
     pub const ACCOUNTS: u16 = 11;
     pub const TAKE_PICTURE: u16 = 12;
-    // 13: ADR 0245.
+    pub const ACCOUNT_ACCESS: u16 = 13;
     pub const FRAME_IMAGE: u16 = 14;
 }
 
@@ -398,6 +398,27 @@ pub struct InstallFailedDialog {
 pub struct AccountsDialog {
     /// The accounts' names (e-mail addresses), in the order offered.
     pub names: Vec<String>,
+    /// For each, the name of the app whose account it is; empty for a
+    /// Google account.
+    pub apps: Vec<String>,
+}
+
+/// Whether the app gets access to an account of another app (type 13, ADR
+/// 0245). Answered with [`choice::ALLOW`], [`choice::DENY`] or
+/// [`choice::DISMISSED`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccountAccessDialog {
+    pub account: String,
+    /// The name of the app whose account it is.
+    pub app: String,
+}
+
+impl fmt::Debug for AccountAccessDialog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountAccessDialog")
+            .field("app", &self.app)
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for AccountsDialog {
@@ -460,6 +481,8 @@ pub enum DialogBody {
     Accounts(AccountsDialog),
     /// Type 12.
     TakePicture(TakePictureDialog),
+    /// Type 13.
+    AccountAccess(AccountAccessDialog),
     /// Type 14.
     FrameImage(FrameImageDialog),
     /// A type this version does not know; its body was skipped.
@@ -491,6 +514,9 @@ impl DialogBody {
             Self::Uninstall(_) => matches!(c, choice::DISMISSED | choice::UNINSTALL),
             Self::InstallFailed(_) => c == choice::DISMISSED,
             Self::Accounts(d) => usize::from(c) <= d.names.len(),
+            Self::AccountAccess(_) => {
+                matches!(c, choice::DISMISSED | choice::ALLOW | choice::DENY)
+            }
             // PICTURE_TAKEN comes with a path (`FinishPicker`).
             Self::TakePicture(d) => {
                 c == choice::DISMISSED || (c == choice::PICTURE_CHOOSE_IMAGE && d.image)
@@ -606,7 +632,13 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
         }
         DialogBody::Accounts(d) => {
             body.strs(&d.names);
+            body.strs(&d.apps);
             dialog_type::ACCOUNTS
+        }
+        DialogBody::AccountAccess(d) => {
+            body.str(&d.account);
+            body.str(&d.app);
+            dialog_type::ACCOUNT_ACCESS
         }
         DialogBody::TakePicture(d) => {
             body.str(&d.folder);
@@ -681,7 +713,14 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
                 offer_always,
             })
         }
-        dialog_type::ACCOUNTS => DialogBody::Accounts(AccountsDialog { names: b.strs()? }),
+        dialog_type::ACCOUNTS => DialogBody::Accounts(AccountsDialog {
+            names: b.strs()?,
+            apps: b.strs()?,
+        }),
+        dialog_type::ACCOUNT_ACCESS => DialogBody::AccountAccess(AccountAccessDialog {
+            account: b.str()?,
+            app: b.str()?,
+        }),
         dialog_type::TAKE_PICTURE => DialogBody::TakePicture(TakePictureDialog {
             folder: b.str()?,
             image: b.bool()?,

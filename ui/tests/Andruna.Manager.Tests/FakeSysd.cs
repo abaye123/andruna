@@ -517,6 +517,32 @@ internal static class TestWire
                 U32((uint)secret.Length);
                 body.AddRange(secret);
                 break;
+            case SysdResponse.Accounts a:
+                kind = SysdWire.Kind.Accounts;
+                U32((uint)a.Entries.Count);
+                void App(AccountApp app)
+                {
+                    Str(app.Package);
+                    Str(app.Label);
+                    Str(app.IconPngPath);
+                }
+
+                foreach (var e in a.Entries)
+                {
+                    Str(e.Account.Name);
+                    Str(e.Account.Type);
+                    App(e.App);
+                    U32((uint)e.SeenBy.Count);
+                    foreach (var s in e.SeenBy)
+                    {
+                        App(s);
+                    }
+                }
+
+                break;
+            case SysdResponse.AccountsChanged:
+                kind = SysdWire.Kind.AccountsChanged;
+                break;
             case SysdResponse.PasswordNotVerified n:
                 kind = SysdWire.Kind.PasswordNotVerified;
                 body.Add(n.Outcome);
@@ -616,12 +642,20 @@ internal static class TestWire
                 break;
             case DialogBody.Accounts a:
                 type = SysdWire.DialogType.Accounts;
-                b.AddRange(BitConverter.GetBytes((uint)a.Names.Count));
-                foreach (var s in a.Names)
+                foreach (var list in new[] { a.Names, a.Apps })
                 {
-                    Str(s);
+                    b.AddRange(BitConverter.GetBytes((uint)list.Count));
+                    foreach (var s in list)
+                    {
+                        Str(s);
+                    }
                 }
 
+                break;
+            case DialogBody.AccountAccess a:
+                type = SysdWire.DialogType.AccountAccess;
+                Str(a.Account);
+                Str(a.App);
                 break;
             case DialogBody.TakePicture t:
                 type = SysdWire.DialogType.TakePicture;
@@ -756,7 +790,8 @@ internal static class TestWire
                 SysdWire.DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)payload[at++], Strs(), Strs(), payload[at++] == 1, Str(), Str()),
                 SysdWire.DialogType.CameraSource => new DialogBody.CameraSource(Str()),
                 SysdWire.DialogType.Chooser => Chooser(),
-                SysdWire.DialogType.Accounts => new DialogBody.Accounts(Strs()),
+                SysdWire.DialogType.Accounts => new DialogBody.Accounts(Strs(), Strs()),
+                SysdWire.DialogType.AccountAccess => new DialogBody.AccountAccess(Str(), Str()),
                 SysdWire.DialogType.TakePicture => new DialogBody.TakePicture(Str(), payload[at++] == 1),
                 SysdWire.DialogType.FrameImage => new DialogBody.FrameImage(Str(), U32(), U32()),
                 _ => new DialogBody.Unknown(type),
@@ -814,7 +849,9 @@ internal static class TestWire
             SysdWire.Kind.CancelInstall => new SysdRequest(kind) { InstallId = U64() },
             SysdWire.Kind.WaitGoogleAccount => new SysdRequest(kind) { Sequence = U32(), TimeoutMs = U32() },
             SysdWire.Kind.SetGoogleTier => new SysdRequest(kind) { Tier = (GoogleTier)payload[at++] },
-            SysdWire.Kind.ListPasswords => new SysdRequest(kind) { Locale = Str() },
+            SysdWire.Kind.ListPasswords or SysdWire.Kind.ListAccounts => new SysdRequest(kind) { Locale = Str() },
+            SysdWire.Kind.RemoveAccount => new SysdRequest(kind) { Account = new(Str(), Str()) },
+            SysdWire.Kind.HideAccount => new SysdRequest(kind) { Account = new(Str(), Str()), Package = Str() },
             SysdWire.Kind.SetPasswordsEnabled => new SysdRequest(kind) { Passwords = new() { Enabled = payload[at++] == 1 } },
             SysdWire.Kind.RevealPassword or SysdWire.Kind.CopyPassword => new SysdRequest(kind) { Passwords = new() { Ids = [U64()], Window = U64() } },
             SysdWire.Kind.EditPassword => new SysdRequest(kind) { Passwords = Edit() },

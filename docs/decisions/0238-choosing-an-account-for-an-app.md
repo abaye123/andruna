@@ -45,8 +45,7 @@ and nothing could choose.
 
 - An app learns the user's address only after the user picked it.
 - The account's name is in no log.
-- There is no page yet that lists which apps see the account, and no way
-  to take it back but signing out or uninstalling. Recorded in quality
-  debt.
+- The manager's accounts page lists which apps see the account and takes
+  it back (ADR 0245).
 - `descriptionOverrideText`, `selectedAccount` and the options of
   `newChooseAccountIntent` are not used: one account is offered.

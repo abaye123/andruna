@@ -28,7 +28,7 @@ pub struct CameraInfo {
     pub facing: u32,
     pub device: u32,
     pub modes: u32,
-    pub reserved: u32,
+    pub autofocus: u32,
     pub name: [u8; 128],
 }
 
@@ -49,7 +49,7 @@ pub struct CameraFrame {
     pub size: u32,
     pub width: u32,
     pub height: u32,
-    pub reserved: u32,
+    pub focus: u32,
     pub sequence: u64,
     pub time_ns: i64,
 }
@@ -112,7 +112,7 @@ gfn! {
                     facing: c.facing as u32,
                     device: c.device,
                     modes: c.modes.len() as u32,
-                    reserved: 0,
+                    autofocus: c.autofocus.into(),
                     name,
                 };
                 // SAFETY: k < max, within the caller's array.
@@ -234,6 +234,23 @@ gfn! {
 }
 
 gfn! {
+    /// `int32_t andruna_camera_focus(uint64_t handle, uint32_t op, uint32_t
+    /// number)`: asks the camera to focus (ADR 0253); the frames that follow
+    /// say how request `number` (1 to 255) stands. `-EOPNOTSUPP`: it has
+    /// fixed focus.
+    ///
+    /// # Safety
+    ///
+    /// None beyond the guest convention.
+    pub unsafe fn camera_focus(h: u64, op: u32, number: u32) -> i32 {
+        guard(errno::EIO, || match get(h) {
+            Some(o) => o.camera.focus(op, number as u8),
+            None => errno::EINVAL,
+        })
+    }
+}
+
+gfn! {
     /// `int32_t andruna_camera_stop(uint64_t handle)`: no more frames (the
     /// device stays open).
     ///
@@ -311,7 +328,7 @@ gfn! {
                                 size: size_of::<CameraFrame>() as u32,
                                 width: f.width,
                                 height: f.height,
-                                reserved: 0,
+                                focus: f.focus.into(),
                                 sequence: f.sequence,
                                 time_ns: f.time_ns,
                             }
@@ -387,6 +404,7 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ("andruna_camera_start", camera_start as usize as u64),
         ("andruna_camera_stop", camera_stop as usize as u64),
         ("andruna_camera_picture", camera_picture as usize as u64),
+        ("andruna_camera_focus", camera_focus as usize as u64),
         ("andruna_camera_close", camera_close as usize as u64),
         ("andruna_camera_frame", camera_frame as usize as u64),
         ("andruna_camera_jpeg", camera_jpeg as usize as u64),

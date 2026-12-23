@@ -1464,16 +1464,24 @@ pub struct SystemServer {
 
 impl SystemServer {
     pub fn new(control: File, on_missing: crate::apps::MissingSink) -> io::Result<Self> {
-        Self::with_image_camera(control, on_missing, false, &*andruna_nfc::system_readers())
+        Self::with_image_camera(
+            control,
+            on_missing,
+            None,
+            false,
+            &*andruna_nfc::system_readers(),
+        )
     }
 
-    /// As [`Self::new`]; `image_camera`: the user allows an image in place
+    /// As [`Self::new`]; `system`: sysd's data folder, where it keeps which
+    /// cameras focus (ADR 0253); `image_camera`: the user allows an image in place
     /// of a camera (ADR 0175), so the camera features are declared even
     /// without a PC camera; `nfc`: the card readers, one of which declares
     /// NFC (ADR 0230).
     pub fn with_image_camera(
         control: File,
         on_missing: crate::apps::MissingSink,
+        system: Option<&std::path::Path>,
         image_camera: bool,
         nfc: &dyn andruna_nfc::pcsc::Readers,
     ) -> io::Result<Self> {
@@ -1509,7 +1517,7 @@ impl SystemServer {
         let bt = andruna_bluetooth::adapter().ok().flatten();
         crate::info!("bluetooth", state = bluetooth_line(bt.as_ref()).trim_end());
         s.send(&bluetooth_line(bt.as_ref()))?;
-        let hw = crate::features::detect_with(image_camera, nfc);
+        let hw = crate::features::detect_with(system, image_camera, nfc);
         crate::info!("features", list = crate::features::line(&hw).trim_end());
         s.send(&crate::features::line(&hw))?;
         Ok(s)

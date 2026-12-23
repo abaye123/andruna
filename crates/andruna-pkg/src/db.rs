@@ -108,6 +108,11 @@ pub struct PackageRecord {
     /// before this was recorded ([`crate::store::Store::write_missing_links`]).
     #[serde(default)]
     pub rings: Option<bool>,
+    /// The account authenticators and sync adapters it offers (ADR 0245,
+    /// ADR 0246); `None` for a package installed before they were recorded
+    /// ([`crate::store::Store::write_missing_links`]).
+    #[serde(default)]
+    pub accounts: Option<crate::accounts::Offers>,
     /// The version of the permission rules the record follows
     /// ([`crate::permissions::adopt`]).
     #[serde(default)]
@@ -149,6 +154,13 @@ pub struct Packages {
     doc: Document,
     /// Who declares which permission, of `doc`.
     registry: Registry,
+}
+
+/// None installed.
+impl Default for Packages {
+    fn default() -> Self {
+        Self::new(Document::default())
+    }
 }
 
 impl Packages {
@@ -267,6 +279,17 @@ impl Database {
                 rec.runtime = crate::permissions::after_update(now, &rec);
                 rec.desktop_shortcut = now.desktop_shortcut.clone();
             }
+            // Who declared an account type first is in the order of the
+            // installs, whatever the PC's clock said.
+            let last = doc.packages.values().flat_map(|r| &r.accounts);
+            let last = last.map(crate::accounts::Offers::last_since).max();
+            if let Some(a) = &mut rec.accounts {
+                let old = doc.packages.get(&rec.package);
+                a.keep_since(
+                    old.and_then(|o| o.accounts.as_ref()),
+                    rec.updated_ms.max(last.unwrap_or(0) + 1),
+                );
+            }
             doc.next_uid = doc.next_uid.max(rec.uid + 1);
             let old = doc.packages.insert(rec.package.clone(), rec.clone());
             if let Some(old) = old {
@@ -379,6 +402,7 @@ pub(crate) mod tests {
             links: None,
             installer: None,
             rings: None,
+            accounts: None,
             rules: crate::permissions::RULES,
         }
     }

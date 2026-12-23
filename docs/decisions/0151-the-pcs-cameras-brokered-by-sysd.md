@@ -35,12 +35,13 @@ same broker as the microphone (ADR 0134).
 - **Features** from sysd's `features` line: `android.hardware.camera.any`
   with any camera, `android.hardware.camera` and
   `android.hardware.camera.front` for the back and front cameras,
-  `android.hardware.camera.external` for an external one. Not
-  `autofocus` or `flash`.
+  `android.hardware.camera.external` for an external one. Not `flash`;
+  `autofocus` since ADR 0253.
 - **The legacy API** (`android.hardware.Camera`) is implemented by
   Andruna's natives in libandroid_runtime (`aosp/guest/jni/camera_legacy.cpp`)
   on host functions (`andruna_camera.h`): the sizes and rates Media
-  Foundation reports, fixed focus, no flash, zoom, exposure compensation
+  Foundation reports, fixed focus (ADR 0253: autofocus where the camera
+  has it), no flash, zoom, exposure compensation
   or face detection; preview drawn into the preview Surface or
   SurfaceTexture (rotated by `setDisplayOrientation`, mirrored for a front
   camera), preview callbacks in NV21 or YV12, JPEG pictures encoded by
