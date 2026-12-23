@@ -133,6 +133,9 @@ public final class WindowSession extends UnsupportedIWindowSession
     /** Every session's windows (one session per app process), by IWindow. */
     private static final Map<IBinder, State> mStates = new HashMap<>();
 
+    /** Which packages have a FLAG_SECURE window, for sysd (ADR 0261). */
+    private static final SecureWindows sSecure = new SecureWindows(Control::reply);
+
     WindowSession(Control.DisplaySpec display, Control control, TaskWindows windows,
             DragDrop drags) {
         mDrags = drags;
@@ -226,6 +229,14 @@ public final class WindowSession extends UnsupportedIWindowSession
     public void dragRecipientExited(IWindow window) {
         if (mDrags != null) {
             mDrags.recipient(ownWindow(window), window.asBinder(), false);
+        }
+    }
+
+    /** The window's attributes came: whether it is secure (null attributes: unchanged). */
+    private static void secureFlag(State s, IBinder token, WindowManager.LayoutParams attrs) {
+        if (attrs != null) {
+            sSecure.set(s.packageName, token,
+                    (attrs.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
         }
     }
 
@@ -391,6 +402,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         synchronized (mStates) {
             mStates.put(window.asBinder(), s);
         }
+        secureFlag(s, window.asBinder(), attrs);
         // The window goes with its process, as WindowState's death
         // recipient removes it: the states are shared by all sessions.
         IBinder token = window.asBinder();
@@ -498,6 +510,7 @@ public final class WindowSession extends UnsupportedIWindowSession
             mWindows.removeChildInput(s.packageName, s.input);
         }
         if (s != null) {
+            sSecure.remove(s.packageName, clientToken);
             releaseControl(s);
         }
         mWindows.releaseSurface(clientToken);
@@ -558,6 +571,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         if (s != null && attrs != null) {
             s.title = attrs.getTitle();
+            secureFlag(s, window.asBinder(), attrs);
         }
         TaskWindows.Window w = taskWindow(s);
         fill(outRelayoutResult, w);
@@ -775,6 +789,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         if (s != null && attrs != null) {
             s.title = attrs.getTitle();
+            secureFlag(s, window.asBinder(), attrs);
         }
     }
 

@@ -131,6 +131,8 @@ fn chrome_text(rtl: bool, app: &str) -> ChromeText {
         back_tip: get("chrome_back_tip"),
         location: get("chrome_location"),
         location_tip: get("chrome_location_tip"),
+        report: get("chrome_report"),
+        report_tip: get("chrome_report_tip"),
         rtl,
     }
 }
@@ -459,6 +461,9 @@ fn main() {
             }
             Event::LocationIndicator { window } => {
                 println!("event=location_indicator window={}", window.0);
+            }
+            Event::ReportProblem { window } => {
+                println!("event=report_problem window={}", window.0);
             }
             Event::JoystickAnchor { x, y, .. } => {
                 println!("event=joystick_anchor x={x} y={y}");

@@ -130,6 +130,9 @@ pub enum Effect {
     },
     /// Open the manual location choice (ADR 0136).
     LocationChoice,
+    /// The user chose "Report a problem" on the window, says the app
+    /// (ADR 0261).
+    ReportProblem,
     /// Save the window's placement (ADR 0109).
     SavePlacement(cconfig::Placement),
     /// The task window is gone; `announced`: the window service knew it.
@@ -651,6 +654,7 @@ impl AppWindow {
                 self.location_choice_at = Some(now);
                 Ok(vec![Effect::LocationChoice])
             }
+            FromApp::ReportProblem => Ok(vec![Effect::ReportProblem]),
             FromApp::FirstFrame { .. } => {
                 if self.first_frame {
                     return Ok(Vec::new());
@@ -768,6 +772,8 @@ pub mod to_proto {
             back_tip: t.back_tip.clone(),
             location: t.location.clone(),
             location_tip: t.location_tip.clone(),
+            report: t.report.clone(),
+            report_tip: t.report_tip.clone(),
             rtl: t.rtl,
         }
     }
@@ -1155,6 +1161,20 @@ pub(crate) mod tests {
         assert_eq!(
             click(&mut b, t + LOCATION_CHOICE_INTERVAL),
             vec![Effect::LocationChoice]
+        );
+    }
+
+    #[test]
+    fn a_report_request_is_passed_on() {
+        let c = owners();
+        let t = Instant::now();
+        let mut b = Broker::new();
+        let w = b.open(t);
+        b.attach(w, APP, &c);
+        b.handle(w, FromApp::Created { hwnd: 0x100 }, t, &c);
+        assert_eq!(
+            effects(b.handle(w, FromApp::ReportProblem, t, &c)),
+            vec![Effect::ReportProblem]
         );
     }
 

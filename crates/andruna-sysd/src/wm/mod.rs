@@ -39,6 +39,10 @@
 //!    choice handler ([`WindowManager::set_location_choice_handler`]),
 //!    which opens the manual location choice (ADR 0136).
 //!
+//!    "Report a problem" in the title bar and the window menu calls the
+//!    report handler ([`WindowManager::set_report_handler`]), which opens
+//!    the manager's report page with a picture of the window (ADR 0261).
+//!
 //! 8. The title bar takes the app's color (ADR 0166): the cached theme
 //!    color of the package's install when the window opens, then the
 //!    color the window service reports for the resumed activity
@@ -97,6 +101,7 @@ pub mod app_surface;
 pub mod broker;
 mod hardened;
 mod placements;
+mod report;
 pub mod settings;
 mod starting;
 pub mod window_state;
@@ -105,6 +110,7 @@ pub mod app_drive;
 
 use andruna_ipc::window::{self as proto, FromApp, ToApp};
 use broker::{APP_MAIN_SURFACE, AppLink, Broker, Effect, Win32, to_proto};
+pub use report::{REPORT_CAPTURES, clear_report_captures, drop_report_capture};
 pub use settings::{WindowOpening, WindowOwner, WindowSettings, WindowSizeChoices};
 pub use window_state::TaskWindowState;
 
@@ -372,6 +378,8 @@ pub struct WindowManager {
     window_settings: Mutex<Option<WindowSettings>>,
     placements: placements::Placements,
     on_location_choice: Mutex<Option<Arc<LocationChoiceHandler>>>,
+    /// "Report a problem" on a task window ([`report`]).
+    reports: report::Reports,
     /// Starting windows offered by launchers for the next task window of
     /// a package (ADR 0165).
     starting: Mutex<HashMap<String, StartingWindow>>,
@@ -446,6 +454,7 @@ impl WindowManager {
             window_settings: Mutex::new(None),
             placements: Default::default(),
             on_location_choice: Mutex::new(None),
+            reports: Default::default(),
             starting: Mutex::new(HashMap::new()),
             title_bar: Mutex::new(TitleBarSetting {
                 app_color: true,
@@ -854,6 +863,8 @@ impl WindowManager {
             back_tip: text("chrome_back_tip"),
             location: text("chrome_location"),
             location_tip: text("chrome_location_tip"),
+            report: text("chrome_report"),
+            report_tip: text("chrome_report_tip"),
             rtl: lang.is_rtl(),
         }
     }
@@ -1739,6 +1750,7 @@ impl WindowManager {
                     }
                 }
             }
+            Event::ReportProblem { window } => self.report_problem(window, false),
             Event::CloseRequested { window } => {
                 if self.splash_close_requested(window) {
                     return;
@@ -2291,6 +2303,7 @@ impl WindowManager {
                             .spawn(move || h(&package, &title));
                     }
                 }
+                Effect::ReportProblem => self.report_problem(window, true),
                 Effect::SavePlacement(p) => {
                     if let Some(s) = self.window_settings() {
                         self.placements.save(s, &package, p);

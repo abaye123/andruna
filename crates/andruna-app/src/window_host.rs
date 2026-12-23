@@ -149,6 +149,8 @@ pub fn window_spec(s: &w::Spec) -> WindowSpec {
             back_tip: s.chrome_text.back_tip.clone(),
             location: s.chrome_text.location.clone(),
             location_tip: s.chrome_text.location_tip.clone(),
+            report: s.chrome_text.report.clone(),
+            report_tip: s.chrome_text.report_tip.clone(),
             rtl: s.chrome_text.rtl,
         },
         // Comes with `ToApp::Joystick` after the spec (ADR 0228).
@@ -593,6 +595,7 @@ fn report_of(e: Event, display: &mut w::Display, first_frame: &mut bool) -> Opti
         }),
         Event::CloseRequested { .. } => FromApp::CloseRequested,
         Event::LocationIndicator { .. } => FromApp::LocationIndicator,
+        Event::ReportProblem { .. } => FromApp::ReportProblem,
         Event::JoystickAnchor { x, y, .. } => FromApp::JoystickAnchor { x, y },
         Event::Shown { .. } => FromApp::Shown,
         Event::Destroyed { .. } => FromApp::Destroyed,

@@ -642,8 +642,8 @@ pub struct Caption {
     pub background: Option<Rgb>,
     pub foreground: Rgb,
     pub title: String,
-    /// The buttons (back, and the location indicator without a bottom
-    /// bar), in client coordinates.
+    /// The buttons (back, report, and the location indicator without a
+    /// bottom bar), in client coordinates.
     pub glyphs: Vec<Glyph>,
     /// Where DWM's caption buttons start and end.
     pub buttons: (i32, i32),
@@ -652,19 +652,26 @@ pub struct Caption {
 }
 
 impl Caption {
-    /// Where the title may be: between the back button, and the location
-    /// indicator or DWM's buttons.
+    /// Where the title may be: between the back button, and the report
+    /// button, the location indicator or DWM's buttons.
     fn title_span(&self, scale: f32) -> (f32, f32) {
         let gap = 8.0 * scale;
-        let back = self.glyphs.iter().find(|g| g.glyph != GLYPH_LOCATION);
-        let ind = self.glyphs.iter().find(|g| g.glyph == GLYPH_LOCATION);
+        let is_back = |g: &Glyph| matches!(g.glyph, GLYPH_BACK | GLYPH_BACK_RTL);
+        let back = self.glyphs.iter().find(|g| is_back(g));
+        // The others stand beside DWM's buttons.
+        let others = || {
+            self.glyphs
+                .iter()
+                .filter(move |g| !is_back(g))
+                .map(|g| g.rect)
+        };
         if self.rtl {
-            let left = ind.map_or(self.buttons.1, |g| g.rect.right.max(self.buttons.1));
+            let left = others().fold(self.buttons.1, |x, r| x.max(r.right));
             let right = back.map_or(self.width, |g| g.rect.left);
             (left as f32 + 8.0, right as f32 - gap)
         } else {
             let left = back.map_or(0, |g| g.rect.right);
-            let right = ind.map_or(self.buttons.0, |g| g.rect.left.min(self.buttons.0));
+            let right = others().fold(self.buttons.0, |x, r| x.min(r.left));
             (left as f32 + gap, (right - 8).max(0) as f32)
         }
     }
@@ -703,6 +710,8 @@ pub const GLYPH_BACK: char = '\u{E72B}';
 pub const GLYPH_BACK_RTL: char = '\u{E72A}';
 /// The location pin.
 pub const GLYPH_LOCATION: char = '\u{E81D}';
+/// The bug: "Report a problem", as in the manager.
+pub const GLYPH_REPORT: char = '\u{EBE8}';
 
 /// A chrome button drawn as an icon.
 #[derive(Clone, Debug, PartialEq)]

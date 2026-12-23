@@ -9,6 +9,9 @@ chrome_back_tip = Back (Alt+Left arrow)
 chrome_location = Location in use
 chrome_location_tip = {app} is using your location. Click to choose a location by hand.
 joystick_menu = Set stick position
+# "Report a problem" (ADR 0261): the title bar's button and the window menu.
+chrome_report = Report a problem
+chrome_report_tip = Report a problem with {app}
 # An app opened a settings page every Android device has, for access that
 # Andruna does not give (ADR 0202).
 settings_unknown_sources = This app asks to install other apps. Apps cannot do that in Andruna: save the APK file and open it in Windows.

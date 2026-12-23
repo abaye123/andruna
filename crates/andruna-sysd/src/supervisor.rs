@@ -933,6 +933,7 @@ impl Supervisor {
             google_sign_in: None,
         };
         let closer = server.clone();
+        let server_number = self.windows.forget_secure();
         self.start_host_locked(
             &pkg,
             None,
@@ -993,6 +994,12 @@ impl Supervisor {
         let me = Arc::downgrade(self);
         server.set_request_handler(Some(Arc::new(move |r| {
             if let Some(sup) = me.upgrade() {
+                if let framework::Request::Secure { package, secure } = &r {
+                    // Here, in the order of the lines: a later "secure" must
+                    // not be overtaken by the "not secure" before it.
+                    sup.windows.set_secure(server_number, package, *secure);
+                    return;
+                }
                 sup.server_request(r);
             }
         })));
@@ -1549,6 +1556,8 @@ impl Supervisor {
                     framework::Request::Caption { package, color } => {
                         sup.windows.set_app_color(&package, color);
                     }
+                    // Taken in the order of the lines, before this.
+                    framework::Request::Secure { .. } => {}
                     framework::Request::SurfaceRemove { package, surface } => {
                         if let Some(w) = sup.windows.window_of(&package)
                             && let Err(e) = sup.windows.remove_child_surface(

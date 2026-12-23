@@ -39,8 +39,8 @@ use crate::input::pointer::{
 };
 use crate::input::{ImeEvent, InputEvent};
 use crate::sys::gfx::{
-    Bar, Caption, GLYPH_BACK, GLYPH_BACK_RTL, GLYPH_LOCATION, Gfx, Glyph, Image, Layer, Rgb,
-    SurfaceVisual, WindowTree,
+    Bar, Caption, GLYPH_BACK, GLYPH_BACK_RTL, GLYPH_LOCATION, GLYPH_REPORT, Gfx, Glyph, Image,
+    Layer, Rgb, SurfaceVisual, WindowTree,
 };
 use crate::sys::shm::EventWatch;
 use crate::sys::toast::Tooltip;
@@ -239,6 +239,11 @@ pub enum Event {
     /// The user clicked (or invoked) the location indicator: the manual
     /// location choice opens for the window's app (ADR 0136, ADR 0145).
     LocationIndicator {
+        window: WindowId,
+    },
+    /// The user clicked (or invoked) the title bar's report button, or
+    /// chose "Report a problem" in the window menu (ADR 0261).
+    ReportProblem {
         window: WindowId,
     },
     /// The user clicked the joystick's new center after choosing "Set
@@ -1340,7 +1345,7 @@ fn command(c: Cmd) {
                 (win.hwnd, text)
             });
             if let Some((h, text)) = h {
-                win::set_stick_menu(h, STICK_MENU_ID, text.as_deref());
+                win::set_menu_item(h, STICK_MENU_ID, text.as_deref());
             }
         }
         Cmd::PickJoystickAnchor(w) => {
@@ -2312,10 +2317,15 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
             return Err(e);
         }
     };
-    win::set_stick_menu(
+    win::set_menu_item(
         hwnd,
         STICK_MENU_ID,
         spec.joystick.as_ref().map(|j| j.menu_text.as_str()),
+    );
+    win::set_menu_item(
+        hwnd,
+        REPORT_MENU_ID,
+        Some(spec.chrome_text.report.as_str()).filter(|t| !t.is_empty()),
     );
     relayout(hwnd);
     with_state(|s| {
@@ -2449,6 +2459,7 @@ fn glyphs(w: &Win, accent: Option<u32>, fg: Rgb, in_bar: bool) -> Vec<Glyph> {
             rect: *r,
             glyph: match b {
                 Button::Location => GLYPH_LOCATION,
+                Button::Report => GLYPH_REPORT,
                 _ if w.spec.chrome_text.rtl => GLYPH_BACK_RTL,
                 _ => GLYPH_BACK,
             },
@@ -2539,6 +2550,9 @@ fn relayout(h: Hwnd) {
             rtl,
             w.location.is_on(Instant::now()),
         );
+        if w.spec.chrome_text.report.is_empty() {
+            w.chrome = std::mem::take(&mut w.chrome).without(Button::Report);
+        }
         uia::set(h, &w.chrome.buttons, &w.spec.chrome_text);
         let caption = Caption {
             width: size.width,
@@ -2922,6 +2936,8 @@ const SYNTHETIC_TOUCH_ID: u32 = 0xFFFF_0001;
 /// The window menu's "Set stick position" (ADR 0228), a `WM_SYSCOMMAND`
 /// id: below `0xF000`, its low four bits clear.
 const STICK_MENU_ID: usize = 0x0A10;
+/// The window menu's "Report a problem" (ADR 0261), likewise.
+const REPORT_MENU_ID: usize = 0x0A20;
 /// `WM_NCHITTEST`'s client area.
 const HTCLIENT: u32 = 1;
 
@@ -3563,6 +3579,15 @@ fn handle_message(m: Msg) -> Option<isize> {
             });
             Some(0)
         }
+        wm::WM_SYSCOMMAND if m.wparam & 0xFFF0 == REPORT_MENU_ID => {
+            // Also when the window is too narrow for the button.
+            with_state(|s| {
+                if let Some(id) = s.wins.get(&m.hwnd.0).map(|w| w.id) {
+                    emit(s, Event::ReportProblem { window: id });
+                }
+            });
+            Some(0)
+        }
         wm::WM_SETCURSOR
             if lo(m.lparam as usize) == HTCLIENT
                 && with_state(|s| s.wins.get(&m.hwnd.0).is_some_and(|w| w.picking))
@@ -3754,19 +3779,22 @@ enum PointerOutcome {
 }
 
 /// A chrome button was clicked or invoked: back sends Back to the app, the
-/// location indicator asks for the manual location choice.
+/// location indicator asks for the manual location choice, the report
+/// button for the report page.
 fn press(h: Hwnd, b: Button) {
     with_state(|s| {
         let Some(mut w) = s.wins.remove(&h.0) else {
             return;
         };
         if w.chrome.rect(b).is_some() {
-            if b.is_back() {
-                for k in system_back(clock::uptime_ns()) {
-                    deliver(s, &mut w, InputEvent::Key(k));
+            match b {
+                Button::CaptionBack | Button::BarBack => {
+                    for k in system_back(clock::uptime_ns()) {
+                        deliver(s, &mut w, InputEvent::Key(k));
+                    }
                 }
-            } else {
-                emit(s, Event::LocationIndicator { window: w.id });
+                Button::Location => emit(s, Event::LocationIndicator { window: w.id }),
+                Button::Report => emit(s, Event::ReportProblem { window: w.id }),
             }
         }
         s.wins.insert(h.0, w);

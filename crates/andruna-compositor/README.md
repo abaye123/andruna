@@ -11,7 +11,7 @@ and [ADR 0032](../../docs/decisions/0032-surfaces-and-input-across-processes.md)
 | Module | |
 | --- | --- |
 | `compositor` | The compositor thread: task windows (Windows 11 frame, Mica or the app's caption color, back button, Snap Layouts, per-monitor DPI, minimum sizes, letterbox, splash), surfaces, input routing; commands in, `Event`s out |
-| `chrome` | Pure: the bottom bar and its buttons (Back, the location indicator), their layout by DPI and direction, the indicator's timing, tooltip placement ([ADR 0145](../../docs/decisions/0145-bottom-bar-and-location-indicator.md)) |
+| `chrome` | Pure: the bottom bar and its buttons (Back, the location indicator, "Report a problem" in the title bar, ADR 0261), their layout by DPI and direction, the indicator's timing, tooltip placement ([ADR 0145](../../docs/decisions/0145-bottom-bar-and-location-indicator.md)) |
 | `config` | Pure: `Configuration`, window bounds (below the title bar, no insets: ADR 0163), letterbox and minimum size from a window's measurements |
 | `input::pointer`, `input::keys`, `input::kcm` | Pure: Windows pointer frames and key messages to `MotionEvent`/`KeyEvent`; key character map overlays from a keyboard layout |
 | `surface` | **The interface for andruna-gles**: `NativeSurface`, the producer side of a surface (an `ANativeWindow`'s swap chain) |
