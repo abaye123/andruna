@@ -78,7 +78,7 @@ fn an_opened_document_is_granted_to_the_app_only() {
     let picker = docs.picker_for(APP, PickAction::Open, &["text/plain".into()], false, "", "");
     assert_eq!(picker.patterns.first().map(String::as_str), Some("*.txt"));
     let m = answer(&d, PickerMode::Open, vec![file.clone()]);
-    let (got, shown_us) = docs.pick(APP, picker).unwrap();
+    let (got, shown_us) = docs.pick(APP, picker, true).unwrap();
     m.join().unwrap();
     assert!(shown_us > 0);
     assert_eq!(got.len(), 1);
@@ -150,7 +150,7 @@ fn persisted_grants_survive_and_go_with_the_package() {
     let (d, docs) = service(&root);
     let picker = docs.picker_for(APP, PickAction::Open, &[], false, "", "");
     let m = answer(&d, PickerMode::Open, vec![file.clone()]);
-    let uri = docs.pick(APP, picker).unwrap().0.remove(0).uri;
+    let uri = docs.pick(APP, picker, true).unwrap().0.remove(0).uri;
     m.join().unwrap();
     assert!(docs.persisted(APP).is_empty());
     // Only the holder may persist it.
@@ -225,7 +225,7 @@ fn a_tree_grant_reaches_its_folder_and_nothing_outside() {
     let picker = docs.picker_for(APP, PickAction::OpenTree, &[], false, "", "");
     assert!(picker.patterns.is_empty());
     let m = answer(&d, PickerMode::OpenTree, vec![tree.clone()]);
-    let got = docs.pick(APP, picker).unwrap().0;
+    let got = docs.pick(APP, picker, true).unwrap().0;
     m.join().unwrap();
     let tree_uri = &got[0].uri;
     assert!(
@@ -309,7 +309,7 @@ fn a_created_document_is_made_and_filters_hold() {
     assert!(!picker.multiple);
     let target = root.join("\u{5d3}\u{5d5}\u{5d7}.pdf");
     let m = answer(&d, PickerMode::Create, vec![target.clone()]);
-    let got = docs.pick(APP, picker).unwrap().0;
+    let got = docs.pick(APP, picker, true).unwrap().0;
     m.join().unwrap();
     assert!(target.is_file());
     assert_eq!(got[0].size, 0);
@@ -327,15 +327,37 @@ fn a_created_document_is_made_and_filters_hold() {
     let picker = docs.picker_for(APP, PickAction::Open, &["image/*".into()], true, "", "");
     assert!(picker.multiple);
     let m = answer(&d, PickerMode::Open, vec![png.clone(), txt.clone()]);
-    let got = docs.pick(APP, picker).unwrap().0;
+    let got = docs.pick(APP, picker, true).unwrap().0;
     m.join().unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].display_name, "p.png");
 
+    // The photo picker: the picture can be read, not changed.
+    let picker = docs.picker_for(
+        APP,
+        PickAction::Media,
+        &["image/*".into(), "video/*".into()],
+        true,
+        "",
+        "",
+    );
+    assert_eq!(picker.mode, PickerMode::Open);
+    assert!(picker.multiple);
+    let m = answer(&d, PickerMode::Open, vec![png.clone(), txt.clone()]);
+    let seen = docs.pick(APP, picker, false).unwrap().0;
+    m.join().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].flags & doc_flags::SUPPORTS_WRITE, 0);
+    assert!(docs.open(APP, &seen[0].uri, "r").is_ok());
+    for mode in ["w", "rw", "wt"] {
+        assert!(docs.open(APP, &seen[0].uri, mode).is_err(), "{mode}");
+    }
+    assert_eq!(fs::read(&png).unwrap(), [1]);
+
     // Dismissed: nothing granted.
     let picker = docs.picker_for(APP, PickAction::Open, &[], false, "", "");
     let m = answer(&d, PickerMode::Open, vec![]);
-    assert!(docs.pick(APP, picker).unwrap().0.is_empty());
+    assert!(docs.pick(APP, picker, true).unwrap().0.is_empty());
     m.join().unwrap();
 
     // The folder of an initial URI the app holds is where the next

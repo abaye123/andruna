@@ -489,6 +489,9 @@ pub enum PickAction {
     Create,
     /// `ACTION_OPEN_DOCUMENT_TREE`.
     OpenTree,
+    /// `MediaStore.ACTION_PICK_IMAGES` and `ACTION_PICK` of images or
+    /// videos: as [`PickAction::Open`], to read only.
+    Media,
 }
 
 /// A call from the system server.
@@ -1231,6 +1234,7 @@ fn action_u8(a: PickAction) -> u8 {
         PickAction::Open => 1,
         PickAction::Create => 2,
         PickAction::OpenTree => 3,
+        PickAction::Media => 4,
     }
 }
 
@@ -1797,6 +1801,7 @@ impl Message {
                     1 => PickAction::Open,
                     2 => PickAction::Create,
                     3 => PickAction::OpenTree,
+                    4 => PickAction::Media,
                     _ => return Err(DecodeError::UnknownKind(k)),
                 };
                 Message::Call(Call::DocPick {
@@ -2220,6 +2225,14 @@ mod tests {
                 mime_types: vec!["text/plain".into()],
                 multiple: false,
                 suggested_name: "a.txt".into(),
+                initial_uri: String::new(),
+            }),
+            Message::Call(Call::DocPick {
+                caller: c.clone(),
+                action: PickAction::Media,
+                mime_types: vec!["image/*".into(), "video/*".into()],
+                multiple: true,
+                suggested_name: String::new(),
                 initial_uri: String::new(),
             }),
             Message::Call(Call::DocOpen {

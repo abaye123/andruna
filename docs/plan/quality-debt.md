@@ -1634,6 +1634,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   libstats_jni.so does for statsd. Proper: the module's JNI on
   libmediametrics when that service exists. (fix/framework-stubs)
 
+- **The photo picker is the Windows file dialog** - `ACTION_PICK_IMAGES`
+  and `ACTION_PICK` of images or videos open it for pictures and videos,
+  read only. It has no limit of its own: when the user chooses more than
+  `EXTRA_PICK_IMAGES_MAX`, the app gets the first ones and the user is not
+  told; `EXTRA_PICK_IMAGES_IN_ORDER`, the launch tab and the accent color
+  are ignored, the URIs are the documents provider's, and the embedded
+  picker does not exist. `ACTION_PICK` of a contact is not answered.
+  Proper: the dialog refuses to close with too many (IFileDialogEvents'
+  `OnFileOk`) and says how many the app takes. (Pickers.java,
+  ui/src/Andruna.Manager.Core/Dialogs/WindowsFileDialog.cs)
 - **DownloadManager, first stage** (ADR 0220) - sysd downloads with
   WinHTTP, but: no retry or back-off (a 500 or 503 is final, a lost
   connection fails the download with `ERROR_HTTP_DATA_ERROR` instead of

@@ -282,6 +282,8 @@ public final class BrokerCodec {
     public static final int PICK_OPEN = 1;
     public static final int PICK_CREATE = 2;
     public static final int PICK_OPEN_TREE = 3;
+    /** Pictures and videos, to read only. */
+    public static final int PICK_MEDIA = 4;
 
     // Error codes and the exception the services throw for each.
     public static final int E_DENIED = 1;
@@ -854,7 +856,7 @@ public final class BrokerCodec {
             case DOC_PICK -> {
                 m.caller = r.caller();
                 m.action = r.u8();
-                if (m.action < PICK_OPEN || m.action > PICK_OPEN_TREE) {
+                if (m.action < PICK_OPEN || m.action > PICK_MEDIA) {
                     throw new DecodeException("unknown picker action " + m.action);
                 }
                 m.mimeTypes = r.strs();
