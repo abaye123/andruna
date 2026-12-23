@@ -861,6 +861,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Surround Opus** - Ogg Opus with channel mapping family 1 (more than two
   channels) fails as unsupported: the Opus crate does not export the
   multistream decoder. Proper: the multistream decoder. (ADR 0126)
+- **Calls: gaps** - a call plays to Windows' default output only: an app
+  cannot move it to another one. Proper: a stream's endpoint chosen when it
+  is opened, for the voice communication usage. The mode of an app that
+  neither plays nor records for a call stays until it ends (Android: 6 s).
+  Proper: sysd tells the system server who records. A Bluetooth headset is
+  offered with its music profile only, which is no device for calls. Proper:
+  its hands-free endpoint as a SCO device. (ADR 0263,
+  java/services/src/org/andruna/server/CallAudio.java)
 - **Audio latency on 10 ms engines** - the low-latency path keeps one
   engine period in the endpoint buffer; with a 10 ms engine period the
   stream clock gives 19.8 ms from write to presentation, at the 20 ms

@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
 import android.media.MediaRecorder;
@@ -84,6 +85,13 @@ public class MainActivity extends Activity {
                 report("aaudio " + aaudioCapture(500));
                 report("opensl " + openslCapture(500));
                 report("float " + floatRecord(2000));
+                AudioManager am = getSystemService(AudioManager.class);
+                am.setMicrophoneMute(true);
+                SystemClock.sleep(200);
+                report("muted " + floatRecord(1000));
+                am.setMicrophoneMute(false);
+                SystemClock.sleep(200);
+                report("unmuted " + floatRecord(1000));
                 report("recorder " + mediaRecorder(2000));
             } else {
                 report("record denied " + audioRecord(100));

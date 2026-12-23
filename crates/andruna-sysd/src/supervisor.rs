@@ -4099,6 +4099,11 @@ impl Supervisor {
                 }
             }) as crate::apps::UseSink
         });
+        // An app muted the microphone, for every app (ADR 0263).
+        let microphone_muted = self
+            .system_server()
+            .map(|s| s.microphone_muted())
+            .unwrap_or_default();
         // Cameras too, after the CAMERA check (ADR 0151).
         let camera: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
         {
@@ -4161,6 +4166,7 @@ impl Supervisor {
             capture,
             microphone_use,
             in_use,
+            microphone_muted,
             camera,
             camera_images,
             storage,

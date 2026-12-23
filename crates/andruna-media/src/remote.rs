@@ -497,6 +497,12 @@ pub trait Hooks {
     fn silenced(&self) -> Arc<AtomicBool> {
         Arc::default()
     }
+
+    /// While it is set, the app's captures deliver silence
+    /// (`AudioManager.setMicrophoneMute`, ADR 0263).
+    fn muted(&self) -> Arc<AtomicBool> {
+        Arc::default()
+    }
 }
 
 /// The hooks of [`serve`]: Windows' setting, nothing shown.
@@ -616,13 +622,12 @@ pub fn serve_with(mut control: File, data: File, allow: impl Fn() -> bool, hooks
 }
 
 /// The `DATA` message with the captured `bytes`, or with as much silence.
-fn data_message(id: u32, bytes: &[u8], silenced: bool) -> Vec<u8> {
+fn data_message(id: u32, encoding: Encoding, bytes: &[u8], silenced: bool) -> Vec<u8> {
     let mut m = header(DATA, id);
+    let at = m.len();
+    m.extend_from_slice(bytes);
     if silenced {
-        // Zero is silence in both encodings (16-bit and float).
-        m.resize(m.len() + bytes.len(), 0);
-    } else {
-        m.extend_from_slice(bytes);
+        encoding.silence(&mut m[at..]);
     }
     m
 }
@@ -672,6 +677,7 @@ fn open_served(
     let (s2, stop2, w2) = (stream.clone(), stop.clone(), writer.clone());
     let silenced = silenced.clone();
     let frame = stream.frame_bytes();
+    let muted = hooks.muted();
     let pump = std::thread::Builder::new()
         .name(format!("andruna-capture-{id}"))
         .spawn(move || {
@@ -692,7 +698,8 @@ fn open_served(
                     }
                     continue;
                 }
-                let m = data_message(id, &buf[..n * frame], silenced.load(Ordering::SeqCst));
+                let silent = silenced.load(Ordering::SeqCst) || muted.load(Ordering::SeqCst);
+                let m = data_message(id, encoding, &buf[..n * frame], silent);
                 if send(&w2, &m).is_err() {
                     break;
                 }
@@ -716,15 +723,15 @@ mod tests {
     #[test]
     fn a_process_that_is_not_in_use_gets_as_much_silence() {
         let heard = [1u8, 2, 3, 4, 5, 6, 7, 8];
-        let on = data_message(7, &heard, false);
-        let off = data_message(7, &heard, true);
+        let on = data_message(7, Encoding::Pcm16, &heard, false);
+        let off = data_message(7, Encoding::Pcm16, &heard, true);
         assert_eq!(on.len(), off.len());
         let (head, body) = on.split_at(on.len() - heard.len());
         assert_eq!(body, heard);
         assert_eq!(off.split_at(head.len()), (head, &[0u8; 8][..]));
         assert_eq!(
-            data_message(7, &[], true).len(),
-            data_message(7, &[], false).len()
+            data_message(7, Encoding::Pcm16, &[], true).len(),
+            data_message(7, Encoding::Pcm16, &[], false).len()
         );
     }
 }
