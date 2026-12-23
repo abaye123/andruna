@@ -5,17 +5,26 @@ import android.content.IntentSender;
 import android.content.pm.IPackageInstaller;
 import android.content.pm.IPackageInstallerCallback;
 import android.content.pm.IPackageInstallerSession;
+import android.content.pm.PackageItemInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.VersionedPackage;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.os.Binder;
+import android.os.Environment;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
+import android.os.ParcelableException;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import android.text.TextUtils;
 import android.util.Slog;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -23,17 +32,17 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Objects;
 
 import org.andruna.server.gen.UnsupportedIPackageInstaller;
 import org.andruna.server.gen.UnsupportedIPackageInstallerSession;
 
 /**
  * The installer behind {@code PackageManager.getPackageInstaller()}
- * (ADR 0211). An app's session is kept here; its files are staged by sysd
+ * (ADR 0211). An app's session is kept by {@link InstallSessions}, also
+ * across starts of the system server; its files are staged by sysd
  * ({@code INSTALL_WRITE}) and written by the app through their descriptor
  * (Android's {@code fw.revocable_fd} mode). A commit answers {@code STATUS_PENDING_USER_ACTION} with
  * the intent that confirms it; when the app starts that intent,
@@ -42,10 +51,14 @@ import org.andruna.server.gen.UnsupportedIPackageInstallerSession;
  * status. {@code uninstall} answers {@code STATUS_PENDING_USER_ACTION} with
  * an uninstall intent the same way.
  *
- * <p>Not supported, with Android's exceptions: multi-package and staged
- * sessions ({@code IllegalArgumentException} at createSession), transfer.
- * Sessions are not kept across a restart of the system server; sysd
- * deletes their files when it starts.
+ * <p>A partial session ({@code MODE_INHERIT_EXISTING}) adds to the
+ * installed app; a multi-package one installs its children together or none
+ * of them, and only its own receiver is told.
+ *
+ * <p>Staged sessions are refused at createSession with
+ * {@code IllegalArgumentException}. {@code setDontKillApp} is accepted and
+ * reported, and the app that is replaced is stopped anyway: its files
+ * cannot change while it runs.
  */
 public final class PackageInstallerService extends UnsupportedIPackageInstaller {
     private static final String TAG = "AndrunaPackageInstaller";
@@ -55,7 +68,18 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
             new RemoteCallbackList<>();
     private volatile Control mControl;
     private volatile InstallRequests mRequests;
-    private final Map<Integer, Session> mSessions = new HashMap<>();
+    private volatile PackageManagerService mPackages;
+    private final InstallSessions mSessions = new InstallSessions(
+            new File(Environment.getDataSystemDirectory(), "install-sessions.bin"),
+            System::currentTimeMillis);
+    /** The sessions apps opened, by id. */
+    private final Map<Integer, Session> mOpen = new HashMap<>();
+    /** The sessions of earlier starts are read. */
+    private final Object mLoadLock = new Object();
+    private boolean mLoaded;
+    /** sysd was told which sessions there are. */
+    private final Object mSyncLock = new Object();
+    private boolean mSynced;
 
     public PackageInstallerService() {
         super(Permissions.Enforcer.INSTANCE);
@@ -63,10 +87,57 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
     }
 
     /** Serves sessions from now on: who runs as which uid, and the requests. */
-    void start(Control control, InstallRequests requests) {
+    void start(Control control, InstallRequests requests, PackageManagerService packages) {
+        mPackages = packages;
         mControl = control;
         mRequests = requests;
         requests.setInstaller(this);
+        // Files nobody claims go also when no app asks for its sessions.
+        Thread t = new Thread(this::ready, "andruna-install-sessions");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void load() {
+        synchronized (mLoadLock) {
+            if (!mLoaded) {
+                mLoaded = true;
+                for (String lost : mSessions.load()) {
+                    Slog.w(TAG, lost);
+                }
+            }
+        }
+    }
+
+    /**
+     * Before the first use of a session: the kept ones are read, and sysd
+     * said which still have their files. When it cannot be asked, that is
+     * tried again at the next use.
+     */
+    void ready() {
+        load();
+        InstallRequests requests = mRequests;
+        if (requests == null) {
+            return;
+        }
+        synchronized (mSyncLock) {
+            if (mSynced) {
+                return;
+            }
+            long ident = Binder.clearCallingIdentity();
+            try {
+                List<InstallSessions.Entry> kept = mSessions.all();
+                for (InstallSessions.Entry e : mSessions.retain(kept, requests.sync(kept))) {
+                    Slog.w(TAG, "session " + e.id + " of " + e.packageName
+                            + " is dropped: its files or its app are gone");
+                }
+                mSynced = true;
+            } catch (IOException | RuntimeException e) {
+                Slog.w(TAG, "sysd does not say which sessions it has: " + e);
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+        }
     }
 
     public Coverage coverage() {
@@ -82,113 +153,180 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
         return super.onTransact(code, data, reply, flags);
     }
 
-    /** One app's install session. */
-    final class Session extends UnsupportedIPackageInstallerSession {
-        final int id;
-        final BrokerCodec.Caller caller;
-        final PackageInstaller.SessionParams params;
-        final long created = System.currentTimeMillis();
-        final Set<String> names = new LinkedHashSet<>();
-        float progress;
-        IntentSender receiver;
-        boolean committed;
-        boolean finished;
+    /** The largest side of an icon that is kept. */
+    private static final int MAX_ICON = 512;
 
-        Session(int id, BrokerCodec.Caller caller, PackageInstaller.SessionParams params) {
+    /** {@code icon} as a PNG to keep; null without one. */
+    private static byte[] png(Bitmap icon) {
+        if (icon == null) {
+            return null;
+        }
+        try {
+            int side = Math.max(icon.getWidth(), icon.getHeight());
+            Bitmap b = side <= MAX_ICON ? icon : Bitmap.createScaledBitmap(icon,
+                    Math.max(1, icon.getWidth() * MAX_ICON / side),
+                    Math.max(1, icon.getHeight() * MAX_ICON / side), true);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            return b.compress(Bitmap.CompressFormat.PNG, 100, out) ? out.toByteArray() : null;
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "a session's icon is not kept: " + e);
+            return null;
+        }
+    }
+
+    /** As Android cuts it. */
+    private static String label(String label) {
+        return TextUtils.trimToSize(label, PackageItemInfo.MAX_SAFE_LABEL_LENGTH);
+    }
+
+    private static InstallSessions.Params params(PackageInstaller.SessionParams from) {
+        InstallSessions.Params p = new InstallSessions.Params();
+        p.mode = from.mode;
+        p.installFlags = from.installFlags;
+        p.installLocation = from.installLocation;
+        p.installReason = from.installReason;
+        p.installScenario = from.installScenario;
+        p.sizeBytes = from.sizeBytes;
+        p.appPackageName = from.appPackageName;
+        p.appLabel = label(from.appLabel);
+        p.appIcon = png(from.appIcon);
+        p.originatingUri = from.originatingUri != null ? from.originatingUri.toString() : null;
+        p.originatingUid = from.originatingUid;
+        p.referrerUri = from.referrerUri != null ? from.referrerUri.toString() : null;
+        p.multiPackage = from.isMultiPackage;
+        p.packageSource = from.packageSource;
+        p.requireUserAction = from.requireUserAction;
+        p.enabledSettingPersistent = from.applicationEnabledSettingPersistent;
+        return p;
+    }
+
+    private static PackageInstaller.SessionInfo info(InstallSessions.Entry e) {
+        InstallSessions.Params p = e.params;
+        PackageInstaller.SessionInfo i = new PackageInstaller.SessionInfo();
+        i.sessionId = e.id;
+        i.userId = Packages.USER;
+        i.installerPackageName = e.packageName;
+        i.installerUid = e.uid;
+        i.progress = e.progress;
+        i.sealed = e.sealed;
+        i.active = e.committed && !e.finished;
+        i.isCommitted = e.committed;
+        i.mode = p.mode;
+        i.installReason = p.installReason;
+        i.installScenario = p.installScenario;
+        i.sizeBytes = p.sizeBytes;
+        i.appPackageName = p.appPackageName;
+        i.appIcon = p.appIcon != null
+                ? BitmapFactory.decodeByteArray(p.appIcon, 0, p.appIcon.length) : null;
+        i.appLabel = p.appLabel;
+        i.installLocation = p.installLocation;
+        i.originatingUri = p.originatingUri != null ? Uri.parse(p.originatingUri) : null;
+        i.originatingUid = p.originatingUid;
+        i.referrerUri = p.referrerUri != null ? Uri.parse(p.referrerUri) : null;
+        i.installFlags = p.installFlags;
+        i.isMultiPackage = p.multiPackage;
+        i.parentSessionId = e.parent;
+        i.childSessionIds = e.children.stream().mapToInt(Integer::intValue).toArray();
+        i.createdMillis = e.created;
+        i.updatedMillis = e.updated;
+        i.requireUserAction = p.requireUserAction;
+        i.packageSource = p.packageSource;
+        i.pendingUserActionReason = PackageInstaller.REASON_CONFIRM_PACKAGE_CHANGE;
+        return i;
+    }
+
+    /** One app's install session, as the app has it open. */
+    final class Session extends UnsupportedIPackageInstallerSession {
+        final InstallSessions.Entry entry;
+
+        Session(InstallSessions.Entry entry) {
             super(Permissions.Enforcer.INSTANCE);
-            this.id = id;
-            this.caller = caller;
-            this.params = params;
+            this.entry = entry;
         }
 
         private void checkOwner() {
-            if (Binder.getCallingUid() != caller.uid
+            if (Binder.getCallingUid() != entry.uid
                     && Binder.getCallingUid() >= android.os.Process.FIRST_APPLICATION_UID) {
-                throw new SecurityException("Caller has no access to session " + id);
-            }
-        }
-
-        private synchronized void checkOpen() {
-            if (committed || finished) {
-                throw new SecurityException("Session " + id + " has been "
-                        + (finished ? "finished" : "committed"));
+                throw new SecurityException("Caller has no access to session " + entry.id);
             }
         }
 
         @Override
         public void setClientProgress(float p) {
             checkOwner();
-            synchronized (this) {
-                progress = p;
+            synchronized (mSessions) {
+                entry.progress = p;
             }
         }
 
         @Override
         public void addClientProgress(float p) {
             checkOwner();
-            synchronized (this) {
-                progress += p;
+            synchronized (mSessions) {
+                entry.progress += p;
             }
         }
 
         @Override
         public String[] getNames() {
             checkOwner();
-            synchronized (this) {
-                return names.toArray(new String[0]);
+            synchronized (mSessions) {
+                return entry.names.toArray(new String[0]);
             }
         }
 
+        /**
+         * The file sysd staged, which the app writes itself: Android's
+         * revocable descriptor mode (fw.revocable_fd, set for every app; the
+         * socket of a FileBridge cannot cross Andruna's binder).
+         */
         @Override
         public ParcelFileDescriptor openWrite(String name, long offsetBytes, long lengthBytes) {
             checkOwner();
-            checkOpen();
-            if (offsetBytes != 0) {
-                // sysd creates or empties the file; writing on from an offset
-                // (resuming a download) would need the file kept.
-                Missing.count(caller.uid, "package_installer.openWrite.offset");
-                throw new IllegalArgumentException("Writing from offset " + offsetBytes
-                        + " is not supported");
+            mSessions.checkOpen(entry, "openWrite");
+            try {
+                return stage(name, offsetBytes, lengthBytes);
+            } catch (IOException e) {
+                throw new ParcelableException(e);
             }
-            // The file sysd staged, which the app writes itself: Android's
-            // revocable descriptor mode (fw.revocable_fd, set for every app;
-            // the socket of a FileBridge cannot cross Andruna's binder).
-            return stage(name);
         }
 
         @Override
         public void write(String name, long offsetBytes, long lengthBytes,
                 ParcelFileDescriptor fd) {
             checkOwner();
-            checkOpen();
-            if (offsetBytes != 0) {
-                throw new IllegalArgumentException("Writing from offset " + offsetBytes
-                        + " is not supported");
-            }
-            try (ParcelFileDescriptor target = stage(name);
-                    InputStream in = new FileInputStream(fd.getFileDescriptor());
-                    OutputStream out = new FileOutputStream(target.getFileDescriptor())) {
-                if (lengthBytes >= 0) {
-                    in.transferTo(new LimitedOutput(out, lengthBytes));
-                } else {
-                    in.transferTo(out);
-                }
+            mSessions.checkOpen(entry, "write");
+            try (ParcelFileDescriptor source = fd;
+                    ParcelFileDescriptor target = stage(name, offsetBytes, lengthBytes);
+                    InputStream in = new FileInputStream(source.getFileDescriptor());
+                    OutputStream out = new InstallRules.LimitedOutput(
+                            new FileOutputStream(target.getFileDescriptor()),
+                            InstallRules.MAX_BYTES - offsetBytes,
+                            "larger than an install may be")) {
+                // As on Android, no more than the length given is read.
+                InstallRules.copy(in, out, lengthBytes >= 0 ? lengthBytes : Long.MAX_VALUE);
             } catch (IOException e) {
-                throw new IllegalStateException("Failed to write " + name + ": " + e.getMessage());
+                throw new ParcelableException(e);
             }
         }
 
-        private ParcelFileDescriptor stage(String name) {
-            try {
-                ParcelFileDescriptor pfd = InstallRequests.write(caller, id, name);
-                synchronized (this) {
-                    names.add(name);
-                }
-                return pfd;
-            } catch (IOException e) {
-                throw new IllegalStateException("Failed to write " + name + ": "
-                        + e.getMessage());
+        private ParcelFileDescriptor stage(String name, long offset, long length)
+                throws IOException {
+            if (offset < 0) {
+                throw new IllegalArgumentException("Writing from offset " + offset);
             }
+            ready();
+            ParcelFileDescriptor pfd = InstallRequests.write(caller(entry), entry.id, name,
+                    offset, Math.max(length, 0));
+            mSessions.wrote(entry, name);
+            return pfd;
+        }
+
+        /** An installed split the update leaves out. */
+        @Override
+        public void removeSplit(String splitName) {
+            checkOwner();
+            mSessions.removeSplit(entry, splitName);
         }
 
         @Override
@@ -199,48 +337,81 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
         @Override
         public void abandon() {
             checkOwner();
-            PackageInstallerService.this.abandon(this);
+            PackageInstallerService.this.abandon(entry);
         }
 
         @Override
         public void commit(IntentSender statusReceiver, boolean forTransfer) {
             checkOwner();
+            Objects.requireNonNull(statusReceiver);
             if (forTransfer) {
-                throw new IllegalArgumentException("Transferring sessions is not supported");
+                // Only an app with INSTALL_PACKAGES gets a session of another.
+                throw new SecurityException("commitTransferred needs "
+                        + android.Manifest.permission.INSTALL_PACKAGES);
             }
-            synchronized (this) {
-                if (finished) {
-                    throw new SecurityException("Session " + id + " has been finished");
-                }
-                if (committed) {
-                    // Android ignores a second commit.
-                    return;
-                }
-                committed = true;
-                receiver = statusReceiver;
+            if (!mSessions.commit(entry, statusReceiver)) {
+                // Android ignores a second commit.
+                return;
             }
             Intent confirm = new Intent(InstallRules.ACTION_CONFIRM_INSTALL)
                     .setPackage(InstallRules.PACKAGE)
-                    .putExtra(PackageInstaller.EXTRA_SESSION_ID, id);
-            Slog.i(TAG, "session " + id + " of " + caller.packageName
+                    .putExtra(PackageInstaller.EXTRA_SESSION_ID, entry.id);
+            Slog.i(TAG, "session " + entry.id + " of " + entry.packageName
                     + " committed: waits for the user");
-            InstallRequests.sendPending(statusReceiver, caller.uid, id, params.appPackageName,
-                    confirm);
+            InstallRequests.sendPending(statusReceiver, entry.uid, entry.id,
+                    entry.params.appPackageName, confirm);
+        }
+
+        /**
+         * As Android's, a session goes only to a package with
+         * INSTALL_PACKAGES. No package has it here: Andruna's own ones
+         * install from no session, and an app cannot get it.
+         */
+        @Override
+        public void transfer(String packageName) {
+            if (TextUtils.isEmpty(packageName)) {
+                throw new IllegalArgumentException();
+            }
+            checkOwner();
+            PackageManagerService pm = mPackages;
+            if (pm == null || pm.getApplicationInfo(packageName, 0, Packages.USER) == null) {
+                throw new ParcelableException(
+                        new PackageManager.NameNotFoundException(packageName));
+            }
+            throw new SecurityException("Destination package " + packageName
+                    + " does not have the " + android.Manifest.permission.INSTALL_PACKAGES
+                    + " permission");
         }
 
         @Override
         public boolean isMultiPackage() {
-            return false;
+            return entry.params.multiPackage;
         }
 
         @Override
         public int[] getChildSessionIds() {
-            return new int[0];
+            synchronized (mSessions) {
+                return entry.children.stream().mapToInt(Integer::intValue).toArray();
+            }
+        }
+
+        @Override
+        public void addChildSessionId(int sessionId) {
+            checkOwner();
+            mSessions.addChild(entry, sessionId);
+        }
+
+        @Override
+        public void removeChildSessionId(int sessionId) {
+            checkOwner();
+            mSessions.removeChild(entry, sessionId);
         }
 
         @Override
         public int getParentSessionId() {
-            return PackageInstaller.SessionInfo.INVALID_ID;
+            synchronized (mSessions) {
+                return entry.parent;
+            }
         }
 
         @Override
@@ -250,83 +421,32 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
 
         @Override
         public int getInstallFlags() {
-            return params.installFlags;
+            return entry.params.installFlags;
         }
 
         @Override
         public void seal() {
             checkOwner();
+            mSessions.seal(entry);
         }
 
         @Override
         public boolean isApplicationEnabledSettingPersistent() {
-            return params.applicationEnabledSettingPersistent;
+            return entry.params.enabledSettingPersistent;
         }
 
         @Override
         public boolean isRequestUpdateOwnership() {
-            return (params.installFlags & PackageManager.INSTALL_REQUEST_UPDATE_OWNERSHIP) != 0;
-        }
-
-        synchronized PackageInstaller.SessionInfo info() {
-            PackageInstaller.SessionInfo i = new PackageInstaller.SessionInfo();
-            i.sessionId = id;
-            i.userId = Packages.USER;
-            i.installerPackageName = caller.packageName;
-            i.installerUid = caller.uid;
-            i.progress = progress;
-            i.sealed = committed;
-            i.active = committed && !finished;
-            i.isCommitted = committed;
-            i.mode = params.mode;
-            i.installReason = params.installReason;
-            i.installScenario = params.installScenario;
-            i.sizeBytes = params.sizeBytes;
-            i.appPackageName = params.appPackageName;
-            i.appIcon = params.appIcon;
-            i.appLabel = params.appLabel;
-            i.installLocation = params.installLocation;
-            i.originatingUri = params.originatingUri;
-            i.originatingUid = params.originatingUid;
-            i.referrerUri = params.referrerUri;
-            i.installFlags = params.installFlags;
-            i.parentSessionId = PackageInstaller.SessionInfo.INVALID_ID;
-            i.childSessionIds = new int[0];
-            i.createdMillis = created;
-            i.updatedMillis = created;
-            i.requireUserAction = params.requireUserAction;
-            i.packageSource = params.packageSource;
-            i.pendingUserActionReason = PackageInstaller.REASON_CONFIRM_PACKAGE_CHANGE;
-            return i;
-        }
-    }
-
-    /** Counts what is written past the limit as an error, as Android's bridge does. */
-    private static final class LimitedOutput extends OutputStream {
-        private final OutputStream mOut;
-        private long mLeft;
-
-        LimitedOutput(OutputStream out, long limit) {
-            mOut = out;
-            mLeft = limit;
-        }
-
-        @Override
-        public void write(int b) throws IOException {
-            write(new byte[] {(byte) b}, 0, 1);
-        }
-
-        @Override
-        public void write(byte[] b, int off, int len) throws IOException {
-            if (len > mLeft) {
-                throw new IOException("more than the length given");
-            }
-            mOut.write(b, off, len);
-            mLeft -= len;
+            return (entry.params.installFlags
+                    & PackageManager.INSTALL_REQUEST_UPDATE_OWNERSHIP) != 0;
         }
     }
 
     // --- the installer ---------------------------------------------------------------
+
+    private static BrokerCodec.Caller caller(InstallSessions.Entry e) {
+        return new BrokerCodec.Caller(e.uid, e.packageName);
+    }
 
     private BrokerCodec.Caller caller(String packageName) {
         Control c = mControl;
@@ -344,44 +464,36 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
         if (requests == null) {
             throw new SecurityException("User restriction prevents installing");
         }
-        if (params.isMultiPackage || params.isStaged) {
-            Missing.count(caller.uid, "package_installer.createSession.multiPackageOrStaged");
-            throw new IllegalArgumentException(
-                    "Multi-package and staged sessions are not supported");
+        if (params.isStaged) {
+            Missing.count(caller.uid, "package_installer.createSession.staged");
+            throw new IllegalArgumentException("Staged sessions are not supported");
         }
         if (params.mode != PackageInstaller.SessionParams.MODE_FULL_INSTALL
                 && params.mode != PackageInstaller.SessionParams.MODE_INHERIT_EXISTING) {
             throw new IllegalArgumentException("Invalid install mode: " + params.mode);
         }
-        Session s;
-        synchronized (this) {
-            int open = 0;
-            for (Session o : mSessions.values()) {
-                if (o.caller.uid == caller.uid) {
-                    open++;
-                }
-            }
-            if (open >= InstallRequests.MAX_SESSIONS) {
-                throw new IllegalStateException("Too many active sessions for UID "
-                        + caller.uid);
-            }
+        ready();
+        InstallSessions.Params kept = params(params);
+        InstallSessions.Entry s;
+        synchronized (mSessions) {
             int id;
             do {
                 id = requests.newId();
-            } while (mSessions.containsKey(id));
-            s = new Session(id, caller, params);
-            mSessions.put(id, s);
+            } while (mSessions.exists(id));
+            s = mSessions.create(id, caller.packageName, caller.uid, kept);
         }
-        Slog.i(TAG, "session " + s.id + " created by " + caller.packageName
+        Slog.i(TAG, (kept.multiPackage ? "multi-package session " : "session ") + s.id
+                + " created by " + caller.packageName
                 + (params.appPackageName != null ? " for " + params.appPackageName : ""));
         broadcast(cb -> cb.onSessionCreated(s.id), caller.uid);
         return s.id;
     }
 
-    private synchronized Session own(int sessionId) {
-        Session s = mSessions.get(sessionId);
+    private InstallSessions.Entry own(int sessionId) {
+        ready();
+        InstallSessions.Entry s = mSessions.get(sessionId);
         int uid = Binder.getCallingUid();
-        if (s == null || (s.caller.uid != uid && uid >= android.os.Process.FIRST_APPLICATION_UID)) {
+        if (s == null || (s.uid != uid && uid >= android.os.Process.FIRST_APPLICATION_UID)) {
             throw new SecurityException("Caller has no access to session " + sessionId);
         }
         return s;
@@ -389,9 +501,15 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
 
     @Override
     public IPackageInstallerSession openSession(int sessionId) {
-        Session s = own(sessionId);
-        s.checkOpen();
-        return s;
+        InstallSessions.Entry s = own(sessionId);
+        synchronized (mOpen) {
+            Session open = mOpen.get(sessionId);
+            if (open == null || open.entry != s) {
+                open = new Session(s);
+                mOpen.put(sessionId, open);
+            }
+            return open;
+        }
     }
 
     @Override
@@ -401,89 +519,91 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
 
     @Override
     public void updateSessionAppLabel(int sessionId, String appLabel) {
-        Session s = own(sessionId);
-        synchronized (s) {
-            s.params.appLabel = appLabel;
-        }
+        mSessions.setLabel(own(sessionId), label(appLabel));
     }
 
     @Override
-    public void updateSessionAppIcon(int sessionId, android.graphics.Bitmap appIcon) {
-        Session s = own(sessionId);
-        synchronized (s) {
-            s.params.appIcon = appIcon;
-        }
+    public void updateSessionAppIcon(int sessionId, Bitmap appIcon) {
+        mSessions.setIcon(own(sessionId), png(appIcon));
     }
 
-    private void abandon(Session s) {
-        synchronized (this) {
-            if (mSessions.remove(s.id) == null) {
-                return;
-            }
-        }
-        synchronized (s) {
-            s.finished = true;
-        }
+    private void abandon(InstallSessions.Entry s) {
+        mSessions.checkAbandon(s);
+        abandoned(mSessions.end(s));
+    }
+
+    /** Their apps, or Android, gave these up: their files go. */
+    private void abandoned(List<InstallSessions.Entry> all) {
         long ident = Binder.clearCallingIdentity();
         try {
-            InstallRequests.abandonQuietly(s.caller, s.id);
+            for (InstallSessions.Entry s : all) {
+                InstallRequests.abandonQuietly(caller(s), s.id);
+                Slog.i(TAG, "session " + s.id + " of " + s.packageName + " abandoned");
+            }
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
-        Slog.i(TAG, "session " + s.id + " of " + s.caller.packageName + " abandoned");
-        broadcast(cb -> cb.onSessionFinished(s.id, false), s.caller.uid);
+        ended(all, false);
     }
 
-    /** The committed session {@code id} of {@code uid} that waits for the user, or null. */
-    synchronized Session confirming(int id, int uid) {
-        Session s = mSessions.get(id);
-        if (s == null || s.caller.uid != uid) {
-            return null;
+    private void ended(List<InstallSessions.Entry> all, boolean installed) {
+        for (InstallSessions.Entry s : all) {
+            synchronized (mOpen) {
+                mOpen.remove(s.id);
+            }
+            broadcast(cb -> cb.onSessionFinished(s.id, installed), s.uid);
         }
-        synchronized (s) {
-            return s.committed && !s.finished ? s : null;
+    }
+
+    /**
+     * The committed session {@code id} of {@code uid} that waits for the
+     * user, once: null when there is none or it is confirmed already.
+     */
+    InstallSessions.Entry confirming(int id, int uid) {
+        ready();
+        return mSessions.confirming(id, uid);
+    }
+
+    /** What the committed session {@code s} installs. */
+    List<BrokerCodec.InstallPart> parts(InstallSessions.Entry s) {
+        List<BrokerCodec.InstallPart> out = new ArrayList<>();
+        synchronized (mSessions) {
+            for (InstallSessions.Entry e : mSessions.parts(s)) {
+                out.add(new BrokerCodec.InstallPart(e.id,
+                        e.params.appPackageName != null ? e.params.appPackageName : "",
+                        e.params.mode == PackageInstaller.SessionParams.MODE_INHERIT_EXISTING,
+                        new ArrayList<>(e.removed)));
+            }
         }
+        return out;
     }
 
     /** sysd answered the commit of {@code s}: the app's receiver gets the status. */
-    void finished(Session s, InstallRequests.Outcome o) {
-        synchronized (this) {
-            mSessions.remove(s.id);
-        }
-        synchronized (s) {
-            s.finished = true;
-        }
-        InstallRequests.sendStatus(s.receiver, s.caller.uid, s.id, o, false);
-        broadcast(cb -> cb.onSessionFinished(s.id, o.legacy == PackageManager.INSTALL_SUCCEEDED),
-                s.caller.uid);
+    void finished(InstallSessions.Entry s, InstallRequests.Outcome o) {
+        List<InstallSessions.Entry> all = mSessions.end(s);
+        InstallRequests.sendStatus((IntentSender) s.receiver, s.uid, s.id, o, false);
+        ended(all, o.legacy == PackageManager.INSTALL_SUCCEEDED);
     }
 
     /** A package was removed: its sessions go too. */
     Map<String, Integer> forgetPackage(String packageName) {
-        List<Session> gone = new ArrayList<>();
-        synchronized (this) {
-            for (Session s : mSessions.values()) {
-                if (s.caller.packageName.equals(packageName)) {
-                    gone.add(s);
-                }
-            }
-        }
-        for (Session s : gone) {
-            abandon(s);
-        }
+        load();
+        List<InstallSessions.Entry> gone = mSessions.forget(packageName);
+        abandoned(gone);
         return Map.of("install-sessions", gone.size());
     }
 
     @Override
     public PackageInstaller.SessionInfo getSessionInfo(int sessionId) {
-        Session s;
-        synchronized (this) {
-            s = mSessions.get(sessionId);
-        }
+        ready();
         int uid = Binder.getCallingUid();
-        // Android shows a session to its installer (and to the system).
-        return s != null && (s.caller.uid == uid || uid < android.os.Process.FIRST_APPLICATION_UID)
-                ? s.info() : null;
+        synchronized (mSessions) {
+            InstallSessions.Entry s = mSessions.get(sessionId);
+            // Android shows a session to its installer (and to the system).
+            return s != null
+                    && (s.uid == uid || uid < android.os.Process.FIRST_APPLICATION_UID)
+                    ? info(s) : null;
+        }
     }
 
     @Override
@@ -497,15 +617,16 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
         return new ParceledListSlice<>(sessionsOf(caller.uid));
     }
 
+    /** The sessions {@code uid} sees, without the children of others, as on Android. */
     private List<PackageInstaller.SessionInfo> sessionsOf(int uid) {
-        List<Session> all;
-        synchronized (this) {
-            all = new ArrayList<>(mSessions.values());
-        }
+        ready();
         List<PackageInstaller.SessionInfo> out = new ArrayList<>();
-        for (Session s : all) {
-            if (s.caller.uid == uid || uid < android.os.Process.FIRST_APPLICATION_UID) {
-                out.add(s.info());
+        synchronized (mSessions) {
+            for (InstallSessions.Entry s : mSessions.all()) {
+                if (s.parent == InstallSessions.INVALID_ID && (s.uid == uid
+                        || uid < android.os.Process.FIRST_APPLICATION_UID)) {
+                    out.add(info(s));
+                }
             }
         }
         return out;

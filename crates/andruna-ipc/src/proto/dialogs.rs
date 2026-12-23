@@ -69,6 +69,7 @@ mod dialog_type {
     pub const ACCOUNT_ACCESS: u16 = 13;
     pub const FRAME_IMAGE: u16 = 14;
     pub const MEDIA_REQUEST: u16 = 15;
+    pub const INSTALL_SET: u16 = 16;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -367,6 +368,14 @@ impl InstallDialog {
     }
 }
 
+/// Whether the requesting app may install or update several apps, all or
+/// none of them (type 16, ADR 0211). Answered as [`InstallDialog`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallSetDialog {
+    /// Every app that will be installed.
+    pub apps: Vec<InstallDialog>,
+}
+
 /// Whether the requesting app may uninstall an app (type 9, ADR 0211).
 /// Answered with [`choice::UNINSTALL`] or [`choice::DISMISSED`]
 /// ("Cancel").
@@ -510,6 +519,8 @@ pub enum DialogBody {
     FrameImage(FrameImageDialog),
     /// Type 15.
     MediaRequest(MediaRequestDialog),
+    /// Type 16.
+    InstallSet(InstallSetDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -535,7 +546,9 @@ impl DialogBody {
                 c,
                 choice::DISMISSED | choice::PASSWORD_SAVE | choice::PASSWORD_NEVER
             ),
-            Self::Install(_) => matches!(c, choice::DISMISSED | choice::INSTALL),
+            Self::Install(_) | Self::InstallSet(_) => {
+                matches!(c, choice::DISMISSED | choice::INSTALL)
+            }
             Self::Uninstall(_) => matches!(c, choice::DISMISSED | choice::UNINSTALL),
             Self::InstallFailed(_) => c == choice::DISMISSED,
             Self::Accounts(d) => usize::from(c) <= d.names.len(),
@@ -565,6 +578,36 @@ pub struct Dialog {
     /// A 256 x 256 PNG of the app's icon; empty when it has none.
     pub icon_png: String,
     pub body: DialogBody,
+}
+
+fn write_install(w: &mut Writer, d: &InstallDialog) {
+    w.str(&d.package);
+    w.str(&d.label);
+    w.str(&d.icon_png);
+    w.str(&d.version_name);
+    w.u64(d.version_code);
+    w.str(&d.installed_version_name);
+    w.u64(d.installed_version_code);
+    w.strs(&d.permissions);
+    w.strs(&d.new_permissions);
+}
+
+/// The least bytes [`write_install`] writes: seven empty strings and lists
+/// and two numbers.
+const INSTALL_MIN: usize = 7 * 4 + 2 * 8;
+
+fn read_install(r: &mut Reader<'_>) -> Result<InstallDialog, DecodeError> {
+    Ok(InstallDialog {
+        package: r.str()?,
+        label: r.str()?,
+        icon_png: r.str()?,
+        version_name: r.str()?,
+        version_code: r.u64()?,
+        installed_version_name: r.str()?,
+        installed_version_code: r.u64()?,
+        permissions: r.strs()?,
+        new_permissions: r.strs()?,
+    })
 }
 
 pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
@@ -631,16 +674,15 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             dialog_type::SAVE_PASSWORD
         }
         DialogBody::Install(d) => {
-            body.str(&d.package);
-            body.str(&d.label);
-            body.str(&d.icon_png);
-            body.str(&d.version_name);
-            body.u64(d.version_code);
-            body.str(&d.installed_version_name);
-            body.u64(d.installed_version_code);
-            body.strs(&d.permissions);
-            body.strs(&d.new_permissions);
+            write_install(&mut body, d);
             dialog_type::INSTALL
+        }
+        DialogBody::InstallSet(d) => {
+            body.u32(d.apps.len() as u32);
+            for a in &d.apps {
+                write_install(&mut body, a);
+            }
+            dialog_type::INSTALL_SET
         }
         DialogBody::Uninstall(d) => {
             body.str(&d.package);
@@ -778,17 +820,15 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             user: b.str()?,
             update: b.bool()?,
         }),
-        dialog_type::INSTALL => DialogBody::Install(InstallDialog {
-            package: b.str()?,
-            label: b.str()?,
-            icon_png: b.str()?,
-            version_name: b.str()?,
-            version_code: b.u64()?,
-            installed_version_name: b.str()?,
-            installed_version_code: b.u64()?,
-            permissions: b.strs()?,
-            new_permissions: b.strs()?,
-        }),
+        dialog_type::INSTALL => DialogBody::Install(read_install(&mut b)?),
+        dialog_type::INSTALL_SET => {
+            let n = b.count(INSTALL_MIN)?;
+            DialogBody::InstallSet(InstallSetDialog {
+                apps: (0..n)
+                    .map(|_| read_install(&mut b))
+                    .collect::<Result<_, _>>()?,
+            })
+        }
         dialog_type::UNINSTALL => DialogBody::Uninstall(UninstallDialog {
             package: b.str()?,
             label: b.str()?,
@@ -1095,7 +1135,13 @@ mod tests {
             label: "App".into(),
             icon_png: String::new(),
         });
-        for b in [&install, &uninstall] {
+        let DialogBody::Install(one) = &install else {
+            unreachable!()
+        };
+        let set = DialogBody::InstallSet(InstallSetDialog {
+            apps: vec![one.clone(), InstallDialog::default()],
+        });
+        for b in [&install, &uninstall, &set] {
             let mut w = Writer(Vec::new());
             write_body(&mut w, b);
             let mut r = Reader(&w.0);

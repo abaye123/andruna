@@ -60,6 +60,10 @@ impl Env {
         p
     }
 
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
     fn partial(&self, paths: &[PathBuf], remove: &[&str]) -> InstallPart {
         InstallPart {
             paths: paths.to_vec(),
@@ -175,6 +179,13 @@ fn a_partial_install_adds_replaces_and_removes_splits() {
         std::fs::read(&a2_apk).unwrap()
     );
     assert!(!app_dir.join("split_b.apk").exists());
+
+    // Which app it is for need not be said when a file says it.
+    let mut unnamed = env.partial(&[env.path("b.apk")], &[]);
+    unnamed.package = None;
+    env.install(&[unnamed]).unwrap();
+    assert_eq!(env.splits(), ["a", "b"]);
+    env.install(&[env.partial(&[], &["b"])]).unwrap();
 
     // Only a removal; then nothing is left to remove.
     env.install(&[env.partial(&[], &["a"])]).unwrap();

@@ -11,7 +11,7 @@ use andruna_pkg::Code;
 use andruna_pkg::compile::Outcome;
 use andruna_pkg::desktop::app_user_model_id;
 use andruna_pkg::progress::{InstallObserver, NoObserver};
-use andruna_pkg::store::Store;
+use andruna_pkg::store::{InstallPart, InstallReport, Store};
 
 use crate::exits::StopCause;
 use crate::server::Context;
@@ -181,54 +181,75 @@ pub fn install_observed(
 ) -> Response {
     info!("install_started", apks = paths.len());
     match store.install_observed(paths, running, observer) {
-        Ok(r) => {
-            for w in &r.warnings {
-                warn!("install_warning", package = r.record.package, detail = w);
-            }
-            info!(
-                "installed",
-                package = r.record.package,
-                version_code = r.record.version_code,
-                updated = r.updated,
-                abi = r.record.abi.as_deref().unwrap_or("none"),
-                splits = r.record.splits.join(","),
-                compile = r.compile.as_str(),
-                compile_detail = r.compile.message(),
-                shortcuts = r.shortcuts,
-                obbs = r.obbs,
-                total_ms = format!("{:.1}", r.timings.total().as_secs_f64() * 1000.0),
-                steps_ms = r.timings.summary()
-            );
-            Response::Installed(InstallOutcome {
-                package: r.record.package.clone(),
-                version_code: r.record.version_code,
-                version_name: r.record.version_name.clone(),
-                updated: r.updated,
-                compile: match r.compile {
-                    Outcome::Compiled => CompileStatus::Compiled,
-                    Outcome::NoCode => CompileStatus::NoCode,
-                    Outcome::Unavailable(_) => CompileStatus::Unavailable,
-                    Outcome::Failed(_) => CompileStatus::Failed,
-                },
-                compile_message: r.compile.message().to_string(),
-                shortcuts: r.shortcuts as u32,
-            })
-        }
-        Err(e) => {
-            info!(
-                "install_refused",
-                code = e.code.as_str(),
-                reason = e.message
-            );
-            if e.code == Code::Io
-                && (e.message.contains("is the app running")
-                    || e.message.contains(andruna_pkg::store::HELD_FILES))
-            {
-                return Response::error(ErrorCode::Busy, e.to_string());
-            }
-            refuse(e)
-        }
+        Ok(r) => Response::Installed(installed(&r)),
+        Err(e) => refused(e),
     }
+}
+
+/// Installs the packages of `parts` for the app `installer`, all or none
+/// ([`Store::install_parts`]); an error is an `Error` response.
+pub fn install_parts(
+    store: &Store,
+    parts: &[InstallPart],
+    running: &dyn Fn(&str) -> bool,
+    installer: &str,
+) -> Result<Vec<InstallOutcome>, Box<Response>> {
+    info!("install_started", packages = parts.len());
+    match store.install_parts(parts, running, Some(installer)) {
+        Ok(all) => Ok(all.iter().map(installed).collect()),
+        Err(e) => Err(Box::new(refused(e))),
+    }
+}
+
+/// Logs an install that ended and gives its outcome.
+fn installed(r: &InstallReport) -> InstallOutcome {
+    for w in &r.warnings {
+        warn!("install_warning", package = r.record.package, detail = w);
+    }
+    info!(
+        "installed",
+        package = r.record.package,
+        version_code = r.record.version_code,
+        updated = r.updated,
+        abi = r.record.abi.as_deref().unwrap_or("none"),
+        splits = r.record.splits.join(","),
+        compile = r.compile.as_str(),
+        compile_detail = r.compile.message(),
+        shortcuts = r.shortcuts,
+        obbs = r.obbs,
+        total_ms = format!("{:.1}", r.timings.total().as_secs_f64() * 1000.0),
+        steps_ms = r.timings.summary()
+    );
+    InstallOutcome {
+        package: r.record.package.clone(),
+        version_code: r.record.version_code,
+        version_name: r.record.version_name.clone(),
+        updated: r.updated,
+        compile: match r.compile {
+            Outcome::Compiled => CompileStatus::Compiled,
+            Outcome::NoCode => CompileStatus::NoCode,
+            Outcome::Unavailable(_) => CompileStatus::Unavailable,
+            Outcome::Failed(_) => CompileStatus::Failed,
+        },
+        compile_message: r.compile.message().to_string(),
+        shortcuts: r.shortcuts as u32,
+    }
+}
+
+/// Logs an install the store refused and gives the answer.
+fn refused(e: andruna_pkg::Error) -> Response {
+    info!(
+        "install_refused",
+        code = e.code.as_str(),
+        reason = e.message
+    );
+    if e.code == Code::Io
+        && (e.message.contains("is the app running")
+            || e.message.contains(andruna_pkg::store::HELD_FILES))
+    {
+        return Response::error(ErrorCode::Busy, e.to_string());
+    }
+    refuse(e)
 }
 
 pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {

@@ -116,9 +116,10 @@ impl StoreConfig {
 pub struct InstallPart {
     /// The files given: APKs or bundles.
     pub paths: Vec<PathBuf>,
-    /// The package it is for; files of another one are refused.
+    /// The package it is for; files of another one are refused. `None`: the
+    /// one the files are of.
     pub package: Option<String>,
-    /// Adds to the installed version of `package`
+    /// Adds to the installed version of the package
     /// (`MODE_INHERIT_EXISTING`): its APKs stay, except those a given one
     /// replaces and those in `remove`. All must have the installed
     /// version code and signers.
@@ -1200,14 +1201,22 @@ impl Store {
         } else {
             bundle::stage_observed(&part.paths, dir, &self.cfg.device(), obb_dir, observer)?
         };
+        // What each given file is says which installed ones stay.
+        let mut names = Vec::new();
         let kept = if part.inherit || !part.remove.is_empty() {
-            let old = part.package.as_deref().and_then(|p| self.get(p));
+            let mut package = part.package.clone();
+            for p in &staged.apks {
+                let m = apk::manifest_of(p)?;
+                package.get_or_insert(m.package);
+                names.push(m.split);
+            }
+            let old = package.as_deref().and_then(|p| self.get(p));
             let old = old.ok_or_else(|| {
                 Error::new(
                     Code::MissingBase,
                     format!(
                         "{} is not installed: there is nothing to add to",
-                        part.package.as_deref().unwrap_or("the app")
+                        package.as_deref().unwrap_or("the app")
                     ),
                 )
             })?;
@@ -1226,11 +1235,6 @@ impl Store {
         }
         let given = staged.apks.len();
         if let Some(old) = &kept {
-            // What each given file is says which installed ones stay.
-            let mut names = Vec::new();
-            for p in &staged.apks {
-                names.push(apk::manifest_of(p)?.split);
-            }
             let app = self.app_dir(&old.package);
             let base = std::iter::once(None);
             for split in base.chain(old.splits.iter().map(Some)) {

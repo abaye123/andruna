@@ -184,12 +184,27 @@ public final class BrokerCodec {
     public static final int CONTACTS_CHANGED = 0x03C6;
     /**
      * A file of the caller's install session (ADR 0211): {@link Message#request} the
-     * session, {@link Message#name} the file's name; HANDLE, open for writing.
+     * session, {@link Message#name} the file's name; HANDLE, open for writing from
+     * {@link Message#offset} (past 0 it only appends there), {@link Message#length}
+     * bytes (0: not known).
      */
     public static final int INSTALL_WRITE = 0x0332;
     /**
-     * Installs what the caller staged in session {@link Message#request} after the
-     * user's "Install"; {@link Message#flag}: from an install intent. INSTALL_RESULT.
+     * Copies the APK at the guest path {@link Message#path}, a file of the caller's
+     * own, into its session {@link Message#request} (an app below API 24): DONE.
+     */
+    public static final int INSTALL_COPY = 0x0353;
+    /**
+     * The system server started with the sessions {@link Message#kept}: sysd deletes
+     * the files of all others. INSTALL_SESSIONS.
+     */
+    public static final int INSTALL_SYNC = 0x0354;
+    /** The sessions of an INSTALL_SYNC that can go on: {@link Message#sessions}. */
+    public static final int INSTALL_SESSIONS = 0x03A4;
+    /**
+     * Installs what the caller staged in the sessions of {@link Message#parts}, all
+     * or nothing, after the user's "Install"; {@link Message#request}: the session
+     * committed, {@link Message#flag}: from an install intent. INSTALL_RESULT.
      */
     public static final int INSTALL_COMMIT = 0x0333;
     /** Deletes what the caller staged in session {@link Message#request}: DONE. */
@@ -273,7 +288,7 @@ public final class BrokerCodec {
     /**
      * How an install or uninstall ended: {@link Message#status} (Android's legacy
      * INSTALL_ or DELETE_ code), {@link Message#name} the package,
-     * {@link Message#message}.
+     * {@link Message#message}, {@link Message#installed} the packages installed.
      */
     public static final int INSTALL_RESULT = 0x0397;
 
@@ -399,6 +414,38 @@ public final class BrokerCodec {
         public List<ClipItem> items = new ArrayList<>();
     }
 
+    /** One package of an INSTALL_COMMIT: what one session holds. */
+    public static final class InstallPart {
+        public final int session;
+        /** The package the session names, or "". */
+        public final String packageName;
+        /** MODE_INHERIT_EXISTING. */
+        public final boolean inherit;
+        /** Installed splits to leave out. */
+        public final List<String> remove;
+
+        public InstallPart(int session, String packageName, boolean inherit,
+                List<String> remove) {
+            this.session = session;
+            this.packageName = packageName;
+            this.inherit = inherit;
+            this.remove = remove;
+        }
+    }
+
+    /** A session of {@code owner} the system server kept; {@code files}: some were written. */
+    public static final class KeptInstall {
+        public final Caller owner;
+        public final int session;
+        public final boolean files;
+
+        public KeptInstall(Caller owner, int session, boolean files) {
+            this.owner = owner;
+            this.session = session;
+            this.files = files;
+        }
+    }
+
     /** An activity CHOOSE offers; Windows' handler has no package, but a label. */
     public static final class ChooseTarget {
         public final String packageName;
@@ -522,6 +569,13 @@ public final class BrokerCodec {
         // INSTALL_RESULT.
         public int status;
         public String message;
+        public List<String> installed;
+        // INSTALL_WRITE, INSTALL_COMMIT, INSTALL_SYNC and INSTALL_SESSIONS.
+        public long offset;
+        public long length;
+        public List<InstallPart> parts;
+        public List<KeptInstall> kept;
+        public List<Integer> sessions;
         // DOWNLOAD_START, DOWNLOAD_CANCEL, DOWNLOAD_OPEN, DOWNLOAD_DELETE, DOWNLOAD_EVENT.
         public long downloadId;
         public List<String> headers;
@@ -693,8 +747,28 @@ public final class BrokerCodec {
                     w.caller(m.caller).bytes(m.data);
             case ACCOUNTS_CHANGED, PASSWORDS_CHANGED, CONTACTS_CHANGED, MEDIA_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
-            case INSTALL_WRITE -> w.caller(m.caller).u32(m.request).str(m.name);
-            case INSTALL_COMMIT -> w.caller(m.caller).u32(m.request).bool(m.flag);
+            case INSTALL_WRITE -> w.caller(m.caller).u32(m.request).str(m.name).u64(m.offset)
+                    .u64(m.length);
+            case INSTALL_COPY -> w.caller(m.caller).u32(m.request).str(m.path);
+            case INSTALL_SYNC -> {
+                w.caller(m.caller).u32(m.kept.size());
+                for (KeptInstall k : m.kept) {
+                    w.caller(k.owner).u32(k.session & 0xFFFFFFFFL).bool(k.files);
+                }
+            }
+            case INSTALL_SESSIONS -> {
+                w.u32(m.sessions.size());
+                for (int id : m.sessions) {
+                    w.u32(id & 0xFFFFFFFFL);
+                }
+            }
+            case INSTALL_COMMIT -> {
+                w.caller(m.caller).u32(m.request).bool(m.flag).u32(m.parts.size());
+                for (InstallPart p : m.parts) {
+                    w.u32(p.session & 0xFFFFFFFFL).str(p.packageName).bool(p.inherit)
+                            .strs(p.remove);
+                }
+            }
             case INSTALL_ABANDON, SHARE_ABANDON -> w.caller(m.caller).u32(m.request);
             case TAKE_PICTURE -> w.caller(m.caller);
             case DRAG_ACCEPT -> w.caller(m.caller).u64(m.drag).bool(m.flag);
@@ -726,7 +800,8 @@ public final class BrokerCodec {
             case SHARE_RESULT -> w.bool(m.flag).str(m.name);
             case UNINSTALL -> w.caller(m.caller).str(m.name);
             case INSTALL_FAILED -> w.caller(m.caller).u32(m.status & 0xFFFFFFFFL).str(m.name);
-            case INSTALL_RESULT -> w.u32(m.status & 0xFFFFFFFFL).str(m.name).str(m.message);
+            case INSTALL_RESULT -> w.u32(m.status & 0xFFFFFFFFL).str(m.name).str(m.message)
+                    .strs(m.installed);
             case DOWNLOAD_START -> w.caller(m.caller).u64(m.downloadId).str(m.uri)
                     .strs(m.headers).u8(m.area).str(m.path).str(m.title).u8(m.visibility)
                     .str(m.mimeType).str(m.part).u64(m.bytes).u64(m.total).str(m.etag)
@@ -1059,11 +1134,38 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.request = r.u32();
                 m.name = r.str();
+                m.offset = r.u64();
+                m.length = r.u64();
+            }
+            case INSTALL_COPY -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.path = r.str();
+            }
+            case INSTALL_SYNC -> {
+                m.caller = r.caller();
+                int n = r.count(13);
+                m.kept = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    m.kept.add(new KeptInstall(r.caller(), (int) r.u32(), r.bool()));
+                }
+            }
+            case INSTALL_SESSIONS -> {
+                int n = r.count(4);
+                m.sessions = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    m.sessions.add((int) r.u32());
+                }
             }
             case INSTALL_COMMIT -> {
                 m.caller = r.caller();
                 m.request = r.u32();
                 m.flag = r.bool();
+                int n = r.count(13);
+                m.parts = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    m.parts.add(new InstallPart((int) r.u32(), r.str(), r.bool(), r.strs()));
+                }
             }
             case SHARE_WRITE -> {
                 m.caller = r.caller();
@@ -1158,6 +1260,7 @@ public final class BrokerCodec {
                 m.status = (int) r.u32();
                 m.name = r.str();
                 m.message = r.str();
+                m.installed = r.strs();
             }
             case DOWNLOAD_START -> {
                 m.caller = r.caller();

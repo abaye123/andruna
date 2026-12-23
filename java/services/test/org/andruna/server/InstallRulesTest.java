@@ -45,9 +45,34 @@ public final class InstallRulesTest {
         check(InstallRules.kind(null, apk, "content", null, null), InstallRules.NONE,
                 "no action");
 
-        check(InstallRules.readable("content"), true, "content is read");
-        check(InstallRules.readable("file"), false, "a file is not");
-        check(InstallRules.readable(null), false, "nothing is not");
+        check(InstallRules.isContent("Content"), true, "a content address");
+        check(InstallRules.isContent("file"), false, "a file is none");
+        check(InstallRules.isContent(null), false, "nothing is none");
+        check(InstallRules.isFile("FILE"), true, "a file");
+        check(InstallRules.isFile("https"), false, "a link is no file");
+        check(InstallRules.isFile(null), false, "nothing is no file");
+
+        java.io.ByteArrayOutputStream to = new java.io.ByteArrayOutputStream();
+        try (InstallRules.LimitedOutput out = new InstallRules.LimitedOutput(to, 5, "too long")) {
+            out.write(new byte[3]);
+            out.write(1);
+            out.write(new byte[1]);
+            check(to.size(), 5, "up to the limit");
+            out.write(1);
+            check(true, false, "past the limit");
+        } catch (java.io.IOException e) {
+            check(e.getMessage(), "too long", "past the limit");
+        }
+        check(to.size(), 5, "nothing past the limit is written");
+        for (long[] c : new long[][] {{0, 0}, {3, 3}, {100_000, 70_000}}) {
+            java.io.ByteArrayOutputStream part = new java.io.ByteArrayOutputStream();
+            try {
+                InstallRules.copy(new java.io.ByteArrayInputStream(new byte[70_000]), part, c[0]);
+            } catch (java.io.IOException e) {
+                check(e, null, "a copy");
+            }
+            check((long) part.size(), c[1], "a copy of " + c[0]);
+        }
 
         check(InstallRules.resultCode(true, false, 1), InstallRules.RESULT_OK, "installed");
         check(InstallRules.resultCode(true, false, -115), InstallRules.RESULT_CANCELED,

@@ -11,13 +11,18 @@ import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.util.Slog;
 
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -32,7 +37,8 @@ import java.util.function.Function;
  * {@code ACTION_VIEW} of an APK): the system server reads the
  * {@code content://} address as the app (only an address the app may read
  * itself) into a session file sysd staged, commits it, and gives the
- * activity that asked its result.</li>
+ * activity that asked its result. A {@code file://} address of an app below
+ * API 24 is copied by sysd, from the app's own files only.</li>
  * <li>A {@link PackageInstaller} session ({@link PackageInstallerService}):
  * the app writes the files; its commit answers
  * {@code STATUS_PENDING_USER_ACTION} with the intent that confirms it, and
@@ -53,8 +59,6 @@ final class InstallRequests {
     static final String EXTRA_LEGACY_STATUS = "android.content.pm.extra.LEGACY_STATUS";
     /** Links an uninstall intent to the status receiver of PackageInstaller.uninstall. */
     static final String EXTRA_UNINSTALL_REQUEST = "org.andruna.extra.UNINSTALL_REQUEST";
-    /** Most open sessions of one app (sysd checks the same). */
-    static final int MAX_SESSIONS = 8;
 
     /** The activity manager's side of a request. */
     interface Activities {
@@ -75,6 +79,8 @@ final class InstallRequests {
     private final SecureRandom mRandom = new SecureRandom();
     /** The status receivers of uninstalls waiting for their intent, by request. */
     private final Map<Integer, Uninstall> mUninstalls = new HashMap<>();
+    /** The sessions of installs by intent, with who asked. */
+    private final Map<Integer, BrokerCodec.Caller> mIntents = new HashMap<>();
 
     private static final class Uninstall {
         final int uid;
@@ -139,11 +145,10 @@ final class InstallRequests {
         if (kind == InstallRules.CONFIRM) {
             int id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
             PackageInstallerService installer = mInstaller;
-            PackageInstallerService.Session s = installer != null
-                    ? installer.confirming(id, uid) : null;
+            InstallSessions.Entry s = installer != null ? installer.confirming(id, uid) : null;
             if (s == null) {
                 Slog.w(TAG, "confirmation of session " + id + " from " + packageName
-                        + ": no such committed session of the app");
+                        + ": no committed session of the app waits for it");
                 deliver(r, InstallRules.RESULT_CANCELED, null);
                 return android.app.ActivityManager.START_INTENT_NOT_RESOLVED;
             }
@@ -183,7 +188,7 @@ final class InstallRequests {
         final ActivityTaskManagerService.ActivityRecord result;
         final String resultWho;
         final int requestCode;
-        PackageInstallerService.Session session;
+        InstallSessions.Entry session;
 
         Request(BrokerCodec.Caller caller, Intent intent,
                 ActivityTaskManagerService.ActivityRecord page,
@@ -203,6 +208,8 @@ final class InstallRequests {
         final int legacy;
         final String packageName;
         final String message;
+        /** The packages that were installed. */
+        List<String> installed = List.of();
 
         Outcome(int legacy, String packageName, String message) {
             this.legacy = legacy;
@@ -231,21 +238,27 @@ final class InstallRequests {
     private void installIntent(Request r) {
         Uri uri = r.intent.getData();
         Outcome o;
-        if (!InstallRules.readable(uri.getScheme())) {
-            // Android 7 and later throw FileUriExposedException in the app
-            // before the intent leaves it; older apps' files are not read.
+        boolean file = InstallRules.isFile(uri.getScheme());
+        if (!file && !InstallRules.isContent(uri.getScheme())) {
             o = new NotStaged(PackageManager.INSTALL_FAILED_INVALID_URI,
-                    "only content:// addresses are installed from, not " + uri.getScheme(),
-                    false);
+                    "an APK is not installed from " + uri.getScheme(), false);
         } else {
             int session = newId();
+            synchronized (mIntents) {
+                mIntents.put(session, r.caller);
+            }
             try {
-                o = copy(r.caller, uri, session);
+                mInstaller.ready();
+                o = file ? copyFile(r.caller, uri, session) : copy(r.caller, uri, session);
                 if (o == null) {
-                    o = commit(r.caller, session, true);
+                    o = commit(r.caller, session, true, List.of(
+                            new BrokerCodec.InstallPart(session, "", false, List.of())));
                 }
             } finally {
                 abandonQuietly(r.caller, session);
+                synchronized (mIntents) {
+                    mIntents.remove(session);
+                }
             }
         }
         log(r.caller, "install of " + uri, o);
@@ -314,8 +327,11 @@ final class InstallRequests {
         }
         try (AssetFileDescriptor fd = opened;
                 InputStream in = fd.createInputStream();
-                ParcelFileDescriptor out = write(caller, session, "base.apk");
-                OutputStream os = new FileOutputStream(out.getFileDescriptor())) {
+                ParcelFileDescriptor out = write(caller, session, "base.apk", 0,
+                        Math.max(fd.getLength(), 0));
+                OutputStream os = new InstallRules.LimitedOutput(
+                        new FileOutputStream(out.getFileDescriptor()), InstallRules.MAX_BYTES,
+                        "larger than an install may be")) {
             in.transferTo(os);
             os.flush();
             return null;
@@ -323,6 +339,29 @@ final class InstallRequests {
             Slog.w(TAG, "cannot read " + uri + " for " + caller.packageName + ": " + e);
             return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK,
                     "cannot read " + uri + ": " + e.getMessage(), false);
+        }
+    }
+
+    /**
+     * Has sysd copy the APK at the {@code file://} address {@code uri} into
+     * {@code session}, when it is one of the app's own files and the app is
+     * below API 24; null when it was copied, else why not. An app for API 24
+     * gets FileUriExposedException from Android before the intent leaves it.
+     */
+    private static Outcome copyFile(BrokerCodec.Caller caller, Uri uri, int session) {
+        BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.INSTALL_COPY, caller);
+        m.request = session & 0xFFFFFFFFL;
+        m.path = uri.getPath() != null ? uri.getPath() : "";
+        try {
+            broker().call(m, 0);
+            return null;
+        } catch (SecurityException e) {
+            return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_URI, e.getMessage(),
+                    false);
+        } catch (IOException | RuntimeException e) {
+            Slog.w(TAG, "cannot read " + uri + " for " + caller.packageName + ": " + e);
+            return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK, e.getMessage(),
+                    e instanceof FileNotFoundException);
         }
     }
 
@@ -336,12 +375,18 @@ final class InstallRequests {
         return b;
     }
 
-    /** File {@code name} of {@code session}, created or emptied by sysd, for writing. */
-    static ParcelFileDescriptor write(BrokerCodec.Caller caller, int session, String name)
-            throws IOException {
+    /**
+     * File {@code name} of {@code session}, created by sysd when it is not
+     * there, for writing {@code length} bytes (0: not known) from
+     * {@code offset}.
+     */
+    static ParcelFileDescriptor write(BrokerCodec.Caller caller, int session, String name,
+            long offset, long length) throws IOException {
         BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.INSTALL_WRITE, caller);
         m.request = session & 0xFFFFFFFFL;
         m.name = name;
+        m.offset = offset;
+        m.length = length;
         BrokerCodec.Message r = broker().call(m, Broker.CALL_TIMEOUT_MS);
         if (r.kind != BrokerCodec.HANDLE) {
             throw new IOException("sysd answered " + r.kind + " to a session file");
@@ -349,18 +394,48 @@ final class InstallRequests {
         return Broker.adopt(r, "w");
     }
 
-    /** Commits {@code session} after the user's answer (no time limit: the user decides). */
-    Outcome commit(BrokerCodec.Caller caller, int session, boolean intent) {
+    /**
+     * Tells sysd the sessions of this start, {@code kept} and those of
+     * intents; returns the ids of those sysd still has. sysd deletes the
+     * files of all others.
+     */
+    Set<Integer> sync(List<InstallSessions.Entry> kept) throws IOException {
+        BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.INSTALL_SYNC,
+                new BrokerCodec.Caller(Process.SYSTEM_UID, Packages.FRAMEWORK));
+        m.kept = new ArrayList<>();
+        for (InstallSessions.Entry e : kept) {
+            m.kept.add(new BrokerCodec.KeptInstall(new BrokerCodec.Caller(e.uid, e.packageName),
+                    e.id, !e.names.isEmpty()));
+        }
+        synchronized (mIntents) {
+            mIntents.forEach((id, caller) ->
+                    m.kept.add(new BrokerCodec.KeptInstall(caller, id, false)));
+        }
+        BrokerCodec.Message r = broker().call(m, Broker.CALL_TIMEOUT_MS);
+        if (r.kind != BrokerCodec.INSTALL_SESSIONS) {
+            throw new IOException("sysd answered " + r.kind + " to the kept sessions");
+        }
+        return new HashSet<>(r.sessions);
+    }
+
+    /**
+     * Commits {@code session}, whose files are those of {@code parts}, after
+     * the user's answer (no time limit: the user decides).
+     */
+    Outcome commit(BrokerCodec.Caller caller, int session, boolean intent,
+            List<BrokerCodec.InstallPart> parts) {
         BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.INSTALL_COMMIT, caller);
         m.request = session & 0xFFFFFFFFL;
         m.flag = intent;
+        m.parts = parts;
         long lines = mControl.installerLines();
         Outcome o = result(m, false);
-        if (o.legacy == PackageManager.INSTALL_SUCCEEDED && !o.packageName.isEmpty()
-                && !mControl.awaitInstallerLine(o.packageName, lines, ANNOUNCE_MS)) {
+        for (String p : o.installed) {
             // As on Android, the app sees the package once it is told.
-            Slog.w(TAG, o.packageName + " installed; its announcement did not come in "
-                    + ANNOUNCE_MS + " ms");
+            if (!mControl.awaitInstallerLine(p, lines, ANNOUNCE_MS)) {
+                Slog.w(TAG, p + " installed; its announcement did not come in "
+                        + ANNOUNCE_MS + " ms");
+            }
         }
         return o;
     }
@@ -390,7 +465,9 @@ final class InstallRequests {
             if (r.kind != BrokerCodec.INSTALL_RESULT) {
                 throw new IOException("sysd answered " + r.kind);
             }
-            return new Outcome(r.status, r.name, r.message);
+            Outcome o = new Outcome(r.status, r.name, r.message);
+            o.installed = r.installed;
+            return o;
         } catch (IOException | RuntimeException e) {
             return new Outcome(delete ? PackageManager.DELETE_FAILED_INTERNAL_ERROR
                     : PackageManager.INSTALL_FAILED_INTERNAL_ERROR, null, e.getMessage());
@@ -400,11 +477,20 @@ final class InstallRequests {
     // --- sessions --------------------------------------------------------------------
 
     private void confirmSession(Request r) {
-        PackageInstallerService.Session s = r.session;
-        Outcome o = commit(r.caller, s.id, false);
+        InstallSessions.Entry s = r.session;
+        Outcome o;
+        try {
+            o = commit(r.caller, s.id, false, mInstaller.parts(s));
+        } catch (RuntimeException e) {
+            // The app gets its one result whatever happens here.
+            o = new Outcome(PackageManager.INSTALL_FAILED_INTERNAL_ERROR, null, e.toString());
+        }
         log(r.caller, "session " + s.id, o);
-        deliver(r, InstallRules.RESULT_CANCELED, null);
-        mInstaller.finished(s, o);
+        try {
+            deliver(r, InstallRules.RESULT_CANCELED, null);
+        } finally {
+            mInstaller.finished(s, o);
+        }
     }
 
     /**
