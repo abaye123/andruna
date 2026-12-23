@@ -235,6 +235,16 @@ public final class SystemServer {
             public void onLowMemory(boolean low) {
                 am.states().lowMemory(low);
             }
+
+            @Override
+            public void onProcessLimits(ProcessRanking.Limits limits) {
+                am.states().setLimits(limits);
+            }
+
+            @Override
+            public void onProcessMemory(ProcessRun run, long bytes) {
+                am.states().setMemory(run.pid, bytes);
+            }
         });
         control.addRemovalListener(pkg -> java.util.Map.of("exits", exits.forgetPackage(pkg)));
         // ACTION_PACKAGE_CHANGED, and the end of a changed package's process.
@@ -249,7 +259,7 @@ public final class SystemServer {
             public void broadcast(android.content.Intent intent,
                     java.util.Collection<String> onlyPackages) {
                 am.broadcasts().send(intent, null, null, 0, null, null, null, false,
-                        Process.SYSTEM_UID, Packages.FRAMEWORK, onlyPackages,
+                        Process.SYSTEM_UID, Packages.FRAMEWORK, null, onlyPackages,
                         Integer.MAX_VALUE, null);
             }
         });
@@ -286,7 +296,7 @@ public final class SystemServer {
         JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
                 new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "jobs.bin")));
-        jobs.setProcessStarter(pkg -> am.startProcess(packages.mainProcess(pkg), "job",
+        jobs.setProcessStarter(key -> am.startProcess(key, "job",
                 Broadcasts.START_TIMEOUT_MS) != null);
         control.addPackageListener(jobs::forgetPackage);
         s.put(JobSchedulerService.NAME, jobs);

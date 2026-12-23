@@ -9,7 +9,7 @@ import android.app.IApplicationThread;
  */
 public final class ProcessRecord implements ProcessTable.Process {
     public final String packageName;
-    /** The process's name in the manifest; only main processes run so far (ADR 0262). */
+    /** The process's name in the manifest (ADR 0262). */
     public final String processName;
     public final ProcessKey key;
     private final boolean main;

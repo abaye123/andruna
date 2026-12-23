@@ -13,8 +13,12 @@ import java.util.Map;
  *
  * <p>A process is ranked by what it shows and runs, then raised by the
  * processes bound to it. One that does nothing of that is cached: it stays
- * so that its app opens again at once, at most {@link #MAX_CACHED} of them
- * for at most {@link #MAX_CACHED_MS}, the least recently used ended first.
+ * so that its app opens again at once, at most as many as {@link Limits}
+ * says and for at most {@link #MAX_CACHED_MS}, the least recently used
+ * ended first. An app whose manifest names several processes (ADR 0262) has
+ * a limit of its own, and its processes beside the main ones share a limit
+ * on their memory. Whether an app is idle is asked of all its processes
+ * together, as Android asks by uid.
  * While Windows is short of memory, one cached process ends per
  * {@link #LOW_MEMORY_STEP_MS}, then those that only run a background
  * service. A process with a window, with a foreground service, or that the
@@ -43,8 +47,28 @@ final class ProcessRanking {
     static final int TRIM_MODERATE = 60;
     static final int TRIM_COMPLETE = 80;
 
-    /** How many processes nobody needs are kept. */
-    static final int MAX_CACHED = 4;
+    /**
+     * How many processes nobody needs are kept. sysd says it at the start
+     * ({@code process-limits}, crates/andruna-sysd/src/process_limits.rs,
+     * where the numbers are kept).
+     */
+    static final class Limits {
+        static final Limits DEFAULT = new Limits(4, 2, 512L << 20);
+
+        /** Of all apps. */
+        final int cached;
+        /** Of one app. */
+        final int cachedPerApp;
+        /** Bytes the cached processes that are not their app's main one may have together. */
+        final long cachedMemory;
+
+        Limits(int cached, int cachedPerApp, long cachedMemory) {
+            this.cached = cached;
+            this.cachedPerApp = cachedPerApp;
+            this.cachedMemory = cachedMemory;
+        }
+    }
+
     /** How long one of them is kept. */
     static final long MAX_CACHED_MS = 10 * 60_000;
     /** Time between two ends while memory is low: Windows' signal follows late. */
@@ -78,6 +102,10 @@ final class ProcessRanking {
 
     /** What a process shows and runs now. */
     static final class Facts {
+        /** Its app, which may have other processes (the uid); -1: it has no other. */
+        int app = -1;
+        /** It is its package's main process. */
+        boolean main = true;
         /** The state its activities give it, or -1 without any. */
         int activities = -1;
         /** It has a task window, if only a minimized one. */
@@ -96,7 +124,7 @@ final class ProcessRanking {
 
     /** One process to end and why. */
     static final class End {
-        enum Why { TOO_MANY, TOO_OLD, LOW_MEMORY }
+        enum Why { TOO_MANY, TOO_LARGE, TOO_OLD, LOW_MEMORY }
 
         final int pid;
         final Why why;
@@ -122,16 +150,41 @@ final class ProcessRanking {
         long order;
         /** It was told to end: not counted and not ended again. */
         boolean ending;
-        /** When it went to the background; NEVER while it is not there. */
-        long backgroundAt = NEVER;
-        boolean idle;
+        /** Its app and whether it is the main process of it. */
+        App app;
+        boolean main;
+        /** Its private memory when it became cached, once sysd said so. */
+        long memory;
 
         Entry(int pid) {
             this.pid = pid;
         }
     }
 
+    /**
+     * Whether killBackgroundProcesses ends a process in {@code state}:
+     * Android ends those from its service level on (SERVICE_ADJ), and a
+     * process that runs a receiver is above it.
+     */
+    static boolean endsOnRequest(int state) {
+        return state >= SERVICE && state != RECEIVER;
+    }
+
+    /** The processes of one app together. */
+    private static final class App {
+        /** When the last of them went to the background; NEVER while one is not there. */
+        long backgroundAt = NEVER;
+        boolean idle;
+        /** It was ranked at least once. */
+        boolean ranked;
+        /** For {@link #update}: one of them is not in the background. */
+        boolean foreground;
+    }
+
     private final Map<Integer, Entry> mEntries = new HashMap<>();
+    /** By {@link Facts#app}; those without one by {@code -1 - pid}. */
+    private final Map<Integer, App> mApps = new HashMap<>();
+    private Limits mLimits = Limits.DEFAULT;
     private long mOrder;
     private boolean mLow;
     private long mLowStep;
@@ -176,6 +229,25 @@ final class ProcessRanking {
             }
         }
         return states;
+    }
+
+    private static int appOf(int pid, Facts f) {
+        return f.app >= 0 ? f.app : -1 - pid;
+    }
+
+    /** The most important state of the app of {@code pid} among {@code processes}. */
+    static int appState(Map<Integer, Facts> processes, int pid) {
+        Facts own = processes.get(pid);
+        if (own == null) {
+            return CACHED_EMPTY;
+        }
+        int best = CACHED_EMPTY;
+        for (Map.Entry<Integer, Integer> e : states(processes).entrySet()) {
+            if (appOf(e.getKey(), processes.get(e.getKey())) == appOf(pid, own)) {
+                best = Math.min(best, e.getValue());
+            }
+        }
+        return best;
     }
 
     private static int own(Facts f) {
@@ -229,27 +301,40 @@ final class ProcessRanking {
         Map<Integer, Integer> states = states(processes);
         List<Integer> pids = new ArrayList<>(states.keySet());
         pids.sort(null);
+        java.util.Set<Integer> apps = new java.util.HashSet<>();
+        for (App a : mApps.values()) {
+            a.foreground = false;
+        }
         for (int pid : pids) {
+            Facts f = processes.get(pid);
             Entry e = mEntries.computeIfAbsent(pid, Entry::new);
             int state = states.get(pid);
             if (cached(state) && (!e.ranked || !cached(e.state))) {
                 e.cachedAt = now;
                 e.order = ++mOrder;
             }
-            if (!background(state)) {
-                e.backgroundAt = NEVER;
-                e.idle = false;
-            } else if (!e.ranked) {
-                // It never was in the foreground.
-                e.backgroundAt = now;
-                e.idle = true;
-            } else if (e.backgroundAt == NEVER) {
-                e.backgroundAt = now;
-            }
+            apps.add(appOf(pid, f));
+            e.app = mApps.computeIfAbsent(appOf(pid, f), a -> new App());
+            e.app.foreground |= !background(state);
+            e.main = f.main;
             e.ranked = true;
             // Needed again before it ended: whoever ends it looks again.
             e.ending &= state >= e.state;
             e.state = state;
+        }
+        mApps.keySet().retainAll(apps);
+        for (App a : mApps.values()) {
+            if (a.foreground) {
+                a.backgroundAt = NEVER;
+                a.idle = false;
+            } else if (!a.ranked) {
+                // It never was in the foreground.
+                a.backgroundAt = now;
+                a.idle = true;
+            } else if (a.backgroundAt == NEVER) {
+                a.backgroundAt = now;
+            }
+            a.ranked = true;
         }
         List<End> ends = new ArrayList<>();
         List<Entry> cached = new ArrayList<>();
@@ -260,17 +345,33 @@ final class ProcessRanking {
         }
         cached.sort(Comparator.comparingLong(e -> e.order));
         mNext = Long.MAX_VALUE;
-        for (Entry e : mEntries.values()) {
-            if (e.backgroundAt == NEVER || e.idle) {
+        for (App a : mApps.values()) {
+            if (a.backgroundAt == NEVER || a.idle) {
                 continue;
             }
-            if (now - e.backgroundAt >= IDLE_MS) {
-                e.idle = true;
+            if (now - a.backgroundAt >= IDLE_MS) {
+                a.idle = true;
             } else {
-                mNext = Math.min(mNext, e.backgroundAt + IDLE_MS);
+                mNext = Math.min(mNext, a.backgroundAt + IDLE_MS);
             }
         }
-        while (cached.size() > MAX_CACHED) {
+        // From the newest on: those beyond a limit are the oldest.
+        Map<App, Integer> kept = new HashMap<>();
+        long memory = 0;
+        for (int i = cached.size() - 1; i >= 0; i--) {
+            Entry e = cached.get(i);
+            if (kept.getOrDefault(e.app, 0) >= mLimits.cachedPerApp) {
+                end(cached.remove(i), End.Why.TOO_MANY, ends);
+                continue;
+            }
+            if (!e.main && memory + e.memory > mLimits.cachedMemory) {
+                end(cached.remove(i), End.Why.TOO_LARGE, ends);
+                continue;
+            }
+            kept.merge(e.app, 1, Integer::sum);
+            memory += e.main ? 0 : e.memory;
+        }
+        while (cached.size() > mLimits.cached) {
             end(cached.remove(0), End.Why.TOO_MANY, ends);
         }
         while (!cached.isEmpty() && now - cached.get(0).cachedAt >= MAX_CACHED_MS) {
@@ -324,10 +425,26 @@ final class ProcessRanking {
         mLow = low;
     }
 
+    synchronized void setLimits(Limits limits) {
+        mLimits = limits;
+    }
+
+    synchronized Limits limits() {
+        return mLimits;
+    }
+
+    /** {@code pid}, which became cached, has {@code bytes} of private memory. */
+    synchronized void setMemory(int pid, long bytes) {
+        Entry e = mEntries.get(pid);
+        if (e != null) {
+            e.memory = bytes;
+        }
+    }
+
     /** Whether the app of {@code pid} is idle ({@link #IDLE_MS}), or does not run. */
     synchronized boolean idle(int pid) {
         Entry e = mEntries.get(pid);
-        return e == null || e.idle;
+        return e == null || e.app.idle;
     }
 
     synchronized boolean lowMemory() {
@@ -375,7 +492,7 @@ final class ProcessRanking {
             if (mLow && after == count - 1) {
                 return TRIM_COMPLETE;
             }
-            return after * 2 >= Math.max(count, MAX_CACHED) ? TRIM_MODERATE : TRIM_BACKGROUND;
+            return after * 2 >= Math.max(count, mLimits.cached) ? TRIM_MODERATE : TRIM_BACKGROUND;
         }
         if (!mLow || e.state == TOP) {
             return 0;

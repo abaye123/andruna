@@ -64,7 +64,7 @@ import java.util.Optional;
  * bindService, bindServiceInstance, unbindService, publishService,
  * unbindFinished: {@link AppServices}); getMyMemoryState (the process
  * state from its activities and services); getHistoricalProcessExitReasons
- * ({@link ExitRecords}); setRequestedOrientation;
+ * ({@link ExitRecords}); killBackgroundProcesses; setRequestedOrientation;
  * frozenBinderTransactionDetected (no app is ever frozen). Other methods:
  * Android's unsupported path.
  */
@@ -186,12 +186,22 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         });
         mSettings = settings;
         mUriGrants = uriGrants;
-        mProviders = new Providers(packages, uriGrants, (key, timeoutMs) ->
-                startProcess(key, "provider", timeoutMs) != null, mStates::changed);
+        mProviders = new Providers(packages, uriGrants, new Providers.Processes() {
+            @Override
+            public ProcessRecord start(ProcessKey key, long timeoutMs) {
+                return startProcess(key, "provider", timeoutMs);
+            }
+
+            @Override
+            public ProcessRecord of(int pid) {
+                return procOf(pid);
+            }
+        }, mStates::changed);
         mBroadcasts = new Broadcasts(packages, new Broadcasts.Processes() {
             @Override
             public ProcessRecord running(String packageName) {
-                return process(packageName);
+                List<ProcessRecord> all = processes(packageName);
+                return all.isEmpty() ? null : all.get(0);
             }
 
             @Override
@@ -480,6 +490,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             procs = new java.util.ArrayList<>(mProcs.values());
             for (ProcessRecord p : procs) {
                 ProcessRanking.Facts f = new ProcessRanking.Facts();
+                f.app = p.uid;
+                f.main = p.isMain();
                 // Until it is bound, whoever asked for it waits.
                 f.working = p.receivers > 0 || !p.bound;
                 f.window = p.window;
@@ -607,7 +619,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             case TOO_MANY:
                 killProcess(p, "idle", ApplicationExitInfo.REASON_OTHER,
                         ApplicationExitInfo.SUBREASON_TOO_MANY_CACHED,
-                        "too many cached (" + ProcessRanking.MAX_CACHED + ")");
+                        "too many cached (at most " + mStates.limits().cached + ", "
+                                + mStates.limits().cachedPerApp + " of an app)");
+                break;
+            case TOO_LARGE:
+                killProcess(p, "idle", ApplicationExitInfo.REASON_OTHER,
+                        ApplicationExitInfo.SUBREASON_TOO_MANY_CACHED,
+                        "cached processes beside main ones have more than "
+                                + (mStates.limits().cachedMemory >> 20) + " MB");
                 break;
             default:
                 killProcess(p, "idle", ApplicationExitInfo.REASON_OTHER,
@@ -714,8 +733,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void sendConnectivityBroadcast(Intent intent) {
         mBroadcasts.addSticky(intent);
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
-                android.os.Process.SYSTEM_UID, "android", null, android.os.Build.VERSION_CODES.M,
-                null);
+                android.os.Process.SYSTEM_UID, "android", null, null,
+                android.os.Build.VERSION_CODES.M, null);
     }
 
     public void sendSystemBroadcast(Intent intent) {
@@ -765,7 +784,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             String[] excludedPermissions, String[] excludedPackages, int appOp, Bundle options,
             boolean serialized, boolean sticky, int userId) {
         int uid = Binder.getCallingUid();
-        String sender = senderPackage(caller, uid);
+        ProcessRecord process = senderProcess(caller);
+        String sender = process != null ? process.packageName
+                : uid < android.os.Process.FIRST_APPLICATION_UID ? Packages.FRAMEWORK : null;
         // Apps may not send protected broadcasts (the framework manifest's
         // list) nor, without BROADCAST_STICKY, sticky ones.
         mBroadcasts.checkSender(intent, uid, Binder.getCallingPid());
@@ -786,7 +807,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         long ident = Binder.clearCallingIdentity();
         try {
             return mBroadcasts.send(intent, resolvedType, resultTo, resultCode, resultData, map,
-                    requiredPermissions, serialized, uid, sender, null, Integer.MAX_VALUE,
+                    requiredPermissions, serialized, uid, sender, process, null,
+                    Integer.MAX_VALUE,
                     android.app.BroadcastOptions.fromBundleNullable(options));
         } finally {
             Binder.restoreCallingIdentity(ident);
@@ -823,17 +845,18 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mBroadcasts.finish(who, resultCode, resultData, map, abortBroadcast);
     }
 
-    private String senderPackage(IApplicationThread caller, int uid) {
+    /** The attached process whose thread {@code caller} is, or null. */
+    private ProcessRecord senderProcess(IApplicationThread caller) {
         if (caller != null) {
             synchronized (mProcs) {
                 for (ProcessRecord p : mProcs.values()) {
                     if (p.thread.asBinder() == caller.asBinder()) {
-                        return p.packageName;
+                        return p;
                     }
                 }
             }
         }
-        return uid < android.os.Process.FIRST_APPLICATION_UID ? Packages.FRAMEWORK : null;
+        return null;
     }
 
     /** The broadcasts, for the alarm service and tests. */
@@ -869,12 +892,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             ApplicationInfo ai = mPackages.applicationInfo(l.packageName, 0);
             ComponentName cn = l.background ? null : mPackages.resolve(l.packageName, l.activity);
             ActivityInfo target = cn != null ? mPackages.activityInfo(cn, 0) : null;
-            // Only the main process is started so far (ADR 0262): another one
-            // would run the wrong components.
-            boolean known = ai != null && l.key.processName.equals(ai.processName);
+            // Activities run in the main process only (ADR 0262); another
+            // one runs the components whose manifest entry names it.
+            boolean main = ai != null && l.key.processName.equals(ai.processName);
+            boolean known = main || (ai != null && l.background && mPackages.hasProcess(l.key));
             if (!known || (target == null && !l.background)) {
                 String why = ai == null ? "the package cannot be read"
-                        : !known ? "its process is " + ai.processName
+                        : !known && l.background ? "no component runs in the process "
+                                + l.key.processName
+                        : !known ? "its activities run in the process " + ai.processName
                         : !ai.enabled ? "the app is disabled"
                         : l.activity == null ? "it has no launcher activity"
                         : "it has no activity " + l.activity;
@@ -883,8 +909,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 startFailed(l.key, why);
                 return;
             }
-            ProcessRecord proc = new ProcessRecord(l.key,
-                    l.key.equals(mPackages.mainProcess(l.packageName)), startSeq, uid, pid, app);
+            ProcessRecord proc = new ProcessRecord(l.key, main, startSeq, uid, pid, app);
             Control.reply("attached " + proc.run().words() + " " + startSeq);
             synchronized (mBinding) {
                 mBinding.put(startSeq, proc);
@@ -896,16 +921,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 mProcs.put(proc);
                 opened = mOpened.remove(pid);
             }
-            mExits.attached(startSeq, l.packageName, ai.processName, pid, uid);
+            mExits.attached(startSeq, l.packageName, proc.processName, pid, uid);
             app.asBinder().linkToDeath(() -> {
                 // First: the state before its end is still known.
                 mExits.died(startSeq, pid);
                 processEnded(proc);
             }, 0);
-            app.bindApplication(ai.processName, ai,
+            app.bindApplication(proc.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
                     false /* isSdkInSandbox */,
-                    ProviderInfoList.fromList(mPackages.processProviders(ai,
+                    ProviderInfoList.fromList(mPackages.processProviders(ai, proc.processName,
                             PackageManager.GET_URI_PERMISSION_PATTERNS)),
                     null /* testName */, null /* profilerInfo */, null /* testArguments */,
                     null /* testWatcher */, null /* uiAutomationConnection */,
@@ -928,8 +953,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // the same thread, delivered in order.
             if (l.background) {
                 // No activity: a broadcast, a service or a job waits for it.
-                Slog.i(TAG, "process " + pid + " of " + l.packageName
-                        + " attached for background work");
+                Slog.i(TAG, "process " + pid + " of " + l.packageName + " (" + proc.processName
+                        + ") attached for background work");
                 if (opened != null) {
                     showIn(proc, opened.orElse(null));
                 }
@@ -1055,6 +1080,49 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
                     ApplicationExitInfo.SUBREASON_UNKNOWN, "change " + packageName);
             processDied(p);
+        }
+    }
+
+    /**
+     * Ends the processes of {@code packageName} that only have started
+     * services or are cached, as Android: a caller needs
+     * KILL_BACKGROUND_PROCESSES, and KILL_ALL_BACKGROUND_PROCESSES for
+     * another app than its own (else nothing happens). Its sticky services
+     * come back. One with a window stays, if only a minimized one: on a PC
+     * the user would see the window close.
+     */
+    @Override
+    public void killBackgroundProcesses(String packageName, int userId) {
+        int uid = Binder.getCallingUid();
+        boolean all = Permissions.check(
+                android.Manifest.permission.KILL_ALL_BACKGROUND_PROCESSES, uid)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!all && Permissions.check(android.Manifest.permission.KILL_BACKGROUND_PROCESSES, uid)
+                != PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException("Permission Denial: killBackgroundProcesses() from pid="
+                    + Binder.getCallingPid() + ", uid=" + uid + " requires "
+                    + android.Manifest.permission.KILL_BACKGROUND_PROCESSES);
+        }
+        if (packageName == null) {
+            return;
+        }
+        for (ProcessRecord p : processes(packageName)) {
+            if (!all && p.uid != uid) {
+                Slog.w(TAG, "uid " + uid + " may end only its own processes, not " + p);
+                return;
+            }
+            boolean receives;
+            synchronized (mProcs) {
+                receives = p.receivers > 0;
+            }
+            if (p.window || receives || !ProcessRanking.endsOnRequest(processState(p.pid))) {
+                continue;
+            }
+            if (mAppServices != null) {
+                mAppServices.exited(p.run(), "killed");
+            }
+            killProcess(p, "idle", ApplicationExitInfo.REASON_USER_REQUESTED,
+                    ApplicationExitInfo.SUBREASON_KILL_BACKGROUND, "kill background");
         }
     }
 
@@ -1280,7 +1348,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     public void setAppServices(AppServices services) {
         mAppServices = services;
-        services.setProcessStarter(pkg -> ensureServiceProcess(pkg, "service"));
+        services.setProcessStarter(key -> ensureServiceProcess(key, "service"));
         services.setHost(new AppServices.Host() {
             @Override
             public void changed() {
@@ -1435,7 +1503,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         checkServiceAccess(info, callerUid);
         ComponentName r = mAppServices.start(cn, service,
                 mUriGrants.needed(callerUid, cn.getPackageName(), service), foreground, inUse);
-        ensureServiceProcess(cn.getPackageName(), reason);
+        ensureServiceProcess(mPackages.process(info), reason);
         return r;
     }
 
@@ -1454,20 +1522,19 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     /**
-     * Asks sysd for {@code pkg}'s main process when it does not run, so its
+     * Asks sysd for the process {@code key} when it does not run, so its
      * pending services come up when it attaches; off the caller's thread,
      * as Android brings services up asynchronously.
      */
-    private void ensureServiceProcess(String pkg, String reason) {
-        if (mAppServices.process(pkg) != null) {
+    private void ensureServiceProcess(ProcessKey key, String reason) {
+        if (mAppServices.process(key) != null) {
             return;
         }
         mServiceStarts.execute(() -> {
-            if (startProcess(mPackages.mainProcess(pkg), reason,
-                    Broadcasts.START_TIMEOUT_MS) == null) {
-                int n = mAppServices.dropPending(pkg);
-                Slog.w(TAG, "the process of " + pkg + " did not start; " + n
-                        + " pending service(s) dropped");
+            if (startProcess(key, reason, Broadcasts.START_TIMEOUT_MS) == null) {
+                int n = mAppServices.dropPending(key);
+                Slog.w(TAG, "the process " + key.processName + " of " + key.packageName
+                        + " did not start; " + n + " pending service(s) dropped");
             }
         });
     }
@@ -1537,7 +1604,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             int r = mAppServices.bindApp(cn, service, connection, flags, uid, pid,
                     callingPackage);
             if (r != 0 && (flags & android.content.Context.BIND_AUTO_CREATE) != 0) {
-                ensureServiceProcess(cn.getPackageName(), "service");
+                ensureServiceProcess(mPackages.process(info), "service");
             }
             return r;
         } finally {
@@ -1570,7 +1637,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     uid, pid, packageName) == 0) {
                 return false;
             }
-            ensureServiceProcess(cn.getPackageName(), "service");
+            ensureServiceProcess(mPackages.process(found.get(0).serviceInfo), "service");
             return true;
         } finally {
             Binder.restoreCallingIdentity(ident);
@@ -1584,13 +1651,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * the system's own bindings on Android.
      */
     boolean bindForSystem(ComponentName service, String action, IServiceConnection connection) {
-        if (mAppServices == null || mAppServices.bindApp(service,
+        android.content.pm.ServiceInfo info = mPackages.serviceInfo(service, 0);
+        if (info == null || mAppServices == null || mAppServices.bindApp(service,
                 new Intent(action).setComponent(service), connection,
                 android.content.Context.BIND_AUTO_CREATE, android.os.Process.SYSTEM_UID,
                 android.os.Process.myPid(), Packages.FRAMEWORK) == 0) {
             return false;
         }
-        ensureServiceProcess(service.getPackageName(), "service");
+        ensureServiceProcess(mPackages.process(info), "service");
         return true;
     }
 

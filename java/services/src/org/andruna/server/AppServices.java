@@ -62,11 +62,14 @@ public final class AppServices {
         public final Intent intent;
         public final ProcessRecord process;
         final Consumer<IBinder> onBound;
+        final Runnable onDied;
 
-        Binding(Intent intent, ProcessRecord process, Consumer<IBinder> onBound) {
+        Binding(Intent intent, ProcessRecord process, Consumer<IBinder> onBound,
+                Runnable onDied) {
             this.intent = intent;
             this.process = process;
             this.onBound = onBound;
+            this.onDied = onDied;
         }
     }
 
@@ -75,6 +78,8 @@ public final class AppServices {
         final IBinder token = new Binder();
         final ComponentName component;
         final ServiceInfo info;
+        /** The process its manifest names. */
+        final ProcessKey key;
         /** Its process; null while the process is being started (pending). */
         ProcessRecord process;
         /** The process it ran in last, while it waits for its restart. */
@@ -103,9 +108,11 @@ public final class AppServices {
         /** The bound intents, by filter equality (IntentBindRecord). */
         final Map<Intent.FilterComparison, IntentBind> binds = new HashMap<>();
 
-        Instance(ComponentName component, ServiceInfo info, ProcessRecord process) {
+        Instance(ComponentName component, ServiceInfo info, ProcessKey key,
+                ProcessRecord process) {
             this.component = component;
             this.info = info;
+            this.key = key;
             this.process = process;
         }
 
@@ -236,11 +243,11 @@ public final class AppServices {
         public void cancelNotification(String packageName, int id) {}
     };
     private final ServiceRestart.Crashes mCrashes = new ServiceRestart.Crashes();
-    /** Ended processes whose services wait for a restart: sysd has not said why they ended. */
+    /** Ended processes of which sysd has not said why they ended. */
     private final List<ProcessRecord> mUnexplained = new ArrayList<>();
     private static final int MAX_UNEXPLAINED = 16;
-    /** Has the main process of a package started for its pending services. */
-    private volatile Consumer<String> mStarter = pkg -> {};
+    /** Has a process started for its pending services. */
+    private volatile Consumer<ProcessKey> mStarter = key -> {};
     private final java.util.concurrent.ScheduledExecutorService mRestarts =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "service-restarts");
@@ -253,8 +260,8 @@ public final class AppServices {
         mUriGrants = uriGrants;
     }
 
-    /** {@code starter} asks for a package's process when it does not run. */
-    void setProcessStarter(Consumer<String> starter) {
+    /** {@code starter} asks for a process when it does not run. */
+    void setProcessStarter(Consumer<ProcessKey> starter) {
         mStarter = starter;
     }
 
@@ -262,14 +269,14 @@ public final class AppServices {
         mHost = host;
     }
 
-    /** Called when {@code r} attaches or one of its processes ends. */
+    /** {@code listener} hears of each process that attaches. */
     public synchronized void addAttachListener(Consumer<ProcessRecord> listener) {
         mAttachListeners.add(listener);
     }
 
     /**
      * An app process attached (ActivityManagerService.attachApplication,
-     * after bindApplication): its pending services are brought up.
+     * after bindApplication): the services that wait for it are brought up.
      */
     public void attached(ProcessRecord p) {
         java.util.List<Consumer<ProcessRecord>> listeners;
@@ -286,9 +293,7 @@ public final class AppServices {
             mProcesses.put(p);
             listeners = new java.util.ArrayList<>(mAttachListeners);
             for (Instance inst : mInstances.values()) {
-                // Every service runs in the main process so far (ADR 0262).
-                if (inst.process == null && p.isMain()
-                        && inst.component.getPackageName().equals(p.packageName)) {
+                if (inst.process == null && inst.key.equals(p.key)) {
                     inst.process = p;
                     if (inst.wanted()) {
                         // Also one whose restart was due later, as Android.
@@ -311,13 +316,19 @@ public final class AppServices {
 
     private void died(ProcessRecord p) {
         List<Call> calls = new ArrayList<>();
+        List<Runnable> bindings = new ArrayList<>();
         synchronized (this) {
             if (p.dead) {
                 return;
             }
             p.dead = true;
             mProcesses.remove(p);
-            mBindings.values().removeIf(b -> b.process == p);
+            mBindings.values().removeIf(b -> {
+                if (b.process == p && b.onDied != null) {
+                    bindings.add(b.onDied);
+                }
+                return b.process == p;
+            });
             // Its connections go first, as when Android's client process
             // dies: they bring back no service, of its own or another's.
             List<IBinder> gone = new ArrayList<>();
@@ -332,13 +343,12 @@ public final class AppServices {
             }
             ServiceRestart.Cause cause = p.cause == null ? ServiceRestart.Cause.ENDED
                     : causeOf(p, p.cause);
-            boolean waits = false;
             for (Instance inst : new ArrayList<>(mInstances.values())) {
                 if (inst.process == p) {
-                    waits |= restartLocked(inst, p, cause, calls);
+                    restartLocked(inst, p, cause, calls);
                 }
             }
-            if (waits && p.cause == null) {
+            if (p.cause == null) {
                 mUnexplained.add(p);
                 if (mUnexplained.size() > MAX_UNEXPLAINED) {
                     mUnexplained.remove(0);
@@ -346,6 +356,16 @@ public final class AppServices {
             }
         }
         call(null, calls);
+        bindings.forEach(Runnable::run);
+    }
+
+    /**
+     * Whether someone stopped the app of {@code p}, which ended, or its
+     * package changed, as far as sysd said so by now.
+     */
+    synchronized boolean wasStopped(ProcessRecord p) {
+        return p.cause != null
+                && ServiceRestart.Cause.of(p.cause) == ServiceRestart.Cause.STOPPED;
     }
 
     /** What sysd's {@code word} means for the services of {@code p}; counts crashes. Locked. */
@@ -361,16 +381,16 @@ public final class AppServices {
 
     /**
      * {@code inst}'s process {@code p} ended for {@code cause}: it is
-     * pending until its restart, or dropped (false). Locked.
+     * pending until its restart, or dropped. Locked.
      */
-    private boolean restartLocked(Instance inst, ProcessRecord p, ServiceRestart.Cause cause,
+    private void restartLocked(Instance inst, ProcessRecord p, ServiceRestart.Cause cause,
             List<Call> calls) {
         inst.process = null;
         endForeground(inst, calls);
         inst.foregroundDue = 0;
         if (!inst.created) {
             // Nothing ran: its connections wait for someone to create it.
-            return false;
+            return;
         }
         inst.created = false;
         // They ended with the process; a start delivered again gets its own.
@@ -385,13 +405,12 @@ public final class AppServices {
         long delay = inst.starts.died(cause, inst.autoCreateBound(), SystemClock.uptimeMillis());
         if (delay == ServiceRestart.NEVER) {
             dropLocked(inst, calls);
-            return false;
+            return;
         }
         inst.ended = p;
         Slog.i(TAG, inst.component.flattenToShortString() + " comes back in " + delay + " ms");
         mRestarts.schedule(() -> restart(inst, p), delay,
                 java.util.concurrent.TimeUnit.MILLISECONDS);
-        return true;
     }
 
     /** {@code inst}'s restart after the end of {@code p} is due. */
@@ -407,7 +426,7 @@ public final class AppServices {
                     java.util.concurrent.TimeUnit.MILLISECONDS);
             return;
         }
-        mStarter.accept(inst.component.getPackageName());
+        mStarter.accept(inst.key);
     }
 
     /**
@@ -434,6 +453,7 @@ public final class AppServices {
                 return;
             }
             mUnexplained.remove(p);
+            p.cause = word;
             ServiceRestart.Cause cause = causeOf(p, word);
             if (cause == ServiceRestart.Cause.ENDED || cause == ServiceRestart.Cause.CRASHED) {
                 return;
@@ -476,27 +496,30 @@ public final class AppServices {
         }
     }
 
-    /** The running main process of {@code packageName}, or null. */
-    public synchronized ProcessRecord process(String packageName) {
-        return mProcesses.main(packageName);
+    /** The running process {@code key}, or null. */
+    synchronized ProcessRecord process(ProcessKey key) {
+        return mProcesses.get(key);
     }
 
     /**
-     * Binds {@code component} in its package's running main process;
-     * {@code onBound} gets the service's binder (or null when its onBind
-     * returned none). Null when the process does not run or the service
-     * does not exist.
+     * Binds {@code component} in its running process; {@code onBound} gets
+     * the service's binder (or null when its onBind returned none),
+     * {@code onDied} runs when the process ends before {@link #unbind}. Null
+     * when the process does not run or the service does not exist.
      */
-    public Binding bind(ComponentName component, Intent intent, Consumer<IBinder> onBound)
-            throws RemoteException {
-        ProcessRecord p = process(component.getPackageName());
+    public Binding bind(ComponentName component, Intent intent, Consumer<IBinder> onBound,
+            Runnable onDied) throws RemoteException {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
-        if (p == null || info == null) {
+        ProcessRecord p = info != null ? process(mPackages.process(info)) : null;
+        if (p == null) {
             return null;
         }
-        Binding b = new Binding(new Intent(intent).setComponent(component), p, onBound);
+        Binding b = new Binding(new Intent(intent).setComponent(component), p, onBound, onDied);
         long seq;
         synchronized (this) {
+            if (p.dead) {
+                return null;
+            }
             mBindings.put(b.token, b);
             seq = ++mBindSeq;
         }
@@ -536,13 +559,16 @@ public final class AppServices {
     // --- services apps start and bind ----------------------------------------------
 
     /**
-     * The instance of {@code component}, made when there is none: in
-     * {@code p}, or pending when {@code p} is null. Locked.
+     * The instance of {@code component}, made when there is none: in its
+     * process {@code key}, or pending when that does not run. Locked.
      */
-    private Instance instanceFor(ComponentName component, ServiceInfo info, ProcessRecord p) {
+    private Instance instanceFor(ComponentName component, ServiceInfo info, ProcessKey key) {
         Instance inst = mInstances.get(component);
-        if (inst == null || (inst.process != null && inst.process != p)) {
-            inst = new Instance(component, info, p);
+        ProcessRecord p = mProcesses.get(key);
+        // The process changes with an update of the package only.
+        if (inst == null || !inst.key.equals(key)
+                || (inst.process != null && inst.process != p)) {
+            inst = new Instance(component, info, key, p);
             mInstances.put(component, inst);
         }
         return inst;
@@ -759,7 +785,7 @@ public final class AppServices {
     }
 
     /**
-     * The app of process {@code pid} is idle: its started services that
+     * The app is idle: the started services in its process {@code pid} that
      * are not in the foreground stop, as Android's
      * stopInBackgroundLocked; those someone is bound to go on for them.
      */
@@ -899,8 +925,8 @@ public final class AppServices {
     /**
      * Starts {@code component} (an app's startService, the activity manager
      * having checked the caller may), creating it on its first start; in
-     * its package's running process, or pending until the process
-     * attaches. The component, or null when there is no such service.
+     * the process its manifest names, or pending until that attaches. The
+     * component, or null when there is no such service.
      * {@code grants} are the addresses the start's intent gives it;
      * {@code foreground}: startForeground has to follow; {@code inUse}: the
      * start came from an app that is in use.
@@ -913,9 +939,9 @@ public final class AppServices {
         }
         List<Call> calls = new ArrayList<>();
         Start args = new Start(new Intent(intent).setComponent(component), grants);
+        ProcessKey key = mPackages.process(info);
         synchronized (this) {
-            Instance inst = instanceFor(component, info, mProcesses.main(
-                    component.getPackageName()));
+            Instance inst = instanceFor(component, info, key);
             inst.starts.start(args);
             inst.startedInUse |= inUse;
             if (foreground) {
@@ -987,9 +1013,9 @@ public final class AppServices {
             return 0;
         }
         List<Call> calls = new ArrayList<>();
+        ProcessKey key = mPackages.process(info);
         synchronized (this) {
-            Instance inst = instanceFor(component, info, mProcesses.main(
-                    component.getPackageName()));
+            Instance inst = instanceFor(component, info, key);
             Intent bound = new Intent(intent).setComponent(component);
             IntentBind b = inst.binds.computeIfAbsent(new Intent.FilterComparison(bound),
                     k -> new IntentBind(bound));
@@ -1078,17 +1104,16 @@ public final class AppServices {
     }
 
     /**
-     * The process of {@code packageName} did not start: its pending
-     * services go, and their clients are told. As Android drops a service
-     * whose process cannot be started.
+     * The process {@code key} did not start: its pending services go, and
+     * their clients are told. As Android drops a service whose process
+     * cannot be started.
      */
-    public int dropPending(String packageName) {
+    int dropPending(ProcessKey key) {
         int n = 0;
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
             for (Instance inst : new ArrayList<>(mInstances.values())) {
-                if (inst.process == null
-                        && inst.component.getPackageName().equals(packageName)) {
+                if (inst.process == null && inst.key.equals(key)) {
                     dropLocked(inst, calls);
                     n++;
                 }

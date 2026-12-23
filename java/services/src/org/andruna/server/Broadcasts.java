@@ -88,7 +88,7 @@ public final class Broadcasts {
 
     /** The app processes. */
     public interface Processes {
-        /** The main process of the package, or null. */
+        /** A running process of the package, the main one before others, or null. */
         ProcessRecord running(String packageName);
 
         List<ProcessRecord> all();
@@ -194,11 +194,13 @@ public final class Broadcasts {
         final IIntentReceiver resultTo;
         final int senderUid;
         final String senderPackage;
+        /** The process {@link #resultTo} is of; null when it is not known. */
+        final ProcessRecord sender;
         final BroadcastOptions options;
 
         Sent(Intent intent, List<Target> targets, boolean sticky, IIntentReceiver resultTo,
                 Result result, boolean ordered, int senderUid, String senderPackage,
-                BroadcastOptions options) {
+                ProcessRecord sender, BroadcastOptions options) {
             super(targets, ordered,
                     !sticky && (intent.getFlags() & Intent.FLAG_RECEIVER_REPLACE_PENDING) != 0,
                     options != null && options.getDeliveryGroupPolicy()
@@ -208,6 +210,7 @@ public final class Broadcasts {
             this.resultTo = resultTo;
             this.senderUid = senderUid;
             this.senderPackage = senderPackage;
+            this.sender = sender;
             this.options = options;
         }
 
@@ -395,7 +398,7 @@ public final class Broadcasts {
             // With the process's other broadcasts, in order.
             mQueues.enqueue(new Sent(i, List.of(new Target(proc, r)), true, null,
                     new Result(0, null, null), false, Process.SYSTEM_UID, Packages.FRAMEWORK,
-                    null));
+                    null, null));
         }
         poke();
         return first;
@@ -478,12 +481,13 @@ public final class Broadcasts {
             String resultData, Bundle extras, String[] requiredPermissions, boolean ordered,
             int senderUid, String senderPackage) {
         return send(intent, resolvedType, resultTo, resultCode, resultData, extras,
-                requiredPermissions, ordered, senderUid, senderPackage, null, Integer.MAX_VALUE,
-                null);
+                requiredPermissions, ordered, senderUid, senderPackage, null, null,
+                Integer.MAX_VALUE, null);
     }
 
     /**
-     * As above, to the receivers of {@code onlyPackages} alone when it is
+     * As above; {@code sender} is the process that sent it and gets the
+     * result, null when it is not known. To the receivers of {@code onlyPackages} alone when it is
      * not null (BroadcastOptions.setIncludedPackages), and to manifest
      * receivers only of apps that target {@code maxManifestSdk} or lower
      * (BroadcastOptions.setMaxManifestReceiverApiLevel). Of
@@ -491,8 +495,9 @@ public final class Broadcasts {
      */
     public int send(Intent intent, String resolvedType, IIntentReceiver resultTo, int resultCode,
             String resultData, Bundle extras, String[] requiredPermissions, boolean ordered,
-            int senderUid, String senderPackage, java.util.Collection<String> onlyPackages,
-            int maxManifestSdk, BroadcastOptions options) {
+            int senderUid, String senderPackage, ProcessRecord sender,
+            java.util.Collection<String> onlyPackages, int maxManifestSdk,
+            BroadcastOptions options) {
         Intent copy = new Intent(intent);
         List<Target> targets = targets(copy, resolvedType, requiredPermissions, senderUid,
                 maxManifestSdk);
@@ -504,7 +509,7 @@ public final class Broadcasts {
                 + targets.size() + " receiver(s)" + (ordered ? ", ordered" : ""));
         mQueues.enqueue(new Sent(copy, targets, false, resultTo,
                 new Result(resultCode, resultData, extras), ordered || resultTo != null,
-                senderUid, senderPackage, options));
+                senderUid, senderPackage, sender, options));
         poke();
         return ActivityManager.BROADCAST_SUCCESS;
     }
@@ -588,8 +593,6 @@ public final class Broadcasts {
             return;
         }
         int uid = proc != null ? proc.uid : ai.uid;
-        // Every manifest receiver runs in the main process so far (ADR 0262).
-        ProcessKey main = mPackages.mainProcess(pkg);
         for (PackageParser.Activity a : p.receivers) {
             boolean hit = cn != null ? a.info.name.equals(cn.getClassName())
                     : matches(a.intents, intent, resolvedType);
@@ -609,9 +612,9 @@ public final class Broadcasts {
             }
             ActivityInfo info = new ActivityInfo(a.info);
             info.applicationInfo = ai;
-            // The process when the broadcast is delivered: it may start or
-            // end in between.
-            out.add(new Target(info, main));
+            // The process its manifest names, when the broadcast is
+            // delivered: it may start or end in between.
+            out.add(new Target(info, mPackages.process(info)));
         }
     }
 
@@ -746,10 +749,10 @@ public final class Broadcasts {
             }
             Result r = (Result) b.result;
             try {
-                // Through the sender's process, as Android does: its
+                // Through the process that sent it, as Android does: its
                 // receiver dispatcher expects scheduleRegisteredReceiver.
-                ProcessRecord sender = s.senderPackage != null ? mProcesses.running(s.senderPackage)
-                        : null;
+                ProcessRecord sender = s.sender != null ? s.sender
+                        : s.senderPackage != null ? mProcesses.running(s.senderPackage) : null;
                 if (sender != null && sender.uid == s.senderUid) {
                     sender.thread.scheduleRegisteredReceiver(s.resultTo, s.intent, r.code, r.data,
                             r.extras, false, false, true /* assumeDelivered */, Packages.USER,

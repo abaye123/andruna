@@ -37,6 +37,8 @@ import java.util.Map;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;run&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * start-failed &lt;package&gt; &lt;process&gt; &lt;reason...&gt;
+ * process-limits &lt;cached&gt; &lt;cached per app&gt; &lt;cached memory&gt;
+ * process-memory &lt;run&gt; &lt;bytes&gt;
  * window-opened &lt;run&gt; &lt;activity|-&gt;
  * package-changed &lt;package&gt;
  * </pre>
@@ -533,6 +535,12 @@ public final class Control {
 
         /** Windows is short of memory, or not any more. */
         void onLowMemory(boolean low);
+
+        /** How many processes nobody needs are kept (ADR 0262). */
+        void onProcessLimits(ProcessRanking.Limits limits);
+
+        /** The private memory of {@code run}, which became cached. */
+        void onProcessMemory(ProcessRun run, long bytes);
     }
 
     /** The app processes that attached and did not end, by process id. */
@@ -1075,6 +1083,30 @@ public final class Control {
             }
             if (l != null) {
                 l.onLowMemory(w[1].equals("low"));
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("process-limits")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 4) {
+                return false;
+            }
+            ProcessRanking.Limits limits = new ProcessRanking.Limits(Integer.parseInt(w[1]),
+                    Integer.parseInt(w[2]), Long.parseLong(w[3]));
+            if (l != null) {
+                l.onProcessLimits(limits);
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("process-memory")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 5) {
+                return false;
+            }
+            ProcessRun run = new ProcessRun(new ProcessKey(w[1], w[2]), Integer.parseInt(w[3]));
+            long bytes = Long.parseLong(w[4]);
+            if (l != null) {
+                l.onProcessMemory(run, bytes);
             }
             return true;
         }

@@ -309,6 +309,35 @@ public final class Packages {
         }
     }
 
+    /**
+     * The process {@code info}, a service, a receiver or a provider, runs in
+     * (ADR 0262): the one its manifest names, by default the main one. An
+     * isolated service has no process of its own yet and runs in the main
+     * one.
+     */
+    ProcessKey process(ComponentInfo info) {
+        ProcessKey main = mainProcess(info.packageName);
+        boolean isolated = info instanceof android.content.pm.ServiceInfo
+                && (((android.content.pm.ServiceInfo) info).flags
+                        & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
+        return info.processName == null || isolated ? main
+                : new ProcessKey(info.packageName, info.processName);
+    }
+
+    /**
+     * Whether a service, a receiver or a provider of the package runs in
+     * {@code process}, which is not its main one.
+     */
+    boolean hasProcess(ProcessKey process) {
+        PackageParser.Package p = get(process.packageName);
+        if (p == null) {
+            return false;
+        }
+        return p.services.stream().anyMatch(s -> process.equals(process(s.info)))
+                || p.receivers.stream().anyMatch(r -> process.equals(process(r.info)))
+                || p.providers.stream().anyMatch(r -> process.equals(process(r.info)));
+    }
+
     /** Waits until every installed package is known; before, {@link #uid} has some missing. */
     void awaitKnown() {
         mControl.awaitPackages();
@@ -830,13 +859,15 @@ public final class Packages {
     }
 
     /**
-     * The providers of {@code ai}'s package that run in its process, which
-     * bindApplication installs before Application.onCreate (as
+     * The providers of {@code ai}'s package that run in its process
+     * {@code processName}, which bindApplication installs before
+     * Application.onCreate (as
      * ActivityManagerService's generateApplicationProvidersLocked), highest
      * {@code initOrder} first as the package manager sorts them
      * ({@link ProviderOrder}).
      */
-    public List<ProviderInfo> processProviders(ApplicationInfo ai, int flags) {
+    public List<ProviderInfo> processProviders(ApplicationInfo ai, String processName,
+            int flags) {
         List<ProviderInfo> out = new ArrayList<>();
         PackageParser.Package p = get(ai.packageName);
         if (p == null) {
@@ -844,7 +875,7 @@ public final class Packages {
         }
         for (PackageParser.Provider pr : p.providers) {
             String proc = pr.info.processName != null ? pr.info.processName : ai.processName;
-            if (proc.equals(ai.processName) && enabled(ai.packageName, pr.info, flags)) {
+            if (proc.equals(processName) && enabled(ai.packageName, pr.info, flags)) {
                 ProviderInfo pi = provider(pr, flags, ai);
                 if (pi != null) {
                     out.add(pi);

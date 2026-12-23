@@ -91,6 +91,22 @@ final class ProcessStates {
         return mRanking.lowMemory();
     }
 
+    /** sysd's {@code process-limits}. */
+    void setLimits(ProcessRanking.Limits limits) {
+        mRanking.setLimits(limits);
+        changed();
+    }
+
+    ProcessRanking.Limits limits() {
+        return mRanking.limits();
+    }
+
+    /** sysd's {@code process-memory}. */
+    void setMemory(int pid, long bytes) {
+        mRanking.setMemory(pid, bytes);
+        changed();
+    }
+
     /** The state of {@code pid} as things are now, not as they were last looked at. */
     int state(int pid) {
         return ProcessRanking.states(mHost.facts())
@@ -123,7 +139,8 @@ final class ProcessStates {
 
     /** Whether the app of {@code pid} may start no background service. */
     boolean idle(int pid) {
-        return mRanking.idle(pid) && state(pid) > ProcessRanking.TRANSIENT_BACKGROUND;
+        return mRanking.idle(pid) && ProcessRanking.appState(mHost.facts(), pid)
+                > ProcessRanking.TRANSIENT_BACKGROUND;
     }
 
     private void update() {

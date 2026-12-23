@@ -69,6 +69,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     public static final String NAME = "jobscheduler";
     private static final String TAG = "AndrunaJobScheduler";
     private static final long MAX_RUN_MS = 10 * 60 * 1000L;
+    /** How long sysd's word for the end of a process may come after the end itself. */
+    private static final long DIED_WAIT_MS = 1_000;
     private static final String BIND_JOB_SERVICE = "android.permission.BIND_JOB_SERVICE";
 
     /** One scheduled job. */
@@ -207,8 +209,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     private final List<Job> mJobs = new ArrayList<>();
     private final JobStore mStore;
     /** Packages whose process was asked for a job and has not attached yet. */
-    private final java.util.Set<String> mStarting = new java.util.HashSet<>();
-    private volatile java.util.function.Predicate<String> mProcessStarter;
+    private final java.util.Set<ProcessKey> mStarting = new java.util.HashSet<>();
+    private volatile java.util.function.Predicate<ProcessKey> mProcessStarter;
     private int mWorkIds;
 
     /** How often waiting power and storage constraints are looked at again. */
@@ -229,7 +231,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         mHandler = new Handler(t.getLooper());
         services.addAttachListener(p -> mHandler.post(() -> {
             synchronized (this) {
-                mStarting.remove(p.packageName);
+                mStarting.remove(p.key);
             }
             evaluate();
         }));
@@ -288,10 +290,10 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     }
 
     /**
-     * How a process is started for a job: blocks until the package's
-     * process attached (true) or did not come (false).
+     * How a process is started for a job: blocks until the process
+     * attached (true) or did not come (false).
      */
-    public void setProcessStarter(java.util.function.Predicate<String> starter) {
+    void setProcessStarter(java.util.function.Predicate<ProcessKey> starter) {
         mProcessStarter = starter;
     }
 
@@ -575,7 +577,13 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             return device;
         }
         // Ready but for its process: sysd is asked for it.
-        return mServices.process(j.packageName) == null ? "process" : null;
+        return mServices.process(processOf(j)) == null ? "process" : null;
+    }
+
+    /** The process the job's service runs in (ADR 0262). */
+    private ProcessKey processOf(Job j) {
+        ServiceInfo si = mPackages.serviceInfo(j.info.getService(), 0);
+        return si != null ? mPackages.process(si) : mPackages.mainProcess(j.packageName);
     }
 
     /**
@@ -614,7 +622,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         long now = SystemClock.elapsedRealtime();
         long next = Long.MAX_VALUE;
         List<Job> run = new ArrayList<>();
-        List<String> processes = new ArrayList<>();
+        List<ProcessKey> processes = new ArrayList<>();
         synchronized (this) {
             for (Job j : mJobs) {
                 if (j.running != null) {
@@ -626,8 +634,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 } else if (why.equals("latency")) {
                     next = Math.min(next, j.earliest);
                 } else if (why.equals("process")) {
-                    if (mStarting.add(j.packageName)) {
-                        processes.add(j.packageName);
+                    ProcessKey key = processOf(j);
+                    if (mStarting.add(key)) {
+                        processes.add(key);
                     }
                 } else {
                     if (j.deadline != Long.MAX_VALUE) {
@@ -643,23 +652,23 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         for (Job j : run) {
             start(j, now >= j.deadline);
         }
-        java.util.function.Predicate<String> starter = mProcessStarter;
-        for (String pkg : processes) {
+        java.util.function.Predicate<ProcessKey> starter = mProcessStarter;
+        for (ProcessKey key : processes) {
             if (starter == null) {
                 synchronized (this) {
-                    mStarting.remove(pkg);
+                    mStarting.remove(key);
                 }
                 continue;
             }
             // Off the job thread: the start waits for the process to attach;
             // the attach listener evaluates again.
             Thread t = new Thread(() -> {
-                boolean ok = starter.test(pkg);
+                boolean ok = starter.test(key);
                 synchronized (this) {
-                    mStarting.remove(pkg);
+                    mStarting.remove(key);
                 }
                 if (!ok) {
-                    Slog.w(TAG, "the process of " + pkg + " did not start for its jobs");
+                    Slog.w(TAG, "the process " + key + " did not start for its jobs");
                     // Tried again at the next look, not at once.
                     mHandler.postDelayed(this::evaluate, DEVICE_STATE_POLL_MS);
                 }
@@ -682,7 +691,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         final Running[] holder = new Running[1];
         try {
             AppServices.Binding b = mServices.bind(j.info.getService(), intent,
-                    binder -> mHandler.post(() -> started(holder[0], binder, deadlineExpired)));
+                    binder -> mHandler.post(() -> started(holder[0], binder, deadlineExpired)),
+                    // A moment later: sysd says why it ended beside that.
+                    () -> mHandler.postDelayed(() -> died(holder[0]), DIED_WAIT_MS));
             if (b == null) {
                 return;
             }
@@ -733,6 +744,21 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         } catch (RemoteException e) {
             finish(r, false);
         }
+    }
+
+    /**
+     * The process of {@code r} ended before the job did: it runs again after
+     * its back-off, as on Android (JobServiceContext.onServiceDisconnected),
+     * unless the app was stopped.
+     */
+    private void died(Running r) {
+        if (r == null || r.job.running != r) {
+            return;
+        }
+        boolean again = !mServices.wasStopped(r.binding.process);
+        Slog.i(TAG, "the process of job " + r.job.info.getId() + " of " + r.job.packageName
+                + " ended" + (again ? ": it is scheduled again" : ""));
+        finish(r, again);
     }
 
     private void stop(Running r, int reason) {
