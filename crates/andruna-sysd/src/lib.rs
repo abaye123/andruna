@@ -30,6 +30,7 @@ pub mod app_network;
 pub mod app_proxy;
 pub mod appcontainer;
 pub mod apps;
+pub mod backup;
 pub mod binder;
 pub mod broker;
 pub mod chooser;
@@ -949,6 +950,9 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     let layout_root = layout.root.clone();
     camera_source::clean(&layout.root.join("system"));
     let store = Arc::new(open_store(&layout, cfg.root.is_none())?);
+    // An app's data whose restore was cut off is whole again before an app
+    // can start (ADR 0263).
+    backup::settle_at_start(&layout);
     let packages = Box::new(apps::store::DatabaseStore::new(
         store.clone(),
         apps::store::RecordStore::new(layout.clone()),

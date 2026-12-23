@@ -139,6 +139,8 @@ pub struct Supervisor {
     /// The Android Keystore (ADR 0091), opened by [`Supervisor::keystore`]'s
     /// `start` at sysd start.
     keystore: Arc<crate::keystore::KeystoreService>,
+    /// Saving and restoring the apps' data (ADR 0263).
+    backups: Arc<crate::backup::Backups>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
     uri_handoff: Arc<crate::uri::UriHandoff>,
     /// The links Windows hands to apps (ADR 0199), set by sysd's start.
@@ -421,6 +423,7 @@ impl Supervisor {
             user_folders: std::sync::OnceLock::new(),
             alarms: std::sync::OnceLock::new(),
             app_installs: std::sync::OnceLock::new(),
+            backups: Default::default(),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
                 layout_root.clone(),
             )),
@@ -1757,6 +1760,30 @@ impl Supervisor {
     /// The Android Keystore service (ADR 0091).
     pub fn keystore(&self) -> &Arc<crate::keystore::KeystoreService> {
         &self.keystore
+    }
+
+    /// Saving and restoring the apps' data (ADR 0263).
+    pub fn backups(&self) -> &Arc<crate::backup::Backups> {
+        &self.backups
+    }
+
+    /// Waits until the start of an app that goes on now has ended. A start
+    /// after it sees what was claimed before this call.
+    pub fn finish_starts(&self) {
+        drop(self.starting.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// Refuses the start of an app whose data is being saved or restored
+    /// (ADR 0263).
+    fn refuse_during_backup(&self, package: &str) -> Result<(), Failure> {
+        if self.backups.is_working_on(package) {
+            info!("start_refused_backup", package = package);
+            return Err(Failure::new(
+                ErrorCode::Busy,
+                format!("the data of {package} is being saved or restored"),
+            ));
+        }
+        Ok(())
     }
 
     /// Sets up the links from Windows to apps (once, at sysd's start).
@@ -3437,12 +3464,18 @@ impl Supervisor {
         // An app that is being installed, updated or uninstalled starts when
         // that ended; other apps start meanwhile.
         let _starting = loop {
+            // At once, not after the hours a large backup can take.
+            self.refuse_during_backup(package)?;
             self.store.wait_settled(package);
             let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            self.refuse_during_backup(package)?;
             if !self.store.is_changing(package) {
                 break g;
             }
         };
+        // After a restore that was cut off and could not be ended at sysd's
+        // start, the app must not run with half of its data.
+        crate::backup::settle(&self.layout, package).map_err(|(c, m)| Failure::new(c, m))?;
         if let Some(h) = self.host(package) {
             // The user just closed its window: it gets a new one after that.
             self.wait_closed(package, h.pid, CLOSE_LIMIT);
