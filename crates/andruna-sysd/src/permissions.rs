@@ -33,6 +33,7 @@ use andruna_ipc::{
     WindowsLocation, choice, is_valid_package_name,
 };
 use andruna_pkg::permissions as rt;
+use andruna_pkg::permissions::Rule;
 
 use crate::apps::store::{PackageStore, RuntimeInfo};
 use crate::dialogs::{Dialogs, RequestError};
@@ -154,10 +155,18 @@ fn holds(info: &RuntimeInfo, name: &str) -> bool {
     if name == rt::USE_FULL_SCREEN_INTENT {
         return false;
     }
-    if group_of(info, name).is_none() || !info.asks_at_runtime {
-        return true;
+    match rule(info, name) {
+        Rule::Install => true,
+        Rule::UntilRefused => info.state.not_refused(name),
+        Rule::Ask => info.state.is_granted(name),
+        Rule::Never => false,
     }
-    info.state.is_granted(name)
+}
+
+/// How the package comes to hold `name` ([`rt::rule`]).
+fn rule(info: &RuntimeInfo, name: &str) -> Rule {
+    let declared = info.declared.iter().any(|d| d == name);
+    rt::rule(info.target_sdk, info.own, declared, name)
 }
 
 /// The group the user is asked about for the runtime permission `name`: its
@@ -240,7 +249,7 @@ pub fn request(
         let Some(group) = group_of(&info, name) else {
             continue;
         };
-        if info.state.is_fixed(name) || name == rt::BACKGROUND_LOCATION {
+        if info.state.is_fixed(name) || rule(&info, name) == Rule::Never {
             continue;
         }
         // Another permission of the group is granted for good: this one
@@ -388,7 +397,7 @@ pub fn rationale(store: &dyn PackageStore, package: &str) -> Vec<String> {
     }
     info.requested
         .iter()
-        .filter(|p| group_of(&info, p).is_some())
+        .filter(|p| matches!(rule(&info, p), Rule::Ask | Rule::UntilRefused))
         .filter(|p| !info.state.is_granted(p) && info.state.denials(p) == 1)
         .cloned()
         .collect()
@@ -409,13 +418,13 @@ pub fn allowed_ops(store: &dyn PackageStore, package: &str) -> Vec<String> {
 }
 
 /// The permissions of `group` that the user decides for the package:
-/// requested, not refused, and not background location, which Andruna does
-/// not offer. An app below API 23 holds its permissions from install; only
+/// requested, not refused, and not one it holds from install or never
+/// ([`rt::rule`]). An app below API 23 holds its permissions from install; only
 /// what it was asked about at its first use (see [`may_use`]) is here.
 fn members(info: &RuntimeInfo, group: &str) -> Vec<String> {
     let own: Vec<String> = rt::RUNTIME
         .iter()
-        .filter(|p| p.group == group && p.name != rt::BACKGROUND_LOCATION)
+        .filter(|p| p.group == group)
         .map(|p| p.name)
         .chain(
             info.declared
@@ -428,11 +437,14 @@ fn members(info: &RuntimeInfo, group: &str) -> Vec<String> {
         .map(str::to_string)
         .collect();
     let asked = |n: &String| info.state.is_granted(n) || info.state.denials(n) > 0;
-    if info.asks_at_runtime || own.iter().any(asked) {
-        own
-    } else {
-        Vec::new()
-    }
+    let first_use = !info.asks_at_runtime && own.iter().any(asked);
+    own.into_iter()
+        .filter(|n| match rule(info, n) {
+            Rule::Ask | Rule::UntilRefused => true,
+            Rule::Install => first_use,
+            Rule::Never => false,
+        })
+        .collect()
 }
 
 /// What the user decides for a package and what they decided: the groups
@@ -453,7 +465,11 @@ pub fn settings(info: &RuntimeInfo) -> Vec<PermissionSetting> {
         let in_list = |l: &[String]| names.iter().any(|n| l.contains(n));
         out.push(PermissionSetting {
             name: group.to_string(),
-            state: if in_list(&info.state.granted) {
+            state: if in_list(&info.state.granted)
+                || names
+                    .iter()
+                    .any(|n| rule(info, n) == Rule::UntilRefused && holds(info, n))
+            {
                 PermissionState::On
             } else if in_list(&info.state.once) {
                 PermissionState::Once
@@ -529,8 +545,10 @@ pub fn set(
                 out.changed |= !s.granted.contains(&n);
                 s.grant(&n, false);
             } else {
-                let had = s.is_granted(&n);
-                if had || s.denials(&n) == 0 {
+                // Nothing stays open of a notification: Android does not
+                // end the process for it either.
+                let had = s.is_granted(&n) && n != rt::POST_NOTIFICATIONS;
+                if s.is_granted(&n) || s.denials(&n) == 0 {
                     s.deny(&n);
                     out.changed = true;
                 }
@@ -624,6 +642,7 @@ mod tests {
                     declared: Vec::new(),
                     asks_at_runtime: asks,
                     target_sdk: if asks { 34 } else { 22 },
+                    own: false,
                     state: RuntimeState::default(),
                 }),
             }
@@ -844,6 +863,46 @@ mod tests {
         assert!(list(&s).is_empty());
         s.info.lock().unwrap().state.deny(MIC);
         assert_eq!(list(&s), [(MIC_GROUP.to_string(), off)]);
+    }
+
+    /// Notifications are on for an app from before Android 13 until the
+    /// user turns them off, which does not end it; a newer one asks. The
+    /// storage permissions of a newer one are refused without a question.
+    #[test]
+    fn notifications_and_files_follow_the_target() {
+        const APP: &str = "org.example.a";
+        const NOTIFY: &str = rt::POST_NOTIFICATIONS;
+        let page = |s: &Fake| -> Vec<(String, PermissionState)> {
+            settings(&s.runtime(APP).unwrap())
+                .into_iter()
+                .map(|p| (p.name, p.state))
+                .collect()
+        };
+        let group = |state| vec![(rt::NOTIFICATIONS_GROUP.to_string(), state)];
+        for target in [22, 32] {
+            let s = Fake::new(target >= 23, &[NET, NOTIFY]);
+            s.info.lock().unwrap().target_sdk = target;
+            let held = |s: &Fake| holds(&s.runtime(APP).unwrap(), NOTIFY);
+            assert!(held(&s), "{target}");
+            assert_eq!(page(&s), group(PermissionState::On));
+            let off = set(&s, APP, rt::NOTIFICATIONS_GROUP, false).unwrap();
+            assert!(off.changed && !off.ends_process && !held(&s));
+            assert_eq!(page(&s), group(PermissionState::Off));
+            assert!(
+                set(&s, APP, rt::NOTIFICATIONS_GROUP, true).unwrap().changed && held(&s),
+                "{target}"
+            );
+        }
+        let s = Fake::new(true, &[NOTIFY, rt::READ_EXTERNAL_STORAGE]);
+        assert_eq!(page(&s), group(PermissionState::Off));
+        let asked = [NOTIFY.to_string(), rt::READ_EXTERNAL_STORAGE.to_string()];
+        let d = dialogs();
+        let (n, t) = manager_for(&d, choice::ALLOW, rt::NOTIFICATIONS_GROUP, false);
+        let r = request(&s, &d, APP, &asked, &no_note, Duration::from_secs(5));
+        t.join().unwrap();
+        assert_eq!((r.results, *n.lock().unwrap()), (vec![true, false], 1));
+        let off = set(&s, APP, rt::NOTIFICATIONS_GROUP, false).unwrap();
+        assert!(off.changed && !off.ends_process);
     }
 
     const ALL_FILES: &str = rt::MANAGE_EXTERNAL_STORAGE;

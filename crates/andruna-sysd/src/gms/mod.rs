@@ -76,7 +76,7 @@ impl Authenticator {
 }
 
 /// What sysd knows of an installed package.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Identity {
     /// The Android uid sysd gave it.
     pub uid: Option<u32>,
@@ -132,6 +132,10 @@ struct State {
     message: String,
 }
 
+/// Lets the user choose one of the accounts with these names for a
+/// package: its index. Without names it says why there is none.
+pub type AccountChooser = Box<dyn Fn(&str, &[String]) -> Option<usize> + Send + Sync>;
+
 type Listener = Box<dyn Fn(bool) + Send + Sync>;
 type Sink = Box<dyn Fn() + Send + Sync>;
 
@@ -146,6 +150,7 @@ pub struct GoogleServices {
     driver: Mutex<Option<Arc<dyn SignInDriver>>>,
     microg_listener: Mutex<Option<Listener>>,
     accounts_changed: Mutex<Option<Sink>>,
+    chooser: std::sync::OnceLock<AccountChooser>,
 }
 
 /// The time as microG keeps a token's end: seconds since 1970.
@@ -196,6 +201,7 @@ impl GoogleServices {
             driver: Mutex::new(None),
             microg_listener: Mutex::new(None),
             accounts_changed: Mutex::new(None),
+            chooser: std::sync::OnceLock::new(),
         })
     }
 
@@ -221,6 +227,88 @@ impl GoogleServices {
             .accounts_changed
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// What asks the user which account an app gets; kept from the first
+    /// call.
+    pub fn set_chooser(&self, f: AccountChooser) {
+        let _ = self.chooser.set(f);
+    }
+
+    /// [`store::AccountStore::forget_package`].
+    pub fn forget_package(&self, package: &str) -> std::io::Result<()> {
+        self.store.forget_package(package)
+    }
+
+    /// The user chooses an account for `package` among those `fits`
+    /// allows; with none signed in, after Google's sign-in.
+    fn choose_account(
+        &self,
+        package: &str,
+        wants_google: bool,
+        fits: impl Fn(&Account) -> bool,
+    ) -> Result<Option<Account>, Reply> {
+        let Some(chooser) = self.chooser.get().filter(|_| wants_google) else {
+            return Ok(None);
+        };
+        if self.tier() != tiers::MICROG {
+            // The user has no Google services: no app gets their account.
+            info!("account_not_offered", package = package, reason = "tier");
+            return Ok(None);
+        }
+        let asker = (self.hooks.identity)(package);
+        let mut waited = false;
+        let chosen = loop {
+            let mut offered = self.store.accounts();
+            offered.retain(|a| a.account_type == GOOGLE_ACCOUNT_TYPE && fits(a));
+            if !offered.is_empty() {
+                let names: Vec<String> = offered.iter().map(|a| a.name.clone()).collect();
+                break chooser(package, &names).and_then(|i| offered.into_iter().nth(i));
+            }
+            if self.has_account() {
+                // One account at a time, and the app wants another one.
+                chooser(package, &[]);
+                break None;
+            }
+            if waited || !self.can_sign_in() {
+                break None;
+            }
+            let (outcome, own) = self.sign_in_until_ended();
+            if outcome != SignInOutcome::SignedIn {
+                break None;
+            }
+            if own {
+                break self.google_account().filter(&fits);
+            }
+            // The user signed in for something else: they are asked
+            // whether this app gets the account.
+            waited = true;
+        };
+        info!(
+            "account_choice",
+            package = package,
+            chosen = chosen.is_some()
+        );
+        let Some(account) = chosen else {
+            return Ok(None);
+        };
+        // The user may have signed out meanwhile, or uninstalled the app: the
+        // package is gone before what is kept for it is forgotten, so one
+        // still there is forgotten later.
+        let kept = self
+            .store
+            .with(|a| match a.get_mut(&account) {
+                Some(e) if asker.is_some() && (self.hooks.identity)(package) == asker => {
+                    let new = !e.visible_to(package);
+                    if new {
+                        e.show_to(package);
+                    }
+                    (true, new)
+                }
+                _ => (false, false),
+            })
+            .map_err(io_error)?;
+        Ok(kept.then_some(account))
     }
 
     /// The tier kept on disk: the user's choice, else microG.
@@ -345,23 +433,25 @@ impl GoogleServices {
     /// Opens Google's sign-in page. Answers at once: running, or why it
     /// cannot (signed in already, no microG, no sign-in page).
     pub fn begin_sign_in(&self) -> GoogleAccountState {
+        self.open_sign_in().0
+    }
+
+    /// [`Self::begin_sign_in`], and whether this call opened the page.
+    fn open_sign_in(&self) -> (GoogleAccountState, bool) {
         if self.google_account().is_some() {
             self.update(|s| {
                 s.outcome = SignInOutcome::Failed;
                 s.message = "a Google account is signed in; sign out first".into();
             });
-            return self.state();
+            return (self.state(), false);
         }
-        {
-            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.sign_in == SignInState::Running {
-                drop(s);
-                return self.state();
-            }
+        let running = |s: &SignInState| *s == SignInState::Running;
+        if running(&self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in) {
+            return (self.state(), false);
         }
         if (self.hooks.identity)(&self.authenticator.package).is_none() {
             self.end_sign_in(SignInOutcome::Unavailable, "microG is not installed".into());
-            return self.state();
+            return (self.state(), false);
         }
         let driver = self
             .driver
@@ -373,20 +463,28 @@ impl GoogleServices {
                 SignInOutcome::Unavailable,
                 "this sysd cannot show the sign-in page".into(),
             );
-            return self.state();
+            return (self.state(), false);
         };
         // microG is enabled for the sign-in (the listener hears it) before
         // its sign-in screen starts.
+        let mut own = false;
         self.update(|s| {
-            s.sign_in = SignInState::Running;
-            s.message.clear();
+            // Two callers at once: one of them opens the page.
+            own = !running(&s.sign_in);
+            if own {
+                s.sign_in = SignInState::Running;
+                s.message.clear();
+            }
         });
+        if !own {
+            return (self.state(), false);
+        }
         info!("google_sign_in_started");
         if let Err(e) = driver.start() {
             warn!("google_sign_in_failed", reason = e);
             self.end_sign_in(SignInOutcome::Failed, e);
         }
-        self.state()
+        (self.state(), true)
     }
 
     /// Whether [`Self::begin_sign_in`] has a page to open.
@@ -406,11 +504,16 @@ impl GoogleServices {
     /// [`Self::begin_sign_in`], or the sign-in that runs already, until it
     /// ended (for an app that opened Android's "add an account" page).
     pub fn sign_in_and_wait(&self) -> SignInOutcome {
-        let mut s = self.begin_sign_in();
+        self.sign_in_until_ended().0
+    }
+
+    /// [`Self::sign_in_and_wait`], and whether this call opened the page.
+    fn sign_in_until_ended(&self) -> (SignInOutcome, bool) {
+        let (mut s, own) = self.open_sign_in();
         while s.sign_in == SignInState::Running {
             s = self.wait(s.seq, Duration::from_secs(60));
         }
-        s.outcome
+        (s.outcome, own)
     }
 
     /// Closes a running sign-in: it ends as cancelled.
@@ -566,9 +669,35 @@ impl GoogleServices {
         };
         match req {
             account::Request::List => {
-                let mut v = self.store.accounts();
-                v.retain(google);
+                // Without granted visibility an app sees no account
+                // (Android 8 and later): the user chose it for the app.
+                // Without Google services the device has none.
+                let off = role == Role::App && self.tier() != tiers::MICROG;
+                let v = self.store.read(|a| {
+                    a.iter()
+                        .filter(|(k, e)| {
+                            google(k)
+                                && !off
+                                && (role != Role::App || e.visible_to(&caller.package))
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                });
                 answer(account::Response::Accounts(v))
+            }
+            account::Request::Choose { accounts, types } => {
+                if role == Role::System {
+                    return error(ErrorCode::Denied, "an account is chosen for an app");
+                }
+                let wants_google = types
+                    .as_ref()
+                    .is_none_or(|t| t.iter().any(|t| t == GOOGLE_ACCOUNT_TYPE))
+                    && accounts.as_ref().is_none_or(|a| a.iter().any(google));
+                let fits = |a: &Account| accounts.as_ref().is_none_or(|v| v.contains(a));
+                match self.choose_account(&caller.package, wants_google, fits) {
+                    Ok(a) => answer(account::Response::Accounts(a.into_iter().collect())),
+                    Err(r) => r,
+                }
             }
             account::Request::Add {
                 account,
@@ -699,6 +828,9 @@ impl GoogleServices {
                         "an app reads only the tokens issued for it",
                     );
                 }
+                if token_type == store::VISIBLE {
+                    return answer(account::Response::Value(None));
+                }
                 let now = now_s();
                 let key = (package, token_type);
                 let kept = self.store.read(|a| {
@@ -741,6 +873,9 @@ impl GoogleServices {
                 if !andruna_ipc::is_valid_package_name(&package) {
                     return error(ErrorCode::Invalid, "not a package name");
                 }
+                if token_type == store::VISIBLE {
+                    return error(ErrorCode::Invalid, "not a token type");
+                }
                 match self.store.with(|a| match a.get_mut(&account) {
                     None => (false, false),
                     Some(e) => {
@@ -777,8 +912,9 @@ impl GoogleServices {
                             continue;
                         }
                         let before = e.tokens.len();
-                        e.tokens
-                            .retain(|(pkg, _), t| t != &token || (!auth && pkg != &own));
+                        e.tokens.retain(|(pkg, ty), t| {
+                            t != &token || (!auth && pkg != &own) || ty == store::VISIBLE
+                        });
                         n += before - e.tokens.len();
                     }
                     ((), n > 0)

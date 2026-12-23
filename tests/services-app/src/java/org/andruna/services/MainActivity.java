@@ -1,5 +1,6 @@
 package org.andruna.services;
 
+import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AppOpsManager;
@@ -461,6 +462,8 @@ public class MainActivity extends Activity {
             report("uri_market resolve=" + resolved(market) + " start=" + start(market));
             Intent sendto = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:a@example.org"))
                     .putExtra(Intent.EXTRA_SUBJECT, "Hi there");
+            Intent picture = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            report("image_capture resolve=" + resolved(picture) + " start=" + start(picture));
             report("uri_mailto resolve=" + resolved(sendto) + " start=" + start(sendto));
             // Windows Settings' page for the same settings (ADR 0186).
             Intent settings = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
@@ -496,6 +499,14 @@ public class MainActivity extends Activity {
             Intent none = new Intent(Intent.ACTION_VIEW, Uri.parse("andruna-no-handler:x"));
             report("uri_none resolve=" + resolved(none) + " query="
                     + pm.queryIntentActivities(none, 0).size() + " start=" + start(none));
+            // sysd opens at most five in ten seconds for an app.
+            android.os.SystemClock.sleep(10_500);
+            Intent event = new Intent(Intent.ACTION_INSERT,
+                    android.provider.CalendarContract.Events.CONTENT_URI)
+                    .putExtra("title", "פגישה")
+                    .putExtra("beginTime", 1798102800000L)
+                    .putExtra("endTime", 1798106400000L);
+            report("uri_event resolve=" + resolved(event) + " start=" + start(event));
         } catch (Throwable t) {
             report("uri_view threw " + t.getClass().getName() + ": " + t.getMessage());
         }
@@ -610,6 +621,20 @@ public class MainActivity extends Activity {
 
     static final int ALL_FILES_REQUEST = 7;
     static final int ADD_ACCOUNT_REQUEST = 8;
+    static final int CHOOSE_ACCOUNT_REQUEST = 9;
+    int mAccountsClosed;
+
+    private int accounts() {
+        return AccountManager.get(this).getAccountsByType("com.google").length;
+    }
+
+    private void chooseAccount() {
+        Intent choose = AccountManager.newChooseAccountIntent(null, null,
+                new String[] {"com.google"}, null, null, null, null);
+        report("choose_account resolve=" + resolved(choose) + " sees=" + accounts());
+        startActivityForResult(choose, CHOOSE_ACCOUNT_REQUEST);
+    }
+
     boolean mAwaitingResume;
     boolean mResultSeen;
     long mAccountAsked;
@@ -619,6 +644,21 @@ public class MainActivity extends Activity {
         if (requestCode == ADD_ACCOUNT_REQUEST) {
             report("add_account_result code=" + resultCode + " waited="
                     + (android.os.SystemClock.uptimeMillis() - mAccountAsked >= 1000));
+            // The app sees the account once the user chose it (ADR 0238).
+            // The first question is closed without a choice.
+            chooseAccount();
+            return;
+        }
+        if (requestCode == CHOOSE_ACCOUNT_REQUEST) {
+            report("choose_account code=" + resultCode + " name="
+                    + (data != null ? data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) : null)
+                    + " type="
+                    + (data != null ? data.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE) : null)
+                    + " sees=" + accounts());
+            if (resultCode == RESULT_CANCELED && ++mAccountsClosed < 2) {
+                chooseAccount();
+                return;
+            }
             report("done");
             finish();
             return;

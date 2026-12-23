@@ -59,6 +59,7 @@ pub mod status {
     pub const UPDATE_INCOMPATIBLE: i32 = -7;
     pub const OLDER_SDK: i32 = -12;
     pub const VERSION_DOWNGRADE: i32 = -25;
+    pub const PERMISSION_MODEL_DOWNGRADE: i32 = -26;
     pub const MISSING_SPLIT: i32 = -28;
     pub const NO_CERTIFICATES: i32 = -103;
     pub const INTERNAL_ERROR: i32 = -110;
@@ -125,6 +126,7 @@ pub fn legacy_status(code: ErrorCode) -> i32 {
         ErrorCode::SdkTooNew => OLDER_SDK,
         ErrorCode::IncompatibleAbi => NO_MATCHING_ABIS,
         ErrorCode::Downgrade => VERSION_DOWNGRADE,
+        ErrorCode::PermissionDowngrade => PERMISSION_MODEL_DOWNGRADE,
         ErrorCode::DuplicatePermission => DUPLICATE_PERMISSION,
         ErrorCode::Cancelled => ABORTED,
         _ => INTERNAL_ERROR,

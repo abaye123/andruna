@@ -65,8 +65,9 @@ pub struct Geometry {
     /// The client area, screen coordinates.
     pub client: Rect,
     pub dpi: u32,
-    /// Where Windows' caption buttons start, relative to the client area.
-    pub buttons_left: Option<i32>,
+    /// Where Windows' caption buttons start and end, relative to the client
+    /// area.
+    pub buttons: Option<(i32, i32)>,
     /// The bottom of the caption buttons, relative to the client area
     /// (the title bar's height).
     pub caption_px: Option<i32>,
@@ -86,12 +87,16 @@ pub fn place(g: &Geometry, look: &Look) -> Option<Rect> {
         .caption_px
         .filter(|c| *c > 0)
         .unwrap_or_else(|| dip_to_px(DEFAULT_CAPTION_DIP, g.dpi));
-    let buttons_left = g.buttons_left.unwrap_or(size.width);
+    let buttons = g.buttons.unwrap_or(if look.rtl {
+        (0, 0)
+    } else {
+        (size.width, size.width)
+    });
     chrome::layout(
         size,
         g.dpi,
         caption,
-        buttons_left,
+        buttons,
         look.bottom_bar,
         look.rtl,
         true,
@@ -286,7 +291,7 @@ mod tests {
         Geometry {
             client,
             dpi: 96,
-            buttons_left: Some(client.width() - 138),
+            buttons: Some((client.width() - 138, client.width())),
             caption_px: Some(32),
             shown: true,
         }
@@ -326,7 +331,7 @@ mod tests {
         let r = place(&g, &look).unwrap();
         assert_eq!(r.top, CLIENT.top);
         assert_eq!(r.bottom, CLIENT.top + 32);
-        assert_eq!(r.right, CLIENT.left + g.buttons_left.unwrap());
+        assert_eq!(r.right, CLIENT.left + g.buttons.unwrap().0);
     }
 
     #[test]
@@ -350,7 +355,7 @@ mod tests {
     fn a_default_title_bar_when_windows_reports_none() {
         let mut g = window(CLIENT);
         g.caption_px = None;
-        g.buttons_left = None;
+        g.buttons = None;
         let look = Look {
             bottom_bar: false,
             ..Look::default()

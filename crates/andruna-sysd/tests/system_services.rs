@@ -32,6 +32,7 @@ use andruna_sysd::{Activity, Layout, Supervisor};
 
 mod common;
 
+const ACCOUNT: &str = "user@example.org";
 const PACKAGE: &str = "org.andruna.services";
 const ALL_FILES: &str = "android.permission.MANAGE_EXTERNAL_STORAGE";
 
@@ -138,6 +139,17 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
             )
             .expect("andruna_inputd starts")
         });
+    // The user's Google account, made up: apps see it once it was chosen.
+    andruna_sysd::gms::store::AccountStore::new(&root.join("system"))
+        .with(|a| {
+            a.clear();
+            a.insert(
+                andruna_ipc::account::Account::new(ACCOUNT, "com.google"),
+                Default::default(),
+            );
+            ((), true)
+        })
+        .expect("the account is kept");
     let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
     let supervisor = Arc::new(
         Supervisor::with(
@@ -196,11 +208,25 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
     let end = Instant::now() + Duration::from_secs(180);
     let me = std::process::id();
     let mut dialogs = 0;
+    let mut account_dialogs = 0;
     let r = loop {
         // The all files access dialog, answered as the manager would.
         let (_, claimed) = supervisor.dialogs().wait(me, Duration::from_millis(50));
         if let Some(c) = claimed {
             assert_eq!(c.package, PACKAGE);
+            if let DialogBody::Accounts(a) = &c.body {
+                assert_eq!(a.names, [ACCOUNT]);
+                // Closed the first time, chosen the second.
+                let answer = if account_dialogs == 0 {
+                    choice::DISMISSED
+                } else {
+                    choice::account(0)
+                };
+                account_dialogs += 1;
+                supervisor.dialogs().shown(me, c.id).unwrap();
+                supervisor.dialogs().finish(me, c.id, answer).unwrap();
+                continue;
+            }
             let DialogBody::Permission(p) = &c.body else {
                 panic!("not a permission dialog: {:?}", c.body);
             };
@@ -224,6 +250,19 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
     for l in &r {
         println!("  {l}");
     }
+    let accounts: Vec<_> = r
+        .iter()
+        .filter(|l| l.starts_with("choose_account "))
+        .collect();
+    assert_eq!(
+        accounts,
+        [
+            "choose_account resolve=android sees=0",
+            "choose_account code=0 name=null type=null sees=0",
+            "choose_account resolve=android sees=0",
+            &format!("choose_account code=-1 name={ACCOUNT} type=com.google sees=1"),
+        ]
+    );
     uri_handoff(&r, &opened);
     assert_eq!(
         *told.lock().unwrap(),
@@ -304,7 +343,9 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
     const ANF: &str = "android.content.ActivityNotFoundException";
     let https = andruna_sysd::uri::windows_handler("https").is_some();
     let mailto = andruna_sysd::uri::windows_handler("mailto").is_some();
+    let calendar = andruna_sysd::uri::windows_handler(".ics").is_some();
     let seen = |has: bool| if has { (HANDLER, "ok") } else { ("null", ANF) };
+    let (event_resolve, event_start) = seen(calendar);
     let (web_resolve, web_start) = seen(https);
     let (mail_resolve, mail_start) = seen(mailto);
     for want in [
@@ -315,6 +356,8 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
         format!("uri_custom_tabs services=0 bound=false start={web_start}"),
         format!("uri_market resolve={web_resolve} start={web_start}"),
         format!("uri_mailto resolve={mail_resolve} start={mail_start}"),
+        // An event for Windows' calendar.
+        format!("uri_event resolve={event_resolve} start={event_start}"),
         // Windows Settings' page (ADR 0186), and what has none.
         format!("uri_settings resolve={HANDLER} start=ok"),
         format!("uri_settings_none resolve=null start={ANF}"),
@@ -354,10 +397,26 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
     // sysd opens on a thread of its own: wait for it.
     let end = Instant::now() + Duration::from_secs(10);
     loop {
-        let mut got = opened.lock().unwrap().clone();
+        let (events, mut got): (Vec<String>, Vec<String>) = opened
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .partition(|u| u.ends_with(".ics"));
         got.sort();
-        if got == expected || Instant::now() > end {
+        if (got == expected && events.len() == usize::from(calendar)) || Instant::now() > end {
             assert_eq!(got, expected, "the URIs sysd would have opened");
+            assert_eq!(events.len(), usize::from(calendar), "{events:?}");
+            for file in events {
+                let text = std::fs::read_to_string(file).expect("the event's file");
+                for line in [
+                    "DTSTART:20261224T090000Z\r\n",
+                    "DTEND:20261224T100000Z\r\n",
+                    "SUMMARY:\u{5e4}\u{5d2}\u{5d9}\u{5e9}\u{5d4}\r\n",
+                ] {
+                    assert!(text.contains(line), "{line:?} missing in {text}");
+                }
+            }
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -557,8 +616,20 @@ fn with_inputd(r: &[String]) {
         .unwrap_or_else(|| panic!("no camera line in {r:?}"));
     if andruna_media::camera::panels().is_empty() {
         assert_eq!(cameras, 0, "{r:?}");
+        assert!(
+            r.iter().any(|l| l
+                == "image_capture resolve=null start=android.content.ActivityNotFoundException"),
+            "{r:?}"
+        );
     } else {
         assert!(cameras >= 2, "{r:?}");
+        // The camera app, which refuses an app that declares the camera
+        // permission and does not have it.
+        assert!(
+            r.iter()
+                .any(|l| l == "image_capture resolve=android start=java.lang.SecurityException"),
+            "{r:?}"
+        );
     }
     // The system server calls apps make that used to take the unsupported
     // path (java/services, ADR 0142).

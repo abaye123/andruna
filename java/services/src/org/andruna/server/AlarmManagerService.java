@@ -114,7 +114,7 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         mPackages = packages;
         mSenders = senders;
         mStore = store;
-        senders.setChangeListener(this::senderChanged);
+        senders.addChangeListener(this::senderChanged);
         mCoverage = new Coverage(NAME, getClass(), IAlarmManager.Stub.class);
     }
 
@@ -346,7 +346,7 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         List<AlarmStore.Record> out = new ArrayList<>();
         for (AlarmQueue.Alarm<IBinder> a : mQueue.all()) {
             IIntentSender token = ((Payload) a.payload).operation;
-            AlarmStore.Sent operation = sent(token);
+            KeptIntent operation = sent(token);
             if (operation == null) {
                 continue;
             }
@@ -361,25 +361,14 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
     }
 
     /** What {@code token} sends, or null when it is cancelled or cannot be kept. */
-    private static AlarmStore.Sent sent(IIntentSender token) {
-        IntentSenders.Sender s = token != null ? IntentSenders.of(token) : null;
-        if (s == null || s.canceled()) {
-            return null;
+    private static KeptIntent sent(IIntentSender token) {
+        KeptIntent k = IntentSenders.keep(token);
+        IntentSenders.Sender s = IntentSenders.of(token);
+        if (k == null && s != null && !s.canceled()) {
+            Slog.w(TAG, "an alarm of " + s.packageName + " is not kept when Andruna stops: its"
+                    + " intent cannot be written");
         }
-        Parcel p = Parcel.obtain();
-        try {
-            p.writeTypedArray(s.intents(), 0);
-            AlarmStore.Sent r = new AlarmStore.Sent(s.packageName, s.uid, s.type,
-                    s.requestCode, s.flags, p.marshall());
-            return AlarmStore.fits(r) ? r : null;
-        } catch (RuntimeException e) {
-            // Parcel.marshall refuses Binders and file descriptors.
-            Slog.w(TAG, "an alarm of " + s.packageName + " is not kept when Andruna stops: "
-                    + e.getMessage());
-            return null;
-        } finally {
-            p.recycle();
-        }
+        return k;
     }
 
     /** Whether the package is still the one with {@code uid}; with {@link #mForgotten} held. */
@@ -391,25 +380,8 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
      * The pending intent {@code r} of a kept alarm, as the apps get it
      * again: its creator's, whoever set the alarm. Null when that is gone.
      */
-    private IntentSenders.Sender sender(AlarmStore.Sent r) {
-        if (!still(r.packageName, r.uid)) {
-            return null;
-        }
-        Parcel p = Parcel.obtain();
-        try {
-            p.unmarshall(r.intents, 0, r.intents.length);
-            p.setDataPosition(0);
-            Intent[] intents = p.createTypedArray(Intent.CREATOR);
-            // What the flags asked of an existing one is done.
-            int flags = r.flags & ~(PendingIntent.FLAG_NO_CREATE
-                    | PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_UPDATE_CURRENT);
-            return mSenders.get(r.type, r.packageName, r.uid, r.requestCode, intents, flags);
-        } catch (RuntimeException e) {
-            Slog.w(TAG, "a kept alarm of " + r.packageName + " is unreadable", e);
-            return null;
-        } finally {
-            p.recycle();
-        }
+    private IntentSenders.Sender sender(KeptIntent r) {
+        return still(r.packageName, r.uid) ? mSenders.restore(r) : null;
     }
 
     /** Puts the kept alarms of packages still installed with the same uid into the queue. */

@@ -26,6 +26,7 @@ mod common;
 use common::app_world::{World, png_pixel};
 
 const PACKAGE: &str = "org.andruna.notify";
+const NOTIFICATIONS: &str = "android.permission-group.NOTIFICATIONS";
 
 /// The file of the system server's notification service.
 fn state_file(dir: &Path) -> Option<PathBuf> {
@@ -75,7 +76,10 @@ fn app_notifications_are_published_and_outlive_the_system_server() {
     let Some(world) = World::new("notify") else {
         return;
     };
-    assert_eq!(world.install("notification-app/notify.apk"), PACKAGE);
+    assert_eq!(
+        world.install_notifying("notification-app/notify.apk"),
+        PACKAGE
+    );
 
     let supervisor = world.supervisor();
     let t = Instant::now();
@@ -219,6 +223,39 @@ fn app_notifications_are_published_and_outlive_the_system_server() {
         assert!(Instant::now() < end, "left beside the file: {:?}", left());
         std::thread::sleep(Duration::from_millis(50));
     }
+
+    // The user turns the app's notifications off: those Windows still shows
+    // from the first run go.
+    supervisor
+        .set_permission(PACKAGE, NOTIFICATIONS, false)
+        .unwrap();
+    let mut removed = Vec::new();
+    events_until(supervisor.events(), |e| {
+        if let EventKind::NotificationRemoved { package, id, .. } = e
+            && package == PACKAGE
+            && *id != 42
+        {
+            removed.push(*id);
+        }
+        removed.len() == 2
+    });
+    removed.sort();
+    assert_eq!(removed, [2, 3]);
+    // What it posts now is not shown, but the controls of what it plays are.
+    let before = world.reports(PACKAGE, "notify").len();
+    if supervisor.host_pid(PACKAGE).is_some() {
+        supervisor.stop(PACKAGE).expect("stop");
+    }
+    supervisor.start(PACKAGE).expect("start with them off");
+    events_until(supervisor.events(), |e| {
+        if let EventKind::NotificationPosted(n) = e {
+            assert_eq!((n.id, n.title.as_str()), (9, "Playing"));
+            return true;
+        }
+        false
+    });
+    let off = world.wait_ready(PACKAGE, "notify", before);
+    assert!(off.contains(&"off: active 1".to_string()), "{off:?}");
 
     supervisor.shutdown();
     let root = world.root.clone();

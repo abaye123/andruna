@@ -13,6 +13,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Process;
 import android.os.SystemClock;
+import android.provider.CalendarContract;
 import android.provider.Settings;
 import android.util.Slog;
 
@@ -73,13 +74,17 @@ final class UriHandoff {
 
     /** Schemes Android resolves itself: never asked of Windows. */
     private static final Set<String> ANDROID_SCHEMES = Set.of("content", "file",
-            "android.resource", "android-app", "intent", "package", "android.settings");
+            "android.resource", "android-app", "intent", "package", "android.settings",
+            "android.event");
 
     /** The actions of android.provider.Settings, and their scheme towards sysd. */
     private static final String SETTINGS_ACTION = "android.settings.";
     private static final String SETTINGS_SCHEME = "android.settings:";
     /** Andruna's Google sign-in, for "add an account" (ADR 0202). */
     private static final String ADD_ACCOUNT = settings(Settings.ACTION_ADD_ACCOUNT);
+
+    /** Windows' speech settings, by the name of Android's page (ADR 0239). */
+    private static final String SPEECH = settings(SETTINGS_ACTION + "TTS_SETTINGS");
 
     private static final Map<String, Object[]> sHandlers = new HashMap<>();
 
@@ -103,7 +108,8 @@ final class UriHandoff {
         if (cn != null && !cn.equals(component())) {
             return null;
         }
-        if (intent.getPackage() != null && !PACKAGE.equals(intent.getPackage())) {
+        boolean speech = SpeechPackage.opensSettings(intent);
+        if (intent.getPackage() != null && !PACKAGE.equals(intent.getPackage()) && !speech) {
             return null;
         }
         Set<String> categories = intent.getCategories();
@@ -114,10 +120,17 @@ final class UriHandoff {
                 }
             }
         }
+        if (speech) {
+            // Windows installs its voices on its speech settings (ADR 0239).
+            return SPEECH;
+        }
         if (intent.getAction().startsWith(SETTINGS_ACTION)) {
             // Data (the package of some pages) has no place in Windows' pages.
             return Settings.ACTION_ADD_ACCOUNT.equals(intent.getAction()) && !allowsGoogle(intent)
                     ? null : settings(intent.getAction());
+        }
+        if (insertsEvent(intent)) {
+            return event(intent);
         }
         Uri data = intent.getData();
         String scheme = data != null && data.getScheme() != null
@@ -168,6 +181,30 @@ final class UriHandoff {
         String[] types = intent.getStringArrayExtra(Settings.EXTRA_ACCOUNT_TYPES);
         return types == null || types.length == 0
                 || java.util.Arrays.asList(types).contains(AccountManagerService.GOOGLE);
+    }
+
+    /** Whether {@code intent} asks the calendar to add an event. */
+    private static boolean insertsEvent(Intent intent) {
+        if (!Intent.ACTION_INSERT.equals(intent.getAction())
+                && !Intent.ACTION_EDIT.equals(intent.getAction())) {
+            return false;
+        }
+        Uri data = intent.getData();
+        // With an id it is an event of a calendar there is not.
+        return data != null ? CalendarContract.Events.CONTENT_URI.equals(data)
+                : "vnd.android.cursor.item/event".equals(intent.getType())
+                        || "vnd.android.cursor.dir/event".equals(intent.getType());
+    }
+
+    private static String event(Intent i) {
+        return CalendarEvents.uri(i.getStringExtra(CalendarContract.Events.TITLE),
+                i.getStringExtra(CalendarContract.Events.EVENT_LOCATION),
+                i.getStringExtra(CalendarContract.Events.DESCRIPTION),
+                i.getStringExtra(CalendarContract.Events.RRULE),
+                i.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1),
+                i.getLongExtra(CalendarContract.EXTRA_EVENT_END_TIME, -1),
+                i.getBooleanExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, false),
+                System.currentTimeMillis(), java.time.ZoneId.systemDefault(), MAX_URI);
     }
 
     /** The URI sysd knows a settings action by; null for a malformed one. */
@@ -473,6 +510,13 @@ final class UriHandoff {
                 // only what has both schemes and no authority (ADR 0199).
                 f.addDataScheme("http");
                 f.addDataScheme("https");
+            } else if (uri != null && uri.startsWith(CalendarEvents.SCHEME)) {
+                try {
+                    f.addDataType("vnd.android.cursor.dir/event");
+                    f.addDataType("vnd.android.cursor.item/event");
+                } catch (IntentFilter.MalformedMimeTypeException e) {
+                    throw new AssertionError(e);
+                }
             } else if (uri != null && !uri.startsWith(SETTINGS_SCHEME)) {
                 f.addDataScheme(Uri.parse(uri).getScheme());
             }

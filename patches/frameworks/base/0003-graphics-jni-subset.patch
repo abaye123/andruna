@@ -2,7 +2,7 @@ Graphics JNI: the registered subset Andruna builds, without media, perfetto and 
 
 Under ANDRUNA, libhwui's android.graphics natives leave out what needs
 libraries Andruna does not build: Movie (libgif), YuvImage (libultrahdr's
-JPEG encoder) and the PDF classes (pdfium) are not registered, so their
+JPEG encoder) and PdfEditor (pdfium) are not registered, so their
 native methods throw UnsatisfiedLinkError; zygote_preload_graphics does not
 preload a Vulkan driver (HWUI renders with SkiaGL only, patch 0002);
 HardwareRenderer.createHardwareBitmapFromRenderNode answers null (its
@@ -46,20 +46,18 @@ SurfaceControl's natives, is not looked up as a requirement.
  
  namespace android {
  
-@@ -70,8 +76,12 @@
+@@ -70,8 +76,10 @@
  extern int register_android_graphics_drawable_VectorDrawable(JNIEnv* env);
  extern int register_android_graphics_fonts_Font(JNIEnv* env);
  extern int register_android_graphics_fonts_FontFamily(JNIEnv* env);
-+#if !defined(ANDRUNA)
  extern int register_android_graphics_pdf_PdfDocument(JNIEnv* env);
-+#endif
 +#if !defined(ANDRUNA)
  extern int register_android_graphics_pdf_PdfEditor(JNIEnv* env);
 +#endif
  extern int register_android_graphics_text_MeasuredText(JNIEnv* env);
  extern int register_android_graphics_text_LineBreaker(JNIEnv *env);
  extern int register_android_graphics_text_TextShaper(JNIEnv *env);
-@@ -123,7 +133,9 @@
+@@ -123,7 +131,9 @@
              REG_JNI(register_android_graphics_Interpolator),
              REG_JNI(register_android_graphics_MaskFilter),
              REG_JNI(register_android_graphics_Matrix),
@@ -69,7 +67,7 @@ SurfaceControl's natives, is not looked up as a requirement.
              REG_JNI(register_android_graphics_NinePatch),
              REG_JNI(register_android_graphics_Paint),
              REG_JNI(register_android_graphics_Path),
-@@ -136,15 +148,21 @@
+@@ -136,15 +146,19 @@
              REG_JNI(register_android_graphics_RenderEffect),
              REG_JNI(register_android_graphics_TextureLayer),
              REG_JNI(register_android_graphics_Typeface),
@@ -82,16 +80,14 @@ SurfaceControl's natives, is not looked up as a requirement.
              REG_JNI(register_android_graphics_drawable_VectorDrawable),
              REG_JNI(register_android_graphics_fonts_Font),
              REG_JNI(register_android_graphics_fonts_FontFamily),
-+#if !defined(ANDRUNA)
              REG_JNI(register_android_graphics_pdf_PdfDocument),
-+#endif
 +#if !defined(ANDRUNA)
              REG_JNI(register_android_graphics_pdf_PdfEditor),
 +#endif
              REG_JNI(register_android_graphics_text_MeasuredText),
              REG_JNI(register_android_graphics_text_LineBreaker),
              REG_JNI(register_android_graphics_text_TextShaper),
-@@ -191,9 +209,11 @@
+@@ -191,9 +205,11 @@
          // Preload GL driver if HWUI renders with GL backend.
          eglGetDisplay(EGL_DEFAULT_DISPLAY);
      } else {

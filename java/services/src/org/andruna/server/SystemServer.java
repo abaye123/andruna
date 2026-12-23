@@ -77,7 +77,7 @@ public final class SystemServer {
         s.put(WifiService.NAME, new WifiService(control));
         // TrafficStats and NetworkStatsManager (ADR 0155).
         s.put(NetworkStatsService.NAME, new NetworkStatsService(control));
-        // Apps' dynamic shortcuts, kept across runs in the system server's data.
+        // Apps' shortcuts; the dynamic ones are kept across runs in the system server's data.
         ShortcutService shortcuts = new ShortcutService(packages, new ShortcutStore(
                 new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "shortcuts.bin")));
@@ -101,11 +101,13 @@ public final class SystemServer {
         LocaleManagerService locales = new LocaleManagerService(control, new AppLocales(
                 new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "app-locales.txt")));
-        locales.setChangeListener(atm::onAppLocalesChanged);
+        locales.setChangeListener(pkg -> {
+            atm.onAppLocalesChanged(pkg);
+            shortcuts.publish(pkg);
+        });
         control.addPackageListener(locales::forgetPackage);
         s.put(LocaleManagerService.NAME, locales);
         s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
-        s.put(PrintManagerService.NAME, new PrintManagerService());
         s.put(TextServicesService.NAME, new TextServicesService());
         s.put(LegacyPermissionService.NAME, new LegacyPermissionService(control, packages));
         s.put(VibratorManagerService.NAME, new VibratorManagerService());
@@ -127,7 +129,6 @@ public final class SystemServer {
         s.put(LauncherAppsService.NAME, new LauncherAppsService(control, packages));
         s.put(DeviceIdleControllerService.NAME, new DeviceIdleControllerService());
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
-        s.put(WindowManagerService.NAME, new WindowManagerService(display, control, hello));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(InputManagerService.NAME, new InputManagerService());
         s.put(KeystoreService.NAME, new KeystoreService(control));
@@ -138,6 +139,12 @@ public final class SystemServer {
         control.addPackageListener(uriGrants::forgetPackage);
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control, uriGrants));
         atm.setUriGrants(uriGrants);
+        // Files and text dragged from Windows onto apps' windows (ADR 0241).
+        DragDrop drags = new DragDrop(packages, uriGrants, atm::record,
+                WindowSession::dropWindows);
+        drags.start();
+        s.put(WindowManagerService.NAME,
+                new WindowManagerService(display, control, hello, drags));
         s.put(ClipboardService.NAME, new ClipboardService(control, uriGrants));
         AudioService audio = new AudioService();
         s.put(AudioService.NAME, audio);
@@ -163,6 +170,23 @@ public final class SystemServer {
                                 "system-settings.txt"))), uriGrants);
         AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
+        // Text to speech with Windows' voices, and engines that are apps
+        // (ADR 0239).
+        TextToSpeechManagerService speech = new TextToSpeechManagerService(control);
+        speech.setEngines(new TextToSpeechManagerService.Engines() {
+            @Override
+            public boolean bind(android.content.Intent service,
+                    android.app.IServiceConnection conn, int uid, String packageName) {
+                return am.bindSpeechEngine(service, conn, uid, packageName);
+            }
+
+            @Override
+            public void unbind(android.app.IServiceConnection conn, int uid) {
+                am.unbindSpeechEngine(conn, uid);
+            }
+        });
+        atm.setSpeech(speech);
+        s.put(TextToSpeechManagerService.NAME, speech);
         // Which packages' manifest receivers take which broadcasts, kept
         // across runs in the system server's data (ADR 0187).
         am.broadcasts().setIndexFile(new java.io.File(
@@ -170,6 +194,7 @@ public final class SystemServer {
         control.setPackageFilesListener(pkg -> {
             packages.forget(pkg);
             am.broadcasts().packageFilesChanged(pkg);
+            shortcuts.packageFilesChanged(pkg);
         });
         // Why app processes ended, kept across runs in the system server's
         // data, forgotten when the package is uninstalled (ADR 0187).
@@ -247,7 +272,8 @@ public final class SystemServer {
         DownloadsProvider downloads = new DownloadsProvider(control, content, uriGrants,
                 packages, new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "downloads.txt"));
-        downloads.setBroadcaster(am::sendSystemBroadcast);
+        // A broadcast needs the registered services.
+        whenRegistered.add(() -> downloads.setBroadcaster(am::sendSystemBroadcast));
         downloads.setOpener(atm::startForUser);
         am.addProvider(downloads);
         control.addPackageListener(downloads::forgetPackage);
@@ -277,6 +303,8 @@ public final class SystemServer {
                 am.systemLocalesChanged();
             }
         }));
+        // Windows' 12 or 24 hour clock.
+        control.setClockListener(hours -> main.post(() -> am.clockChanged(hours)));
         // ACTION_LOCALE_CHANGED to an app whose own locales changed (ADR 0139).
         locales.setBroadcaster(am::sendSystemBroadcast);
         // The PC's Bluetooth radio through sysd (ADR 0135); without a radio
@@ -332,6 +360,15 @@ public final class SystemServer {
         atm.setWindowsShare(new WindowsShare(uriGrants,
                 authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
                         Packages.USER, true)));
+        // The camera window for apps that ask the camera app for a picture
+        // (ADR 0240), which goes to an address of the app's.
+        atm.setPictureCapture(new PictureCapture(packages, uriGrants,
+                authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
+                        Packages.USER, true)));
+        // Windows' printers (ADR 0242).
+        PrintManagerService printing = new PrintManagerService(packages, am.intentSenders());
+        atm.setPrinting(printing);
+        s.put(PrintManagerService.NAME, printing);
         control.addRemovalListener(installs::forgetPackage);
         control.addRemovalListener(pm.installer()::forgetPackage);
         // A click on a notification sends its content intent.
@@ -356,6 +393,25 @@ public final class SystemServer {
                 atm.inOrder(r);
             }
         });
+        // The app's own shortcuts in its jump list (ADR 0251).
+        shortcuts.start(new NotificationImages(
+                authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
+                        Packages.USER, true)),
+                new ShortcutService.Starter() {
+                    @Override
+                    public int start(int uid, String packageName,
+                            android.content.Intent[] intents) {
+                        return atm.startForUser(uid, packageName, intents);
+                    }
+
+                    @Override
+                    public void open(String packageName) {
+                        atm.openApp(packageName, null, false);
+                    }
+                });
+        control.setShortcuts(shortcuts::open);
+        // What this version of Andruna, or Windows' language now, shows.
+        am.setAppCreatedListener(shortcuts::publish);
         control.setClickListener(nms);
         control.addPackageListener(nms::forgetPackage);
         control.addRemovalListener(nms::packageRemoved);

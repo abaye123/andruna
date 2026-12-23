@@ -318,6 +318,8 @@ fn camera2_lists_previews_and_captures_through_sysd() {
     );
     let still = find(&seen, "still ");
     assert!(still.contains("soi=true"), "a JPEG picture: {still}");
+    // The rotation the app asked for, in the picture's EXIF block.
+    assert_eq!(num(still, "orientation"), 6, "{still}");
     assert!(num(still, "jpeg") > 1000, "{still}");
     let saved = find(&seen, "saved ");
     assert!(saved.contains("updated=1 "), "{saved}");
@@ -375,7 +377,11 @@ fn camera2_lists_previews_and_captures_through_sysd() {
         .join("Camera");
     let picture = common::camera_image::newest_file_of_size(&dir, num(still, "jpeg") as u64)
         .expect("the picture is in the app's shared storage");
-    common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &cameras.picture);
+    common::camera_image::assert_picture_shows(
+        &std::fs::read(&picture).unwrap(),
+        &cameras.picture,
+        6,
+    );
     assert_eq!(
         asked,
         Asked {
@@ -445,6 +451,8 @@ fn image_run(sup: &Arc<Supervisor>, log_file: &Path, root: &Path, pc: bool) -> A
     assert!(yuv.contains("increasing=true"), "{yuv}");
     let still = find(&seen, "still ");
     assert!(still.contains("soi=true"), "a JPEG picture: {still}");
+    // The rotation the app asked for, in the picture's EXIF block.
+    assert_eq!(num(still, "orientation"), 6, "{still}");
     let dir = sup
         .user_folders()
         .folder_of(PACKAGE, "DCIM")
@@ -452,7 +460,7 @@ fn image_run(sup: &Arc<Supervisor>, log_file: &Path, root: &Path, pc: bool) -> A
         .join("Camera");
     let picture = common::camera_image::newest_file_of_size(&dir, num(still, "jpeg") as u64)
         .expect("the picture is in the app's shared storage");
-    common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &image);
+    common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &image, 6);
     let log = std::fs::read_to_string(log_file).unwrap();
     assert!(
         log.contains("event=camera_image_chosen package=org.andruna.camera2 width=800 height=600"),

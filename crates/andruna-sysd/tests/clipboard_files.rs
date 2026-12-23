@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use andruna_ipc::DialogBody;
+use andruna_ipc::{DialogBody, choice};
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
 use andruna_sysd::supervisor::FrameworkRuntime;
@@ -63,6 +63,18 @@ fn system_root() -> PathBuf {
 
 fn apk() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\clipboard-files\clipfiles.apk")
+}
+
+/// A red picture of 640 x 480, as the camera window writes one.
+fn red_jpeg() -> Vec<u8> {
+    let (width, height) = (640, 480);
+    let image = andruna_media::camera_image::Image {
+        width,
+        height,
+        bgra: [0, 0, 255, 255].repeat((width * height) as usize),
+    };
+    let nv12 = andruna_media::camera_image::letterbox_nv12(&image, width, height);
+    andruna_media::camera::jpeg(&nv12, width, height, 90).unwrap()
 }
 
 struct KillOnDrop(std::process::Child);
@@ -135,6 +147,10 @@ fn copy_paste_and_open_a_document_from_an_app() {
     let log = root.join("sysd.log");
     eprintln!("log: {}", log.display());
     let layout = Layout::new(root.clone());
+    // The camera window also without a camera on this PC (ADR 0175).
+    let settings = root.join("system").join("camera-settings.txt");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "image_in_place=yes\n").unwrap();
     let Some(config) = common::host_config(&root, &art, true) else {
         return;
     };
@@ -201,8 +217,10 @@ fn copy_paste_and_open_a_document_from_an_app() {
         (&["text/plain"], true, vec![path, path2]),
         (&["image/*", "video/*"], false, one.clone()),
         (&["image/*"], true, pictures),
-        (&["image/*"], false, one),
+        (&["image/*"], false, one.clone()),
     ];
+    let picture = red_jpeg();
+    let picture_len = picture.len();
     let manager = std::thread::spawn(move || {
         let me = std::process::id();
         let end = Instant::now() + Duration::from_secs(240);
@@ -237,6 +255,59 @@ fn copy_paste_and_open_a_document_from_an_app() {
                 .finish_picked(me, claimed.id, answer)
                 .expect("picker answered");
         }
+        // The camera window (ADR 0240): a picture for the result, none, and
+        // pictures for the app's own file and the media store.
+        let next = || {
+            let left = end.saturating_duration_since(Instant::now());
+            let c = dialogs.wait(me, left).1.expect("a dialog");
+            assert_eq!(c.package, PACKAGE);
+            c
+        };
+        let take = |c: &andruna_sysd::dialogs::Claimed, picture: Option<&[u8]>| {
+            let DialogBody::TakePicture(d) = &c.body else {
+                panic!("not the camera window: {:?}", c.body);
+            };
+            assert!(d.image);
+            dialogs.shown(me, c.id).unwrap();
+            match picture {
+                Some(p) => {
+                    let path = Path::new(&d.folder).join("picture.jpg");
+                    std::fs::write(&path, p).unwrap();
+                    dialogs
+                        .finish_picked(me, c.id, vec![path.display().to_string()])
+                        .unwrap();
+                }
+                None => {
+                    dialogs.finish(me, c.id, choice::DISMISSED).unwrap();
+                }
+            }
+        };
+        for taken in [true, false, true, true] {
+            take(&next(), taken.then_some(picture.as_slice()));
+        }
+        // A chooser with the camera beside a file: each once.
+        for camera in [true, false] {
+            let c = next();
+            let DialogBody::Chooser(d) = &c.body else {
+                panic!("not the chooser: {:?}", c.body);
+            };
+            let offered: Vec<&str> = d.targets.iter().map(|t| t.activity.as_str()).collect();
+            assert_eq!(
+                offered,
+                [andruna_sysd::chooser::CAMERA, andruna_sysd::chooser::FILES]
+            );
+            assert_eq!(d.title, "Upload");
+            dialogs
+                .finish(me, c.id, choice::chooser_target(u16::from(!camera)))
+                .unwrap();
+            let c = next();
+            if camera {
+                take(&c, Some(&picture));
+            } else {
+                assert!(matches!(c.body, DialogBody::FilePicker(_)), "{:?}", c.body);
+                dialogs.finish_picked(me, c.id, one.clone()).unwrap();
+            }
+        }
     });
 
     store.install(&[apk()]).expect("install");
@@ -268,7 +339,9 @@ fn copy_paste_and_open_a_document_from_an_app() {
         wait_line(&log, "picker started", Duration::from_secs(30)),
         "picker started"
     );
-    manager.join().unwrap();
+    if manager.join().is_err() {
+        panic!("the app's lines: {:?}", app_lines(&log));
+    }
     let result = wait_line(&log, "picker result ", Duration::from_secs(60));
     assert!(
         result.starts_with("picker result 7 -1 content://org.andruna.documents/document/"),
@@ -315,6 +388,29 @@ fn copy_paste_and_open_a_document_from_an_app() {
         wait_line(&log, "admin result ", Duration::from_secs(60)),
         "admin result 0"
     );
+    // The camera app's side of ACTION_IMAGE_CAPTURE.
+    for (prefix, line) in [
+        ("camera resolves", "camera resolves true 1".to_string()),
+        ("camera foreign", "camera foreign refused".into()),
+        // 640 x 480 brought to the 50 x 1024 pixels of a result.
+        ("camera small", "camera small -1 261x195 red".into()),
+        ("camera closed", "camera closed 0 false".into()),
+        (
+            "camera file",
+            format!("camera file -1 false {picture_len} 640x480 red"),
+        ),
+        (
+            "camera media",
+            format!("camera media -1 {picture_len} 640x480 red"),
+        ),
+        (
+            "camera chosen",
+            format!("camera chosen -1 false {picture_len} 640x480 red"),
+        ),
+        ("file chosen", format!("file chosen -1 {PICTURE}")),
+    ] {
+        assert_eq!(wait_line(&log, prefix, Duration::from_secs(60)), line);
+    }
     assert!(
         !app_lines(&log).iter().any(|l| l.starts_with("request ")),
         "{:?}",

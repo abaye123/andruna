@@ -105,3 +105,26 @@ Windows' registered handler for its URI's scheme.
   The denylist is the boundary; handlers that misuse their arguments are
   the user's installed programs, as on Windows itself.
 - No domain verification: another app's `https` filter never wins.
+
+## Amendment of 2026-12-23: events for the calendar
+
+`ACTION_INSERT` (or `ACTION_EDIT` without an event's id) of
+`CalendarContract.Events` had no handler: "add to calendar" did nothing or
+threw. It now goes to Windows' program for `.ics` files, resolved, limited
+and logged (without the event's content) like the URIs above.
+
+- The system server gives sysd the event's times, repetition, title,
+  place and description as one `android.event:` URI, a scheme apps
+  cannot use themselves. Long texts are cut at 8 KiB.
+- sysd writes them as an iCalendar file in `cache/events` and opens it.
+  The file has these fields only, each checked or escaped, so an app
+  cannot add an alarm, an attachment or an organizer. Files older than a
+  day are removed when the next is written.
+- The user keeps the event or not in their calendar. The app learns
+  nothing back, as on a phone (`RESULT_CANCELED`).
+- Not carried: guests, reminders, availability, access level, and an
+  event's own time zone; a repetition the calendar file cannot hold is
+  left out, and the calendar shows a single event.
+- The calendar provider stays absent: an app cannot read the user's
+  events, and one that writes events through the provider without asking
+  the user still cannot.

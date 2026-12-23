@@ -40,6 +40,8 @@ public sealed class AppPageViewModel : ObservableObject
     private LocationSettings? _location;
     private bool _requestsLocation;
     private InstallerSourceInfo? _installer;
+    private DesktopShortcutInfo? _desktop;
+    private bool _changingDesktop;
     private AppLinksInfo? _links;
     private bool _changingLinks;
     private bool _runsInBackground;
@@ -192,6 +194,7 @@ public sealed class AppPageViewModel : ObservableObject
 
             DataSizeText = PackageList.FormatSize(await Task.Run(() => AndrunaPaths.DirectorySize(_services.Paths.DataDir(PackageName))));
             await LoadRunningAsync();
+            await LoadDesktopShortcutAsync();
             await LoadInstallerSourceAsync();
             await LoadLinksAsync();
             await LoadPermissionsAsync();
@@ -513,6 +516,67 @@ public sealed class AppPageViewModel : ObservableObject
         {
             OnPropertyChanged(name);
         }
+    }
+
+    /// <summary>
+    /// The desktop shortcut button (ADR 0243): shown when sysd answers
+    /// GetDesktopShortcut and the app has a window to open.
+    /// </summary>
+    public bool ShowsDesktopShortcut => _desktop is { Available: true };
+
+    /// <summary>What the button does now: add the shortcut or remove it.</summary>
+    public string DesktopShortcutText => _strings.Get(_desktop is { Present: true } ? "AppDesktopRemove" : "AppDesktopAdd");
+
+    /// <summary>The button's icon: a screen, or a minus when there is a shortcut to remove.</summary>
+    public string DesktopShortcutGlyph => _desktop is { Present: true } ? "\uE738" : "\uE7F4";
+
+    public bool CanChangeDesktopShortcut => ShowsDesktopShortcut && !_changingDesktop && IsInstalled;
+
+    /// <summary>Reads from sysd whether the app has a shortcut on the desktop.</summary>
+    public async Task LoadDesktopShortcutAsync()
+    {
+        var r = await _service.Client.GetDesktopShortcutAsync(PackageName);
+        _desktop = r.IsOk ? r.Value : null;
+        RaiseDesktop();
+    }
+
+    /// <summary>Adds the shortcut, or removes it when there is one.</summary>
+    public async Task ToggleDesktopShortcutAsync()
+    {
+        if (_desktop is not { } before || !CanChangeDesktopShortcut)
+        {
+            return;
+        }
+
+        _changingDesktop = true;
+        RaiseDesktop();
+        try
+        {
+            var r = await _service.Client.SetDesktopShortcutAsync(PackageName, !before.Present);
+            if (r.IsOk)
+            {
+                _desktop = r.Value;
+            }
+            else
+            {
+                Notice = new UserMessage(
+                    _strings.Get("AppDesktopFailedTitle"),
+                    r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+            }
+        }
+        finally
+        {
+            _changingDesktop = false;
+            RaiseDesktop();
+        }
+    }
+
+    private void RaiseDesktop()
+    {
+        OnPropertyChanged(nameof(ShowsDesktopShortcut));
+        OnPropertyChanged(nameof(DesktopShortcutText));
+        OnPropertyChanged(nameof(DesktopShortcutGlyph));
+        OnPropertyChanged(nameof(CanChangeDesktopShortcut));
     }
 
     /// <summary>

@@ -52,7 +52,22 @@ pub struct Entry {
 /// account, under this prefix and the token type: seconds since 1970.
 const EXPIRY: &str = "EXP.";
 
+/// An app the user chose the account for (ADR 0238) has a token of this
+/// type, which no app reads or writes as one: `1`.
+pub const VISIBLE: &str = "org.andruna.visible";
+
 impl Entry {
+    /// Whether the user chose the account for `package`.
+    pub fn visible_to(&self, package: &str) -> bool {
+        self.tokens
+            .contains_key(&(package.to_string(), VISIBLE.to_string()))
+    }
+
+    pub fn show_to(&mut self, package: &str) {
+        self.tokens
+            .insert((package.to_string(), VISIBLE.to_string()), "1".into());
+    }
+
     /// Whether the token of `token_type` ended at `now` (seconds since
     /// 1970). One without a kept (or readable) end has none.
     fn expired(&self, token_type: &str, now: u64) -> bool {
@@ -158,6 +173,20 @@ impl AccountStore {
     /// The accounts kept, sorted.
     pub fn accounts(&self) -> Vec<Account> {
         self.read(|a| a.keys().cloned().collect())
+    }
+
+    /// Forgets what is kept for an uninstalled package: its tokens, and
+    /// that it sees an account.
+    pub fn forget_package(&self, package: &str) -> io::Result<()> {
+        self.with(|a| {
+            let mut n = 0;
+            for e in a.values_mut() {
+                let before = e.tokens.len();
+                e.tokens.retain(|(p, _), _| p != package);
+                n += before - e.tokens.len();
+            }
+            ((), n > 0)
+        })
     }
 
     /// Forgets every account and deletes the file.

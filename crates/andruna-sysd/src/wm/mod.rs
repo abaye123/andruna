@@ -1280,6 +1280,24 @@ impl WindowManager {
             .collect()
     }
 
+    /// The task windows a drag from Windows can go to (ADR 0241), with
+    /// where the app's content is in them.
+    pub fn drop_targets(&self) -> Vec<crate::drag::win::Target> {
+        self.tasks()
+            .into_iter()
+            .filter_map(|t| {
+                let layout = self.state().tasks.get(&t.window)?.layout?;
+                let c = layout.content;
+                (layout.scale > 0.0).then_some(crate::drag::win::Target {
+                    package: t.package,
+                    hwnd: t.native?,
+                    content: [c.left, c.top, c.right, c.bottom],
+                    scale: layout.scale,
+                })
+            })
+            .collect()
+    }
+
     /// Input for the task's app straight into its window's input path,
     /// without Windows' input stack: no foreground change, no activation,
     /// no cursor move (ADR 0164, [`andruna_compositor::drive`]).

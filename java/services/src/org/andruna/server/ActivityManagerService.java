@@ -592,6 +592,38 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     }
 
     /**
+     * Windows' clock has {@code hours} ("12", "24" or "-") now: as when the
+     * user turns the 24 hour clock on or off in Android's settings.
+     */
+    public void clockChanged(String hours) {
+        if (!mSettings.setClock(hours)) {
+            return;
+        }
+        String clock = mSettings.coreSettings().getString(
+                android.provider.Settings.System.TIME_12_24);
+        int pref = clock == null ? Intent.EXTRA_TIME_PREF_VALUE_USE_LOCALE_DEFAULT
+                : clock.equals("24") ? Intent.EXTRA_TIME_PREF_VALUE_USE_24_HOUR
+                : Intent.EXTRA_TIME_PREF_VALUE_USE_12_HOUR;
+        java.util.List<ProcessRecord> procs;
+        synchronized (mProcs) {
+            procs = new java.util.ArrayList<>(mProcs.values());
+        }
+        for (ProcessRecord p : procs) {
+            try {
+                p.thread.updateTimePrefs(pref);
+            } catch (android.os.RemoteException e) {
+                // The process ended.
+            }
+        }
+        if (!procs.isEmpty()) {
+            Intent i = new Intent(Intent.ACTION_TIME_CHANGED);
+            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            i.putExtra(Intent.EXTRA_TIME_PREF_24_HOUR_FORMAT, pref);
+            sendSystemBroadcast(i);
+        }
+    }
+
+    /**
      * CONNECTIVITY_ACTION (ADR 0188): sticky, and to manifest receivers
      * only of apps that target API 23 or lower, as Android's
      * ConnectivityService sends it.
@@ -796,7 +828,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     LocaleManagerService.globalConfiguration(
                             mControl.displayFor(l.packageName), l.packageName),
                     CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* services */,
-                    new Bundle() /* coreSettings */, Build.UNKNOWN /* buildSerial */,
+                    mSettings.coreSettings(), Build.UNKNOWN /* buildSerial */,
                     null /* autofillOptions */, null /* contentCaptureOptions */,
                     Compat.disabledFor(ai.targetSdkVersion), new long[0], new long[0],
                     false /* logChangeChecksToStatsD */,
@@ -1403,6 +1435,40 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
+    /**
+     * Binds the text to speech engine {@code service} finds, for an app's
+     * session with it (ADR 0239): the system binds it on Android too, so the
+     * app needs no access of its own to the service.
+     */
+    boolean bindSpeechEngine(Intent service, IServiceConnection connection, int uid,
+            String packageName) {
+        List<android.content.pm.ResolveInfo> found = mPackages.query(service, null, 0, true,
+                false);
+        if (found.isEmpty() || mAppServices == null) {
+            return false;
+        }
+        ComponentName cn = found.get(0).getComponentInfo().getComponentName();
+        long ident = Binder.clearCallingIdentity();
+        try {
+            if (mAppServices.bindApp(cn, service, connection,
+                    android.content.Context.BIND_AUTO_CREATE
+                            | android.content.Context.BIND_FOREGROUND_SERVICE,
+                    uid, packageName) == 0) {
+                return false;
+            }
+            ensureServiceProcess(cn.getPackageName(), "service");
+            return true;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    void unbindSpeechEngine(IServiceConnection connection, int uid) {
+        if (mAppServices != null) {
+            mAppServices.unbindApp(connection, uid);
+        }
+    }
+
     @Override
     public boolean unbindService(IServiceConnection connection) {
         return connection != null && mAppServices != null
@@ -1512,6 +1578,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
+    private volatile java.util.function.Consumer<String> mAppCreated = pkg -> {};
+
+    /** {@code l} hears of a package whose application was created. */
+    void setAppCreatedListener(java.util.function.Consumer<String> l) {
+        mAppCreated = l;
+    }
+
     @Override
     public void finishAttachApplication(long startSeq, long timestampApplicationOnCreateNs) {
         // ActivityThread calls this after Application.onCreate returned
@@ -1523,6 +1596,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         Slog.i(TAG, "application of start sequence " + startSeq + " created");
         if (pkg != null) {
             Control.reply("created " + pkg + " " + Binder.getCallingPid() + " " + startSeq);
+            mAppCreated.accept(pkg);
         }
     }
 

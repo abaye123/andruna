@@ -142,6 +142,7 @@ public class Screenshots
             SysdWire.Kind.ListRunningApps => TestWire.Encode(new SysdResponse.RunningApps([new("com.example.notes", RunState.Background)]), id),
             SysdWire.Kind.GetPermissions => TestWire.Encode(new SysdResponse.Permissions([
                 new("android.permission-group.CAMERA", PermissionState.On), new("android.permission.SYSTEM_ALERT_WINDOW", PermissionState.Off)]), id),
+            SysdWire.Kind.GetDesktopShortcut => TestWire.Encode(new SysdResponse.DesktopShortcut(new(true, false)), id),
             SysdWire.Kind.GetAppLinks => TestWire.Encode(new SysdResponse.AppLinks(new AppLinksInfo(LinkChoice.On, [
                 new("com.example.notes", LinkState.Registered), new("notes", LinkState.Taken)])), id),
             SysdWire.Kind.WaitEvents when req.After == ulong.MaxValue => TestWire.Encode(new SysdResponse.Events(new SysdEventBatch(7, 3, false, [])), id),
@@ -174,6 +175,8 @@ public class Screenshots
                              ("install-many", ["--install", bigApk]),
                              ("diagnostics", ["--diagnostics", "com.example.notes"]),
                              ("settings", ["--page", "settings"]),
+                             ("special-access", ["--page", "special-access"]),
+                             ("get-apps", ["--page", "get-apps"]),
                              ("notices", ["--page", "notices"]),
                          })
                 {
@@ -271,6 +274,9 @@ public class Screenshots
                              ("chooser-share", new DialogBody.Chooser(language == "hebrew" ? "שיתוף הפתק" : "Share the note", [chat, status, notes], false)),
                              ("chooser-open", new DialogBody.Chooser(string.Empty, [notes, Target("com.example.bank", "Bank", "הבנק", 0x00838F), windows], true)),
                              ("chooser-none", new DialogBody.Chooser(string.Empty, [], false)),
+                             ("take-picture", new DialogBody.TakePicture(work, true)),
+                             ("frame-image", new DialogBody.FrameImage(WriteIcon(Path.Combine(work, "framed.png"), 0x00838F), 1280, 720)),
+                             ("accounts", new DialogBody.Accounts(["someone@example.org"])),
                          })
                 {
                     Volatile.Write(ref nextDialog, body);

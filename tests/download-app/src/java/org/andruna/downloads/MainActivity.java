@@ -41,6 +41,9 @@ import java.util.Map;
  * <li>ACTION_INSTALL_PACKAGE of "cache" with getUriForDownloadedFile (a
  * content://downloads address), for a result.</li>
  * </ol>
+ *
+ * With "resume" in the second line of server.txt, {@link Resume} runs in
+ * place of that.
  */
 public class MainActivity extends Activity {
     static final String TARGET = "org.andruna.installtarget";
@@ -51,7 +54,7 @@ public class MainActivity extends Activity {
     private final Map<Long, String> mNames = new HashMap<>();
     private int mDone;
 
-    private static void say(String s) {
+    static void say(String s) {
         Log.w("Downloads", "downloads: " + s);
     }
 
@@ -84,6 +87,10 @@ public class MainActivity extends Activity {
             server = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
         } catch (Exception e) {
             say("failed no server: " + e);
+            return;
+        }
+        if (server.endsWith("resume")) {
+            new Resume(this, mDm, server.split("\\s+")[0]).start();
             return;
         }
         registerReceiver(mComplete, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),

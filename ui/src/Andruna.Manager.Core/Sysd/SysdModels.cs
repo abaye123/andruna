@@ -14,6 +14,12 @@ public enum InstallerChoice : byte
 }
 
 /// <summary>
+/// Body of the DesktopShortcut response (0x8072, ADR 0243): whether the app
+/// can have a shortcut on the desktop, and whether it has one.
+/// </summary>
+public sealed record DesktopShortcutInfo(bool Available, bool Present);
+
+/// <summary>
 /// Body of the InstallerSource response (0x8070): the user's choice,
 /// whether Andruna's curated list names the package with its signing
 /// certificate, the package's version code and the SHA-256 digests of its
@@ -347,6 +353,7 @@ public enum SysdErrorCode : ushort
     MissingBase = 22,
     MissingSplits = 25,
     DuplicatePermission = 26,
+    PermissionDowngrade = 27,
     NotPermitted = 32,
     SystemPackage = 33,
     NoDialogHost = 48,
@@ -363,7 +370,7 @@ public static class SysdErrorCodes
 
     /// <summary>True for the codes this client knows.</summary>
     public static bool IsKnown(this SysdErrorCode code) =>
-        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.DuplicatePermission or SysdErrorCode.NotPermitted or SysdErrorCode.SystemPackage
+        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.PermissionDowngrade or SysdErrorCode.NotPermitted or SysdErrorCode.SystemPackage
             or >= SysdErrorCode.NoDialogHost and <= SysdErrorCode.DialogTimedOut;
 }
 

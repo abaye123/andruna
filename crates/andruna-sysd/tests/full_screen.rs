@@ -42,7 +42,10 @@ fn a_full_screen_intent_opens_once_the_user_allows_it() {
     let Some(world) = World::new("full-screen") else {
         return;
     };
-    assert_eq!(world.install("notification-app/notify.apk"), PACKAGE);
+    assert_eq!(
+        world.install_notifying("notification-app/notify.apk"),
+        PACKAGE
+    );
     let supervisor = world.supervisor();
     let state = || {
         supervisor

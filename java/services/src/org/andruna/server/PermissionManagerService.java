@@ -93,7 +93,10 @@ public final class PermissionManagerService extends UnsupportedIPermissionManage
     @Override
     public boolean shouldShowRequestPermissionRationale(String packageName,
             String permissionName, int deviceId, int userId) {
-        return Permissions.rationale(packageName, permissionName);
+        // As Android: only for a package of the caller's.
+        int uid = Binder.getCallingUid();
+        return (!UserHandle.isApp(uid) || mPackages.uid(packageName) == uid)
+                && Permissions.rationale(packageName, permissionName);
     }
 
     // --- declared permissions and groups -------------------------------------------
@@ -201,6 +204,22 @@ public final class PermissionManagerService extends UnsupportedIPermissionManage
             all.add(one);
         }
         return PermissionRules.owners(all);
+    }
+
+    /**
+     * Whether {@code uid} holds a permission of which {@code permission} was
+     * split for apps that target an API level above {@code targetSdk}:
+     * Android gives it such an app with the old one.
+     */
+    static boolean heldBySplit(String permission, int uid, int targetSdk) {
+        for (Object[] s : SPLITS) {
+            if (s[1].equals(permission) && s[3] == null && targetSdk < (Integer) s[2]
+                    && Permissions.check((String) s[0], uid)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** A split-permission entry without targetSdk applies to every app. */

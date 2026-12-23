@@ -28,8 +28,13 @@ password_not_saved = הסיסמה לא נשמרה: Andruna לא הצליחה ל�
 download_untitled = <ללא שם>
 download_running = מוריד
 download_percent = {percent}%
+download_waiting = ממתין ל-Wi-Fi או לרשת אחרת ללא חיוב לפי שימוש
 download_complete = ההורדה הושלמה
 download_failed = ההורדה נכשלה
 # Windows' share sheet, among the apps that take what an app shares
 # (ADR 0229).
 share_with_windows = שיתוף דרך Windows...
+chooser_camera = מצלמה
+chooser_files = קבצים
+# A document an app prints (ADR 0242).
+print_failed = המסמך לא הודפס.

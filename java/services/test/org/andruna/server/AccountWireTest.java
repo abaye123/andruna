@@ -59,6 +59,11 @@ public final class AccountWireTest {
         check(Arrays.equals(g.get("request.invalidate"),
                 AccountWire.invalidate("com.google", b("ya29.MADE-UP"))), "request.invalidate");
 
+        check(Arrays.equals(g.get("request.choose"), AccountWire.choose(true, List.of(a), true,
+                List.of("com.google", "com.example"))), "request.choose");
+        check(Arrays.equals(g.get("request.choose_any"),
+                AccountWire.choose(false, List.of(), false, List.of())), "request.choose_any");
+
         AccountWire.Response r = AccountWire.decodeResponse(g.get("response.done"));
         check(r.kind == AccountWire.DONE, "response.done");
         r = AccountWire.decodeResponse(g.get("response.accounts"));

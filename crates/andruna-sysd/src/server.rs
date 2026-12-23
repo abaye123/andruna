@@ -334,6 +334,23 @@ impl Context {
                     }
                 }
             }
+            Request::OpenShortcut { package, id } => {
+                match self.supervisor.open_shortcut(&package, &id, peer_pid) {
+                    Ok((pid, already_running)) => Response::Started {
+                        pid,
+                        already_running,
+                    },
+                    Err(f) => {
+                        info!(
+                            "open_shortcut_refused",
+                            package = package,
+                            code = format!("{:?}", f.code),
+                            reason = f.message
+                        );
+                        Response::error(f.code, f.message)
+                    }
+                }
+            }
             Request::ClickNotification { package, id, tag } => {
                 match self
                     .supervisor
@@ -437,6 +454,12 @@ impl Context {
             }
             Request::SetInstallerSource { package, choice } => {
                 crate::installer_source::handle(self, &package, Some(choice))
+            }
+            Request::GetDesktopShortcut { package } => {
+                crate::pkg::desktop_shortcut(&self.store, &package, None)
+            }
+            Request::SetDesktopShortcut { package, on } => {
+                crate::pkg::desktop_shortcut(&self.store, &package, Some(on))
             }
             Request::GetAppLinks { .. }
             | Request::SetAppLinks { .. }
@@ -570,11 +593,9 @@ impl Context {
             if let andruna_ipc::DialogBody::Chooser(d) = &mut body {
                 crate::chooser::describe(
                     d,
-                    &crate::l10n::text(
-                        crate::l10n::Lang::pick(&[locale.to_string()]),
-                        "share_with_windows",
-                        &[],
-                    ),
+                    |name| {
+                        crate::l10n::text(crate::l10n::Lang::pick(&[locale.to_string()]), name, &[])
+                    },
                     |package| pkg::label_and_icon(&self.store, package, locale),
                     |package, activity| pkg::activity_label(&self.store, package, activity, locale),
                 );
@@ -826,6 +847,9 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::Install(_) => "install",
         andruna_ipc::DialogBody::Uninstall(_) => "uninstall",
         andruna_ipc::DialogBody::InstallFailed(_) => "install_failed",
+        andruna_ipc::DialogBody::Accounts(_) => "accounts",
+        andruna_ipc::DialogBody::TakePicture(_) => "take_picture",
+        andruna_ipc::DialogBody::FrameImage(_) => "frame_image",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

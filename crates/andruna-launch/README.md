@@ -3,7 +3,7 @@
 The tiny executable behind Start menu shortcuts and notification clicks:
 
 ```
-andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] [--notification <id>[:<tag hex>] [--action <index>:<key hex> [--reply-stdin]]] <package>[/<activity>]
+andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] [--notification <id>[:<tag hex>] [--action <index>:<key hex> [--reply-stdin]] | --shortcut <id hex>] <package>[/<activity>]
 ```
 
 - `<package>` starts the package's launcher activity, or brings its window
@@ -20,6 +20,9 @@ andruna-launch.exe [--quiet] [--instance <name>] [--root <dir>] [--notification 
   (`PressNotificationAction`, ADR 0207). With `--reply-stdin` the text they
   typed is the standard input, UTF-8, at most 32 KiB: a command line can be
   read by other programs.
+- `--shortcut` says the user chose that shortcut of the app in its jump list
+  (`OpenShortcut`, ADR 0251). There is no starting window: which activity
+  opens is the system server's to say.
 
 Steps:
 

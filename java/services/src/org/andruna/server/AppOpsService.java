@@ -6,12 +6,14 @@ import android.app.SyncNotedAppOp;
 import android.content.AttributionSource;
 import android.content.AttributionSourceState;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.UserHandle;
 import android.util.Slog;
 
 import com.android.internal.app.IAppOpsService;
@@ -29,8 +31,9 @@ import java.util.function.Consumer;
  * the user allowed for a package (all files access, ADR 0146; drawing over
  * other apps and changing system settings, ADR 0203): sysd
  * announces their app ops with the package, and they are
- * {@code MODE_ALLOWED}; and the location ops, which are ignored for an app
- * without the location permission. Other per-app modes are not stored yet.
+ * {@code MODE_ALLOWED}; and the ops of runtime permissions (and all that
+ * give the location), which are ignored for an app that does not hold the
+ * permission. Other per-app modes are not stored yet.
  *
  * <p>Started ops are kept as on Android ({@link StartedOps}): the client's
  * token, op, uid, package, attribution tag and number of starts, until they
@@ -175,6 +178,13 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
                 && holds(Manifest.permission.ACCESS_COARSE_LOCATION, uid));
     }
 
+    private boolean heldBySplit(String permission, int uid, String packageName) {
+        ApplicationInfo ai = packageName != null ? mPackages.applicationInfo(packageName, 0)
+                : null;
+        return ai != null
+                && PermissionManagerService.heldBySplit(permission, uid, ai.targetSdkVersion);
+    }
+
     private int mode(int code, int uid, String packageName) {
         if (packageName != null && mPackages.uid(packageName) != uid) {
             return AppOpsManager.MODE_ERRORED;
@@ -184,6 +194,14 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
         }
         if (Permissions.opAllowed(AppOpsManager.opToPublicName(code), uid, packageName)) {
             return AppOpsManager.MODE_ALLOWED;
+        }
+        // The op of a runtime permission follows it (Android's
+        // PermissionPolicyService).
+        String permission = AppOpsManager.opToPermission(code);
+        if (permission != null && UserHandle.isApp(uid)
+                && AppOpsManager.opIsRuntimePermission(code) && !holds(permission, uid)
+                && !heldBySplit(permission, uid, packageName)) {
+            return AppOpsManager.MODE_IGNORED;
         }
         if (code == AppOpsManager.OP_USE_FULL_SCREEN_INTENT) {
             // Its default is MODE_ALLOWED; an app the user has not allowed

@@ -30,7 +30,8 @@ import java.util.function.Consumer;
  * UriHandoff}): they go to the caller's own activity or to Windows.
  * Windows' handler of a URI is offered beside several apps, and alone when
  * there is none; so is Windows' share sheet ({@link WindowsShare}) for what
- * an app shares, and in a chooser beside a single app too.
+ * an app shares, and in a chooser beside a single app too. A chooser that
+ * offers the camera ({@link PictureCapture}) beside a picker asks which.
  */
 final class Chooser {
     private static final String TAG = "AndrunaChooser";
@@ -42,10 +43,12 @@ final class Chooser {
     private Chooser() {}
 
     /**
-     * An activity, or (without one) Windows' handler or share sheet, that
-     * takes an intent.
+     * An activity, or (without one) Windows' handler or share sheet, the
+     * camera window or the file dialog, that takes an intent.
      */
     static final class Target {
+        /** What takes it without an activity; null for an app. */
+        private final ComponentName mOurs;
         final Intent intent;
         final ActivityInfo app;
         /** The URI for Windows, and its handler's name; null for anything else. */
@@ -57,16 +60,35 @@ final class Chooser {
             this.app = app;
             this.uri = uri;
             this.handler = handler;
+            mOurs = app != null ? null
+                    : uri != null ? UriHandoff.component() : WindowsShare.component();
+        }
+
+        private Target(Intent intent, ComponentName ours) {
+            this.intent = intent;
+            app = null;
+            uri = null;
+            handler = null;
+            mOurs = ours;
         }
 
         /** Whether this is Windows' share sheet (ADR 0229). */
         boolean share() {
-            return app == null && uri == null;
+            return WindowsShare.component().equals(mOurs);
+        }
+
+        /** Whether this is the camera window (ADR 0240). */
+        boolean camera() {
+            return PictureCapture.component().equals(mOurs);
+        }
+
+        /** Whether this is the file dialog ({@link Pickers}). */
+        boolean picker() {
+            return Pickers.component().equals(mOurs);
         }
 
         private ComponentName component() {
-            return app != null ? new ComponentName(app.packageName, app.name)
-                    : share() ? WindowsShare.component() : UriHandoff.component();
+            return app != null ? new ComponentName(app.packageName, app.name) : mOurs;
         }
     }
 
@@ -105,12 +127,18 @@ final class Chooser {
     /**
      * The picker's intent in the chooser {@code intent}, or null: an app
      * that lets the user choose with what to pick a file gets Windows' file
-     * dialog ({@link Pickers}), the one thing that picks here.
+     * dialog ({@link Pickers}), the one thing that picks here. Not when the
+     * app offers the camera too.
      */
     static Intent picker(Intent intent) {
         Intent target = matches(intent)
                 ? intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class) : null;
-        return Pickers.action(target) != 0 ? target : null;
+        if (Pickers.action(target) == 0) {
+            return null;
+        }
+        List<Intent> others = new ArrayList<>(intents(intent, Intent.EXTRA_INITIAL_INTENTS));
+        others.addAll(intents(intent, Intent.EXTRA_ALTERNATE_INTENTS));
+        return others.stream().anyMatch(PictureCapture::takes) ? null : target;
     }
 
     /**
@@ -120,6 +148,14 @@ final class Chooser {
      */
     static List<Target> targets(Packages packages, String packageName, int uid, Intent intent,
             String type, boolean defaultOnly, boolean all) {
+        if (packageName != null && PictureCapture.takes(intent)) {
+            // Only the system's camera takes pictures for apps, as since
+            // Android 11.
+            return List.of(new Target(intent, PictureCapture.component()));
+        }
+        if (packageName != null && Pickers.action(intent) != 0) {
+            return List.of(new Target(intent, Pickers.component()));
+        }
         String uri = packageName != null ? UriHandoff.uriFor(intent) : null;
         List<Target> out = new ArrayList<>();
         if (WindowsShare.component().equals(intent.getComponent())) {
@@ -161,9 +197,10 @@ final class Chooser {
         return out;
     }
 
-    /** Whether {@code cn} is Windows' handler or its share sheet. */
+    /** Whether {@code cn} is Windows' handler, its share sheet, the camera or the file dialog. */
     static boolean windows(ComponentName cn) {
-        return UriHandoff.component().equals(cn) || WindowsShare.component().equals(cn);
+        return UriHandoff.component().equals(cn) || WindowsShare.component().equals(cn)
+                || PictureCapture.component().equals(cn) || Pickers.component().equals(cn);
     }
 
     /** {@code intent} without the component {@link #info} gave the app. */
@@ -222,8 +259,8 @@ final class Chooser {
                     : named != null && (named.exported || named.packageName.equals(packageName))
                             ? List.of(new Target(i, named, null, null)) : List.of();
             for (Target t : found) {
-                add(targets, excluded, new Target(shared(i, t.app, replacements), t.app, t.uri,
-                        t.handler));
+                add(targets, excluded, t.camera() || t.picker() ? t
+                        : new Target(shared(i, t.app, replacements), t.app, t.uri, t.handler));
             }
         }
         // What the app itself may not start is not for it to offer.
@@ -345,7 +382,8 @@ final class Chooser {
         for (Target t : q.targets) {
             m.targets.add(t.app != null
                     ? new BrokerCodec.ChooseTarget(t.app.packageName, t.app.name, "")
-                    : t.share() ? new BrokerCodec.ChooseTarget("", WindowsShare.ACTIVITY, "")
+                    : t.uri == null
+                            ? new BrokerCodec.ChooseTarget("", t.component().getClassName(), "")
                     : new BrokerCodec.ChooseTarget("", UriHandoff.ACTIVITY, t.handler));
         }
         BrokerCodec.Message r = b.call(m, 0);

@@ -16,7 +16,7 @@
 //!     `andruna-launch.exe`: only keys Andruna marked ([`MARK`]) whose
 //!     command is still the marked one; a key another program took over
 //!     stays;
-//!   - Start menu shortcuts that target that `andruna-launch.exe` (those of
+//!   - shortcuts in the Start menu and on the desktop that target that `andruna-launch.exe` (those of
 //!     installed apps and those the manager's "Pin to Start" made);
 //!   - the manager's notification registration, which Windows App SDK's
 //!     `UnregisterAll` (`Andruna.Manager.exe --unregister`) leaves behind:
@@ -45,8 +45,9 @@ pub struct Registrations {
     pub classes: String,
     /// The uninstall entries' key below `HKEY_CURRENT_USER`.
     pub uninstall_root: String,
-    /// The Start menu's `Programs` folder.
-    pub programs: PathBuf,
+    /// The folders of the apps' shortcuts: the Start menu's `Programs` and
+    /// the desktop.
+    pub shortcut_dirs: Vec<PathBuf>,
 }
 
 impl Registrations {
@@ -54,7 +55,9 @@ impl Registrations {
         Ok(Self {
             classes: r"Software\Classes".into(),
             uninstall_root: andruna_pkg::desktop::UNINSTALL_ROOT.into(),
-            programs: registry::programs_folder()?,
+            shortcut_dirs: std::iter::once(registry::programs_folder()?)
+                .chain(registry::desktop_folder().ok())
+                .collect(),
         })
     }
 }
@@ -149,7 +152,10 @@ pub fn remove_registrations(install_dir: &Path, r: &Registrations) -> Removed {
         Err(e) => out.failed.push(format!("{}: {e}", r.classes)),
     }
 
-    if let Ok(entries) = std::fs::read_dir(&r.programs) {
+    for dir in &r.shortcut_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             let path = e.path();
             let is_lnk = path
@@ -291,9 +297,11 @@ mod tests {
         let r = Registrations {
             classes: format!(r"{}\Classes", f.root),
             uninstall_root: format!(r"{}\Uninstall", f.root),
-            programs: dir.join("Programs"),
+            shortcut_dirs: vec![dir.join("Programs"), dir.join("Desktop")],
         };
-        std::fs::create_dir_all(&r.programs).unwrap();
+        for d in &r.shortcut_dirs {
+            std::fs::create_dir_all(d).unwrap();
+        }
         let mine = r"C:\Andruna test\Programs\Andruna";
         let other = r"C:\Andruna test\Programs\Andruna2";
         let launch = |d: &str| format!("{d}\\andruna-launch.exe");
@@ -362,12 +370,14 @@ mod tests {
         );
         // Shortcuts.
         for (file, target) in [
-            ("A.lnk", launch(mine)),
-            ("B.lnk", launch(other)),
-            ("C.lnk", format!("{mine}\\Andruna.Manager.exe")),
+            (r"Programs\A.lnk", launch(mine)),
+            (r"Programs\B.lnk", launch(other)),
+            (r"Programs\C.lnk", format!("{mine}\\Andruna.Manager.exe")),
+            (r"Desktop\A.lnk", launch(mine)),
+            (r"Desktop\B.lnk", launch(other)),
         ] {
             registry::write_shortcut(
-                &r.programs.join(file),
+                &dir.join(file),
                 &Shortcut {
                     target: target.into(),
                     arguments: "a.b".into(),
@@ -397,15 +407,19 @@ mod tests {
             ["Other.Toast"]
         );
         assert!(left(&format!(r"{}\CLSID", r.classes)).is_empty());
-        let mut files: Vec<String> = std::fs::read_dir(&r.programs)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        files.sort();
-        assert_eq!(files, ["B.lnk", "C.lnk"]);
+        let files = |d: &Path| {
+            let mut v: Vec<String> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(files(&r.shortcut_dirs[0]), ["B.lnk", "C.lnk"]);
+        assert_eq!(files(&r.shortcut_dirs[1]), ["B.lnk"]);
         assert_eq!(removed.uninstall_entries.len(), 1);
         assert_eq!(removed.schemes.len(), 1);
-        assert_eq!(removed.shortcuts.len(), 1);
+        assert_eq!(removed.shortcuts.len(), 2);
         assert_eq!(removed.notification_keys.len(), 3);
 
         // A second run finds nothing more.

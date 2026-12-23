@@ -31,6 +31,10 @@ public class ActionsActivity extends Activity {
         RemoteInput text = new RemoteInput.Builder("text").setLabel("Message Dana").build();
         Intent reply = new Intent("reply").setClass(this, ActionReceiver.class);
         nm.notify("chat", ID, builder(this, "Dana")
+                .setContentIntent(PendingIntent.getActivity(this, 5,
+                        new Intent(this, ThreadActivity.class).putExtra("by", "content"),
+                        PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true)
                 .addAction(new Notification.Action.Builder((Icon) null, "Reply",
                         PendingIntent.getBroadcast(this, 1, reply, PendingIntent.FLAG_MUTABLE))
                         .addRemoteInput(choices).addRemoteInput(text).build())
@@ -45,6 +49,11 @@ public class ActionsActivity extends Activity {
                         Icon.createWithResource(this, R.drawable.glyph), "Map",
                         broadcast(this, "map")).setContextual(true)
                         .setAuthenticationRequired(true).build())
+                .build());
+        nm.notify("once", ID, builder(this, "Once")
+                .addAction(action("Pay", PendingIntent.getBroadcast(this, 6,
+                        new Intent("once").setClass(this, ActionReceiver.class),
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT)).build())
                 .build());
         MainActivity.step("posted");
         finish();

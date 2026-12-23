@@ -58,6 +58,20 @@ public final class BrokerCodecTest {
                 check(m.kind == BrokerCodec.LOCATION_CHANGED
                         && m.name.equals("com.example.maps"), name + ": fields");
             }
+            if (name.equals("call.drag_accept")) {
+                check(m.kind == BrokerCodec.DRAG_ACCEPT && m.drag == 0x1_0000_0002L && m.flag,
+                        name + ": fields");
+            }
+            if (name.equals("notice.drag_enter")) {
+                check(m.kind == BrokerCodec.DRAG && m.action == BrokerCodec.DRAG_ENTER
+                        && m.name.equals("com.example.notes") && m.x == -3 && m.y == 640
+                        && m.clip.items.isEmpty() && m.clip.mimeTypes.size() == 1,
+                        name + ": fields");
+            }
+            if (name.equals("notice.drag_drop")) {
+                check(m.action == BrokerCodec.DRAG_DROP && m.x == 14 && m.y == 15
+                        && m.clip.items.size() == 2, name + ": fields");
+            }
             if (name.equals("notice.clip_changed")) {
                 check(m.callers.size() == 2 && m.callers.get(1).uid == 10_050, name + ": fields");
             }
@@ -131,8 +145,14 @@ public final class BrokerCodecTest {
                         && m.area == BrokerCodec.AREA_SHARED
                         && m.path.equals("Download/app.apk") && m.title.length() == 8
                         && m.visibility == 1
-                        && m.mimeType.equals("application/vnd.android.package-archive"),
+                        && m.mimeType.equals("application/vnd.android.package-archive")
+                        && m.part.equals("Download/app-1.apk")
+                        && m.bytes == 0x1_0000_0002L && m.total == 0x2_0000_0003L
+                        && m.etag.equals("\"v1\"") && m.failed == 3,
                         name + ": fields");
+            }
+            if (name.equals("call.download_cancel")) {
+                check(m.downloadId == 12 && m.status == 196, name + ": fields");
             }
             if (name.equals("call.download_open")) {
                 check(m.area == BrokerCodec.AREA_CACHE && m.path.equals("app.apk")
@@ -142,7 +162,10 @@ public final class BrokerCodecTest {
                 check(m.kind == BrokerCodec.DOWNLOAD_EVENT && m.downloadId == 12
                         && m.name.equals("com.example.notes") && m.status == 404
                         && m.bytes == 0x1_0000_0001L && m.total == -1 && m.path.isEmpty()
-                        && m.mimeType.equals("text/html"), name + ": fields");
+                        && m.mimeType.equals("text/html")
+                        && m.uri.equals("https://example.org/moved.apk")
+                        && m.etag.equals("\"v2\"") && m.failed == 5 && m.retryAfter == 120,
+                        name + ": fields");
             }
             if (name.equals("call.share_write")) {
                 check(m.kind == BrokerCodec.SHARE_WRITE && m.request == 0x12345678L
@@ -178,6 +201,14 @@ public final class BrokerCodecTest {
                 check(m.kind == BrokerCodec.INSTALL_RESULT && m.status == -25
                         && m.name.equals("org.example.notes")
                         && m.message.startsWith("INSTALL_FAILED_VERSION_DOWNGRADE"),
+                        name + ": fields");
+            }
+            if (name.equals("reply.print_setup")) {
+                BrokerCodec.PrintSetup p = m.print;
+                check(p.printer.equals("Office") && p.width == 8270 && p.height == 11690
+                        && p.left == 160 && p.bottom == 190 && p.dpi == 300
+                        && p.pixelWidth == 2481 && p.pixelHeight == 3507 && p.color
+                        && java.util.Arrays.equals(p.ranges, new int[] {0, 1, 4, 4}),
                         name + ": fields");
             }
             if (name.equals("reply.error")) {

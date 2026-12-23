@@ -20,8 +20,9 @@ HWUI part 3 left the JNI out.
   in `libhwui_jni_objects` (aosp/modules/hwui.cmake), linked into
   libhwui.so with `-z defs` and libhwui.map.txt.
 - **Left out** (patches/frameworks/base/0003, under `ANDRUNA`): Movie and
-  GIFMovie (libgif), YuvImage (libultrahdr's JPEG encoder), the PDF classes
-  (pdfium) and the graphics stats service's natives (system server only,
+  GIFMovie (libgif), YuvImage (libultrahdr's JPEG encoder), `PdfEditor`
+  (`PdfRenderer` came back with pdfium, `PdfDocument` with ADR 0242) and the
+  graphics stats service's natives (system server only,
   ADR 0071). Their classes are not registered, so their native methods throw
   UnsatisfiedLinkError. `createHardwareBitmapFromRenderNode` answers null
   (its ImageReader is libmediandk's), as it does off Android; Bitmap records
@@ -56,5 +57,5 @@ HWUI part 3 left the JNI out.
   from the compositor and Choreographer's display events (phase 3).
 - Loading libhwui.so in every framework process brings Skia and the GLES
   libraries in, as zygote's preload does on Android.
-- Movie, YuvImage and PDF rendering come back when their libraries are
+- Movie and YuvImage come back when their libraries are
   built.

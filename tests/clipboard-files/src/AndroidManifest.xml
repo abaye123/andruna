@@ -9,5 +9,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <provider android:name=".PictureProvider" android:exported="false"
+            android:grantUriPermissions="true"
+            android:authorities="org.andruna.clipfiles.pictures" />
     </application>
 </manifest>

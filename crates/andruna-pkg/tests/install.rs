@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use andruna_pkg::Code;
 use andruna_pkg::db::PackageRecord;
-use andruna_pkg::desktop::{Desktop, app_user_model_id};
+use andruna_pkg::desktop::{Desktop, JumpItem, JumpLists, app_user_model_id};
 use andruna_pkg::hooks::{InstallHooks, InstalledPackage};
 use andruna_pkg::store::{Store, StoreConfig};
 use andruna_pkg::sys;
@@ -49,8 +49,10 @@ impl Env {
         let mut cfg = StoreConfig::new(dir.join("root"));
         cfg.desktop = Some(Desktop {
             shortcuts_dir: dir.join("Programs"),
+            desktop_dir: Some(dir.join("Desktop")),
             uninstall_root: Some(reg.clone()),
             launch_exe: PathBuf::from(r"C:\Program Files\Andruna\andruna-launch.exe"),
+            jump_lists: JumpLists::Links,
         });
         cfg.ui_locale = "en-US".into();
         cfg.hooks = hooks;
@@ -243,6 +245,51 @@ fn uninstall_without_keep_data_removes_data() {
     env.store.install(&[apk]).unwrap();
     env.store.uninstall("org.example.nodata", false).unwrap();
     assert!(!env.store.data_dir("org.example.nodata").exists());
+}
+
+/// The app's own shortcuts follow what it shows and go with it.
+#[test]
+fn a_jump_list_belongs_to_an_installed_app() {
+    let env = Env::new("jump");
+    let package = "org.example.jump";
+    let item = |id: &str| JumpItem {
+        id: id.into(),
+        label: format!("Open {id}"),
+        icon: None,
+    };
+    let dir = env
+        .dir
+        .join(r"Programs\.jump-lists")
+        .join(app_user_model_id(package));
+    let shown = || {
+        (0..)
+            .map_while(|i| sys::read_shortcut(&dir.join(format!("{i}.lnk"))).ok())
+            .map(|s| (s.arguments, s.icon.is_some()))
+            .collect::<Vec<_>>()
+    };
+    // Not of an app that is not there.
+    env.store.set_jump_list(package, &[item("a")]).unwrap();
+    assert_eq!(shown(), []);
+    let mut spec = ApkSpec::new(package);
+    spec.icon = IconSpec::Png(0xFF00_FF00);
+    env.store
+        .install(&[env.apk("a.apk", &spec, key())])
+        .unwrap();
+    env.store
+        .set_jump_list(package, &[item("a"), item("b")])
+        .unwrap();
+    // Without an icon of its own a shortcut has the app's.
+    assert_eq!(
+        shown(),
+        [
+            (format!("--shortcut 61 {package}"), true),
+            (format!("--shortcut 62 {package}"), true)
+        ]
+    );
+    env.store.set_jump_list(package, &[item("b")]).unwrap();
+    assert_eq!(shown(), [(format!("--shortcut 62 {package}"), true)]);
+    env.store.uninstall(package, true).unwrap();
+    assert_eq!(shown(), []);
 }
 
 #[test]
@@ -509,6 +556,104 @@ fn several_launchers_get_one_shortcut_each() {
     let s = sys::read_shortcut(&second).unwrap();
     assert_eq!(s.arguments, "org.example.multi/org.example.multi.Notes");
     assert_eq!(s.app_user_model_id, app_user_model_id("org.example.multi"));
+}
+
+/// The shortcut on the desktop (ADR 0243): only when asked for, kept by an
+/// update, not made again when the user deleted it, gone with the app.
+#[test]
+fn a_desktop_shortcut_is_made_on_request_only() {
+    let env = Env::new("on-desktop");
+    let on_desktop = || -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(env.dir.join("Desktop"))
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    };
+    let (a, b) = ("org.example.desk.a", "org.example.desk.b");
+    let mut spec = ApkSpec::new(a);
+    spec.icon = IconSpec::Png(0xFF00AA00);
+    env.store
+        .install(&[env.apk("a1.apk", &spec, key())])
+        .unwrap();
+    env.store
+        .install(&[env.apk("b1.apk", &ApkSpec::new(b), key())])
+        .unwrap();
+    assert!(on_desktop().is_empty(), "nothing without a request");
+    assert_eq!(env.store.desktop_shortcut(a).unwrap(), Some(false));
+
+    // Two apps of one name; asking twice makes one.
+    for _ in 0..2 {
+        assert_eq!(env.store.set_desktop_shortcut(a, true).unwrap(), Some(true));
+    }
+    assert_eq!(env.store.set_desktop_shortcut(b, true).unwrap(), Some(true));
+    assert_eq!(on_desktop(), ["Test App (Android).lnk", "Test App.lnk"]);
+    let link = env.dir.join("Desktop").join("Test App.lnk");
+    let s = sys::read_shortcut(&link).unwrap();
+    assert_eq!(s.arguments, a);
+    assert_eq!(s.app_user_model_id, app_user_model_id(a));
+    assert_eq!(s.icon, Some(env.store.app_dir(a).join("icon.ico")));
+
+    // An update keeps it.
+    spec.version_code = 2;
+    env.store
+        .install(&[env.apk("a2.apk", &spec, key())])
+        .unwrap();
+    assert_eq!(env.store.desktop_shortcut(a).unwrap(), Some(true));
+
+    // Another file the user put in its place is not Andruna's to remove,
+    // and an update does not make the shortcut again.
+    std::fs::write(&link, b"the user's").unwrap();
+    assert_eq!(env.store.desktop_shortcut(a).unwrap(), Some(false));
+    spec.version_code = 3;
+    env.store
+        .install(&[env.apk("a3.apk", &spec, key())])
+        .unwrap();
+    assert_eq!(
+        env.store.set_desktop_shortcut(a, false).unwrap(),
+        Some(false)
+    );
+    assert_eq!(std::fs::read(&link).unwrap(), b"the user's");
+    assert_eq!(env.store.set_desktop_shortcut(a, true).unwrap(), Some(true));
+    assert_eq!(on_desktop().len(), 3, "a free name is taken");
+
+    // An uninstall takes its own, also when the data is kept.
+    env.store.uninstall(a, true).unwrap();
+    assert_eq!(on_desktop(), ["Test App (Android).lnk", "Test App.lnk"]);
+    env.store.uninstall(b, false).unwrap();
+    assert_eq!(on_desktop(), ["Test App.lnk"]);
+    assert_eq!(
+        env.store.set_desktop_shortcut(a, true).unwrap_err().code,
+        Code::NotInstalled
+    );
+}
+
+/// An update without a launcher takes the shortcut away; an app without one
+/// can have none.
+#[test]
+fn an_app_without_a_launcher_has_no_desktop_shortcut() {
+    let env = Env::new("no-desktop");
+    let pkg = "org.example.nodesk";
+    let mut spec = ApkSpec::new(pkg);
+    env.store
+        .install(&[env.apk("1.apk", &spec, key())])
+        .unwrap();
+    env.store.set_desktop_shortcut(pkg, true).unwrap();
+    let link = env.dir.join("Desktop").join("Test App.lnk");
+    assert!(link.exists());
+    spec.version_code = 2;
+    spec.activities = vec![ActivitySpec::plain(".Settings")];
+    let r = env
+        .store
+        .install(&[env.apk("2.apk", &spec, key())])
+        .unwrap();
+    assert_eq!(r.record.desktop_shortcut, None);
+    assert!(!link.exists());
+    assert_eq!(env.store.set_desktop_shortcut(pkg, true).unwrap(), None);
+    assert!(!link.exists());
 }
 
 #[test]

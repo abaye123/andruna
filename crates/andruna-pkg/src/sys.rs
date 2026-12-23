@@ -33,9 +33,11 @@ use windows::Win32::System::Registry::{
     RegSetValueExW,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
-    FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
+    DestinationList, EnumerableObjectCollection, FOLDERID_Desktop, FOLDERID_Programs,
+    ICustomDestinationList, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 
@@ -148,6 +150,12 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
     pid: 5,
 };
 
+/// `PKEY_Title` (propkey.h): the text of a jump list's task.
+const PKEY_TITLE: PROPERTYKEY = PROPERTYKEY {
+    fmtid: windows::core::GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9),
+    pid: 2,
+};
+
 /// COM initialized on this thread for the life of the value.
 struct ComScope(bool);
 
@@ -184,8 +192,53 @@ pub struct Shortcut {
 /// Writes a `.lnk` shortcut with its AppUserModelID.
 pub fn write_shortcut(path: &Path, s: &Shortcut) -> io::Result<()> {
     let _com = ComScope::enter();
-    // SAFETY: COM is initialized on this thread (`_com`); every string
-    // passed is a NUL-terminated HSTRING that outlives the call; the
+    let link = shell_link(s, &PKEY_APP_USER_MODEL_ID, &s.app_user_model_id)?;
+    // SAFETY: COM is initialized on this thread (`_com`); the string is a
+    // NUL-terminated HSTRING that outlives the call.
+    unsafe {
+        let file: IPersistFile = link.cast().map_err(to_io)?;
+        file.Save(&HSTRING::from(path.as_os_str()), true)
+            .map_err(to_io)
+    }
+}
+
+/// Makes `tasks` the tasks of the jump list of the windows and shortcuts
+/// with `app_user_model_id`, named by their descriptions; none removes the
+/// list.
+pub fn set_jump_list(app_user_model_id: &str, tasks: &[Shortcut]) -> io::Result<()> {
+    let _com = ComScope::enter();
+    let id = HSTRING::from(app_user_model_id);
+    // SAFETY: COM is initialized on this thread (`_com`); `id` outlives the
+    // calls that take it and `slots` is a valid out pointer; the interfaces
+    // are used on this thread only.
+    unsafe {
+        let list: ICustomDestinationList =
+            CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER).map_err(to_io)?;
+        if tasks.is_empty() {
+            return list.DeleteList(&id).map_err(to_io);
+        }
+        let items: IObjectCollection =
+            CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)
+                .map_err(to_io)?;
+        for t in tasks {
+            items
+                .AddObject(&shell_link(t, &PKEY_TITLE, &t.description)?)
+                .map_err(to_io)?;
+        }
+        list.SetAppID(&id).map_err(to_io)?;
+        let mut slots = 0;
+        let _removed: IObjectArray = list.BeginList(&mut slots).map_err(to_io)?;
+        list.AddUserTasks(&items.cast::<IObjectArray>().map_err(to_io)?)
+            .map_err(to_io)?;
+        list.CommitList().map_err(to_io)
+    }
+}
+
+/// `s` as a shell link with the string property `key`. COM is initialized
+/// on this thread.
+fn shell_link(s: &Shortcut, key: &PROPERTYKEY, value: &str) -> io::Result<IShellLinkW> {
+    // SAFETY: COM is initialized on this thread (the caller's scope); every
+    // string passed is a NUL-terminated HSTRING that outlives the call; the
     // PROPVARIANT is built with VT_LPWSTR and a CoTaskMemAlloc'd string,
     // which PropVariantClear frees.
     unsafe {
@@ -206,7 +259,7 @@ pub fn write_shortcut(path: &Path, s: &Shortcut) -> io::Result<()> {
         link.SetDescription(&HSTRING::from(s.description.as_str()))
             .map_err(to_io)?;
         let store: IPropertyStore = link.cast().map_err(to_io)?;
-        let w = wide(&s.app_user_model_id);
+        let w = wide(value);
         let mem = CoTaskMemAlloc(w.len() * 2) as *mut u16;
         if mem.is_null() {
             return Err(io::Error::from(io::ErrorKind::OutOfMemory));
@@ -215,15 +268,12 @@ pub fn write_shortcut(path: &Path, s: &Shortcut) -> io::Result<()> {
         let mut pv = PROPVARIANT::default();
         (*pv.Anonymous.Anonymous).vt = VT_LPWSTR;
         (*pv.Anonymous.Anonymous).Anonymous.pwszVal = PWSTR(mem);
-        let set = store.SetValue(&PKEY_APP_USER_MODEL_ID, &pv);
+        let set = store.SetValue(key, &pv);
         let _ = PropVariantClear(&mut pv);
         set.map_err(to_io)?;
         store.Commit().map_err(to_io)?;
-        let file: IPersistFile = link.cast().map_err(to_io)?;
-        file.Save(&HSTRING::from(path.as_os_str()), true)
-            .map_err(to_io)?;
+        Ok(link)
     }
-    Ok(())
 }
 
 /// Reads a shortcut back (target, arguments, icon, AppUserModelID).
@@ -274,9 +324,18 @@ pub fn read_shortcut(path: &Path) -> io::Result<Shortcut> {
 
 /// The user's Start menu `Programs` folder.
 pub fn programs_folder() -> io::Result<std::path::PathBuf> {
+    known_folder(&FOLDERID_Programs)
+}
+
+/// The user's desktop folder (in OneDrive where the user keeps it there).
+pub fn desktop_folder() -> io::Result<std::path::PathBuf> {
+    known_folder(&FOLDERID_Desktop)
+}
+
+fn known_folder(id: &windows::core::GUID) -> io::Result<std::path::PathBuf> {
     // SAFETY: the returned string is CoTaskMemAlloc'd and freed here.
     unsafe {
-        let p = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None).map_err(to_io)?;
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(to_io)?;
         let s = p.to_string();
         CoTaskMemFree(Some(p.0 as *const c_void));
         Ok(std::path::PathBuf::from(s.map_err(io::Error::other)?))

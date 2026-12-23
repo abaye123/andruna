@@ -100,12 +100,19 @@ mod kind {
     pub const SHARE_WRITE: u16 = 0x033B;
     pub const SHARE: u16 = 0x033C;
     pub const SHARE_ABANDON: u16 = 0x033D;
+    pub const TAKE_PICTURE: u16 = 0x033E;
     pub const LOCATION: u16 = 0x0350;
+    pub const DRAG: u16 = 0x0351;
+    pub const DRAG_ACCEPT: u16 = 0x0352;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
     pub const NSD: u16 = 0x037E;
     pub const NFC: u16 = 0x0341;
     pub const URI_HANDOFF: u16 = 0x0360;
+    pub const PRINT_OPEN: u16 = 0x0361;
+    pub const PRINT_PAGE: u16 = 0x0362;
+    pub const PRINT_DRAW: u16 = 0x0363;
+    pub const PRINT_END: u16 = 0x0364;
     pub const HELLO_STATUS: u16 = 0x0370;
     pub const HELLO_VERIFY: u16 = 0x0371;
     pub const HELLO_CANCEL: u16 = 0x0372;
@@ -114,6 +121,7 @@ mod kind {
     pub const ACCOUNT: u16 = 0x037A;
     pub const PASSWORDS: u16 = 0x037B;
     pub const CONTACTS: u16 = 0x037F;
+    pub const SPEECH: u16 = 0x0343;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -136,8 +144,11 @@ mod kind {
     pub const CHOSEN: u16 = 0x0395;
     pub const PASSWORDS_REPLY: u16 = 0x0396;
     pub const CONTACTS_REPLY: u16 = 0x039F;
+    pub const SPEECH_REPLY: u16 = 0x03A0;
     pub const INSTALL_RESULT: u16 = 0x0397;
     pub const SHARE_RESULT: u16 = 0x0398;
+    pub const PRINT_SETUP: u16 = 0x03A1;
+    pub const PRINT_DRAWN: u16 = 0x03A2;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -329,6 +340,36 @@ pub struct DownloadRequest {
     pub visibility: u8,
     /// The media type the app set (`setMimeType`), may be empty.
     pub mime_type: String,
+    /// What earlier attempts left: where this one goes on.
+    pub part: DownloadPart,
+}
+
+/// What earlier attempts at a download left (ADR 0220): the state Android's
+/// DownloadThread reads from its row. The default is a first attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadPart {
+    /// The partial file (relative to the area), empty for none.
+    pub path: String,
+    /// The bytes of it that are on disk.
+    pub bytes: u64,
+    /// The size the first response announced, or -1.
+    pub total: i64,
+    /// The first response's `ETag`, empty for none.
+    pub etag: String,
+    /// Attempts that failed since the last one that got data.
+    pub failed: u32,
+}
+
+impl Default for DownloadPart {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            bytes: 0,
+            total: -1,
+            etag: String::new(),
+            failed: 0,
+        }
+    }
 }
 
 /// What became of a download (ADR 0220), as the provider's row keeps it.
@@ -338,7 +379,9 @@ pub struct DownloadEvent {
     /// The app whose download it is.
     pub package: String,
     /// `Downloads.Impl.STATUS_*`: 190 pending, 192 running, 200 success,
-    /// 198 out of space (paused, not completed), and the error statuses
+    /// 194 waiting to retry, 195 waiting for a network, 196 waiting for an
+    /// unmetered one (this attempt ended and the file is kept: the system
+    /// server starts the next one), 198 out of space, and the error statuses
     /// (an HTTP status of 400 to 599, or 488 to 499 for Android's own
     /// errors).
     pub status: u16,
@@ -351,6 +394,15 @@ pub struct DownloadEvent {
     pub path: String,
     /// The response's media type, empty before the response.
     pub mime_type: String,
+    /// Where the download moved to for good (a permanent redirect), or
+    /// empty.
+    pub url: String,
+    /// The `ETag` of what the file holds, empty for none.
+    pub etag: String,
+    /// Attempts that failed since the last one that got data.
+    pub failed: u32,
+    /// Seconds a 503 asked to wait (30 to 86400), 0 without a 503.
+    pub retry_after: u32,
 }
 
 /// Where a position came from.
@@ -696,6 +748,11 @@ pub enum Call {
     /// and numbers are the user's: it is a [`Secret`], never shown by
     /// `Debug`.
     Contacts { caller: Caller, request: Secret },
+    /// A text to speech request of the caller, or of the system server
+    /// (ADR 0239): `request` is a [`crate::speech::Request`]; answered with
+    /// [`Reply::Speech`]. The text spoken is the app's: it is a
+    /// [`Secret`], never shown by `Debug`.
+    Speech { caller: Caller, request: Secret },
     /// A file of the caller's install `session` (ADR 0211): sysd creates
     /// (or truncates) `name` in the session's staging directory and answers
     /// [`Reply::Handle`] opened for writing. The system server hands it to
@@ -741,9 +798,11 @@ pub enum Call {
         caller: Caller,
         request: DownloadRequest,
     },
-    /// Stops the caller's download `id` and deletes its partial file:
-    /// [`Reply::Done`], also when it was not running.
-    DownloadCancel { caller: Caller, id: u64 },
+    /// Stops the caller's download `id`: [`Reply::Done`], also when it was
+    /// not running. With `pause` 0 its partial file is deleted and nothing
+    /// more is told; otherwise the file is kept and a last
+    /// [`Notice::Download`] has `pause` as its status (195 or 196).
+    DownloadCancel { caller: Caller, id: u64, pause: u16 },
     /// Opens a downloaded file of the caller in `mode`
     /// (`ParcelFileDescriptor.parseMode`'s): [`Reply::Handle`].
     DownloadOpen {
@@ -783,6 +842,118 @@ pub enum Call {
     /// Deletes what was written to `share`, which is not shown:
     /// [`Reply::Done`], also when there was nothing.
     ShareAbandon { caller: Caller, share: u32 },
+    /// Takes a picture for an app that asked the camera app for one (ADR
+    /// 0240): [`Reply::Handle`] of a JPEG, open for reading, or
+    /// [`Reply::Done`] when the user took none.
+    TakePicture { caller: Caller },
+    /// The system server's: a view under the drag `drag` takes (`on`) or no
+    /// longer takes a drop (`dragRecipientEntered`, `dragRecipientExited`):
+    /// what Windows shows at the pointer (ADR 0241). [`Reply::Done`].
+    DragAccept { caller: Caller, drag: u64, on: bool },
+    /// Shows Windows' print dialog over the caller's window for the
+    /// caller's print job `job` (ADR 0242): [`Reply::PrintSetup`] with the
+    /// paper the user chose, or [`Reply::Done`] when they closed it.
+    /// `width` and `height` are the paper the app asks for in thousandths
+    /// of an inch as it lies (0: none), `mono` asks for no color.
+    PrintOpen {
+        caller: Caller,
+        job: u32,
+        title: String,
+        width: u32,
+        height: u32,
+        mono: bool,
+    },
+    /// The next page of `job`: [`Reply::Handle`] of an empty file, open for
+    /// writing, for `pixel_width` x `pixel_height` pixels of four bytes
+    /// (blue, green, red, unused) from the top left.
+    PrintPage { caller: Caller, job: u32 },
+    /// Prints the page written last: [`Reply::PrintDrawn`].
+    PrintDraw { caller: Caller, job: u32 },
+    /// Ends `job`: [`Reply::Done`], also when it is not open.
+    PrintEnd {
+        caller: Caller,
+        job: u32,
+        outcome: PrintOutcome,
+    },
+}
+
+/// What happens to a drag from Windows over an app's window (ADR 0241). A
+/// position is in the app's pixels from the task window's corner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DragStep {
+    /// The drag came over the window. The clip has no items: nothing is
+    /// readable before the drop.
+    Enter {
+        x: i32,
+        y: i32,
+        clip: Clip,
+    },
+    Move {
+        x: i32,
+        y: i32,
+    },
+    /// It left the window; it can come back.
+    Leave,
+    /// Dropped: the clip with its items.
+    Drop {
+        x: i32,
+        y: i32,
+        clip: Clip,
+    },
+    /// The drag ended without a drop on this window.
+    End,
+}
+
+/// How a print job ended ([`Call::PrintEnd`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrintOutcome {
+    /// Every page was drawn.
+    Finished,
+    /// The app or the user gave it up.
+    Canceled,
+    /// It could not be done; the user is told.
+    Failed,
+}
+
+impl PrintOutcome {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Finished => 0,
+            Self::Canceled => 1,
+            Self::Failed => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> Result<Self, DecodeError> {
+        match v {
+            0 => Ok(Self::Finished),
+            1 => Ok(Self::Canceled),
+            2 => Ok(Self::Failed),
+            _ => Err(DecodeError::UnknownKind(u16::from(v))),
+        }
+    }
+}
+
+/// The printer and the paper the user chose. Lengths are thousandths of an
+/// inch of the paper as it lies (a landscape page is wider than high).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrintSetup {
+    pub printer: String,
+    pub width: u32,
+    pub height: u32,
+    /// What the printer cannot print on, at each edge.
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+    /// Dots per inch of the pages asked for.
+    pub dpi: u32,
+    /// The whole paper in those dots.
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub color: bool,
+    /// The pages chosen, first and last of each range from 0; empty: all.
+    pub ranges: Vec<(u32, u32)>,
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -873,6 +1044,13 @@ pub enum Reply {
         shared: bool,
         target: String,
     },
+    /// What the user chose in the print dialog ([`Call::PrintOpen`]).
+    PrintSetup(PrintSetup),
+    /// Whether the page went to the printer; false: the user gave up a
+    /// question of the printer's own (where to save the file).
+    PrintDrawn {
+        drawn: bool,
+    },
     Location(LocationAnswer),
     /// An `andruna_bluetooth::wire::Response`.
     Bluetooth(Vec<u8>),
@@ -906,6 +1084,8 @@ pub enum Reply {
     Passwords(Secret),
     /// A [`crate::contacts::Response`].
     Contacts(Secret),
+    /// A [`crate::speech::Response`].
+    Speech(Secret),
     /// How an [`Call::InstallCommit`] or [`Call::Uninstall`] ended: Android's
     /// legacy code (`PackageManager.INSTALL_SUCCEEDED` (1) or an
     /// `INSTALL_FAILED_*` / `INSTALL_PARSE_FAILED_*` code; for an uninstall
@@ -951,6 +1131,13 @@ pub enum Notice {
     /// 0136, ADR 0153). Empty: every app's. The location service asks
     /// again for the package's registrations at once.
     LocationChanged { package: String },
+    /// A drag from Windows over `package`'s window (ADR 0241); `drag` is
+    /// the same number for all of one drag.
+    Drag {
+        drag: u64,
+        package: String,
+        step: DragStep,
+    },
     /// The accounts sysd keeps changed without a call of the system
     /// server (the user signed out in the management app, ADR 0181): the
     /// account manager tells the apps (`LOGIN_ACCOUNTS_CHANGED`).
@@ -1144,6 +1331,9 @@ impl<'a> R<'a> {
             uid: self.u32()?,
             package: self.str()?,
         })
+    }
+    fn pixel(&mut self) -> Result<i32, DecodeError> {
+        i32::try_from(self.i64()?).map_err(|_| DecodeError::UnknownKind(kind::DRAG))
     }
     fn clip(&mut self) -> Result<Clip, DecodeError> {
         let label = self.str()?;
@@ -1473,6 +1663,11 @@ impl Message {
                     w.bytes(request.expose());
                     kind::CONTACTS
                 }
+                Call::Speech { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request.expose());
+                    kind::SPEECH
+                }
                 Call::InstallWrite {
                     caller,
                     session,
@@ -1522,6 +1717,52 @@ impl Message {
                     w.u32(*share);
                     kind::SHARE_ABANDON
                 }
+                Call::TakePicture { caller } => {
+                    w.caller(caller);
+                    kind::TAKE_PICTURE
+                }
+                Call::DragAccept { caller, drag, on } => {
+                    w.caller(caller);
+                    w.u64(*drag);
+                    w.bool(*on);
+                    kind::DRAG_ACCEPT
+                }
+                Call::PrintOpen {
+                    caller,
+                    job,
+                    title,
+                    width,
+                    height,
+                    mono,
+                } => {
+                    w.caller(caller);
+                    w.u32(*job);
+                    w.str(title);
+                    w.u32(*width);
+                    w.u32(*height);
+                    w.bool(*mono);
+                    kind::PRINT_OPEN
+                }
+                Call::PrintPage { caller, job } => {
+                    w.caller(caller);
+                    w.u32(*job);
+                    kind::PRINT_PAGE
+                }
+                Call::PrintDraw { caller, job } => {
+                    w.caller(caller);
+                    w.u32(*job);
+                    kind::PRINT_DRAW
+                }
+                Call::PrintEnd {
+                    caller,
+                    job,
+                    outcome,
+                } => {
+                    w.caller(caller);
+                    w.u32(*job);
+                    w.u8(outcome.to_u8());
+                    kind::PRINT_END
+                }
                 Call::InstallAbandon { caller, session } => {
                     w.caller(caller);
                     w.u32(*session);
@@ -1552,11 +1793,17 @@ impl Message {
                     w.str(&request.title);
                     w.u8(request.visibility);
                     w.str(&request.mime_type);
+                    w.str(&request.part.path);
+                    w.u64(request.part.bytes);
+                    w.i64(request.part.total);
+                    w.str(&request.part.etag);
+                    w.u32(request.part.failed);
                     kind::DOWNLOAD_START
                 }
-                Call::DownloadCancel { caller, id } => {
+                Call::DownloadCancel { caller, id, pause } => {
                     w.caller(caller);
                     w.u64(*id);
+                    w.u16(*pause);
                     kind::DOWNLOAD_CANCEL
                 }
                 Call::DownloadOpen {
@@ -1637,6 +1884,33 @@ impl Message {
                     w.str(target);
                     kind::SHARE_RESULT
                 }
+                Reply::PrintSetup(s) => {
+                    w.str(&s.printer);
+                    for v in [
+                        s.width,
+                        s.height,
+                        s.left,
+                        s.top,
+                        s.right,
+                        s.bottom,
+                        s.dpi,
+                        s.pixel_width,
+                        s.pixel_height,
+                    ] {
+                        w.u32(v);
+                    }
+                    w.bool(s.color);
+                    w.u32(s.ranges.len() as u32);
+                    for (first, last) in &s.ranges {
+                        w.u32(*first);
+                        w.u32(*last);
+                    }
+                    kind::PRINT_SETUP
+                }
+                Reply::PrintDrawn { drawn } => {
+                    w.bool(*drawn);
+                    kind::PRINT_DRAWN
+                }
                 Reply::Location(a) => {
                     w.bool(a.enabled);
                     w.bool(a.gnss);
@@ -1698,6 +1972,10 @@ impl Message {
                     w.bytes(b.expose());
                     kind::CONTACTS_REPLY
                 }
+                Reply::Speech(b) => {
+                    w.bytes(b.expose());
+                    kind::SPEECH_REPLY
+                }
                 Reply::InstallResult {
                     status,
                     package,
@@ -1741,11 +2019,39 @@ impl Message {
                 w.i64(e.total);
                 w.str(&e.path);
                 w.str(&e.mime_type);
+                w.str(&e.url);
+                w.str(&e.etag);
+                w.u32(e.failed);
+                w.u32(e.retry_after);
                 kind::DOWNLOAD_EVENT
             }
             Message::Notice(Notice::LocationChanged { package }) => {
                 w.str(package);
                 kind::LOCATION_CHANGED
+            }
+            Message::Notice(Notice::Drag {
+                drag,
+                package,
+                step,
+            }) => {
+                w.u64(*drag);
+                w.str(package);
+                let (what, at, clip) = match step {
+                    DragStep::Enter { x, y, clip } => (0, Some((x, y)), Some(clip)),
+                    DragStep::Move { x, y } => (1, Some((x, y)), None),
+                    DragStep::Leave => (2, None, None),
+                    DragStep::Drop { x, y, clip } => (3, Some((x, y)), Some(clip)),
+                    DragStep::End => (4, None, None),
+                };
+                w.u8(what);
+                if let Some((x, y)) = at {
+                    w.i64(i64::from(*x));
+                    w.i64(i64::from(*y));
+                }
+                if let Some(c) = clip {
+                    w.clip(c);
+                }
+                kind::DRAG
             }
             Message::Notice(Notice::AccountsChanged) => kind::ACCOUNTS_CHANGED,
             Message::Notice(Notice::PasswordsChanged) => kind::PASSWORDS_CHANGED,
@@ -1958,6 +2264,11 @@ impl Message {
             }),
             kind::PASSWORDS_REPLY => Message::Reply(Reply::Passwords(Secret::new(r.bytes()?))),
             kind::PASSWORDS_CHANGED => Message::Notice(Notice::PasswordsChanged),
+            kind::SPEECH => Message::Call(Call::Speech {
+                caller: r.caller()?,
+                request: Secret::new(r.bytes()?),
+            }),
+            kind::SPEECH_REPLY => Message::Reply(Reply::Speech(Secret::new(r.bytes()?))),
             kind::CONTACTS => Message::Call(Call::Contacts {
                 caller: r.caller()?,
                 request: Secret::new(r.bytes()?),
@@ -1990,6 +2301,86 @@ impl Message {
                 caller: r.caller()?,
                 share: r.u32()?,
             }),
+            kind::TAKE_PICTURE => Message::Call(Call::TakePicture {
+                caller: r.caller()?,
+            }),
+            kind::DRAG_ACCEPT => Message::Call(Call::DragAccept {
+                caller: r.caller()?,
+                drag: r.u64()?,
+                on: r.bool()?,
+            }),
+            kind::DRAG => {
+                let drag = r.u64()?;
+                let package = r.str()?;
+                let what = r.u8()?;
+                let (mut x, mut y) = (0, 0);
+                if matches!(what, 0 | 1 | 3) {
+                    x = r.pixel()?;
+                    y = r.pixel()?;
+                }
+                let step = match what {
+                    0 => DragStep::Enter {
+                        x,
+                        y,
+                        clip: r.clip()?,
+                    },
+                    1 => DragStep::Move { x, y },
+                    2 => DragStep::Leave,
+                    3 => DragStep::Drop {
+                        x,
+                        y,
+                        clip: r.clip()?,
+                    },
+                    4 => DragStep::End,
+                    _ => return Err(DecodeError::UnknownKind(kind::DRAG)),
+                };
+                Message::Notice(Notice::Drag {
+                    drag,
+                    package,
+                    step,
+                })
+            }
+            kind::PRINT_OPEN => Message::Call(Call::PrintOpen {
+                caller: r.caller()?,
+                job: r.u32()?,
+                title: r.str()?,
+                width: r.u32()?,
+                height: r.u32()?,
+                mono: r.bool()?,
+            }),
+            kind::PRINT_PAGE => Message::Call(Call::PrintPage {
+                caller: r.caller()?,
+                job: r.u32()?,
+            }),
+            kind::PRINT_DRAW => Message::Call(Call::PrintDraw {
+                caller: r.caller()?,
+                job: r.u32()?,
+            }),
+            kind::PRINT_END => Message::Call(Call::PrintEnd {
+                caller: r.caller()?,
+                job: r.u32()?,
+                outcome: PrintOutcome::from_u8(r.u8()?)?,
+            }),
+            kind::PRINT_SETUP => Message::Reply(Reply::PrintSetup(PrintSetup {
+                printer: r.str()?,
+                width: r.u32()?,
+                height: r.u32()?,
+                left: r.u32()?,
+                top: r.u32()?,
+                right: r.u32()?,
+                bottom: r.u32()?,
+                dpi: r.u32()?,
+                pixel_width: r.u32()?,
+                pixel_height: r.u32()?,
+                color: r.bool()?,
+                ranges: {
+                    let n = r.count(8)?;
+                    (0..n)
+                        .map(|_| Ok((r.u32()?, r.u32()?)))
+                        .collect::<Result<_, DecodeError>>()?
+                },
+            })),
+            kind::PRINT_DRAWN => Message::Reply(Reply::PrintDrawn { drawn: r.bool()? }),
             kind::SHARE_RESULT => Message::Reply(Reply::ShareResult {
                 shared: r.bool()?,
                 target: r.str()?,
@@ -2023,11 +2414,19 @@ impl Message {
                     title: r.str()?,
                     visibility: r.u8()?,
                     mime_type: r.str()?,
+                    part: DownloadPart {
+                        path: r.str()?,
+                        bytes: r.u64()?,
+                        total: r.i64()?,
+                        etag: r.str()?,
+                        failed: r.u32()?,
+                    },
                 },
             }),
             kind::DOWNLOAD_CANCEL => Message::Call(Call::DownloadCancel {
                 caller: r.caller()?,
                 id: r.u64()?,
+                pause: r.u16()?,
             }),
             kind::DOWNLOAD_OPEN => Message::Call(Call::DownloadOpen {
                 caller: r.caller()?,
@@ -2048,6 +2447,10 @@ impl Message {
                 total: r.i64()?,
                 path: r.str()?,
                 mime_type: r.str()?,
+                url: r.str()?,
+                etag: r.str()?,
+                failed: r.u32()?,
+                retry_after: r.u32()?,
             })),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::LOCATION_CHANGED => {
@@ -2327,11 +2730,13 @@ mod tests {
                     title: "\u{5e9}".into(),
                     visibility: 1,
                     mime_type: String::new(),
+                    part: DownloadPart::default(),
                 },
             }),
             Message::Call(Call::DownloadCancel {
                 caller: c.clone(),
                 id: 7,
+                pause: 0,
             }),
             Message::Call(Call::DownloadOpen {
                 caller: c.clone(),
@@ -2352,6 +2757,10 @@ mod tests {
                 total: -1,
                 path: "a.apk".into(),
                 mime_type: "application/vnd.android.package-archive".into(),
+                url: String::new(),
+                etag: String::new(),
+                failed: 0,
+                retry_after: 0,
             })),
             Message::Call(Call::Choose {
                 caller: c.clone(),

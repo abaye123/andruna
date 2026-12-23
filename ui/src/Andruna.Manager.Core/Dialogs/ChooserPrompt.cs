@@ -9,7 +9,11 @@ namespace Andruna.Manager.Core.Dialogs;
 /// <param name="Detail">What the app calls this activity, or that it is a Windows app; may be empty.</param>
 /// <param name="Choice">The answer that names it.</param>
 /// <param name="CanAlways">It can be kept ("Always"); its app's page clears that.</param>
-public sealed record ChooserEntry(string Text, string Detail, string IconPngPath, ushort Choice, bool CanAlways);
+public sealed record ChooserEntry(string Text, string Detail, string IconPngPath, ushort Choice, bool CanAlways)
+{
+    /// <summary>What is drawn without an icon (Segoe Fluent Icons).</summary>
+    public string Glyph { get; init; } = "\uE8A7";
+}
 
 /// <summary>
 /// The chooser as the user reads it (ADR 0187): the app's own title, or
@@ -29,15 +33,31 @@ public sealed record ChooserPrompt(
 
     public override int GetHashCode() => Heading.GetHashCode(StringComparison.Ordinal);
 
+    private const string WindowsGlyph = "\uE8A7";
+
+    /// <summary>
+    /// The picture of an activity Andruna has itself (sysd's chooser::CAMERA
+    /// and FILES), null for any other.
+    /// </summary>
+    private static string? Own(string activity) => activity switch
+    {
+        "com.android.camera.CameraActivity" => "\uE722",
+        "com.android.documentsui.picker.PickActivity" => "\uE8B7",
+        _ => null,
+    };
+
     public static ChooserPrompt For(SysdDialog dialog, IStrings strings)
     {
         var body = (DialogBody.Chooser)dialog.Body;
         var entries = body.Targets.Select((t, i) => new ChooserEntry(
             string.IsNullOrWhiteSpace(t.Label) ? t.Package : t.Label,
-            t.Package.Length == 0 ? strings.Get("ChooserWindowsApp") : t.Detail,
+            t.Package.Length == 0 && Own(t.Activity) is null ? strings.Get("ChooserWindowsApp") : t.Detail,
             t.IconPngPath,
             (ushort)(i + 1),
-            t.Package.Length > 0)).ToList();
+            t.Package.Length > 0)
+        {
+            Glyph = Own(t.Activity) ?? WindowsGlyph,
+        }).ToList();
         var heading = entries.Count == 0 ? strings.Get("ChooserNoApps")
             : string.IsNullOrWhiteSpace(body.Title) ? strings.Get("ChooserOpenWith")
             : body.Title.Trim();

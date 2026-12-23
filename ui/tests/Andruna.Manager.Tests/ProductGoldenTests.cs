@@ -37,6 +37,8 @@ public class ProductGoldenTests
         { "request.cancel_install", SysdRequest.CancelInstall(0x0102030405060708) },
         { "request.get_installer_source", SysdRequest.GetInstallerSource("com.example.app") },
         { "request.set_installer_source", SysdRequest.SetInstallerSource("com.example.app", InstallerChoice.On) },
+        { "request.get_desktop_shortcut", SysdRequest.GetDesktopShortcut("com.example.app") },
+        { "request.set_desktop_shortcut", SysdRequest.SetDesktopShortcut("com.example.app", true) },
         { "request.get_app_links", SysdRequest.GetAppLinks("com.example.app") },
         { "request.set_app_links", SysdRequest.SetAppLinks("com.example.app", LinkChoice.On) },
         { "request.list_running_apps", SysdRequest.ListRunningApps() },
@@ -65,6 +67,7 @@ public class ProductGoldenTests
         { "response.install_progress_compiling", new SysdResponse.Progress(new InstallProgress(9, InstallProgressStage.Compiling, 0, 0, true)) },
         { "response.install_cancel_noted", new SysdResponse.InstallCancelNoted(true) },
         { "response.installer_source", new SysdResponse.InstallerSource(new InstallerSourceInfo(InstallerChoice.On, false, 4012, string.Concat(Enumerable.Repeat("ab", 32)))) },
+        { "response.desktop_shortcut", new SysdResponse.DesktopShortcut(new DesktopShortcutInfo(true, false)) },
         {
             "response.app_links", new SysdResponse.AppLinks(new AppLinksInfo(LinkChoice.On, [
                 new("com.example.app", LinkState.Registered), new("example", LinkState.Taken), new("fb123", LinkState.Off)]))

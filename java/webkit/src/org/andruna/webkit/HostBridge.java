@@ -98,6 +98,19 @@ final class HostBridge {
         return nativeCall(command.toString().getBytes(StandardCharsets.UTF_8), data);
     }
 
+    /** The next bytes of the PDF made for {@code token} (command
+     *  {@code pdf}); null at its end, or when the rest is dropped. */
+    static byte[] pdf(long token, boolean drop) {
+        JSONObject c = op("pdfRead");
+        try {
+            c.put("token", token);
+            c.put("drop", drop);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        return call(c, null);
+    }
+
     /** A service worker client was set: every view offers its requests
      *  again or no longer. */
     static void interceptChanged() {
@@ -202,6 +215,13 @@ final class HostBridge {
                 // make while the main thread is still busy.
                 sJavaBridge.post(view::documentChanged);
                 break;
+            case "portMessage":
+                // Its port's callback has a handler of its own.
+                MessagePorts.received(e.optInt("id"), e);
+                break;
+            case "portsClosed":
+                MessagePorts.pagesClosed(e.optInt("id"), e);
+                break;
             default:
                 sMain.post(() -> view.onEvent(e));
                 break;
@@ -216,6 +236,7 @@ final class HostBridge {
             case "httpAuth":
             case "sslError":
             case "clientCert":
+            case "permission":
                 return true;
             default:
                 return false;

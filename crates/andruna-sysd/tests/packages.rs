@@ -534,6 +534,49 @@ fn installer_source_is_kept_and_forgotten_on_uninstall() {
     assert_eq!(code(bad), ErrorCode::InvalidPackageName);
 }
 
+/// The shortcut on the desktop (ADR 0243) through sysd's requests.
+#[test]
+fn a_desktop_shortcut_is_asked_for_and_removed() {
+    let f = Fixture::new("desktop");
+    let key = TestKey::generate(KeyKind::P256, "sysd desktop");
+    let mut c = f.client();
+    let pkg = "org.example.desktop";
+    let p = f.apk("desktop.apk", &ApkSpec::new(pkg), &key);
+    let r = c.request(&Request::InstallPackage { paths: vec![p] });
+    assert!(matches!(r, Ok(Response::Installed(_))), "{r:?}");
+    let get = |package: &str| Request::GetDesktopShortcut {
+        package: package.into(),
+    };
+    let set = |on: bool| Request::SetDesktopShortcut {
+        package: pkg.into(),
+        on,
+    };
+    let state = |present: bool| Response::DesktopShortcut {
+        available: true,
+        present,
+    };
+    let files = || {
+        fs::read_dir(f.ctx.layout.root.join("desktop"))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    };
+    assert_eq!(c.request(&get(pkg)).unwrap(), state(false));
+    assert_eq!(files(), 0);
+    assert_eq!(c.request(&set(true)).unwrap(), state(true));
+    assert_eq!(files(), 1);
+    assert_eq!(c.request(&get(pkg)).unwrap(), state(true));
+    assert_eq!(c.request(&set(false)).unwrap(), state(false));
+    assert_eq!(files(), 0);
+    assert_eq!(
+        code(c.request(&get("org.example.none")).unwrap()),
+        ErrorCode::NotInstalled
+    );
+    assert_eq!(
+        code(c.request(&get("not a package")).unwrap()),
+        ErrorCode::InvalidPackageName
+    );
+}
+
 /// An APK whose copy takes several chunks (8 MB of stored asset).
 fn big_spec(package: &str) -> ApkSpec {
     let mut spec = ApkSpec::new(package);

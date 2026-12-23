@@ -66,7 +66,7 @@ mod tests {
         Geometry {
             client: Rect::new(-1000, 100, -200, 1300),
             dpi: 144,
-            buttons_left: None,
+            buttons: None,
             caption_px: None,
             shown: true,
         }

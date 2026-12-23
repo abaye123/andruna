@@ -358,8 +358,10 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
             "uses-permission" | "uses-permission-sdk-23" | "uses-permission-sdk-m" => {
                 if let Some(name) = str_attr(c, attr::NAME, "name") {
                     let max_sdk = int_attr(c, attr::MAX_SDK_VERSION, "maxSdkVersion");
-                    if !m.permissions.iter().any(|p| p.name == name) {
-                        m.permissions.push(Permission { name, max_sdk });
+                    match m.permissions.iter_mut().find(|p| p.name == name) {
+                        // Requested twice: up to the later level.
+                        Some(p) => p.max_sdk = p.max_sdk.zip(max_sdk).map(|(a, b)| a.max(b)),
+                        None => m.permissions.push(Permission { name, max_sdk }),
                     }
                 }
             }

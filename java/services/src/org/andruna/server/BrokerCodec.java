@@ -70,6 +70,15 @@ public final class BrokerCodec {
     public static final int CHOOSE = 0x0331;
     /** The {@code location} service (ADR 0136). */
     public static final int LOCATION = 0x0350;
+    /** Drags from Windows (ADR 0241): sysd's notice, and what a view under one takes. */
+    public static final int DRAG = 0x0351;
+    public static final int DRAG_ACCEPT = 0x0352;
+    /** The steps of {@link #DRAG}, in {@code action}. */
+    public static final int DRAG_ENTER = 0;
+    public static final int DRAG_MOVE = 1;
+    public static final int DRAG_LEAVE = 2;
+    public static final int DRAG_DROP = 3;
+    public static final int DRAG_END = 4;
     /** A Bluetooth request (andruna-bluetooth's wire format) for the caller (ADR 0135). */
     public static final int BLUETOOTH = 0x0340;
     /** A sensor request (andruna-sensors' wire format) for the caller (ADR 0167). */
@@ -78,6 +87,8 @@ public final class BrokerCodec {
     public static final int NSD = 0x037E;
     /** A request of the NFC service (ADR 0230): caller, NfcWire bytes. */
     public static final int NFC = 0x0341;
+    /** A request of the text to speech service (ADR 0239): caller, SpeechWire bytes. */
+    public static final int SPEECH = 0x0343;
     /**
      * An intent's URI for Windows' handler of its scheme (ADR 0160):
      * {@code uri}, and {@code flag} to open it (else only asked whether
@@ -107,6 +118,8 @@ public final class BrokerCodec {
     public static final int NSD_REPLY = 0x039E;
     /** The answer to {@link #NFC}: NfcWire response bytes. */
     public static final int NFC_REPLY = 0x0399;
+    /** The answer to {@link #SPEECH}: SpeechWire response bytes. */
+    public static final int SPEECH_REPLY = 0x03A0;
     /** Whether Windows Hello can verify the user (ADR 0169): HELLO_STATE. */
     public static final int HELLO_STATUS = 0x0370;
     /**
@@ -208,6 +221,31 @@ public final class BrokerCodec {
     public static final int SHARE = 0x033C;
     /** Deletes the files of share {@link Message#request}: DONE. */
     public static final int SHARE_ABANDON = 0x033D;
+    /**
+     * Has the user take a picture for the caller (ADR 0240): HANDLE of a
+     * JPEG, open for reading, or DONE when none was taken.
+     */
+    public static final int TAKE_PICTURE = 0x033E;
+    /**
+     * Windows' print dialog over the caller's window (ADR 0242): {@link Message#request}
+     * the job, {@link Message#title}, {@link Message#width} and {@link Message#height} the
+     * paper asked for in mils (0: none), {@link Message#flag} no color. PRINT_SETUP, or
+     * DONE when the user closed it.
+     */
+    public static final int PRINT_OPEN = 0x0361;
+    /** The next page of job {@link Message#request}: HANDLE to write its pixels to. */
+    public static final int PRINT_PAGE = 0x0362;
+    /** Prints the page written last: PRINT_DRAWN. */
+    public static final int PRINT_DRAW = 0x0363;
+    /** Ends the job: {@link Message#outcome} one of {@code PRINT_*} below. DONE. */
+    public static final int PRINT_END = 0x0364;
+    /** {@link Message#print}: what the user chose. */
+    public static final int PRINT_SETUP = 0x03A1;
+    /** {@link Message#flag}: drawn; false when the user gave up a question of the printer's. */
+    public static final int PRINT_DRAWN = 0x03A2;
+    public static final int PRINT_FINISHED = 0;
+    public static final int PRINT_CANCELED = 1;
+    public static final int PRINT_FAILED = 2;
     /**
      * How a share ended: {@link Message#flag} shared (false: closed),
      * {@link Message#name} the target's name or "".
@@ -404,6 +442,23 @@ public final class BrokerCodec {
      * and notices are what the system server reads; calls are decoded too
      * so the codec round-trips the golden file.
      */
+    /** The printer and paper of a print job; lengths in mils, as the paper lies. */
+    public static final class PrintSetup {
+        public String printer;
+        public int width;
+        public int height;
+        public int left;
+        public int top;
+        public int right;
+        public int bottom;
+        public int dpi;
+        public int pixelWidth;
+        public int pixelHeight;
+        public boolean color;
+        /** First and last page of each range chosen, from 0; empty: all. */
+        public int[] ranges;
+    }
+
     public static final class Message {
         public int kind;
         public long seq;
@@ -451,6 +506,10 @@ public final class BrokerCodec {
         public int enrolled;
         public long secureUserId;
         public int outcome;
+        // PRINT_OPEN and PRINT_SETUP.
+        public int width;
+        public int height;
+        public PrintSetup print;
         // INSTALL_RESULT.
         public int status;
         public String message;
@@ -463,6 +522,17 @@ public final class BrokerCodec {
         public int visibility;
         public long bytes;
         public long total;
+        /** DOWNLOAD_START: the partial file of earlier attempts, empty for none. */
+        public String part;
+        public String etag;
+        /** Attempts that failed since the last one that got data. */
+        public int failed;
+        /** Seconds a 503 asked to wait, 0 without one. */
+        public int retryAfter;
+        // DRAG and DRAG_ACCEPT (with name, action and clip).
+        public long drag;
+        public int x;
+        public int y;
         // Notices.
         public List<Caller> callers;
     }
@@ -607,15 +677,41 @@ public final class BrokerCodec {
             case PASSKEY_REPLY -> w.str(m.errorMessage).str(m.name);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
-                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY, NFC_EVENT ->
+                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY, NFC_EVENT,
+                    SPEECH_REPLY ->
                     w.bytes(m.data);
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD, NFC ->
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD, NFC, SPEECH ->
                     w.caller(m.caller).bytes(m.data);
             case ACCOUNTS_CHANGED, PASSWORDS_CHANGED, CONTACTS_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
             case INSTALL_WRITE -> w.caller(m.caller).u32(m.request).str(m.name);
             case INSTALL_COMMIT -> w.caller(m.caller).u32(m.request).bool(m.flag);
             case INSTALL_ABANDON, SHARE_ABANDON -> w.caller(m.caller).u32(m.request);
+            case TAKE_PICTURE -> w.caller(m.caller);
+            case DRAG_ACCEPT -> w.caller(m.caller).u64(m.drag).bool(m.flag);
+            case DRAG -> {
+                w.u64(m.drag).str(m.name).u8(m.action);
+                if (m.action == DRAG_ENTER || m.action == DRAG_MOVE || m.action == DRAG_DROP) {
+                    w.u64(m.x).u64(m.y);
+                }
+                if (m.action == DRAG_ENTER || m.action == DRAG_DROP) {
+                    w.clip(m.clip);
+                }
+            }
+            case PRINT_OPEN -> w.caller(m.caller).u32(m.request).str(m.title).u32(m.width)
+                    .u32(m.height).bool(m.flag);
+            case PRINT_PAGE, PRINT_DRAW -> w.caller(m.caller).u32(m.request);
+            case PRINT_END -> w.caller(m.caller).u32(m.request).u8(m.outcome);
+            case PRINT_SETUP -> {
+                PrintSetup p = m.print;
+                w.str(p.printer).u32(p.width).u32(p.height).u32(p.left).u32(p.top).u32(p.right)
+                        .u32(p.bottom).u32(p.dpi).u32(p.pixelWidth).u32(p.pixelHeight)
+                        .bool(p.color).u32(p.ranges.length / 2);
+                for (int page : p.ranges) {
+                    w.u32(page);
+                }
+            }
+            case PRINT_DRAWN -> w.bool(m.flag);
             case SHARE_WRITE -> w.caller(m.caller).u32(m.request).str(m.name).str(m.mimeType);
             case SHARE -> w.caller(m.caller).u32(m.request).str(m.title).str(m.message);
             case SHARE_RESULT -> w.bool(m.flag).str(m.name);
@@ -624,12 +720,14 @@ public final class BrokerCodec {
             case INSTALL_RESULT -> w.u32(m.status & 0xFFFFFFFFL).str(m.name).str(m.message);
             case DOWNLOAD_START -> w.caller(m.caller).u64(m.downloadId).str(m.uri)
                     .strs(m.headers).u8(m.area).str(m.path).str(m.title).u8(m.visibility)
-                    .str(m.mimeType);
-            case DOWNLOAD_CANCEL -> w.caller(m.caller).u64(m.downloadId);
+                    .str(m.mimeType).str(m.part).u64(m.bytes).u64(m.total).str(m.etag)
+                    .u32(m.failed);
+            case DOWNLOAD_CANCEL -> w.caller(m.caller).u64(m.downloadId).u16(m.status);
             case DOWNLOAD_OPEN -> w.caller(m.caller).u8(m.area).str(m.path).str(m.mode);
             case DOWNLOAD_DELETE -> w.caller(m.caller).u8(m.area).str(m.path);
             case DOWNLOAD_EVENT -> w.u64(m.downloadId).str(m.name).u16(m.status).u64(m.bytes)
-                    .u64(m.total).str(m.path).str(m.mimeType);
+                    .u64(m.total).str(m.path).str(m.mimeType).str(m.uri).str(m.etag)
+                    .u32(m.failed).u32(m.retryAfter);
             case CHOOSE -> {
                 w.caller(m.caller).str(m.name).str(m.mode).u32(m.targets.size());
                 for (ChooseTarget t : m.targets) {
@@ -726,6 +824,15 @@ public final class BrokerCodec {
             return (u16() & 0xFFFFL) | ((u16() & 0xFFFFL) << 16);
         }
 
+        /** A u32 that is not above {@link Integer#MAX_VALUE}. */
+        int size() throws DecodeException {
+            long v = u32();
+            if (v > Integer.MAX_VALUE) {
+                throw new DecodeException("too large");
+            }
+            return (int) v;
+        }
+
         long u64() throws DecodeException {
             return u32() | (u32() << 32);
         }
@@ -800,6 +907,15 @@ public final class BrokerCodec {
         Caller caller() throws DecodeException {
             int uid = (int) u32();
             return new Caller(uid, str());
+        }
+
+        /** A pixel position, an i32 in 8 bytes. */
+        int pixel() throws DecodeException {
+            long v = u64();
+            if (v != (int) v) {
+                throw new DecodeException("pixel " + v);
+            }
+            return (int) v;
         }
 
         Clip clip() throws DecodeException {
@@ -918,9 +1034,10 @@ public final class BrokerCodec {
                 m.data = r.bytes();
             }
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
-                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY, NFC_EVENT ->
+                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY, NFC_EVENT,
+                    SPEECH_REPLY ->
                     m.data = r.bytes();
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD, NFC -> {
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD, NFC, SPEECH -> {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
@@ -959,6 +1076,66 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.request = r.u32();
             }
+            case TAKE_PICTURE -> m.caller = r.caller();
+            case DRAG_ACCEPT -> {
+                m.caller = r.caller();
+                m.drag = r.u64();
+                m.flag = r.bool();
+            }
+            case DRAG -> {
+                m.drag = r.u64();
+                m.name = r.str();
+                m.action = r.u8();
+                if (m.action < DRAG_ENTER || m.action > DRAG_END) {
+                    throw new DecodeException("drag step " + m.action);
+                }
+                if (m.action == DRAG_ENTER || m.action == DRAG_MOVE || m.action == DRAG_DROP) {
+                    m.x = r.pixel();
+                    m.y = r.pixel();
+                }
+                if (m.action == DRAG_ENTER || m.action == DRAG_DROP) {
+                    m.clip = r.clip();
+                }
+            }
+            case PRINT_OPEN -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.title = r.str();
+                m.width = r.size();
+                m.height = r.size();
+                m.flag = r.bool();
+            }
+            case PRINT_PAGE, PRINT_DRAW -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+            }
+            case PRINT_END -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.outcome = r.u8();
+            }
+            case PRINT_SETUP -> {
+                PrintSetup p = new PrintSetup();
+                p.printer = r.str();
+                p.width = r.size();
+                p.height = r.size();
+                p.left = r.size();
+                p.top = r.size();
+                p.right = r.size();
+                p.bottom = r.size();
+                p.dpi = r.size();
+                p.pixelWidth = r.size();
+                p.pixelHeight = r.size();
+                p.color = r.bool();
+                int n = r.size();
+                r.need(n * 8L);
+                p.ranges = new int[n * 2];
+                for (int i = 0; i < p.ranges.length; i++) {
+                    p.ranges[i] = r.size();
+                }
+                m.print = p;
+            }
+            case PRINT_DRAWN -> m.flag = r.bool();
             case UNINSTALL -> {
                 m.caller = r.caller();
                 m.name = r.str();
@@ -983,10 +1160,16 @@ public final class BrokerCodec {
                 m.title = r.str();
                 m.visibility = r.u8();
                 m.mimeType = r.str();
+                m.part = r.str();
+                m.bytes = r.u64();
+                m.total = r.u64();
+                m.etag = r.str();
+                m.failed = (int) r.u32();
             }
             case DOWNLOAD_CANCEL -> {
                 m.caller = r.caller();
                 m.downloadId = r.u64();
+                m.status = r.u16();
             }
             case DOWNLOAD_OPEN -> {
                 m.caller = r.caller();
@@ -1007,6 +1190,10 @@ public final class BrokerCodec {
                 m.total = r.u64();
                 m.path = r.str();
                 m.mimeType = r.str();
+                m.uri = r.str();
+                m.etag = r.str();
+                m.failed = (int) r.u32();
+                m.retryAfter = (int) r.u32();
             }
             case CHOOSE -> {
                 m.caller = r.caller();

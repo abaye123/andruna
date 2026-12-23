@@ -180,13 +180,13 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
     }
 
     @Override
-    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri)
+    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri, String mode)
             throws FileNotFoundException {
         checked(uri);
         UriGrants grants = mGrants;
         BrokerCodec.Caller c = documents() && grants != null
-                ? grants.via(caller, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) : caller;
-        return open(c, uri, "r");
+                ? grants.via(caller, uri, UriGrants.modeFlags(mode)) : caller;
+        return open(c, uri, mode);
     }
 
     @Override

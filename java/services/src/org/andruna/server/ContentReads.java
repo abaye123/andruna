@@ -18,6 +18,7 @@ import java.util.function.Function;
 /**
  * Reads {@code content:} addresses on behalf of an app: the APK of an
  * install intent (ADR 0211) and what an app shares with Windows (ADR 0229).
+ * It also opens the address a picture taken for an app goes to (ADR 0240).
  * The caller checks the app's access before ({@link UriGrants}).
  */
 final class ContentReads {
@@ -39,9 +40,20 @@ final class ContentReads {
      */
     AssetFileDescriptor open(BrokerCodec.Caller caller, Uri uri, String missing)
             throws IOException, RemoteException {
+        return open(caller, uri, "r", missing);
+    }
+
+    /** {@link #open} for writing, as {@code openOutputStream} does. */
+    AssetFileDescriptor openWrite(BrokerCodec.Caller caller, Uri uri, String missing)
+            throws IOException, RemoteException {
+        return open(caller, uri, "w", missing);
+    }
+
+    private AssetFileDescriptor open(BrokerCodec.Caller caller, Uri uri, String mode,
+            String missing) throws IOException, RemoteException {
         SystemProvider system = mUriGrants.systemProvider(uri.getAuthority());
         if (system != null) {
-            ParcelFileDescriptor pfd = system.openFor(caller, uri);
+            ParcelFileDescriptor pfd = system.openFor(caller, uri, mode);
             return new AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH);
         }
         ContentProviderHolder h = mProviders.apply(uri.getAuthority());
@@ -51,10 +63,9 @@ final class ContentReads {
         if (h.info.applicationInfo.uid < Process.FIRST_APPLICATION_UID) {
             // A system provider that cannot open for an app (none yet).
             Missing.count(caller.uid, missing);
-            throw new FileNotFoundException("reads from " + uri.getAuthority()
-                    + " are not supported");
+            throw new FileNotFoundException(uri.getAuthority() + " is not opened for an app");
         }
-        return h.provider.openAssetFile(self(), uri, "r", null);
+        return h.provider.openAssetFile(self(), uri, mode, null);
     }
 
     /** The name and the type of {@code uri} as its provider tells them; "" or null without one. */

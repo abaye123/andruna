@@ -82,6 +82,9 @@ pub struct PackageRecord {
     /// The registry key of the uninstall entry, if one was written.
     #[serde(default)]
     pub uninstall_key: Option<String>,
+    /// The shortcut the user asked for on the desktop (ADR 0243).
+    #[serde(default)]
+    pub desktop_shortcut: Option<PathBuf>,
     /// The user's answers for the runtime permissions (ADR 0134).
     #[serde(default)]
     pub runtime: crate::permissions::RuntimeState,
@@ -105,6 +108,10 @@ pub struct PackageRecord {
     /// before this was recorded ([`crate::store::Store::write_missing_links`]).
     #[serde(default)]
     pub rings: Option<bool>,
+    /// The version of the permission rules the record follows
+    /// ([`crate::permissions::adopt`]).
+    #[serde(default)]
+    pub rules: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -112,6 +119,28 @@ struct Document {
     version: u32,
     next_uid: u32,
     packages: BTreeMap<String, PackageRecord>,
+}
+
+/// Drops the user's answers for the permissions that `gone` declared and no
+/// package declares any more, as Android does: another package that declares
+/// the name later has a permission nobody was asked about.
+fn forget_undeclared(doc: &mut Document, gone: &PackageRecord) {
+    let names = gone.declared.iter().flatten().map(|p| &p.name);
+    let lost: Vec<String> = names
+        // The platform's own names are not a package's.
+        .filter(|n| crate::permissions::runtime(n).is_none())
+        .filter(|n| {
+            let declares = |r: &PackageRecord| r.declared.iter().flatten().any(|p| p.name == **n);
+            !doc.packages.values().any(declares)
+        })
+        .cloned()
+        .collect();
+    if lost.is_empty() {
+        return;
+    }
+    for r in doc.packages.values_mut() {
+        r.runtime.forget(&lost);
+    }
 }
 
 /// The installed packages at one moment.
@@ -230,15 +259,20 @@ impl Database {
     }
 
     /// Inserts the record of an installed or updated package and returns
-    /// it: the user's answers given since the install began are kept.
+    /// it: the user's answers given since the install began are kept, and
+    /// so is the shortcut on the desktop.
     pub fn put(&self, mut rec: PackageRecord) -> Result<PackageRecord> {
         self.change(|doc| {
             if let Some(now) = doc.packages.get(&rec.package) {
-                rec.runtime = now.runtime.clone();
-                rec.runtime.retain_requested(&rec.permissions);
+                rec.runtime = crate::permissions::after_update(now, &rec);
+                rec.desktop_shortcut = now.desktop_shortcut.clone();
             }
             doc.next_uid = doc.next_uid.max(rec.uid + 1);
-            doc.packages.insert(rec.package.clone(), rec.clone());
+            let old = doc.packages.insert(rec.package.clone(), rec.clone());
+            if let Some(old) = old {
+                forget_undeclared(doc, &old);
+                rec = doc.packages[&rec.package].clone();
+            }
             (rec, true)
         })
     }
@@ -276,6 +310,9 @@ impl Database {
         self.change(|doc| {
             let old = doc.packages.remove(package);
             let removed = old.is_some();
+            if let Some(old) = &old {
+                forget_undeclared(doc, old);
+            }
             (old, removed)
         })
     }
@@ -336,11 +373,13 @@ pub(crate) mod tests {
             has_icon: false,
             compile: "compiled".into(),
             uninstall_key: None,
+            desktop_shortcut: None,
             runtime: Default::default(),
             system: false,
             links: None,
             installer: None,
             rings: None,
+            rules: crate::permissions::RULES,
         }
     }
 

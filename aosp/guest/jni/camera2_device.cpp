@@ -335,7 +335,8 @@ void releaseOutput(JNIEnv*, jclass, jlong output) {
 // Delivers `frame` to `output`: 0; -ENOBUFS (the consumer holds every
 // image, the frame is dropped); -ENODEV (abandoned); -EIO (not drawn or
 // not encoded).
-jint deliver(JNIEnv*, jclass, jlong frame, jlong output, jint jpegQuality) {
+jint deliver(JNIEnv*, jclass, jlong frame, jlong output, jint jpegQuality,
+             jint jpegOrientation) {
     auto* f = reinterpret_cast<Frame*>(frame);
     auto* o = reinterpret_cast<Output*>(output);
     if (f == nullptr || o == nullptr || f->width <= 0) return -EINVAL;
@@ -363,8 +364,8 @@ jint deliver(JNIEnv*, jclass, jlong frame, jlong output, jint jpegQuality) {
                                     static_cast<uint32_t>(std::clamp(jpegQuality, 1, 100)),
                                     o->jpeg.data(), o->jpeg.size());
     if (n <= 0) return -EIO;
-    return andruna_image::postBytes(o->queue, o->jpeg.data(), static_cast<size_t>(n),
-                                    f->timestamp);
+    const size_t size = setJpegRotation(&o->jpeg, static_cast<size_t>(n), jpegOrientation);
+    return andruna_image::postBytes(o->queue, o->jpeg.data(), size, f->timestamp);
 }
 
 const JNINativeMethod kNative[] = {
@@ -382,7 +383,7 @@ const JNINativeMethod kNative[] = {
         {"nativeFrameTimestamp", "(J)J", reinterpret_cast<void*>(frameTimestamp)},
         {"nativeOpenOutput", "(Landroid/view/Surface;[I)J", reinterpret_cast<void*>(openOutput)},
         {"nativeReleaseOutput", "(J)V", reinterpret_cast<void*>(releaseOutput)},
-        {"nativeDeliver", "(JJI)I", reinterpret_cast<void*>(deliver)},
+        {"nativeDeliver", "(JJII)I", reinterpret_cast<void*>(deliver)},
 };
 
 }  // namespace

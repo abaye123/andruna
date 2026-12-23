@@ -72,8 +72,9 @@ BufferQueue; neither was registered.
   its buffers (`-ENOSYS`), and `HardwareBuffer`s of images are null.
   Recorded in quality debt with the proper fix (gralloc buffers in CPU
   memory for YCbCr and BLOB).
-- The JPEG has no EXIF orientation or thumbnail; `JPEG_ORIENTATION` is
-  not applied. Recorded in quality debt.
+- `JPEG_ORIENTATION` is written as the JPEG's EXIF orientation, as a
+  camera does that does not turn the pixels. There is no thumbnail and no
+  other EXIF. Recorded in quality debt.
 - The compatibility policy's camera line (ADR 0151) and the empty Camera2
   list (ADR 0139) change: Camera2 lists the same cameras as the legacy
   API.

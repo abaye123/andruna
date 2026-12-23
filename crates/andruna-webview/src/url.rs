@@ -99,6 +99,20 @@ pub fn origin(url: &str) -> Option<String> {
     Some(format!("{scheme}://{host}/"))
 }
 
+/// The browser origin (`location.origin`) a `postWebMessage` target origin
+/// names, or `*` for any (`*` and an empty target, as on Android). `None`:
+/// no document has it.
+pub fn target_origin(target: &str) -> Option<String> {
+    if target.is_empty() || target == "*" {
+        return Some("*".into());
+    }
+    let o = origin(target)?;
+    if o == "file:///" {
+        return Some(FILE_ORIGIN.into());
+    }
+    Some(o.trim_end_matches('/').to_string())
+}
+
 fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
         Some(&s[prefix.len()..])
@@ -296,6 +310,33 @@ mod tests {
         );
         assert_eq!(origin("data:text/html,x"), None);
         assert_eq!(origin("about:blank"), None);
+    }
+
+    #[test]
+    fn target_origins() {
+        let t = |s: &str| target_origin(s);
+        assert_eq!(t("*").as_deref(), Some("*"));
+        assert_eq!(t("").as_deref(), Some("*"));
+        for s in [
+            "https://Example.com",
+            "https://example.com/",
+            "https://example.com:443/a?b",
+        ] {
+            assert_eq!(t(s).as_deref(), Some("https://example.com"), "{s}");
+        }
+        assert_eq!(
+            t("http://127.0.0.1:8080").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(t("file://").as_deref(), Some(FILE_ORIGIN));
+        assert_eq!(
+            t("file:///android_asset/a.html").as_deref(),
+            Some(FILE_ORIGIN)
+        );
+        // Never taken for "any".
+        for s in ["example.com", "null", "about:blank", "https://", "data:,x"] {
+            assert_eq!(t(s), None, "{s}");
+        }
     }
 
     #[test]

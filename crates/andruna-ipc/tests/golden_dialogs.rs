@@ -6,10 +6,10 @@
 //! rewrites it after an intended change.
 
 use andruna_ipc::{
-    CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog, DialogBody, ErrorCode,
-    FilePickerDialog, InstallDialog, InstallFailedDialog, LocationUses, ManualLocation,
-    PermissionDialog, PickedDocument, PickerMode, Request, Response, UninstallDialog,
-    WindowsLocation, choice,
+    AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog,
+    DialogBody, ErrorCode, FilePickerDialog, FrameImageDialog, InstallDialog, InstallFailedDialog,
+    LocationUses, ManualLocation, PermissionDialog, PickedDocument, PickerMode, Request, Response,
+    TakePictureDialog, UninstallDialog, WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -172,6 +172,33 @@ fn requests() -> Vec<(&'static str, u32, Request)> {
             },
         ),
         (
+            "request.request_dialog_accounts",
+            43,
+            Request::RequestDialog {
+                package: "com.example.mail".into(),
+                body: accounts(),
+                timeout_ms: 60_000,
+            },
+        ),
+        (
+            "request.request_dialog_take_picture",
+            46,
+            Request::RequestDialog {
+                package: "com.example.chat".into(),
+                body: take_picture(),
+                timeout_ms: 60_000,
+            },
+        ),
+        (
+            "request.request_dialog_frame_image",
+            48,
+            Request::RequestDialog {
+                package: "com.example.bank".into(),
+                body: frame_image(),
+                timeout_ms: 60_000,
+            },
+        ),
+        (
             "request.get_location_settings",
             40,
             Request::GetLocationSettings {
@@ -197,8 +224,71 @@ fn requests() -> Vec<(&'static str, u32, Request)> {
     ]
 }
 
+fn frame_image() -> DialogBody {
+    DialogBody::FrameImage(FrameImageDialog {
+        path: r"C:\Users\user\AppData\Local\Andruna\system\framing\1a2b.jpg".into(),
+        width: 1920,
+        height: 1080,
+    })
+}
+
+fn take_picture() -> DialogBody {
+    DialogBody::TakePicture(TakePictureDialog {
+        folder: r"C:\Users\user\AppData\Local\Andruna\system\captures\1a2b".into(),
+        image: true,
+    })
+}
+
+fn accounts() -> DialogBody {
+    DialogBody::Accounts(AccountsDialog {
+        names: vec!["user@example.org".into(), "second@example.org".into()],
+    })
+}
+
 fn responses() -> Vec<(&'static str, u32, Response)> {
     vec![
+        (
+            "response.dialogs_accounts",
+            44,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 15,
+                    package: "com.example.mail".into(),
+                    label: "Mail".into(),
+                    icon_png: String::new(),
+                    body: accounts(),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_take_picture",
+            47,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 16,
+                    package: "com.example.chat".into(),
+                    label: "Chat".into(),
+                    icon_png: String::new(),
+                    body: take_picture(),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_frame_image",
+            49,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 17,
+                    package: "com.example.bank".into(),
+                    label: "Bank".into(),
+                    icon_png: String::new(),
+                    body: frame_image(),
+                }),
+            },
+        ),
         (
             "response.dialogs_permission",
             20,

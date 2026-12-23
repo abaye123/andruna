@@ -47,7 +47,9 @@ import java.util.Map;
  *
  * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, relayoutAsync,
  * finishDrawing, remove, setOnBackInvokedCallbackInfo, onRectangleOnScreenRequested
- * (nothing acts on it). Other methods: Android's
+ * (nothing acts on it), reportDropResult, dragRecipientEntered and
+ * dragRecipientExited for drags from Windows (ADR 0241; an app's own drags,
+ * performDrag, are not there). Other methods: Android's
  * unsupported path.
  */
 public final class WindowSession extends UnsupportedIWindowSession
@@ -74,6 +76,8 @@ public final class WindowSession extends UnsupportedIWindowSession
     private final Control mControl;
     private final TaskWindows mWindows;
     private final Coverage mCoverage;
+    /** Drags from Windows, or null (none reach this session). */
+    private final DragDrop mDrags;
 
     /** What the session knows of each added window (by its IWindow). */
     private static final class State {
@@ -86,6 +90,9 @@ public final class WindowSession extends UnsupportedIWindowSession
         /** The surface id the window got last, or -1. */
         long surface = -1;
         boolean drawnReported;
+        /** It takes no touches; not modal: only those inside its frame. */
+        boolean untouchable;
+        boolean modal;
         /** The window's frame in display pixels, once laid out. */
         Rect frame;
         /** A surface of its own (another window of the task, ADR 0108), or -1. */
@@ -126,7 +133,9 @@ public final class WindowSession extends UnsupportedIWindowSession
     /** Every session's windows (one session per app process), by IWindow. */
     private static final Map<IBinder, State> mStates = new HashMap<>();
 
-    WindowSession(Control.DisplaySpec display, Control control, TaskWindows windows) {
+    WindowSession(Control.DisplaySpec display, Control control, TaskWindows windows,
+            DragDrop drags) {
+        mDrags = drags;
         mDisplay = display;
         mControl = control;
         mWindows = windows;
@@ -157,6 +166,66 @@ public final class WindowSession extends UnsupportedIWindowSession
             State s = mStates.get(token);
             return s == null || s.frame == null || !packageName.equals(s.packageName) ? null
                     : new Rect(s.frame);
+        }
+    }
+
+    /**
+     * The shown windows of {@code packageName}, top first, relative to its
+     * task window, for a drag over them.
+     */
+    static List<DragTargets.Window<IBinder>> dropWindows(String packageName) {
+        TaskWindows.Window task = TaskWindows.INSTANCE.get(packageName);
+        List<State> shown = new java.util.ArrayList<>();
+        synchronized (mStates) {
+            for (State s : mStates.values()) {
+                if (task != null && packageName.equals(s.packageName) && s.window != null
+                        && s.surface >= 0 && s.frame != null) {
+                    shown.add(s);
+                }
+            }
+        }
+        shown.sort(java.util.Comparator.comparingInt((State s) -> s.child >= 0 ? s.z : -1)
+                .reversed());
+        List<DragTargets.Window<IBinder>> out = new java.util.ArrayList<>();
+        for (State s : shown) {
+            Rect f = new Rect(s.frame);
+            f.offset(-task.left, -task.top);
+            out.add(new DragTargets.Window<>(s.window.asBinder(), f.left, f.top, f.right,
+                    f.bottom, s.untouchable, s.modal));
+        }
+        return out;
+    }
+
+    /** The package of the caller's window {@code window}; an exception when it is not. */
+    private String ownWindow(IWindow window) {
+        State s;
+        synchronized (mStates) {
+            s = window != null ? mStates.get(window.asBinder()) : null;
+        }
+        if (s == null || s.packageName == null || !s.packageName.equals(callingPackage())) {
+            throw new IllegalArgumentException("not a window of the caller");
+        }
+        return s.packageName;
+    }
+
+    @Override
+    public void reportDropResult(IWindow window, boolean consumed) {
+        if (mDrags != null) {
+            mDrags.dropResult(ownWindow(window), window.asBinder(), consumed);
+        }
+    }
+
+    @Override
+    public void dragRecipientEntered(IWindow window) {
+        if (mDrags != null) {
+            mDrags.recipient(ownWindow(window), window.asBinder(), true);
+        }
+    }
+
+    @Override
+    public void dragRecipientExited(IWindow window) {
+        if (mDrags != null) {
+            mDrags.recipient(ownWindow(window), window.asBinder(), false);
         }
     }
 
@@ -566,6 +635,11 @@ public final class WindowSession extends UnsupportedIWindowSession
         if (attrs != s.attrs) {
             s.attrs = new WindowManager.LayoutParams();
             s.attrs.copyFrom(attrs);
+            s.untouchable = (attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0;
+            // As the input dispatcher: a window that cannot get the focus
+            // is not modal either.
+            s.modal = (attrs.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
         }
         s.requestedWidth = requestedWidth;
         s.requestedHeight = requestedHeight;

@@ -566,7 +566,7 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
     Context* c = live(env, thiz);
     if (c == nullptr) return;
     stopPreview(c);
-    int w = 0, h = 0, quality = 90;
+    int w = 0, h = 0, quality = 90, rotation = 0;
     {
         std::lock_guard<std::mutex> g(c->lock);
         if (!parseSize(c->params["picture-size"], &w, &h)) {
@@ -574,6 +574,9 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
             return;
         }
         quality = atoi(c->params["jpeg-quality"].c_str());
+        if (auto r = c->params.find("rotation"); r != c->params.end()) {
+            rotation = atoi(r->second.c_str());
+        }
         int r = openAt(c, w, h);
         // A fresh picture: with an image in place of the camera, the host
         // asks for the image again after the first picture (ADR 0175).
@@ -584,7 +587,7 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
             return;
         }
     }
-    std::thread([c, msgType, quality] {
+    std::thread([c, msgType, quality, rotation] {
         JNIEnv* env = threadEnv();
         std::vector<uint8_t> frame(static_cast<size_t>(c->open.width) * c->open.height * 3 / 2);
         struct andruna_camera_frame info = {};
@@ -620,6 +623,7 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
                 post(c, MSG_ERROR, 1, 0, nullptr);
                 return;
             }
+            j = static_cast<int64_t>(setJpegRotation(&jpeg, static_cast<size_t>(j), rotation));
             jbyteArray arr = env->NewByteArray(static_cast<jsize>(j));
             if (arr == nullptr) {
                 env->ExceptionClear();

@@ -60,6 +60,13 @@ void nv12ToYv12(const uint8_t* src, int w, int h, uint8_t* dst);
 void nv12ToPlanes(const uint8_t* src, int w, int h, uint8_t* y, int yStride, uint8_t* cb,
                   uint8_t* cr, int cStride, int cPixelStride);
 
+// Tells how a picture is to be turned: puts an EXIF block with the
+// orientation for `degrees` clockwise (a multiple of 90, any sign) at the
+// front of the JPEG in `jpeg`'s first `size` bytes, as a camera HAL does
+// that does not turn the pixels; returns the new size. Nothing for 0
+// degrees or what is not a JPEG.
+size_t setJpegRotation(std::vector<uint8_t>* jpeg, size_t size, int degrees);
+
 // The JavaVM's environment for the calling thread, attaching it when it is
 // not (detached when the thread ends).
 JNIEnv* threadEnv();

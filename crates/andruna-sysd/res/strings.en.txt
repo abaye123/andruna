@@ -26,13 +26,18 @@ password_verify_copy = Copy the saved password
 password_not_saved = The password was not saved: Andruna could not write its file.
 # Notifications of downloads apps ask DownloadManager for (ADR 0220), as
 # Android's download provider words them: the title of a download without
-# one, the text while it runs (with and without its size known) and when
-# it ended.
+# one, the text while it runs (with and without its size known), while it
+# waits for an unmetered network and when it ended.
 download_untitled = <Untitled>
 download_running = Downloading
 download_percent = {percent}%
+download_waiting = Waiting for Wi-Fi or another unmetered network
 download_complete = Download complete
 download_failed = Download unsuccessful
 # Windows' share sheet, among the apps that take what an app shares
 # (ADR 0229).
 share_with_windows = Share with Windows...
+chooser_camera = Camera
+chooser_files = Files
+# A document an app prints (ADR 0242).
+print_failed = The document was not printed.

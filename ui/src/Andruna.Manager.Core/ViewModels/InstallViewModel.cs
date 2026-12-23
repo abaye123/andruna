@@ -1,5 +1,6 @@
 using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Mvvm;
+using Andruna.Manager.Core.Platform;
 using Andruna.Manager.Core.Sysd;
 
 namespace Andruna.Manager.Core.ViewModels;
@@ -58,6 +59,8 @@ public sealed class InstallViewModel : ObservableObject
     private bool _asksLinks;
     private bool _opensLinks = true;
     private bool _linksFailed;
+    private bool _addsToDesktop;
+    private bool _desktopFailed;
 
     /// <summary>How long one WaitInstall waits for a new report; a cancel waits at most this long for its turn on the connection.</summary>
     public uint WaitMs { get; init; } = 500;
@@ -83,6 +86,9 @@ public sealed class InstallViewModel : ObservableObject
         _strings = strings;
         _locale = locale;
     }
+
+    /// <summary>What the file must turn out to be when Andruna itself got it, or null for a file the user chose.</summary>
+    public ExpectedApp? Expected { get; init; }
 
     /// <summary>All files of the install.</summary>
     public IReadOnlyList<string> FilePaths { get; }
@@ -166,6 +172,19 @@ public sealed class InstallViewModel : ObservableObject
     {
         get => _opensLinks;
         set => SetProperty(ref _opensLinks, value);
+    }
+
+    /// <summary>
+    /// The choice about a shortcut on the desktop (ADR 0243) is shown: for a
+    /// first install. An update leaves the desktop as the user has it.
+    /// </summary>
+    public bool AsksDesktop => Details is { InstalledVersionCode: 0 };
+
+    /// <summary>Whether to put a shortcut on the desktop when the install succeeds; not unless the user asks.</summary>
+    public bool AddsToDesktop
+    {
+        get => _addsToDesktop;
+        set => SetProperty(ref _addsToDesktop, value);
     }
 
     /// <summary>The schemes the choice is about.</summary>
@@ -300,6 +319,14 @@ public sealed class InstallViewModel : ObservableObject
         }
 
         var r = await _service.Client.InspectPackageAsync(FilePaths, _locale);
+        if (r.IsOk && Expected is { } e
+            && (r.Value!.Package != e.Package || !string.Equals(r.Value.SignerSha256, e.SignerSha256, StringComparison.OrdinalIgnoreCase)))
+        {
+            Problem = new UserMessage(_strings.Get("InstallFailedTitle"), _strings.Get("InstallNotExpected"));
+            Stage = InstallStage.Failed;
+            return;
+        }
+
         if (r.IsOk)
         {
             Details = r.Value;
@@ -440,6 +467,12 @@ public sealed class InstallViewModel : ObservableObject
             _linksFailed = OpensLinks && !r.IsOk;
         }
 
+        if (AsksDesktop && AddsToDesktop)
+        {
+            var r = await _service.Client.SetDesktopShortcutAsync(o.Package, true);
+            _desktopFailed = r is not { IsOk: true, Value.Present: true };
+        }
+
         Outcome = o;
         Stage = InstallStage.Done;
         OnPropertyChanged(nameof(StatusText));
@@ -466,6 +499,11 @@ public sealed class InstallViewModel : ObservableObject
         if (_linksFailed)
         {
             done += " " + _strings.Get("InstallLinksFailed");
+        }
+
+        if (_desktopFailed)
+        {
+            done += " " + _strings.Get("InstallDesktopFailed");
         }
 
         return o.Compile switch

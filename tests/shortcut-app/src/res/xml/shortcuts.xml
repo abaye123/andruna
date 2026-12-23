@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="off" android:enabled="false"
+        android:shortcutShortLabel="@string/off">
+        <intent android:action="org.andruna.shortcuts.OFF"
+            android:targetPackage="org.andruna.shortcuts"
+            android:targetClass="org.andruna.shortcuts.TargetActivity" />
+    </shortcut>
+    <!-- Without an intent there is nothing to open. -->
+    <shortcut android:shortcutId="empty" android:shortcutShortLabel="@string/off" />
+    <shortcut android:shortcutId="compose" android:icon="@drawable/compose"
+        android:shortcutShortLabel="@string/compose">
+        <intent android:action="org.andruna.shortcuts.COMPOSE"
+            android:targetPackage="org.andruna.shortcuts"
+            android:targetClass="org.andruna.shortcuts.TargetActivity"
+            android:data="shortcut:compose" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

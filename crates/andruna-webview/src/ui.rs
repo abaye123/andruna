@@ -186,6 +186,10 @@ struct Ui {
     attach_waiting: HashMap<u32, u64>,
     /// Authentication and certificate events the Java side answers.
     pending: HashMap<u64, auth::Pending>,
+    /// Camera and microphone requests of pages, by token.
+    asked: HashMap<u64, permission::Asked>,
+    /// The message ports pages hold.
+    messages: messages::State,
     next_token: u64,
 }
 
@@ -264,6 +268,9 @@ macro_rules! get_str {
 mod auth;
 mod dark;
 mod file_access;
+mod messages;
+mod permission;
+mod print;
 
 /// The name of a `COREWEBVIEW2_PROCESS_FAILED_KIND`.
 fn failed_kind_name(kind: i32) -> &'static str {
@@ -369,6 +376,16 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == permission::TIMER => {
+            // SAFETY: stops this window's own timer.
+            let _ = unsafe { KillTimer(Some(h), permission::TIMER) };
+            let id =
+                with_ui(|ui| ui.views.iter().find(|(_, v)| v.hwnd == h).map(|(i, _)| *i)).flatten();
+            if let Some(id) = id {
+                permission::ask(id);
+            }
+            LRESULT(0)
+        }
         // A host window gets focus from a click: give it to the WebView.
         WM_SETFOCUS => {
             let c = with_ui(|ui| {
@@ -465,6 +482,8 @@ pub(crate) fn run(shared: Arc<Shared>, started: Arc<(Mutex<bool>, Condvar)>) {
             new_windows: HashMap::new(),
             attach_waiting: HashMap::new(),
             pending: HashMap::new(),
+            asked: HashMap::new(),
+            messages: messages::State::default(),
             next_token: 1,
         })
     });
@@ -556,6 +575,11 @@ fn command(c: Command, data: Vec<u8>) {
         } => auth::answer_auth(token, user, password),
         Command::SslError { token, proceed } => auth::answer_ssl(token, proceed),
         Command::ClientCert { token, abort } => auth::answer_cert(token, abort),
+        Command::Permission {
+            token,
+            video,
+            audio,
+        } => permission::answer(token, video, audio),
         other => {
             let Some(id) = view_of(&other) else { return };
             // Commands for a view whose controller is not ready wait.
@@ -571,7 +595,12 @@ fn command(c: Command, data: Vec<u8>) {
             match ready {
                 Some(true) => view_command(id, other, data),
                 Some(false) => {}
-                None => log(format_args!("command for unknown view {id}")),
+                None => {
+                    if let Command::Pdf { token, .. } = other {
+                        print::answer(token, Err("no such view".into()));
+                    }
+                    log(format_args!("command for unknown view {id}"));
+                }
             }
         }
     }
@@ -582,9 +611,14 @@ fn view_of(c: &Command) -> Option<u32> {
         Command::Bounds { id, .. }
         | Command::Settings { id, .. }
         | Command::Load { id, .. }
+        | Command::Post { id, .. }
+        | Command::PostMessage { id, .. }
+        | Command::PortMessage { id, .. }
+        | Command::PortClose { id, .. }
         | Command::LoadData { id, .. }
         | Command::Navigate { id, .. }
         | Command::Eval { id, .. }
+        | Command::Pdf { id, .. }
         | Command::Back { id }
         | Command::Forward { id }
         | Command::Reload { id }
@@ -1180,6 +1214,8 @@ fn controller_ready(id: u32, c: ICoreWebView2Controller) {
 
 fn destroy(id: u32) {
     auth::drop_view(id);
+    permission::cancel(id);
+    messages::drop_view(id);
     let v = with_ui(|ui| ui.views.remove(&id)).flatten();
     if let Some(v) = v {
         // SAFETY: COM and Win32 calls on this thread's own objects.
@@ -1218,6 +1254,9 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             .and_then(|v| Some((v.hwnd, v.controller.clone()?, v.webview.clone()?)))
     })
     .flatten() else {
+        if let Command::Pdf { token, .. } = c {
+            print::answer(token, Err("the view is gone or was not created".into()));
+        }
         return;
     };
     // SAFETY: (the whole match) COM calls on this thread with arguments that
@@ -1259,9 +1298,21 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                         navigation_failed(id, &u, &e.to_string());
                     }
                 } else {
-                    load_with_headers(id, &wv, &u, &target, &headers);
+                    load_request(id, &wv, &u, &target, &headers, None);
                 }
             }
+            Command::Post { url: u, .. } => {
+                progress::report(Progress::Requested);
+                set_own(id);
+                let headers = [(
+                    "Content-Type".to_string(),
+                    "application/x-www-form-urlencoded".to_string(),
+                )];
+                load_request(id, &wv, &u, &u, &headers, Some(&data));
+            }
+            c @ (Command::PostMessage { .. }
+            | Command::PortMessage { .. }
+            | Command::PortClose { .. }) => messages::command(id, &wv, c, data),
             Command::Navigate { url: u, .. } => {
                 set_own(id);
                 let _ = wv.Navigate(&hs(&url::to_browser(&u)));
@@ -1310,6 +1361,23 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                     emit("evalResult", json!({"token": token, "result": "null"}));
                 }
             }
+            Command::Pdf {
+                token,
+                width,
+                height,
+                margins,
+                pages,
+                ..
+            } => print::to_pdf(
+                &wv,
+                token,
+                &print::Paper {
+                    width,
+                    height,
+                    margins,
+                    pages,
+                },
+            ),
             Command::Back { .. } => {
                 let _ = wv.GoBack();
             }
@@ -1415,12 +1483,15 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
     }
 }
 
-fn load_with_headers(
+/// Loads `target` with the app's headers: with GET, or with POST and the
+/// body `post`.
+fn load_request(
     id: u32,
     wv: &ICoreWebView2,
     app_url: &str,
     target: &str,
     headers: &[(String, String)],
+    post: Option<&[u8]>,
 ) {
     let env = with_ui(|ui| ui.env.clone()).flatten();
     let mut text = String::new();
@@ -1438,12 +1509,26 @@ fn load_with_headers(
             let env2: ICoreWebView2Environment2 = env
                 .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?
                 .cast()?;
-            let req = env2.CreateWebResourceRequest(&hs(target), w!("GET"), None, &hs(&text))?;
+            let (method, body) = match post {
+                None => (w!("GET"), None),
+                Some(b) => {
+                    let s = SHCreateMemStream(Some(b))
+                        .ok_or(windows::Win32::Foundation::E_OUTOFMEMORY)?;
+                    (w!("POST"), Some(s))
+                }
+            };
+            let req =
+                env2.CreateWebResourceRequest(&hs(target), method, body.as_ref(), &hs(&text))?;
             wv.cast::<ICoreWebView2_2>()?
                 .NavigateWithWebResourceRequest(&req)
         })()
     };
-    if r.is_err() {
+    if let Err(e) = r {
+        if post.is_some() {
+            // Never loaded without its body.
+            navigation_failed(id, app_url, &e.to_string());
+            return;
+        }
         // SAFETY: as above.
         if let Err(e) = unsafe { wv.Navigate(&hs(target)) } {
             navigation_failed(id, app_url, &e.to_string());
@@ -1504,6 +1589,7 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
         // here, and the old document stays.
         wv.add_ContentLoading(
             &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                permission::cancel(id);
                 emit("document", json!({"id": id}));
                 Ok(())
             })),
@@ -1596,12 +1682,10 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
         )?;
         wv.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(move |_, a| {
-                // Android denies a page's permission requests unless the
-                // app grants them (WebChromeClient.onPermissionRequest).
                 // Geolocation never gets here from a page with the script
                 // above; WebView2 never asks Windows for a position.
                 if let Some(a) = a {
-                    let _ = a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                    permission::requested(id, a);
                 }
                 Ok(())
             })),
@@ -1671,10 +1755,27 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
                 &mut token,
             )?;
         }
+        messages::add_handlers(id, wv)?;
         console_messages(id, wv)?;
     }
     file_access::add_handler(wv)?;
     auth::add_handlers(id, wv)
+}
+
+/// Whether the navigation is a POST with a body (its request has the
+/// body's content type): `shouldOverrideUrlLoading` is not called for one,
+/// and WebView2 has no other sign of the method here. Not known for a
+/// redirect, which has the headers of the first request though it is
+/// usually a GET now.
+fn sends_body(a: &ICoreWebView2NavigationStartingEventArgs) -> bool {
+    let mut has = BOOL::default();
+    // SAFETY: getters on the event's arguments and its headers.
+    unsafe {
+        a.RequestHeaders()
+            .and_then(|h| h.Contains(w!("Content-Type"), &mut has))
+            .is_ok()
+            && has.as_bool()
+    }
 }
 
 fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
@@ -1711,6 +1812,7 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
         Some(
             v.ask_override
                 && !own
+                && (redirect.as_bool() || !sends_body(a))
                 && kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT
                 && !browser_url.starts_with("about:")
                 && !browser_url.starts_with("data:"),
@@ -1780,10 +1882,7 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
     // navigation with an empty document (the 401): not the page's end. It
     // may come just after the app's answer too, before WebView2 loads the
     // page again.
-    let empty = with_ui(|ui| {
-        auth::auth_waiting(ui, id) || ui.views.get(&id).is_some_and(|v| v.auth_resume)
-    })
-    .unwrap_or(false);
+    let empty = with_ui(|ui| auth::page_waiting(ui, id)).unwrap_or(false);
     if empty {
         // The navigation goes on (no DevTools call yet: it would cancel
         // the credentials request or the one WebView2 makes next).
@@ -1912,9 +2011,11 @@ fn resource_requested(
     };
     let uri = get_str!(req, Uri);
     let key = uri.split('#').next().unwrap_or("").to_string();
-    // A loadDataWithBaseURL document.
+    // A loadDataWithBaseURL document (a POST to its URL is for the server).
     let doc = with_ui(|ui| ui.views.get(&id).and_then(|v| v.docs.get(&key).cloned())).flatten();
-    if let Some((mime, body)) = doc {
+    if let Some((mime, body)) = doc
+        && !get_str!(req, Method).eq_ignore_ascii_case("POST")
+    {
         respond(&a, 200, &mime, &body, false);
         return;
     }

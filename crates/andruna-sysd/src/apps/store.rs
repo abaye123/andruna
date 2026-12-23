@@ -114,6 +114,17 @@ pub trait PackageStore: Send + Sync {
         None
     }
 
+    /// Shows the app's own shortcuts in its jump list (ADR 0251); false
+    /// where there is none. The default: there is none.
+    fn set_jump_list(
+        &self,
+        package: &str,
+        items: &[andruna_pkg::desktop::JumpItem],
+    ) -> io::Result<bool> {
+        let _ = (package, items);
+        Ok(false)
+    }
+
     /// The names of every installed package (the system server learns
     /// them all at its start). The default: none.
     fn names(&self) -> Vec<String> {
@@ -201,6 +212,8 @@ pub struct RuntimeInfo {
     pub asks_at_runtime: bool,
     /// The API level it targets.
     pub target_sdk: u32,
+    /// Whether it is a package Andruna ships (microG).
+    pub own: bool,
     pub state: RuntimeState,
 }
 
@@ -500,6 +513,16 @@ pub fn from_database(
 }
 
 impl PackageStore for DatabaseStore {
+    fn set_jump_list(
+        &self,
+        package: &str,
+        items: &[andruna_pkg::desktop::JumpItem],
+    ) -> io::Result<bool> {
+        self.db
+            .set_jump_list(package, items)
+            .map_err(|e| io::Error::other(e.to_string()))
+    }
+
     fn names(&self) -> Vec<String> {
         let shown = self.microg.shown();
         self.db
@@ -544,6 +567,7 @@ impl PackageStore for DatabaseStore {
         Some(RuntimeInfo {
             asks_at_runtime: andruna_pkg::permissions::asks_at_runtime(&r),
             target_sdk: r.target_sdk,
+            own: andruna_pkg::permissions::is_own(&r),
             requested: r.permissions,
             refused: self.db.refused(package),
             declared: self.db.declared_dangerous(package),

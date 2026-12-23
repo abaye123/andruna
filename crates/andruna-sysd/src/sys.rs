@@ -12,7 +12,9 @@ use windows::Win32::Foundation::{
     LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Globalization::{
-    GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+    GetLocaleInfoEx, GetUserDefaultLocaleName, GetUserPreferredUILanguages,
+    LOCALE_IDIGITSUBSTITUTION, LOCALE_IFIRSTDAYOFWEEK, LOCALE_NOUSEROVERRIDE, LOCALE_SNATIVEDIGITS,
+    LOCALE_SSHORTTIME, MUI_LANGUAGE_NAME,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_WINDOW, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_WORDBREAK,
@@ -161,6 +163,45 @@ pub fn user_locale_name() -> String {
         return String::new();
     }
     String::from_utf16_lossy(&buf[..n as usize - 1])
+}
+
+/// A value of the user's regional format (Settings > Region), or with
+/// `chosen` false what the format has before the user changed it; empty
+/// when Windows cannot tell.
+pub fn regional(what: Regional, chosen: bool) -> String {
+    let kind = match what {
+        Regional::ShortTime => LOCALE_SSHORTTIME,
+        Regional::FirstDay => LOCALE_IFIRSTDAYOFWEEK,
+        Regional::DigitUse => LOCALE_IDIGITSUBSTITUTION,
+        Regional::Digits => LOCALE_SNATIVEDIGITS,
+    };
+    let kind = if chosen {
+        kind
+    } else {
+        kind | LOCALE_NOUSEROVERRIDE
+    };
+    let mut buf = [0u16; 81];
+    // SAFETY: a null name is the user's locale; the slice is the buffer
+    // and its length.
+    let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), kind, Some(&mut buf)) };
+    if n <= 1 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize - 1])
+}
+
+/// What [`regional`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Regional {
+    /// The short time's pattern (`HH:mm`, `h:mm tt`).
+    ShortTime,
+    /// The first day of the week, from 0, Monday.
+    FirstDay,
+    /// Whether numbers have the format's own digits: 0 by the text around
+    /// them, 1 never, 2 always.
+    DigitUse,
+    /// The format's own digits, from zero.
+    Digits,
 }
 
 /// Creates the named mutex. `Ok(None)` when it already exists, that is,
@@ -1079,19 +1120,24 @@ pub fn network_totals() -> Option<[u64; 4]> {
 }
 
 /// One string Windows associates with the URI scheme `scheme`
-/// (`AssocQueryStringW` with `ASSOCF_IS_PROTOCOL`), or None when Windows
-/// has none.
+/// (`AssocQueryStringW` with `ASSOCF_IS_PROTOCOL`) or the kind of file
+/// (`.ics`), or None when Windows has none.
 fn protocol_string(scheme: &str, what: windows::Win32::UI::Shell::ASSOCSTR) -> Option<String> {
     use windows::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCF_NOTRUNCATE, AssocQueryStringW};
     let name = wide(scheme);
     let mut buf = vec![0u16; 2048];
     let mut len = buf.len() as u32;
+    let kind = if scheme.starts_with('.') {
+        ASSOCF_NOTRUNCATE
+    } else {
+        ASSOCF_IS_PROTOCOL | ASSOCF_NOTRUNCATE
+    };
     // SAFETY: `name` is NUL-terminated and outlives the call; `buf` holds
     // `len` UTF-16 units, which the call does not write past
     // (ASSOCF_NOTRUNCATE fails instead of truncating).
     let hr = unsafe {
         AssocQueryStringW(
-            ASSOCF_IS_PROTOCOL | ASSOCF_NOTRUNCATE,
+            kind,
             what,
             PCWSTR(name.as_ptr()),
             PCWSTR::null(),
@@ -1122,7 +1168,8 @@ pub struct ProtocolHandler {
     pub name: String,
 }
 
-/// The handler Windows registered for `scheme`, or None.
+/// The handler Windows registered for `scheme`, or for a kind of file by
+/// its extension (`.ics`), or None.
 pub fn protocol_handler(scheme: &str) -> Option<ProtocolHandler> {
     use windows::Win32::UI::Shell::{
         ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, ASSOCSTR_PROGID,
@@ -1138,7 +1185,7 @@ pub fn protocol_handler(scheme: &str) -> Option<ProtocolHandler> {
 
 /// Opens `uri` with Windows' handler of its scheme (`ShellExecuteExW`,
 /// verb `open`). The caller checked the URI (ADR 0160): it is never a
-/// file path.
+/// file path, except of a file sysd wrote itself ([`crate::calendar`]).
 pub fn shell_open_uri(uri: &str) -> io::Result<()> {
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,

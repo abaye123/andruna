@@ -343,6 +343,31 @@ public final class UriGrants {
         give(given, n, 0);
     }
 
+    /** Who holds the documents of a drop in sysd (crates/andruna-sysd drag). */
+    private static final String DROP_HOLDER = "android";
+
+    /**
+     * The app {@code pkg} takes the access to documents dropped on it (ADR
+     * 0241), for reading, until {@code owner} in the process {@code pid}
+     * ends or lets go of them ({@link #endDropped}).
+     */
+    void giveDropped(String pkg, int uid, List<Uri> uris, Object owner, int pid) {
+        for (Uri uri : uris) {
+            ProviderInfo pi = provider(uri.getAuthority());
+            if (pi == null) {
+                continue;
+            }
+            mTable.grant(pi.packageName, Process.SYSTEM_UID, DROP_HOLDER, pkg, uid,
+                    address(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION, owner, pid);
+        }
+    }
+
+    void endDropped(List<Uri> uris, Object owner) {
+        for (Uri uri : uris) {
+            mTable.end(owner, address(uri));
+        }
+    }
+
     /** The activity or service start {@code owner} ended. */
     void end(Object owner) {
         mTable.end(owner);
@@ -480,6 +505,36 @@ public final class UriGrants {
         for (PathPermission p : pi.pathPermissions != null ? pi.pathPermissions
                 : new PathPermission[0]) {
             if (p.getReadPermission() != null && p.match(uri.getPath())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether {@code uid} may have something without any access of its own
+     * write {@code uri} (the camera window, ADR 0240): {@link #mayShare}
+     * for writing.
+     */
+    boolean mayWrite(Uri uri, int uid) {
+        if (!checkFull(uri, uid, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+            return false;
+        }
+        ProviderInfo pi = provider(uri.getAuthority());
+        if (pi == null) {
+            return false;
+        }
+        if (allowsGrants(pi, uri)) {
+            return true;
+        }
+        // Another app's provider may look at who calls: the system server,
+        // which it lets in, writes there only by a grant.
+        if (pi.applicationInfo.uid != uid || !pi.exported || pi.writePermission != null) {
+            return false;
+        }
+        for (PathPermission p : pi.pathPermissions != null ? pi.pathPermissions
+                : new PathPermission[0]) {
+            if (p.getWritePermission() != null && p.match(uri.getPath())) {
                 return false;
             }
         }

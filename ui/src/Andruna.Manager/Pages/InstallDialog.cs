@@ -1,3 +1,4 @@
+using Andruna.Manager.Core.Platform;
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Dispatching;
@@ -24,7 +25,7 @@ internal static class InstallDialog
     /// <summary>The dialog is open: an app may be being installed. Readable from any thread.</summary>
     public static bool IsOpen => _open;
 
-    public static async Task ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> paths, ElementTheme theme)
+    public static async Task ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> paths, ElementTheme theme, ExpectedApp? expected = null)
     {
         // One dialog at a time (WinUI allows only one ContentDialog per window).
         if (_open)
@@ -35,7 +36,7 @@ internal static class InstallDialog
         _open = true;
         try
         {
-            var vm = new InstallViewModel(paths, App.Service, Loc.Strings, App.Language);
+            var vm = new InstallViewModel(paths, App.Service, Loc.Strings, App.Language) { Expected = expected };
             var view = new View(vm);
             var dialog = new ContentDialog
             {
@@ -197,6 +198,7 @@ internal static class InstallDialog
         private readonly TextBlock _trust = new() { Text = Loc.Get("InstallTrustNote"), Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
         private readonly CheckBox _links = new() { IsChecked = true, MinWidth = 0 };
         private readonly TextBlock _linkSchemes = new() { Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, Opacity = 0.6 };
+        private readonly CheckBox _desktop = new() { Content = Loc.Get("InstallDesktop"), MinWidth = 0 };
         private readonly StackPanel _busy = new() { Orientation = Orientation.Horizontal, Spacing = 12 };
         private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 100 };
         private readonly TextBlock _step = new() { Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
@@ -269,6 +271,8 @@ internal static class InstallDialog
             _links.Click += (_, _) => _vm.OpensLinks = _links.IsChecked == true;
             var bottom = new StackPanel { Spacing = 8 };
             bottom.Children.Add(_links);
+            _desktop.Click += (_, _) => _vm.AddsToDesktop = _desktop.IsChecked == true;
+            bottom.Children.Add(_desktop);
             bottom.Children.Add(_trust);
             Grid.SetRow(bottom, 2);
             Root.Children.Add(bottom);
@@ -317,6 +321,8 @@ internal static class InstallDialog
             _links.Visibility = Show(details && _vm.AsksLinks);
             _links.IsEnabled = !installing;
             _linkSchemes.Text = _vm.LinksText;
+            _desktop.Visibility = Show(details && _vm.AsksDesktop);
+            _desktop.IsEnabled = !installing;
             _permissionsScroll.Visibility = Show(details);
             _permissions.Children.Clear();
             if (details)

@@ -8,12 +8,13 @@
 use andruna_ipc::account;
 use andruna_ipc::broker::{
     Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, DownloadArea,
-    DownloadEvent, DownloadRequest, ErrorCode, Fix, Grant, HelloState, LocationAnswer,
-    LocationMode, Message, Notice, PickAction, Reply, Secret, decode_single, doc_flags, fix_source,
-    hello, passkey,
+    DownloadEvent, DownloadPart, DownloadRequest, DragStep, ErrorCode, Fix, Grant, HelloState,
+    LocationAnswer, LocationMode, Message, Notice, PickAction, PrintOutcome, PrintSetup, Reply,
+    Secret, decode_single, doc_flags, fix_source, hello, passkey,
 };
 use andruna_ipc::contacts;
 use andruna_ipc::passwords;
+use andruna_ipc::speech;
 
 const PATH: &str = "tests/golden/v1-broker.txt";
 
@@ -264,6 +265,71 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             }),
         ),
         (
+            "call.take_picture",
+            151,
+            Message::Call(Call::TakePicture { caller: c.clone() }),
+        ),
+        (
+            "call.print_open",
+            180,
+            Message::Call(Call::PrintOpen {
+                caller: c.clone(),
+                job: 9,
+                title: "Notes".into(),
+                width: 11_690,
+                height: 8_270,
+                mono: true,
+            }),
+        ),
+        (
+            "call.print_page",
+            181,
+            Message::Call(Call::PrintPage {
+                caller: c.clone(),
+                job: 9,
+            }),
+        ),
+        (
+            "call.print_draw",
+            182,
+            Message::Call(Call::PrintDraw {
+                caller: c.clone(),
+                job: 9,
+            }),
+        ),
+        (
+            "call.print_end",
+            183,
+            Message::Call(Call::PrintEnd {
+                caller: c.clone(),
+                job: 9,
+                outcome: PrintOutcome::Failed,
+            }),
+        ),
+        (
+            "reply.print_setup",
+            180,
+            Message::Reply(Reply::PrintSetup(PrintSetup {
+                printer: "Office".into(),
+                width: 8_270,
+                height: 11_690,
+                left: 160,
+                top: 170,
+                right: 180,
+                bottom: 190,
+                dpi: 300,
+                pixel_width: 2_481,
+                pixel_height: 3_507,
+                color: true,
+                ranges: vec![(0, 1), (4, 4)],
+            })),
+        ),
+        (
+            "reply.print_drawn",
+            182,
+            Message::Reply(Reply::PrintDrawn { drawn: true }),
+        ),
+        (
             "reply.share_result",
             103,
             Message::Reply(Reply::ShareResult {
@@ -337,6 +403,13 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                     title: "\u{5d0}\u{5e4}\u{5dc}\u{5d9}\u{5e7}\u{5e6}\u{5d9}\u{5d4}".into(),
                     visibility: 1,
                     mime_type: "application/vnd.android.package-archive".into(),
+                    part: DownloadPart {
+                        path: "Download/app-1.apk".into(),
+                        bytes: 0x1_0000_0002,
+                        total: 0x2_0000_0003,
+                        etag: "\"v1\"".into(),
+                        failed: 3,
+                    },
                 },
             }),
         ),
@@ -346,6 +419,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Call(Call::DownloadCancel {
                 caller: c.clone(),
                 id: 12,
+                pause: 196,
             }),
         ),
         (
@@ -378,6 +452,10 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 total: -1,
                 path: String::new(),
                 mime_type: "text/html".into(),
+                url: "https://example.org/moved.apk".into(),
+                etag: "\"v2\"".into(),
+                failed: 5,
+                retry_after: 120,
             })),
         ),
         (
@@ -750,6 +828,92 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             "notice.contacts_changed",
             0,
             Message::Notice(Notice::ContactsChanged),
+        ),
+        (
+            "call.drag_accept",
+            170,
+            Message::Call(Call::DragAccept {
+                caller: c.clone(),
+                drag: 0x1_0000_0002,
+                on: true,
+            }),
+        ),
+        (
+            "notice.drag_enter",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::Enter {
+                    x: -3,
+                    y: 640,
+                    clip: Clip {
+                        mime_types: vec!["image/png".into()],
+                        ..Clip::default()
+                    },
+                },
+            }),
+        ),
+        (
+            "notice.drag_move",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::Move { x: 12, y: 13 },
+            }),
+        ),
+        (
+            "notice.drag_leave",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::Leave,
+            }),
+        ),
+        (
+            "notice.drag_drop",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::Drop {
+                    x: 14,
+                    y: 15,
+                    clip: clip(),
+                },
+            }),
+        ),
+        (
+            "notice.drag_end",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::End,
+            }),
+        ),
+        (
+            "call.speech",
+            160,
+            Message::Call(Call::Speech {
+                caller: c.clone(),
+                request: speech::Request::Speak {
+                    voice: "voice-1".into(),
+                    text: "Hello".into(),
+                    rate: 100,
+                    pitch: 100,
+                }
+                .encode(),
+            }),
+        ),
+        (
+            "reply.speech",
+            160,
+            Message::Reply(Reply::Speech(
+                speech::Response::Speaking { handle: 0x1A4 }.encode(),
+            )),
         ),
         (
             "notice.clip_changed",

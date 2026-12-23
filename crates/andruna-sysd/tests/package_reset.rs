@@ -222,6 +222,12 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
     };
     let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\reset-app\reset.apk");
     store.install(&[apk]).expect("install");
+    store
+        .update_runtime(PACKAGE, |s| {
+            s.grant(andruna_pkg::permissions::POST_NOTIFICATIONS, false);
+            true
+        })
+        .expect("allow notifications");
     let events = supervisor.events().clone();
     let mut after = 0;
 

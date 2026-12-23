@@ -353,7 +353,7 @@ public sealed class UpdateHttp(HttpClient http, TimeSpan? timeout = null)
     }
 
     /// <summary>What an exception of a request means; null when it is none of a request's, or the caller cancelled.</summary>
-    private static UpdateFailure? Failure(Exception e, CancellationToken cancel) => e switch
+    internal static UpdateFailure? Failure(Exception e, CancellationToken cancel) => e switch
     {
         OperationCanceledException => cancel.IsCancellationRequested ? null : UpdateFailure.Network,
         HttpRequestException { InnerException: AuthenticationException } => UpdateFailure.Blocked,

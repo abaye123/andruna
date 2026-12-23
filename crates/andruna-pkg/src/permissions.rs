@@ -6,7 +6,8 @@
 //! permission group joins by adding its rows (the microphone; the camera,
 //! ADR 0151; nearby
 //! devices for Bluetooth, ADR 0135; location, ADR 0135 and ADR 0136;
-//! contacts, ADR 0231).
+//! contacts, ADR 0231; notifications, files, calendar, phone, SMS, call log,
+//! sensors and activity, ADR 0134's amendment of 2026-12-23).
 //! A `dangerous` permission that another package declares is asked for too,
 //! each on its own ([`Registry::declared_dangerous`], ADR 0196).
 //! Every other permission an app requests is granted at install when its
@@ -62,6 +63,79 @@ pub const READ_CONTACTS: &str = "android.permission.READ_CONTACTS";
 /// The contacts permission group.
 pub const CONTACTS_GROUP: &str = "android.permission-group.CONTACTS";
 
+/// Showing notifications (Android 13).
+pub const POST_NOTIFICATIONS: &str = "android.permission.POST_NOTIFICATIONS";
+/// The notifications permission group.
+pub const NOTIFICATIONS_GROUP: &str = "android.permission-group.NOTIFICATIONS";
+/// Files of the shared storage, until Android 13 split it by media type.
+pub const READ_EXTERNAL_STORAGE: &str = "android.permission.READ_EXTERNAL_STORAGE";
+/// Writing files of the shared storage; see [`READ_EXTERNAL_STORAGE`].
+pub const WRITE_EXTERNAL_STORAGE: &str = "android.permission.WRITE_EXTERNAL_STORAGE";
+/// Body sensors in the background: as [`BACKGROUND_LOCATION`], not offered.
+pub const BODY_SENSORS_BACKGROUND: &str = "android.permission.BODY_SENSORS_BACKGROUND";
+
+/// The API level that made notifications a runtime permission and split
+/// the storage permissions (Android 13).
+pub const TIRAMISU: u32 = 33;
+
+/// How an app comes to hold a permission that its protection level allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// From install.
+    Install,
+    /// From install until the user takes it back: notifications of an app
+    /// that targets an API level below 33, or of a package of Andruna's.
+    /// (Android asks for such an app when it makes its first channel.)
+    UntilRefused,
+    /// Only once the user allowed it.
+    Ask,
+    /// Not at all, and nobody is asked: the storage permissions from API 33
+    /// on, and what an app would do in the background.
+    Never,
+}
+
+/// The [`Rule`] of permission `name` for an app targeting `target_sdk`;
+/// `own` for a package Andruna ships (microG), `declared` when a package
+/// declares `name` as `dangerous`.
+///
+/// Andruna's own package gets what a phone's maker gives its own at
+/// install, but still not what reaches the user's devices, location or
+/// contacts: the groups that were asked for before ADR 0134's amendment.
+pub fn rule(target_sdk: u32, own: bool, declared: bool, name: &str) -> Rule {
+    let Some(p) = runtime(name) else {
+        return if declared && target_sdk >= RUNTIME_PERMISSIONS_SDK {
+            Rule::Ask
+        } else {
+            Rule::Install
+        };
+    };
+    if name == POST_NOTIFICATIONS && (own || target_sdk < TIRAMISU) {
+        return Rule::UntilRefused;
+    }
+    if target_sdk < RUNTIME_PERMISSIONS_SDK {
+        return Rule::Install;
+    }
+    if own && (name == GET_ACCOUNTS || !ASKED_OF_OWN.contains(&p.group)) {
+        return Rule::Install;
+    }
+    match name {
+        READ_EXTERNAL_STORAGE | WRITE_EXTERNAL_STORAGE if target_sdk >= TIRAMISU => Rule::Never,
+        BACKGROUND_LOCATION | BODY_SENSORS_BACKGROUND => Rule::Never,
+        _ => Rule::Ask,
+    }
+}
+
+const GET_ACCOUNTS: &str = "android.permission.GET_ACCOUNTS";
+
+/// The groups that also Andruna's own package is asked for ([`rule`]).
+const ASKED_OF_OWN: [&str; 5] = [
+    "android.permission-group.MICROPHONE",
+    "android.permission-group.CAMERA",
+    "android.permission-group.NEARBY_DEVICES",
+    LOCATION_GROUP,
+    CONTACTS_GROUP,
+];
+
 /// The runtime permissions Andruna asks for.
 pub const RUNTIME: &[RuntimePermission] = &[
     RuntimePermission {
@@ -107,8 +181,7 @@ pub const RUNTIME: &[RuntimePermission] = &[
         group: LOCATION_GROUP,
         one_time: false,
     },
-    // Contacts (ADR 0231). GET_ACCOUNTS, Android's third of the group,
-    // reads no contacts and stays granted at install.
+    // Contacts (ADR 0231).
     RuntimePermission {
         name: READ_CONTACTS,
         group: CONTACTS_GROUP,
@@ -117,6 +190,176 @@ pub const RUNTIME: &[RuntimePermission] = &[
     RuntimePermission {
         name: "android.permission.WRITE_CONTACTS",
         group: CONTACTS_GROUP,
+        one_time: false,
+    },
+    // Android 10 gives an app its own accounts without it; the question is
+    // the contacts', as on Android.
+    RuntimePermission {
+        name: "android.permission.GET_ACCOUNTS",
+        group: CONTACTS_GROUP,
+        one_time: false,
+    },
+    // Notifications (Android 13), see [`rule`].
+    RuntimePermission {
+        name: POST_NOTIFICATIONS,
+        group: NOTIFICATIONS_GROUP,
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.READ_CALENDAR",
+        group: "android.permission-group.CALENDAR",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.WRITE_CALENDAR",
+        group: "android.permission-group.CALENDAR",
+        one_time: false,
+    },
+    // Files: up to API 32 the storage group, from 33 the media groups.
+    RuntimePermission {
+        name: READ_EXTERNAL_STORAGE,
+        group: "android.permission-group.STORAGE",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: WRITE_EXTERNAL_STORAGE,
+        group: "android.permission-group.STORAGE",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.READ_MEDIA_IMAGES",
+        group: "android.permission-group.READ_MEDIA_VISUAL",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.READ_MEDIA_VIDEO",
+        group: "android.permission-group.READ_MEDIA_VISUAL",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        group: "android.permission-group.READ_MEDIA_VISUAL",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.ACCESS_MEDIA_LOCATION",
+        group: "android.permission-group.READ_MEDIA_VISUAL",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.READ_MEDIA_AUDIO",
+        group: "android.permission-group.READ_MEDIA_AURAL",
+        one_time: false,
+    },
+    // A PC has no telephony; the user is asked as on a tablet without it.
+    RuntimePermission {
+        name: "android.permission.READ_PHONE_STATE",
+        group: "android.permission-group.PHONE",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.READ_PHONE_NUMBERS",
+        group: "android.permission-group.PHONE",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.CALL_PHONE",
+        group: "android.permission-group.PHONE",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.ANSWER_PHONE_CALLS",
+        group: "android.permission-group.PHONE",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.ACCEPT_HANDOVER",
+        group: "android.permission-group.PHONE",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.USE_SIP",
+        group: "android.permission-group.PHONE",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "com.android.voicemail.permission.ADD_VOICEMAIL",
+        group: "android.permission-group.PHONE",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.READ_CALL_LOG",
+        group: "android.permission-group.CALL_LOG",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.WRITE_CALL_LOG",
+        group: "android.permission-group.CALL_LOG",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.PROCESS_OUTGOING_CALLS",
+        group: "android.permission-group.CALL_LOG",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.SEND_SMS",
+        group: "android.permission-group.SMS",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.RECEIVE_SMS",
+        group: "android.permission-group.SMS",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.READ_SMS",
+        group: "android.permission-group.SMS",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.RECEIVE_MMS",
+        group: "android.permission-group.SMS",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.RECEIVE_WAP_PUSH",
+        group: "android.permission-group.SMS",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.READ_CELL_BROADCASTS",
+        group: "android.permission-group.SMS",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.BODY_SENSORS",
+        group: "android.permission-group.SENSORS",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: BODY_SENSORS_BACKGROUND,
+        group: "android.permission-group.SENSORS",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.ACTIVITY_RECOGNITION",
+        group: "android.permission-group.ACTIVITY_RECOGNITION",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.NEARBY_WIFI_DEVICES",
+        group: "android.permission-group.NEARBY_DEVICES",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.UWB_RANGING",
+        group: "android.permission-group.NEARBY_DEVICES",
+        one_time: false,
+    },
+    RuntimePermission {
+        name: "android.permission.RANGING",
+        group: "android.permission-group.NEARBY_DEVICES",
         one_time: false,
     },
 ];
@@ -259,6 +502,11 @@ impl RuntimeState {
         self.granted.iter().any(|p| p == name) || self.once.iter().any(|p| p == name)
     }
 
+    /// Whether the user has not taken `name` back ([`Rule::UntilRefused`]).
+    pub fn not_refused(&self, name: &str) -> bool {
+        self.is_granted(name) || self.denials(name) == 0
+    }
+
     pub fn denials(&self, name: &str) -> u32 {
         self.denials
             .iter()
@@ -281,6 +529,13 @@ impl RuntimeState {
             &mut self.granted
         };
         list.push(name.to_string());
+    }
+
+    /// Drops every answer for the permissions `names`.
+    pub fn forget(&mut self, names: &[String]) {
+        self.granted.retain(|p| !names.contains(p));
+        self.once.retain(|p| !names.contains(p));
+        self.denials.retain(|(p, _)| !names.contains(p));
     }
 
     /// Removes a grant (both kinds); denials stay.
@@ -338,7 +593,7 @@ impl RuntimeState {
 
     /// Keeps only the state of permissions in `requested` (an update that
     /// no longer requests a permission loses its grant, as on Android).
-    pub fn retain_requested(&mut self, requested: &[String]) {
+    pub fn retain_requested(&mut self, requested: &[String], target_sdk: u32) {
         let keep = |p: &String| requested.contains(p);
         self.granted.retain(keep);
         self.once.retain(keep);
@@ -346,7 +601,7 @@ impl RuntimeState {
         self.allowed_ops.retain(|o| {
             SPECIAL
                 .iter()
-                .any(|s| s.op == o && requested.iter().any(|p| p == s.permission))
+                .any(|s| s.op == o && requests_access(requested, target_sdk, s.permission))
         });
     }
 }
@@ -366,11 +621,146 @@ pub fn holds(rec: &PackageRecord, declared: &Registry, name: &str) -> bool {
     if !rec.permissions.iter().any(|p| p == name) || !declared.allows(rec, name) {
         return false;
     }
-    let asked = runtime(name).is_some() || declared.declared_dangerous(name);
-    if !asked || !asks_at_runtime(rec) {
-        return true;
+    let own = is_own(rec);
+    match rule(rec.target_sdk, own, declared.declared_dangerous(name), name) {
+        Rule::Install => true,
+        Rule::UntilRefused => rec.runtime.not_refused(name),
+        Rule::Ask => rec.runtime.is_granted(name),
+        // Only an earlier version could store a grant.
+        Rule::Never => false,
     }
-    rec.runtime.is_granted(name)
+}
+
+/// Whether the package is one Andruna ships, for [`rule`].
+pub fn is_own(rec: &PackageRecord) -> bool {
+    rec.system || crate::protection::is_microg(rec)
+}
+
+/// The version of what a record keeps of an app's permissions: 1 since
+/// notifications are asked for ([`adopt`]), 2 since [`requested`] looks at
+/// `maxSdkVersion` ([`crate::store::Store::write_missing_links`]).
+pub const RULES: u32 = 2;
+
+/// The permissions the package of `m` requests on this Android version:
+/// without those only for earlier ones (`maxSdkVersion`), with those it
+/// requests without saying so.
+pub fn requested(m: &crate::manifest::Manifest) -> Vec<String> {
+    let mut p = m
+        .permissions
+        .iter()
+        .filter(|p| p.max_sdk.is_none_or(|max| max >= crate::PLATFORM_SDK))
+        .map(|p| p.name.clone())
+        .collect();
+    add_implied(m.target_sdk, &mut p);
+    p
+}
+
+/// What Android adds to what a package requests: reading files to writing
+/// them, and notifications to a package that targets an API level below 33.
+fn add_implied(target_sdk: u32, permissions: &mut Vec<String>) {
+    let has = |p: &[String], name: &str| p.iter().any(|p| p == name);
+    if has(permissions, WRITE_EXTERNAL_STORAGE) && !has(permissions, READ_EXTERNAL_STORAGE) {
+        permissions.push(READ_EXTERNAL_STORAGE.to_string());
+    }
+    if target_sdk < TIRAMISU && !has(permissions, POST_NOTIFICATIONS) {
+        permissions.push(POST_NOTIFICATIONS.to_string());
+    }
+}
+
+/// Gives the installed `rec` the `permissions` its APK turned out to
+/// request. The user who allowed it to write files allowed reading them,
+/// whatever it was called then, unless they answered that apart.
+pub fn set_requested(rec: &mut PackageRecord, permissions: Vec<String>) {
+    rec.permissions = permissions;
+    let has = |name: &str| rec.permissions.iter().any(|p| p == name);
+    if has(WRITE_EXTERNAL_STORAGE)
+        && has(READ_EXTERNAL_STORAGE)
+        && !rec.runtime.is_granted(READ_EXTERNAL_STORAGE)
+        && rec.runtime.denials(READ_EXTERNAL_STORAGE) == 0
+        && rec
+            .runtime
+            .granted
+            .iter()
+            .any(|p| p == WRITE_EXTERNAL_STORAGE)
+    {
+        rec.runtime.grant(READ_EXTERNAL_STORAGE, false);
+    }
+}
+
+/// Brings the record of a package installed before notifications were asked
+/// for to the first [`RULES`]; whether it changed. Its notifications stay on, as
+/// Android 13 kept those of the apps a phone already had. The other groups
+/// are asked for at the app's next request.
+pub fn adopt(rec: &mut PackageRecord) -> bool {
+    if rec.rules >= 1 {
+        return false;
+    }
+    let mut permissions = std::mem::take(&mut rec.permissions);
+    add_implied(rec.target_sdk, &mut permissions);
+    set_requested(rec, permissions);
+    if rec.target_sdk >= TIRAMISU
+        && rec.permissions.iter().any(|p| p == POST_NOTIFICATIONS)
+        && rec.runtime.not_refused(POST_NOTIFICATIONS)
+    {
+        rec.runtime.grant(POST_NOTIFICATIONS, false);
+    }
+    rec.rules = 1;
+    true
+}
+
+/// The answers an update `new` of the installed `now` starts with: those
+/// for what it still requests. When it begins to target API 33,
+/// notifications that were on stay on, and what the user allowed for files
+/// holds for the media permissions that take its place; when it goes back,
+/// notifications nobody allowed stay off.
+pub fn after_update(now: &PackageRecord, new: &PackageRecord) -> RuntimeState {
+    let mut state = now.runtime.clone();
+    if now.target_sdk < TIRAMISU
+        && new.target_sdk >= TIRAMISU
+        && now.permissions.iter().any(|p| p == POST_NOTIFICATIONS)
+        && state.not_refused(POST_NOTIFICATIONS)
+    {
+        state.grant(POST_NOTIFICATIONS, false);
+    }
+    if now.target_sdk < TIRAMISU
+        && new.target_sdk >= TIRAMISU
+        && holds_storage(now)
+        && now.target_sdk >= RUNTIME_PERMISSIONS_SDK
+    {
+        for p in MEDIA {
+            // Its own answer, if there was one, counts.
+            if state.denials(p) == 0 {
+                state.grant(p, false);
+            }
+        }
+    }
+    if now.target_sdk >= TIRAMISU
+        && new.target_sdk < TIRAMISU
+        && !is_own(new)
+        && !state.is_granted(POST_NOTIFICATIONS)
+        && state.denials(POST_NOTIFICATIONS) == 0
+    {
+        state.deny(POST_NOTIFICATIONS);
+    }
+    state.retain_requested(&new.permissions, new.target_sdk);
+    state
+}
+
+/// What [`READ_EXTERNAL_STORAGE`] became from API 33 on.
+const MEDIA: [&str; 3] = [
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VIDEO",
+    "android.permission.READ_MEDIA_AUDIO",
+];
+
+/// Whether the user allowed the app to read files, or to write them, which
+/// includes it; not only this time.
+fn holds_storage(rec: &PackageRecord) -> bool {
+    [READ_EXTERNAL_STORAGE, WRITE_EXTERNAL_STORAGE]
+        .iter()
+        .any(|s| {
+            rec.permissions.iter().any(|p| p == s) && rec.runtime.granted.iter().any(|p| p == s)
+        })
 }
 
 /// The permissions the package holds (see [`holds`]), in request order.
@@ -480,7 +870,8 @@ mod tests {
             assert!(!r.runtime.disallow_op(FULL_SCREEN_OP));
             assert!(ops(&r).is_empty(), "rings {rings}");
             // An update keeps the user's answer.
-            r.runtime.retain_requested(&r.permissions.clone());
+            r.runtime
+                .retain_requested(&r.permissions.clone(), r.target_sdk);
             assert!(ops(&r).is_empty(), "rings {rings}");
             assert!(r.runtime.allow_op(FULL_SCREEN_OP));
             assert_eq!(ops(&r), [FULL_SCREEN_OP]);
@@ -542,6 +933,188 @@ mod tests {
         assert!(!stored(22).runtime.is_granted(READ_CONTACTS));
     }
 
+    /// Every `dangerous` permission of the platform is asked for, except
+    /// those named here.
+    #[test]
+    fn every_dangerous_permission_has_a_group() {
+        let without: Vec<&str> = crate::protection::dangerous()
+            .filter(|n| runtime(n).is_none())
+            .map(|n| n.trim_start_matches("android.permission."))
+            .collect();
+        assert_eq!(
+            without,
+            [
+                // The local network (its own decision).
+                "ACCESS_LOCAL_NETWORK",
+                // Headsets.
+                "EYE_TRACKING_COARSE",
+                "EYE_TRACKING_FINE",
+                "FACE_TRACKING",
+                "HAND_TRACKING",
+                "HEAD_TRACKING",
+                "SCENE_UNDERSTANDING_COARSE",
+                "SCENE_UNDERSTANDING_FINE",
+            ]
+        );
+        for p in RUNTIME {
+            assert_eq!(RUNTIME.iter().filter(|q| q.name == p.name).count(), 1);
+        }
+    }
+
+    #[test]
+    fn rules_follow_the_target_and_the_package() {
+        let r = |sdk, own, n| rule(sdk, own, false, n);
+        const CALENDAR: &str = "android.permission.READ_CALENDAR";
+        for (sdk, name, want) in [
+            (22, CALENDAR, Rule::Install),
+            (23, CALENDAR, Rule::Ask),
+            (22, POST_NOTIFICATIONS, Rule::UntilRefused),
+            (32, POST_NOTIFICATIONS, Rule::UntilRefused),
+            (33, POST_NOTIFICATIONS, Rule::Ask),
+            (22, READ_EXTERNAL_STORAGE, Rule::Install),
+            (32, READ_EXTERNAL_STORAGE, Rule::Ask),
+            (33, READ_EXTERNAL_STORAGE, Rule::Never),
+            (33, WRITE_EXTERNAL_STORAGE, Rule::Never),
+            (34, BACKGROUND_LOCATION, Rule::Never),
+            (36, NET, Rule::Install),
+        ] {
+            assert_eq!(r(sdk, false, name), want, "{sdk} {name}");
+        }
+        for (name, want) in [
+            (CALENDAR, Rule::Install),
+            (GET_ACCOUNTS, Rule::Install),
+            (POST_NOTIFICATIONS, Rule::UntilRefused),
+            (READ_CONTACTS, Rule::Ask),
+            (FINE_LOCATION, Rule::Ask),
+            (MIC, Rule::Ask),
+        ] {
+            assert_eq!(r(36, true, name), want, "own {name}");
+        }
+    }
+
+    /// Notifications of the apps installed before they were asked for stay
+    /// on; the user's answers count, and nothing else is given.
+    #[test]
+    fn an_older_record_keeps_its_notifications() {
+        const CALENDAR: &str = "android.permission.READ_CALENDAR";
+        let old = |sdk, perms: &[&str]| {
+            let mut r = rec(sdk, perms);
+            r.rules = 0;
+            r
+        };
+        let mut r = old(34, &[NET, POST_NOTIFICATIONS, CALENDAR]);
+        assert!(!holds(&r, POST_NOTIFICATIONS));
+        assert!(adopt(&mut r) && !adopt(&mut r));
+        assert_eq!(granted(&r), [NET, POST_NOTIFICATIONS]);
+        // Not requested: not given. One the user refused: neither.
+        let mut r = old(34, &[NET]);
+        assert!(adopt(&mut r));
+        assert_eq!(granted(&r), [NET]);
+        // An older target requests it without saying so.
+        let mut r = old(30, &[NET]);
+        assert!(adopt(&mut r));
+        assert_eq!(granted(&r), [NET, POST_NOTIFICATIONS]);
+        r.runtime.deny(POST_NOTIFICATIONS);
+        assert_eq!(granted(&r), [NET]);
+        // A new install targeting API 33 asks.
+        let r = rec(34, &[NET, POST_NOTIFICATIONS]);
+        assert_eq!(granted(&r), [NET]);
+    }
+
+    #[test]
+    fn an_update_to_api_33_keeps_notifications_that_were_on() {
+        let now = rec(32, &[POST_NOTIFICATIONS, MIC]);
+        let new = rec(33, &[POST_NOTIFICATIONS]);
+        assert_eq!(after_update(&now, &new).granted, [POST_NOTIFICATIONS]);
+        assert!(after_update(&now, &rec(33, &[NET])).granted.is_empty());
+        let mut refused = now.clone();
+        refused.runtime.deny(POST_NOTIFICATIONS);
+        let s = after_update(&refused, &new);
+        assert!(!s.is_granted(POST_NOTIFICATIONS));
+        assert_eq!(s.denials(POST_NOTIFICATIONS), 1);
+        // From 33 on the user's answer is what counts.
+        assert!(after_update(&new, &new).granted.is_empty());
+        // Going back below 33 and up again does not turn them on.
+        let mut back = rec(32, &[POST_NOTIFICATIONS]);
+        back.runtime = after_update(&new, &back);
+        assert!(!holds(&back, POST_NOTIFICATIONS));
+        let mut again = new.clone();
+        again.runtime = after_update(&back, &again);
+        assert!(!holds(&again, POST_NOTIFICATIONS));
+        // Allowed ones stay.
+        let mut on = new.clone();
+        on.runtime.grant(POST_NOTIFICATIONS, false);
+        back.runtime = after_update(&on, &back);
+        assert!(holds(&back, POST_NOTIFICATIONS));
+    }
+
+    #[test]
+    fn an_update_to_api_33_keeps_the_files_the_user_allowed() {
+        let mut now = rec(32, &[READ_EXTERNAL_STORAGE]);
+        let new = rec(33, &[READ_EXTERNAL_STORAGE, MEDIA[0], MEDIA[2]]);
+        assert!(after_update(&now, &new).granted.is_empty());
+        now.runtime.grant(READ_EXTERNAL_STORAGE, true);
+        assert!(!after_update(&now, &new).is_granted(MEDIA[0]));
+        now.runtime.grant(READ_EXTERNAL_STORAGE, false);
+        let mut r = new.clone();
+        r.runtime = after_update(&now, &new);
+        assert_eq!(granted(&r), [MEDIA[0], MEDIA[2]]);
+        // One it does not request is not kept, and an answer counts.
+        assert!(!r.runtime.is_granted(MEDIA[1]));
+        now.runtime.deny(MEDIA[2]);
+        assert!(!after_update(&now, &new).is_granted(MEDIA[2]));
+        // From 33 on the old permission gives nothing.
+        let mut later = rec(33, &[READ_EXTERNAL_STORAGE]);
+        later.runtime.grant(READ_EXTERNAL_STORAGE, false);
+        assert!(!after_update(&later, &new).is_granted(MEDIA[0]));
+    }
+
+    #[test]
+    fn who_may_write_files_may_read_them() {
+        // From an earlier release: only the grant to write.
+        let mut old = rec(30, &[WRITE_EXTERNAL_STORAGE]);
+        old.runtime.grant(WRITE_EXTERNAL_STORAGE, false);
+        old.rules = 0;
+        let mut now = old.clone();
+        assert!(adopt(&mut now));
+        assert!(holds(&now, READ_EXTERNAL_STORAGE));
+        // An update to API 33 keeps it for the media permissions, also from
+        // a record without the grant to read.
+        let new = rec(33, &[MEDIA[0]]);
+        for r in [&now, &old] {
+            assert!(after_update(r, &new).is_granted(MEDIA[0]));
+        }
+        // Not when the user refused reading, or never allowed writing.
+        let mut refused = old.clone();
+        refused.runtime.deny(READ_EXTERNAL_STORAGE);
+        adopt(&mut refused);
+        assert!(!holds(&refused, READ_EXTERNAL_STORAGE));
+        let mut unasked = rec(30, &[WRITE_EXTERNAL_STORAGE]);
+        unasked.rules = 0;
+        adopt(&mut unasked);
+        assert!(!holds(&unasked, READ_EXTERNAL_STORAGE));
+    }
+
+    #[test]
+    fn writing_files_implies_reading_them() {
+        let mut p = vec![WRITE_EXTERNAL_STORAGE.to_string()];
+        add_implied(34, &mut p);
+        assert_eq!(p, [WRITE_EXTERNAL_STORAGE, READ_EXTERNAL_STORAGE]);
+        add_implied(34, &mut p);
+        assert_eq!(p.len(), 2);
+    }
+
+    /// An access asked for without a permission (an app older than the
+    /// permission) outlives an update.
+    #[test]
+    fn an_update_keeps_an_access_the_app_need_not_request() {
+        let op = special(REQUEST_INSTALL_PACKAGES).unwrap().op;
+        let mut now = rec(25, &[NET]);
+        now.runtime.allow_op(op);
+        assert!(after_update(&now, &now).op_allowed(op));
+        assert!(!after_update(&now, &rec(26, &[NET])).op_allowed(op));
+    }
+
     #[test]
     fn legacy_apps_hold_them_from_install() {
         let r = rec(22, &[NET, MIC]);
@@ -563,7 +1136,7 @@ mod tests {
         s.grant(MIC, false);
         assert_eq!(s.denials(MIC), 0);
         assert!(s.is_granted(MIC));
-        s.retain_requested(&[NET.to_string()]);
+        s.retain_requested(&[NET.to_string()], 34);
         assert_eq!(s, RuntimeState::default());
     }
 
@@ -580,7 +1153,7 @@ mod tests {
         // Still not a held permission: the op carries the access.
         assert!(!holds(&r, MANAGE_EXTERNAL_STORAGE));
         // An app that no longer requests it loses the access.
-        r.runtime.retain_requested(&[NET.to_string()]);
+        r.runtime.retain_requested(&[NET.to_string()], 34);
         assert!(!r.runtime.op_allowed(op));
         assert!(r.runtime.allow_op(op));
         assert!(r.runtime.disallow_op(op));

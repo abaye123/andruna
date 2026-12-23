@@ -117,6 +117,8 @@ INTERFACES = [
     # Contactless cards on a PC/SC reader (ADR 0230).
     "android.nfc.INfcAdapter",
     "android.nfc.INfcTag",
+    # Text to speech with Windows' voices (ADR 0239).
+    "android.speech.tts.ITextToSpeechManager",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -186,6 +188,10 @@ STATE = ["org/andruna/server/StateFile.java", "org/andruna/server/StateWriter.ja
          "org/andruna/server/StateSettler.java"]
 HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/BrokerCodec.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt"),
+              ("org.andruna.server.DragTargetsTest", ["org/andruna/server/DragTargets.java"], None),
+              ("org.andruna.server.PendingCallsTest",
+               ["org/andruna/server/PendingCalls.java", "org/andruna/server/BrokerCodec.java",
+                "org/andruna/server/SpeechWire.java"], ""),
               ("org.andruna.server.ObserverMatchTest", ["org/andruna/server/ObserverMatch.java"], ""),
               ("org.andruna.server.KeystoreWireTest",
                ["org/andruna/server/KeystoreWire.java"],
@@ -195,7 +201,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ROOT / "crates" / "andruna-sysd" / "tests" / "golden" / "v1-notify.txt"),
               # Its files go to a directory of the host test output.
               ("org.andruna.server.NotificationStoreTest",
-               [*STATE, "org/andruna/server/NotificationStore.java",
+               [*STATE, "org/andruna/server/KeptIntent.java",
+                "org/andruna/server/NotificationStore.java",
                 "org/andruna/server/NotificationText.java"], "notifications"),
               ("org.andruna.server.StateWriterTest", STATE, "state-writer"),
               ("org.andruna.server.SlowDiskTest",
@@ -206,11 +213,14 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.StartedOpsTest", ["org/andruna/server/StartedOps.java"], None),
               ("org.andruna.server.ServedAppsTest", ["org/andruna/server/ServedApps.java"], None),
               ("org.andruna.server.ToastQueueTest", ["org/andruna/server/ToastQueue.java"], None),
+              ("org.andruna.server.CalendarEventsTest",
+               ["org/andruna/server/CalendarEvents.java"], None),
               ("org.andruna.server.AlarmQueueTest",
                ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
                None),
               ("org.andruna.server.AlarmStoreTest",
-               [*STATE, "org/andruna/server/AlarmStore.java"], "alarms"),
+               [*STATE, "org/andruna/server/KeptIntent.java",
+                "org/andruna/server/AlarmStore.java"], "alarms"),
               ("org.andruna.server.NativeAbiTest", ["org/andruna/server/NativeAbi.java"], None),
               ("org.andruna.server.ProviderOrderTest", ["org/andruna/server/ProviderOrder.java"],
                None),
@@ -293,7 +303,14 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               # The download manager's rows and queries (ADR 0220).
               ("org.andruna.server.DownloadRowsTest",
                [*STATE, "org/andruna/server/DownloadRows.java",
-                "org/andruna/server/DownloadQuery.java"], "downloads"),
+                "org/andruna/server/DownloadQuery.java",
+                "org/andruna/server/BrokerCodec.java"], "downloads"),
+              # When a download is tried again and what is kept of it.
+              ("org.andruna.server.DownloadRetryTest",
+               [*STATE, "org/andruna/server/DownloadRetry.java",
+                "org/andruna/server/DownloadRows.java",
+                "org/andruna/server/BrokerCodec.java",
+                "org/andruna/server/NetworkState.java"], "download-retry"),
               # The contacts provider's addresses and columns, sysd's contacts
               # and the rows made of them (ADR 0231).
               ("org.andruna.server.ContactsTablesTest",
@@ -301,6 +318,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.ContactsBookTest",
                ["org/andruna/server/ContactsWire.java", "org/andruna/server/ContactsBook.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-contacts-broker.txt"),
+              ("org.andruna.server.SpeechVoicesTest",
+               ["org/andruna/server/SpeechWire.java", "org/andruna/server/SpeechVoices.java"],
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-speech-broker.txt"),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
               ("org.andruna.server.NsdWireTest", ["org/andruna/server/NsdWire.java"],
@@ -331,7 +351,7 @@ def host_tests(out):
         if arg in ("alarms", "component-states", "app-locales", "jobs", "shortcuts", "installer-sources",
                    "state-writer", "slow-disk", "uri-grants",
                    "android-ids", "exit-records", "receivers", "notifications",
-                   "system-settings", "media-index", "downloads"):
+                   "system-settings", "media-index", "downloads", "download-retry"):
             arg = out / arg
         extra = []
         if cls == "org.andruna.server.InstallerSourcesTest":

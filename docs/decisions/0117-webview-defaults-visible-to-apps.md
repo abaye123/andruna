@@ -4,7 +4,8 @@
 inputs, keys, permissions); amended 2026-12-12 (page geolocation through
 the app); amended 2026-12-13 (downloads, credentials and certificates,
 [ADR 0214](0214-webview-downloads-credentials-and-certificates.md));
-amended 2026-12-18 (back/forward list, androidx.webkit features)
+amended 2026-12-18 (back/forward list, androidx.webkit features);
+amended 2026-12-23 (a page's camera and microphone, web messages, POST)
 
 ## Context
 WebView2 and Android's WebView differ in defaults that apps and pages can
@@ -38,10 +39,28 @@ behavior an app sees where the two differ.
   to the page as the browser's own key events. Alt+Left, Android's back
   key in a task window, goes to the app's window as `KEYCODE_BACK` in
   both cases.
-- **Permissions requested by pages** (camera, microphone, notifications)
-  are denied without asking the app: Andruna gives no WebView device
-  access yet, so a grant could not be honest. Pages see Android's denials
-  (`NotAllowedError`).
+- **Camera and microphone for pages (amended 2026-12-23).** A page's
+  `getUserMedia` reaches `WebChromeClient.onPermissionRequest` once for
+  all it asks for, with the page's origin. It captures only when the app
+  grants every resource asked for and itself holds `CAMERA` /
+  `RECORD_AUDIO` at that moment; without an override, on `deny()`, or when
+  the page is gone (`onPermissionRequestCanceled`) it gets
+  `NotAllowedError`. Two calls at the same moment, one for each device,
+  reach the app as one request, and each call gets the answer for its
+  device. No answer is remembered. An app targeting an API
+  level below 23 is refused (sysd's own question at the first capture
+  would be skipped). WebView2 captures, not sysd's broker: what that
+  leaves out is in the quality debt. Other permissions (notifications,
+  MIDI, protected media) are denied without asking the app.
+- **Web messages (amended 2026-12-23).** `postWebMessage` reaches the main
+  frame's document only if its origin is the target's when the message is
+  delivered, checked in that document; `*` and an empty target are any.
+  A port transferred to a page belongs to that document: what is sent on
+  it later never reaches the next one. Events have an empty `origin` and
+  no `source`, and ports refuse what Android's refuse.
+- **POST (amended 2026-12-23).** `postUrl` sends its body as
+  `application/x-www-form-urlencoded`; it is never sent as a GET instead.
+  `shouldOverrideUrlLoading` is not called for a page's own POST.
 - **Page geolocation (amended 2026-12-12)** is decided as Android's
   WebView decides it, and its positions are the app's: a page's
   `navigator.geolocation` asks the provider (a page script on the
@@ -104,6 +123,5 @@ behavior an app sees where the two differ.
 ## Consequences
 - What an app observes matches Android's WebView for these points; where
   WebView2 offers no counterpart (DOM storage and database switches, text
-  zoom, form data, saved state, find in page, `postUrl` bodies, web message
-  ports) the setting is kept and
+  zoom, form data, saved state, find in page) the setting is kept and
   reported back, and the gap is listed in docs/plan/quality-debt.md.

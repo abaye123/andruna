@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use andruna_ipc::{DialogBody, choice};
-use andruna_media::camera_image::{Image, decode, fit};
+use andruna_media::camera_image::{Image, decode, fit, orient};
 use andruna_sysd::Supervisor;
 use andruna_sysd::dialogs::Claimed;
 
@@ -108,14 +108,24 @@ pub fn answer(
             };
             true
         }
+        // The whole image, as it opens.
+        DialogBody::FrameImage(f) => {
+            assert!(Path::new(&f.path).is_file(), "{f:?}");
+            dialogs.shown(me, c.id).unwrap();
+            dialogs
+                .finish_picked(me, c.id, vec!["0 0 0 65536 65536".into()])
+                .unwrap();
+            true
+        }
         _ => false,
     }
 }
 
 /// Checks that a picture (JPEG bytes) shows `image`: the image fills the
 /// part of it [`fit`] gives (its colors at the quarter points), black
-/// around it.
-pub fn assert_picture_shows(jpeg: &[u8], image: &Image) {
+/// around it, turned as the EXIF orientation `turned` says.
+pub fn assert_picture_shows(jpeg: &[u8], image: &Image, turned: u16) {
+    let image = &orient(image, turned);
     let pic = decode(jpeg).expect("the picture is a JPEG");
     let (x0, y0, w, h) = fit(image.width, image.height, pic.width, pic.height);
     let near = |a: [u8; 4], b: [u8; 4]| (0..3).all(|i| (a[i] as i32 - b[i] as i32).abs() <= 28);

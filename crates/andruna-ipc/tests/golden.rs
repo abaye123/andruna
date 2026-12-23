@@ -187,6 +187,21 @@ fn pkg_requests() -> Vec<(&'static str, u32, Request)> {
                 choice: andruna_ipc::proto::INSTALLER_ON,
             },
         ),
+        (
+            "request.get_desktop_shortcut",
+            22,
+            Request::GetDesktopShortcut {
+                package: "com.example.app".into(),
+            },
+        ),
+        (
+            "request.set_desktop_shortcut",
+            23,
+            Request::SetDesktopShortcut {
+                package: "com.example.app".into(),
+                on: true,
+            },
+        ),
     ]
 }
 
@@ -301,6 +316,14 @@ fn pkg_responses() -> Vec<(&'static str, u32, Response)> {
                 listed: false,
                 version_code: 4012,
                 signers: "ab".repeat(32),
+            },
+        ),
+        (
+            "response.desktop_shortcut",
+            23,
+            Response::DesktopShortcut {
+                available: true,
+                present: false,
             },
         ),
         (

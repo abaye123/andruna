@@ -33,6 +33,7 @@ import java.util.Map;
  * notification-click &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt;
  * notification-action &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt; &lt;index&gt; &lt;key&gt; locked|unlocked &lt;text in hex|-&gt;
  * packages-known   every installed package was told (at the start)
+ * shortcut-open &lt;package&gt; &lt;id in hex&gt;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * start-failed &lt;package&gt; &lt;reason...&gt;
@@ -97,6 +98,16 @@ public final class Control {
     /** The user's languages sysd sent last (its {@code locales} line), or null. */
     private String mLocales;
     private java.util.function.Consumer<String> mLocalesListener;
+    private String mClock;
+    private java.util.function.Consumer<String> mClockListener;
+
+    /** Gets the hours of Windows' clock, "12", "24" or "-", as {@link #setLocalesListener}. */
+    synchronized void setClockListener(java.util.function.Consumer<String> l) {
+        mClockListener = l;
+        if (mClock != null) {
+            l.accept(mClock);
+        }
+    }
 
     /**
      * Gives {@code l} the user's languages (a list of language tags) sysd
@@ -354,6 +365,9 @@ public final class Control {
         default void onStartActivity(String packageName, String activity) {}
     }
 
+    private static final String POST_NOTIFICATIONS =
+            android.Manifest.permission.POST_NOTIFICATIONS;
+
     /** Drops what a service holds for a package (its data was cleared, or it was removed). */
     public interface PackageListener {
         /**
@@ -381,6 +395,16 @@ public final class Control {
         synchronized (mPackageListeners) {
             mRemovalListeners.add(l);
         }
+    }
+
+    private volatile java.util.function.Consumer<String> mNotificationsOff = pkg -> {};
+
+    /**
+     * {@code l} hears of a package that may no longer show notifications,
+     * with this object's lock held: it only hands that on.
+     */
+    void setNotificationsOffListener(java.util.function.Consumer<String> l) {
+        mNotificationsOff = l;
     }
 
     private volatile java.util.function.Consumer<String> mPackageFiles = pkg -> {};
@@ -921,6 +945,21 @@ public final class Control {
         if (w.length > 0 && w[0].equals("notification-action")) {
             return applyNotificationAction(w);
         }
+        if (w.length > 0 && w[0].equals("shortcut-open")) {
+            java.util.function.BiConsumer<String, String> l = mShortcuts;
+            String id = null;
+            try {
+                id = w.length == 3 ? unhex(w[2]) : null;
+            } catch (IllegalArgumentException e) {
+                // Not an id.
+            }
+            if (l == null || id == null || id.isEmpty()) {
+                return false;
+            }
+            String chosen = id;
+            press(() -> l.accept(w[1], chosen), "andruna-shortcut");
+            return true;
+        }
         return applyLocked(w);
     }
 
@@ -936,10 +975,28 @@ public final class Control {
                 boolean locked);
     }
 
+    private volatile java.util.function.BiConsumer<String, String> mShortcuts;
+
+    /** {@code l} opens the shortcut the user chose: its package and id (ADR 0251). */
+    void setShortcuts(java.util.function.BiConsumer<String, String> l) {
+        mShortcuts = l;
+    }
+
     private volatile ClickListener mClicks;
 
     void setClickListener(ClickListener l) {
         mClicks = l;
+    }
+
+    /** Runs {@code r}; what an app's intent makes it throw does not end the system server. */
+    private static void press(Runnable r, String name) {
+        new Thread(() -> {
+            try {
+                r.run();
+            } catch (RuntimeException e) {
+                Slog.w(TAG, name + " failed", e);
+            }
+        }, name).start();
     }
 
     private boolean applyNotificationClick(String[] w) {
@@ -956,7 +1013,7 @@ public final class Control {
             return false;
         }
         // Not on this thread: what starts may ask sysd, whose lines it reads.
-        new Thread(() -> l.clicked(w[1], id, tag), "andruna-notification-click").start();
+        press(() -> l.clicked(w[1], id, tag), "andruna-notification-click");
         return true;
     }
 
@@ -980,8 +1037,8 @@ public final class Control {
         } catch (IllegalArgumentException e) {
             return false;
         }
-        new Thread(() -> l.pressed(w[1], id, tag, index, key, text, w[6].equals("locked")),
-                "andruna-notification-action").start();
+        press(() -> l.pressed(w[1], id, tag, index, key, text, w[6].equals("locked")),
+                "andruna-notification-action");
         return true;
     }
 
@@ -1034,6 +1091,15 @@ public final class Control {
                     mLocales = w[1];
                     if (mLocalesListener != null) {
                         mLocalesListener.accept(mLocales);
+                    }
+                    return true;
+                case "clock":
+                    if (w.length != 2) {
+                        return false;
+                    }
+                    mClock = w[1];
+                    if (mClockListener != null) {
+                        mClockListener.accept(mClock);
                     }
                     return true;
                 case "network": {
@@ -1137,8 +1203,14 @@ public final class Control {
                             ? new ArrayList<>() : Arrays.asList(w[5].split(","));
                     Pkg before = mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]),
                             granted, rationale, ops));
-                    if (before == null ? !ops.isEmpty() : !before.ops.equals(ops)) {
+                    // The modes of the runtime permissions' ops follow them.
+                    if (before == null ? !ops.isEmpty() || !granted.isEmpty()
+                            : !before.ops.equals(ops) || !before.granted.equals(granted)) {
                         opsChanged();
+                    }
+                    if (before != null && !granted.contains(POST_NOTIFICATIONS)
+                            && before.granted.contains(POST_NOTIFICATIONS)) {
+                        mNotificationsOff.accept(w[1]);
                     }
                     return true;
                 }
@@ -1305,6 +1377,7 @@ public final class Control {
             rationale.remove(s);
         }
         mPackages.put(name, new Pkg(name, p.uid, granted, rationale, p.ops));
+        opsChanged();
     }
 
     /**

@@ -430,6 +430,11 @@ internal static class TestWire
                 U64(src.VersionCode);
                 Str(src.Signers);
                 break;
+            case SysdResponse.DesktopShortcut { Value: var shortcut }:
+                kind = SysdWire.Kind.DesktopShortcut;
+                body.Add(shortcut.Available ? (byte)1 : (byte)0);
+                body.Add(shortcut.Present ? (byte)1 : (byte)0);
+                break;
             case SysdResponse.AppLinks { Value: var links }:
                 kind = SysdWire.Kind.AppLinks;
                 body.Add((byte)links.Choice);
@@ -609,6 +614,26 @@ internal static class TestWire
                 }
 
                 break;
+            case DialogBody.Accounts a:
+                type = SysdWire.DialogType.Accounts;
+                b.AddRange(BitConverter.GetBytes((uint)a.Names.Count));
+                foreach (var s in a.Names)
+                {
+                    Str(s);
+                }
+
+                break;
+            case DialogBody.TakePicture t:
+                type = SysdWire.DialogType.TakePicture;
+                Str(t.Folder);
+                b.Add(t.Image ? (byte)1 : (byte)0);
+                break;
+            case DialogBody.FrameImage f:
+                type = SysdWire.DialogType.FrameImage;
+                Str(f.Path);
+                b.AddRange(BitConverter.GetBytes(f.Width));
+                b.AddRange(BitConverter.GetBytes(f.Height));
+                break;
             case DialogBody.SignInOffer o:
                 type = SysdWire.DialogType.SignInOffer;
                 b.AddRange(BitConverter.GetBytes(o.Left));
@@ -731,6 +756,9 @@ internal static class TestWire
                 SysdWire.DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)payload[at++], Strs(), Strs(), payload[at++] == 1, Str(), Str()),
                 SysdWire.DialogType.CameraSource => new DialogBody.CameraSource(Str()),
                 SysdWire.DialogType.Chooser => Chooser(),
+                SysdWire.DialogType.Accounts => new DialogBody.Accounts(Strs()),
+                SysdWire.DialogType.TakePicture => new DialogBody.TakePicture(Str(), payload[at++] == 1),
+                SysdWire.DialogType.FrameImage => new DialogBody.FrameImage(Str(), U32(), U32()),
                 _ => new DialogBody.Unknown(type),
             };
             at = end;
@@ -794,7 +822,8 @@ internal static class TestWire
             SysdWire.Kind.AllowSavingPasswords => new SysdRequest(kind) { Passwords = new() { Ids = [U64()] } },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
-            SysdWire.Kind.GetAppLinks or SysdWire.Kind.StopApp => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetDesktopShortcut => new SysdRequest(kind, Str()) { Allowed = payload[at++] == 1 },
+            SysdWire.Kind.GetDesktopShortcut or SysdWire.Kind.GetAppLinks or SysdWire.Kind.StopApp => new SysdRequest(kind, Str()),
             SysdWire.Kind.GetPermissions => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetPermission => new SysdRequest(kind, Str()) { Permission = Str(), Allowed = payload[at++] == 1 },
             SysdWire.Kind.SetAppLinks => new SysdRequest(kind, Str()) { LinkChoice = (LinkChoice)payload[at++] },

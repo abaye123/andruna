@@ -87,6 +87,35 @@ final class NotificationState {
             return out;
         }
 
+        /** Whether a click on one of its notifications, or a button of one, sends {@code s}. */
+        boolean sends(IntentSenders.Sender s) {
+            for (NotificationStore.Shown e : earlier.values()) {
+                if (e.content != null && e.content.sender == s) {
+                    return true;
+                }
+                for (NotificationStore.Press p : e.presses) {
+                    if (p.intent.sender == s) {
+                        return true;
+                    }
+                }
+            }
+            for (StatusBarNotification n : active.values()) {
+                Notification of = n.getNotification();
+                if (of.contentIntent != null && of.contentIntent.getTarget() == s) {
+                    return true;
+                }
+                if (of.actions == null) {
+                    continue;
+                }
+                for (Notification.Action a : of.actions) {
+                    if (a.actionIntent != null && a.actionIntent.getTarget() == s) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         void posted(StatusBarNotification sbn) {
             String key = key(sbn.getTag(), sbn.getId());
             earlier.remove(key);
@@ -108,7 +137,7 @@ final class NotificationState {
          */
         List<NotificationStore.Shown> cancelAll(String channel) {
             List<NotificationStore.Shown> out = new ArrayList<>();
-            for (NotificationStore.Shown s : shown()) {
+            for (NotificationStore.Shown s : shown(false)) {
                 if (channel == null || channel.equals(s.channel)) {
                     out.add(s);
                     cancel(s.tag, s.id);
@@ -117,16 +146,60 @@ final class NotificationState {
             return out;
         }
 
-        private List<NotificationStore.Shown> shown() {
-            List<NotificationStore.Shown> out = new ArrayList<>(earlier.values());
+        /** Those Windows may show; {@code intents}: with what a click sends. */
+        private List<NotificationStore.Shown> shown(boolean intents) {
+            List<NotificationStore.Shown> out = new ArrayList<>();
+            for (NotificationStore.Shown s : earlier.values()) {
+                out.add(intents ? again(s) : s);
+            }
             for (StatusBarNotification s : active.values()) {
                 Notification n = s.getNotification();
-                out.add(new NotificationStore.Shown(s.getTag(), s.getId(), n.getChannelId(),
-                        (n.flags & (Notification.FLAG_ONGOING_EVENT
-                                | Notification.FLAG_FOREGROUND_SERVICE)) != 0));
+                NotificationStore.Shown k = new NotificationStore.Shown(s.getTag(), s.getId(),
+                        n.getChannelId(), (n.flags & (Notification.FLAG_ONGOING_EVENT
+                                | Notification.FLAG_FOREGROUND_SERVICE)) != 0);
+                // An ongoing one is taken away at the next start.
+                if (intents && !k.ongoing) {
+                    k.autoCancel = (n.flags & Notification.FLAG_AUTO_CANCEL) != 0;
+                    k.content = n.contentIntent != null
+                            ? small(IntentSenders.keep(n.contentIntent.getTarget())) : null;
+                    k.presses.addAll(NotificationActions.keep(n));
+                }
+                out.add(k);
             }
             return out;
         }
+    }
+
+    /**
+     * The largest intent kept for a click: the file is written at every
+     * change, with all of them.
+     */
+    private static final int MAX_INTENT = 64 << 10;
+
+    /** {@code k} if it is small enough to be kept for a notification. */
+    static KeptIntent small(KeptIntent k) {
+        return k != null && k.intents.length <= MAX_INTENT ? k : null;
+    }
+
+    /** {@code k} as it is now: the app may have changed or cancelled it. */
+    private static KeptIntent now(KeptIntent k) {
+        return k == null || k.sender == null ? k
+                : small(IntentSenders.keep((IntentSenders.Sender) k.sender));
+    }
+
+    private static NotificationStore.Shown again(NotificationStore.Shown s) {
+        NotificationStore.Shown out =
+                new NotificationStore.Shown(s.tag, s.id, s.channel, s.ongoing);
+        out.autoCancel = s.autoCancel;
+        out.content = now(s.content);
+        for (NotificationStore.Press p : s.presses) {
+            KeptIntent intent = now(p.intent);
+            if (intent != null) {
+                out.presses.add(new NotificationStore.Press(p.index, p.key, p.unlocked, p.input,
+                        intent));
+            }
+        }
+        return out;
     }
 
     private NotificationState() {}
@@ -227,8 +300,9 @@ final class NotificationState {
                 // In memory: cannot happen.
                 throw new IllegalStateException(e);
             }
-            List<NotificationStore.Shown> shown = a.shown();
+            List<NotificationStore.Shown> shown = a.shown(true);
             k.shown.addAll(shown.subList(Math.max(0, shown.size() - MAX_SHOWN), shown.size()));
+            NotificationStore.limit(k.shown);
             out.put(pkg, k);
         });
         return out;

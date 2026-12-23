@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Andruna.Manager.Pages.GetAppsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:l="using:Andruna.Manager.Localization"
+    xmlns:local="using:Andruna.Manager.Pages">
+
+    <Page.KeyboardAccelerators>
+        <!-- Alt+Left goes back to the library, as the back button does. -->
+        <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="OnBackAccelerator" />
+    </Page.KeyboardAccelerators>
+
+    <ScrollViewer>
+        <!-- As on the settings page: the grid centers the width-limited panel. -->
+        <Grid>
+        <StackPanel Padding="36,20,36,36" MaxWidth="1000" HorizontalAlignment="Stretch" Spacing="12">
+            <BreadcrumbBar x:Name="Breadcrumb" ItemClicked="OnBreadcrumbItemClicked">
+                <BreadcrumbBar.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                        <TextBlock Text="{x:Bind}" Style="{StaticResource TitleTextBlockStyle}" />
+                    </DataTemplate>
+                </BreadcrumbBar.ItemTemplate>
+            </BreadcrumbBar>
+            <TextBlock Text="{l:Str Key=GetAppsDescription}" TextWrapping="Wrap" TextReadingOrder="UseFlowDirection"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <InfoBar IsOpen="{x:Bind Vm.HasNotice, Mode=OneWay}" IsClosable="False" Severity="Error"
+                     Title="{x:Bind Vm.Notice.Title, Mode=OneWay, FallbackValue=''}"
+                     Message="{x:Bind Vm.Notice.Message, Mode=OneWay, FallbackValue=''}" />
+
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Aurora Store" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock Text="{l:Str Key=GetAppsAuroraDescription}" TextWrapping="Wrap" TextReadingOrder="UseFlowDirection" />
+                    <TextBlock Text="{l:Str Key=GetAppsAuroraNote}" TextWrapping="Wrap" TextReadingOrder="UseFlowDirection"
+                               Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <ProgressBar Maximum="1" Value="{x:Bind Vm.Progress, Mode=OneWay}"
+                                 Visibility="{x:Bind local:Ui.Visible(Vm.IsDownloading), Mode=OneWay}"
+                                 AutomationProperties.Name="{l:Str Key=GetAppsAuroraInstall}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Style="{StaticResource AccentButtonStyle}" Content="{x:Bind Vm.ActionText, Mode=OneWay}"
+                                Visibility="{x:Bind local:Ui.Visible(Vm.IsIdle), Mode=OneWay}" Click="OnAuroraClick" />
+                        <Button Content="{l:Str Key=DialogCancel}"
+                                Visibility="{x:Bind local:Ui.Visible(Vm.IsDownloading), Mode=OneWay}" Click="OnCancelClick" />
+                        <HyperlinkButton Content="{l:Str Key=GetAppsProjectPage}" NavigateUri="https://gitlab.com/AuroraOSS/AuroraStore" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="F-Droid" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock Text="{l:Str Key=GetAppsFdroidDescription}" TextWrapping="Wrap" TextReadingOrder="UseFlowDirection" />
+                    <HyperlinkButton Content="{l:Str Key=GetAppsOpenSite}" NavigateUri="https://f-droid.org/" />
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="{l:Str Key=GetAppsMakerTitle}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock Text="{l:Str Key=GetAppsMakerDescription}" TextWrapping="Wrap" TextReadingOrder="UseFlowDirection" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Page>

@@ -345,6 +345,74 @@ fn apps_load_the_maps_renderer_and_a_sign_in_without_a_network_ends() {
     };
     an_app_reads_microgs_settings_and_shows_its_map(&env);
     a_sign_in_without_a_network_ends(&env);
+    the_account_is_chosen_for_the_app_that_gets_it(&env);
+}
+
+/// An app that names microG's account activity is the one the user is asked
+/// about, and the only one that sees the account then (ADR 0238).
+fn the_account_is_chosen_for_the_app_that_gets_it(env: &Setup) {
+    use andruna_ipc::account::{Account, Request, Response};
+    use andruna_ipc::broker::{Caller, Reply};
+    use andruna_ipc::{DialogBody, choice};
+    let google = env.supervisor.google().clone();
+    let uid = env.store.get(microg::GMS).expect("microG's record").uid;
+    let list = |package: &str, uid: u32, r: Request| {
+        let caller = Caller {
+            uid,
+            package: package.into(),
+        };
+        match google.call(&caller, &r.encode()) {
+            Reply::Account(b) => Response::decode(b.expose()).expect("an answer"),
+            other => panic!("{other:?}"),
+        }
+    };
+    let account = Account::new("user@example.org", "com.google");
+    let add = Request::Add {
+        account: account.clone(),
+        password: "made-up".into(),
+        user_data: vec![],
+    };
+    assert_eq!(list(microg::GMS, uid, add), Response::Done);
+    env.supervisor
+        .start_activity(PACKAGE, "org.andruna.gms.AccountActivity")
+        .expect("start");
+    let me = std::process::id();
+    let end = Instant::now() + Duration::from_secs(120);
+    loop {
+        assert!(
+            Instant::now() < end,
+            "no question: {:?}",
+            env.reports_of(PACKAGE)
+        );
+        let (_, claimed) = env
+            .supervisor
+            .dialogs()
+            .wait(me, Duration::from_millis(200));
+        if let Some(c) = claimed {
+            assert_eq!(c.package, PACKAGE);
+            let DialogBody::Accounts(a) = &c.body else {
+                panic!("not the accounts: {:?}", c.body);
+            };
+            assert_eq!(a.names, std::slice::from_ref(&account.name));
+            env.supervisor.dialogs().shown(me, c.id).unwrap();
+            env.supervisor
+                .dialogs()
+                .finish(me, c.id, choice::account(0))
+                .unwrap();
+            break;
+        }
+    }
+    let r = env.wait_report(
+        "account code=-1 name=user@example.org sees=1",
+        Duration::from_secs(60),
+    );
+    assert!(r.iter().any(|l| l == "account asked sees=0"), "{r:?}");
+    let second = env.store.get(SECOND).expect("the second app");
+    assert_eq!(
+        list(SECOND, second.uid, Request::List),
+        Response::Accounts(vec![])
+    );
+    let _ = env.supervisor.stop(PACKAGE);
 }
 
 fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {

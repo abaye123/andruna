@@ -37,6 +37,12 @@ internal sealed class DialogPresenter(DispatcherQueue dispatcher) : IDialogPrese
     public void ShowSavePassword(DialogSession session, SavePasswordPrompt prompt) => dispatcher.TryEnqueue(() =>
         Open(session, new SavePasswordWindow(session, prompt)));
 
+    public void ShowTakePicture(DialogSession session, TakePicturePrompt prompt) => dispatcher.TryEnqueue(() =>
+        Open(session, new TakePictureWindow(session, prompt)));
+
+    public void ShowFrameImage(DialogSession session, FrameImagePrompt prompt) => dispatcher.TryEnqueue(() =>
+        Open(session, new FrameImageWindow(session, prompt)));
+
     public void ShowInstallRequest(DialogSession session, InstallRequestPrompt prompt) => dispatcher.TryEnqueue(() =>
         Open(session, new InstallRequestWindow(session, prompt)));
 
@@ -126,7 +132,7 @@ internal sealed class DialogPresenter(DispatcherQueue dispatcher) : IDialogPrese
             return;
         }
 
-        if (window is PermissionWindow or ChooserWindow or InstallRequestWindow)
+        if (window is PermissionWindow or ChooserWindow or InstallRequestWindow or TakePictureWindow or FrameImageWindow)
         {
             NativeWindow.KeepOnTop(window);
         }

@@ -37,9 +37,11 @@ pub mod diagnostics;
 pub mod dialogs;
 pub mod documents;
 pub mod downloads;
+pub mod drag;
 pub mod drive;
 
 pub mod cacerts;
+pub mod calendar;
 pub mod camera_source;
 pub mod checkin;
 pub mod events;
@@ -72,8 +74,10 @@ pub mod passkey;
 pub mod passwords;
 pub mod pending_resets;
 pub mod permissions;
+pub mod pictures;
 pub mod pkg;
 pub mod power;
+pub mod print;
 pub mod protection;
 pub mod proxy;
 pub mod regwatch;
@@ -82,6 +86,8 @@ pub mod runtime;
 pub mod serial;
 pub mod server;
 pub mod share;
+pub mod shortcuts;
+pub mod speech;
 pub mod state_file;
 pub mod supervisor;
 mod sys;
@@ -166,6 +172,11 @@ impl Layout {
     /// Installed packages: `app\<package>\`.
     pub fn app_dir(&self) -> PathBuf {
         self.root.join("app")
+    }
+
+    /// The icons of apps' own shortcuts ([`crate::shortcuts`]).
+    pub fn shortcuts_dir(&self) -> PathBuf {
+        self.root.join("shortcuts")
     }
 
     /// Missing-function counters: `diagnostics\<package>.missing`.
@@ -676,10 +687,11 @@ pub fn framework_files(system: &std::path::Path) -> Result<(), String> {
 
 /// Opens the package store. The product (no `--root`) integrates with the
 /// user's Start menu and "Installed apps"; a development or test root
-/// writes shortcuts to `<root>\start-menu` and no uninstall entries, so it
-/// never touches the user's real Start menu or registry.
+/// writes shortcuts to `<root>\start-menu` and `<root>\desktop` and no
+/// uninstall entries, so it never touches the user's real Start menu,
+/// desktop or registry.
 pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg::store::Store> {
-    use andruna_pkg::desktop::Desktop;
+    use andruna_pkg::desktop::{Desktop, JumpLists};
     use andruna_pkg::store::{Store, StoreConfig};
     let exe_dir = std::env::current_exe()?
         .parent()
@@ -710,8 +722,10 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
     } else {
         Some(Desktop {
             shortcuts_dir: layout.root.join("start-menu"),
+            desktop_dir: Some(layout.root.join("desktop")),
             uninstall_root: None,
             launch_exe,
+            jump_lists: JumpLists::Links,
         })
     };
     Store::open(cfg).map_err(|e| std::io::Error::other(format!("package store: {e}")))
@@ -927,6 +941,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         art_root = host.art_root.display()
     );
     let layout_root = layout.root.clone();
+    camera_source::clean(&layout.root.join("system"));
     let store = Arc::new(open_store(&layout, cfg.root.is_none())?);
     let packages = Box::new(apps::store::DatabaseStore::new(
         store.clone(),
@@ -975,10 +990,15 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     )));
     {
         let store = store.clone();
+        let sup = supervisor.clone();
         let _ = std::thread::Builder::new()
             .name("app-links".into())
             .spawn(move || {
-                store.write_missing_links();
+                if store.write_missing_links() > 0 {
+                    // A system server that started meanwhile learns what an
+                    // app no longer holds.
+                    sup.announce_changed_grants();
+                }
                 app_links.reconcile();
             });
     }

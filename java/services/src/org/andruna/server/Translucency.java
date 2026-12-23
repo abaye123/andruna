@@ -4,6 +4,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.res.ApkAssets;
 import android.content.res.AssetManager;
+import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.util.Slog;
@@ -21,6 +22,18 @@ final class Translucency {
 
     private Translucency() {}
 
+    /** The resources of {@code app}'s APKs in the configuration {@code c}. */
+    static Resources resources(ApplicationInfo app, Configuration c) throws IOException {
+        AssetManager.Builder b = new AssetManager.Builder()
+                .addApkAssets(ApkAssets.loadFromPath(app.sourceDir));
+        if (app.splitSourceDirs != null) {
+            for (String split : app.splitSourceDirs) {
+                b.addApkAssets(ApkAssets.loadFromPath(split));
+            }
+        }
+        return new Resources(b.build(), Resources.getSystem().getDisplayMetrics(), c);
+    }
+
     /** Whether {@code info}'s theme covers what is below; true when it cannot be read. */
     static boolean opaque(ActivityInfo info) {
         int theme = info.getThemeResource();
@@ -30,16 +43,8 @@ final class Translucency {
             return true;
         }
         try {
-            AssetManager.Builder b = new AssetManager.Builder()
-                    .addApkAssets(ApkAssets.loadFromPath(app.sourceDir));
-            if (app.splitSourceDirs != null) {
-                for (String split : app.splitSourceDirs) {
-                    b.addApkAssets(ApkAssets.loadFromPath(split));
-                }
-            }
-            Resources system = Resources.getSystem();
-            Resources.Theme t = new Resources(b.build(), system.getDisplayMetrics(),
-                    system.getConfiguration()).newTheme();
+            Resources.Theme t = resources(app, Resources.getSystem().getConfiguration())
+                    .newTheme();
             t.applyStyle(theme, true);
             TypedArray a = t.obtainStyledAttributes(com.android.internal.R.styleable.Window);
             try {

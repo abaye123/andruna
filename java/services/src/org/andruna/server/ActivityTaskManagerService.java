@@ -264,6 +264,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private volatile TextToSpeechManagerService mSpeech;
     private volatile AutofillManagerService mAutofill;
     private UriGrants mUriGrants;
     private PermissionRequests mPermissionRequests;
@@ -358,6 +359,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /** What answers {@code ACTION_CHECK_TTS_DATA} (ADR 0239). */
+    void setSpeech(TextToSpeechManagerService speech) {
+        mSpeech = speech;
+    }
+
     void setPickers(Pickers pickers) {
         mPickers = pickers;
     }
@@ -397,6 +403,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Shows what apps share in Windows' share sheet (ADR 0229). */
     void setWindowsShare(WindowsShare share) {
         mWindowsShare = share;
+    }
+
+    private volatile PictureCapture mPictureCapture;
+
+    /** Takes pictures for apps that ask the camera app for one (ADR 0240). */
+    void setPictureCapture(PictureCapture capture) {
+        mPictureCapture = capture;
+    }
+
+    private volatile PrintManagerService mPrinting;
+
+    /** Windows' print dialog for apps that print (ADR 0242). */
+    void setPrinting(PrintManagerService printing) {
+        mPrinting = printing;
     }
 
     /** Answers KeyguardManager's credential confirmation with Windows Hello (ADR 0169). */
@@ -461,6 +481,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     + ": declined, RESULT_CANCELED");
             if (result != null) {
                 deliverResult(result, resultWho, requestCode, Activity.RESULT_CANCELED, null);
+            }
+            return ActivityManager.START_SUCCESS;
+        }
+        if (mSpeech != null && SpeechPackage.checksData(intent)) {
+            // An engine's activity answers this without a screen (ADR 0239).
+            if (result != null) {
+                deliverResult(result, resultWho, requestCode, mSpeech.checkResult(),
+                        mSpeech.checkData());
             }
             return ActivityManager.START_SUCCESS;
         }
@@ -559,6 +587,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     int startForUser(int uid, String packageName, Intent intent, String resolvedType) {
         Start s = new Start(Origin.USER, uid, packageName, uid, intent, resolvedType);
         return start(List.of(s));
+    }
+
+    /** As above for a stack of activities, the last one on top (a shortcut's). */
+    int startForUser(int uid, String packageName, Intent[] intents) {
+        List<Start> all = new ArrayList<>();
+        for (Intent i : intents) {
+            all.add(new Start(Origin.USER, uid, packageName, uid, i, null));
+        }
+        return start(all);
     }
 
     /**
@@ -708,6 +745,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     && InstallRequests.kind(last.intent, last.type) != InstallRules.NONE) {
                 return startInstallRequest(last);
             }
+            if (all.size() == 1 && last.packageName != null && AccountPicker.matches(last.intent,
+                    mPackages != null
+                            && mPackages.uid(AccountManagerService.MICROG) >= 0)) {
+                return chooseAccount(last);
+            }
+            if (all.size() == 1 && last.uid == android.os.Process.SYSTEM_UID
+                    && PrintManagerService.asks(last.intent)) {
+                return print(last);
+            }
             if (all.size() == 1 && home(last)) {
                 return toHome(last);
             }
@@ -741,6 +787,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             if (last.handler != null && last.handler.share()) {
                 return share(last);
+            }
+            if (last.handler != null && last.handler.camera()) {
+                return takePicture(last);
+            }
+            if (last.handler != null && last.handler.picker()) {
+                return pick(last);
             }
             if (last.handler != null) {
                 return handOff(last);
@@ -1144,6 +1196,73 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
+     * {@code FLAG_ACTIVITY_FORWARD_RESULT} of a start that a dialog
+     * answers: the result goes to whom its source answers to. False when it
+     * asks for a result too.
+     */
+    private boolean forwardResult(Start s) {
+        if ((s.intent.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT) == 0 || s.source == null) {
+            return true;
+        }
+        synchronized (this) {
+            if (s.requestCode >= 0) {
+                cancelResult(s);
+                return false;
+            }
+            s.result = s.source.resultTo;
+            s.resultWho = s.source.resultWho;
+            s.requestCode = s.source.requestCode;
+            s.source.resultTo = null;
+        }
+        return true;
+    }
+
+    /**
+     * The app that gets the answer of {@code s}: its result's, which is not
+     * the one that starts it when that is a pending intent of another app.
+     */
+    private static BrokerCodec.Caller answered(Start s) {
+        return s.result != null
+                ? new BrokerCodec.Caller(s.result.uid, s.result.component.getPackageName())
+                : new BrokerCodec.Caller(s.uid, s.packageName);
+    }
+
+    /**
+     * Lets the user choose an account for the app of {@code s} (ADR 0238),
+     * in front of its activity, which pauses meanwhile. The app that gets
+     * the answer is the one the user is asked about: another one than the
+     * starter's when an activity passes its caller's request on, or a
+     * pending intent of another app was sent.
+     */
+    private int chooseAccount(Start s) {
+        if (!allowed(s)) {
+            Slog.w(TAG, "startActivity " + Links.describe(s.intent) + " from " + s.packageName
+                    + " in the background: not started");
+            cancelResult(s);
+            return ActivityManager.START_ABORTED;
+        }
+        if (!forwardResult(s)) {
+            return ActivityManager.START_FORWARD_AND_REQUEST_CONFLICT;
+        }
+        ActivityRecord top = s.source != null ? s.source : topOf(s.uid);
+        // One that finishes meanwhile is not waited for.
+        ActivityRecord page = top != null && hold(top) ? top : null;
+        AccountPicker.ask(answered(s), s.intent, data -> {
+            try {
+                if (s.result != null) {
+                    deliverResult(s.result, s.resultWho, s.requestCode,
+                            data != null ? Activity.RESULT_OK : Activity.RESULT_CANCELED, data);
+                }
+            } finally {
+                if (page != null) {
+                    release(page);
+                }
+            }
+        });
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
      * Opens Windows' share sheet with what {@code s} shares (ADR 0229), in
      * front of its activity, which pauses meanwhile. The chooser's app
      * hears of it only when something was chosen there. A result the caller
@@ -1189,6 +1308,92 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }, "andruna-share-" + s.packageName);
         t.setDaemon(true);
         t.start();
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
+     * The file dialog the user chose for {@code s} beside the camera. Its
+     * answer needs an activity, as {@link Pickers} says.
+     */
+    private int pick(Start s) {
+        if (!forwardResult(s)) {
+            return ActivityManager.START_FORWARD_AND_REQUEST_CONFLICT;
+        }
+        if (mPickers == null || s.result == null) {
+            return ActivityManager.START_CLASS_NOT_FOUND;
+        }
+        return mPickers.start(answered(s), s.intent, s.type,
+                s.result, s.resultWho, s.requestCode);
+    }
+
+    /**
+     * Opens the camera window for the app of {@code s} (ADR 0240), in front
+     * of its activity, which pauses meanwhile.
+     */
+    private int takePicture(Start s) {
+        PictureCapture capture = mPictureCapture;
+        if (capture == null) {
+            cancelResult(s);
+            return ActivityManager.START_INTENT_NOT_RESOLVED;
+        }
+        if (!forwardResult(s)) {
+            return ActivityManager.START_FORWARD_AND_REQUEST_CONFLICT;
+        }
+        boolean thrown = s.origin == Origin.APP && !s.chosen;
+        try {
+            String denied = capture.denied(s.uid, s.packageName, s.intent);
+            if (denied != null) {
+                // Android answers the result and throws.
+                if (thrown) {
+                    cancelResult(s);
+                }
+                throw new SecurityException(denied);
+            }
+            capture.checkOutput(s.uid, s.intent);
+        } catch (RuntimeException e) {
+            // Also extras that cannot be read.
+            if (thrown) {
+                throw e;
+            }
+            cancelResult(s);
+            Slog.w(TAG, "picture for " + s.packageName + ": " + e.getMessage());
+            return ActivityManager.START_PERMISSION_DENIED;
+        }
+        ActivityRecord page = s.source != null && hold(s.source) ? s.source : null;
+        capture.start(new BrokerCodec.Caller(s.uid, s.packageName), s.intent, a -> {
+            try {
+                if (s.result != null) {
+                    deliverResult(s.result, s.resultWho, s.requestCode,
+                            a.taken ? Activity.RESULT_OK : Activity.RESULT_CANCELED, a.data);
+                }
+            } finally {
+                if (page != null) {
+                    release(page);
+                }
+            }
+        });
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
+     * Opens Windows' print dialog for the app that sends the print
+     * manager's pending intent (ADR 0242), in front of its activity, which
+     * pauses until the document is written.
+     */
+    private int print(Start s) {
+        PrintManagerService printing = mPrinting;
+        PrintManagerService.Job job = printing != null ? printing.claim(s.intent, s.asker) : null;
+        // The print manager takes only an activity's request.
+        // Windows' dialog comes to the front: only for an app the user sees.
+        if (job == null || s.source == null || !seen(s.asker) || !hold(s.source)) {
+            if (job != null) {
+                printing.notStarted(job);
+            }
+            cancelResult(s);
+            return ActivityManager.START_CANCELED;
+        }
+        ActivityRecord page = s.source;
+        printing.start(job, () -> release(page));
         return ActivityManager.START_SUCCESS;
     }
 

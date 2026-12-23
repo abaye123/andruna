@@ -69,6 +69,8 @@ public static class SysdWire
         // 0x0070..=0x007F: the installer of record the user set (ADR 0174).
         public const ushort GetInstallerSource = 0x0070;
         public const ushort SetInstallerSource = 0x0071;
+        public const ushort GetDesktopShortcut = 0x0072;
+        public const ushort SetDesktopShortcut = 0x0073;
         public const ushort GetAppLinks = 0x0090;
         public const ushort SetAppLinks = 0x0091;
         public const ushort GetPermissions = 0x00B0;
@@ -119,6 +121,7 @@ public static class SysdWire
         public const ushort InstallProgress = 0x8061;
         public const ushort InstallCancelNoted = 0x8062;
         public const ushort InstallerSource = 0x8070;
+        public const ushort DesktopShortcut = 0x8072;
         public const ushort AppLinks = 0x8090;
         public const ushort Permissions = 0x80B0;
         public const ushort RunningApps = 0x80C0;
@@ -148,6 +151,9 @@ public static class SysdWire
         public const ushort CameraSource = 4;
         public const ushort Chooser = 5;
         public const ushort SignInOffer = 6;
+        public const ushort Accounts = 11;
+        public const ushort TakePicture = 12;
+        public const ushort FrameImage = 14;
         public const ushort SavePassword = 7;
         public const ushort Install = 8;
         public const ushort Uninstall = 9;
@@ -202,6 +208,11 @@ public static class SysdWire
                 w.Str(request.Package ?? string.Empty);
                 w.U8((byte)request.InstallerChoice);
                 break;
+            case Kind.SetDesktopShortcut:
+                w.Str(request.Package ?? string.Empty);
+                w.U8(request.Allowed ? (byte)1 : (byte)0);
+                break;
+            case Kind.GetDesktopShortcut:
             case Kind.GetAppLinks:
             case Kind.StopApp:
                 w.Str(request.Package ?? string.Empty);
@@ -347,6 +358,7 @@ public static class SysdWire
             Kind.InstallCancelNoted => new SysdResponse.InstallCancelNoted(r.Bool()),
             Kind.InstallerSource => new SysdResponse.InstallerSource(new InstallerSourceInfo(
                 (InstallerChoice)r.U8(), r.Bool(), r.U64(), r.Str())),
+            Kind.DesktopShortcut => new SysdResponse.DesktopShortcut(new DesktopShortcutInfo(r.Bool(), r.Bool())),
             Kind.AppLinks => new SysdResponse.AppLinks(new AppLinksInfo((LinkChoice)r.U8(), r.AppLinks())),
             Kind.Permissions => new SysdResponse.Permissions(r.Permissions()),
             Kind.RunningApps => new SysdResponse.RunningApps(r.RunningApps()),
@@ -488,6 +500,21 @@ public static class SysdWire
                         b.Str(t.IconPngPath);
                     }
 
+                    break;
+                case DialogBody.Accounts a:
+                    type = DialogType.Accounts;
+                    b.Strs(a.Names);
+                    break;
+                case DialogBody.TakePicture t:
+                    type = DialogType.TakePicture;
+                    b.Str(t.Folder);
+                    b.U8(t.Image ? (byte)1 : (byte)0);
+                    break;
+                case DialogBody.FrameImage f:
+                    type = DialogType.FrameImage;
+                    b.Str(f.Path);
+                    b.U32(f.Width);
+                    b.U32(f.Height);
                     break;
                 case DialogBody.SignInOffer o:
                     type = DialogType.SignInOffer;
@@ -980,6 +1007,9 @@ public static class SysdWire
                 DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)body.U8(), body.StrList(), body.StrList(), body.Bool(), body.Str(), body.Str()),
                 DialogType.CameraSource => new DialogBody.CameraSource(body.Str()),
                 DialogType.Chooser => body.ChooserOf(),
+                DialogType.Accounts => new DialogBody.Accounts(body.StrList()),
+                DialogType.TakePicture => new DialogBody.TakePicture(body.Str(), body.Bool()),
+                DialogType.FrameImage => new DialogBody.FrameImage(body.Str(), body.U32(), body.U32()),
                 DialogType.SignInOffer => new DialogBody.SignInOffer(body.I32(), body.I32(), body.U32(), body.U32(), body.Bool(), body.StrList()),
                 DialogType.SavePassword => new DialogBody.SavePassword(body.Str(), body.Bool()),
                 DialogType.Install => new DialogBody.Install(body.Str(), body.Str(), body.Str(), body.Str(), body.U64(), body.Str(), body.U64(), body.StrList(), body.StrList()),
@@ -1119,6 +1149,11 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest SetInstallerSource(string package, InstallerChoice choice) =>
         new(SysdWire.Kind.SetInstallerSource, package) { InstallerChoice = choice };
+
+    public static SysdRequest GetDesktopShortcut(string package) => new(SysdWire.Kind.GetDesktopShortcut, package);
+
+    public static SysdRequest SetDesktopShortcut(string package, bool on) =>
+        new(SysdWire.Kind.SetDesktopShortcut, package) { Allowed = on };
 
     public static SysdRequest GetPermissions(string package) => new(SysdWire.Kind.GetPermissions, package);
 
@@ -1284,6 +1319,9 @@ public abstract record SysdResponse
 
     /// <summary>GetInstallerSource's and SetInstallerSource's answer (0x8070).</summary>
     public sealed record InstallerSource(InstallerSourceInfo Value) : SysdResponse;
+
+    /// <summary>GetDesktopShortcut's and SetDesktopShortcut's answer (0x8072).</summary>
+    public sealed record DesktopShortcut(DesktopShortcutInfo Value) : SysdResponse;
 
     /// <summary>GetAppLinks's and SetAppLinks's answer (0x8090).</summary>
     public sealed record AppLinks(AppLinksInfo Value) : SysdResponse;

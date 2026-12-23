@@ -207,6 +207,44 @@ pub enum Command {
         #[serde(default)]
         headers: Vec<(String, String)>,
     },
+    /// `postUrl`: loads the URL with POST; the payload is the body.
+    Post {
+        id: u32,
+        url: String,
+    },
+    /// `postWebMessage`: the payload is the text (as a JSON string, which
+    /// can hold unpaired surrogates: escaped) for the main frame's
+    /// document, if its origin is `origin` (`*` or empty: any). `ports`
+    /// name the ports it gets; the names are unguessable.
+    PostMessage {
+        id: u32,
+        origin: String,
+        #[serde(default)]
+        ports: Vec<String>,
+    },
+    /// A message (the payload, as above) for the port `port` that a page of the view
+    /// holds.
+    PortMessage {
+        id: u32,
+        port: String,
+        #[serde(default)]
+        ports: Vec<String>,
+    },
+    /// The app closed the other end of a page's port.
+    PortClose {
+        id: u32,
+        port: String,
+    },
+    /// The answer to a `permission` event (`PermissionRequest`): what the
+    /// page may capture. One `getUserMedia` call gets all it asked for or
+    /// nothing.
+    Permission {
+        token: u64,
+        #[serde(default)]
+        video: bool,
+        #[serde(default)]
+        audio: bool,
+    },
     /// `loadDataWithBaseURL`: the payload is the document, served as the
     /// response for `base_url` (or shown as a string without one).
     #[serde(rename_all = "camelCase")]
@@ -227,6 +265,25 @@ pub enum Command {
         id: u32,
         token: u64,
         script: String,
+    },
+    /// The page as a PDF on a paper of this size, in inches (`margins`:
+    /// left, top, right, bottom), of the pages `pages` ("1-3,5"; empty:
+    /// all). Answered with a `pdf` event, whose bytes `pdfRead` gives.
+    Pdf {
+        id: u32,
+        token: u64,
+        width: f64,
+        height: f64,
+        margins: [f64; 4],
+        #[serde(default)]
+        pages: String,
+    },
+    /// The next bytes of the PDF made for `token`, answered at once;
+    /// nothing at its end. `drop`: the rest is not read.
+    PdfRead {
+        token: u64,
+        #[serde(default)]
+        drop: bool,
     },
     Back {
         id: u32,

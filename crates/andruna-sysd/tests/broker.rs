@@ -354,3 +354,54 @@ fn a_manual_location_change_is_a_notice() {
     served.join().unwrap();
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A new system server's channel opens before the old one's end is seen
+/// (its thread reads it later): that end leaves the new one's services.
+#[test]
+fn an_old_channels_end_leaves_the_new_one() {
+    let root = andruna_sysd::appcontainer::ledger::test_data_dir("broker-two");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let dialogs = Arc::new(Dialogs::new(Box::new(|_| true)));
+    let documents = Arc::new(Documents::new(root.join("state"), dialogs));
+    let clipboard = Arc::new(Clipboard::new(
+        Box::new(Memory::default()),
+        root.join("clip"),
+    ));
+    let b = Arc::new(Broker::new(clipboard, documents));
+    let client = |pipe| Client {
+        pipe,
+        seq: 0,
+        asm: Assembler::default(),
+        notices: vec![],
+    };
+    let sensors = |c: &mut Client| {
+        c.call(Call::Sensor {
+            caller: caller("android"),
+            request: vec![],
+        })
+    };
+    let missing = |r: &Reply| {
+        matches!(
+            r,
+            Reply::Error {
+                code: ErrorCode::Unsupported,
+                ..
+            }
+        )
+    };
+    let (ours, theirs) = SeqPacket::pair().unwrap();
+    let first = b.serve(ours, Peer::current().unwrap()).unwrap();
+    let mut old = client(theirs);
+    assert!(!missing(&sensors(&mut old)));
+    let (ours, theirs) = SeqPacket::pair().unwrap();
+    let second = b.serve(ours, Peer::current().unwrap()).unwrap();
+    let mut new = client(theirs);
+    drop(old);
+    first.join().unwrap();
+    let r = sensors(&mut new);
+    assert!(!missing(&r), "{r:?}");
+    drop(new);
+    second.join().unwrap();
+    let _ = fs::remove_dir_all(&root);
+}

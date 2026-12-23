@@ -29,6 +29,7 @@ public final class AccountWire {
     public static final int TOKEN = 6;
     public static final int SET_TOKEN = 7;
     public static final int INVALIDATE = 8;
+    public static final int CHOOSE = 9;
     // Responses.
     public static final int DONE = 0x81;
     public static final int ACCOUNTS = 0x82;
@@ -141,6 +142,29 @@ public final class AccountWire {
 
     public static byte[] invalidate(String accountType, byte[] token) {
         return new W().u8(INVALIDATE).str(accountType).bytes(token).done();
+    }
+
+    /**
+     * The user chooses an account: one of {@code accounts} when
+     * {@code onlyAccounts}, of one of {@code types} when {@code onlyTypes}.
+     */
+    public static byte[] choose(boolean onlyAccounts, List<Account> accounts, boolean onlyTypes,
+            List<String> types) {
+        W w = new W().u8(CHOOSE).u8(onlyAccounts ? 1 : 0);
+        if (onlyAccounts) {
+            w.u32(accounts.size());
+            for (Account a : accounts) {
+                w.account(a);
+            }
+        }
+        w.u8(onlyTypes ? 1 : 0);
+        if (onlyTypes) {
+            w.u32(types.size());
+            for (String t : types) {
+                w.str(t);
+            }
+        }
+        return w.done();
     }
 
     private static final class R {

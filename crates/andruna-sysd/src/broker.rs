@@ -99,8 +99,18 @@ pub struct Broker {
     /// Windows' contacts for the contacts provider (ADR 0231).
     contacts: Option<ContactsHandler>,
     contacts_changes: Option<ContactsWatch>,
+    /// Windows' voices for the text to speech service (ADR 0239).
+    speech: Option<Arc<crate::speech::SpeechService>>,
     /// What apps share with Windows (ADR 0229).
     share: Option<Arc<crate::share::Share>>,
+    /// What apps print (ADR 0242).
+    print: Option<Arc<crate::print::Print>>,
+    /// Pictures taken for apps (ADR 0240).
+    pictures: Option<Arc<crate::pictures::Pictures>>,
+    /// Drags from Windows onto apps' windows (ADR 0241).
+    drags: Option<Arc<crate::drag::Drags>>,
+    /// The channel served now: the last one opened.
+    current: Mutex<Option<Arc<SeqPacket>>>,
 }
 
 pub use crate::documents::shared::SharedStorage;
@@ -214,7 +224,12 @@ impl Broker {
             downloads: None,
             contacts: None,
             contacts_changes: None,
+            speech: None,
             share: None,
+            print: None,
+            pictures: None,
+            drags: None,
+            current: Mutex::new(None),
         }
     }
 
@@ -240,6 +255,12 @@ impl Broker {
     /// Serves the downloads of the `downloads` provider too (ADR 0220).
     pub fn with_downloads(mut self, d: Arc<crate::downloads::Downloads>) -> Self {
         self.downloads = Some(d);
+        self
+    }
+
+    /// Serves text to speech too (ADR 0239).
+    pub fn with_speech(mut self, s: Arc<crate::speech::SpeechService>) -> Self {
+        self.speech = Some(s);
         self
     }
 
@@ -287,6 +308,18 @@ impl Broker {
         self
     }
 
+    /// Serves Windows' printers too (ADR 0242).
+    pub fn with_print(mut self, p: Arc<crate::print::Print>) -> Self {
+        self.print = Some(p);
+        self
+    }
+
+    /// Serves the camera window too (ADR 0240).
+    pub fn with_pictures(mut self, p: Arc<crate::pictures::Pictures>) -> Self {
+        self.pictures = Some(p);
+        self
+    }
+
     /// Serves the media store's files too (ADR 0128).
     pub fn with_shared_storage(mut self, s: SharedStorage) -> Self {
         self.shared_storage = Some(s);
@@ -302,6 +335,12 @@ impl Broker {
     /// Tells the system server when a manual location changes (ADR 0153).
     pub fn with_location_changes(mut self, w: LocationWatch) -> Self {
         self.location_changes = Some(w);
+        self
+    }
+
+    /// Tells the system server of drags from Windows (ADR 0241).
+    pub fn with_drags(mut self, drags: Arc<crate::drag::Drags>) -> Self {
+        self.drags = Some(drags);
         self
     }
 
@@ -359,7 +398,8 @@ impl Broker {
             | Call::PasskeyCancel { caller, .. } => caller,
             Call::Account { caller, .. }
             | Call::Passwords { caller, .. }
-            | Call::Contacts { caller, .. } => caller,
+            | Call::Contacts { caller, .. }
+            | Call::Speech { caller, .. } => caller,
             Call::InstallWrite { caller, .. }
             | Call::InstallCommit { caller, .. }
             | Call::InstallAbandon { caller, .. }
@@ -371,7 +411,20 @@ impl Broker {
             | Call::DownloadDelete { caller, .. } => caller,
             Call::ShareWrite { caller, .. }
             | Call::Share { caller, .. }
-            | Call::ShareAbandon { caller, .. } => caller,
+            | Call::ShareAbandon { caller, .. }
+            | Call::TakePicture { caller }
+            | Call::DragAccept { caller, .. }
+            | Call::PrintOpen { caller, .. }
+            | Call::PrintPage { caller, .. }
+            | Call::PrintDraw { caller, .. }
+            | Call::PrintEnd { caller, .. } => caller,
+        }
+    }
+
+    fn printing(&self, f: impl FnOnce(&crate::print::Print) -> Reply) -> Reply {
+        match &self.print {
+            Some(p) => f(p),
+            None => Reply::error(ErrorCode::Unsupported, "no printing in this sysd"),
         }
     }
 
@@ -380,9 +433,14 @@ impl Broker {
         // The system server asks for the radio for itself too (the
         // adapter's state, one scan for all apps): its caller is `android`.
         // So do the account manager (its own account list, ADR 0181) and
-        // the NFC service (the readers, ADR 0230).
+        // the NFC service (the readers, ADR 0230). It also holds the files
+        // dropped on apps' windows, and opens them for the apps it granted
+        // them to (ADR 0241). The text to speech service asks for the list
+        // of voices (ADR 0239).
         let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
             | Call::Nfc { caller, .. }
+            | Call::DocOpen { caller, .. } | Call::DocQuery { caller, .. }
+            | Call::Speech { caller, .. }
             | Call::Account { caller, .. } if caller.package == "android");
         if !system && let Err(r) = package_ok(Self::caller(&call)) {
             return r;
@@ -673,8 +731,8 @@ impl Broker {
                 Some(d) => d.start(&caller, request),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
             },
-            Call::DownloadCancel { caller, id } => match &self.downloads {
-                Some(d) => d.cancel(&caller, id),
+            Call::DownloadCancel { caller, id, pause } => match &self.downloads {
+                Some(d) => d.cancel(&caller, id, pause),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
             },
             Call::DownloadOpen {
@@ -696,6 +754,13 @@ impl Broker {
                     Err(e) => Reply::error(ErrorCode::Invalid, e.to_string()),
                 },
                 None => Reply::error(ErrorCode::Unsupported, "no contacts in this sysd"),
+            },
+            Call::Speech { caller, request } => match &self.speech {
+                Some(s) => match andruna_ipc::speech::Request::decode(request.expose()) {
+                    Ok(r) => s.answer(&caller, r, peer.raw()),
+                    Err(e) => Reply::error(ErrorCode::Invalid, e.to_string()),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no speech in this sysd"),
             },
             // The system server checked that the caller may read and pass on
             // what it writes here; the window is the caller's own.
@@ -721,6 +786,44 @@ impl Broker {
                 Some(s) => s.abandon(&caller, share),
                 None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
             },
+            Call::PrintOpen {
+                caller,
+                job,
+                title,
+                width,
+                height,
+                mono,
+            } => self.printing(|p| {
+                let request = crate::print::Request {
+                    title,
+                    width,
+                    height,
+                    mono,
+                };
+                p.open(&caller, job, request)
+            }),
+            Call::PrintPage { caller, job } => self.printing(|p| handle(p.page(&caller, job))),
+            Call::PrintDraw { caller, job } => self.printing(|p| p.draw(&caller, job)),
+            Call::PrintEnd {
+                caller,
+                job,
+                outcome,
+            } => self.printing(|p| p.end(&caller, job, outcome)),
+            Call::TakePicture { caller } => match &self.pictures {
+                Some(p) => match p.take(&caller.package) {
+                    Ok(Some(picture)) => handle(Ok(picture)),
+                    Ok(None) => Reply::Done,
+                    Err(e) => Reply::error(e.code(), e.to_string()),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no camera window in this sysd"),
+            },
+            Call::DragAccept { caller, drag, on } => match &self.drags {
+                Some(d) => {
+                    d.accept(&caller.package, drag, on);
+                    Reply::Done
+                }
+                None => Reply::error(ErrorCode::Unsupported, "no drags in this sysd"),
+            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),
@@ -728,13 +831,49 @@ impl Broker {
         }
     }
 
-    /// Serves `channel` until the peer closes it. Returns the thread.
+    /// Ends what the system server behind the last channel left open.
+    fn end_channel(&self) {
+        fn take<T>(m: &Mutex<Option<T>>) -> Option<T> {
+            m.lock().unwrap_or_else(|e| e.into_inner()).take()
+        }
+        if let Some(s) = take(&self.bluetooth) {
+            s.reset();
+        }
+        if let Some(s) = take(&self.sensors) {
+            s.reset();
+        }
+        if let Some(s) = take(&self.nsd) {
+            s.reset();
+        }
+        if let Some(s) = take(&self.nfc) {
+            s.reset();
+        }
+        if let Some(d) = &self.drags {
+            d.set_sink(None);
+        }
+        if let Some(p) = &self.print {
+            p.reset();
+        }
+        // The next system server starts again what did not end.
+        if let Some(d) = &self.downloads {
+            d.set_sink(None);
+            d.reset();
+        }
+    }
+
+    /// Serves `channel` until the peer closes it. Returns the thread. What
+    /// an earlier channel left open ends first: its thread may see only
+    /// later that its system server is gone.
     pub fn serve(
         self: &Arc<Self>,
         channel: SeqPacket,
         peer: Peer,
     ) -> io::Result<thread::JoinHandle<()>> {
         let channel = Arc::new(channel);
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if current.replace(channel.clone()).is_some() {
+            self.end_channel();
+        }
         let sender = Arc::new(Sender {
             channel: channel.clone(),
             lock: Mutex::new(()),
@@ -787,6 +926,12 @@ impl Broker {
             let s8 = sender.clone();
             downloads.set_sink(Some(Arc::new(move |event| {
                 s8.send(0, &Message::Notice(Notice::Download(event)));
+            })));
+        }
+        if let Some(drags) = &self.drags {
+            let s10 = sender.clone();
+            drags.set_sink(Some(Arc::new(move |notice| {
+                s10.send(0, &Message::Notice(notice));
             })));
         }
         if let Some(watch) = &self.contacts_changes {
@@ -847,29 +992,13 @@ impl Broker {
                     }
                 }
             }
-            if let Some(bt) = me
-                .bluetooth
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
-                bt.reset();
+            let mut current = me.current.lock().unwrap_or_else(|e| e.into_inner());
+            // A later channel that is open already ended this one.
+            if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &channel)) {
+                *current = None;
+                me.end_channel();
             }
-            if let Some(s) = me.sensors.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                s.reset();
-            }
-            if let Some(s) = me.nsd.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                s.reset();
-            }
-            if let Some(s) = me.nfc.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                s.reset();
-            }
-            // The system server that asked is gone; the next one starts
-            // again what did not end.
-            if let Some(d) = &me.downloads {
-                d.set_sink(None);
-                d.reset();
-            }
+            drop(current);
             info!("broker_closed");
         })
     }

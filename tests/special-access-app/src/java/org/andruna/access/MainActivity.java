@@ -3,10 +3,13 @@ package org.andruna.access;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.AppOpsManager;
 import android.app.ApplicationExitInfo;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
@@ -14,6 +17,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Log;
@@ -65,7 +69,29 @@ public class MainActivity extends Activity {
         return "overlay=" + Settings.canDrawOverlays(this)
                 + " write=" + Settings.System.canWrite(this)
                 + " files=" + Environment.isExternalStorageManager()
-                + " mic=" + (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == 0);
+                + " mic=" + microphone();
+    }
+
+    /** Whether the app holds the permission, as its three answers say. */
+    private String microphone() {
+        String name = Manifest.permission.RECORD_AUDIO;
+        boolean held = checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED;
+        boolean op = getSystemService(AppOpsManager.class).unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_RECORD_AUDIO, Process.myUid(), getPackageName())
+                == AppOpsManager.MODE_ALLOWED;
+        boolean listed = false;
+        try {
+            PackageInfo p = getPackageManager().getPackageInfo(getPackageName(),
+                    PackageManager.GET_PERMISSIONS);
+            for (int i = 0; i < p.requestedPermissions.length; i++) {
+                listed |= p.requestedPermissions[i].equals(name)
+                        && (p.requestedPermissionsFlags[i]
+                        & PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0;
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            return e.toString();
+        }
+        return held == op && op == listed ? "" + held : held + "/" + op + "/" + listed;
     }
 
     private Intent page(int i) {

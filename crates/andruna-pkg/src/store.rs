@@ -32,7 +32,7 @@ use crate::arsc::ResTable;
 use crate::bundle::{self, DeviceSpec, StagedObb};
 use crate::compile::{Compiler, Outcome};
 use crate::db::{Database, Launcher, PackageRecord};
-use crate::desktop::{Desktop, LauncherShortcut};
+use crate::desktop::{Desktop, JumpItem, LauncherShortcut};
 use crate::error::{Code, Error, Result};
 use crate::hooks::{InstallHooks, InstalledPackage};
 use crate::progress::{self, InstallObserver, NoObserver, Progress, Step, Tracker};
@@ -182,6 +182,8 @@ pub struct Store {
     /// The package whose files that is; `settled` tells when it ends.
     replacing: Mutex<Option<String>>,
     settled: Condvar,
+    /// Held while a shortcut on the desktop is made or removed.
+    on_desktop: Mutex<()>,
     /// The framework's resource table, read at the first install.
     framework: std::sync::OnceLock<Option<ResTable>>,
 }
@@ -531,11 +533,13 @@ impl Store {
             files: Mutex::new(()),
             replacing: Mutex::new(None),
             settled: Condvar::new(),
+            on_desktop: Mutex::new(()),
             framework: std::sync::OnceLock::new(),
         };
         store.clean_leftovers();
         store.finish_removals();
         store.read_missing_declarations()?;
+        store.db.update_all(crate::permissions::adopt)?;
         store.extract_missing_translated_libraries()?;
         Ok(store)
     }
@@ -893,13 +897,21 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// The permissions `package` requests and its signature does not give
-    /// it ([`crate::protection::Registry::allows`]).
+    /// The permissions `package` requests and does not get, whatever the
+    /// user says: its signature does not give them
+    /// ([`crate::protection::Registry::allows`]), or the user would have to
+    /// be asked with a name that misleads.
     pub fn refused(&self, package: &str) -> Vec<String> {
         let db = self.db.packages();
         db.get(package)
             .map(|r| {
-                let refused = |p: &&String| !db.registry().allows(r, p);
+                let unasked = |p: &str| {
+                    crate::permissions::asks_at_runtime(r)
+                        && crate::permissions::runtime(p).is_none()
+                        && db.registry().declared_dangerous(p)
+                        && !crate::protection::can_be_shown(p)
+                };
+                let refused = |p: &&String| !db.registry().allows(r, p) || unasked(p);
                 r.permissions.iter().filter(refused).cloned().collect()
             })
             .unwrap_or_default()
@@ -908,7 +920,8 @@ impl Store {
     /// The permissions `package` requests that other packages (or itself)
     /// declare as `dangerous`: the user is asked for each
     /// ([`crate::protection::Registry::declared_dangerous`]). One whose
-    /// name would mislead in that question is not held, nor asked for.
+    /// name would mislead in that question is not asked for, nor held
+    /// ([`Store::refused`]).
     pub fn declared_dangerous(&self, package: &str) -> Vec<String> {
         let db = self.db.packages();
         db.get(package)
@@ -921,15 +934,17 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Records the link activities (ADR 0199) and
-    /// [`crate::permissions::rings`] of every package installed before they
-    /// were recorded; returns how many. A package whose APK
+    /// Records the link activities (ADR 0199), [`crate::permissions::rings`]
+    /// and the permissions ([`crate::permissions::RULES`]) of every package
+    /// installed before they were recorded as they are now; returns how many. A package whose APK
     /// cannot be read is tried again at the next start.
     pub fn write_missing_links(&self) -> usize {
         let mut written = 0;
-        let missing = |r: &PackageRecord| r.links.is_none() || r.rings.is_none();
+        let missing = |r: &PackageRecord| {
+            r.links.is_none() || r.rings.is_none() || r.rules < crate::permissions::RULES
+        };
         for r in self.list().into_iter().filter(missing) {
-            let Ok((links, rings)) =
+            let Ok((links, rings, permissions)) =
                 crate::links::of_apk(&self.app_dir(&r.package).join("base.apk"))
             else {
                 continue;
@@ -941,6 +956,9 @@ impl Store {
                 if same {
                     n.links = Some(links);
                     n.rings = Some(rings);
+                    // Answers for one it no longer has wait for an update.
+                    crate::permissions::set_requested(n, permissions);
+                    n.rules = crate::permissions::RULES;
                 }
                 same
             });
@@ -1004,6 +1022,85 @@ impl Store {
             })?
             .map(|_| ())
             .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))
+    }
+
+    /// Shows the app's own shortcuts in its jump list (ADR 0251); false
+    /// when this store has none (tests, another instance than the
+    /// product's) or the package is not one the user opens.
+    pub fn set_jump_list(&self, package: &str, items: &[JumpItem]) -> Result<bool> {
+        let Some(d) = &self.cfg.desktop else {
+            return Ok(false);
+        };
+        let rec = self.get(package).filter(|r| !r.system);
+        let items = if rec.is_some() { items } else { &[] };
+        let icon = rec
+            .filter(|r| r.has_icon)
+            .map(|_| self.app_dir(package).join("icon.ico"));
+        d.set_jump_list(package, items, icon.as_deref())
+    }
+
+    /// Whether the app has its shortcut on the desktop (ADR 0243); `None`
+    /// when it can have none: it opens no window, or it is one of Andruna's
+    /// own.
+    pub fn desktop_shortcut(&self, package: &str) -> Result<Option<bool>> {
+        let rec = self
+            .get(package)
+            .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
+        let Some(d) = &self.cfg.desktop else {
+            return Ok(None);
+        };
+        if rec.system || rec.launchers.is_empty() || d.desktop_dir.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(
+            rec.desktop_shortcut
+                .as_deref()
+                .is_some_and(|p| d.is_on_desktop(package, p)),
+        ))
+    }
+
+    /// Puts the app's shortcut on the desktop or removes it; the answer is
+    /// [`Store::desktop_shortcut`]'s. Does not wait for installs.
+    pub fn set_desktop_shortcut(&self, package: &str, on: bool) -> Result<Option<bool>> {
+        let _one = self.on_desktop.lock().unwrap_or_else(|p| p.into_inner());
+        let state = self.desktop_shortcut(package)?;
+        let (Some(d), Some(rec)) = (&self.cfg.desktop, self.get(package)) else {
+            return Ok(state);
+        };
+        if on {
+            if state != Some(false) {
+                return Ok(state);
+            }
+            let first = &rec.launchers[0];
+            let label = |l: &[(String, String)]| apk::label_for(l, &self.cfg.ui_locale);
+            let name = label(&first.labels)
+                .or_else(|| label(&rec.labels))
+                .unwrap_or_else(|| package.to_string());
+            let icon = rec.has_icon.then(|| self.app_dir(package).join("icon.ico"));
+            let launcher = LauncherShortcut {
+                activity: &first.activity,
+                name,
+                primary: true,
+            };
+            let path = d.add_to_desktop(package, &launcher, icon.as_deref())?;
+            let kept = self.db.update(package, |r| {
+                r.desktop_shortcut = Some(path.clone());
+                true
+            });
+            // Uninstalled meanwhile, or not written: no shortcut that
+            // nothing removes later.
+            if !matches!(kept, Ok(Some(_))) {
+                let _ = d.remove_from_desktop(package, &path);
+                kept?;
+            }
+        } else if let Some(p) = &rec.desktop_shortcut {
+            d.remove_from_desktop(package, p)?;
+            self.db.update(package, |r| {
+                r.desktop_shortcut = None;
+                true
+            })?;
+        }
+        self.desktop_shortcut(package)
     }
 
     /// Parses and verifies an APK set without installing it.
@@ -1205,6 +1302,17 @@ impl Store {
                     ),
                 ));
             }
+            use crate::permissions::RUNTIME_PERMISSIONS_SDK;
+            let target = set.base.manifest.target_sdk;
+            if target < RUNTIME_PERMISSIONS_SDK && old.target_sdk >= RUNTIME_PERMISSIONS_SDK {
+                return Err(Error::new(
+                    Code::PermissionDowngrade,
+                    format!(
+                        "{package} targets API {target}, the installed version {}",
+                        old.target_sdk
+                    ),
+                ));
+            }
         }
         let mut declared = apk::declared_permissions(&set.base.path)?;
         if let Some(known) = old.as_ref().and_then(|o| o.declared.as_ref()) {
@@ -1350,7 +1458,7 @@ impl Store {
             abi: set.abi.clone(),
             has_code: m.has_code,
             launchers,
-            permissions: m.permissions.iter().map(|p| p.name.clone()).collect(),
+            permissions: crate::permissions::requested(m),
             declared: Some(declared),
             installed_ms: old.as_ref().map(|o| o.installed_ms).unwrap_or(now),
             updated_ms: now,
@@ -1358,15 +1466,19 @@ impl Store {
             has_icon,
             compile: compile.as_str().into(),
             uninstall_key: None,
-            runtime: old.as_ref().map(|o| o.runtime.clone()).unwrap_or_default(),
+            desktop_shortcut: None,
+            runtime: Default::default(),
             // Once Andruna's, an update by the user keeps it so.
             system: system || old.as_ref().is_some_and(|o| o.system),
             links: Some(pres.links.clone()),
             // The caller of an install by an app sets it afterwards.
             installer: None,
             rings: Some(crate::permissions::rings(m)),
+            rules: crate::permissions::RULES,
         };
-        rec.runtime.retain_requested(&rec.permissions);
+        if let Some(o) = &old {
+            rec.runtime = crate::permissions::after_update(o, &rec);
+        }
         t.mark("record");
 
         // Swap the files: the previous version aside, the new one in.
@@ -1513,6 +1625,13 @@ impl Store {
             }
         };
         t.mark("database");
+        // Nothing left to open from the desktop.
+        if rec.desktop_shortcut.is_some() && (rec.system || rec.launchers.is_empty()) {
+            match self.set_desktop_shortcut(&package, false) {
+                Ok(_) => rec.desktop_shortcut = None,
+                Err(e) => warnings.push(format!("desktop shortcut: {e}")),
+            }
+        }
         swap.old.commit();
         swap.new.commit();
         obbs.commit();
@@ -1614,12 +1733,16 @@ impl Store {
                 }
             }
         }
-        if let Err(e) = self.db.remove(package) {
-            moves.undo();
-            let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
-            let _ = std::fs::remove_dir_all(&trash);
-            return Err(e);
-        }
+        let on_desktop = match self.db.remove(package) {
+            // As it is now: the user can have changed it since `rec`.
+            Ok(last) => last.and_then(|r| r.desktop_shortcut),
+            Err(e) => {
+                moves.undo();
+                let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
+                let _ = std::fs::remove_dir_all(&trash);
+                return Err(e);
+            }
+        };
         moves.commit();
         if stayed.is_empty() {
             let _ = std::fs::remove_dir_all(&app_dir);
@@ -1636,6 +1759,10 @@ impl Store {
             if let Some(k) = &rec.uninstall_key {
                 d.remove_uninstall_entry(k);
             }
+            if let Some(p) = on_desktop {
+                let _ = d.remove_from_desktop(package, &p);
+            }
+            let _ = d.set_jump_list(package, &[], None);
         }
         self.cfg.hooks.removed(&rec, keep_data);
         let _ = std::fs::remove_dir_all(&trash);

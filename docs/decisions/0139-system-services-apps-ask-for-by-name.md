@@ -134,3 +134,25 @@ The app sweep found two more services apps ask for:
   made): whether an app may read device identifiers (never, as for any app
   that is not the system's) or the phone number (by its permissions, as on
   Android). An app may ask about itself only.
+
+## Amendment, 2026-12-23: the regional format
+
+What Android's settings call regional preferences comes from Windows'
+regional format too:
+- The 12 or 24 hour clock is the short time's (`LOCALE_SSHORTTIME`). sysd
+  sends it as a `clock <12|24|->` control line; it is the value of
+  `Settings.System.TIME_12_24` while no app wrote one, part of the core
+  settings an app starts with, and a change reaches running apps as when
+  the user switches it in Android's settings (`updateTimePrefs`,
+  ACTION_TIME_CHANGED).
+- The first day of the week and the digits are Unicode extensions of the
+  locale tags (`he-IL-u-fw-mon-nu-latn`), as Android 14 writes them, and
+  only when the user changed them from what the format ships with: a tag
+  with extensions reaches apps' servers, and few phones send one. A
+  regional format of another region than the language's (English with
+  Germany's format) therefore keeps the language's first day.
+- Date patterns and units stay the locale's: Android has no setting for
+  the first, and few apps read the second.
+
+Test: `crates/andruna-sysd/tests/live_locales.rs`; Windows' own settings
+were read, and not changed, to test it.

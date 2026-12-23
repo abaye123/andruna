@@ -17,13 +17,14 @@ import java.util.function.Supplier;
  * starts, in the system server's data, as Android keeps
  * notification_policy.xml: its channels and groups with the user's choices
  * (each as the XML Android writes, opaque here), the package it lets post
- * for it, and which of its notifications Windows still shows. The file is
- * a {@link StateFile}. Plain Java, so the host
+ * for it, and which of its notifications Windows still shows, with what a
+ * click on them sends. The file is a {@link StateFile}. Plain Java, so the host
  * test runs it.
  */
 final class NotificationStore {
     private static final int MAGIC = 0x4e4f5446; // "NOTF"
-    static final int VERSION = 1;
+    /** 2 added what a click and a press send; 1 is still read. */
+    static final int VERSION = 2;
     /** Larger counts and sizes are not trusted. */
     private static final int MAX_COUNT = 1 << 16;
     private static final int MAX_BYTES = 1 << 20;
@@ -35,12 +36,38 @@ final class NotificationStore {
         final String channel;
         /** It tells of something that goes on in the app's process. */
         final boolean ongoing;
+        /** A click takes it away. */
+        boolean autoCancel;
+        /** What a click sends, or null. */
+        KeptIntent content;
+        /** Its buttons. */
+        final List<Press> presses = new ArrayList<>();
 
         Shown(String tag, int id, String channel, boolean ongoing) {
             this.tag = tag;
             this.id = id;
             this.channel = channel;
             this.ongoing = ongoing;
+        }
+    }
+
+    /** A button Windows shows (ADR 0207). */
+    static final class Press {
+        final int index;
+        /** The key it was shown with. */
+        final int key;
+        /** It is not sent while the session is locked. */
+        final boolean unlocked;
+        /** The key of the input a typed text goes to, or null without one. */
+        final String input;
+        final KeptIntent intent;
+
+        Press(int index, int key, boolean unlocked, String input, KeptIntent intent) {
+            this.index = index;
+            this.key = key;
+            this.unlocked = unlocked;
+            this.input = input;
+            this.intent = intent;
         }
     }
 
@@ -72,7 +99,11 @@ final class NotificationStore {
             return out;
         }
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(kept))) {
-            if (in.readInt() != MAGIC || in.readInt() != VERSION) {
+            if (in.readInt() != MAGIC) {
+                return out;
+            }
+            int version = in.readInt();
+            if (version < 1 || version > VERSION) {
                 return out;
             }
             int packages = count(in);
@@ -84,7 +115,17 @@ final class NotificationStore {
                 blobs(in, a.groups);
                 int shown = count(in);
                 for (int k = 0; k < shown; k++) {
-                    a.shown.add(new Shown(string(in), in.readInt(), string(in), in.readBoolean()));
+                    Shown s = new Shown(string(in), in.readInt(), string(in), in.readBoolean());
+                    if (version >= 2) {
+                        s.autoCancel = in.readBoolean();
+                        s.content = in.readBoolean() ? KeptIntent.read(in) : null;
+                        int presses = count(in);
+                        for (int p = 0; p < presses; p++) {
+                            s.presses.add(new Press(in.readInt(), in.readInt(), in.readBoolean(),
+                                    string(in), KeptIntent.read(in)));
+                        }
+                    }
+                    a.shown.add(s);
                 }
                 out.put(pkg, a);
             }
@@ -120,6 +161,32 @@ final class NotificationStore {
         }
     }
 
+    /**
+     * What the intents of one package's notifications may take together:
+     * the whole file is written at every change.
+     */
+    static final int MAX_INTENTS = 256 << 10;
+
+    /**
+     * Leaves out the intents of the oldest of {@code shown} (they come
+     * first) beyond {@link #MAX_INTENTS}: a click on those opens the app.
+     */
+    static void limit(List<Shown> shown) {
+        long all = 0;
+        for (int i = shown.size() - 1; i >= 0; i--) {
+            Shown s = shown.get(i);
+            long size = s.content != null ? s.content.intents.length : 0;
+            for (Press p : s.presses) {
+                size += p.intent.intents.length;
+            }
+            all += size;
+            if (all > MAX_INTENTS) {
+                s.content = null;
+                s.presses.clear();
+            }
+        }
+    }
+
     /** What {@code apps} answers when the file is written replaces what was kept. */
     void save(Supplier<Map<String, App>> apps) {
         mFile.write(() -> bytes(apps.get()));
@@ -146,6 +213,19 @@ final class NotificationStore {
                     out.writeInt(s.id);
                     write(out, s.channel);
                     out.writeBoolean(s.ongoing);
+                    out.writeBoolean(s.autoCancel);
+                    out.writeBoolean(s.content != null);
+                    if (s.content != null) {
+                        s.content.write(out);
+                    }
+                    out.writeInt(s.presses.size());
+                    for (Press p : s.presses) {
+                        out.writeInt(p.index);
+                        out.writeInt(p.key);
+                        out.writeBoolean(p.unlocked);
+                        write(out, p.input);
+                        p.intent.write(out);
+                    }
                 }
             }
         }

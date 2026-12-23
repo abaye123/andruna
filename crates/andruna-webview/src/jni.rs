@@ -8,7 +8,8 @@
 //!
 //! `nativeCall` queues a command (the JSON of [`crate::proto::Command`],
 //! `data` its payload or null) and returns null, or answers at once
-//! (`version`, `resourceData` when WebView2 stopped reading) with JSON.
+//! (`version`, `resourceData` when WebView2 stopped reading) with JSON,
+//! or `pdfRead` with the bytes of a PDF.
 //! `nativeNext` returns the next event as JSON, or
 //! null after `timeoutMs`. Strings travel as UTF-8 byte arrays, so no
 //! modified UTF-8 conversion is involved.
@@ -110,6 +111,7 @@ pub fn call(json: &[u8], data: Vec<u8>) -> Option<Vec<u8>> {
             let v = crate::browser_version();
             Some(json!({ "version": v }).to_string().into_bytes())
         }
+        Ok(Command::PdfRead { token, drop }) => crate::pdf::read(token, drop),
         // A body's further parts go straight into its buffer (waiting
         // while it is full), not through the UI thread.
         Ok(Command::ResourceData { token, end, failed }) => {

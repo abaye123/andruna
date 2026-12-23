@@ -92,6 +92,13 @@ fn an_alpha4_data_root_keeps_its_packages_and_decisions() {
         .find(|s| s.name == "android.permission-group.LOCATION")
         .expect("the location group");
     assert_eq!(location.state, PermissionState::On);
+    // Notifications were given at install; they stay on (ADR 0134).
+    let vending = packages.runtime("com.android.vending").unwrap();
+    let notifications = andruna_sysd::permissions::settings(&vending)
+        .into_iter()
+        .find(|s| s.name == "android.permission-group.NOTIFICATIONS")
+        .expect("the notifications group");
+    assert_eq!(notifications.state, PermissionState::On);
 
     let sources = InstallerSources::new(&root.join("system"));
     assert_eq!(sources.get("org.andruna.e2e"), 2, "turned off in alpha.4");

@@ -133,6 +133,9 @@ pub struct Supervisor {
     /// on first use ([`Supervisor::clipboard`]).
     clipboard: Arc<Clipboard>,
     clipboard_wired: Once,
+    /// Drags from Windows onto apps' windows (ADR 0241); watched for from
+    /// first use ([`Supervisor::drags`]).
+    drags: std::sync::OnceLock<Arc<crate::drag::Drags>>,
     /// The Android Keystore (ADR 0091), opened by [`Supervisor::keystore`]'s
     /// `start` at sysd start.
     keystore: Arc<crate::keystore::KeystoreService>,
@@ -197,6 +200,8 @@ pub struct Supervisor {
     location: Arc<crate::location::LocationService>,
     /// Windows' contacts (ADR 0231).
     contacts: Arc<crate::contacts::ContactsService>,
+    /// The voices installed in Windows (ADR 0239).
+    speech: Arc<crate::speech::SpeechService>,
     defaults: crate::chooser::Defaults,
     /// Overrides whether app processes start in a job of their package
     /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
@@ -219,6 +224,10 @@ pub struct Supervisor {
     downloads: std::sync::OnceLock<Arc<crate::downloads::Downloads>>,
     /// What apps share with Windows (ADR 0229).
     share: std::sync::OnceLock<Arc<crate::share::Share>>,
+    /// What apps print (ADR 0242).
+    print: std::sync::OnceLock<Arc<crate::print::Print>>,
+    /// Pictures taken for apps (ADR 0240).
+    pictures: std::sync::OnceLock<Arc<crate::pictures::Pictures>>,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -381,7 +390,11 @@ impl Supervisor {
                 layout_root.join("cache").join("clipboard"),
             )),
             clipboard_wired: Once::new(),
-            uri_handoff: Arc::new(crate::uri::UriHandoff::default()),
+            drags: std::sync::OnceLock::new(),
+            uri_handoff: Arc::new(
+                crate::uri::UriHandoff::default()
+                    .with_events(layout_root.join("cache").join("events")),
+            ),
             app_links: std::sync::OnceLock::new(),
             user_folders: std::sync::OnceLock::new(),
             alarms: std::sync::OnceLock::new(),
@@ -418,6 +431,7 @@ impl Supervisor {
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
             contacts: Arc::new(crate::contacts::ContactsService::windows()),
+            speech: Arc::new(crate::speech::SpeechService::windows()),
             defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
@@ -427,6 +441,8 @@ impl Supervisor {
             passwords: std::sync::OnceLock::new(),
             downloads: std::sync::OnceLock::new(),
             share: std::sync::OnceLock::new(),
+            print: std::sync::OnceLock::new(),
+            pictures: std::sync::OnceLock::new(),
         })
     }
 
@@ -609,7 +625,7 @@ impl Supervisor {
     /// permissions changed with another package: one that declares a
     /// permission they request was installed, updated or removed (ADR
     /// 0196).
-    fn announce_changed_grants(&self) {
+    pub fn announce_changed_grants(&self) {
         let Some(server) = self.system_server() else {
             return;
         };
@@ -722,6 +738,22 @@ impl Supervisor {
         )
         .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
         server.set_notification_handler(Box::new(move |change| notifications.apply(change)));
+        // The apps' own shortcuts in their jump lists (ADR 0251).
+        let me = Arc::downgrade(self);
+        let shortcuts = crate::shortcuts::Presenter::start(
+            self.layout.app_dir(),
+            self.config
+                .art_root
+                .join("framework")
+                .join("framework-res.apk"),
+            self.layout.shortcuts_dir(),
+            Box::new(move |package, items| {
+                me.upgrade()
+                    .map_or(Ok(false), |sup| sup.store.set_jump_list(package, items))
+            }),
+        )
+        .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
+        server.set_shortcuts_handler(Box::new(move |shown| shortcuts.apply(shown)));
         // The packages' media sessions on Windows' media transport
         // controls; Windows' buttons go back to the session as media keys
         // (ADR 0133).
@@ -931,6 +963,7 @@ impl Supervisor {
         let _ = self.network().with_current(|w, n| server.network_now(w, n));
         self.wire_locales();
         let _ = server.locales_changed(&crate::locales::current());
+        let _ = server.clock_changed(crate::locales::clock());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
                 h.kill(StopCause::StartFailed);
@@ -1615,6 +1648,33 @@ impl Supervisor {
         self.package_for_pid(pid)
     }
 
+    /// Drags from Windows onto apps' windows, whoever owns those (ADR
+    /// 0241).
+    pub fn drags(self: &Arc<Self>) -> &Arc<crate::drag::Drags> {
+        self.drags.get_or_init(|| {
+            let drags = crate::drag::Drags::new(self.documents.clone());
+            let watched = drags.clone();
+            let windows = Arc::downgrade(&self.windows);
+            let started = std::thread::Builder::new()
+                .name("drags".into())
+                .spawn(move || {
+                    let targets = Box::new(move || {
+                        windows
+                            .upgrade()
+                            .map(|w| w.drop_targets())
+                            .unwrap_or_default()
+                    });
+                    if let Err(e) = crate::drag::win::run(watched, targets, || {}) {
+                        warn!("drags_not_watched", error = e);
+                    }
+                });
+            if let Err(e) = started {
+                warn!("drags_not_watched", error = e);
+            }
+            drags
+        })
+    }
+
     /// The clipboard service. Apps read it only while their window has
     /// the focus.
     pub fn clipboard(self: &Arc<Self>) -> &Arc<Clipboard> {
@@ -1649,12 +1709,16 @@ impl Supervisor {
     /// Starts the system server for an alarm that is due, without an app: it
     /// delivers the alarm, which starts the app's process (ADR 0234).
     pub fn start_system_server_for_alarm(self: &Arc<Self>) -> Result<(), Failure> {
+        self.start_system_server().map(|_| ())
+    }
+
+    fn start_system_server(self: &Arc<Self>) -> Result<Arc<SystemServer>, Failure> {
         self.wait_startup(framework::SYSTEM_PACKAGE)?;
         let fw = self
             .framework()
             .ok_or_else(|| Failure::new(ErrorCode::HostStartFailed, "the framework is missing"))?;
         let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
-        self.ensure_system_server(&fw).map(|_| ())
+        self.ensure_system_server(&fw)
     }
 
     pub fn set_app_links(&self, links: Arc<crate::links::AppLinks>) {
@@ -1800,6 +1864,13 @@ impl Supervisor {
             .show_toast(package, text, Duration::from_secs(6));
     }
 
+    /// Forgets that `package`, now uninstalled, sees the user's account,
+    /// and its tokens.
+    pub(crate) fn forget_account_of(self: &Arc<Self>, package: &str) -> std::io::Result<()> {
+        // Not through the file: a second store of it would race with this one.
+        self.google().forget_package(package)
+    }
+
     /// The Google account, its tokens and the tier (ADR 0181, ADR 0182).
     pub fn google(self: &Arc<Self>) -> &Arc<crate::gms::GoogleServices> {
         self.google.get_or_init(|| {
@@ -1842,6 +1913,31 @@ impl Supervisor {
                     .join("google-sign-in-profile"),
             );
             g.set_driver(Arc::new(sign_in));
+            let me4 = Arc::downgrade(self);
+            g.set_chooser(Box::new(move |package, names| {
+                let s = me4.upgrade()?;
+                if names.is_empty() {
+                    s.settings_notice(package, "settings_account_exists");
+                    return None;
+                }
+                let body = andruna_ipc::DialogBody::Accounts(andruna_ipc::AccountsDialog {
+                    names: names.to_vec(),
+                });
+                match s
+                    .dialogs
+                    .request(package, body, crate::permissions::DIALOG_TIMEOUT)
+                {
+                    Ok(o) => usize::from(o.choice).checked_sub(1),
+                    Err(e) => {
+                        warn!(
+                            "account_dialog_failed",
+                            package = package,
+                            error = format!("{e:?}")
+                        );
+                        None
+                    }
+                }
+            }));
             g.set_microg_listener(Box::new(move |on| {
                 if let Some(s) = me3.upgrade() {
                     s.microg_switched(on);
@@ -2142,6 +2238,55 @@ impl Supervisor {
         })
     }
 
+    /// The camera window for apps that ask the camera app for a picture (ADR
+    /// 0240).
+    fn pictures(self: &Arc<Self>) -> Arc<crate::pictures::Pictures> {
+        let me = Arc::downgrade(self);
+        self.pictures
+            .get_or_init(|| {
+                Arc::new(crate::pictures::Pictures::new(
+                    self.layout.root.clone(),
+                    self.dialogs.clone(),
+                    Box::new(move |package| {
+                        me.upgrade().is_some_and(|s| {
+                            s.hosts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains_key(package)
+                        })
+                    }),
+                ))
+            })
+            .clone()
+    }
+
+    /// Windows' print dialog and printers for what apps print (ADR 0242).
+    pub fn print(self: &Arc<Self>) -> &Arc<crate::print::Print> {
+        self.print.get_or_init(|| {
+            let windows = self.windows.clone();
+            let me = Arc::downgrade(self);
+            Arc::new(crate::print::Print::new(
+                self.layout.root.join("system").join("print"),
+                Box::new(crate::print::WindowsPrinter),
+                crate::print::Hooks {
+                    window_of: Box::new(move |package| {
+                        let hwnd = windows
+                            .window_of(package)
+                            .and_then(|w| windows.native_window(w));
+                        // As the share sheet: the dialog opens in front.
+                        windows.take_foreground();
+                        hwnd
+                    }),
+                    failed: Box::new(move |package| {
+                        if let Some(s) = me.upgrade() {
+                            s.settings_notice(package, "print_failed");
+                        }
+                    }),
+                },
+            ))
+        })
+    }
+
     /// Windows' share sheet for what apps share (ADR 0229), over the app's
     /// window.
     pub fn share(self: &Arc<Self>) -> &Arc<crate::share::Share> {
@@ -2194,7 +2339,11 @@ impl Supervisor {
                 .with_passwords(self.passwords().clone())
                 .with_downloads(self.downloads().clone())
                 .with_share(self.share().clone())
+                .with_pictures(self.pictures())
+                .with_drags(self.drags().clone())
+                .with_print(self.print().clone())
                 .with_nfc_readers(self.nfc_readers())
+                .with_speech(self.speech.clone())
                 .with_nsd_ledger(
                     self.layout
                         .root
@@ -2269,6 +2418,11 @@ impl Supervisor {
     /// Windows' location and the manual locations (ADR 0136).
     pub fn location(&self) -> &Arc<crate::location::LocationService> {
         &self.location
+    }
+
+    /// The voices installed in Windows (ADR 0239).
+    pub fn speech(&self) -> &Arc<crate::speech::SpeechService> {
+        &self.speech
     }
 
     /// Windows' contacts (ADR 0231).
@@ -2668,13 +2822,7 @@ impl Supervisor {
         request: &str,
         tell: impl FnOnce(&framework::SystemServer) -> std::io::Result<()>,
     ) -> Result<(u32, bool), Failure> {
-        if !is_valid_package_name(package) {
-            return Err(Failure::new(
-                ErrorCode::InvalidPackageName,
-                format!("`{package}` is not a valid package name"),
-            ));
-        }
-        if let Some(server) = self.system_server() {
+        if let Some(server) = self.server_for_click(package)? {
             match tell(&server) {
                 Ok(()) => {
                     info!(
@@ -2689,6 +2837,66 @@ impl Supervisor {
             }
         }
         self.start_from(package, None, &StartOrigin::client(request, client_pid))
+    }
+
+    /// The user chose the shortcut `id` of `package` in its jump list
+    /// (ADR 0251): the system server starts its intents as the app's, or
+    /// opens the app when it does not have that shortcut any more. Returns
+    /// as [`Supervisor::click_notification`].
+    pub fn open_shortcut(
+        self: &Arc<Self>,
+        package: &str,
+        id: &str,
+        client_pid: Option<u32>,
+    ) -> Result<(u32, bool), Failure> {
+        if id.is_empty() || id.len() > crate::shortcuts::MAX_ID {
+            return Err(Failure::new(
+                ErrorCode::Malformed,
+                "not the id of a shortcut".to_string(),
+            ));
+        }
+        if let Some(server) = self.server_for_click(package)? {
+            match server.open_shortcut(package, id) {
+                Ok(()) => {
+                    // Without the id, which may name a person.
+                    info!("shortcut_opened", package = package);
+                    return Ok((self.host_pid(package).unwrap_or(0), true));
+                }
+                Err(e) => warn!("shortcut_open_failed", package = package, error = e),
+            }
+        }
+        self.start_from(
+            package,
+            None,
+            &StartOrigin::client("OpenShortcut", client_pid),
+        )
+    }
+
+    /// The system server, started when it does not run, to tell of what the
+    /// user clicked in the shell for `package`; `None` when it does not
+    /// start or the package is not installed.
+    fn server_for_click(
+        self: &Arc<Self>,
+        package: &str,
+    ) -> Result<Option<Arc<framework::SystemServer>>, Failure> {
+        if !is_valid_package_name(package) {
+            return Err(Failure::new(
+                ErrorCode::InvalidPackageName,
+                format!("`{package}` is not a valid package name"),
+            ));
+        }
+        if !matches!(self.store.get_installed(package), Ok(Some(_))) {
+            return Ok(None);
+        }
+        // It knows what notifications and shortcuts send from before
+        // (ADR 0207, ADR 0251).
+        Ok(self.system_server().or_else(|| {
+            self.start_system_server()
+                .inspect_err(|e| {
+                    warn!("click_without_server", package = package, error = e.message)
+                })
+                .ok()
+        }))
     }
 
     /// Starts `package`'s process without a task window, for background
@@ -3157,11 +3365,30 @@ impl Supervisor {
             return;
         }
         let me = Arc::downgrade(self);
-        crate::locales::watch(move |tags| {
-            if let Some(sup) = me.upgrade() {
-                sup.locales_changed(tags);
-            }
-        });
+        let on_clock = me.clone();
+        crate::locales::watch(
+            move |tags| {
+                if let Some(sup) = me.upgrade() {
+                    sup.locales_changed(tags);
+                }
+            },
+            move |clock| {
+                if let Some(sup) = on_clock.upgrade() {
+                    sup.clock_changed(clock);
+                }
+            },
+        );
+    }
+
+    /// Windows' clock has 24 hours, or 12, now: running apps follow.
+    pub fn clock_changed(&self, clock: Option<bool>) {
+        info!(
+            "clock",
+            hours = crate::locales::clock_line(clock).trim_end()
+        );
+        if let Some(s) = self.system_server() {
+            let _ = s.clock_changed(clock);
+        }
     }
 
     /// The user's languages are `tags` now: running apps follow.

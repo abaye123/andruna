@@ -62,14 +62,30 @@ public static class Permissions
     {
         ["android.permission-group.MICROPHONE"] = ("Perm_RECORD_AUDIO", ["RECORD_AUDIO"]),
         ["android.permission-group.CAMERA"] = ("Perm_CAMERA", ["CAMERA"]),
-        ["android.permission-group.NEARBY_DEVICES"] = ("Perm_BLUETOOTH_CONNECT", ["BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE"]),
+        ["android.permission-group.NEARBY_DEVICES"] = ("Perm_BLUETOOTH_CONNECT", ["BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE", "NEARBY_WIFI_DEVICES", "UWB_RANGING", "RANGING"]),
         ["android.permission-group.LOCATION"] = ("PermGroupLocation", ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION"]),
-        ["android.permission-group.CONTACTS"] = ("PermGroupContacts", ["READ_CONTACTS", "WRITE_CONTACTS"]),
+        ["android.permission-group.CONTACTS"] = ("PermGroupContacts", ["READ_CONTACTS", "WRITE_CONTACTS", "GET_ACCOUNTS"]),
+        ["android.permission-group.NOTIFICATIONS"] = ("Perm_POST_NOTIFICATIONS", ["POST_NOTIFICATIONS"]),
+        ["android.permission-group.CALENDAR"] = ("PermGroupCalendar", ["READ_CALENDAR", "WRITE_CALENDAR"]),
+        ["android.permission-group.STORAGE"] = ("PermGroupStorage", ["READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE"]),
+        ["android.permission-group.READ_MEDIA_VISUAL"] = ("PermGroupPhotos", ["READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_VISUAL_USER_SELECTED", "ACCESS_MEDIA_LOCATION"]),
+        ["android.permission-group.READ_MEDIA_AURAL"] = ("PermGroupMusic", ["READ_MEDIA_AUDIO"]),
+        ["android.permission-group.PHONE"] = ("PermGroupPhone", ["READ_PHONE_STATE", "READ_PHONE_NUMBERS", "CALL_PHONE", "ANSWER_PHONE_CALLS", "ACCEPT_HANDOVER", "USE_SIP"]),
+        ["android.permission-group.CALL_LOG"] = ("PermGroupCallLog", ["READ_CALL_LOG", "WRITE_CALL_LOG", "PROCESS_OUTGOING_CALLS"]),
+        ["android.permission-group.SMS"] = ("PermGroupSms", ["SEND_SMS", "RECEIVE_SMS", "READ_SMS", "RECEIVE_MMS", "RECEIVE_WAP_PUSH", "READ_CELL_BROADCASTS"]),
+        ["android.permission-group.SENSORS"] = ("PermGroupSensors", ["BODY_SENSORS", "BODY_SENSORS_BACKGROUND"]),
+        ["android.permission-group.ACTIVITY_RECOGNITION"] = ("PermGroupActivity", ["ACTIVITY_RECOGNITION"]),
     };
 
     /// <summary>Whether the name is one of Android's permissions or groups; an app may declare others under <c>android.</c>.</summary>
     internal static bool IsAndroid(string name) =>
         name.StartsWith(AndroidPrefix, StringComparison.Ordinal) || name.StartsWith("android.permission-group.", StringComparison.Ordinal);
+
+    /// <summary>Whether a setting is a special access this version has a text for, not a permission group.</summary>
+    internal static bool IsSpecialAccess(string name) =>
+        name.StartsWith(AndroidPrefix, StringComparison.Ordinal) && Known.ContainsKey(name[AndroidPrefix.Length..]);
+
+    internal static string SpecialAccessTitle(string name, IStrings strings) => strings.Get("Perm_" + name[AndroidPrefix.Length..]);
 
     /// <summary>
     /// sysd's permission settings of an app as the user reads them. A permission another app declares (ADR 0196)

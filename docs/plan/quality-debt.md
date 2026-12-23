@@ -546,16 +546,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   shuffle, repeat and the queue; controls for background playback without
   a window; and the user's music, pictures and videos indexed through
   sysd. (ADR 0128, ADR 0133)
-- **Shortcuts** - the `shortcut` service keeps an app's dynamic shortcuts
-  across system server starts (shortcuts.bin in its data), but without
-  their bitmap icons (a bitmap cannot be written as parcel bytes; Android
-  saves them as files); nothing shows them, manifest shortcuts
-  (`android.app.shortcuts`) are not read (the system server has no app
-  resources loader), pinning is unsupported. Proper: icons saved as
-  files; manifest shortcuts parsed from the app's resources; the
-  shortcuts (and pinned ones) mapped to the app's taskbar and Start menu
-  jump list (the jump list code is in andruna-compositor, the shell side
-  of the window). (ShortcutService, p3-app-sweep-headless)
+- **Shortcuts** - an app's manifest and dynamic shortcuts are in its jump
+  list (ADR 0251), but pinning is unsupported
+  (`isRequestPinItemSupported` is false), share targets of the shortcuts
+  file are not read, the limit counts dynamic shortcuts per package and not
+  with the manifest's per activity, and a list of an app that did not run
+  since Andruna, or Windows' language, changed is the earlier one. Proper:
+  a pin request asks the user and makes a Start menu shortcut to
+  `--shortcut <id>`; share targets in the share sheet (ADR 0229); Android's
+  limit per activity. (ShortcutService, ManifestShortcuts)
 - **Jobs** - `jobscheduler` starts an app's process for a ready job
   (`start-process <package> job`), persists jobs with `isPersisted`
   (jobs.bin in the system server's data), and decides charging and
@@ -573,13 +572,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   named after the activity; a `content:` address inside `EXTRA_INTENT`
   without a type is not looked up, so it finds only filters without a type;
   an "Always" for Windows' own handler is not offered, as no app's page
-  could clear it; `resolveActivity` finds nothing for the picker intents
-  (`ACTION_GET_CONTENT` and the like), which `startActivity` opens in
-  Windows' file dialog. Proper: previews and direct targets in
+  could clear it. Proper: previews and direct targets in
   `ChooserDialog`, aliases kept as Android keeps them in
-  `Packages.target`, the type asked from the provider, a page for the
-  defaults of Windows' handlers, and a system activity that stands for the
-  file dialog in `resolveIntent`. (Chooser, ADR 0187 stage 4)
+  `Packages.target`, the type asked from the provider, and a page
+  for the defaults of Windows' handlers. (Chooser, ADR 0187 stage 4)
 - **Details of starting activities** - `allowTaskReparenting` and the
   clearing on `FLAG_ACTIVITY_RESET_TASK_IF_NEEDED`
   (`clearTaskOnLaunch`, `finishOnTaskLaunch`) are not followed, the options a
@@ -684,14 +680,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   default input. Proper: the
   missing encoders in the process, video through the camera broker.
   (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
-- **Runtime permissions only for some groups** - `RUNTIME` lists the
-  microphone, the camera, nearby devices, location and contacts; the other dangerous
-  permissions an app requests are still granted at install, so the
-  manager's app page has no switch for them; permission change listeners are
-  not called. An app below API 23 holds its permissions from install and has
-  a switch only for what it was asked about at its first use. Proper:
-  the rest as their brokers come, and their switches.
-  (ADR 0134, ADR 0135, ADR 0203)
+- **Runtime permissions** (ADR 0134) - permission change listeners are not
+  called; "select photos" (`READ_MEDIA_VISUAL_USER_SELECTED`) is not offered,
+  only all or none; an app targeting API 32 or lower has its notifications on
+  without the question Android asks at its first channel. An app below API 23
+  holds its permissions from install and has a switch only for what it was
+  asked about at its first use. Proper: each of these as on Android.
+  (andruna-pkg `permissions::rule`, andruna-sysd `permissions`)
 - **No game controllers** - connected controllers do not reach apps:
   there is no gamepad input, so `android.hardware.gamepad` is not
   declared even when the PC has one. Proper: controller input (XInput /
@@ -710,12 +705,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   dequeued buffers, AE and AWB state from the camera's controls.
   (`aosp/guest/jni/image_reader.cpp`, `aosp/guest/jni/camera2_device.cpp`,
   `patches/frameworks/base/0009-camera2-in-process-camera-service.patch`)
-- **Camera gaps** - the legacy camera (ADR 0151) does not write the JPEG
-  `rotation` parameter into EXIF, and Camera2 (ADR 0156) does not apply
-  `JPEG_ORIENTATION`; there is no thumbnail, no video recording
+- **Camera gaps** - a picture's EXIF block has its orientation only: no
+  thumbnail, time, size or camera name; there is no video recording
   (`MediaRecorder` has no camera source, `CamcorderProfile` lists none), and draws the preview with the
   CPU (a 720p NV12 to RGBA conversion per frame in the app process).
-  Proper: EXIF orientation and thumbnails in the host's encoder, a video
+  Proper: the rest of EXIF and thumbnails in the host's encoder, a video
   source for the encoder, and a GPU conversion into the preview buffer.
   A camera Media Foundation reads slowly (5 to 9 frames in 15 s from a
   laptop camera in a dim room, where DirectShow got 10 a second; ADR
@@ -749,12 +743,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the system server starts, so turning the setting on gives a PC without
   a camera `android.hardware.camera` only after Andruna restarts (the
   camera list follows the setting at each app start). Proper: the system
-  server re-reads the features when the setting changes. Apps that start
-  `ACTION_IMAGE_CAPTURE` still get no camera app (none is installed).
-  Proper: a capture activity that offers the same choice.
+  server re-reads the features when the setting changes.
   (`crates/andruna-media/src/camera_remote.rs`,
   `crates/andruna-sysd/src/camera_source.rs`,
   `crates/andruna-sysd/src/features.rs`)
+- **The camera window takes pictures only** - `ACTION_VIDEO_CAPTURE`
+  resolves to nothing, and a picture for a `file://` address (apps for
+  Android 6 and older) is refused before the window opens. The hint for the
+  front camera that some apps add is not read. Proper: record in the same
+  window, and write the file with the app's own access.
+  (`java/services/src/org/andruna/server/PictureCapture.java`,
+  `ui/src/Andruna.Manager/Notifications/TakePictureWindow.cs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
   classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing
@@ -992,17 +991,48 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (offset, scale) and cuts it by the opaque part of what is above, or
   hosts the WebView2 visual in the composition tree once a cross-process
   visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)
-- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
-  (loaded with GET), web message ports, saved state, find in page,
-  printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
+- **WebView API gaps** - not backed by WebView2 yet: saved state, find in page,
+  `capturePicture`, `goBackOrForward` beyond single steps (sent
   as repeated back or forward), DOM storage and database switches, text
-  zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
-  (requests are denied), objects returned from JavaScript interface
+  zoom, `clearCache` and `clearHistory` (no-ops), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
   load from an https origin), a translucent `setBackgroundColor` (shown
   opaque: WebView2 takes only opaque or fully transparent base colors). Proper: implement each on the matching
-  WebView2 API (PostWebMessage, CallDevToolsProtocolMethod for find and
-  state, ClearBrowsingData). (p6-webview2, ADR 0117)
+  WebView2 API (CallDevToolsProtocolMethod for find and state,
+  ClearBrowsingData). (p6-webview2, ADR 0117)
+- **WebView message ports and POST** - ports carry strings only: a page's
+  message that is not a string (an ArrayBuffer, an object) is dropped with
+  a log line, as the framework's `WebMessage` holds text. The page's ends
+  live in a script of the host's in the page (`ports.js`): the page can
+  see the binding's name, and one that replaces `MessageChannel` or
+  `window.dispatchEvent` for itself breaks its own ports. androidx.webkit's
+  `WebMessageListener` and array buffer messages are not offered. A 307 or
+  308 redirect of a POST in a WebView whose client overrides
+  `shouldOverrideUrlLoading` is offered to the app and then goes on as a
+  GET (WebView2 does not tell the method of a redirected navigation);
+  without such a client it keeps its body. A target origin with a host
+  outside ASCII matches no page (the page's origin has its punycode form,
+  and Windows' own conversion maps some names to others). A message sent
+  while the app decides on the credentials of the next page is dropped:
+  WebView2 has already taken the page before it away, which Android still
+  shows. Proper: a WebView2 API for
+  message ports and for a navigation's method, should it offer them.
+  (crates/andruna-webview/src/ui/messages.rs, ADR 0117)
+- **A page's camera and microphone do not pass sysd** - after the app's
+  grant and its `CAMERA` / `RECORD_AUDIO` check in the provider, WebView2
+  captures itself, in the app's container, not through sysd's broker
+  (ADR 0134, 0151). So sysd shows no "is using the microphone" (ADR 0176),
+  the question and the chosen image in place of a camera (ADR 0175) do not
+  apply, the PC's own camera is used, and Windows' microphone switch is
+  left to the browser (sysd's check is not made). The permission check is
+  in the app's process, as strong as ADR 0114's bypass allows. An app
+  targeting an API level below 23 is refused, since sysd's question at the
+  first use would be skipped. Protected media and MIDI requests are denied
+  without `onPermissionRequest`. Tests use the browser's fake devices; a
+  real camera and microphone were not tried. Proper: sysd told of the
+  capture's start and end and asked before the grant, then frames from the
+  broker. (crates/andruna-webview/src/ui/permission.rs, java/webkit
+  MediaPermission, ADR 0117)
 - **WebView back/forward list and darkening** -
   `copyBackForwardList` is the list DevTools gives after each history
   change; until that answer arrives (it is asynchronous) the list is
@@ -1076,13 +1106,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the DevTools protocol (`Input.dispatchKeyEvent`; IME text through the
   WebView's `InputConnection`, but the IME sees no surrounding text: the
   page's field content is not reported back to it);
-  `onCreateWindow` is always told `isDialog` false; page permission
-  requests (camera, microphone) are denied without calling
-  `onPermissionRequest`; Alt+Left inside WebView2's own
+  `onCreateWindow` is always told `isDialog` false; Alt+Left inside WebView2's own
   window is turned into the back key but no test drives it (it needs real
   keyboard input in the foreground). Proper: stream chosen files from a
-  file handle, an IME connection for the WebView view, the permission
-  callbacks once WebView device access exists. (p6-webview-followups,
+  file handle, an IME connection for the WebView view. (p6-webview-followups,
   ADR 0117)
 - **WebView page geolocation by a page script** - `navigator.geolocation`
   is replaced at document creation by the provider's script
@@ -1543,12 +1570,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).
-- **A click on a notification from before a restart** - the active
-  notifications live in memory: a click on a Windows notification from
-  before the system server restarted opens the app, without the content
-  intent. A press on one of its buttons does the same, and a typed reply is
-  lost (ADR 0207). Proper: keep what a click needs with the notification, as
-  far as its PendingIntent can be made again. (ADR 0187 stage 3)
 - **Pipes between apps** - a pipe or socket pair lives inside one process,
   and Binder refuses to pass one (ADR 0025), so a provider that answers
   with a pipe (`ContentProvider.openPipeHelper`,
@@ -1614,9 +1635,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Window chrome** (ADR 0145) - the bottom bar cannot be hidden (no
   window chrome setting in the manager); its buttons and the caption's
   back button are UI Automation buttons but not keyboard-focusable (Back
-  is Alt+Left or Esc); the caption is not mirrored for right-to-left
-  languages. Proper: a setting kept by the manager's settings writer,
-  focusable chrome buttons with a focus ring, and a mirrored caption.
+  is Alt+Left or Esc). Proper: a setting kept by the manager's settings
+  writer, and focusable chrome buttons with a focus ring.
 
 - **HIDL without its transport** - the framework's HIDL packages (the CAS
   interfaces that MediaCas falls back to, constants of the others) are
@@ -1645,12 +1665,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `OnFileOk`) and says how many the app takes. (Pickers.java,
   ui/src/Andruna.Manager.Core/Dialogs/WindowsFileDialog.cs)
 - **DownloadManager, first stage** (ADR 0220) - sysd downloads with
-  WinHTTP, but: no retry or back-off (a 500 or 503 is final, a lost
-  connection fails the download with `ERROR_HTTP_DATA_ERROR` instead of
-  waiting and retrying); a download that did not end when the system
-  server stopped starts again from byte 0 (no `Range` resume, no
-  ETag check); a running download is not paused when the PC's network
-  becomes metered or roaming (only pending ones wait); no network
+  WinHTTP and retries and resumes as Android (amendment of 2026-12-23),
+  but: the network is the PC's default one as Windows reports it, not
+  bound per download or app, and a size limit for metered networks
+  (Android's `download_manager_max_bytes_over_mobile`) does not exist;
+  a completion broadcast can come twice when the system server is killed
+  in the moment between sending it and writing that it was sent, or when
+  the disk refused the state before; a system server killed between the
+  making of a file and the writing of its row leaves a partial file (the
+  download takes a numbered name); a name Windows does not take (`a:b`)
+  fails the download, where Android replaces the characters; the id
+  of a removed download can be given again after a restart when it was
+  the highest one; no network
   security config check (cleartext is allowed for every app); the
   extension of a name taken from the URL or `Content-Disposition` is not
   reconciled with the media type; the destinations an app may not name
@@ -1660,13 +1686,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   scanning (`allowScanningByMediaScanner`), `setRequiresCharging` /
   `setRequiresDeviceIdle` (ignored: a PC is always on power for this),
   and `COLUMN_LOCAL_FILENAME` for apps that target below Android 7 (null)
-  are not done. Proper: Android's DownloadThread semantics: retry with
-  back-off and `Retry-After`, resume with `If-Match` and `Range`, pause on
-  network changes, the app's network security config. (java/services
-  DownloadsProvider.java, crates/andruna-sysd/src/downloads, fix/download-manager)
+  are not done. Proper: the app's network security config, ids that are
+  never given twice (Android's `AUTOINCREMENT`), and the items above.
+  (java/services DownloadsProvider.java, crates/andruna-sysd/src/downloads, fix/download-manager)
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
-  (no media.metrics service runs); no printing through Windows;
+  (no media.metrics service runs);
   Windows' assistive technology is not bridged to accessibility;
   `ACTION_BATTERY_CHANGED` is current when read but
   not sent on changes; a change of an app's own locales reaches a process
@@ -1674,8 +1699,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process; an activity that handles `locale` gets the new resources but
   its `onConfigurationChanged` was not seen to run in the services test
   (the change was sent as an activity configuration change; the cause in
-  the client is not found yet). Proper: a
-  Windows print bridge, the battery broadcast on sysd's power
+  the client is not found yet). Proper:
+  the battery broadcast on sysd's power
   line, the process configuration sent to every process of the package,
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).
@@ -1977,6 +2002,53 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `SetHtmlFormat` and `SetWebLink`. (java/services/src/org/andruna/server/WindowsShare.java,
   crates/andruna-sysd/src/share/win.rs)
 
+## Text to speech (ADR 0239)
+
+- **Only TextToSpeech reaches the engine** - an app that finds the engine's
+  service and binds it itself with `bindService` gets false. Proper: hand such
+  a connection the same in-process engine. (SpeechPackage.java,
+  patches/frameworks/base/0013)
+- **The whole utterance before its first sound** - Windows gives the stream
+  when the synthesis is complete, so a long text starts later (about 0.7 s
+  for 4000 characters). Proper: synthesize sentence by sentence.
+  (crates/andruna-sysd/src/speech.rs)
+- **Windows' voices run in sysd** - a voice that crashes ends sysd, and with
+  it every app. Proper: a helper process for the synthesis.
+  (crates/andruna-sysd/src/speech.rs)
+- **Rates below 0.5 and above 6, pitches above 2** - they are held to Windows'
+  limits instead of refused. Proper: stretch the sound beyond them.
+  (crates/andruna-sysd/src/speech.rs `RATE`, `PITCH`)
+- **`TtsSpan` is ignored** - the text is spoken as written. Proper: SSML's
+  `say-as` for the spans that have one.
+  (patches/frameworks/base/0013 `synthesize`)
+- **The default engine cannot be changed** - Windows' voices are the default
+  also when the user installed another engine; an app must ask for that one
+  by name. Proper: a choice in the manager, given as
+  `Settings.Secure.TTS_DEFAULT_SYNTH`. (SpeechPackage.java)
+- **No news of an installed voice** - `ACTION_TTS_DATA_INSTALLED` is not
+  sent; an app sees a new voice when it asks again, three seconds later at
+  most. Proper: watch Windows' list. (TextToSpeechManagerService.java)
+- **The languages Windows offers are a fixed list** - read from Microsoft's
+  page on 2026-12-23; a language added since is `LANG_NOT_SUPPORTED` until
+  its voice is installed. Proper: ask Windows for its optional features.
+  (SpeechVoices.java `OFFERED`)
+- **`ACTION_GET_SAMPLE_TEXT` has no answer** - no activity handles it, so an
+  app that asks for a sample sentence finds none. Proper: a sentence for each
+  language Windows offers. (SpeechPackage.java)
+- **Voice data is always Windows'** - `ACTION_CHECK_TTS_DATA` and
+  `ACTION_INSTALL_TTS_DATA` without a package go to Windows' voices also when
+  the user installed another engine that handles them. Proper: Android's
+  choice between the two. (PackageManagerService.java `resolveIntent`,
+  UriHandoff.java)
+- **The voices' binder is written twice** - its codes and parcels are in the
+  framework patch and in the service, and nothing but the guest test compares
+  them. Proper: an AIDL interface both are built from.
+  (patches/frameworks/base/0013, TextToSpeechManagerService.java)
+- **No event for the words of a file** - `synthesizeToFile` reports no
+  `onRangeStart`, because Android's `FileSynthesisCallback` would report wrong
+  numbers. Proper: fix the order there and send the events.
+  (patches/frameworks/base/0013 `read`)
+
 ## NFC on a PC/SC reader (ADR 0230)
 
 - **No NDEF** - a tag never has the `Ndef` technology, with or without
@@ -2003,3 +2075,71 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **A reader connected after the start** - without a reader at the start
   NFC comes only with the next start of the system server. Proper: tell
   the user in the manager and offer the restart. (NfcService.java)
+
+- **Which apps see the account** (ADR 0238) - the user chooses the account
+  for an app but cannot see or take back the choice, short of signing out
+  or uninstalling the app; Android has it in the account's settings.
+  Proper: a list on the manager's Google page, with a switch per app.
+  Also: when the account file cannot be written at an uninstall, that is
+  only logged, and a later app of the same name would see the account.
+  Proper: keep the app's signer with the choice.
+  (crates/andruna-sysd/src/gms/, ui/)
+
+- **Printing** (ADR 0242) - no preview; pages are printed as pictures of at
+  most 300 dots per inch; the size `PrintManager.print` was given is only
+  the dialog's default, and per-page sizes are scaled to the paper; Windows'
+  dialog stays open when the app ends while it is shown. Proper: a preview in
+  Windows' own print window from pages the app renders, vector output
+  from a converter in the app's container, and closing the dialog.
+  (crates/andruna-sysd/src/print, PrintManagerService.java)
+- **Split permissions** (ADR 0134) - of what Android adds to an older app's
+  requests, only notifications and reading for writing files are added.
+  An app that targets API 32 or lower and looks for `READ_MEDIA_IMAGES` is
+  told that it does not have it; only the app op of such a permission
+  answers as on Android. Proper: Android's list of split permissions,
+  answered with the group. (crates/andruna-pkg/src/permissions.rs)
+- **YuvImage has no native code** (ADR 0076) - `compressToJpeg`, which older
+  camera and barcode apps turn preview frames into pictures with, throws
+  `UnsatisfiedLinkError`. Proper: its JPEG encoder on libjpeg-turbo,
+  without libultrahdr. (aosp/modules/hwui.cmake)
+- **A sensor connection's late reply leaks its handle** - `SENSOR_REPLY`
+  that arrives after the caller gave up is not closed, because its bytes do
+  not say which call they answer. Proper: a request id in the reply, as for
+  the other calls (PendingCalls). (java/services Broker.java)
+- **An input device that delivers nothing** - an output endpoint that stands
+  still is noticed after 3 seconds and the stream goes on without it; an
+  input endpoint that does so lets a blocking `AudioRecord.read` wait until
+  the app stops it. Proper: silence in its place, as Android's audio service
+  gives. (crates/andruna-media/src/stream.rs)
+
+## Drags from Windows (ADR 0241)
+
+- **No drags out of an app or between apps** - `IWindowSession.performDrag`
+  is not implemented, so `View.startDragAndDrop` returns false, also for a
+  drag inside the app's own window (reordering a list, for example). Proper:
+  the drag's touches from the input path and its shadow as a surface, in the
+  app's window first; then an OLE drag source in sysd, with files from the
+  app's providers. (java/services/src/org/andruna/server/WindowSession.java,
+  DragDrop.java, crates/andruna-sysd/src/drag/)
+- **Folders are not taken** - Proper: a tree address with the drop, if apps
+  turn out to read one. (crates/andruna-sysd/src/drag/mod.rs `describe`)
+- **Content that is no file on the disk** - a picture dragged out of a web
+  page, an attachment out of a mail program (`FileContents`), arrives as its
+  text or HTML or not at all. Files a program deletes right after the drop
+  are gone when the app reads them late. Proper: sysd copies both to a file
+  of its own that ends with the drop's permissions.
+  (crates/andruna-sysd/src/drag/win.rs `offer`)
+- **Elevated programs** - a drag from a program run as administrator was not
+  measured. When its process's token or its mouse capture cannot be read, the
+  drag is not taken. (crates/andruna-sysd/src/drag/win.rs)
+- **Dropped files stay granted to the system** - sysd keeps a record per
+  dropped file until it ends; no app reaches it once its permissions ended.
+  Proper: the system server tells sysd when the last grant of a drop ends.
+  (crates/andruna-sysd/src/documents/mod.rs, DragDrop.java)
+- **One thread for all drags** - while a program takes long to give the
+  files of a drop, or hangs in it, no other drag reaches an app. Proper: a
+  thread per drag. (crates/andruna-sysd/src/drag/win.rs)
+- **The disk is asked while Windows drags** - sysd looks whether each file is
+  a folder when the drag comes over a window; on a network drive that does
+  not answer, the drag stops for that time. Proper: ask on another thread and
+  answer when it is known. (crates/andruna-sysd/src/drag/mod.rs)

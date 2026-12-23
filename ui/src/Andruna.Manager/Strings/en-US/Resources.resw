@@ -378,6 +378,66 @@
   <data name="CameraSourceCancel" xml:space="preserve">
     <value>Cancel</value>
   </data>
+  <data name="FrameImageWindowTitle" xml:space="preserve">
+    <value>Frame the image</value>
+  </data>
+  <data name="FrameImageHeading" xml:space="preserve">
+    <value>The image for &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="FrameImageHint" xml:space="preserve">
+    <value>Zoom in and drag the image until the frame shows what the app should see.</value>
+  </data>
+  <data name="FrameImageName" xml:space="preserve">
+    <value>The image in the frame. Move it with the arrow keys, zoom with plus and minus.</value>
+  </data>
+  <data name="FrameImageZoom" xml:space="preserve">
+    <value>Zoom</value>
+  </data>
+  <data name="FrameImageTurn" xml:space="preserve">
+    <value>Rotate</value>
+  </data>
+  <data name="TakePictureWindowTitle" xml:space="preserve">
+    <value>Take a picture</value>
+  </data>
+  <data name="TakePictureHeading" xml:space="preserve">
+    <value>A picture for &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="TakePictureStarting" xml:space="preserve">
+    <value>Starting the camera...</value>
+  </data>
+  <data name="TakePictureNoCamera" xml:space="preserve">
+    <value>No camera was found on this PC.</value>
+  </data>
+  <data name="TakePictureNotAllowed" xml:space="preserve">
+    <value>Windows does not let Andruna use the camera. In Windows' settings, turn on camera access for desktop apps.</value>
+  </data>
+  <data name="TakePictureFailed" xml:space="preserve">
+    <value>The camera could not be used. Another program may be using it.</value>
+  </data>
+  <data name="TakePictureSettings" xml:space="preserve">
+    <value>Open camera settings</value>
+  </data>
+  <data name="TakePictureTake" xml:space="preserve">
+    <value>Take picture</value>
+  </data>
+  <data name="TakePictureUse" xml:space="preserve">
+    <value>Use this picture</value>
+  </data>
+  <data name="TakePictureAgain" xml:space="preserve">
+    <value>Take again</value>
+  </data>
+  <data name="TakePictureSwitch" xml:space="preserve">
+    <value>Switch camera</value>
+  </data>
+  <data name="AccountWindowTitle" xml:space="preserve">
+    <value>Choose an account</value>
+  </data>
+  <data name="AccountHeading" xml:space="preserve">
+    <value>Choose an account for ⁨{0}⁩</value>
+  </data>
+  <data name="AccountGoogle" xml:space="preserve">
+    <value>Google Account</value>
+  </data>
   <data name="ChooserWindowTitle" xml:space="preserve">
     <value>Choose an app</value>
   </data>
@@ -675,6 +735,78 @@
   <data name="UpdateReleasesButton" xml:space="preserve">
     <value>Open the download page</value>
   </data>
+  <data name="SettingsAppsHeader" xml:space="preserve">
+    <value>Apps</value>
+  </data>
+  <data name="SettingsSpecialAccessDescription" xml:space="preserve">
+    <value>Which apps may show windows over others, reach all files, install apps and more</value>
+  </data>
+  <data name="SettingsSpecialAccessButton" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="SpecialAccessTitle" xml:space="preserve">
+    <value>Special access</value>
+  </data>
+  <data name="SpecialAccessDescription" xml:space="preserve">
+    <value>Every app that asks for one of these is listed below it. An app without the access works, only without that ability.</value>
+  </data>
+  <data name="SpecialAccessLoading" xml:space="preserve">
+    <value>Reading the apps</value>
+  </data>
+  <data name="SpecialAccessEmpty" xml:space="preserve">
+    <value>None of the installed apps asks for a special access.</value>
+  </data>
+  <data name="SpecialAccessUnreadTitle" xml:space="preserve">
+    <value>The accesses of these apps could not be read</value>
+  </data>
+  <data name="GetAppsTitle" xml:space="preserve">
+    <value>Where to get apps</value>
+  </data>
+  <data name="GetAppsDescription" xml:space="preserve">
+    <value>Andruna has no app store of its own. These are places others run; what they offer is theirs, and Andruna does not check it.</value>
+  </data>
+  <data name="GetAppsAuroraDescription" xml:space="preserve">
+    <value>A store app that shows and installs the free apps of Google Play. It is made by the Aurora OSS project, not by Google.</value>
+  </data>
+  <data name="GetAppsAuroraNote" xml:space="preserve">
+    <value>Andruna downloads the newest version from the project's page at GitLab (about 10 MB) and installs it only if its developers signed it.</value>
+  </data>
+  <data name="GetAppsAuroraInstall" xml:space="preserve">
+    <value>Download and install</value>
+  </data>
+  <data name="GetAppsAuroraFailed" xml:space="preserve">
+    <value>Aurora Store was not downloaded</value>
+  </data>
+  <data name="GetAppsProjectPage" xml:space="preserve">
+    <value>Project page</value>
+  </data>
+  <data name="GetAppsFdroidDescription" xml:space="preserve">
+    <value>A catalog of free and open source apps. Each app's page has a file to download.</value>
+  </data>
+  <data name="GetAppsOpenSite" xml:space="preserve">
+    <value>Open the website</value>
+  </data>
+  <data name="GetAppsMakerTitle" xml:space="preserve">
+    <value>The website of the app's maker</value>
+  </data>
+  <data name="GetAppsMakerDescription" xml:space="preserve">
+    <value>Many makers offer an APK file on their own website. Drag the file to the library, or press "Install an APK" there.</value>
+  </data>
+  <data name="GetAppsFailNetwork" xml:space="preserve">
+    <value>Andruna could not reach GitLab. Check the internet connection.</value>
+  </data>
+  <data name="GetAppsFailBlocked" xml:space="preserve">
+    <value>The answer did not come from GitLab. The internet filter or the network may block it.</value>
+  </data>
+  <data name="GetAppsFailServer" xml:space="preserve">
+    <value>GitLab answered with an error. Try again later, or download the file from the project page.</value>
+  </data>
+  <data name="GetAppsFailDisk" xml:space="preserve">
+    <value>The file could not be saved to the drive.</value>
+  </data>
+  <data name="InstallNotExpected" xml:space="preserve">
+    <value>The downloaded file is not signed by the developers of the app. Andruna did not install it.</value>
+  </data>
   <data name="SettingsAboutHeader" xml:space="preserve">
     <value>About</value>
   </data>
@@ -876,6 +1008,12 @@
   <data name="InstallLinksFailed" xml:space="preserve">
     <value>Links in the browser could not be set to open it; you can turn them on from the app's page.</value>
   </data>
+  <data name="InstallDesktop" xml:space="preserve">
+    <value>Put a shortcut on the desktop</value>
+  </data>
+  <data name="InstallDesktopFailed" xml:space="preserve">
+    <value>A shortcut could not be put on the desktop; you can add one from the app's page.</value>
+  </data>
   <data name="InstallTrustNote" xml:space="preserve">
     <value>Install apps only from sources you trust. Andruna checked that the file wasn't changed since the developer signed it.</value>
   </data>
@@ -944,6 +1082,15 @@
   </data>
   <data name="AppPinButton" xml:space="preserve">
     <value>Pin to Start</value>
+  </data>
+  <data name="AppDesktopAdd" xml:space="preserve">
+    <value>Add to desktop</value>
+  </data>
+  <data name="AppDesktopRemove" xml:space="preserve">
+    <value>Remove from desktop</value>
+  </data>
+  <data name="AppDesktopFailedTitle" xml:space="preserve">
+    <value>The desktop shortcut could not be changed</value>
   </data>
   <data name="AppPinTitle" xml:space="preserve">
     <value>Ready to pin</value>
@@ -1193,6 +1340,9 @@
   </data>
   <data name="SysdErrorDuplicatePermission" xml:space="preserve">
     <value>Another app on this PC already uses a permission this app defines, and it is signed by a different developer. Uninstall the other app first, or get both from the same source.</value>
+  </data>
+  <data name="SysdErrorPermissionDowngrade" xml:space="preserve">
+    <value>This version was made for an Android that did not ask about permissions, so it would get all of them without asking you. To use it anyway, uninstall the app first; its data is deleted.</value>
   </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>The app couldn't be saved on this PC. Check that there is free disk space and try again.</value>
@@ -1975,5 +2125,32 @@
   </data>
   <data name="InstallFailedOk" xml:space="preserve">
     <value>OK</value>
+  </data>
+  <data name="PermGroupCalendar" xml:space="preserve">
+    <value>Read and change your calendar</value>
+  </data>
+  <data name="PermGroupStorage" xml:space="preserve">
+    <value>Read and change files in shared storage</value>
+  </data>
+  <data name="PermGroupPhotos" xml:space="preserve">
+    <value>Read your photos and videos</value>
+  </data>
+  <data name="PermGroupMusic" xml:space="preserve">
+    <value>Read your music and audio files</value>
+  </data>
+  <data name="PermGroupPhone" xml:space="preserve">
+    <value>Make and manage phone calls</value>
+  </data>
+  <data name="PermGroupCallLog" xml:space="preserve">
+    <value>Read and change the call log</value>
+  </data>
+  <data name="PermGroupSms" xml:space="preserve">
+    <value>Send and read text messages</value>
+  </data>
+  <data name="PermGroupSensors" xml:space="preserve">
+    <value>Read body sensors</value>
+  </data>
+  <data name="PermGroupActivity" xml:space="preserve">
+    <value>Recognize your physical activity</value>
   </data>
 </root>
