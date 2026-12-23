@@ -154,6 +154,7 @@ final class HostBridge {
 
     private static synchronized void start() {
         if (sReader != null) return;
+        DataDirLock.take();
         sMain = new Handler(Looper.getMainLooper());
         HandlerThread bridge = new HandlerThread("JavaBridge");
         bridge.start();
