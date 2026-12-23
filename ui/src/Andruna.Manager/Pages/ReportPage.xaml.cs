@@ -569,7 +569,7 @@ public sealed partial class ReportPage : Page
         }
 
         ShowInExplorer(zip);
-        ShowBar(InfoBarSeverity.Success, Loc.Get("DiagReportSavedTitle"), Loc.Format("DiagReportSavedMessage", zip));
+        ShowBar(InfoBarSeverity.Success, Loc.Get("DiagReportSavedTitle"), Loc.Format("DiagReportSavedMessage", "\u202A" + zip + "\u202C"));
     });
 
     /// <summary>
