@@ -67,10 +67,14 @@
     loads the map's pictures from OpenStreetMap while you look at it, so
     OpenStreetMap sees your internet address and the area you look at.
     The list of cities works without the internet.
-  - When you choose **Send report** and then **Send**, the Andruna app
+  - When you report a problem and choose **Send**, the Andruna app
     sends that one report to Andruna's report service, which publishes it
-    as a **public** issue on GitHub. Before that, Andruna shows you
-    exactly what will be sent, and you can leave the log out. The report
+    as a **public** issue on GitHub, with its pictures. Before that,
+    Andruna shows you exactly what will be sent, and you can leave out the
+    logs and every picture. Andruna takes a picture only when you choose
+    **Report a problem** in an app's window, only of that window, and
+    keeps it on your PC until you send. The report service deletes the
+    pictures after 180 days. The report
     service sees your internet address (it uses it only to limit how many
     reports one network sends, for an hour). See
     [Reporting a problem](reporting-problems.md).

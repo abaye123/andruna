@@ -34,7 +34,9 @@ line to the running instance and exits.
 | `--page settings`, `--page notices`, `--page diagnostics` | That page |
 | `--page updates` | Settings, at its updates |
 | `--app <package>` | The page of one installed app |
-| `--diagnostics <package>` | Diagnostics with that app selected (the crash dialog's "Send report") |
+| `--diagnostics <package>` | Diagnostics with that app selected |
+| `--page report`, `--report <package>` | The report page, for that app |
+| `--capture <id>`, `protected` or `none`, with `--report` | sysd's picture of the app's window, or why there is none (ADR 0261) |
 | `--install <file>`, or a package file alone | The install dialog (the `.apk` file association) |
 | `--background` | No window: only the notification bridge and the system dialogs |
 | `--may-update` | Exits with 10 while the manager's window or an app is open, else 0 (the installer of a waiting update) |
@@ -118,32 +120,37 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   (explained in plain language); the missing functions each app called,
   most-called first (03-components.md, "missing function counters"); the
   last 200 lines of `sysd.log` and `host.log`; "Open logs folder".
-  Reporting has one flow, through the report worker
-  ([ADR 0161](../docs/decisions/0161-reports-sent-from-the-app.md);
+  A button leads to the report page.
+- **Report a problem** (M-3): the one flow for reports, through the report
+  worker ([ADR 0161](../docs/decisions/0161-reports-sent-from-the-app.md),
+  [ADR 0261](../docs/decisions/0261-one-report-flow-with-screenshots.md);
   `ReportEndpoint` in `Core/Diagnostics/ReportSender.cs`; Debug builds read
-  `ANDRUNA_REPORT_ENDPOINT` and `ANDRUNA_REPORT_KEY`): "Report a problem",
-  "Suggest a feature" and the crash dialog's "Send report" open a
-  description (optional for a crash, else at least 10 characters), then a
-  review of every field that is sent after redaction with "Include the
-  log" and the public-issue warning, then one HTTPS POST to the worker
-  (`services/report-worker`), 30 s timeout. The result shows the issue
-  number and link; a failure (network, timeout, 429, a refused key or
-  report, 5xx, or a non-JSON answer such as a filter's block page) is
-  explained. "Save report to file", in the review and after a failed send,
-  saves a .zip with a summary (versions, crashes, counters) and the logs,
-  no app data, under `diagnostics\reports` and shows it in Explorer
-  (Debug builds with `ANDRUNA_MANAGER_NO_SHELL=1` do not open Explorer).
-  The user name, machine name, profile paths, e-mail addresses, account
-  SIDs, IPv4 and IPv6 addresses (not loopback), MAC addresses and `ssid=`
-  values are replaced in what is sent and in the .zip. An exception
-  anywhere in the flow is shown on the page with "Save report to file"; it
-  never reaches the dispatcher. Dialogs wait for the page to be in its
-  window (a page opened with a new window has no XamlRoot yet).
-  `ANDRUNA_MANAGER_DEBUG_SEND_REVIEW` (a description) and
-  `ANDRUNA_MANAGER_DEBUG_SEND_CRASH` (`<hex exit code>|<reason>`) open the
-  review screen directly, for screenshots (Debug only).
-  `ANDRUNA_MANAGER_DEBUG_WIDTH` sets the window's width (at least 640), for
-  the same purpose.
+  `ANDRUNA_REPORT_ENDPOINT` and `ANDRUNA_REPORT_KEY`). It opens from the
+  side navigation, an app's page and context menu, the crash dialog, and
+  the title bar and menu of an app's window, then with sysd's picture of
+  that window (`Core/Diagnostics/ReportCapture.cs`). One page
+  (`Pages/ReportPage`): problem or suggestion, the app, the description
+  (optional for a crash, else at least 10 characters), up to 4 pictures
+  (`ReportPictures.cs`; `Pages/PictureEditor.cs` blacks out parts), the
+  app's log and the system's log (`ReportLogs.cs`), "See exactly what is
+  sent" with every field after redaction, the public-issue warning, Send.
+  Sending is an HTTPS POST of the report to `services/report-worker` (30 s
+  timeout) and then one of its pictures. The result shows the issue number
+  and link, and offers to save pictures that did not get through; a failure
+  (network, timeout, 429, a refused key or report, 5xx, or a non-JSON
+  answer such as a filter's block page) is explained. "Save report to file"
+  saves a .zip with the description, the pictures, a summary (versions,
+  crashes, counters) and the logs, no app data, under `diagnostics\reports`
+  and shows it in Explorer (Debug builds with `ANDRUNA_MANAGER_NO_SHELL=1`
+  do not open Explorer). The user name, machine name, profile paths, e-mail
+  addresses, account SIDs, IPv4 and IPv6 addresses (not loopback), MAC
+  addresses and `ssid=` values are replaced in the texts, never in
+  pictures. An exception anywhere in the flow is shown on the page; it
+  never reaches the dispatcher. For screenshots, Debug builds read
+  `ANDRUNA_MANAGER_DEBUG_REPORT_TEXT` (a description),
+  `ANDRUNA_MANAGER_DEBUG_REPORT_SHOW` (`preview`, `end`, `hide` or
+  `sent-without-pictures`), and `ANDRUNA_MANAGER_DEBUG_WIDTH` (at least
+  640) and `ANDRUNA_MANAGER_DEBUG_HEIGHT` for the window's size.
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
   (Windows, light, dark), app windows (the default window size, phone
   portrait unless changed, and "Remember last size per app", ADR 0109;
@@ -167,8 +174,8 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   deleted four days after their last use.
 - **Crash dialog** (P-23): when an app process ends abnormally, a small
   window says which app stopped and why (the runtime's reason, or the exit
-  code explained), with "Open again", "Send report" (Diagnostics for
-  that app, opening the report flow for that crash) and "Close". It comes from sysd's dialog queue (below); only a
+  code explained), with "Open again", "Send report" (the report
+  page for that crash) and "Close". It comes from sysd's dialog queue (below); only a
   sysd without the queue makes the manager show it for the AppCrashed event.
 - **System dialogs** (P-22, P-23,
   [ADR 0070](../docs/decisions/0070-system-dialogs-hosted-by-the-manager.md)):

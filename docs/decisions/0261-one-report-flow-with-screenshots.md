@@ -1,8 +1,8 @@
 # 0261 - One report flow, with screenshots
 
 **Status:** accepted 2026-12-23 by the maintainer for the decisions listed
-first; the design below them is proposed. Built so far: the report worker's
-part. Not built yet: the manager's page, the entry points and the capture.
+first; the design below them is proposed. One point needs his word: a
+request from an app-owned window ("The way in" below).
 
 ## Context
 [ADR 0161](0161-reports-sent-from-the-app.md) gave the manager a way to
@@ -47,28 +47,44 @@ and `host.log`, where the reported app may hardly appear.
   maintainer deletes one earlier with `wrangler kv key delete`; there is no
   delete endpoint, so no further secret.
 
-## Design: the manager and the app's window (not built)
-- One page: what it is about, what happened, pictures, logs, "see exactly
+## Design: the manager
+- One page: what it is about, what happened, pictures, logs, "See exactly
   what is sent", Send. Pictures come from the window, a file or the
-  clipboard, can be removed or partly blacked out, and are re-encoded.
-- The app's own lines get most of the 50,000 characters.
-- **sysd owns the way in.** By default the app's process owns its window
-  (`window_owner=app`, ADR 0172) and draws its title bar, so a message from
-  it is no proof of a click. The icon is therefore a window of sysd over the
-  title bar, as the location indicator is, and sysd takes the package from
-  its own records.
-- **The window menu needs care.** In an app-owned window its command
-  arrives in the app's process, which could send it unasked. sysd can
-  require that the window has the foreground and limit how often it counts,
-  but that lowers the risk and does not remove it. Whatever comes this way
-  only opens the page: it never sends.
-- **sysd takes the picture**, of that window's client area only, before the
-  manager comes forward; the app is never asked for pixels.
-- **Protected windows are not captured.** The runtime does not carry
-  Android's `FLAG_SECURE` to the Windows window today: no code in `crates/`
-  reads it. Capture from a window must wait until it does, for example as
-  the window's display affinity, else a protected screen would be offered
-  for a public issue.
+  clipboard, can be removed or partly blacked out (in the pixels), and are
+  decoded and encoded again, which drops their metadata.
+- The log stays within 50,000 characters. With an app chosen, its own lines
+  get 32,000 of them, the rest of `sysd.log` 8,000 and of `host.log` 2,000,
+  the launcher and the installer 4,000 each.
+- The page keeps a draft while the user looks elsewhere in the manager, and
+  asks before another report replaces it.
+- Pictures that did not get through can be saved, and "Save report to file"
+  includes the description and the pictures.
+
+## Design: the way in from an app's window
+- The button and the menu item are the compositor's, in both kinds of
+  window owner (ADR 0172). Starting windows have none.
+- **An app-owned window's request is no proof of a click**: its title bar
+  and menu run in the app's process. `FromApp::ReportProblem` therefore
+  carries nothing. sysd takes the package from its own records and the
+  picture itself, and accepts the request only while that window is in
+  front, within 3 seconds of the user's last input, and once in 2 seconds.
+- What remains: an app the user is using at that moment can open the page
+  for itself. It cannot send, choose another app, or supply a picture or
+  text. A window of sysd over the icon, as the location indicator has,
+  would close this for the icon but not for the menu, so it was left out.
+- `ChromeText` got the button's names, which changes the bytes of `Spec`:
+  the window protocol is version 2.
+
+## Design: the picture of the window
+- **sysd takes it**, of that window alone, before the manager comes
+  forward, within 2 seconds, and never one the app supplies (a window
+  minimized meanwhile gives none). It is a file with a random name in
+  `diagnostics\report-capture`; the manager deletes it when it reads it,
+  sysd when no manager started, after 5 minutes, or at its next start.
+- **Protected windows are not captured.** The system server tells sysd per
+  package whether one of its windows has `FLAG_SECURE`
+  (`@andruna secure`). sysd takes a picture only after an explicit "no",
+  and asks again after taking it. An unknown state counts as protected.
 
 ## Consequences
 - A public picture cannot be redacted automatically; the user has to look.
