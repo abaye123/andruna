@@ -204,7 +204,7 @@ fn drags(owner: &str) {
             "main started text/plain data=false",
             "main before denied",
             "main permissions true",
-            "main file text/plain \"first\"",
+            "main file text/plain <first>",
             "main write denied",
             "main persist denied",
             "main ended true",
@@ -227,7 +227,7 @@ fn drags(owner: &str) {
     assert_has(&l, &["other denied"]);
     // It lasts with the activity, until the app lets go.
     let l = hand.word("check", "main after");
-    assert_has(&l, &["main after \"first\""]);
+    assert_has(&l, &["main after <first>"]);
     let l = hand.word("release", "main after");
     assert_has(&l, &["main after denied"]);
 
@@ -237,8 +237,8 @@ fn drags(owner: &str) {
         &l,
         &[
             "main started text/plain,image/png data=false",
-            "main file text/plain \"first\"",
-            "main file image/png \"second\"",
+            "main file text/plain <first>",
+            "main file image/png <second>",
             "main ended true",
         ],
     );
@@ -319,10 +319,7 @@ fn drags(owner: &str) {
     // Another activity of the app takes a drop; its access ends with it.
     hand.word("second", "second resumed");
     let l = hand.drop(Data::files(&[&two]), middle, "second ended");
-    assert_has(
-        &l,
-        &["second file image/png \"second\"", "second ended true"],
-    );
+    assert_has(&l, &["second file image/png <second>", "second ended true"]);
     let l = hand.drop(Data::text("finish"), middle, "second destroyed");
     let from = env.reports().len() - l.len();
     env.wait_for(from, "main resumed", STEP);

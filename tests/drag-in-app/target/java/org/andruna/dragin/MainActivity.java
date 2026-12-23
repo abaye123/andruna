@@ -54,7 +54,8 @@ public final class MainActivity extends Activity implements Taker.Commands {
             case "dialog":
                 mDialog = new Dialog(this);
                 Taker t = new Taker(this, "dialog", Color.BLUE, true);
-                mDialog.setContentView(t, new ViewGroup.LayoutParams(200, 200));
+                mDialog.setContentView(t, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 300));
                 mDialog.show();
                 t.post(() -> t.say("shown"));
                 return true;

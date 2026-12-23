@@ -48,7 +48,7 @@ final class Taker extends View implements View.OnDragListener {
             for (int n; (n = in.read(b)) > 0; ) {
                 out.write(b, 0, n);
             }
-            return "\"" + new String(out.toByteArray(), StandardCharsets.UTF_8) + "\"";
+            return "<" + new String(out.toByteArray(), StandardCharsets.UTF_8) + ">";
         } catch (SecurityException e) {
             return "denied";
         } catch (Exception e) {
