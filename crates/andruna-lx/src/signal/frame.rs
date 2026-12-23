@@ -382,6 +382,13 @@ pub const FAULT_REGISTERS: [&str; 16] = [
     "sp",
 ];
 
+/// The registers of a fault's context, named by [`FAULT_REGISTERS`].
+pub fn registers_of(
+    c: &windows::Win32::System::Diagnostics::Debug::CONTEXT,
+) -> [u64; FAULT_REGISTERS.len()] {
+    arch::fault_registers(c)
+}
+
 /// The calling thread's latest fault that lx gave to a handler.
 pub fn last_fault() -> Option<FaultNote> {
     LAST_FAULT.with(Cell::get)

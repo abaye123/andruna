@@ -370,6 +370,12 @@ void xlt_fault_unhandled(void) {
     printf("not reached: %d\n", *(volatile int*)0x10);
 }
 
+/* strlen of a bad pointer without a handler: the fault is in the host's
+ * libc, called from here. */
+void xlt_host_fault_unhandled(void) {
+    printf("not reached: %zu\n", strlen((const char*)(uintptr_t)(0x18 + (getpid() & 0))));
+}
+
 /* ---- faults inside a host function, caught by the library's handler ---- */
 
 static volatile int host_faults;

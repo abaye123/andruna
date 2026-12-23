@@ -615,12 +615,38 @@ pub fn report_exit(code: i32) {
     let s = cpu.state();
     let mut e = std::io::stderr().lock();
     let _ = writeln!(e, "[andruna-xlate] exit({code}) from translated arm64 code");
-    let _ = writeln!(
-        e,
-        "[andruna-xlate]   #0 lr {:#x} {}",
-        s.x[30],
-        describe(s.x[30])
-    );
+    for l in guest_frames(&s) {
+        let _ = writeln!(e, "[andruna-xlate]   {l}");
+    }
+}
+
+/// Where translated code called the host function the calling thread is in,
+/// for the report of a fault in it: the function with its first arguments,
+/// and the guest's frames. Empty outside such a call.
+pub fn host_call_lines() -> Vec<String> {
+    let Some(cpu) = crate::cpu::running() else {
+        return Vec::new();
+    };
+    let Some(call) = cpu.host_call_in_progress() else {
+        return Vec::new();
+    };
+    // SAFETY: the frame of a call in progress on this thread, live on its
+    // stack until the call returns.
+    let (func, args) = unsafe { ((*call).func, (*call).gpr) };
+    let name = registry::host_describe(func).unwrap_or_default();
+    let args: Vec<String> = args.iter().map(|a| format!("{a:#x}")).collect();
+    let mut out = vec![format!(
+        "called from translated arm64 code: {func:#x} {name} ({})",
+        args.join(", ")
+    )];
+    out.extend(guest_frames(&cpu.state()));
+    out
+}
+
+/// The guest's return address and the frame-pointer chain above it, as
+/// library and offset.
+fn guest_frames(s: &XlState) -> Vec<String> {
+    let mut out = vec![format!("#0 lr {:#x} {}", s.x[30], describe(s.x[30]))];
     // AAPCS64 frame records: [fp] = the caller's fp, [fp + 8] = its lr.
     let mut fp = s.x[29];
     for i in 1..32 {
@@ -632,12 +658,13 @@ pub fn report_exit(code: i32) {
         if ret == 0 {
             break;
         }
-        let _ = writeln!(e, "[andruna-xlate]   #{i} {ret:#x} {}", describe(ret));
+        out.push(format!("#{i} {ret:#x} {}", describe(ret)));
         if next <= fp {
             break;
         }
         fp = next;
     }
+    out
 }
 
 /// `ANDRUNA_TRACE` (the loader's progress trace): signal deliveries too.

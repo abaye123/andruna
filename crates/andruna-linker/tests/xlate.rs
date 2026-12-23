@@ -267,6 +267,32 @@ fn unhandled_arm64_fault_ends_by_its_signal() {
     assert!(e.contains("terminated by signal 11"), "{e}");
 }
 
+/// A fault in a host function arm64 code called (issue 132, a `memmove`):
+/// the report names the call with its arguments and the caller's place in
+/// its library, the memory around the address and the registers.
+#[test]
+fn a_fault_in_a_called_host_function_names_the_arm64_caller() {
+    let Some(b) = build() else { return };
+    let (c, o, e) = run(&b, &b.arm64, &["host-fault"], &[]);
+    let want = andruna_lx::signal::signal_exit_code(11) as i32;
+    assert_eq!(c, want, "{o}\n{e}");
+    assert!(!o.contains("not reached"), "{o}");
+    assert!(e.contains("guest fault 0xc0000005"), "{e}");
+    assert!(
+        e.contains("arm64: called from translated arm64 code: 0x"),
+        "{e}"
+    );
+    assert!(e.contains("(0x18, "), "{e}");
+    let lr = e
+        .lines()
+        .find(|l| l.contains("arm64: #0 lr 0x"))
+        .unwrap_or_else(|| panic!("no caller: {e}"));
+    assert!(lr.contains("libxlt.so+0x"), "{lr}");
+    assert!(e.contains("memory at the address: 0x0+"), "{e}");
+    assert!(e.contains("  fault code: "), "{e}");
+    assert!(e.contains("  fault rax "), "{e}");
+}
+
 #[test]
 fn arm64_library_runs_with_precise_faults() {
     let Some(b) = build() else { return };

@@ -300,6 +300,15 @@ pub fn committed_runs(start: usize, end: usize) -> Vec<(usize, usize)> {
     out
 }
 
+/// The lazy range that holds `addr`, as (start, end, protection), for the
+/// report of a fault: `None` also while another thread, or this one, is
+/// changing the table.
+pub fn range_at(addr: usize) -> Option<(usize, usize, u32)> {
+    let t = LAZY.try_read().ok()?;
+    let (&s, r) = t.range(..=addr).next_back()?;
+    (addr < r.end).then_some((s, r.end, r.prot))
+}
+
 /// Whether `addr` is in a lazy range (for tests and diagnostics).
 pub fn is_lazy(addr: usize) -> bool {
     let t = read(&LAZY);
