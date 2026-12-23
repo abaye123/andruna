@@ -7,10 +7,14 @@ import android.app.IApplicationThread;
  * (ADR 0187). The activity manager makes it when the process attaches and
  * says when it died.
  */
-public final class ProcessRecord {
+public final class ProcessRecord implements ProcessTable.Process {
     public final String packageName;
-    /** The manifest's process name; one process per package so far. */
+    /** The process's name in the manifest; only main processes run so far (ADR 0262). */
     public final String processName;
+    public final ProcessKey key;
+    private final boolean main;
+    /** The start sequence of its launch. */
+    final long seq;
     public final int uid;
     public final int pid;
     public final IApplicationThread thread;
@@ -32,17 +36,40 @@ public final class ProcessRecord {
     /** Its services were looked after when it died. Guarded by {@link AppServices}. */
     boolean dead;
 
-    ProcessRecord(String packageName, String processName, int uid, int pid,
+    ProcessRecord(ProcessKey key, boolean main, long seq, int uid, int pid,
             IApplicationThread thread) {
-        this.packageName = packageName;
-        this.processName = processName;
+        this.key = key;
+        this.main = main;
+        this.seq = seq;
+        this.packageName = key.packageName;
+        this.processName = key.processName;
         this.uid = uid;
         this.pid = pid;
         this.thread = thread;
     }
 
     @Override
+    public ProcessKey key() {
+        return key;
+    }
+
+    @Override
+    public int pid() {
+        return pid;
+    }
+
+    @Override
+    public boolean isMain() {
+        return main;
+    }
+
+    /** This run, for sysd's lines. */
+    ProcessRun run() {
+        return new ProcessRun(key, pid);
+    }
+
+    @Override
     public String toString() {
-        return packageName + " " + pid;
+        return processName + " " + pid;
     }
 }

@@ -195,6 +195,7 @@ impl Env {
     fn caller(&self, package: &str) -> Caller {
         Caller {
             uid: self.store.get(package).map_or(0, |r| r.uid),
+            pid: 0,
             package: package.into(),
         }
     }

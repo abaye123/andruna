@@ -160,7 +160,12 @@ impl WindowManager {
     }
 
     fn window_state_changed(&self, window: WindowId, state: TaskWindowState) {
-        let Some(package) = self.state().tasks.get(&window).map(|t| t.package.clone()) else {
+        let task = self
+            .state()
+            .tasks
+            .get(&window)
+            .map(|t| (t.package.clone(), t.pid));
+        let Some((package, pid)) = task else {
             return;
         };
         info!(
@@ -169,7 +174,7 @@ impl WindowManager {
             window = window.0,
             state = state.word()
         );
-        self.task_changed(&package, TaskChange::State(state));
+        self.task_changed(&package, pid, TaskChange::State(state));
     }
 
     /// Starts watching, with the first task window.

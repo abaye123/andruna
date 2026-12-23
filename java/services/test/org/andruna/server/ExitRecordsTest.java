@@ -22,6 +22,10 @@ public final class ExitRecordsTest {
     /** What the activity manager answers for a pid. */
     private static final Map<Integer, Integer> sImportance = new HashMap<>();
 
+    private static ProcessRun run(String packageName, int pid) {
+        return new ProcessRun(new ProcessKey(packageName, packageName), pid);
+    }
+
     private static void check(boolean ok, String what) {
         if (!ok) {
             sFailures++;
@@ -59,7 +63,7 @@ public final class ExitRecordsTest {
         ExitRecords e = records(null);
         sImportance.put(11, 100);
         e.attached(1, PKG, "a.b:main", 11, UID);
-        e.exited(PKG, 11, 1, 3, "exit", null, UID);
+        e.exited(run(PKG, 11), 1, 3, "exit", null, UID);
         e.died(1, 11);
         check(all(e).size() == 1, "one record, line first");
         is(all(e).get(0), ExitRecords.REASON_EXIT_SELF, 0, 3, null, "line first");
@@ -69,12 +73,12 @@ public final class ExitRecordsTest {
         e.attached(2, PKG, PKG, 12, UID);
         e.died(2, 12);
         check(all(e).size() == 1, "waits for sysd's report");
-        e.exited(PKG, 12, 2, 0, "killed", null, UID);
+        e.exited(run(PKG, 12), 2, 0, "killed", null, UID);
         check(all(e).size() == 2, "both reports are there");
         is(all(e).get(0), ExitRecords.REASON_SIGNALED, 0, 9, null, "death first");
         // The line alone: a query does not wait for the death.
         e.attached(3, PKG, PKG, 13, UID);
-        e.exited(PKG, 13, 3, 0, "window-closed", null, UID);
+        e.exited(run(PKG, 13), 3, 0, "window-closed", null, UID);
         check(all(e).size() == 3, "a query finishes it");
         e.died(3, 13);
         Thread.sleep(PAIR_MS * 2);
@@ -85,7 +89,7 @@ public final class ExitRecordsTest {
         List<ExitRecords.Record> l = await(e, 4);
         check(l.size() == 4, "the death alone makes a record");
         is(l.get(0), ExitRecords.REASON_UNKNOWN, 0, 0, null, "death alone");
-        e.exited(PKG, 14, 4, 5, "exit", null, UID);
+        e.exited(run(PKG, 14), 4, 5, "exit", null, UID);
         check(all(e).size() == 4, "a late line adds no record");
         is(all(e).get(0), ExitRecords.REASON_EXIT_SELF, 0, 5, null, "late line");
         // The same pid again is another process.
@@ -99,7 +103,7 @@ public final class ExitRecordsTest {
             String text) {
         int pid = 1000 + (int) seq;
         e.attached(seq, PKG, PKG, pid, UID);
-        e.exited(PKG, pid, seq, code, cause, text, UID);
+        e.exited(run(PKG, pid), seq, code, cause, text, UID);
         e.died(seq, pid);
         return all(e).get(0);
     }
@@ -134,11 +138,14 @@ public final class ExitRecordsTest {
         is(end(e, 14, 0, "new-cause", null), ExitRecords.REASON_UNKNOWN, 0, 0, null,
                 "a cause this version does not know");
         // It ended before it attached.
-        e.exited(PKG, 77, 99, 0, "start-failed", "refused", UID);
+        e.exited(run(PKG, 77), 99, 0, "start-failed", "refused", UID);
         ExitRecords.Record r = all(e).get(0);
         is(r, ExitRecords.REASON_INITIALIZATION_FAILURE, 0, 0, "refused", "never attached");
-        check(r.importance == ExitRecords.IMPORTANCE_GONE && r.uid == UID && r.pid == 77,
-                "never attached: " + r);
+        check(r.importance == ExitRecords.IMPORTANCE_GONE && r.uid == UID && r.pid == 77
+                && r.processName.equals(PKG), "never attached: " + r);
+        e.exited(new ProcessRun(new ProcessKey(PKG, "a.b:push"), 78), 100, 0, "start-failed",
+                "refused", UID);
+        check(all(e).get(0).processName.equals("a.b:push"), "the name of another process");
     }
 
     private static void systemServer() throws Exception {
@@ -149,7 +156,7 @@ public final class ExitRecordsTest {
         e.crashed(21);
         sImportance.put(21, 400);
         e.died(1, 21);
-        e.exited(PKG, 21, 1, 9, "signal", null, UID);
+        e.exited(run(PKG, 21), 1, 9, "signal", null, UID);
         is(all(e).get(0), ExitRecords.REASON_CRASH, 0, 0, "crash", "reported crash");
         check(all(e).get(0).importance == 100, "the importance it had when it crashed");
         // The reason given in kill-process wins over sysd's "requested".
@@ -157,14 +164,14 @@ public final class ExitRecordsTest {
         sImportance.put(22, 100);
         e.killing(22, ExitRecords.REASON_PACKAGE_STATE_CHANGE, 0, "change a.b");
         sImportance.put(22, 1000);
-        e.exited(PKG, 22, 2, 0, "requested", null, UID);
+        e.exited(run(PKG, 22), 2, 0, "requested", null, UID);
         e.died(2, 22);
         is(all(e).get(0), ExitRecords.REASON_PACKAGE_STATE_CHANGE, 0, 0, "change a.b", "kill");
         check(all(e).get(0).importance == 100, "the importance it had when it was killed");
         // It ended by itself, or by the user, before sysd got to it.
         e.attached(3, PKG, PKG, 23, UID);
         e.killing(23, ExitRecords.REASON_OTHER, ExitRecords.SUBREASON_TRIM_EMPTY, "empty");
-        e.exited(PKG, 23, 3, 0, "window-closed", null, UID);
+        e.exited(run(PKG, 23), 3, 0, "window-closed", null, UID);
         is(all(e).get(0), ExitRecords.REASON_USER_REQUESTED, ExitRecords.SUBREASON_REMOVE_TASK,
                 0, "remove task", "the window closed first");
         // Without sysd's report the given reason stands.
@@ -180,8 +187,8 @@ public final class ExitRecordsTest {
         for (int i = 1; i <= 20; i++) {
             end(e, i, i, "exit", null);
         }
-        e.exited("c.d", 5, 100, 0, "exit", null, 10002);
-        e.exited("a.other", 6, 101, 0, "exit", null, UID);
+        e.exited(run("c.d", 5), 100, 0, "exit", null, 10002);
+        e.exited(run("a.other", 6), 101, 0, "exit", null, UID);
         List<ExitRecords.Record> l = all(e);
         check(l.size() == ExitRecords.MAX_PER_PACKAGE, "16 kept, not " + l.size());
         check(l.get(0).status == 20 && l.get(15).status == 5, "the newest are kept, first");
@@ -198,7 +205,7 @@ public final class ExitRecordsTest {
         check(all(e).isEmpty(), "no file yet");
         end(e, 1, 0, "crash", "x".repeat(ExitRecords.MAX_DESCRIPTION + 10));
         end(e, 2, 4, "exit", null);
-        e.exited("c.d", 5, 3, 0, "window-closed", null, 10002);
+        e.exited(run("c.d", 5), 3, 0, "window-closed", null, 10002);
         // Still waiting for its death when the system server ends.
         e.attached(4, PKG, "a.b:p", 1004, UID);
         e.died(4, 1004);
@@ -224,8 +231,8 @@ public final class ExitRecordsTest {
         again.died(10, 1010);
         again.attached(11, PKG, PKG, 1011, UID);
         check(again.forgetPackage(PKG) == 4, "uninstall drops its records");
-        again.exited(PKG, 1010, 10, 0, "stopped", null, UID);
-        again.exited(PKG, 1011, 11, 0, "stopped", null, UID);
+        again.exited(run(PKG, 1010), 10, 0, "stopped", null, UID);
+        again.exited(run(PKG, 1011), 11, 0, "stopped", null, UID);
         again.died(11, 1011);
         Thread.sleep(PAIR_MS * 2);
         check(all(again).isEmpty(), "reports after the uninstall: " + all(again));

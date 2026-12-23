@@ -159,6 +159,7 @@ impl Bench {
         let caller = Caller {
             uid,
             package: package.into(),
+            pid: 0,
         };
         match self.s.call(&caller, &r.encode()) {
             Reply::Passwords(b) => Ok(Response::decode(b.expose()).unwrap()),
@@ -225,6 +226,7 @@ impl Bench {
         let caller = Caller {
             uid,
             package: package.into(),
+            pid: 0,
         };
         let r = Request::Offer {
             request,
@@ -598,10 +600,14 @@ fn the_list_follows_the_field_and_the_window() {
     let before = Instant::now();
     let o = b.offer(2);
     b.no_dialog();
-    b.s.process_ended(APP, before);
+    let last = |t| crate::dialogs::AskerEnded {
+        pid: 1,
+        all_before: Some(t),
+    };
+    b.s.process_ended(APP, last(before));
     b.no_dialog();
     assert!(!o.is_finished());
-    b.s.process_ended(APP, Instant::now());
+    b.s.process_ended(APP, last(Instant::now()));
     assert_eq!(filled(o), Response::Closed { by_user: false });
 }
 

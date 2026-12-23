@@ -7,9 +7,9 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * Which packages have a window with {@code FLAG_SECURE} (ADR 0261): sysd
+ * Which app processes have a window with {@code FLAG_SECURE} (ADR 0261): sysd
  * takes no picture of such an app's task window for a problem report. sysd
- * gets {@code @andruna secure <package> <0|1>} with the package's first
+ * gets {@code @andruna secure <run> <0|1>} with the process's first
  * window and at each change, and takes a picture only after a 0: what it
  * was not told counts as secure.
  *
@@ -18,7 +18,7 @@ import java.util.function.Consumer;
  */
 public final class SecureWindows {
     private final Consumer<String> mSink;
-    /** The secure windows of each package that has any. */
+    /** The secure windows of each process that has any, by its words ({@link ProcessRun#words}). */
     private final Map<String, Set<Object>> mSecure = new HashMap<>();
     /** What sysd was told last. */
     private final Map<String, Boolean> mTold = new HashMap<>();
@@ -28,43 +28,49 @@ public final class SecureWindows {
         mSink = sink;
     }
 
-    /** The window {@code token} of {@code packageName} was added or has new attributes. */
-    public synchronized void set(String packageName, Object token, boolean secure) {
-        if (packageName == null) {
+    /** The window {@code token} of {@code run} was added or has new attributes. */
+    public synchronized void set(String run, Object token, boolean secure) {
+        if (run == null) {
             return;
         }
         if (secure) {
-            mSecure.computeIfAbsent(packageName, p -> new HashSet<>()).add(token);
+            mSecure.computeIfAbsent(run, p -> new HashSet<>()).add(token);
         } else {
-            forget(packageName, token);
+            forget(run, token);
         }
-        tell(packageName);
+        tell(run);
     }
 
     /** The window is gone. */
-    public synchronized void remove(String packageName, Object token) {
-        if (packageName != null && forget(packageName, token)) {
-            tell(packageName);
+    public synchronized void remove(String run, Object token) {
+        if (run != null && forget(run, token)) {
+            tell(run);
         }
     }
 
-    private boolean forget(String packageName, Object token) {
-        Set<Object> tokens = mSecure.get(packageName);
+    /** The process ended: nothing of it is told or kept any more. */
+    public synchronized void ended(String run) {
+        mSecure.remove(run);
+        mTold.remove(run);
+    }
+
+    private boolean forget(String run, Object token) {
+        Set<Object> tokens = mSecure.get(run);
         if (tokens == null || !tokens.remove(token)) {
             return false;
         }
         if (tokens.isEmpty()) {
-            mSecure.remove(packageName);
+            mSecure.remove(run);
         }
         return true;
     }
 
     /** Within the lock, so that the lines leave in the order of the changes. */
-    private void tell(String packageName) {
-        boolean secure = mSecure.containsKey(packageName);
-        Boolean told = mTold.put(packageName, secure);
+    private void tell(String run) {
+        boolean secure = mSecure.containsKey(run);
+        Boolean told = mTold.put(run, secure);
         if (told == null || told != secure) {
-            mSink.accept("secure " + packageName + (secure ? " 1" : " 0"));
+            mSink.accept("secure " + run + (secure ? " 1" : " 0"));
         }
     }
 }

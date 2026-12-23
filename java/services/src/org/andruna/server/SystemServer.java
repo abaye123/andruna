@@ -39,6 +39,7 @@ public final class SystemServer {
         }
         Packages packages = new Packages(control);
         control.setPackageFilesListener(packages::forget);
+        control.setMainProcess(packages::mainProcess);
         // Component enabled states apps set, kept across runs in the
         // system server's data, forgotten when the package is uninstalled.
         packages.setComponentStates(new ComponentStates(new java.io.File(
@@ -214,21 +215,20 @@ public final class SystemServer {
         control.setExitRecords(exits);
         control.setProcessListener(new Control.ProcessListener() {
             @Override
-            public void onProcessExit(String packageName, int pid, String cause,
-                    boolean attached) {
-                am.processExited(packageName, pid, cause, attached);
+            public void onProcessExit(ProcessRun run, String cause, boolean attached) {
+                am.processExited(run, cause, attached);
                 // After its window-opened line, if it had one.
-                atm.inOrder(() -> am.windowNotUsed(pid));
+                atm.inOrder(() -> am.windowNotUsed(run.pid));
             }
 
             @Override
-            public void onStartFailed(String packageName, String reason) {
-                am.startFailed(packageName, reason);
+            public void onStartFailed(ProcessKey key, String reason) {
+                am.startFailed(key, reason);
             }
 
             @Override
-            public void onWindowOpened(String packageName, int pid, String activity) {
-                atm.inOrder(() -> am.windowOpened(packageName, pid, activity));
+            public void onWindowOpened(ProcessRun run, String activity) {
+                atm.inOrder(() -> am.windowOpened(run, activity));
             }
 
             @Override
@@ -286,7 +286,7 @@ public final class SystemServer {
         JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
                 new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "jobs.bin")));
-        jobs.setProcessStarter(pkg -> am.startProcess(pkg, "job",
+        jobs.setProcessStarter(pkg -> am.startProcess(packages.mainProcess(pkg), "job",
                 Broadcasts.START_TIMEOUT_MS) != null);
         control.addPackageListener(jobs::forgetPackage);
         s.put(JobSchedulerService.NAME, jobs);

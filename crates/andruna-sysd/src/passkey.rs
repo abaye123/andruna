@@ -890,6 +890,7 @@ mod tests {
         let caller = Caller {
             uid: 10001,
             package: "com.example.bank".into(),
+            pid: 0,
         };
         let error = |r: Reply| match r {
             Reply::Passkey { error, .. } => error,

@@ -298,10 +298,15 @@ final class BroadcastQueues<P> {
         drop(q, d -> d.target().owner() == process, End.DIED);
     }
 
-    /** Nothing is left for the process {@code name}: its package was cleared or removed. */
-    synchronized void forget(String name) {
-        Queue<P> q = mQueues.get(name);
-        if (q != null) {
+    /**
+     * Nothing is left for the processes {@code names} says: their package was
+     * cleared or removed.
+     */
+    synchronized void forget(java.util.function.Predicate<String> names) {
+        for (Queue<P> q : new ArrayList<>(mQueues.values())) {
+            if (!names.test(q.name)) {
+                continue;
+            }
             if (q.active != null) {
                 end(q.active, End.DIED);
             }

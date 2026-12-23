@@ -160,7 +160,7 @@ impl Installs {
                     id,
                     cancel,
                 };
-                let running = |p: &str| work.supervisor.host_pid(p).is_some();
+                let running = |p: &str| work.supervisor.is_running(p);
                 let resp =
                     crate::pkg::install_observed(&work.store, &work.paths, &running, &observer);
                 // Before the client hears of it: it may start the app.

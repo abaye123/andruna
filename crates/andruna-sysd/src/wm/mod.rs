@@ -306,8 +306,9 @@ pub struct TaskInfo {
     pub native: Option<isize>,
 }
 
-/// Called with each [`TaskChange`] of a package's task window.
-pub type TaskHandler = Box<dyn Fn(&str, TaskChange) + Send + Sync>;
+/// Called with each [`TaskChange`] of a package's task window, and the
+/// window's process once it has one.
+pub type TaskHandler = Box<dyn Fn(&str, Option<u32>, TaskChange) + Send + Sync>;
 
 #[derive(Debug)]
 struct Task {
@@ -722,14 +723,14 @@ impl WindowManager {
         *self.on_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(h));
     }
 
-    fn task_changed(&self, package: &str, change: TaskChange) {
+    fn task_changed(&self, package: &str, pid: Option<u32>, change: TaskChange) {
         let h = self
             .on_task
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(h) = h {
-            h(package, change);
+            h(package, pid, change);
         }
     }
 
@@ -1390,6 +1391,16 @@ impl WindowManager {
             .collect()
     }
 
+    /// The task window of the package's process `pid`, or the one that is
+    /// open for a process still starting: it can be that one.
+    pub fn window_of_process(&self, package: &str, pid: u32) -> Option<WindowId> {
+        self.state()
+            .tasks
+            .iter()
+            .find(|(_, t)| t.package == package && t.pid.is_none_or(|p| p == pid))
+            .map(|(w, _)| *w)
+    }
+
     /// Brings the package's window forward: `None` when it has none.
     pub fn focus_package(&self, package: &str) -> Option<bool> {
         let w = self.window_of(package)?;
@@ -1654,7 +1665,11 @@ impl WindowManager {
                 }
                 // The task's configuration first: the window service's
                 // IWindow.resized for the new frame carries it (ADR 0088).
-                self.task_changed(&package, TaskChange::Configuration { layout, changes });
+                self.task_changed(
+                    &package,
+                    owner,
+                    TaskChange::Configuration { layout, changes },
+                );
                 if changes == 0 {
                     self.look_at_windows();
                 }
@@ -1682,13 +1697,13 @@ impl WindowManager {
                         .filter(|p| *p > 0)
                         .map_or(60.0, |p| (1e9 / p as f64) as f32),
                 };
-                let package = {
+                let (package, owner) = {
                     let mut g = self.state();
                     let Some(t) = g.tasks.get_mut(&window) else {
                         return;
                     };
                     t.display = Some(d);
-                    t.package.clone()
+                    (t.package.clone(), t.pid)
                 };
                 info!(
                     "task_display",
@@ -1698,7 +1713,7 @@ impl WindowManager {
                     dpi = d.dpi,
                     hz = format!("{:.2}", d.refresh_hz)
                 );
-                self.task_changed(&package, TaskChange::Display(d));
+                self.task_changed(&package, owner, TaskChange::Display(d));
             }
             Event::SurfacePresented {
                 window,
@@ -2239,7 +2254,7 @@ impl WindowManager {
                     if matches!(change, TaskChange::Configuration { changes: 0, .. }) {
                         self.look_at_windows();
                     }
-                    self.task_changed(&package, change);
+                    self.task_changed(&package, pid, change);
                 }
                 Effect::WindowLine { pid, layout } => self.notify(WindowNotice::Layout {
                     package,
@@ -2603,7 +2618,7 @@ mod tests {
         let changes = Arc::new(Mutex::new(Vec::new()));
         let notices = Arc::new(Mutex::new(Vec::new()));
         let c2 = changes.clone();
-        wm.set_task_handler(Box::new(move |p: &str, c| {
+        wm.set_task_handler(Box::new(move |p: &str, _, c| {
             // How Windows shows the window is told from another thread, at
             // any time (tests of its own: `window_state`).
             if !matches!(c, TaskChange::State(_)) {

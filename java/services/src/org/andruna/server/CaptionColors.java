@@ -20,7 +20,7 @@ import java.util.function.Consumer;
  * Plain Java, so it is tested on the host (CaptionColorsTest).
  */
 public final class CaptionColors {
-    /** How long a report waits for more of the same package. */
+    /** How long a report waits for more of the same process. */
     public static final long DELAY_MS = 50;
     /** No color: the Windows style. */
     public static final int NONE = -1;
@@ -59,31 +59,31 @@ public final class CaptionColors {
         return (argb >>> 24) == 0xFF;
     }
 
-    /** The reply line for a color. */
-    public static String line(String packageName, int color) {
-        return "caption " + packageName + " "
+    /** The reply line for a color; {@code run} are the process's words ({@link ProcessRun#words}). */
+    public static String line(String run, int color) {
+        return "caption " + run + " "
                 + (color == NONE ? "-" : String.format("%06X", color & 0xFFFFFF));
     }
 
-    /** Reports {@code packageName}'s color; sent within {@link #DELAY_MS}. */
-    public void report(String packageName, int color) {
+    /** Reports {@code run}'s color; sent within {@link #DELAY_MS}. */
+    public void report(String run, int color) {
         boolean schedule;
         synchronized (mPending) {
-            schedule = !mPending.containsKey(packageName);
-            mPending.put(packageName, color);
+            schedule = !mPending.containsKey(run);
+            mPending.put(run, color);
         }
         if (schedule) {
-            mTimer.schedule(() -> flush(packageName), DELAY_MS, TimeUnit.MILLISECONDS);
+            mTimer.schedule(() -> flush(run), DELAY_MS, TimeUnit.MILLISECONDS);
         }
     }
 
-    private void flush(String packageName) {
+    private void flush(String run) {
         Integer color;
         synchronized (mPending) {
-            color = mPending.remove(packageName);
+            color = mPending.remove(run);
         }
         if (color != null) {
-            mSink.accept(line(packageName, color));
+            mSink.accept(line(run, color));
         }
     }
 }

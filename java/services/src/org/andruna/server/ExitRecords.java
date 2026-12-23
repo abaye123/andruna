@@ -265,13 +265,12 @@ public final class ExitRecords {
     }
 
     /**
-     * sysd's {@code process-exit}: the process {@code seq} of
-     * {@code packageName} ended with {@code code} for {@code cause}.
+     * sysd's {@code process-exit}: the process {@code run} of the
+     * launch {@code seq} ended with {@code code} for {@code cause}.
      * {@code uid} is the package's, for a process that never attached.
      */
-    public void exited(String packageName, int pid, long seq, int code, String cause, String text,
-            int uid) {
-        int importance = mImportance.applyAsInt(pid);
+    public void exited(ProcessRun run, long seq, int code, String cause, String text, int uid) {
+        int importance = mImportance.applyAsInt(run.pid);
         synchronized (this) {
             Cause c = new Cause(code, cause, text == null || text.isEmpty() ? null : text);
             Done done = mDone.get(seq);
@@ -287,7 +286,7 @@ public final class ExitRecords {
             Proc p = mProcs.get(seq);
             if (p == null) {
                 // It ended before it attached: no binder will die.
-                p = new Proc(seq, packageName, packageName, pid, uid);
+                p = new Proc(seq, run.key.packageName, run.key.processName, run.pid, uid);
                 p.dead = true;
                 p.importance = IMPORTANCE_GONE;
             }

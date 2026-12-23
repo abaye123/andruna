@@ -81,7 +81,11 @@ public final class WindowSession extends UnsupportedIWindowSession
 
     /** What the session knows of each added window (by its IWindow). */
     private static final class State {
+        /** The process that added it; null for the system server's own. */
+        final ProcessRun run;
         final String packageName;
+        /** Whose window it is: a oneway call has a uid but no process id. */
+        final int uid;
         /** The app's window (ViewRootImpl's W). */
         IWindow window;
         /** The window type (WindowManager.LayoutParams.type). */
@@ -125,15 +129,17 @@ public final class WindowSession extends UnsupportedIWindowSession
         int controlWidth;
         int controlHeight;
 
-        State(String packageName) {
-            this.packageName = packageName;
+        State(ProcessRun run, int uid) {
+            this.run = run;
+            this.uid = uid;
+            this.packageName = run != null ? run.key.packageName : null;
         }
     }
 
     /** Every session's windows (one session per app process), by IWindow. */
     private static final Map<IBinder, State> mStates = new HashMap<>();
 
-    /** Which packages have a FLAG_SECURE window, for sysd (ADR 0261). */
+    /** Which processes have a FLAG_SECURE window, for sysd (ADR 0261). */
     private static final SecureWindows sSecure = new SecureWindows(Control::reply);
 
     WindowSession(Control.DisplaySpec display, Control control, TaskWindows windows,
@@ -154,10 +160,14 @@ public final class WindowSession extends UnsupportedIWindowSession
         return super.onTransact(code, data, reply, flags);
     }
 
-    /** The calling app's package (one package per uid here). */
-    private String callingPackage() {
-        List<Control.Pkg> pkgs = mControl.packagesForUid(Binder.getCallingUid());
-        return pkgs.isEmpty() ? null : pkgs.get(0).name;
+    /** The calling app process, or null for the system server itself. */
+    private ProcessRun callingRun() {
+        return mControl.runs().of(Binder.getCallingPid());
+    }
+
+    /** {@code run} ended: nothing is kept for it. */
+    static void processEnded(ProcessRun run) {
+        sSecure.ended(run.words());
     }
 
     /**
@@ -173,15 +183,15 @@ public final class WindowSession extends UnsupportedIWindowSession
     }
 
     /**
-     * The shown windows of {@code packageName}, top first, relative to its
-     * task window, for a drag over them.
+     * The shown windows of the process {@code key}, top first, relative to
+     * its task window, for a drag over them.
      */
-    static List<DragTargets.Window<IBinder>> dropWindows(String packageName) {
-        TaskWindows.Window task = TaskWindows.INSTANCE.get(packageName);
+    static List<DragTargets.Window<IBinder>> dropWindows(ProcessKey key) {
+        TaskWindows.Window task = TaskWindows.INSTANCE.current(key);
         List<State> shown = new java.util.ArrayList<>();
         synchronized (mStates) {
             for (State s : mStates.values()) {
-                if (task != null && packageName.equals(s.packageName) && s.window != null
+                if (task != null && task.run.equals(s.run) && s.window != null
                         && s.surface >= 0 && s.frame != null) {
                     shown.add(s);
                 }
@@ -205,7 +215,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         synchronized (mStates) {
             s = window != null ? mStates.get(window.asBinder()) : null;
         }
-        if (s == null || s.packageName == null || !s.packageName.equals(callingPackage())) {
+        if (s == null || s.run == null || s.uid != Binder.getCallingUid()) {
             throw new IllegalArgumentException("not a window of the caller");
         }
         return s.packageName;
@@ -234,14 +244,14 @@ public final class WindowSession extends UnsupportedIWindowSession
 
     /** The window's attributes came: whether it is secure (null attributes: unchanged). */
     private static void secureFlag(State s, IBinder token, WindowManager.LayoutParams attrs) {
-        if (attrs != null) {
-            sSecure.set(s.packageName, token,
+        if (attrs != null && s.run != null) {
+            sSecure.set(s.run.words(), token,
                     (attrs.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
         }
     }
 
     private TaskWindows.Window taskWindow(State s) {
-        return s == null || s.packageName == null ? null : mWindows.get(s.packageName);
+        return s == null ? null : mWindows.get(s.run);
     }
 
     /**
@@ -375,8 +385,8 @@ public final class WindowSession extends UnsupportedIWindowSession
             // launches them, with the app's own locales; headless: the
             // display's.
             String pkg = w != null ? w.packageName : null;
-            Control.DisplaySpec d = pkg != null ? mControl.displayFor(pkg) : mDisplay;
-            TaskConfig task = pkg != null ? mControl.taskConfig(pkg) : null;
+            Control.DisplaySpec d = w != null ? mControl.displayFor(w.run.key) : mDisplay;
+            TaskConfig task = w != null ? mControl.taskConfig(w.run.key) : null;
             r.mergedConfiguration.setConfiguration(
                     LocaleManagerService.globalConfiguration(d, pkg),
                     LocaleManagerService.overrideConfiguration(task, pkg));
@@ -395,7 +405,7 @@ public final class WindowSession extends UnsupportedIWindowSession
     public int addToDisplayAsUser(IWindow window, WindowManager.LayoutParams attrs,
             int viewVisibility, int layerStackId, int userId, int requestedVisibleTypes,
             InputChannel outInputChannel, WindowRelayoutResult result) {
-        State s = new State(callingPackage());
+        State s = new State(callingRun(), Binder.getCallingUid());
         s.window = window;
         s.type = attrs != null ? attrs.type : 0;
         s.title = attrs != null ? attrs.getTitle() : null;
@@ -417,7 +427,7 @@ public final class WindowSession extends UnsupportedIWindowSession
             inputChannel(s, w, attrs, outInputChannel);
         }
         fill(result, w);
-        Slog.i(TAG, "window added: " + s.title + " (" + s.packageName + ", "
+        Slog.i(TAG, "window added: " + s.title + " (" + s.run + ", "
                 + (w != null ? "task window " + w : "headless") + ")");
         // The app's activity is shown (its task window is open), as the
         // window manager reports for a visible app token.
@@ -443,11 +453,11 @@ public final class WindowSession extends UnsupportedIWindowSession
         String name = s.title != null ? String.valueOf(s.title) : "window";
         boolean main = attrs == null
                 || attrs.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
-        String pkg = w != null ? w.packageName : s.packageName;
-        boolean ask = pkg != null
+        ProcessRun run = s.run;
+        boolean ask = run != null
                 && (w != null || Binder.getCallingPid() != android.os.Process.myPid());
         if (ask && !main) {
-            long[] channel = mWindows.requestChildInput(pkg, INPUT_CHANNEL_WAIT_MS);
+            long[] channel = mWindows.requestChildInput(run, INPUT_CHANNEL_WAIT_MS);
             if (channel != null) {
                 try {
                     InputChannel ch = InputChannels.fromHandle(name, channel[1], null);
@@ -460,11 +470,11 @@ public final class WindowSession extends UnsupportedIWindowSession
                     return;
                 } catch (Throwable e) {
                     Slog.w(TAG, "cannot make an InputChannel of sysd's pipe", e);
-                    mWindows.removeChildInput(pkg, channel[0]);
+                    mWindows.removeChildInput(run, channel[0]);
                 }
             }
         } else if (ask) {
-            long handle = mWindows.requestInputChannel(pkg, INPUT_CHANNEL_WAIT_MS);
+            long handle = mWindows.requestInputChannel(run, INPUT_CHANNEL_WAIT_MS);
             if (handle > 0) {
                 try {
                     InputChannel ch = InputChannels.fromHandle(name, handle, null);
@@ -504,13 +514,15 @@ public final class WindowSession extends UnsupportedIWindowSession
             s = mStates.remove(clientToken);
         }
         if (s != null && s.child >= 0) {
-            mWindows.removeSurface(s.packageName, s.child);
+            mWindows.removeSurface(s.run, s.child);
         }
         if (s != null && s.input >= 0) {
-            mWindows.removeChildInput(s.packageName, s.input);
+            mWindows.removeChildInput(s.run, s.input);
         }
         if (s != null) {
-            sSecure.remove(s.packageName, clientToken);
+            if (s.run != null) {
+                sSecure.remove(s.run.words(), clientToken);
+            }
             releaseControl(s);
         }
         mWindows.releaseSurface(clientToken);
@@ -582,7 +594,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         // activity's window and must not take its surface.
         boolean base = s != null && s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
         if (w != null && s != null && (s.child >= 0 || (viewVisibility == View.VISIBLE
-                && (!base || !mWindows.claimSurface(w.packageName, window.asBinder(), this))))) {
+                && (!base || !mWindows.claimSurface(w.run, window.asBinder(), this))))) {
             return relayoutChild(s, w, attrs, requestedWidth, requestedHeight, viewVisibility,
                     outRelayoutResult, outSurface);
         }
@@ -631,7 +643,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         if (viewVisibility != View.VISIBLE || outSurface == null || attrs == null) {
             if (s.child >= 0) {
-                mWindows.removeSurface(s.packageName, s.child);
+                mWindows.removeSurface(s.run, s.child);
                 s.child = -1;
                 s.childFrame = null;
             }
@@ -639,7 +651,7 @@ public final class WindowSession extends UnsupportedIWindowSession
             // windows that are not visible, until it is shown and placed
             // again. A hidden dialog otherwise kept every touch.
             if (s.input >= 0 && s.inputFrame != null) {
-                mWindows.hideChildInput(s.packageName, s.input);
+                mWindows.hideChildInput(s.run, s.input);
                 s.inputFrame = null;
                 s.inputFlags = 0;
             }
@@ -697,8 +709,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         rel.offset(-w.left, -w.top);
         int res = 0;
         if (s.child < 0) {
-            s.z = mWindows.nextZ(s.packageName);
-            s.child = mWindows.requestSurface(s.packageName, s.z,
+            s.z = mWindows.nextZ(s.run);
+            s.child = mWindows.requestSurface(s.run, s.z,
                     android.graphics.PixelFormat.formatHasAlpha(attrs.format), rel,
                     SURFACE_WAIT_MS);
             if (s.child < 0) {
@@ -708,7 +720,7 @@ public final class WindowSession extends UnsupportedIWindowSession
             s.childFrame = rel;
             s.dim = -1;
         } else if (!rel.equals(s.childFrame)) {
-            mWindows.layoutSurface(s.packageName, s.child, rel);
+            mWindows.layoutSurface(s.run, s.child, rel);
             s.childFrame = rel;
         }
         // FLAG_DIM_BEHIND: the window manager's dim layer below the window,
@@ -716,7 +728,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         // backgroundDimAmount).
         int dim = dimPerMille(attrs);
         if (dim != s.dim) {
-            mWindows.dimSurface(s.packageName, s.child, dim);
+            mWindows.dimSurface(s.run, s.child, dim);
             s.dim = dim;
         }
         SurfaceControl sc = controlFor(s, s.child, attrs.format, surface.width(),
@@ -727,7 +739,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         boolean takesInput = (attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0
                 || (attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
         if (s.input >= 0 && !takesInput && s.inputFrame != null) {
-            mWindows.hideChildInput(s.packageName, s.input);
+            mWindows.hideChildInput(s.run, s.input);
             s.inputFrame = null;
             s.inputFlags = 0;
         }
@@ -746,7 +758,7 @@ public final class WindowSession extends UnsupportedIWindowSession
                 flags |= TaskWindows.CHILD_WATCH_OUTSIDE;
             }
             if (!inputFrame.equals(s.inputFrame) || flags != s.inputFlags) {
-                mWindows.bindChildInput(s.packageName, s.input, s.child, inputFrame, flags);
+                mWindows.bindChildInput(s.run, s.input, s.child, inputFrame, flags);
                 s.inputFrame = inputFrame;
                 s.inputFlags = flags;
             }
@@ -806,7 +818,7 @@ public final class WindowSession extends UnsupportedIWindowSession
                     false /* syncWithBuffers */, false /* dragResizing */);
             Slog.i(TAG, "resized " + w);
         } catch (RemoteException e) {
-            Slog.w(TAG, "resize not delivered to " + w.packageName, e);
+            Slog.w(TAG, "resize not delivered to " + w.run, e);
         }
         relayoutChildren(w);
     }
@@ -823,7 +835,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         java.util.List<State> children = new java.util.ArrayList<>();
         synchronized (mStates) {
             for (State s : mStates.values()) {
-                if (w.packageName.equals(s.packageName) && s.child >= 0 && s.attrs != null
+                if (w.run.equals(s.run) && s.child >= 0 && s.attrs != null
                         && s.window != null) {
                     children.add(s);
                 }
@@ -866,7 +878,9 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         if (s != null && s.surface >= 0 && !s.drawnReported) {
             s.drawnReported = true;
-            Control.reply("drawn " + s.packageName);
+            if (s.run != null) {
+                Control.reply("drawn " + s.run.words());
+            }
         }
     }
 

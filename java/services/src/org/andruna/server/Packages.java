@@ -282,6 +282,31 @@ public final class Packages {
         mParsed.remove(name);
         mAbis.remove(name);
         mUnsigned.remove(name);
+        mMainProcesses.remove(name);
+    }
+
+    private final Map<String, ProcessKey> mMainProcesses =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The package's main process (ADR 0262): the name its manifest gives the
+     * application, by default the package's.
+     */
+    public ProcessKey mainProcess(String name) {
+        ProcessKey known = mMainProcesses.get(name);
+        if (known != null) {
+            return known;
+        }
+        synchronized (this) {
+            // Together: an update forgets what was read before it.
+            ApplicationInfo ai = applicationInfo(name, 0);
+            if (ai == null || ai.processName == null) {
+                return new ProcessKey(name, name);
+            }
+            ProcessKey key = new ProcessKey(name, ai.processName);
+            mMainProcesses.put(name, key);
+            return key;
+        }
     }
 
     /** Waits until every installed package is known; before, {@link #uid} has some missing. */

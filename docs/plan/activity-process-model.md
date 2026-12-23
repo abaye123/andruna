@@ -426,8 +426,9 @@ Android's: the process ends first, then the broadcast goes out.
 
 The system server decides, sysd executes and reports. Both ends of the
 control channel ship together, so a line is added without a transition
-period; `CONTROL_VERSION` becomes 3 with the first incompatible change
-(stage 8). New lines are documented in fw's module comment and in Control.
+period. The table is as planned: since version 3 of the protocol a line about
+a process carries `<package> <process> <pid>` instead of the package
+([ADR 0262](../decisions/0262-several-processes-per-app.md)). New lines are documented in fw's module comment and in Control.
 `<task>` is 1 until stage 9 gives a package more than one window.
 
 | Line | Direction | Meaning | Stage |

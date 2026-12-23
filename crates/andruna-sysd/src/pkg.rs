@@ -164,7 +164,7 @@ pub fn install(ctx: &Context, raw: &[String]) -> Response {
         Ok(p) => p,
         Err(r) => return *r,
     };
-    let running = |p: &str| ctx.supervisor.host_pid(p).is_some();
+    let running = |p: &str| ctx.supervisor.is_running(p);
     let resp = install_observed(&ctx.store, &paths, &running, &NoObserver);
     if let Response::Installed(o) = &resp {
         ctx.supervisor.package_installed(&o.package);
@@ -430,11 +430,13 @@ pub(crate) fn stop_and_wait_on(
     what: &str,
     cause: StopCause,
 ) -> Option<Response> {
-    // Not running: nothing to stop.
-    supervisor.host_pid(package)?;
+    if !supervisor.is_running(package) {
+        // Nothing to stop.
+        return None;
+    }
     let _ = supervisor.stop_for(package, cause);
     let until = Instant::now() + STOP_WAIT;
-    while supervisor.host_pid(package).is_some() {
+    while supervisor.is_running(package) {
         if Instant::now() > until {
             return Some(Response::error(
                 ErrorCode::Busy,

@@ -23,7 +23,7 @@ final class Providers {
 
     /** Starts the process of a package; false when it did not come in time. */
     interface Starter {
-        boolean start(String packageName, long timeoutMs);
+        boolean start(ProcessKey process, long timeoutMs);
     }
 
     /** A provider and the process that published it. */
@@ -121,7 +121,7 @@ final class Providers {
             return null;
         }
         long end = System.currentTimeMillis() + PUBLISH_TIMEOUT_MS;
-        if (!mStarter.start(pi.packageName, PUBLISH_TIMEOUT_MS)) {
+        if (!mStarter.start(new ProcessKey(pi.packageName, pi.processName), PUBLISH_TIMEOUT_MS)) {
             return null;
         }
         synchronized (mPublished) {
