@@ -8,8 +8,9 @@
 // - cameras: the back and front cameras the host lists (a PC camera is
 //   both, per the compatibility policy); external cameras are left out, as
 //   the legacy API does. Orientation 0: Windows delivers upright frames.
-// - parameters: the sizes and frame rates Media Foundation reports; fixed
-//   focus, no flash, no zoom, no exposure compensation, no face detection;
+// - parameters: the sizes and frame rates Media Foundation reports; the
+//   focus modes auto and continuous for a camera whose lens Windows can
+//   move (ADR 0253), else fixed; no focus areas, no flash, no zoom, no exposure compensation, no face detection;
 //   the focal length and view angles are typical webcam values (Windows
 //   does not report the optics).
 // - preview: frames drawn into the preview Surface or SurfaceTexture
@@ -20,8 +21,10 @@
 //   the host; the preview stops, as on Android. The host is told it is a
 //   picture (andruna_camera_picture): with an image in place of the
 //   camera, each picture after the first asks for a new image.
-// - autoFocus: answered at once with success (a fixed-focus camera, as
-//   the class documents).
+// - autoFocus: the lens focuses and stays there, and the callback says
+//   whether it came to rest; with fixed focus, success with the next frame
+//   (as the class documents). A picture of another size than the preview's
+//   opens the camera anew, so it focuses before it is taken.
 
 #include <errno.h>
 #include <jni.h>
@@ -32,6 +35,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -139,7 +143,37 @@ struct Context {
     std::atomic<bool> running{false};
     std::atomic<bool> previewing{false};
     bool released = false;
+    // autoFocus: the request's number, whether its callback is due, and
+    // since when. The preview thread sends the callback.
+    uint32_t focusNumber = 0;
+    bool focusWaits = false;
+    bool focusFixed = false;
+    std::chrono::steady_clock::time_point focusSince;
 };
+
+// Asks the open camera to focus (the lock is held); returns the request's
+// number, or 0 for fixed focus.
+uint32_t focusLocked(Context* c, uint32_t op) {
+    if (c->camera->info.autofocus == 0 || andruna_camera_focus == nullptr || c->handle == 0) {
+        return 0;
+    }
+    c->focusNumber = c->focusNumber % 255 + 1;
+    return andruna_camera_focus(c->handle, op, c->focusNumber) == 0 ? c->focusNumber : 0;
+}
+
+// How the request `number` stands in a frame: 1 in focus, 0 not in focus,
+// -1 not known yet.
+int focusOutcome(const struct andruna_camera_frame& info, uint32_t number) {
+    if (info.focus >> 8 != number) return -1;
+    switch (info.focus & 0xff) {
+        case ANDRUNA_FOCUS_FOCUSED: return 1;
+        case ANDRUNA_FOCUS_NOT_FOCUSED: return 0;
+        default: return -1;
+    }
+}
+
+// The longest a scan may take, longer than the host's own limit.
+constexpr auto kFocusLimit = std::chrono::seconds(5);
 
 Context* context(JNIEnv* env, jobject thiz) {
     return reinterpret_cast<Context*>(env->GetLongField(thiz, gFields.context));
@@ -204,8 +238,9 @@ Params defaults(const Camera& cam) {
     p["jpeg-thumbnail-height"] = "0";
     p["jpeg-thumbnail-size-values"] = "0x0";
     p["jpeg-thumbnail-quality"] = "90";
-    p["focus-mode"] = "fixed";
-    p["focus-mode-values"] = "fixed";
+    const bool focuses = cam.info.autofocus != 0;
+    p["focus-mode"] = focuses ? "auto" : "fixed";
+    p["focus-mode-values"] = focuses ? "auto,continuous-picture,continuous-video" : "fixed";
     p["focus-distances"] = "Infinity,Infinity,Infinity";
     p["whitebalance"] = "auto";
     p["whitebalance-values"] = "auto";
@@ -325,6 +360,22 @@ void previewLoop(Context* c) {
         frame.resize(static_cast<size_t>(w) * h * 3 / 2);
         struct andruna_camera_frame info = {};
         int64_t n = andruna_camera_frame(handle, frame.data(), frame.size(), 200000000LL, &info);
+        int focused = -1;
+        {
+            std::lock_guard<std::mutex> g(c->lock);
+            if (c->focusWaits) {
+                if (c->focusFixed) {
+                    focused = 1;
+                } else if (n >= 0) {
+                    focused = focusOutcome(info, c->focusNumber);
+                }
+                if (focused < 0 && std::chrono::steady_clock::now() - c->focusSince > kFocusLimit) {
+                    focused = 0;
+                }
+                if (focused >= 0) c->focusWaits = false;
+            }
+        }
+        if (focused >= 0) post(c, MSG_FOCUS, focused, 0, nullptr);
         if (n == -ETIMEDOUT) continue;
         if (n < 0) {
             if (n == -ENODEV && c->running.load()) {
@@ -390,6 +441,11 @@ void stopPreview(Context* c) {
     if (c->thread.joinable()) c->thread.join();
     if (c->drawThread.joinable()) c->drawThread.join();
     if (c->handle != 0) andruna_camera_stop(c->handle);
+    // Without a preview nobody answers an autoFocus any more.
+    {
+        std::lock_guard<std::mutex> g(c->lock);
+        c->focusWaits = false;
+    }
     c->previewing.store(false);
 }
 
@@ -555,18 +611,33 @@ void addCallbackBuffer(JNIEnv* env, jobject thiz, jbyteArray buffer, jint msgTyp
 void autoFocus(JNIEnv* env, jobject thiz) {
     Context* c = live(env, thiz);
     if (c == nullptr) return;
-    // Fixed focus: the "fake" callback the class documents, from another
-    // thread as the camera service sends it.
-    std::thread([c] { post(c, MSG_FOCUS, 1, 0, nullptr); }).detach();
+    if (!c->previewing.load()) {
+        // As the camera service answers without a preview.
+        jniThrowRuntimeException(env, "autoFocus failed");
+        return;
+    }
+    // Fixed focus (also an image in place of the camera): the "fake"
+    // callback the class documents, with the next frame.
+    std::lock_guard<std::mutex> g(c->lock);
+    c->focusFixed = focusLocked(c, ANDRUNA_FOCUS_SCAN) == 0;
+    c->focusSince = std::chrono::steady_clock::now();
+    c->focusWaits = true;
 }
 
-void cancelAutoFocus(JNIEnv*, jobject) {}
+void cancelAutoFocus(JNIEnv* env, jobject thiz) {
+    Context* c = context(env, thiz);
+    if (c == nullptr) return;
+    std::lock_guard<std::mutex> g(c->lock);
+    c->focusWaits = false;
+    if (c->focusNumber != 0) focusLocked(c, ANDRUNA_FOCUS_RUN);
+}
 
 void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
     Context* c = live(env, thiz);
     if (c == nullptr) return;
     stopPreview(c);
     int w = 0, h = 0, quality = 90, rotation = 0;
+    uint32_t focus = 0;
     {
         std::lock_guard<std::mutex> g(c->lock);
         if (!parseSize(c->params["picture-size"], &w, &h)) {
@@ -577,6 +648,8 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
         if (auto r = c->params.find("rotation"); r != c->params.end()) {
             rotation = atoi(r->second.c_str());
         }
+        c->focusWaits = false;
+        const uint64_t before = c->handle;
         int r = openAt(c, w, h);
         // A fresh picture: with an image in place of the camera, the host
         // asks for the image again after the first picture (ADR 0175).
@@ -586,8 +659,10 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
             jniThrowRuntimeException(env, "takePicture failed");
             return;
         }
+        // Another size opened the camera anew, and its lens is free again.
+        if (c->handle != before) focus = focusLocked(c, ANDRUNA_FOCUS_SCAN);
     }
-    std::thread([c, msgType, quality, rotation] {
+    std::thread([c, msgType, quality, rotation, focus] {
         JNIEnv* env = threadEnv();
         std::vector<uint8_t> frame(static_cast<size_t>(c->open.width) * c->open.height * 3 / 2);
         struct andruna_camera_frame info = {};
@@ -596,7 +671,10 @@ void takePicture(JNIEnv* env, jobject thiz, jint msgType) {
         // come quickly, so a slow camera still takes the picture.
         int64_t n = andruna_camera_frame(c->handle, frame.data(), frame.size(), 20000000000LL,
                                          &info);
-        for (int i = 0; n >= 0 && i < 3; i++) {
+        const auto since = std::chrono::steady_clock::now();
+        for (int i = 0; n >= 0 && (i < 3 || (focus != 0 && focusOutcome(info, focus) < 0 &&
+                                             std::chrono::steady_clock::now() - since < kFocusLimit));
+             i++) {
             struct andruna_camera_frame next = {};
             if (andruna_camera_frame(c->handle, frame.data(), frame.size(), 500000000LL, &next) <
                 0) {
@@ -653,11 +731,24 @@ void setParameters(JNIEnv* env, jobject thiz, jstring params) {
     if (p.count("preview-size") && !(parseSize(p["preview-size"], &w, &h) && hasSize(*c->camera, w, h))) ok = false;
     if (p.count("picture-size") && !(parseSize(p["picture-size"], &w, &h) && hasSize(*c->camera, w, h))) ok = false;
     if (p.count("preview-format") && p["preview-format"] != "yuv420sp" && p["preview-format"] != "yuv420p") ok = false;
-    if (p.count("focus-mode") && p["focus-mode"] != "fixed") ok = false;
+    const std::string focusMode = p.count("focus-mode") ? p["focus-mode"] : c->params["focus-mode"];
+    if (c->camera->info.autofocus != 0) {
+        if (focusMode != "auto" && focusMode != "continuous-picture" &&
+            focusMode != "continuous-video") {
+            ok = false;
+        }
+    } else if (focusMode != "fixed") {
+        ok = false;
+    }
     if (p.count("flash-mode") && !p["flash-mode"].empty() && p["flash-mode"] != "off") ok = false;
     if (!ok) {
         jniThrowRuntimeException(env, "setParameters failed");
         return;
+    }
+    // A continuous mode frees a lens autoFocus held.
+    if (focusMode != c->params["focus-mode"] && focusMode != "auto" && c->focusNumber != 0) {
+        c->focusWaits = false;
+        focusLocked(c, ANDRUNA_FOCUS_RUN);
     }
     // The supported-value lists stay ours; the settings are the app's.
     for (auto& [k, v] : p) {

@@ -16,9 +16,13 @@
 //! | `OPEN` 2 | control | `device, width, height, max_fps` (u32 each) |
 //! | `START` 3, `STOP` 4, `CLOSE` 5 | control | none |
 //! | `PICTURE` 6 | control | none: the stream's next start takes a picture ([`RemoteCamera::picture`]) |
+//! | `FOCUS` 7 | control | `op: u32` ([`Op`]), `number: u32` (1 to 255): focuses ([`RemoteCamera::focus`]) |
 //! | `REPLY` 0x81 | control | `status: i32`, then for `LIST` the devices ([`encode_list`]), for `OPEN` `width, height, fps` |
 //! | `FRAME` 0x82 | data | `sequence, total, offset, width, height` (u32 each), `time_ns: i64`, then bytes `offset..` of the frame |
 //! | `GONE` 0x83 | data | none: the device went away |
+//!
+//! A `FRAME`'s `reserved` is how the last focus request stands
+//! ([`crate::camera_focus::state_word`]).
 //!
 //! A frame larger than one message ([`CHUNK`]) comes in pieces of the same
 //! sequence; the app keeps the newest complete frame of each stream.
@@ -42,6 +46,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::camera::{Device, Mode, Panel};
+use crate::camera_focus::{Op, Requests};
 use crate::errno;
 
 const LIST: u16 = 1;
@@ -50,6 +55,7 @@ const START: u16 = 3;
 const STOP: u16 = 4;
 const CLOSE: u16 = 5;
 const PICTURE: u16 = 6;
+const FOCUS: u16 = 7;
 const REPLY: u16 = 0x81;
 const FRAME: u16 = 0x82;
 const GONE: u16 = 0x83;
@@ -98,13 +104,19 @@ fn send(w: &Mutex<File>, m: &[u8]) -> std::io::Result<()> {
 }
 
 /// The device list as `REPLY` carries it: `count`, then per device
-/// `panel, name_len`, the UTF-8 name, `mode_count`, and per mode `width,
+/// `panel` (with [`AUTOFOCUS`] when it focuses by itself), `name_len`, the
+/// UTF-8 name, `mode_count`, and per mode `width,
 /// height, max_fps, min_fps`.
+const AUTOFOCUS: u32 = 0x100;
+
 pub fn encode_list(devices: &[Device]) -> Vec<u8> {
     let mut v = Vec::new();
     put(&mut v, devices.len() as u32);
     for d in devices {
-        put(&mut v, d.panel.code());
+        put(
+            &mut v,
+            d.panel.code() | if d.autofocus { AUTOFOCUS } else { 0 },
+        );
         let name = &d.name.as_bytes()[..d.name.len().min(255)];
         put(&mut v, name.len() as u32);
         v.extend_from_slice(name);
@@ -130,7 +142,9 @@ pub fn decode_list(b: &[u8]) -> Option<Vec<Device>> {
     let count = u(next(4)?) as usize;
     let mut out = Vec::new();
     for _ in 0..count.min(64) {
-        let panel = Panel::from_code(u(next(4)?));
+        let panel = u(next(4)?);
+        let autofocus = panel & AUTOFOCUS != 0;
+        let panel = Panel::from_code(panel & !AUTOFOCUS);
         let len = u(next(4)?) as usize;
         let name = String::from_utf8_lossy(next(len.min(255))?).into_owned();
         let modes_n = u(next(4)?) as usize;
@@ -149,6 +163,7 @@ pub fn decode_list(b: &[u8]) -> Option<Vec<Device>> {
             link: String::new(),
             panel,
             modes,
+            autofocus,
         });
     }
     Some(out)
@@ -263,6 +278,7 @@ struct Latest {
     height: u32,
     time_ns: i64,
     sequence: u64,
+    focus: u16,
     /// The sequence and bytes of a frame being assembled into `next`.
     assembling: Option<(u32, usize)>,
     /// The frame being assembled; swapped with `data` when complete, so a
@@ -375,6 +391,7 @@ impl Client {
                     };
                     let time_ns = i64::from_le_bytes(t.try_into().unwrap_or([0; 8]));
                     let bytes = &body[28..];
+                    let focus = u16::from_le_bytes([buf[2], buf[3]]);
                     let (total, offset) = (total as usize, offset as usize);
                     if offset + bytes.len() > total || total > 64 << 20 {
                         continue;
@@ -397,6 +414,7 @@ impl Client {
                                 l.width = w;
                                 l.height = h;
                                 l.time_ns = time_ns;
+                                l.focus = focus;
                                 l.sequence += 1;
                                 drop(st);
                                 s.cv.notify_all();
@@ -479,6 +497,7 @@ pub struct CameraInfo {
     pub device: u32,
     pub name: String,
     pub modes: Vec<Mode>,
+    pub autofocus: bool,
 }
 
 /// The cameras this process sees (none without the channels).
@@ -498,6 +517,7 @@ pub fn cameras() -> Vec<CameraInfo> {
                 device: l.device as u32,
                 name: d.name.clone(),
                 modes: d.modes.clone(),
+                autofocus: d.autofocus,
             })
         })
         .collect()
@@ -510,6 +530,8 @@ pub struct FrameInfo {
     pub height: u32,
     pub sequence: u64,
     pub time_ns: i64,
+    /// [`crate::camera_focus::state_word`].
+    pub focus: u16,
 }
 
 /// A camera sysd captures from for this process.
@@ -598,6 +620,15 @@ impl RemoteCamera {
         }
     }
 
+    /// Asks the camera to focus; the frames that follow carry `number` and
+    /// how it stands. 0 or a negative errno.
+    pub fn focus(&self, op: u32, number: u8) -> i32 {
+        let mut m = header(FOCUS, self.id);
+        put(&mut m, op);
+        put(&mut m, number.into());
+        self.client.request(&m).map_or_else(|e| e, |_| 0)
+    }
+
     pub fn start(&self) -> i32 {
         let stops = {
             let mut st = self.sh.lock();
@@ -652,6 +683,7 @@ impl RemoteCamera {
                     height: l.height,
                     sequence: l.sequence,
                     time_ns: l.time_ns,
+                    focus: l.focus,
                 });
             }
             if st.gone || st.refused {
@@ -716,6 +748,8 @@ struct Served {
     want: Mode,
     /// Whether the frames are an image's ([`Choice::Image`]).
     image: bool,
+    /// What the app asks of the lens, for the capture's thread.
+    focus: Arc<Requests>,
 }
 
 /// Opens device captures for [`serve`]; the production one is
@@ -737,6 +771,19 @@ pub trait Opener: Send + Sync {
         sink: crate::camera::Sink,
         ended: Box<dyn FnOnce() + Send>,
     ) -> Result<(Box<dyn Send>, Mode), i32>;
+    /// [`Opener::open`], for a device that focuses: the capture carries out
+    /// `focus`, and its frames say how a request stands.
+    fn open_focusing(
+        &self,
+        device: &Device,
+        want: Mode,
+        sink: crate::camera::Sink,
+        ended: Box<dyn FnOnce() + Send>,
+        focus: Arc<Requests>,
+    ) -> Result<(Box<dyn Send>, Mode), i32> {
+        let _ = focus;
+        self.open(device, want, sink, ended)
+    }
 }
 
 /// The PC's cameras through Media Foundation.
@@ -756,7 +803,17 @@ impl Opener for MediaFoundation {
         sink: crate::camera::Sink,
         ended: Box<dyn FnOnce() + Send>,
     ) -> Result<(Box<dyn Send>, Mode), i32> {
-        let c = crate::camera::Capture::open(&device.link, want, sink, ended)?;
+        self.open_focusing(device, want, sink, ended, Arc::default())
+    }
+    fn open_focusing(
+        &self,
+        device: &Device,
+        want: Mode,
+        sink: crate::camera::Sink,
+        ended: Box<dyn FnOnce() + Send>,
+        focus: Arc<Requests>,
+    ) -> Result<(Box<dyn Send>, Mode), i32> {
+        let c = crate::camera::Capture::open(&device.link, want, sink, ended, focus)?;
         let mode = c.mode;
         Ok((Box::new(c), mode))
     }
@@ -769,6 +826,7 @@ fn send_frame(w: &Mutex<File>, id: u32, seq: u32, f: &crate::camera::Frame<'_>) 
     while offset < total || (total == 0 && offset == 0) {
         let n = (total - offset).min(CHUNK);
         let mut m = header(FRAME, id);
+        m[2..4].copy_from_slice(&f.focus.to_le_bytes());
         for x in [seq, total as u32, offset as u32, f.width, f.height] {
             put(&mut m, x);
         }
@@ -1217,6 +1275,22 @@ pub fn serve_with(
                 }
                 None => errno::EINVAL,
             },
+            FOCUS => match (streams.get(&id), word(body, 0).and_then(Op::from_code)) {
+                (Some(s), Some(op)) => {
+                    // An image has no lens, nor has every camera.
+                    let lens = devices
+                        .as_ref()
+                        .and_then(|d| d.get(s.device))
+                        .is_some_and(|d| d.autofocus);
+                    if lens && !s.image {
+                        s.focus.ask(op, word(body, 1).unwrap_or(0) as u8);
+                        0
+                    } else {
+                        errno::EOPNOTSUPP
+                    }
+                }
+                _ => errno::EINVAL,
+            },
             STOP => match streams.get(&id) {
                 Some(s) => {
                     s.started.store(false, Ordering::SeqCst);
@@ -1367,6 +1441,7 @@ fn open_served<A: Fn() -> bool>(
         mode: promised(device, want),
         want,
         image: false,
+        focus: Arc::default(),
     };
     if waits {
         return Ok(s);
@@ -1459,13 +1534,14 @@ fn connect<A: Fn() -> bool>(
     match choice {
         Choice::Cancel => Err(errno::ECANCELED),
         Choice::Camera if device.panel == Panel::Image => Err(errno::ENODEV),
-        Choice::Camera => ctx.opener.open(
+        Choice::Camera => ctx.opener.open_focusing(
             device,
             s.want,
             sink,
             Box::new(move || {
                 let _ = send(&w3, &header(GONE, id));
             }),
+            s.focus.clone(),
         ),
         Choice::Image(img) => {
             // At most the rate the camera has at this size.
@@ -1639,6 +1715,7 @@ mod tests {
             link: "x".into(),
             panel: Panel::Front,
             modes: vec![mode(30, 15)],
+            autofocus: false,
         };
         let fps = |d: &Device, want| promised(d, mode(want, want)).max_fps;
         assert_eq!((fps(&pc, 60), fps(&pc, 30), fps(&pc, 10)), (30, 30, 15));
@@ -1661,10 +1738,12 @@ mod tests {
                 max_fps: 30,
                 min_fps: 15,
             }],
+            autofocus: true,
         }];
         let back = decode_list(&encode_list(&d)).unwrap();
         assert_eq!(back[0].name, d[0].name);
         assert_eq!(back[0].panel, Panel::Front);
+        assert!(back[0].autofocus);
         assert_eq!(back[0].modes, d[0].modes);
         assert!(back[0].link.is_empty());
         assert!(decode_list(&[1, 0]).is_none());

@@ -58,6 +58,7 @@ pub fn device() -> Device {
                 min_fps: FPS,
             })
             .collect(),
+        autofocus: false,
     }
 }
 
@@ -387,6 +388,7 @@ pub fn stream(img: &Image, want: Mode, mut sink: Sink) -> Result<(ImageStream, M
                     height: mode.height,
                     data: &frame,
                     time_ns: andruna_lx::time::monotonic_ns() as i64,
+                    focus: 0,
                 });
                 next += period;
                 let now = Instant::now();

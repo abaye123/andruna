@@ -137,14 +137,15 @@ jint cameraCount(JNIEnv*, jclass) {
     return static_cast<jint>(cameras().size());
 }
 
-// {id, facing, device} of camera `index`.
+// {id, facing, device, autofocus} of camera `index`.
 jintArray cameraInfo(JNIEnv* env, jclass, jint index) {
     const Camera* c = cameraAt(index);
     if (c == nullptr) return nullptr;
-    jint v[3] = {static_cast<jint>(c->info.id), static_cast<jint>(c->info.facing),
-                 static_cast<jint>(c->info.device)};
-    jintArray a = env->NewIntArray(3);
-    if (a != nullptr) env->SetIntArrayRegion(a, 0, 3, v);
+    const bool focuses = c->info.autofocus != 0 && andruna_camera_focus != nullptr;
+    jint v[4] = {static_cast<jint>(c->info.id), static_cast<jint>(c->info.facing),
+                 static_cast<jint>(c->info.device), focuses ? 1 : 0};
+    jintArray a = env->NewIntArray(4);
+    if (a != nullptr) env->SetIntArrayRegion(a, 0, 4, v);
     return a;
 }
 
@@ -196,6 +197,12 @@ jint stopCamera(JNIEnv*, jclass, jlong handle) {
     return andruna_camera_stop(static_cast<uint64_t>(handle));
 }
 
+jint focusCamera(JNIEnv*, jclass, jlong handle, jint op, jint number) {
+    if (andruna_camera_focus == nullptr) return -EOPNOTSUPP;
+    return andruna_camera_focus(static_cast<uint64_t>(handle), static_cast<uint32_t>(op),
+                                static_cast<uint32_t>(number));
+}
+
 jint closeCamera(JNIEnv*, jclass, jlong handle) {
     return andruna_camera_close(static_cast<uint64_t>(handle));
 }
@@ -208,6 +215,7 @@ struct Frame {
     int height = 0;
     int64_t timestamp = 0;
     uint64_t sequence = 0;
+    uint32_t focus = 0;
 };
 
 jlong newFrame(JNIEnv*, jclass) {
@@ -231,11 +239,16 @@ jint nextFrame(JNIEnv*, jclass, jlong handle, jlong frame, jint w, jint h, jlong
     f->height = static_cast<int>(info.height);
     f->timestamp = info.time_ns;
     f->sequence = info.sequence;
+    f->focus = info.focus;
     return 0;
 }
 
 jlong frameTimestamp(JNIEnv*, jclass, jlong frame) {
     return reinterpret_cast<Frame*>(frame)->timestamp;
+}
+
+jint frameFocus(JNIEnv*, jclass, jlong frame) {
+    return static_cast<jint>(reinterpret_cast<Frame*>(frame)->focus);
 }
 
 // The frame cropped to dw:dh around its centre and scaled (nearest) to
@@ -376,11 +389,13 @@ const JNINativeMethod kNative[] = {
         {"nativeOpen", "(IIII[J[I)I", reinterpret_cast<void*>(openCamera)},
         {"nativeStart", "(J)I", reinterpret_cast<void*>(startCamera)},
         {"nativeStop", "(J)I", reinterpret_cast<void*>(stopCamera)},
+        {"nativeFocus", "(JII)I", reinterpret_cast<void*>(focusCamera)},
         {"nativeClose", "(J)I", reinterpret_cast<void*>(closeCamera)},
         {"nativeNewFrame", "()J", reinterpret_cast<void*>(newFrame)},
         {"nativeFreeFrame", "(J)V", reinterpret_cast<void*>(freeFrame)},
         {"nativeNextFrame", "(JJIIJ)I", reinterpret_cast<void*>(nextFrame)},
         {"nativeFrameTimestamp", "(J)J", reinterpret_cast<void*>(frameTimestamp)},
+        {"nativeFrameFocus", "(J)I", reinterpret_cast<void*>(frameFocus)},
         {"nativeOpenOutput", "(Landroid/view/Surface;[I)J", reinterpret_cast<void*>(openOutput)},
         {"nativeReleaseOutput", "(J)V", reinterpret_cast<void*>(releaseOutput)},
         {"nativeDeliver", "(JJII)I", reinterpret_cast<void*>(deliver)},

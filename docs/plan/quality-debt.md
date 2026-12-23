@@ -718,6 +718,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   limits the rate, and set it up as DirectShow's path does.
   (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/jni/camera_common.cpp`,
   `crates/andruna-media/src/camera.rs`)
+- **Autofocus without areas or a distance** - (ADR 0253) an app cannot
+  choose where to focus or set the lens by hand, and a lens that stands
+  still counts as focused, sharp or not. A camera's autofocus feature is
+  known from the second start of the system server on. No real camera with
+  a focus motor was tried. Proper: Windows' extended camera controls
+  (`KSPROPERTY_CAMERACONTROL_EXTENDED_FOCUSMODE`, regions of interest),
+  which also report the focus state, and a test on such a camera.
+  (`crates/andruna-media/src/camera_focus.rs`, `camera.rs`,
+  `crates/andruna-sysd/src/features.rs`)
 - **An image in place of a camera: shortcuts** - (ADR 0175) sysd keeps the
   answer to "Use the camera / Choose an image" while a stream of that
   camera is open and for 5 s after the last one closed, because the
@@ -2098,10 +2107,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   told that it does not have it; only the app op of such a permission
   answers as on Android. Proper: Android's list of split permissions,
   answered with the group. (crates/andruna-pkg/src/permissions.rs)
-- **YuvImage has no native code** (ADR 0076) - `compressToJpeg`, which older
-  camera and barcode apps turn preview frames into pictures with, throws
-  `UnsatisfiedLinkError`. Proper: its JPEG encoder on libjpeg-turbo,
-  without libultrahdr. (aosp/modules/hwui.cmake)
+- **YuvImage makes no Ultra HDR picture** (ADR 0076) - `compressToJpegR`
+  answers false: libultrahdr is not built. Proper: build it into libhwui.
+  (aosp/modules/hwui.cmake, patches/frameworks/base/0003)
 - **A sensor connection's late reply leaks its handle** - `SENSOR_REPLY`
   that arrives after the caller gave up is not closed, because its bytes do
   not say which call they answer. Proper: a request id in the reply, as for

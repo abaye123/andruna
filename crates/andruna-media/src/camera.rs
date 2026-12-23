@@ -18,6 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
+use windows::Win32::Media::DirectShow::{
+    CameraControl_Flags_Auto, CameraControl_Flags_Manual, CameraControl_Focus, IAMCameraControl,
+};
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFActivate, IMFAttributes, IMFMediaSource, IMFMediaType, IMFSample,
     IMFSourceReader, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
@@ -32,6 +35,7 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::core::{GUID, HSTRING, Interface, PWSTR};
 
+use crate::camera_focus::{Focuser, Lens, Requests};
 use crate::errno;
 
 /// Where a camera sits, from the device's physical location (ACPI `_PLD`).
@@ -91,6 +95,8 @@ pub struct Device {
     pub panel: Panel,
     /// Largest first.
     pub modes: Vec<Mode>,
+    /// Whether it focuses by itself (ADR 0253).
+    pub autofocus: bool,
 }
 
 /// Runs `f` on a new multithreaded-apartment thread with Media Foundation
@@ -160,16 +166,19 @@ pub fn devices() -> Vec<Device> {
     try_devices().unwrap_or_default()
 }
 
-/// The video capture devices without their modes (no device is opened);
-/// none when the enumeration failed (tried again a few times first).
-pub fn panels() -> Vec<Panel> {
+/// The video capture devices without their modes and without whether they
+/// focus (no device is opened); none when the enumeration failed (tried
+/// again a few times first).
+pub fn present() -> Vec<Device> {
     with_retries(LIST_TRIES, LIST_RETRY_PAUSE, || {
         on_mf_thread("andruna-camera-list", || list(false))
     })
     .unwrap_or_default()
-    .iter()
-    .map(|d| d.panel)
-    .collect()
+}
+
+/// Where the video capture devices sit ([`present`]).
+pub fn panels() -> Vec<Panel> {
+    present().iter().map(|d| d.panel).collect()
 }
 
 fn vidcap_attributes(link: Option<&str>) -> windows::core::Result<IMFAttributes> {
@@ -239,8 +248,8 @@ fn list(with_modes: bool) -> Result<Vec<Device>, i32> {
         let name = string_of(&a, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME).unwrap_or_default();
         // SAFETY: the activation object creates the source; it is shut down
         // after its types are read.
-        let modes = if !with_modes {
-            vec![]
+        let (modes, autofocus) = if !with_modes {
+            (vec![], false)
         } else {
             // SAFETY: as above.
             unsafe { modes_of_activate(&a, &name) }
@@ -250,6 +259,7 @@ fn list(with_modes: bool) -> Result<Vec<Device>, i32> {
             name,
             link,
             modes,
+            autofocus,
         });
     }
     Ok(out)
@@ -258,20 +268,21 @@ fn list(with_modes: bool) -> Result<Vec<Device>, i32> {
 /// # Safety
 ///
 /// A Media Foundation thread.
-unsafe fn modes_of_activate(a: &IMFActivate, name: &str) -> Vec<Mode> {
+unsafe fn modes_of_activate(a: &IMFActivate, name: &str) -> (Vec<Mode>, bool) {
     // SAFETY: the caller's Media Foundation thread.
     unsafe {
         match a.ActivateObject::<IMFMediaSource>() {
             Ok(src) => {
+                let focuses = MfLens::of(&src).is_some();
                 let m = MFCreateSourceReaderFromMediaSource(&src, None)
                     .map(|r| modes_of(&r))
                     .unwrap_or_default();
                 let _ = a.ShutdownObject();
-                m
+                (m, focuses)
             }
             Err(e) => {
                 crate::log(true, format_args!("camera {name}: {e}"));
-                vec![]
+                (vec![], false)
             }
         }
     }
@@ -405,6 +416,58 @@ fn physical_location(link: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// The focus motor of a camera that focuses by itself, through Windows'
+/// camera control.
+struct MfLens(IAMCameraControl);
+
+impl MfLens {
+    /// The motor of `src`; `None` when the camera has none, or one that
+    /// only a person can set.
+    fn of(src: &IMFMediaSource) -> Option<MfLens> {
+        let c = src.cast::<IAMCameraControl>().ok()?;
+        let (mut min, mut max, mut step, mut default, mut caps) = (0, 0, 0, 0, 0);
+        // SAFETY: valid out pointers.
+        unsafe {
+            c.GetRange(
+                CameraControl_Focus.0,
+                &mut min,
+                &mut max,
+                &mut step,
+                &mut default,
+                &mut caps,
+            )
+        }
+        .ok()?;
+        (caps & CameraControl_Flags_Auto.0 != 0 && max > min).then_some(MfLens(c))
+    }
+
+    /// The position and the flags (auto or manual).
+    fn get(&self) -> Option<(i32, i32)> {
+        let (mut value, mut flags) = (0, 0);
+        // SAFETY: valid out pointers.
+        unsafe { self.0.Get(CameraControl_Focus.0, &mut value, &mut flags) }.ok()?;
+        Some((value, flags))
+    }
+
+    fn set(&self, value: i32, flags: i32) -> bool {
+        // SAFETY: no pointers.
+        unsafe { self.0.Set(CameraControl_Focus.0, value, flags) }.is_ok()
+    }
+}
+
+impl Lens for MfLens {
+    fn run(&self) -> bool {
+        let at = self.get().map_or(0, |(v, _)| v);
+        self.set(at, CameraControl_Flags_Auto.0)
+    }
+    fn position(&self) -> Option<i32> {
+        self.get().map(|(v, _)| v)
+    }
+    fn hold(&self, position: i32) -> bool {
+        self.set(position, CameraControl_Flags_Manual.0)
+    }
+}
+
 /// One captured frame: NV12, tightly packed.
 pub struct Frame<'a> {
     pub width: u32,
@@ -412,6 +475,9 @@ pub struct Frame<'a> {
     pub data: &'a [u8],
     /// CLOCK_MONOTONIC, in nanoseconds.
     pub time_ns: i64,
+    /// How the last focus request stands
+    /// ([`crate::camera_focus::state_word`]); 0: none.
+    pub focus: u16,
 }
 
 /// Bytes of a tightly packed NV12 frame.
@@ -423,7 +489,12 @@ pub fn nv12_bytes(width: u32, height: u32) -> usize {
 pub type Sink = Box<dyn FnMut(&Frame<'_>) + Send>;
 
 /// A media source shared with the thread that stops a capture.
-struct SharedSource(IMFMediaSource);
+struct SharedSource {
+    src: IMFMediaSource,
+    /// The focus the camera had before the app's first request: a camera
+    /// keeps what it was set to, and the next program expects it as it was.
+    focus: Option<(i32, i32)>,
+}
 
 // SAFETY: Media Foundation's media sources are free-threaded; the source is
 // only shut down through it, once, under the mutex that holds it.
@@ -434,7 +505,10 @@ type SourceSlot = Arc<std::sync::Mutex<Option<SharedSource>>>;
 /// Shuts the source in `slot` down, once.
 fn shut_down(slot: &SourceSlot) {
     let taken = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(SharedSource(src)) = taken {
+    if let Some(SharedSource { src, focus }) = taken {
+        if let (Some((value, flags)), Some(lens)) = (focus, MfLens::of(&src)) {
+            lens.set(value, flags);
+        }
         // SAFETY: a source this capture opened; Shutdown is called once.
         let _ = unsafe { src.Shutdown() };
     }
@@ -464,6 +538,7 @@ impl Capture {
         want: Mode,
         mut sink: Sink,
         ended: Box<dyn FnOnce() + Send>,
+        focus: Arc<Requests>,
     ) -> Result<Capture, i32> {
         let link = link.to_string();
         let stop = Arc::new(AtomicBool::new(false));
@@ -485,10 +560,27 @@ impl Capture {
                         let _ = tx.send(Err(e));
                     }
                     Ok((src, reader, mode)) => {
+                        let lens = MfLens::of(&src);
                         *source2.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(SharedSource(src));
+                            Some(SharedSource { src, focus: None });
                         let _ = tx.send(Ok(mode));
-                        let gone = pump(&reader, mode, &stop2, &mut sink);
+                        let gone = {
+                            let mut focuser = Focuser::default();
+                            let mut step = || {
+                                let asked = focus.take();
+                                if asked.is_some()
+                                    && let Some(l) = &lens
+                                    && let Some(s) =
+                                        source2.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                                    && s.focus.is_none()
+                                {
+                                    s.focus = l.get();
+                                }
+                                let lens = lens.as_ref().map(|l| l as &dyn Lens);
+                                focuser.step(lens, asked, std::time::Instant::now())
+                            };
+                            pump(&reader, mode, &stop2, &mut sink, &mut step)
+                        };
                         drop(reader);
                         shut_down(&source2);
                         if gone {
@@ -645,7 +737,14 @@ fn open_reader(link: &str, want: Mode) -> Result<(IMFMediaSource, IMFSourceReade
 }
 
 /// Reads frames until stopped; true when the device stopped delivering.
-fn pump(r: &IMFSourceReader, mode: Mode, stop: &AtomicBool, sink: &mut Sink) -> bool {
+/// `focus` is asked for each frame's focus state.
+fn pump(
+    r: &IMFSourceReader,
+    mode: Mode,
+    stop: &AtomicBool,
+    sink: &mut Sink,
+    focus: &mut dyn FnMut() -> u16,
+) -> bool {
     let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
     let mut frame = vec![0u8; nv12_bytes(mode.width, mode.height)];
     let mut errors = 0;
@@ -680,6 +779,7 @@ fn pump(r: &IMFSourceReader, mode: Mode, stop: &AtomicBool, sink: &mut Sink) -> 
                 height: mode.height,
                 data: &frame,
                 time_ns,
+                focus: focus(),
             });
         }
     }
@@ -953,6 +1053,7 @@ mod tests {
                 let _ = tx.send((f.time_ns, f.data.len(), f.width));
             }),
             Box::new(|| {}),
+            Arc::default(),
         );
         let cap = match cap {
             Ok(c) => c,
@@ -990,6 +1091,7 @@ mod tests {
                 let _ = tx.send(f.width);
             }),
             Box::new(|| {}),
+            Arc::default(),
         )
         .expect("the camera opens again");
         eprintln!("opened again {:?} in {:?}", cap.mode, t0.elapsed());

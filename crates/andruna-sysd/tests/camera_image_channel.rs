@@ -108,7 +108,7 @@ fn list() -> Vec<CameraInfo> {
             facing: 0,
             device: 0,
             modes: 0,
-            reserved: 0,
+            autofocus: 0,
             name: [0; 128],
         };
         16

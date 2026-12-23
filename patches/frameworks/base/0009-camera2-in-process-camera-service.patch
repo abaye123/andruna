@@ -29,7 +29,7 @@ without a camera service. The new classes are hidden.
                  return;
 --- /dev/null
 +++ b/core/java/android/hardware/camera2/impl/AndrunaCameraDevice.java
-@@ -0,0 +1,816 @@
+@@ -0,0 +1,881 @@
 +package android.hardware.camera2.impl;
 +
 +import android.hardware.ICameraService;
@@ -161,6 +161,13 @@ without a camera service. The new classes are hidden.
 +    private boolean mStarted;
 +    private final long mFrame = AndrunaCameraNative.nativeNewFrame();
 +    private Thread mWorker;
++    // Autofocus, on the worker thread: the handle it is for, the mode, the
++    // number of the last request, and whether a trigger holds the lens.
++    private long mAfHandle;
++    private int mAfMode;
++    private int mAfNumber;
++    private boolean mAfTriggered;
++    private boolean mAfFixed;
 +
 +    private AndrunaCameraDevice(AndrunaCameraService service, AndrunaCameraService.Camera camera,
 +            ICameraDeviceCallbacks callbacks) {
@@ -318,8 +325,62 @@ without a camera service. The new classes are hidden.
 +        }
 +    }
 +
++    /** Asks the lens for what the request's AF mode and trigger mean. */
++    private void focus(Capture c, long handle) {
++        if (!mCamera.autofocus) return;
++        int mode = mCamera.afMode(c.settings.get(CaptureRequest.CONTROL_AF_MODE));
++        if (handle != mAfHandle) {
++            // A camera just opened: its lens is free.
++            mAfHandle = handle;
++            mAfMode = mode;
++            mAfTriggered = false;
++        }
++        Integer trigger = c.settings.get(CaptureRequest.CONTROL_AF_TRIGGER);
++        boolean start = trigger != null && trigger == CameraMetadata.CONTROL_AF_TRIGGER_START;
++        boolean cancel = trigger != null && trigger == CameraMetadata.CONTROL_AF_TRIGGER_CANCEL;
++        if (mAfTriggered && !start && (cancel || mode != mAfMode)) {
++            mAfTriggered = false;
++            mAfNumber = mAfNumber % 255 + 1;
++            AndrunaCameraNative.nativeFocus(handle, AndrunaCameraNative.FOCUS_RUN, mAfNumber);
++        }
++        mAfMode = mode;
++        if (start) {
++            mAfTriggered = true;
++            mAfNumber = mAfNumber % 255 + 1;
++            // Refused: an image in place of the camera, always in focus.
++            mAfFixed = AndrunaCameraNative.nativeFocus(handle, AndrunaCameraNative.FOCUS_SCAN,
++                    mAfNumber) != 0;
++        }
++    }
++
++    /** The AF state of the frame just taken. */
++    private int afState() {
++        if (!mCamera.autofocus) return CameraMetadata.CONTROL_AF_STATE_INACTIVE;
++        if (!mAfTriggered) {
++            // Windows does not tell when a free lens moves.
++            return mAfMode == CameraMetadata.CONTROL_AF_MODE_AUTO
++                    ? CameraMetadata.CONTROL_AF_STATE_INACTIVE
++                    : CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED;
++        }
++        if (mAfFixed) return CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED;
++        int focus = AndrunaCameraNative.nativeFrameFocus(mFrame);
++        if (focus >> 8 == mAfNumber) {
++            switch (focus & 0xff) {
++                case AndrunaCameraNative.FOCUS_FOCUSED:
++                    return CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED;
++                case AndrunaCameraNative.FOCUS_NOT_FOCUSED:
++                    return CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
++                default:
++            }
++        }
++        return mAfMode == CameraMetadata.CONTROL_AF_MODE_AUTO
++                ? CameraMetadata.CONTROL_AF_STATE_ACTIVE_SCAN
++                : CameraMetadata.CONTROL_AF_STATE_PASSIVE_SCAN;
++    }
++
 +    /** Takes the next frame for `c` and delivers it. */
 +    private void capture(Capture c, long handle, int w, int h) {
++        focus(c, handle);
 +        int r;
 +        while (true) {
 +            r = AndrunaCameraNative.nativeNextFrame(handle, mFrame, w, h, FRAME_WAIT_NS);
@@ -399,9 +460,10 @@ without a camera service. The new classes are hidden.
 +        Range<Integer> fps = c.settings.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
 +        if (fps == null) fps = new Range<>(mCamera.minFps(), mCamera.maxFps());
 +        m.set(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE, fps);
-+        // Fixed focus: AF is off and its state inactive.
-+        m.set(CaptureResult.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
-+        m.set(CaptureResult.CONTROL_AF_STATE, CameraMetadata.CONTROL_AF_STATE_INACTIVE);
++        int af = afState();
++        m.set(CaptureResult.CONTROL_AF_MODE, mCamera.afMode(
++                c.settings.get(CaptureRequest.CONTROL_AF_MODE)));
++        m.set(CaptureResult.CONTROL_AF_STATE, af);
 +        m.set(CaptureResult.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
 +        m.set(CaptureResult.CONTROL_AWB_LOCK, false);
 +        m.set(CaptureResult.CONTROL_EFFECT_MODE, CameraMetadata.CONTROL_EFFECT_MODE_OFF);
@@ -414,7 +476,10 @@ without a camera service. The new classes are hidden.
 +        m.set(CaptureResult.STATISTICS_FACE_DETECT_MODE,
 +                CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF);
 +        m.set(CaptureResult.LENS_FOCAL_LENGTH, AndrunaCameraService.FOCAL_LENGTH_MM);
-+        m.set(CaptureResult.LENS_STATE, CameraMetadata.LENS_STATE_STATIONARY);
++        boolean scans = af == CameraMetadata.CONTROL_AF_STATE_ACTIVE_SCAN
++                || af == CameraMetadata.CONTROL_AF_STATE_PASSIVE_SCAN;
++        m.set(CaptureResult.LENS_STATE, scans
++                ? CameraMetadata.LENS_STATE_MOVING : CameraMetadata.LENS_STATE_STATIONARY);
 +        // No thumbnail is written (the host's encoder has none).
 +        m.set(CaptureResult.JPEG_THUMBNAIL_SIZE, new android.util.Size(0, 0));
 +        return m;
@@ -848,7 +913,7 @@ without a camera service. The new classes are hidden.
 +}
 --- /dev/null
 +++ b/core/java/android/hardware/camera2/impl/AndrunaCameraNative.java
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,90 @@
 +package android.hardware.camera2.impl;
 +
 +import android.view.Surface;
@@ -881,7 +946,7 @@ without a camera service. The new classes are hidden.
 +    /** The number of cameras; 0 without the host's camera functions. */
 +    static native int nativeCameraCount();
 +
-+    /** {id, facing, device} of camera {@code index}. */
++    /** {id, facing, device, autofocus} of camera {@code index}. */
 +    static native int[] nativeCameraInfo(int index);
 +
 +    static native String nativeCameraName(int index);
@@ -899,6 +964,20 @@ without a camera service. The new classes are hidden.
 +
 +    static native int nativeStop(long handle);
 +
++    /** {@link #nativeFocus} operations: focus all the time; once, and stay there. */
++    static final int FOCUS_RUN = 0;
++    static final int FOCUS_SCAN = 1;
++
++    /** The low byte of {@link #nativeFrameFocus}. */
++    static final int FOCUS_FOCUSED = 2;
++    static final int FOCUS_NOT_FOCUSED = 3;
++
++    /**
++     * Focuses (docs/decisions/0253); the frames that follow say how request
++     * {@code number} (1 to 255) stands. 0, or a negative errno: fixed focus.
++     */
++    static native int nativeFocus(long handle, int op, int number);
++
 +    static native int nativeClose(long handle);
 +
 +    static native long nativeNewFrame();
@@ -910,6 +989,9 @@ without a camera service. The new classes are hidden.
 +
 +    /** The frame's CLOCK_MONOTONIC time. */
 +    static native long nativeFrameTimestamp(long frame);
++
++    /** The last focus request as of the frame: number << 8 | state. */
++    static native int nativeFrameFocus(long frame);
 +
 +    /**
 +     * The output of a Surface: info = {kind, width, height, HAL format};
@@ -924,7 +1006,7 @@ without a camera service. The new classes are hidden.
 +}
 --- /dev/null
 +++ b/core/java/android/hardware/camera2/impl/AndrunaCameraService.java
-@@ -0,0 +1,598 @@
+@@ -0,0 +1,619 @@
 +package android.hardware.camera2.impl;
 +
 +import android.content.AttributionSourceState;
@@ -974,7 +1056,8 @@ without a camera service. The new classes are hidden.
 + * <p>What the characteristics claim is what the device does: auto
 + * exposure and white balance run in Windows' camera stack and cannot be
 + * changed (AE mode ON, AWB AUTO only, no compensation, no locks), the
-+ * focus is fixed (AF mode OFF), there is no flash, zoom, face detection,
++ * focus is automatic for a camera whose lens Windows can move, else fixed
++ * (AF mode OFF; docs/decisions/0253); there is no flash, zoom, face detection,
 + * manual control or reprocessing. Windows does not report the optics, so
 + * the focal length, view angle and sensor size are a typical webcam's (as
 + * the legacy API reports them).
@@ -1000,13 +1083,31 @@ without a camera service. The new classes are hidden.
 +        final int facing; // the host's: 0 back, 1 front, 2 external
 +        final int[] modes; // {w, h, maxFps, minFps} per mode, largest first
 +        final String name;
++        final boolean autofocus;
 +
-+        Camera(int index, int id, int facing, int[] modes, String name) {
++        Camera(int index, int id, int facing, int[] modes, String name, boolean autofocus) {
 +            this.index = index;
 +            this.id = id;
 +            this.facing = facing;
 +            this.modes = modes;
 +            this.name = name;
++            this.autofocus = autofocus;
++        }
++
++        int[] afModes() {
++            return autofocus
++                    ? new int[] {CameraMetadata.CONTROL_AF_MODE_AUTO,
++                            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
++                            CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO}
++                    : new int[] {CameraMetadata.CONTROL_AF_MODE_OFF};
++        }
++
++        /** The AF mode a request gets: its own, or the first for one the camera has not. */
++        int afMode(Integer asked) {
++            for (int m : afModes()) {
++                if (asked != null && asked == m) return m;
++            }
++            return afModes()[0];
 +        }
 +
 +        int modeCount() {
@@ -1101,7 +1202,8 @@ without a camera service. The new classes are hidden.
 +                    int[] modes = AndrunaCameraNative.nativeCameraModes(i);
 +                    if (info == null || modes == null || modes.length < 4) continue;
 +                    cameras.add(new Camera(i, info[0], info[1], modes,
-+                            AndrunaCameraNative.nativeCameraName(i)));
++                            AndrunaCameraNative.nativeCameraName(i),
++                            info.length > 3 && info[3] != 0));
 +                }
 +            } catch (UnsatisfiedLinkError e) {
 +                android.util.Log.w(TAG, "no camera natives: " + e);
@@ -1242,8 +1344,7 @@ without a camera service. The new classes are hidden.
 +        b.put(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP,
 +                new android.util.Rational(1, 1));
 +        b.put(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE, false);
-+        b.put(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES,
-+                new int[] {CameraMetadata.CONTROL_AF_MODE_OFF});
++        b.put(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, c.afModes());
 +        b.put(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES,
 +                new int[] {CameraMetadata.CONTROL_AWB_MODE_AUTO});
 +        b.put(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE, false);
@@ -1260,8 +1361,8 @@ without a camera service. The new classes are hidden.
 +        b.put(CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT, 0);
 +        b.put(CameraCharacteristics.JPEG_AVAILABLE_THUMBNAIL_SIZES, new Size[] {new Size(0, 0)});
 +
-+        // Fixed focus and a typical webcam's optics.
-+        b.put(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE, 0.0f);
++        // A typical webcam's optics; 0 says that the focus is fixed.
++        b.put(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE, c.autofocus ? 10.0f : 0.0f);
 +        b.put(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
 +                CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED);
 +        b.put(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS,
@@ -1334,7 +1435,9 @@ without a camera service. The new classes are hidden.
 +        m.set(CaptureRequest.CONTROL_AE_LOCK, false);
 +        m.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER,
 +                CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE);
-+        m.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
++        m.set(CaptureRequest.CONTROL_AF_MODE, c.afMode(video
++                ? CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
++                : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE));
 +        m.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
 +        m.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
 +        m.set(CaptureRequest.CONTROL_AWB_LOCK, false);

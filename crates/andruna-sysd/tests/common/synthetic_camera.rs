@@ -3,8 +3,11 @@
 //! on, unless `ANDRUNA_TEST_PC_CAMERA=1` asks for them.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use andruna_media::camera::{Device, Mode, Panel, Sink};
+use andruna_media::camera::{Device, Frame, Mode, Panel, Sink};
+use andruna_media::camera_focus::{Focuser, Lens, Requests};
 use andruna_media::camera_image::{Image, letterbox_nv12, stream};
 use andruna_media::camera_remote::Opener;
 
@@ -18,13 +21,38 @@ pub fn pc_cameras_allowed() -> bool {
     std::env::var_os("ANDRUNA_TEST_PC_CAMERA").is_some_and(|v| v == "1")
 }
 
-/// A back and a front camera, 1280x720 and 640x480 at 30 frames a second.
+/// A back camera that focuses and a front one that does not, 1280x720 and
+/// 640x480 at 30 frames a second.
 pub struct SyntheticCameras {
     devices: Vec<Device>,
     /// What the cameras see.
     pub picture: Image,
     /// Devices opened so far.
     opened: AtomicU32,
+    /// What the back camera's lens was told, in order.
+    pub lens: Arc<Mutex<Vec<String>>>,
+}
+
+/// A lens that takes half a second to come to rest at 40.
+struct SlowLens {
+    told: Arc<Mutex<Vec<String>>>,
+    began: Mutex<Instant>,
+}
+
+impl Lens for SlowLens {
+    fn run(&self) -> bool {
+        self.told.lock().unwrap().push("run".into());
+        *self.began.lock().unwrap() = Instant::now();
+        true
+    }
+    fn position(&self) -> Option<i32> {
+        let ms = self.began.lock().unwrap().elapsed().as_millis() as i32;
+        Some((ms * 40 / 500).min(40))
+    }
+    fn hold(&self, position: i32) -> bool {
+        self.told.lock().unwrap().push(format!("hold {position}"));
+        true
+    }
 }
 
 fn device(name: &str, panel: Panel) -> Device {
@@ -39,6 +67,7 @@ fn device(name: &str, panel: Panel) -> Device {
         link: "synthetic".into(),
         panel,
         modes: vec![mode(1280, 720), mode(640, 480)],
+        autofocus: panel == Panel::Back,
     }
 }
 
@@ -60,6 +89,7 @@ impl SyntheticCameras {
                 bgra,
             },
             opened: AtomicU32::new(0),
+            lens: Arc::default(),
         }
     }
 
@@ -105,5 +135,26 @@ impl Opener for SyntheticCameras {
         };
         let (s, mode) = stream(&self.picture, want, sink)?;
         Ok((Box::new(s), mode))
+    }
+
+    fn open_focusing(
+        &self,
+        device: &Device,
+        want: Mode,
+        mut sink: Sink,
+        ended: Box<dyn FnOnce() + Send>,
+        focus: Arc<Requests>,
+    ) -> Result<(Box<dyn Send>, Mode), i32> {
+        let lens = device.autofocus.then(|| SlowLens {
+            told: self.lens.clone(),
+            began: Mutex::new(Instant::now()),
+        });
+        let mut focuser = Focuser::default();
+        let sink: Sink = Box::new(move |f| {
+            let lens = lens.as_ref().map(|l| l as &dyn Lens);
+            let focus = focuser.step(lens, focus.take(), Instant::now());
+            sink(&Frame { focus, ..*f });
+        });
+        self.open(device, want, sink, ended)
     }
 }

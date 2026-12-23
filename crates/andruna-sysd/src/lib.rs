@@ -705,7 +705,7 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
     });
     // A bundle's modules that require a feature go in when the PC has it
     // (ADR 0149): the measured hardware (ADR 0138) and WebView.
-    cfg.features = features::names(&features::detect())
+    cfg.features = features::names(&features::detect(Some(&layout.root.join("system"))))
         .into_iter()
         .chain(["android.software.webview"])
         .map(str::to_string)

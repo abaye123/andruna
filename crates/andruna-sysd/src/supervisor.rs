@@ -695,6 +695,7 @@ impl Supervisor {
             SystemServer::with_image_camera(
                 std::fs::File::from(std::os::windows::io::OwnedHandle::from(stdin_w)),
                 self.missing_sink(),
+                Some(&self.layout.root.join("system")),
                 crate::camera_source::image_in_place(&self.layout.root.join("system")),
                 &*self.nfc_readers(),
             )

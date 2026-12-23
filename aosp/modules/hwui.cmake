@@ -162,7 +162,7 @@ target_link_libraries(libhwui_objects PUBLIC graphics_blobcache graphics_shaders
 # register_android_graphics_classes (libhwui.map.txt); libandroid_runtime
 # calls it from its registration table (aosp/guest/graphics_jni_loader.cpp).
 # Left out under ANDRUNA (patches/frameworks/base/0003): Movie and GIFMovie
-# (libgif), YuvImage (libultrahdr's JPEG encoder), PdfEditor (pdfium)
+# (libgif), YuvImage's JPEG/R (libultrahdr), PdfEditor (pdfium)
 # and the graphics stats service's natives (system server only, ADR 0071).
 include("${CMAKE_CURRENT_LIST_DIR}/libandroidfw.cmake")
 set(_hwui_jni
@@ -187,7 +187,7 @@ set(_hwui_jni
   jni/PaintFilter.cpp jni/Path.cpp jni/PathEffect.cpp jni/PathIterator.cpp
   jni/PathMeasure.cpp jni/Picture.cpp jni/Region.cpp jni/ScopedParcel.cpp
   jni/Shader.cpp jni/RenderEffect.cpp jni/RuntimeEffectUtils.cpp jni/Typeface.cpp
-  jni/Utils.cpp jni/pdf/PdfDocument.cpp jni/fonts/Font.cpp jni/fonts/FontFamily.cpp
+  jni/Utils.cpp jni/YuvToJpegEncoder.cpp jni/pdf/PdfDocument.cpp jni/fonts/Font.cpp jni/fonts/FontFamily.cpp
   jni/text/LineBreaker.cpp jni/text/MeasuredText.cpp jni/text/TextShaper.cpp
   jni/text/GraphemeBreak.cpp
   # The linux target's (Android included).
@@ -210,7 +210,9 @@ target_include_directories(libhwui_jni_objects PRIVATE "${_h}/apex"
   "${_sk}/src/codec" "${_sk}/include/private"
   "${AOSP}/libnativehelper/include" "${AOSP}/libnativehelper/include_platform"
   "${AOSP}/libnativehelper/include_platform_header_only"
-  "${AOSP}/frameworks/native/libs/binder/include")
+  "${AOSP}/frameworks/native/libs/binder/include"
+  # YuvToJpegEncoder; the library itself comes with Skia.
+  "${AOSP}/external/libjpeg-turbo")
 target_link_libraries(libhwui_jni_objects PUBLIC libandroidfw libziparchive libz
   binder_ndk_so binder_so)
 # libnativehelper_lazy, as Android links it: libnativehelper's functions
