@@ -1249,6 +1249,51 @@ fn links_of_earlier_installs_are_read_from_their_apk() {
 }
 
 #[test]
+fn account_services_are_recorded_and_read_for_earlier_installs() {
+    use andruna_pkg::testkit::apk::ServiceSpec;
+    let env = Env::new("offers");
+    let mut spec = ApkSpec::new("org.example.auth");
+    spec.services = vec![
+        ServiceSpec::authenticator(".Auth", "org.example.account"),
+        ServiceSpec::sync_adapter(".Sync", "org.example.account", "org.example.data"),
+    ];
+    let apk = env.apk("auth.apk", &spec, key());
+    let rec = env.store.install(&[apk]).unwrap().record;
+    let offers = rec.accounts.clone().unwrap();
+    assert_eq!(offers.authenticators.len(), 1);
+    assert_eq!(offers.sync_adapters.len(), 1);
+    let since = offers.authenticators[0].since;
+    assert!(since >= rec.installed_ms);
+    // An update keeps its place among those that declare the type.
+    spec.version_code = 2;
+    let apk = env.apk("auth2.apk", &spec, key());
+    let rec = env.store.install(&[apk]).unwrap().record;
+    assert_eq!(rec.accounts.as_ref(), Some(&offers));
+
+    // A database an earlier release wrote does not say.
+    let db = env.dir.join("root").join("system").join("packages.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&db).unwrap()).unwrap();
+    fn drop_offers(v: &mut serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Object(o) => {
+                let here = usize::from(o.remove("accounts").is_some());
+                here + o.values_mut().map(drop_offers).sum::<usize>()
+            }
+            serde_json::Value::Array(a) => a.iter_mut().map(drop_offers).sum(),
+            _ => 0,
+        }
+    }
+    assert_eq!(drop_offers(&mut doc), 1);
+    std::fs::write(&db, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let store = Store::open(StoreConfig::new(env.dir.join("root"))).unwrap();
+    assert_eq!(store.get("org.example.auth").unwrap().accounts, None);
+    assert_eq!(store.write_missing_links(), 1);
+    let now = store.get("org.example.auth").unwrap().accounts.unwrap();
+    assert_eq!(now.sync_adapters, offers.sync_adapters);
+    assert_eq!(now.authenticators[0].since, rec.installed_ms);
+}
+
+#[test]
 fn reading_the_packages_and_other_apps_starts_do_not_wait_for_an_install() {
     let env = Env::new("slowdisk");
     let (a, b) = ("org.example.first", "org.example.second");

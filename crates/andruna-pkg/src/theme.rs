@@ -641,6 +641,7 @@ mod tests {
                 activity("a.b.Main", None, Some(0x7f0a_0002), vec![]),
                 activity("a.b.Alias", Some("a.b.Main"), None, vec![launcher.clone()]),
             ],
+            services: Vec::new(),
             permissions: vec![],
             declared: Vec::new(),
             uses_libraries: vec![],

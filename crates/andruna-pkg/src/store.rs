@@ -934,14 +934,17 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Records the link activities (ADR 0199), [`crate::permissions::rings`]
-    /// and the permissions ([`crate::permissions::RULES`]) of every package
+    /// Records the link activities (ADR 0199), [`crate::permissions::rings`],
+    /// the account services ([`crate::accounts`]) and the permissions ([`crate::permissions::RULES`]) of every package
     /// installed before they were recorded as they are now; returns how many. A package whose APK
     /// cannot be read is tried again at the next start.
     pub fn write_missing_links(&self) -> usize {
         let mut written = 0;
         let missing = |r: &PackageRecord| {
-            r.links.is_none() || r.rings.is_none() || r.rules < crate::permissions::RULES
+            r.links.is_none()
+                || r.rings.is_none()
+                || r.accounts.is_none()
+                || r.rules < crate::permissions::RULES
         };
         for r in self.list().into_iter().filter(missing) {
             let Ok((links, rings, permissions)) =
@@ -949,6 +952,11 @@ impl Store {
             else {
                 continue;
             };
+            let base = self.app_dir(&r.package).join("base.apk");
+            let Ok(mut accounts) = crate::accounts::of_apk(&base) else {
+                continue;
+            };
+            accounts.keep_since(None, r.installed_ms);
             let mut same = false;
             let put = self.db.update(&r.package, |n| {
                 // Installed again meanwhile: its own record counts.
@@ -956,6 +964,7 @@ impl Store {
                 if same {
                     n.links = Some(links);
                     n.rings = Some(rings);
+                    n.accounts = Some(accounts);
                     // Answers for one it no longer has wait for an update.
                     crate::permissions::set_requested(n, permissions);
                     n.rules = crate::permissions::RULES;
@@ -967,6 +976,11 @@ impl Store {
             }
         }
         written
+    }
+
+    /// The installed packages at this moment.
+    pub fn packages(&self) -> std::sync::Arc<crate::db::Packages> {
+        self.db.packages()
     }
 
     /// The installed packages, sorted by name.
@@ -1315,6 +1329,7 @@ impl Store {
                 format!("{package} declares the permission {name}, which {owner} owns"),
             ));
         }
+        let accounts = crate::accounts::of_apk(&set.base.path)?;
         // Final file names.
         let base_path = staging.join("base.apk");
         tree::rename_file(&set.base.path, &base_path).map_err(io_err(&base_path))?;
@@ -1459,6 +1474,7 @@ impl Store {
             // The caller of an install by an app sets it afterwards.
             installer: None,
             rings: Some(crate::permissions::rings(m)),
+            accounts: Some(accounts),
             rules: crate::permissions::RULES,
         };
         if let Some(o) = &old {

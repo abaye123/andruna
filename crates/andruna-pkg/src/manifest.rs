@@ -30,6 +30,7 @@ pub mod attr {
     pub const PROTECTION_LEVEL: u32 = 0x0101_0009;
     pub const KNOWN_CERTS: u32 = 0x0101_062a;
     pub const VALUE: u32 = 0x0101_0024;
+    pub const RESOURCE: u32 = 0x0101_0025;
     pub const SCHEME: u32 = 0x0101_0027;
     pub const IS_SPLIT_REQUIRED: u32 = 0x0101_0591;
     pub const REQUIRED_SPLIT_TYPES: u32 = 0x0101_064e;
@@ -109,6 +110,18 @@ impl Activity {
     }
 }
 
+/// A service, as far as the system reads what it offers
+/// ([`crate::accounts`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    /// Fully qualified class name.
+    pub name: String,
+    pub enabled: bool,
+    pub filters: Vec<IntentFilter>,
+    /// The `<meta-data>` with an `android:resource`: name and resource.
+    pub resources: Vec<(String, u32)>,
+}
+
 /// A requested permission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Permission {
@@ -161,6 +174,8 @@ pub struct Manifest {
     /// `android:extractNativeLibs` (default true).
     pub extract_native_libs: bool,
     pub activities: Vec<Activity>,
+    #[serde(default)]
+    pub services: Vec<Service>,
     pub permissions: Vec<Permission>,
     /// The `<permission>` elements.
     #[serde(default)]
@@ -341,6 +356,7 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
         has_code: true,
         extract_native_libs: true,
         activities: Vec::new(),
+        services: Vec::new(),
         permissions: Vec::new(),
         declared: Vec::new(),
         uses_libraries: Vec::new(),
@@ -394,6 +410,25 @@ pub fn from_element(root: &Element) -> Result<Manifest> {
                     {
                         m.uses_libraries.push(name);
                     }
+                }
+                for a in c.children_named("service") {
+                    let Some(name) = str_attr(a, attr::NAME, "name") else {
+                        continue;
+                    };
+                    m.services.push(Service {
+                        name: class_name(&package, &name),
+                        enabled: bool_attr(a, attr::ENABLED, "enabled").unwrap_or(true),
+                        filters: a.children_named("intent-filter").map(filter).collect(),
+                        resources: a
+                            .children_named("meta-data")
+                            .filter_map(|d| {
+                                Some((
+                                    str_attr(d, attr::NAME, "name")?,
+                                    ref_attr(d, attr::RESOURCE, "resource")?,
+                                ))
+                            })
+                            .collect(),
+                    });
                 }
                 for a in &c.children {
                     let alias = a.name == "activity-alias";

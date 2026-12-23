@@ -63,6 +63,55 @@ impl ActivitySpec {
     }
 }
 
+/// A service with the XML resource that describes what it offers.
+#[derive(Clone, Debug)]
+pub struct ServiceSpec {
+    pub name: String,
+    /// The action of its intent filter, and the name of its meta-data.
+    pub action: String,
+    pub meta: String,
+    /// The resource's document.
+    pub xml: XmlElement,
+}
+
+impl ServiceSpec {
+    /// An account authenticator of `account_type`.
+    pub fn authenticator(name: &str, account_type: &str) -> Self {
+        let a = crate::accounts::AUTHENTICATOR;
+        Self {
+            name: name.into(),
+            action: a.into(),
+            meta: a.into(),
+            xml: XmlElement::new("account-authenticator").attr(XmlAttr::android_str(
+                "accountType",
+                crate::accounts::attr::ACCOUNT_TYPE,
+                account_type,
+            )),
+        }
+    }
+
+    /// A sync adapter of `authority` for accounts of `account_type`.
+    pub fn sync_adapter(name: &str, account_type: &str, authority: &str) -> Self {
+        let a = crate::accounts::SYNC_ADAPTER;
+        Self {
+            name: name.into(),
+            action: a.into(),
+            meta: a.into(),
+            xml: XmlElement::new("sync-adapter")
+                .attr(XmlAttr::android_str(
+                    "contentAuthority",
+                    crate::accounts::attr::CONTENT_AUTHORITY,
+                    authority,
+                ))
+                .attr(XmlAttr::android_str(
+                    "accountType",
+                    crate::accounts::attr::ACCOUNT_TYPE,
+                    account_type,
+                )),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ApkSpec {
     pub package: String,
@@ -74,6 +123,7 @@ pub struct ApkSpec {
     pub labels: Vec<(String, String)>,
     pub icon: IconSpec,
     pub activities: Vec<ActivitySpec>,
+    pub services: Vec<ServiceSpec>,
     pub permissions: Vec<String>,
     /// `<uses-permission android:maxSdkVersion>`: name and level.
     pub permissions_until: Vec<(String, u32)>,
@@ -117,6 +167,7 @@ impl ApkSpec {
                 foreground: 0xFFFFFFFF,
             },
             activities: vec![ActivitySpec::launcher(".MainActivity")],
+            services: Vec::new(),
             permissions: vec!["android.permission.INTERNET".into()],
             permissions_until: Vec::new(),
             declared: Vec::new(),
@@ -147,7 +198,13 @@ impl ApkSpec {
         s
     }
 
-    fn manifest(&self, label: Option<u32>, icon: Option<u32>, certs: &[Option<u32>]) -> Vec<u8> {
+    fn manifest(
+        &self,
+        label: Option<u32>,
+        icon: Option<u32>,
+        certs: &[Option<u32>],
+        services: &[u32],
+    ) -> Vec<u8> {
         let mut m = XmlElement::new("manifest")
             .attr(XmlAttr::plain_str("package", &self.package))
             .attr(XmlAttr::android_int(
@@ -305,6 +362,21 @@ impl ApkSpec {
             }
             app = app.child(el);
         }
+        for (s, id) in self.services.iter().zip(services) {
+            let named = |tag: &str, v: &str| {
+                XmlElement::new(tag).attr(XmlAttr::android_str("name", attr::NAME, v))
+            };
+            app = app.child(
+                named("service", &s.name)
+                    .attr(XmlAttr::android_bool("exported", attr::EXPORTED, true))
+                    .child(XmlElement::new("intent-filter").child(named("action", &s.action)))
+                    .child(named("meta-data", &s.meta).attr(XmlAttr::android_ref(
+                        "resource",
+                        attr::RESOURCE,
+                        *id,
+                    ))),
+            );
+        }
         write_xml(&m.child(app), false)
     }
 
@@ -433,14 +505,28 @@ impl ApkSpec {
                     .then(|| t.add_bag("array", &format!("certs{i}"), &[("", 0, &items)]))
             })
             .collect();
+        let services: Vec<u32> = self
+            .services
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let path = format!("res/xml/service{i}.xml");
+                files.push(ZipEntry::deflated(&path, write_xml(&s.xml, false)));
+                t.add("xml", &format!("service{i}"), &[("", Val::Str(path))])
+            })
+            .collect();
         let mut out = vec![ZipEntry::deflated(
             "AndroidManifest.xml",
-            self.manifest(label, icon, &certs),
+            self.manifest(label, icon, &certs, &services),
         )];
         if let Some(dex) = &self.dex {
             out.push(ZipEntry::deflated("classes.dex", dex.clone()));
         }
-        if label.is_some() || icon.is_some() || certs.iter().any(Option::is_some) {
+        if label.is_some()
+            || icon.is_some()
+            || !services.is_empty()
+            || certs.iter().any(Option::is_some)
+        {
             let arsc = ZipEntry::stored("resources.arsc", t.build()).align(4);
             out.push(if self.compress_resources {
                 ZipEntry::deflated("resources.arsc", arsc.data)
