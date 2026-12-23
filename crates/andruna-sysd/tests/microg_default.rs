@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 use andruna_ipc::proto::google::tier;
 use andruna_ipc::proto::{GoogleAccountState, SignInOutcome, SignInState};
 use andruna_ipc::{ErrorCode, Request, Response};
+use andruna_pkg::testkit::apk::ApkSpec;
+use andruna_pkg::testkit::sign::{KeyKind, SignConfig, TestKey};
 use andruna_sysd::apps::HostConfig;
 use andruna_sysd::apps::store::{DatabaseStore, PackageStore, RecordStore};
 use andruna_sysd::framework::SystemServer;
@@ -32,6 +34,33 @@ use andruna_sysd::microg::{self, GMS, Outcome, VENDING};
 use andruna_sysd::{Activity, Context, Layout, Supervisor};
 
 mod common;
+
+/// sysd without an app host.
+fn context(layout: &Layout, store: &Arc<andruna_pkg::store::Store>, root: &Path) -> Context {
+    let activity = Arc::new(Activity::new(Duration::from_secs(3600)));
+    let supervisor = Arc::new(
+        Supervisor::with(
+            HostConfig::beside(&root.join("missing")),
+            layout.clone(),
+            Box::new(DatabaseStore::new(
+                store.clone(),
+                RecordStore::new(layout.clone()),
+            )),
+            activity.clone(),
+        )
+        .unwrap(),
+    );
+    Context {
+        layout: layout.clone(),
+        activity,
+        supervisor,
+        store: store.clone(),
+        started: Instant::now(),
+        test_dialogs: false,
+        test_automation: false,
+        installs: Default::default(),
+    }
+}
 
 /// `out/microg` of this checkout, holding the pinned files.
 fn bundled() -> Option<PathBuf> {
@@ -114,9 +143,34 @@ fn microg_is_on_without_an_account_and_a_sign_in_finds_it() {
     let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
     let _root = Root(root.clone(), store.clone());
 
+    // SAFETY: set before the test starts a thread.
+    unsafe { std::env::set_var(microg::DIR_ENV, out.join(microg::BUNDLED_DIR)) };
+
+    // Google's own services, or another build, that the user installed
+    // before: sysd's start leaves it alone.
+    let mut other = ApkSpec::new(GMS);
+    other.version_code = 9;
+    let theirs = root.join("theirs.apk");
+    let key = TestKey::generate(KeyKind::P256, "Someone else");
+    fs::write(&theirs, other.build(&SignConfig::new(key))).unwrap();
+    store.install(&[theirs]).unwrap();
+
     // sysd's start: the pinned files, from the install folder's microg\.
     assert!(microg::install_at_start(&store, &out, &|_| false));
     let pin = microg::pin();
+    assert!(!store.get(GMS).unwrap().system);
+    let ctx = context(&layout, &store, &root);
+    let r = ctx.handle(Request::UninstallPackage {
+        package: GMS.into(),
+        keep_data: false,
+    });
+    assert!(matches!(r, Response::Uninstalled), "{r:?}");
+    // Removed: microG takes its place without a restart.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !store.get(GMS).is_some_and(|r| r.system) {
+        assert!(Instant::now() < deadline, "microG did not follow");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     for p in &pin.packages {
         let r = store.get(&p.name).expect("installed");
         assert!(r.system, "{} is a system package", p.name);
@@ -134,29 +188,7 @@ fn microg_is_on_without_an_account_and_a_sign_in_finds_it() {
     // No account and no tier file: a fresh install, or an upgrade.
     let tier_file = layout.root.join("system").join("google-tier.txt");
     assert!(!tier_file.exists());
-    let activity = Arc::new(Activity::new(Duration::from_secs(3600)));
-    let supervisor = Arc::new(
-        Supervisor::with(
-            HostConfig::beside(&root.join("missing")),
-            layout.clone(),
-            Box::new(DatabaseStore::new(
-                store.clone(),
-                RecordStore::new(layout.clone()),
-            )),
-            activity.clone(),
-        )
-        .unwrap(),
-    );
-    let ctx = Context {
-        layout: layout.clone(),
-        activity,
-        supervisor: supervisor.clone(),
-        store: store.clone(),
-        started: Instant::now(),
-        test_dialogs: false,
-        test_automation: false,
-        installs: Default::default(),
-    };
+    let supervisor = ctx.supervisor.clone();
     let s = state(ctx.handle(Request::GetGoogleAccount));
     assert_eq!(s.tier, tier::MICROG);
     assert!(s.email.is_empty());

@@ -939,6 +939,46 @@ fn wants_lazy(len: usize, flags: u32) -> bool {
     flags & eager == 0 && (len >= lazy::LAZY_MIN || flags & MAP_NORESERVE != 0)
 }
 
+/// What Windows has at `addr` and in the regions next to it, one line
+/// each, for the report of a fault: whether an access ran past the end of
+/// memory, into a hole or against a protection. Takes no lock of the
+/// address space: the faulting thread may hold it.
+pub fn around(addr: usize) -> Vec<String> {
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEM_FREE};
+    let line = |name: &str, r: &os::Region| {
+        let state = if r.state == MEM_COMMIT {
+            format!("committed, protection {:#x}", r.protect.0)
+        } else if r.state == MEM_FREE {
+            "free".to_string()
+        } else {
+            "reserved".to_string()
+        };
+        let mut s = format!("{name} {:#x}+{:#x} {state}", r.base, r.size);
+        if r.state != MEM_FREE {
+            s.push_str(&format!(", allocation {:#x}", r.alloc));
+        }
+        s
+    };
+    let Some(at) = os::query(addr) else {
+        return vec![format!("memory at {addr:#x}: outside the address space")];
+    };
+    let mut out = Vec::new();
+    if let Some(r) = at.base.checked_sub(1).and_then(os::query) {
+        out.push(line("memory before:", &r));
+    }
+    let mut here = line("memory at the address:", &at);
+    if let Some((s, e, prot)) = lazy::range_at(addr) {
+        here.push_str(&format!(
+            ", committed on first touch {s:#x}-{e:#x} protection {prot}"
+        ));
+    }
+    out.push(here);
+    if let Some(r) = at.base.checked_add(at.size).and_then(os::query) {
+        out.push(line("memory after:", &r));
+    }
+    out
+}
+
 /// Commits in full the lazy memory a thread's stack lies in: the run of
 /// lazy, accessible anonymous mappings around the address just below
 /// `top`, the first byte the stack uses. Windows writes the exception
@@ -2399,6 +2439,28 @@ mod tests {
 
     fn prot_of(addr: usize, len: usize) -> Option<u32> {
         lock(&SPACE).protection_of(addr, len)
+    }
+
+    #[test]
+    fn the_report_of_a_fault_shows_the_memory_around_it() {
+        let a = global(3 * PAGE_SIZE, RW, ANON);
+        // SAFETY: the middle page of the mapping made above, unused.
+        munmap(a + PAGE_SIZE, PAGE_SIZE).unwrap();
+        let l = around(a + PAGE_SIZE + 8);
+        assert_eq!(l.len(), 3, "{l:?}");
+        assert!(l[0].starts_with("memory before: "), "{l:?}");
+        assert!(l[0].contains("committed, protection 0x4"), "{l:?}");
+        let hole = format!("memory at the address: {:#x}+", a + PAGE_SIZE);
+        assert!(l[1].starts_with(&hole), "{l:?}");
+        assert!(!l[1].contains("committed"), "{l:?}");
+        assert!(l[2].contains("committed, protection 0x4"), "{l:?}");
+        munmap(a, 3 * PAGE_SIZE).unwrap();
+
+        let big = global(4 * MIB, RW, ANON);
+        let l = around(big + MIB);
+        let lazy = format!("committed on first touch {big:#x}-{:#x}", big + 4 * MIB);
+        assert!(l.iter().any(|l| l.contains(&lazy)), "{l:?}");
+        munmap(big, 4 * MIB).unwrap();
     }
 
     #[test]

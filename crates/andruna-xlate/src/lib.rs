@@ -378,6 +378,17 @@ pub fn report_exit(code: i32) {
     let _ = code;
 }
 
+/// Where translated arm64 code called the host function the calling thread
+/// is in, one line each, for the report of a fault in that function (a
+/// `memmove` of an app's library faults in the host's libc). Empty when
+/// there is no such call.
+pub fn host_call_lines() -> Vec<String> {
+    #[cfg(xlate_jit)]
+    return signal::host_call_lines();
+    #[cfg(not(xlate_jit))]
+    Vec::new()
+}
+
 /// Saves the translation cache's records (at process exit).
 pub fn flush_cache() {
     #[cfg(xlate_jit)]

@@ -64,7 +64,7 @@ use std::sync::{Arc, Mutex};
 
 pub use frame::{
     DELIVERED, FAULT_REGISTERS, FaultNote, LX_SIGNAL, code_at, commit_on_access, handle_exception,
-    install_handler, last_fault, sigreturn,
+    install_handler, last_fault, registers_of, sigreturn,
 };
 pub(crate) use frame::{handle_overflow, host_code};
 

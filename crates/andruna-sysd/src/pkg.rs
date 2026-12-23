@@ -254,13 +254,17 @@ fn refused(e: andruna_pkg::Error) -> Response {
 }
 
 pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
-    uninstall_with(
+    let r = uninstall_with(
         &ctx.store,
         &ctx.supervisor,
         &ctx.layout.root,
         package,
         keep_data,
-    )
+    );
+    if matches!(r, Response::Uninstalled) {
+        crate::microg::install_after_removal(&ctx.store, &ctx.supervisor, package);
+    }
+    r
 }
 
 /// `GetDesktopShortcut` and `SetDesktopShortcut` (`on` given, ADR 0243).
@@ -447,10 +451,16 @@ pub(crate) fn stop_and_wait_on(
     None
 }
 
+/// The app's shared storage in its data directory: where
+/// `Environment.getExternalStorageDirectory()` leads, and where apps that
+/// write by the fixed path wrote.
+const EXTERNAL_STORAGE: [&str; 2] = [crate::documents::shared::DIR, "storage/emulated/0"];
+
 /// The cache directories of `package` in its data directory (the guest
 /// tree mounted as `/`): `cache` and `code_cache` of its credential and
 /// device protected data (`/data/user/0`, `/data/user_de/0`, as
-/// java/services `Packages` sets them) and its external cache.
+/// java/services `Packages` sets them) and its external cache
+/// (`getExternalCacheDir()`).
 pub fn cache_dirs(data: &Path, package: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for base in ["user", "user_de"] {
@@ -458,15 +468,10 @@ pub fn cache_dirs(data: &Path, package: &str) -> Vec<PathBuf> {
         out.push(app.join("cache"));
         out.push(app.join("code_cache"));
     }
-    out.push(
-        data.join("storage")
-            .join("emulated")
-            .join("0")
-            .join("Android")
-            .join("data")
-            .join(package)
-            .join("cache"),
-    );
+    for shared in EXTERNAL_STORAGE {
+        let app = data.join(shared).join("Android").join("data").join(package);
+        out.push(app.join("cache"));
+    }
     out
 }
 
@@ -777,6 +782,30 @@ mod tests {
         assert_eq!(empty_dir(&t.data(), &t.data()).failed, 0);
         assert_eq!(fs::read_dir(t.data()).unwrap().count(), 0);
         t.others_are_there();
+    }
+
+    #[test]
+    fn the_external_cache_is_cleared_and_files_beside_it_stay() {
+        let t = Tree::new("external");
+        let mut files = Vec::new();
+        // By name, as apps see them: a changed constant must not pass.
+        for shared in ["sdcard", "storage/emulated/0"] {
+            let app = t.data().join(shared).join("Android/data/a.b");
+            fs::create_dir_all(app.join("cache/images")).unwrap();
+            fs::create_dir_all(app.join("files")).unwrap();
+            fs::write(app.join("cache/images/1.jpg"), [0; 7]).unwrap();
+            fs::write(app.join("files/keep"), b"keep").unwrap();
+            files.push(app);
+        }
+        let freed: u64 = cache_dirs(&t.data(), "a.b")
+            .iter()
+            .map(|d| empty_dir(&t.data(), d).freed)
+            .sum();
+        assert_eq!(freed, 14);
+        for app in files {
+            assert!(!app.join("cache/images").exists(), "{app:?}");
+            assert!(app.join("files/keep").exists(), "{app:?}");
+        }
     }
 
     #[test]

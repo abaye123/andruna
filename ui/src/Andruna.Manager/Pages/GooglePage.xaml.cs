@@ -22,7 +22,8 @@ public sealed partial class GooglePage : Page
             new SysdClient(App.PipeName),
             Loc.Strings,
             App.Launcher,
-            App.Service);
+            App.Service,
+            App.Service.Client);
         InitializeComponent();
 
         // The page stays current while it is shown, and only then.
@@ -79,6 +80,14 @@ public sealed partial class GooglePage : Page
     private async void OnSignInClick(object sender, RoutedEventArgs e) => await Vm.SignInAsync();
 
     private async void OnCancelSignInClick(object sender, RoutedEventArgs e) => await Vm.CancelSignInAsync();
+
+    private void OnOtherServicesClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.OtherServicesPackage is { } package)
+        {
+            App.MainWindow?.OpenApp(package);
+        }
+    }
 
     private void OnOpenMicroGClick(object sender, RoutedEventArgs e) => Vm.OpenMicroGSettings();
 

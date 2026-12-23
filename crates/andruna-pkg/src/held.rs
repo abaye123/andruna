@@ -73,7 +73,9 @@ impl HeldDir {
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(own)?;
-        let want = final_path(&own)?.join(below);
+        // Name by name: a caller's `a/b` is `a\b` in the path Windows gives.
+        let mut want = final_path(&own)?;
+        want.extend(below.components());
         let mut id = [0u8; 8];
         crate::sys::random_bytes(&mut id).map_err(|e| io::Error::other(e.to_string()))?;
         let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
@@ -202,6 +204,9 @@ pub(crate) mod tests {
             drop(held);
             assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         }
+        // However the caller separates the names; never by a way out.
+        assert!(HeldDir::open(&data, &data.join("x/y")).unwrap().is_some());
+        assert!(HeldDir::open(&data, &data.join("x/../../../other")).is_err());
         for at in [dir.clone(), data.join("x"), data.clone()] {
             fs::remove_dir_all(&at).unwrap();
             junction(&at, &other);

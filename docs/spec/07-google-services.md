@@ -64,6 +64,11 @@ is the one exception to "no automatic reports"
   system packages at its first start after an install or update
   ([ADR 0178](../decisions/0178-microg-fetched-pinned-and-installed.md)),
   shown to apps unless the user chose No Google services (ADR 0182).
+- A user may have installed Google's own services as an ordinary app before
+  microG was there. microG cannot be installed beside them, and they do not
+  work without the permissions of a system image: the Google page says so
+  and leads to their page. Once they are uninstalled, sysd installs microG
+  at once.
 
 ## Tier 2: Google's own services
 

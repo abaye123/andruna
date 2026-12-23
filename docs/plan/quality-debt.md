@@ -2299,3 +2299,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **killBackgroundProcesses spares a process with a window**, also a
   minimized one: Android ends it and keeps its task, which a window on the PC
   cannot show. (java/services ActivityManagerService.java)
+
+## Google services
+
+- **Kept data of another build** - when the user uninstalls Google's own
+  services and keeps their data, microG is installed over that data, as at
+  every start of sysd. Android refuses an install over kept data of another
+  signer. Proper: the store remembers the signer of kept data, and microG
+  starts with a directory of its own. (crates/andruna-pkg store.rs,
+  crates/andruna-sysd microg.rs)
