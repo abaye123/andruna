@@ -43,6 +43,10 @@ andruna-nsd = { path = "../andruna-nsd" }
 # Contactless cards on a PC/SC reader for the NFC service (ADR 0230).
 andruna-nfc = { path = "../andruna-nfc" }
 
+# `#[implement]` (the drop target of ADR 0241) names windows_core; part of
+# the windows crate family already in the tree.
+windows-core = "0.62"
+
 [dev-dependencies]
 andruna-pkg = { path = "../andruna-pkg", features = ["testkit"] }
 # tests/input_services.rs: the compositor's devices, key character map
@@ -58,15 +62,11 @@ windows = { version = "0.62", features = [
     # examples/aow_security_probe (spike S9 task T1): job UI limits, hooks,
     # raw input, key state, desktops, the IME and a drop target.
     "Win32_System_StationsAndDesktops",
-    "Win32_System_SystemServices",
     "Win32_UI_Input",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_TextServices",
 ] }
-# The same example: `#[implement]` (its drop target) names windows_core.
-windows-core = "0.62"
-
 [dependencies.windows]
 version = "0.62"
 features = [
@@ -117,6 +117,8 @@ features = [
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
+    # The modifier keys a drop target is told (src/drag).
+    "Win32_System_SystemServices",
     # The task that starts sysd for an app's alarm (ADR 0234).
     "Win32_System_TaskScheduler",
     "Win32_System_Threading",

@@ -8,7 +8,7 @@
 use andruna_ipc::account;
 use andruna_ipc::broker::{
     Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, DownloadArea,
-    DownloadEvent, DownloadPart, DownloadRequest, ErrorCode, Fix, Grant, HelloState,
+    DownloadEvent, DownloadPart, DownloadRequest, DragStep, ErrorCode, Fix, Grant, HelloState,
     LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, Secret, decode_single,
     doc_flags, fix_source, hello, passkey,
 };
@@ -767,6 +767,71 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             "notice.contacts_changed",
             0,
             Message::Notice(Notice::ContactsChanged),
+        ),
+        (
+            "call.drag_accept",
+            170,
+            Message::Call(Call::DragAccept {
+                caller: c.clone(),
+                drag: 0x1_0000_0002,
+                on: true,
+            }),
+        ),
+        (
+            "notice.drag_enter",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::Enter {
+                    x: -3,
+                    y: 640,
+                    clip: Clip {
+                        mime_types: vec!["image/png".into()],
+                        ..Clip::default()
+                    },
+                },
+            }),
+        ),
+        (
+            "notice.drag_move",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::Move { x: 12, y: 13 },
+            }),
+        ),
+        (
+            "notice.drag_leave",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::Leave,
+            }),
+        ),
+        (
+            "notice.drag_drop",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::Drop {
+                    x: 14,
+                    y: 15,
+                    clip: clip(),
+                },
+            }),
+        ),
+        (
+            "notice.drag_end",
+            0,
+            Message::Notice(Notice::Drag {
+                drag: 0x1_0000_0002,
+                package: c.package.clone(),
+                step: DragStep::End,
+            }),
         ),
         (
             "notice.clip_changed",

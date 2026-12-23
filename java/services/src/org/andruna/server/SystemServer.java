@@ -127,7 +127,6 @@ public final class SystemServer {
         s.put(LauncherAppsService.NAME, new LauncherAppsService(control, packages));
         s.put(DeviceIdleControllerService.NAME, new DeviceIdleControllerService());
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
-        s.put(WindowManagerService.NAME, new WindowManagerService(display, control, hello));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(InputManagerService.NAME, new InputManagerService());
         s.put(KeystoreService.NAME, new KeystoreService(control));
@@ -138,6 +137,12 @@ public final class SystemServer {
         control.addPackageListener(uriGrants::forgetPackage);
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control, uriGrants));
         atm.setUriGrants(uriGrants);
+        // Files and text dragged from Windows onto apps' windows (ADR 0241).
+        DragDrop drags = new DragDrop(packages, uriGrants, atm::record,
+                WindowSession::dropWindows);
+        drags.start();
+        s.put(WindowManagerService.NAME,
+                new WindowManagerService(display, control, hello, drags));
         s.put(ClipboardService.NAME, new ClipboardService(control, uriGrants));
         AudioService audio = new AudioService();
         s.put(AudioService.NAME, audio);

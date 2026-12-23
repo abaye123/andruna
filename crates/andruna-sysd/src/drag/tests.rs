@@ -1,0 +1,331 @@
+//! The rules of drags from Windows, without Windows' part of them.
+
+use std::sync::mpsc;
+
+use super::*;
+use crate::dialogs::Dialogs;
+
+const APP: &str = "com.example.notes";
+const USER: Option<Source> = Some(Source {
+    app_container: false,
+    integrity: 0x2000,
+});
+
+struct Fixture {
+    drags: Arc<Drags>,
+    documents: Arc<Documents>,
+    notices: mpsc::Receiver<(u64, String, DragStep)>,
+    dir: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("andruna-drag-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let documents = Arc::new(Documents::new(
+            dir.join("state"),
+            Arc::new(Dialogs::new(Box::new(|_| true))),
+        ));
+        let drags = Drags::new(documents.clone());
+        let (tx, notices) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        drags.set_sink(Some(Arc::new(move |n| {
+            if let Notice::Drag {
+                drag,
+                package,
+                step,
+            } = n
+            {
+                let _ = tx.lock().unwrap().send((drag, package, step));
+            }
+        })));
+        Self {
+            drags,
+            documents,
+            notices,
+            dir,
+        }
+    }
+
+    fn file(&self, name: &str, text: &str) -> PathBuf {
+        let p = self.dir.join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    fn next(&self) -> (u64, String, DragStep) {
+        self.notices.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    fn step(&self) -> DragStep {
+        self.next().2
+    }
+
+    fn quiet(&self) {
+        let n = self.notices.recv_timeout(Duration::from_millis(100));
+        assert!(n.is_err(), "{n:?}");
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn text(t: &str) -> Offer {
+    Offer {
+        text: Some(t.into()),
+        ..Offer::default()
+    }
+}
+
+fn of(files: &[&PathBuf]) -> Offer {
+    Offer {
+        files: files.iter().map(|p| p.to_path_buf()).collect(),
+        ..Offer::default()
+    }
+}
+
+#[test]
+fn only_a_program_with_the_users_rights_may_name_files() {
+    let s = |app_container, integrity| Source {
+        app_container,
+        integrity,
+    };
+    assert!(s(false, 0x2000).trusted());
+    assert!(s(false, 0x3000).trusted());
+    assert!(!s(true, 0x1000).trusted());
+    assert!(!s(true, 0x2000).trusted());
+    assert!(!s(false, 0x1000).trusted());
+
+    let f = Fixture::new("source");
+    let file = f.file("a.txt", "a");
+    for who in [Some(s(true, 0x1000)), Some(s(false, 0x1000)), None] {
+        assert!(!f.drags.enter(APP, who, &of(&[&file]), (1, 1)));
+        assert!(!f.drags.drop_at(who, &of(&[&file]), (1, 1)));
+    }
+    f.quiet();
+    // One program enters, another drops.
+    assert!(f.drags.enter(APP, USER, &of(&[&file]), (1, 1)));
+    assert!(!f.drags.drop_at(None, &of(&[&file]), (1, 1)));
+    assert!(matches!(f.step(), DragStep::Enter { .. }));
+    assert_eq!(f.step(), DragStep::End);
+    f.quiet();
+}
+
+#[test]
+fn nothing_but_the_types_is_told_before_the_drop() {
+    let f = Fixture::new("types");
+    let files = [
+        f.file("one.png", "1"),
+        f.file("two.png", "2"),
+        f.file("three.txt", "3"),
+    ];
+    let offer = of(&[&files[0], &files[1], &files[2]]);
+    assert!(f.drags.enter(APP, USER, &offer, (3, 4)));
+    let (id, package, step) = f.next();
+    assert_eq!(package, APP);
+    let DragStep::Enter { x: 3, y: 4, clip } = step else {
+        panic!("{step:?}");
+    };
+    assert_eq!(clip.mime_types, ["image/png", "text/plain"]);
+    assert!(clip.items.is_empty() && clip.label.is_empty() && clip.source.is_empty());
+
+    assert!(f.drags.drop_at(USER, &offer, (5, 6)));
+    let (dropped, _, step) = f.next();
+    let DragStep::Drop { x: 5, y: 6, clip } = step else {
+        panic!("{step:?}");
+    };
+    assert_eq!(dropped, id);
+    assert_eq!(clip.items.len(), 3);
+    for (item, want) in clip.items.iter().zip(["1", "2", "3"]) {
+        let uri = item.uri.as_deref().unwrap();
+        assert!(!uri.contains("one"), "no name in {uri}");
+        // The system holds it, for reading; the app itself does not.
+        let (mut file, _) = f.documents.open(HOLDER, uri, "r").unwrap();
+        let mut got = String::new();
+        std::io::Read::read_to_string(&mut file, &mut got).unwrap();
+        assert_eq!(got, want);
+        assert!(f.documents.open(HOLDER, uri, "rw").is_err());
+        assert!(f.documents.open(APP, uri, "r").is_err());
+    }
+    // The app ends its drag itself, with the drop's answer.
+    f.drags.end();
+    f.quiet();
+}
+
+#[test]
+fn text_and_html() {
+    let f = Fixture::new("text");
+    let offer = Offer {
+        text: Some("bold".into()),
+        html: Some(crate::clipboard::html::encode("<b>bold</b>")),
+        ..Offer::default()
+    };
+    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    let DragStep::Enter { clip, .. } = f.step() else {
+        panic!()
+    };
+    assert_eq!(clip.mime_types, ["text/plain", "text/html"]);
+    assert!(clip.items.is_empty());
+    assert!(f.drags.drop_at(USER, &offer, (0, 0)));
+    let DragStep::Drop { clip, .. } = f.step() else {
+        panic!()
+    };
+    assert_eq!(clip.items.len(), 1);
+    assert_eq!(clip.items[0].text.as_deref(), Some("bold"));
+    assert!(
+        clip.items[0]
+            .html
+            .as_deref()
+            .unwrap()
+            .contains("<b>bold</b>")
+    );
+}
+
+#[test]
+fn what_is_not_taken() {
+    let f = Fixture::new("refused");
+    let file = f.file("a.txt", "a");
+    let folder = f.dir.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let many = Offer {
+        files: vec![file.clone(); MAX_FILES + 1],
+        ..Offer::default()
+    };
+    for (offer, why) in [
+        (Offer::default(), "nothing"),
+        (of(&[&folder]), "a folder"),
+        (of(&[&file, &folder]), "a folder beside a file"),
+        (of(&[&PathBuf::from("a.txt")]), "a relative path"),
+        (many, "too many files"),
+        (text(&"x".repeat(MAX_TEXT + 1)), "too long a text"),
+    ] {
+        assert!(!f.drags.enter(APP, USER, &offer, (0, 0)), "{why}");
+    }
+    f.quiet();
+    assert!(
+        f.drags
+            .enter(APP, USER, &text(&"x".repeat(MAX_TEXT)), (0, 0))
+    );
+    // A file that is gone at the drop fails it whole.
+    assert!(f.drags.enter(APP, USER, &of(&[&file]), (0, 0)));
+    let gone = f.dir.join("gone.txt");
+    assert!(!f.drags.drop_at(USER, &of(&[&file, &gone]), (0, 0)));
+    f.drags.end();
+    let steps: Vec<DragStep> = std::iter::from_fn(|| {
+        f.notices
+            .recv_timeout(Duration::from_millis(300))
+            .ok()
+            .map(|n| n.2)
+    })
+    .collect();
+    assert!(
+        !steps.iter().any(|s| matches!(s, DragStep::Drop { .. })),
+        "no part of a drop: {steps:?}"
+    );
+    assert_eq!(steps.last(), Some(&DragStep::End));
+}
+
+#[test]
+fn the_views_answer_decides_what_windows_shows() {
+    let f = Fixture::new("answer");
+    let offer = text("t");
+    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    let id = f.next().0;
+    assert!(
+        f.drags.over((0, 0)),
+        "taken until the app can have answered"
+    );
+    f.quiet();
+    f.drags.accept(APP, id, false);
+    assert!(!f.drags.over((1, 0)));
+    assert_eq!(f.step(), DragStep::Move { x: 1, y: 0 });
+    f.drags.accept(APP, id, true);
+    assert!(f.drags.over((1, 0)));
+    // Another app, or another drag, does not answer for it.
+    f.drags.accept("com.example.other", id, false);
+    f.drags.accept(APP, id + 1, false);
+    assert!(f.drags.over((1, 0)));
+    // The answer goes with the window: back over it, the views are asked
+    // again; and no answer in time is none.
+    f.drags.leave();
+    assert!(!f.drags.over((1, 0)));
+    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    std::thread::sleep(ANSWER + Duration::from_millis(50));
+    assert!(!f.drags.over((0, 0)));
+}
+
+#[test]
+fn every_app_the_drag_came_over_hears_its_end_once() {
+    let f = Fixture::new("apps");
+    let offer = text("t");
+    let other = "com.example.other";
+    assert!(!f.drags.is_over());
+    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    assert!(f.drags.is_over());
+    // Without a leave in between.
+    assert!(f.drags.enter(other, USER, &offer, (0, 0)));
+    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    f.drags.leave();
+    f.drags.end();
+    f.drags.end();
+    let id = f.next();
+    let mut heard = vec![(id.1.clone(), id.2.clone())];
+    for _ in 0..7 {
+        let n = f.next();
+        assert_eq!(n.0, id.0, "one drag");
+        heard.push((n.1, n.2));
+    }
+    f.quiet();
+    let ends: Vec<&str> = heard
+        .iter()
+        .filter(|(_, s)| *s == DragStep::End)
+        .map(|(p, _)| p.as_str())
+        .collect();
+    assert_eq!(ends, [APP, other]);
+    let leaves = heard.iter().filter(|(_, s)| *s == DragStep::Leave).count();
+    assert_eq!(leaves, 3);
+    // The next one has another number.
+    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    assert!(f.next().0 > id.0);
+}
+
+#[test]
+fn without_a_system_server_nothing_is_taken() {
+    let f = Fixture::new("none");
+    f.drags.set_sink(None);
+    assert!(!f.drags.enter(APP, USER, &text("t"), (0, 0)));
+    assert!(!f.drags.over((0, 0)));
+    assert!(!f.drags.drop_at(USER, &text("t"), (0, 0)));
+}
+
+#[test]
+fn of_moves_in_a_row_the_last_is_sent() {
+    let (tx, rx) = channel();
+    let n = |step| Notice::Drag {
+        drag: 1,
+        package: APP.into(),
+        step,
+    };
+    for s in [
+        DragStep::Move { x: 1, y: 1 },
+        DragStep::Move { x: 2, y: 2 },
+        DragStep::Leave,
+        DragStep::Move { x: 3, y: 3 },
+    ] {
+        tx.send(n(s)).unwrap();
+    }
+    drop(tx);
+    let mut ahead = None;
+    let got: Vec<Notice> = std::iter::from_fn(|| next(&rx, &mut ahead)).collect();
+    assert_eq!(
+        got,
+        [
+            n(DragStep::Move { x: 2, y: 2 }),
+            n(DragStep::Leave),
+            n(DragStep::Move { x: 3, y: 3 }),
+        ]
+    );
+}

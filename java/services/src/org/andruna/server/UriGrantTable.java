@@ -182,6 +182,17 @@ final class UriGrantTable {
         clean();
     }
 
+    /** Takes {@code address} back from {@code owner}, which keeps what else it was given. */
+    synchronized void end(Object owner, Address address) {
+        for (Map<String, Grant> of : mGrants.values()) {
+            Grant g = of.get(key(address, false));
+            if (g != null) {
+                g.mOwners.remove(owner);
+            }
+        }
+        clean();
+    }
+
     /** The process {@code pid} ended, and the owners in it. */
     synchronized void processDied(int pid) {
         List<Object> gone = new ArrayList<>();

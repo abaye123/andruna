@@ -102,6 +102,8 @@ mod kind {
     pub const SHARE_ABANDON: u16 = 0x033D;
     pub const TAKE_PICTURE: u16 = 0x033E;
     pub const LOCATION: u16 = 0x0350;
+    pub const DRAG: u16 = 0x0351;
+    pub const DRAG_ACCEPT: u16 = 0x0352;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
     pub const NSD: u16 = 0x037E;
@@ -831,6 +833,37 @@ pub enum Call {
     /// 0240): [`Reply::Handle`] of a JPEG, open for reading, or
     /// [`Reply::Done`] when the user took none.
     TakePicture { caller: Caller },
+    /// The system server's: a view under the drag `drag` takes (`on`) or no
+    /// longer takes a drop (`dragRecipientEntered`, `dragRecipientExited`):
+    /// what Windows shows at the pointer (ADR 0241). [`Reply::Done`].
+    DragAccept { caller: Caller, drag: u64, on: bool },
+}
+
+/// What happens to a drag from Windows over an app's window (ADR 0241). A
+/// position is in the app's pixels from the task window's corner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DragStep {
+    /// The drag came over the window. The clip has no items: nothing is
+    /// readable before the drop.
+    Enter {
+        x: i32,
+        y: i32,
+        clip: Clip,
+    },
+    Move {
+        x: i32,
+        y: i32,
+    },
+    /// It left the window; it can come back.
+    Leave,
+    /// Dropped: the clip with its items.
+    Drop {
+        x: i32,
+        y: i32,
+        clip: Clip,
+    },
+    /// The drag ended without a drop on this window.
+    End,
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -999,6 +1032,13 @@ pub enum Notice {
     /// 0136, ADR 0153). Empty: every app's. The location service asks
     /// again for the package's registrations at once.
     LocationChanged { package: String },
+    /// A drag from Windows over `package`'s window (ADR 0241); `drag` is
+    /// the same number for all of one drag.
+    Drag {
+        drag: u64,
+        package: String,
+        step: DragStep,
+    },
     /// The accounts sysd keeps changed without a call of the system
     /// server (the user signed out in the management app, ADR 0181): the
     /// account manager tells the apps (`LOGIN_ACCOUNTS_CHANGED`).
@@ -1192,6 +1232,9 @@ impl<'a> R<'a> {
             uid: self.u32()?,
             package: self.str()?,
         })
+    }
+    fn pixel(&mut self) -> Result<i32, DecodeError> {
+        i32::try_from(self.i64()?).map_err(|_| DecodeError::UnknownKind(kind::DRAG))
     }
     fn clip(&mut self) -> Result<Clip, DecodeError> {
         let label = self.str()?;
@@ -1574,6 +1617,12 @@ impl Message {
                     w.caller(caller);
                     kind::TAKE_PICTURE
                 }
+                Call::DragAccept { caller, drag, on } => {
+                    w.caller(caller);
+                    w.u64(*drag);
+                    w.bool(*on);
+                    kind::DRAG_ACCEPT
+                }
                 Call::InstallAbandon { caller, session } => {
                     w.caller(caller);
                     w.u32(*session);
@@ -1808,6 +1857,30 @@ impl Message {
             Message::Notice(Notice::LocationChanged { package }) => {
                 w.str(package);
                 kind::LOCATION_CHANGED
+            }
+            Message::Notice(Notice::Drag {
+                drag,
+                package,
+                step,
+            }) => {
+                w.u64(*drag);
+                w.str(package);
+                let (what, at, clip) = match step {
+                    DragStep::Enter { x, y, clip } => (0, Some((x, y)), Some(clip)),
+                    DragStep::Move { x, y } => (1, Some((x, y)), None),
+                    DragStep::Leave => (2, None, None),
+                    DragStep::Drop { x, y, clip } => (3, Some((x, y)), Some(clip)),
+                    DragStep::End => (4, None, None),
+                };
+                w.u8(what);
+                if let Some((x, y)) = at {
+                    w.i64(i64::from(*x));
+                    w.i64(i64::from(*y));
+                }
+                if let Some(c) = clip {
+                    w.clip(c);
+                }
+                kind::DRAG
             }
             Message::Notice(Notice::AccountsChanged) => kind::ACCOUNTS_CHANGED,
             Message::Notice(Notice::PasswordsChanged) => kind::PASSWORDS_CHANGED,
@@ -2055,6 +2128,42 @@ impl Message {
             kind::TAKE_PICTURE => Message::Call(Call::TakePicture {
                 caller: r.caller()?,
             }),
+            kind::DRAG_ACCEPT => Message::Call(Call::DragAccept {
+                caller: r.caller()?,
+                drag: r.u64()?,
+                on: r.bool()?,
+            }),
+            kind::DRAG => {
+                let drag = r.u64()?;
+                let package = r.str()?;
+                let what = r.u8()?;
+                let (mut x, mut y) = (0, 0);
+                if matches!(what, 0 | 1 | 3) {
+                    x = r.pixel()?;
+                    y = r.pixel()?;
+                }
+                let step = match what {
+                    0 => DragStep::Enter {
+                        x,
+                        y,
+                        clip: r.clip()?,
+                    },
+                    1 => DragStep::Move { x, y },
+                    2 => DragStep::Leave,
+                    3 => DragStep::Drop {
+                        x,
+                        y,
+                        clip: r.clip()?,
+                    },
+                    4 => DragStep::End,
+                    _ => return Err(DecodeError::UnknownKind(kind::DRAG)),
+                };
+                Message::Notice(Notice::Drag {
+                    drag,
+                    package,
+                    step,
+                })
+            }
             kind::SHARE_RESULT => Message::Reply(Reply::ShareResult {
                 shared: r.bool()?,
                 target: r.str()?,

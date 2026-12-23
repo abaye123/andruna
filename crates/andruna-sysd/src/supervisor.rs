@@ -133,6 +133,9 @@ pub struct Supervisor {
     /// on first use ([`Supervisor::clipboard`]).
     clipboard: Arc<Clipboard>,
     clipboard_wired: Once,
+    /// Drags from Windows onto apps' windows (ADR 0241); watched for from
+    /// first use ([`Supervisor::drags`]).
+    drags: std::sync::OnceLock<Arc<crate::drag::Drags>>,
     /// The Android Keystore (ADR 0091), opened by [`Supervisor::keystore`]'s
     /// `start` at sysd start.
     keystore: Arc<crate::keystore::KeystoreService>,
@@ -383,6 +386,7 @@ impl Supervisor {
                 layout_root.join("cache").join("clipboard"),
             )),
             clipboard_wired: Once::new(),
+            drags: std::sync::OnceLock::new(),
             uri_handoff: Arc::new(
                 crate::uri::UriHandoff::default()
                     .with_events(layout_root.join("cache").join("events")),
@@ -1622,6 +1626,33 @@ impl Supervisor {
         self.package_for_pid(pid)
     }
 
+    /// Drags from Windows onto apps' windows, whoever owns those (ADR
+    /// 0241).
+    pub fn drags(self: &Arc<Self>) -> &Arc<crate::drag::Drags> {
+        self.drags.get_or_init(|| {
+            let drags = crate::drag::Drags::new(self.documents.clone());
+            let watched = drags.clone();
+            let windows = Arc::downgrade(&self.windows);
+            let started = std::thread::Builder::new()
+                .name("drags".into())
+                .spawn(move || {
+                    let targets = Box::new(move || {
+                        windows
+                            .upgrade()
+                            .map(|w| w.drop_targets())
+                            .unwrap_or_default()
+                    });
+                    if let Err(e) = crate::drag::win::run(watched, targets, || {}) {
+                        warn!("drags_not_watched", error = e);
+                    }
+                });
+            if let Err(e) = started {
+                warn!("drags_not_watched", error = e);
+            }
+            drags
+        })
+    }
+
     /// The clipboard service. Apps read it only while their window has
     /// the focus.
     pub fn clipboard(self: &Arc<Self>) -> &Arc<Clipboard> {
@@ -2260,6 +2291,7 @@ impl Supervisor {
                 .with_downloads(self.downloads().clone())
                 .with_share(self.share().clone())
                 .with_pictures(self.pictures())
+                .with_drags(self.drags().clone())
                 .with_nfc_readers(self.nfc_readers())
                 .with_nsd_ledger(
                     self.layout
