@@ -34,6 +34,10 @@ pub const IP_MULTICAST_IF: i32 = 32;
 pub const IP_MULTICAST_TTL: i32 = 33;
 pub const IP_MULTICAST_LOOP: i32 = 34;
 pub const IP_ADD_MEMBERSHIP: i32 = 35;
+pub const IP_MULTICAST_ALL: i32 = 49;
+/// Of `IPPROTO_IP` and `IPPROTO_IPV6`, with a [`GroupReq`].
+pub const MCAST_JOIN_GROUP: i32 = 42;
+pub const MCAST_LEAVE_GROUP: i32 = 45;
 pub const IP_DROP_MEMBERSHIP: i32 = 36;
 
 // IPPROTO_IPV6 options.
@@ -42,6 +46,7 @@ pub const IPV6_MULTICAST_IF: i32 = 17;
 pub const IPV6_MULTICAST_HOPS: i32 = 18;
 pub const IPV6_MULTICAST_LOOP: i32 = 19;
 pub const IPV6_ADD_MEMBERSHIP: i32 = 20;
+pub const IPV6_MULTICAST_ALL: i32 = 29;
 pub const IPV6_DROP_MEMBERSHIP: i32 = 21;
 pub const IPV6_V6ONLY: i32 = 26;
 
@@ -109,7 +114,19 @@ pub struct Ipv6Mreq {
     pub ifindex: i32,
 }
 
+/// `struct group_req`: the interface, then the group in a
+/// `sockaddr_storage`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct GroupReq {
+    pub ifindex: u32,
+    pub pad: u32,
+    pub group: [u8; 128],
+}
+
 const _: () = {
+    assert!(size_of::<GroupReq>() == 136);
+    assert!(offset_of!(GroupReq, group) == 8);
     assert!(size_of::<SockaddrIn>() == 16);
     assert!(offset_of!(SockaddrIn, port) == 2);
     assert!(offset_of!(SockaddrIn, addr) == 4);

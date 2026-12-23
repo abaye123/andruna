@@ -866,3 +866,57 @@ fn mdns_port_beside_windows_responder() {
         "an app's socket shares 5353 with Windows' responder"
     );
 }
+
+/// What `java.net.DatagramSocket` and `MulticastSocket` do: an IPv6 socket
+/// for both families, `IP_MULTICAST_ALL` off, and groups by `group_req`.
+#[test]
+fn a_java_datagram_socket_opens_and_joins_groups() {
+    let group = |level: i32, opt: i32, fd: i32, addr: &[u8]| {
+        let mut r = GroupReq {
+            ifindex: 0,
+            pad: 0,
+            group: [0; 128],
+        };
+        r.group[..addr.len()].copy_from_slice(addr);
+        sys(
+            Sysno::Setsockopt,
+            [
+                i64::from(fd),
+                i64::from(level),
+                i64::from(opt),
+                p(&r),
+                size_of::<GroupReq>() as i64,
+                0,
+            ],
+        )
+    };
+    let mut v4 = vec![2, 0, 0, 0, 239, 255, 77, 9];
+    v4.resize(16, 0);
+    let mut v6 = vec![10, 0, 0, 0, 0, 0, 0, 0, 0xff, 0x01];
+    v6.resize(23, 0);
+    v6.extend([0x77, 0, 0, 0, 0]);
+    let fd = socket(10, SOCK_DGRAM);
+    setopt(fd, IPPROTO_IP, IP_MULTICAST_ALL, 0).unwrap();
+    setopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_ALL, 0).unwrap();
+    // A socket gets only the groups it joined: Windows has no other way.
+    assert_eq!(getopt(fd, IPPROTO_IP, IP_MULTICAST_ALL), Ok(0));
+    assert_eq!(
+        setopt(fd, IPPROTO_IP, IP_MULTICAST_ALL, 1),
+        Err(ENOPROTOOPT)
+    );
+    for (level, addr) in [(IPPROTO_IP, &v4), (IPPROTO_IPV6, &v6)] {
+        group(level, MCAST_JOIN_GROUP, fd, addr).unwrap();
+        assert!(group(level, MCAST_JOIN_GROUP, fd, addr).is_err(), "twice");
+        group(level, MCAST_LEAVE_GROUP, fd, addr).unwrap();
+        assert!(group(level, MCAST_LEAVE_GROUP, fd, addr).is_err());
+    }
+    // Not a group, and the other family's address.
+    assert_eq!(group(IPPROTO_IP, MCAST_JOIN_GROUP, fd, &v6), Err(EINVAL));
+    v4[4] = 10;
+    assert!(group(IPPROTO_IP, MCAST_JOIN_GROUP, fd, &v4).is_err());
+    let tcp = socket(10, SOCK_STREAM);
+    assert_eq!(
+        setopt(tcp, IPPROTO_IP, IP_MULTICAST_ALL, 0),
+        Err(ENOPROTOOPT)
+    );
+}

@@ -83,6 +83,9 @@
 //!   `ENOPROTOOPT`; control messages in `sendmsg` give `EINVAL`, and
 //!   `recvmsg` returns none. Raw sockets give `EPERM` (an app has no
 //!   `CAP_NET_RAW`), ICMP datagram sockets `EPROTONOSUPPORT`.
+//! - A socket gets the datagrams of the multicast groups it joined itself,
+//!   as Linux does with `IP_MULTICAST_ALL` (`IPV6_MULTICAST_ALL`) off;
+//!   turning it on gives `ENOPROTOOPT`.
 //! - Binding a port below 1024 needs uid 0 (`EACCES` otherwise), as
 //!   Android's kernel requires, although Windows would allow it.
 
@@ -1372,8 +1375,42 @@ impl InetSocket {
                     .map_err(errno_of)?;
                 Ok(b.to_vec())
             }
+            // See `setsockopt`.
+            (IPPROTO_IP, IP_MULTICAST_ALL) | (IPPROTO_IPV6, IPV6_MULTICAST_ALL) if !i.stream() => {
+                Ok(int_bytes(0))
+            }
             _ => Err(Errno::ENOPROTOOPT),
         }
+    }
+
+    /// Joins or leaves an IPv4 multicast group.
+    fn group_v4(&self, join: bool, group: [u8; 4], interface: [u8; 4]) -> SysResult<()> {
+        let opt = if join {
+            win::IP_ADD_MEMBERSHIP
+        } else {
+            win::IP_DROP_MEMBERSHIP
+        };
+        let mut b = group.to_vec();
+        b.extend_from_slice(&interface);
+        self.inner
+            .sock
+            .setsockopt(IPPROTO_IP, opt, &b)
+            .map_err(errno_of)
+    }
+
+    /// Joins or leaves an IPv6 multicast group.
+    fn group_v6(&self, join: bool, group: [u8; 16], index: u32) -> SysResult<()> {
+        let opt = if join {
+            win::IPV6_ADD_MEMBERSHIP
+        } else {
+            win::IPV6_DROP_MEMBERSHIP
+        };
+        let mut b = group.to_vec();
+        b.extend_from_slice(&index.to_ne_bytes());
+        self.inner
+            .sock
+            .setsockopt(IPPROTO_IPV6, opt, &b)
+            .map_err(errno_of)
     }
 
     /// `setsockopt`.
@@ -1501,14 +1538,12 @@ impl InetSocket {
                 } else {
                     return Err(Errno::EINVAL);
                 };
-                let wo = if opt == IP_ADD_MEMBERSHIP {
-                    win::IP_ADD_MEMBERSHIP
+                let interface = if address == [0; 4] && index > 0 {
+                    interface_v4(index as u32)
                 } else {
-                    win::IP_DROP_MEMBERSHIP
+                    address
                 };
-                let mut b = m.multiaddr.to_vec();
-                b.extend_from_slice(&m.interface);
-                i.sock.setsockopt(IPPROTO_IP, wo, &b).map_err(errno_of)
+                self.group_v4(opt == IP_ADD_MEMBERSHIP, group, interface)
             }
             (IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP | IPV6_DROP_MEMBERSHIP)
                 if !i.stream() && i.family == AF_INET6 =>
@@ -1516,22 +1551,48 @@ impl InetSocket {
                 if val.len() < size_of::<Ipv6Mreq>() {
                     return Err(Errno::EINVAL);
                 }
-                let m = Ipv6Mreq {
-                    multiaddr: val[..16].try_into().map_err(|_| Errno::EINVAL)?,
-                    ifindex: i32::from_ne_bytes(val[16..20].try_into().map_err(|_| Errno::EINVAL)?),
-                };
-                let wo = if opt == IPV6_ADD_MEMBERSHIP {
-                    win::IPV6_ADD_MEMBERSHIP
-                } else {
-                    win::IPV6_DROP_MEMBERSHIP
-                };
-                let mut b = m.multiaddr.to_vec();
-                b.extend_from_slice(&m.ifindex.to_ne_bytes());
-                i.sock.setsockopt(IPPROTO_IPV6, wo, &b).map_err(errno_of)
+                let group = val[..16].try_into().map_err(|_| Errno::EINVAL)?;
+                let index = val[16..20].try_into().map_err(|_| Errno::EINVAL)?;
+                self.group_v6(opt == IPV6_ADD_MEMBERSHIP, group, u32::from_ne_bytes(index))
+            }
+            // As `java.net.MulticastSocket` joins.
+            (IPPROTO_IP | IPPROTO_IPV6, MCAST_JOIN_GROUP | MCAST_LEAVE_GROUP) if !i.stream() => {
+                if val.len() < size_of::<GroupReq>() {
+                    return Err(Errno::EINVAL);
+                }
+                let index = u32::from_ne_bytes(val[..4].try_into().map_err(|_| Errno::EINVAL)?);
+                let join = opt == MCAST_JOIN_GROUP;
+                match (
+                    level,
+                    from_linux(&val[core::mem::offset_of!(GroupReq, group)..]),
+                ) {
+                    (IPPROTO_IP, Some(SocketAddr::V4(a))) => {
+                        self.group_v4(join, a.ip().octets(), interface_v4(index))
+                    }
+                    (IPPROTO_IPV6, Some(SocketAddr::V6(a))) if i.family == AF_INET6 => {
+                        self.group_v6(join, a.ip().octets(), index)
+                    }
+                    _ => Err(Errno::EINVAL),
+                }
+            }
+            // Windows gives a socket the groups it joined itself, which is
+            // what turning these off asks for.
+            (IPPROTO_IP, IP_MULTICAST_ALL) | (IPPROTO_IPV6, IPV6_MULTICAST_ALL) if !i.stream() => {
+                match int_arg(val, level == IPPROTO_IP)? {
+                    0 => Ok(()),
+                    1 => Err(Errno::ENOPROTOOPT),
+                    _ => Err(Errno::EINVAL),
+                }
             }
             _ => Err(Errno::ENOPROTOOPT),
         }
     }
+}
+
+/// Windows' form of an interface index where it takes an IPv4 address:
+/// 0.0.0.x, and 0.0.0.0 for none.
+fn interface_v4(index: u32) -> [u8; 4] {
+    index.to_be_bytes()
 }
 
 // ---- the descriptor ----------------------------------------------------------
