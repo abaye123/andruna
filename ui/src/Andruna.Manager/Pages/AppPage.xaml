@@ -476,6 +476,23 @@
                 </Border>
             </StackPanel>
 
+            <TextBlock Text="{l:Str Key=AppSectionProblems}" Style="{StaticResource SectionHeaderStyle}" />
+            <Border Style="{StaticResource CardStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xEBE8;" FontSize="20" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{l:Str Key=AppSectionProblemsDescription}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                        <Button Content="{l:Str Key=ReportProblemButton}" Click="OnReportClick" AutomationProperties.AutomationId="AppReportProblem" />
+                        <Button Content="{l:Str Key=AppDiagnosticsButton}" Click="OnDiagnosticsClick" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
             <TextBlock Text="{l:Str Key=AppSectionUninstall}" Style="{StaticResource SectionHeaderStyle}" />
             <Border Style="{StaticResource CardStyle}">
                 <Grid ColumnSpacing="16">
@@ -486,10 +503,7 @@
                     </Grid.ColumnDefinitions>
                     <FontIcon Glyph="&#xE74D;" FontSize="20" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="1" Text="{l:Str Key=AppSectionUninstallDescription}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                        <Button Content="{l:Str Key=AppDiagnosticsButton}" Click="OnDiagnosticsClick" />
-                        <Button Content="{l:Str Key=AppUninstallButton}" IsEnabled="{x:Bind Vm.CanUninstall, Mode=OneWay}" Click="OnUninstallClick" />
-                    </StackPanel>
+                    <Button Grid.Column="2" Content="{l:Str Key=AppUninstallButton}" IsEnabled="{x:Bind Vm.CanUninstall, Mode=OneWay}" Click="OnUninstallClick" />
                 </Grid>
             </Border>
         </StackPanel>

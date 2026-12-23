@@ -1327,7 +1327,7 @@
     <value>דוח הבעיה נשמר</value>
   </data>
   <data name="DiagReportSavedMessage" xml:space="preserve">
-    <value>נשמר ב-&#x2068;{0}&#x2069; ומוצג בסייר הקבצים. הוא כולל את היומנים, הקריסות והפונקציות החסרות, בלי נתוני אפליקציות.</value>
+    <value>נשמר ב-&#x2068;{0}&#x2069; ומוצג בסייר הקבצים. הוא כולל את מה שכתבתם וצירפתם כאן, את היומנים, הקריסות והפונקציות החסרות, בלי נתוני אפליקציות.</value>
   </data>
   <data name="DiagReportFailedTitle" xml:space="preserve">
     <value>לא ניתן היה לשמור את דוח הבעיה</value>
@@ -1938,9 +1938,6 @@
   <data name="SendReportButton" xml:space="preserve">
     <value>שליחת דיווח</value>
   </data>
-  <data name="SendTitle" xml:space="preserve">
-    <value>שליחת דיווח</value>
-  </data>
   <data name="SendKindHeader" xml:space="preserve">
     <value>מה תרצו לשלוח?</value>
   </data>
@@ -1971,12 +1968,6 @@
   <data name="SendDescriptionRequired" xml:space="preserve">
     <value>חובה, לפחות &#x2068;{0}&#x2069; תווים. אפשר לכתוב בעברית או באנגלית, עד 2,000 תווים. אל תכתבו פרטים אישיים: הדיווח גלוי לכולם.</value>
   </data>
-  <data name="SendNext" xml:space="preserve">
-    <value>הבא</value>
-  </data>
-  <data name="SendReviewTitle" xml:space="preserve">
-    <value>בדקו מה יישלח</value>
-  </data>
   <data name="SendPublicTitle" xml:space="preserve">
     <value>הדיווח הזה יפורסם ב-&#x2066;GitHub&#x2069; ויהיה גלוי לכולם</value>
   </data>
@@ -1986,20 +1977,11 @@
   <data name="SendPublicMessageSuggestion" xml:space="preserve">
     <value>כל אחד באינטרנט יכול לקרוא אותו.</value>
   </data>
-  <data name="SendReviewIntro" xml:space="preserve">
-    <value>זה בדיוק מה ש-&#x2066;Andruna&#x2069; שולחת, שדה אחרי שדה:</value>
-  </data>
-  <data name="SendIncludeLog" xml:space="preserve">
-    <value>לצרף את היומן</value>
-  </data>
   <data name="SendRedactionNote" xml:space="preserve">
     <value>שם המשתמש שלכם, שם המחשב, כתובות דוא"ל, התיקיות של פרופיל המשתמש, מזהי חשבון, כתובות &#x2066;IP&#x2069; ו-&#x2066;MAC&#x2069;, שמות רשתות &#x2066;Wi-Fi&#x2069;, וסיסמאות וקודי כניסה ש-&#x2066;Andruna&#x2069; מזהה הוחלפו. נתוני אפליקציות לעולם לא נכללים. &#x2066;Andruna&#x2069; מתחברת לשירות הדיווחים רק עכשיו, כשאתם בוחרים לשלוח.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>שליחה</value>
-  </data>
-  <data name="SendBack" xml:space="preserve">
-    <value>חזרה</value>
   </data>
   <data name="SendSendingTitle" xml:space="preserve">
     <value>שולחים את הדיווח...</value>
@@ -2052,11 +2034,104 @@
   <data name="SendErrorMessage" xml:space="preserve">
     <value>משהו השתבש בהכנת הדיווח: &#x2068;{0}&#x2069;. אפשר לשמור את הדיווח לקובץ במקום זאת.</value>
   </data>
+  <data name="ReportTitle" xml:space="preserve">
+    <value>דיווח על בעיה או הצעת רעיון</value>
+  </data>
+  <data name="ReportPicturesHeader" xml:space="preserve">
+    <value>תמונות (עד 4)</value>
+  </data>
+  <data name="ReportPictureAdd" xml:space="preserve">
+    <value>הוספת תמונה</value>
+  </data>
+  <data name="ReportPicturePaste" xml:space="preserve">
+    <value>הדבקה</value>
+  </data>
+  <data name="ReportPictureHide" xml:space="preserve">
+    <value>הסתרת חלק</value>
+  </data>
+  <data name="ReportPictureRemove" xml:space="preserve">
+    <value>הסרת התמונה</value>
+  </data>
+  <data name="ReportPictureName" xml:space="preserve">
+    <value>תמונה לדיווח</value>
+  </data>
+  <data name="ReportPictureWindow" xml:space="preserve">
+    <value>זה חלון האפליקציה כפי שהיה כשבחרתם לדווח. הסתירו את מה שאחרים לא צריכים לראות, או הסירו את התמונה.</value>
+  </data>
+  <data name="ReportPictureProtected" xml:space="preserve">
+    <value>האפליקציה לא מאפשרת לצלם את החלון שלה, ולכן לא צורפה תמונה.</value>
+  </data>
+  <data name="ReportPictureNone" xml:space="preserve">
+    <value>לא ניתן היה לצלם את חלון האפליקציה. אפשר להוסיף תמונה בעצמכם.</value>
+  </data>
+  <data name="ReportPictureBad" xml:space="preserve">
+    <value>אי אפשר להשתמש בתמונה הזו. נסו קובץ &#x2066;PNG&#x2069; או &#x2066;JPEG&#x2069;.</value>
+  </data>
+  <data name="ReportPictureTooMany" xml:space="preserve">
+    <value>אפשר לצרף לדיווח עד 4 תמונות.</value>
+  </data>
+  <data name="ReportPicturePasteNone" xml:space="preserve">
+    <value>אין תמונה בלוח.</value>
+  </data>
+  <data name="ReportHideTitle" xml:space="preserve">
+    <value>הסתרת חלק מהתמונה</value>
+  </data>
+  <data name="ReportHideMessage" xml:space="preserve">
+    <value>סמנו בגרירה את מה שאחרים לא צריכים לראות. הוא יימחק מהתמונה לתמיד.</value>
+  </data>
+  <data name="ReportHideUndo" xml:space="preserve">
+    <value>ביטול הסימון האחרון</value>
+  </data>
+  <data name="ReportHideDone" xml:space="preserve">
+    <value>הסתרה</value>
+  </data>
+  <data name="ReportAppLog" xml:space="preserve">
+    <value>לצרף את יומן האפליקציה</value>
+  </data>
+  <data name="ReportSystemLog" xml:space="preserve">
+    <value>לצרף את יומן המערכת</value>
+  </data>
+  <data name="ReportPreviewHeader" xml:space="preserve">
+    <value>לראות בדיוק מה נשלח</value>
+  </data>
+  <data name="ReportPublicMessagePictures" xml:space="preserve">
+    <value>כל אחד באינטרנט יכול לקרוא אותו ולראות את התמונות. היומנים כוללים את השמות של האפליקציות שהתקנתם ואת מה שהאפליקציה כתבה.</value>
+  </data>
+  <data name="ReportClear" xml:space="preserve">
+    <value>ניקוי</value>
+  </data>
+  <data name="ReportReplaceTitle" xml:space="preserve">
+    <value>להתחיל דיווח חדש?</value>
+  </data>
+  <data name="ReportReplaceMessage" xml:space="preserve">
+    <value>התחלתם דיווח אחר ולא שלחתם אותו. התחלת דיווח חדש תמחק אותו.</value>
+  </data>
+  <data name="ReportReplaceNew" xml:space="preserve">
+    <value>דיווח חדש</value>
+  </data>
+  <data name="ReportReplaceKeep" xml:space="preserve">
+    <value>להמשיך בקודם</value>
+  </data>
+  <data name="ReportSentWithoutPicturesTitle" xml:space="preserve">
+    <value>הדיווח נשלח, בלי התמונות</value>
+  </data>
+  <data name="ReportPicturesNotSupported" xml:space="preserve">
+    <value>שירות הדיווחים לא מקבל תמונות כרגע. אפשר לשמור אותן ולהוסיף אותן ב-&#x2066;GitHub&#x2069;, בעמוד של הדיווח.</value>
+  </data>
+  <data name="ReportPicturesFailed" xml:space="preserve">
+    <value>התמונות לא הגיעו. אפשר לשמור אותן ולהוסיף אותן ב-&#x2066;GitHub&#x2069;, בעמוד של הדיווח.</value>
+  </data>
+  <data name="AppSectionProblems" xml:space="preserve">
+    <value>משהו לא עובד?</value>
+  </data>
+  <data name="AppSectionProblemsDescription" xml:space="preserve">
+    <value>אפשר לדווח על בעיה באפליקציה הזו, גם אם היא לא קורסת.</value>
+  </data>
+  <data name="ReportPicturesSave" xml:space="preserve">
+    <value>שמירת התמונות</value>
+  </data>
   <data name="ReportProblemButton" xml:space="preserve">
     <value>דיווח על בעיה</value>
-  </data>
-  <data name="SuggestFeatureButton" xml:space="preserve">
-    <value>הצעת תכונה</value>
   </data>
   <data name="NavPasswords" xml:space="preserve">
     <value>סיסמאות</value>

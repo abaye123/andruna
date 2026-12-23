@@ -132,7 +132,7 @@ public partial class RightToLeftTests
     }
 
     [Theory]
-    [InlineData("DiagnosticsPage.Send.cs")]
+    [InlineData("ReportPage.xaml.cs")]
     [InlineData("AppPage.xaml.cs")]
     public void DialogParagraphs_UseTheUiDirection(string file)
     {

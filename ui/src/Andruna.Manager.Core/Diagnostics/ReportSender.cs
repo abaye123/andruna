@@ -82,6 +82,11 @@ public sealed record ReportPayload(
     [property: JsonPropertyName("crash")] string Crash,
     [property: JsonPropertyName("log")] string Log)
 {
+    /// <summary>How many pictures follow the report (ADR 0261); left out when none, as before there were any.</summary>
+    [JsonPropertyName("pictures")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int Pictures { get; init; }
+
     /// <summary>The worker's path for this report.</summary>
     [JsonIgnore]
     public string Path => Kind == "suggestion" ? "feedback" : "report";
@@ -104,6 +109,11 @@ public sealed record ReportPayload(
         if (Package.Length > 0)
         {
             b.AppendLine(CultureInfo.InvariantCulture, $"App: {Package}");
+        }
+
+        if (Pictures > 0)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"Pictures: {Pictures}");
         }
 
         b.AppendLine().AppendLine("Description:").AppendLine(Description.Length > 0 ? Description : "(none)");
@@ -187,9 +197,9 @@ public static class ReportPayloadBuilder
 
     /// <summary>
     /// The payload: <paramref name="description"/>, <paramref name="crash"/>
-    /// and <paramref name="log"/> redacted; the log only when
-    /// <paramref name="includeLog"/> (never for a suggestion), cut to its
-    /// newest characters after redaction. <paramref name="details"/> (the
+    /// and <paramref name="logs"/> redacted; the logs (null or empty: none;
+    /// never for a suggestion) are cut to their newest characters after
+    /// redaction, each to its share (<see cref="ReportLogs.Compose"/>). <paramref name="details"/> (the
     /// whole exception, the native stack, the app's version) are redacted
     /// too and stand ahead of the log; without the log, as much of them as
     /// fits follows the crash.
@@ -205,8 +215,7 @@ public static class ReportPayloadBuilder
         string? crash,
         uint crashExitCode,
         string? crashReason,
-        string log,
-        bool includeLog,
+        IReadOnlyList<LogPart>? logs,
         RedactionContext redaction,
         bool closed = false,
         string? details = null)
@@ -219,10 +228,13 @@ public static class ReportPayloadBuilder
         var sentDetails = kind == SendKind.Crash ? Redactor.Redact(details ?? string.Empty, redaction).Trim() : string.Empty;
         var sentCrash = kind == SendKind.Suggestion ? string.Empty : KeepStart(Redactor.Redact(crash ?? string.Empty, redaction).Trim(), MaxCrash);
         var sentLog = string.Empty;
-        if (includeLog && kind != SendKind.Suggestion)
+        if (logs is { Count: > 0 } && kind != SendKind.Suggestion)
         {
             var head = sentDetails.Length > 0 ? KeepStart(sentDetails, MaxDetails) + LogHeading : string.Empty;
-            sentLog = head + KeepNewest(Redactor.Redact(log, redaction).TrimEnd(), MaxLog - head.Length);
+            // Far more than fits is not redacted for nothing.
+            sentLog = head + ReportLogs.Compose(
+                logs.Select(p => p with { Text = Redactor.Redact(KeepNewest(p.Text, 4 * MaxLog), redaction).TrimEnd() }).ToList(),
+                MaxLog - head.Length);
         }
         else if (sentDetails.Length > 0)
         {
@@ -298,14 +310,36 @@ public enum SendFailure
     Server,
 }
 
+/// <summary>What became of a report's pictures (ADR 0261). The report itself was filed.</summary>
+public enum PicturesResult
+{
+    /// <summary>The report had none.</summary>
+    None,
+
+    /// <summary>They are in the issue.</summary>
+    Sent,
+
+    /// <summary>The report service does not take pictures: an older one, or one without a place for them.</summary>
+    NotSupported,
+
+    /// <summary>They did not get through, or were refused.</summary>
+    Failed,
+}
+
 /// <summary>The result of a send: the issue on success, else why not.</summary>
 public sealed record SendResult(SendFailure Failure, int? Issue = null, Uri? IssueUrl = null, bool Duplicate = false, string? Error = null, int? Status = null)
 {
     public bool Ok => Failure == SendFailure.None;
+
+    public PicturesResult Pictures { get; init; }
+
+    /// <summary>What the worker gave to upload the announced pictures with, or null.</summary>
+    internal string? Ticket { get; init; }
 }
 
 /// <summary>
-/// Sends a report to the worker: one HTTPS POST when the user chooses Send.
+/// Sends a report to the worker: one HTTPS POST when the user chooses Send,
+/// and a second one with its pictures when there are any (ADR 0261).
 /// The one automatic report is the installer report of ADR 0174
 /// (<see cref="InstallerReportQueue"/>); nothing else is sent (no
 /// telemetry, no other background traffic).
@@ -313,6 +347,9 @@ public sealed record SendResult(SendFailure Failure, int? Issue = null, Uri? Iss
 public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint, TimeSpan? timeout = null)
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>For up to 4 MB of pictures over a slow connection.</summary>
+    public static readonly TimeSpan PicturesTimeout = TimeSpan.FromMinutes(3);
 
     private readonly TimeSpan _timeout = timeout ?? DefaultTimeout;
 
@@ -323,20 +360,65 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
     };
 
     public Task<SendResult> SendAsync(ReportPayload payload, CancellationToken cancel = default) =>
-        PostAsync(payload.Path, payload.ToJson(), cancel);
+        PostAsync(payload.Path, Json(payload.ToJson()), _timeout, cancel);
+
+    /// <summary>
+    /// Sends the report, then its pictures. The report comes first and alone,
+    /// so whatever happens to the pictures (an older worker does not know
+    /// them) it is filed; <see cref="SendResult.Pictures"/> says what became
+    /// of them.
+    /// </summary>
+    public async Task<SendResult> SendAsync(ReportPayload payload, IReadOnlyList<ReportPicture> pictures, CancellationToken cancel = default)
+    {
+        var filed = await SendAsync(payload with { Pictures = pictures.Count }, cancel).ConfigureAwait(false);
+        if (!filed.Ok || pictures.Count == 0)
+        {
+            return filed;
+        }
+
+        if (filed.Ticket is not { } ticket)
+        {
+            return filed with { Pictures = PicturesResult.NotSupported };
+        }
+
+        // Quoted names and an unquoted boundary: the form every parser reads.
+        var boundary = "andruna-" + Guid.NewGuid().ToString("N");
+        using var form = new MultipartFormDataContent(boundary);
+        form.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=" + boundary);
+        for (var i = 0; i < pictures.Count; i++)
+        {
+            var part = new ByteArrayContent(pictures[i].Bytes);
+            part.Headers.ContentType = new MediaTypeHeaderValue(pictures[i].MediaType);
+            part.Headers.ContentDisposition = new ContentDispositionHeaderValue("form-data") { Name = "\"picture\"", FileName = $"\"{i + 1}\"" };
+            form.Add(part);
+        }
+
+        try
+        {
+            var sent = await PostAsync("pictures?ticket=" + Uri.EscapeDataString(ticket), form, PicturesTimeout, cancel).ConfigureAwait(false);
+            return filed with { Pictures = sent.Ok ? PicturesResult.Sent : PicturesResult.Failed, Error = sent.Error };
+        }
+        catch (OperationCanceledException)
+        {
+            // The report is filed all the same, and the user must hear it.
+            return filed with { Pictures = PicturesResult.Failed };
+        }
+    }
+
+    private static StringContent Json(string json) => new(json, Encoding.UTF8, "application/json");
 
     /// <summary>Sends an installer report (ADR 0174) to the worker's <c>/installer</c>.</summary>
     public Task<SendResult> SendAsync(InstallerReportPayload payload, CancellationToken cancel = default) =>
-        PostAsync(InstallerReportPayload.Path, payload.ToJson(), cancel);
+        PostAsync(InstallerReportPayload.Path, Json(payload.ToJson()), _timeout, cancel);
 
-    private async Task<SendResult> PostAsync(string path, string json, CancellationToken cancel)
+    private async Task<SendResult> PostAsync(string path, HttpContent content, TimeSpan timeout, CancellationToken cancel)
     {
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        timer.CancelAfter(_timeout);
+        timer.CancelAfter(timeout);
         var uri = new Uri(endpoint.BaseUri, path);
         using var request = new HttpRequestMessage(HttpMethod.Post, uri)
         {
-            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            Content = content,
         };
         request.Headers.Add("X-Report-Key", endpoint.Key);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -376,7 +458,7 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
         if (status is >= 200 and < 300 && answer.Ok && answer.Issue is > 0 && Uri.TryCreate(answer.Url, UriKind.Absolute, out var url)
             && url.Scheme == Uri.UriSchemeHttps)
         {
-            return new SendResult(SendFailure.None, answer.Issue, url, answer.Duplicate, Status: status);
+            return new SendResult(SendFailure.None, answer.Issue, url, answer.Duplicate, Status: status) { Ticket = answer.Ticket };
         }
 
         var failure = status switch
@@ -394,11 +476,11 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
         mediaType is "text/html" or "application/xhtml+xml"
         || text.TrimStart().StartsWith('<');
 
-    private sealed record Answer(bool Ok, int? Issue, string? Url, bool Duplicate, string? Error);
+    private sealed record Answer(bool Ok, int? Issue, string? Url, bool Duplicate, string? Error, string? Ticket);
 
     private static bool TryReadAnswer(string text, out Answer answer)
     {
-        answer = new Answer(false, null, null, false, null);
+        answer = new Answer(false, null, null, false, null, null);
         try
         {
             using var doc = JsonDocument.Parse(text);
@@ -412,7 +494,9 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
             var url = root.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
             var duplicate = root.TryGetProperty("duplicate", out var d) && d.ValueKind == JsonValueKind.True;
             var error = root.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-            answer = new Answer(ok.ValueKind == JsonValueKind.True, issue, url, duplicate, error);
+            var ticket = root.TryGetProperty("pictures", out var p) && p.ValueKind == JsonValueKind.Object
+                && p.TryGetProperty("upload", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+            answer = new Answer(ok.ValueKind == JsonValueKind.True, issue, url, duplicate, error, ticket);
             return true;
         }
         catch (JsonException)

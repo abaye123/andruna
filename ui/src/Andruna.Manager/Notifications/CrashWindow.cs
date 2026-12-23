@@ -47,8 +47,8 @@ internal sealed class CrashPresenter(DispatcherQueue dispatcher) : ICrashPresent
 
 /// <summary>
 /// The crash dialog (P-23): which app stopped, why in plain language, and
-/// what the user can do: open it again, send a report (the diagnostics
-/// page's sending flow for that crash), or close. An app that ended itself
+/// what the user can do: open it again, send a report (the report page,
+/// with that crash), or close. An app that ended itself
 /// at once or was not started gets the same window, which then says so (ADR 0190). From sysd's dialog
 /// queue it reports its first frame and the choice through its session.
 /// </summary>
@@ -82,14 +82,12 @@ internal sealed class CrashWindow : Window
             App.Launcher.TryOpen(report.Package, null, out _);
             Close();
         };
-        // Send report (ADR 0161), the one way to report: the diagnostics page
-        // opens the sending flow for this crash (or, when sending is not
-        // possible, saves the report to a file).
+        // Send report: the report page opens with this crash (ADR 0261).
         var sendButton = new Button { Content = Loc.Get("SendReportButton") };
         sendButton.Click += (_, _) =>
         {
             session?.Finish(DialogChoice.CrashReport);
-            App.Instance?.Show(new LaunchRequest("diagnostics", report.Package)
+            App.Instance?.Show(new LaunchRequest("report", report.Package)
             {
                 CrashSummary = $"{report.Title}\n{report.Reason}",
                 CrashExitCode = report.ExitCode,

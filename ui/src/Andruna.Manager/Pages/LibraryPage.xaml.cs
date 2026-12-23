@@ -4,6 +4,8 @@ using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -96,6 +98,35 @@ public sealed partial class LibraryPage : Page
     }
 
     private void OnNoticeClosed(InfoBar sender, InfoBarClosedEventArgs args) => Vm.DismissNotice();
+
+    /// <summary>Right click, a long press, or the keyboard's menu key on an app.</summary>
+    private void OnPackageContextRequested(UIElement sender, ContextRequestedEventArgs e)
+    {
+        // From the keyboard the source is the focused item's container.
+        var item = e.OriginalSource is SelectorItem container
+            ? ((ListViewBase)sender).ItemFromContainer(container)
+            : (e.OriginalSource as FrameworkElement)?.DataContext;
+        if (item is not PackageTile tile)
+        {
+            return;
+        }
+
+        var menu = new MenuFlyout();
+        menu.Items.Add(new MenuFlyoutItem { Text = Loc.Get("AppOpenButton"), Icon = new FontIcon { Glyph = "\uE8A7" }, Command = tile.OpenCommand });
+        var report = new MenuFlyoutItem { Text = Loc.Get("ReportProblemButton"), Icon = new FontIcon { Glyph = "\uEBE8" } };
+        report.Click += (_, _) => App.MainWindow?.Open(new LaunchRequest("report", tile.PackageName));
+        menu.Items.Add(report);
+        if (e.TryGetPosition(sender, out var at))
+        {
+            menu.ShowAt(sender, new FlyoutShowOptions { Position = at });
+        }
+        else
+        {
+            menu.ShowAt((FrameworkElement)e.OriginalSource);
+        }
+
+        e.Handled = true;
+    }
 
     private void OnPackageClick(object sender, ItemClickEventArgs e)
     {

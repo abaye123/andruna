@@ -85,7 +85,7 @@
         <GridView Grid.Row="3"
                   ItemsSource="{x:Bind Vm.Packages}"
                   Visibility="{x:Bind Vm.IsGridView, Mode=OneWay}"
-                  IsItemClickEnabled="True"
+                  IsItemClickEnabled="True" ContextRequested="OnPackageContextRequested"
                   SelectionMode="None"
                   ItemClick="OnPackageClick">
             <GridView.ItemTemplate>
@@ -114,7 +114,7 @@
         <ListView Grid.Row="3"
                   ItemsSource="{x:Bind Vm.Packages}"
                   Visibility="{x:Bind Vm.IsListView, Mode=OneWay}"
-                  IsItemClickEnabled="True"
+                  IsItemClickEnabled="True" ContextRequested="OnPackageContextRequested"
                   SelectionMode="None"
                   ItemClick="OnPackageClick">
             <ListView.ItemTemplate>

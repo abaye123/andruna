@@ -1327,7 +1327,7 @@
     <value>Problem report saved</value>
   </data>
   <data name="DiagReportSavedMessage" xml:space="preserve">
-    <value>Saved to &#x2068;{0}&#x2069; and shown in File Explorer. It holds the logs, the crashes and the missing functions, and no app data.</value>
+    <value>Saved to &#x2068;{0}&#x2069; and shown in File Explorer. It holds what you wrote and added here, the logs, the crashes and the missing functions, and no app data.</value>
   </data>
   <data name="DiagReportFailedTitle" xml:space="preserve">
     <value>The problem report couldn't be saved</value>
@@ -1952,9 +1952,6 @@
   <data name="SendReportButton" xml:space="preserve">
     <value>Send report</value>
   </data>
-  <data name="SendTitle" xml:space="preserve">
-    <value>Send a report</value>
-  </data>
   <data name="SendKindHeader" xml:space="preserve">
     <value>What do you want to send?</value>
   </data>
@@ -1985,12 +1982,6 @@
   <data name="SendDescriptionRequired" xml:space="preserve">
     <value>Required, at least &#x2068;{0}&#x2069; characters. Write in English or Hebrew, up to 2,000 characters. Don't write personal details: the report is public.</value>
   </data>
-  <data name="SendNext" xml:space="preserve">
-    <value>Next</value>
-  </data>
-  <data name="SendReviewTitle" xml:space="preserve">
-    <value>Review what will be sent</value>
-  </data>
   <data name="SendPublicTitle" xml:space="preserve">
     <value>This report becomes a PUBLIC issue on GitHub</value>
   </data>
@@ -2000,20 +1991,11 @@
   <data name="SendPublicMessageSuggestion" xml:space="preserve">
     <value>Anyone on the internet can read it.</value>
   </data>
-  <data name="SendReviewIntro" xml:space="preserve">
-    <value>This is exactly what Andruna sends, field by field:</value>
-  </data>
-  <data name="SendIncludeLog" xml:space="preserve">
-    <value>Include the log</value>
-  </data>
   <data name="SendRedactionNote" xml:space="preserve">
     <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Andruna connects to the report service only now, when you choose Send.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>Send</value>
-  </data>
-  <data name="SendBack" xml:space="preserve">
-    <value>Back</value>
   </data>
   <data name="SendSendingTitle" xml:space="preserve">
     <value>Sending the report...</value>
@@ -2066,11 +2048,104 @@
   <data name="SendErrorMessage" xml:space="preserve">
     <value>Something went wrong while preparing it: &#x2068;{0}&#x2069;. You can save the report to a file instead.</value>
   </data>
+  <data name="ReportTitle" xml:space="preserve">
+    <value>Report a problem or suggest an idea</value>
+  </data>
+  <data name="ReportPicturesHeader" xml:space="preserve">
+    <value>Pictures (up to 4)</value>
+  </data>
+  <data name="ReportPictureAdd" xml:space="preserve">
+    <value>Add a picture</value>
+  </data>
+  <data name="ReportPicturePaste" xml:space="preserve">
+    <value>Paste</value>
+  </data>
+  <data name="ReportPictureHide" xml:space="preserve">
+    <value>Hide a part</value>
+  </data>
+  <data name="ReportPictureRemove" xml:space="preserve">
+    <value>Remove the picture</value>
+  </data>
+  <data name="ReportPictureName" xml:space="preserve">
+    <value>Picture for the report</value>
+  </data>
+  <data name="ReportPictureWindow" xml:space="preserve">
+    <value>This is the app's window as it was when you chose to report. Hide what others shouldn't see, or remove the picture.</value>
+  </data>
+  <data name="ReportPictureProtected" xml:space="preserve">
+    <value>The app doesn't allow pictures of its window, so none was taken.</value>
+  </data>
+  <data name="ReportPictureNone" xml:space="preserve">
+    <value>The app's window couldn't be captured. You can add a picture yourself.</value>
+  </data>
+  <data name="ReportPictureBad" xml:space="preserve">
+    <value>This picture can't be used. Try a PNG or JPEG file.</value>
+  </data>
+  <data name="ReportPictureTooMany" xml:space="preserve">
+    <value>A report takes up to 4 pictures.</value>
+  </data>
+  <data name="ReportPicturePasteNone" xml:space="preserve">
+    <value>There's no picture in the clipboard.</value>
+  </data>
+  <data name="ReportHideTitle" xml:space="preserve">
+    <value>Hide a part of the picture</value>
+  </data>
+  <data name="ReportHideMessage" xml:space="preserve">
+    <value>Draw over what others shouldn't see. It's erased from the picture for good.</value>
+  </data>
+  <data name="ReportHideUndo" xml:space="preserve">
+    <value>Undo</value>
+  </data>
+  <data name="ReportHideDone" xml:space="preserve">
+    <value>Hide</value>
+  </data>
+  <data name="ReportAppLog" xml:space="preserve">
+    <value>Include the app's log</value>
+  </data>
+  <data name="ReportSystemLog" xml:space="preserve">
+    <value>Include the system's log</value>
+  </data>
+  <data name="ReportPreviewHeader" xml:space="preserve">
+    <value>See exactly what is sent</value>
+  </data>
+  <data name="ReportPublicMessagePictures" xml:space="preserve">
+    <value>Anyone on the internet can read it and see the pictures. The logs list the names of your installed apps and what the app printed.</value>
+  </data>
+  <data name="ReportClear" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="ReportReplaceTitle" xml:space="preserve">
+    <value>Start a new report?</value>
+  </data>
+  <data name="ReportReplaceMessage" xml:space="preserve">
+    <value>You began another report and didn't send it. Starting a new one deletes it.</value>
+  </data>
+  <data name="ReportReplaceNew" xml:space="preserve">
+    <value>Start new</value>
+  </data>
+  <data name="ReportReplaceKeep" xml:space="preserve">
+    <value>Keep the one I began</value>
+  </data>
+  <data name="ReportSentWithoutPicturesTitle" xml:space="preserve">
+    <value>Report sent, without the pictures</value>
+  </data>
+  <data name="ReportPicturesNotSupported" xml:space="preserve">
+    <value>The report service doesn't take pictures right now. You can save them and add them on GitHub, on the report's page.</value>
+  </data>
+  <data name="ReportPicturesFailed" xml:space="preserve">
+    <value>The pictures didn't get through. You can save them and add them on GitHub, on the report's page.</value>
+  </data>
+  <data name="AppSectionProblems" xml:space="preserve">
+    <value>Something not working?</value>
+  </data>
+  <data name="AppSectionProblemsDescription" xml:space="preserve">
+    <value>Report a problem with this app, also when it doesn't crash.</value>
+  </data>
+  <data name="ReportPicturesSave" xml:space="preserve">
+    <value>Save the pictures</value>
+  </data>
   <data name="ReportProblemButton" xml:space="preserve">
     <value>Report a problem</value>
-  </data>
-  <data name="SuggestFeatureButton" xml:space="preserve">
-    <value>Suggest a feature</value>
   </data>
   <data name="NavPasswords" xml:space="preserve">
     <value>Passwords</value>
