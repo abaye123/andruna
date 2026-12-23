@@ -49,6 +49,14 @@ fn redirects_resolve_against_the_url() {
     assert_eq!(j("//other/x").as_deref(), Some("other:80/x"));
     assert_eq!(j("https://s.example/y").as_deref(), Some("s.example:443/y"));
     assert_eq!(j("ftp://x/y"), None);
+    for u in [
+        "http://h:8080/dir/file?q",
+        "https://h/",
+        "http://[::1]:81/x",
+        "https://h:80/x",
+    ] {
+        assert_eq!(Url::parse(u).unwrap().to_string(), u);
+    }
 }
 
 #[test]
@@ -112,6 +120,9 @@ fn http_errors_map_to_androids_statuses() {
     assert!(status::is_final(200) && status::is_final(404) && status::is_final(495));
     assert!(!status::is_final(190) && !status::is_final(192));
     assert!(status::is_final(198) && !status::is_completed(198));
+    for waiting in [194, 195, 196] {
+        assert!(status::is_waiting(waiting) && !status::is_final(waiting));
+    }
 }
 
 // --- downloads over HTTP on 127.0.0.1 -------------------------------------
@@ -126,6 +137,8 @@ enum Answer {
     Short(u64, Vec<u8>),
     /// Sends the body slowly, 1 KiB every 50 ms.
     Slow(usize),
+    /// These bytes, then the connection is closed.
+    Raw(Vec<u8>),
 }
 
 fn serve(answer: impl Fn(&str, &[String]) -> Answer + Send + Sync + 'static) -> u16 {
@@ -176,6 +189,7 @@ fn handle(mut c: TcpStream, answer: &(dyn Fn(&str, &[String]) -> Answer + Send +
         Answer::Short(len, b) => c
             .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n").as_bytes())
             .and_then(|()| c.write_all(&b)),
+        Answer::Raw(b) => c.write_all(&b),
         Answer::Slow(n) => {
             let _ = c.write_all(
                 format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", n * 1024).as_bytes(),
@@ -249,10 +263,11 @@ fn request(id: u64, url: String, area: DownloadArea, path: &str) -> DownloadRequ
         title: String::new(),
         visibility: visibility::VISIBLE_NOTIFY_COMPLETED,
         mime_type: String::new(),
+        part: DownloadPart::default(),
     }
 }
 
-/// The events of download `id` until it ended.
+/// The events of download `id` until its attempt ended.
 fn until_end(f: &Fixture, id: u64) -> Vec<DownloadEvent> {
     let mut out = Vec::new();
     loop {
@@ -261,7 +276,7 @@ fn until_end(f: &Fixture, id: u64) -> Vec<DownloadEvent> {
             .recv_timeout(Duration::from_secs(30))
             .expect("the download did not end");
         assert_eq!(e.id, id);
-        let done = status::is_final(e.status);
+        let done = status::is_final(e.status) || status::is_waiting(e.status);
         out.push(e);
         if done {
             return out;
@@ -388,16 +403,21 @@ fn failures_end_with_androids_statuses_and_no_file() {
     let port = serve(|path, _| match path {
         "/missing" => Answer::Status(404),
         "/loop" => Answer::Redirect("/loop".into()),
+        // Nothing to check the rest against.
         "/short" => Answer::Short(1000, vec![1; 10]),
+        "/endless" => Answer::Raw(b"HTTP/1.1 200 OK\r\n\r\nabc".to_vec()),
+        "/part" => Answer::Raw(part_of(b"0123456789", 4, "\"v1\"", 10)),
         "/weird" => Answer::Status(204),
         _ => Answer::Status(500),
     });
     let cases = [
         ("/missing", 404),
         ("/loop", status::TOO_MANY_REDIRECTS),
-        ("/short", status::HTTP_DATA_ERROR),
+        ("/short", status::CANNOT_RESUME),
+        ("/endless", status::CANNOT_RESUME),
+        ("/part", status::CANNOT_RESUME),
         ("/weird", status::UNHANDLED_HTTP_CODE),
-        ("/broken", 500),
+        ("/broken", status::WAITING_TO_RETRY),
     ];
     for (i, (path, want)) in cases.iter().enumerate() {
         let id = 10 + i as u64;
@@ -433,10 +453,8 @@ fn failures_end_with_androids_statuses_and_no_file() {
             "",
         ),
     );
-    assert_eq!(
-        until_end(&f, 30).pop().unwrap().status,
-        status::HTTP_DATA_ERROR
-    );
+    let last = until_end(&f, 30).pop().unwrap();
+    assert_eq!((last.status, last.failed), (status::WAITING_TO_RETRY, 1));
 }
 
 #[test]
@@ -497,7 +515,7 @@ fn a_cancelled_download_stops_and_leaves_nothing() {
         }
         assert!(t.elapsed() < Duration::from_secs(10));
     }
-    assert_eq!(f.downloads.cancel(&caller(), 5), Reply::Done);
+    assert_eq!(f.downloads.cancel(&caller(), 5, 0), Reply::Done);
     let file = f
         .dir
         .join("apps")
@@ -512,4 +530,702 @@ fn a_cancelled_download_stops_and_leaves_nothing() {
     }
     // A cancelled download tells nothing more: it is gone.
     assert!(f.events.try_iter().all(|e| !status::is_final(e.status)));
+}
+
+// --- retry and resume ---------------------------------------------------------
+
+/// A 206 with `body` from `from` on, which says the file is `total` long.
+fn part_of(body: &[u8], from: usize, etag: &str, total: usize) -> Vec<u8> {
+    let rest = &body[from.min(body.len())..];
+    let mut r = format!(
+        "HTTP/1.1 206 Partial Content\r\nETag: {etag}\r\nContent-Length: {}\r\n\
+         Content-Range: bytes {from}-{}/{total}\r\n\r\n",
+        rest.len(),
+        (from + rest.len()).saturating_sub(1),
+    )
+    .into_bytes();
+    r.extend_from_slice(rest);
+    r
+}
+
+/// A 200 that announces all of `body` and closes after `sent` bytes.
+fn cut(body: &[u8], sent: usize, etag: &str) -> Vec<u8> {
+    let mut r = format!(
+        "HTTP/1.1 200 OK\r\n{etag}Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    r.extend_from_slice(&body[..sent]);
+    r
+}
+
+fn body(seed: u32, len: u32) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i.wrapping_mul(31).wrapping_add(seed) % 253) as u8)
+        .collect()
+}
+
+fn value(headers: &[String], name: &str) -> Option<String> {
+    headers.iter().find_map(|h| {
+        let (n, v) = h.split_once(':')?;
+        n.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+    })
+}
+
+/// The next attempt after `e`, as the system server asks for it.
+fn next(mut r: DownloadRequest, e: &DownloadEvent) -> DownloadRequest {
+    if !e.url.is_empty() {
+        r.url = e.url.clone();
+    }
+    r.part = DownloadPart {
+        path: e.path.clone(),
+        bytes: e.bytes,
+        total: e.total,
+        etag: e.etag.clone(),
+        failed: e.failed,
+    };
+    r
+}
+
+fn attempt(f: &Fixture, r: &DownloadRequest) -> DownloadEvent {
+    assert_eq!(f.downloads.start(&caller(), r.clone()), Reply::Done);
+    until_end(f, r.id).pop().unwrap()
+}
+
+fn sdcard(f: &Fixture) -> PathBuf {
+    f.dir.join("apps").join("com.example.store").join("sdcard")
+}
+
+fn files(f: &Fixture) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(sdcard(f).join("Download"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_cut_download_goes_on_where_it_ended() {
+    let f = fixture("resume");
+    let whole = body(1, 300_000);
+    let sent = whole.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let port = serve(move |path, headers| {
+        let range = value(headers, "Range");
+        lock(&s2).push((path.to_string(), range.clone(), value(headers, "If-Match")));
+        match (path, range) {
+            // Moved for good: later attempts go there at once.
+            ("/old", _) => Answer::Raw(
+                b"HTTP/1.1 301 Moved\r\nLocation: /new\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            ),
+            (_, None) => Answer::Raw(cut(&sent, 100_000, "ETag: \"v1\"\r\n")),
+            (_, Some(r)) => {
+                let from: usize = r["bytes=".len()..r.len() - 1].parse().unwrap();
+                let mut a = part_of(&sent, from, "\"v1\"", sent.len());
+                // Cut once more.
+                if from < 200_000 {
+                    a.truncate(a.len() - 50_000);
+                }
+                Answer::Raw(a)
+            }
+        }
+    });
+    let mut r = request(
+        40,
+        format!("http://127.0.0.1:{port}/old"),
+        DownloadArea::Shared,
+        "Download/a.bin",
+    );
+    let one = attempt(&f, &r);
+    assert_eq!(one.status, status::WAITING_TO_RETRY);
+    assert_eq!((one.bytes, one.total, one.failed), (100_000, 300_000, 1));
+    assert_eq!(
+        (one.path.as_str(), one.etag.as_str()),
+        ("Download/a.bin", "\"v1\"")
+    );
+    assert_eq!(one.url, format!("http://127.0.0.1:{port}/new"));
+    // Bytes that came after the last ones told are not trusted.
+    let file = sdcard(&f).join("Download").join("a.bin");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(b"left over")
+        .unwrap();
+    r = next(r, &one);
+    let two = attempt(&f, &r);
+    assert_eq!(
+        (two.status, two.bytes, two.failed),
+        (status::WAITING_TO_RETRY, 250_000, 1)
+    );
+    r = next(r, &two);
+    let three = attempt(&f, &r);
+    assert_eq!(three.status, status::SUCCESS);
+    assert_eq!((three.bytes, three.total), (300_000, 300_000));
+    assert!(std::fs::read(&file).unwrap() == whole, "another content");
+    assert_eq!(files(&f), ["a.bin"]);
+    let v1 = Some("\"v1\"".to_string());
+    assert_eq!(
+        *lock(&seen),
+        [
+            ("/old".to_string(), None, None),
+            ("/new".to_string(), None, None),
+            ("/new".to_string(), Some("bytes=100000-".into()), v1.clone()),
+            ("/new".to_string(), Some("bytes=250000-".into()), v1),
+        ]
+    );
+}
+
+#[test]
+fn versions_are_never_joined() {
+    let f = fixture("versions");
+    let old = body(2, 50_000);
+    let new = body(3, 50_000);
+    let port = serve(move |path, headers| {
+        if value(headers, "Range").is_none() {
+            return Answer::Raw(cut(&old, 20_000, "ETag: \"v1\"\r\n"));
+        }
+        Answer::Raw(match path {
+            "/whole" => cut(&new, new.len(), "ETag: \"v2\"\r\n"),
+            "/changed" => b"HTTP/1.1 412 X\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            "/range" => b"HTTP/1.1 416 X\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            // Servers that do not look at If-Match.
+            "/etag" => part_of(&new, 20_000, "\"v2\"", new.len()),
+            "/size" => part_of(&new, 20_000, "\"v1\"", new.len() + 1),
+            "/place" => part_of(&new, 10_000, "\"v1\"", new.len()),
+            _ => b"HTTP/1.1 206 X\r\nContent-Length: 3\r\n\r\nabc".to_vec(),
+        })
+    });
+    for (i, path) in [
+        "/whole", "/changed", "/range", "/etag", "/size", "/place", "/none",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = request(
+            50 + i as u64,
+            format!("http://127.0.0.1:{port}{path}"),
+            DownloadArea::Shared,
+            "Download/v.bin",
+        );
+        let one = attempt(&f, &r);
+        assert_eq!(one.status, status::WAITING_TO_RETRY, "{path}");
+        let two = attempt(&f, &next(r, &one));
+        assert_eq!(two.status, status::CANNOT_RESUME, "{path}");
+        assert!(two.path.is_empty(), "{path}");
+        assert!(files(&f).is_empty(), "{path}");
+    }
+}
+
+#[test]
+fn a_download_that_cannot_be_checked_starts_over() {
+    let f = fixture("over");
+    let whole = body(4, 40_000);
+    let sent = whole.clone();
+    let ranges = Arc::new(Mutex::new(0));
+    let r2 = ranges.clone();
+    let port = serve(move |_, headers| {
+        *lock(&r2) += u32::from(value(headers, "Range").is_some());
+        Answer::Body("text/plain", sent.clone())
+    });
+    let dir = sdcard(&f).join("Download");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = request(
+        60,
+        format!("http://127.0.0.1:{port}/x"),
+        DownloadArea::Shared,
+        "Download/o.bin",
+    );
+    // The system server ended while the download ran, without an ETag: the
+    // same file, from the beginning.
+    std::fs::write(dir.join("o.bin"), vec![9u8; 30_000]).unwrap();
+    r.part = DownloadPart {
+        path: "Download/o.bin".into(),
+        bytes: 30_000,
+        total: 40_000,
+        etag: String::new(),
+        failed: 2,
+    };
+    let e = attempt(&f, &r);
+    assert_eq!(
+        (e.status, e.path.as_str(), e.bytes),
+        (status::SUCCESS, "Download/o.bin", 40_000)
+    );
+    assert!(std::fs::read(dir.join("o.bin")).unwrap() == whole);
+    // The partial file is gone.
+    std::fs::remove_file(dir.join("o.bin")).unwrap();
+    r.part.etag = "\"v1\"".into();
+    let e = attempt(&f, &r);
+    assert_eq!(e.status, status::SUCCESS);
+    assert!(std::fs::read(dir.join("o.bin")).unwrap() == whole);
+    // A shorter file of that name is somebody else's.
+    std::fs::write(dir.join("o.bin"), b"mine").unwrap();
+    let e = attempt(&f, &r);
+    assert_eq!(
+        (e.status, e.path.as_str()),
+        (status::SUCCESS, "Download/o-1.bin")
+    );
+    assert_eq!(std::fs::read(dir.join("o.bin")).unwrap(), b"mine");
+    assert_eq!(*lock(&ranges), 0);
+}
+
+#[test]
+fn a_download_whose_end_was_not_told_needs_no_request() {
+    let f = fixture("whole");
+    let dir = sdcard(&f).join("Download");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("w.bin"), b"0123456789").unwrap();
+    let mut r = request(
+        61,
+        "http://127.0.0.1:1/none".into(),
+        DownloadArea::Shared,
+        "Download/w.bin",
+    );
+    r.part = DownloadPart {
+        path: "Download/w.bin".into(),
+        bytes: 10,
+        total: 10,
+        etag: String::new(),
+        failed: 0,
+    };
+    let e = attempt(&f, &r);
+    assert_eq!((e.status, e.bytes, e.total), (status::SUCCESS, 10, 10));
+    assert_eq!(std::fs::read(dir.join("w.bin")).unwrap(), b"0123456789");
+}
+
+#[test]
+fn an_unavailable_server_is_asked_five_times() {
+    let f = fixture("busy");
+    let port = serve(|path, headers| match path {
+        "/cut" if value(headers, "Range").is_none() => {
+            Answer::Raw(cut(&body(5, 9_000), 4_000, "ETag: \"v1\"\r\n"))
+        }
+        _ => {
+            Answer::Raw(b"HTTP/1.1 503 X\r\nRetry-After: 77\r\nContent-Length: 0\r\n\r\n".to_vec())
+        }
+    });
+    for (id, path, start) in [(70, "/busy", 0), (71, "/cut", 1)] {
+        let mut r = request(
+            id,
+            format!("http://127.0.0.1:{port}{path}"),
+            DownloadArea::Shared,
+            "Download/b.bin",
+        );
+        if start == 1 {
+            let e = attempt(&f, &r);
+            assert_eq!((e.status, e.failed), (status::WAITING_TO_RETRY, 1));
+            r = next(r, &e);
+        }
+        for n in start + 1..5 {
+            let e = attempt(&f, &r);
+            assert_eq!(
+                (e.status, e.failed, e.retry_after),
+                (status::WAITING_TO_RETRY, n, 77)
+            );
+            // What there is of the file stays.
+            assert_eq!(files(&f).len() as u32, start);
+            r = next(r, &e);
+        }
+        let e = attempt(&f, &r);
+        assert_eq!((e.status, e.failed, e.path.as_str()), (503, 5, ""));
+        assert!(files(&f).is_empty());
+    }
+}
+
+/// A chunked body: `data` in chunks of 1000, with its end when `ended`.
+fn chunked(data: &[u8], ended: bool) -> Vec<u8> {
+    let mut r = b"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    for c in data.chunks(1000) {
+        r.extend_from_slice(format!("{:x}\r\n", c.len()).as_bytes());
+        r.extend_from_slice(c);
+        r.extend_from_slice(b"\r\n");
+    }
+    if ended {
+        r.extend_from_slice(b"0\r\n\r\n");
+    }
+    r
+}
+
+#[test]
+fn a_chunked_download_without_its_end_is_not_whole() {
+    let f = fixture("chunked");
+    let whole = body(6, 5_000);
+    let sent = whole.clone();
+    let port = serve(move |path, headers| {
+        Answer::Raw(match (path, value(headers, "Range")) {
+            ("/whole", _) => chunked(&sent, true),
+            (_, None) => chunked(&sent[..3_000], false),
+            (_, Some(r)) => {
+                assert_eq!(r, "bytes=3000-");
+                part_of(&sent, 3_000, "\"v1\"", sent.len())
+            }
+        })
+    });
+    for (id, path) in [(80, "/whole"), (81, "/cut")] {
+        let r = request(
+            id,
+            format!("http://127.0.0.1:{port}{path}"),
+            DownloadArea::Shared,
+            &format!("Download/{id}.bin"),
+        );
+        let mut e = attempt(&f, &r);
+        if id == 81 {
+            assert_eq!(
+                (e.status, e.bytes, e.total),
+                (status::WAITING_TO_RETRY, 3_000, -1)
+            );
+            e = attempt(&f, &next(r, &e));
+        }
+        assert_eq!(
+            (e.status, e.bytes, e.total),
+            (status::SUCCESS, 5_000, 5_000),
+            "{path}"
+        );
+        assert!(std::fs::read(sdcard(&f).join(&e.path)).unwrap() == whole);
+    }
+}
+
+/// Waits for an event of `id` that has got data.
+fn running(f: &Fixture, id: u64) -> DownloadEvent {
+    loop {
+        let e = f.events.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(!status::is_final(e.status), "{e:?}");
+        if e.id == id && e.bytes > 0 {
+            return e;
+        }
+    }
+}
+
+/// Serves `whole` in 1 KiB pieces, every 20 ms, from any byte on.
+fn slow_server(whole: Vec<u8>) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { break };
+            let whole = whole.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut from = None;
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = h.trim_end().strip_prefix("Range: bytes=") {
+                        from = v.trim_end_matches('-').parse::<usize>().ok();
+                    }
+                }
+                let answer = match from {
+                    None => cut(&whole, whole.len(), "ETag: \"v1\"\r\n"),
+                    Some(n) => part_of(&whole, n, "\"v1\"", whole.len()),
+                };
+                for p in answer.chunks(1024) {
+                    if c.write_all(p).is_err() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn a_new_system_server_goes_on_with_a_running_download() {
+    let f = fixture("restart");
+    let whole = body(7, 200_000);
+    let port = slow_server(whole.clone());
+    let r = request(
+        90,
+        format!("http://127.0.0.1:{port}/x"),
+        DownloadArea::Shared,
+        "Download/r.bin",
+    );
+    assert_eq!(f.downloads.start(&caller(), r.clone()), Reply::Done);
+    // Asked again: the same download, once.
+    assert_eq!(f.downloads.start(&caller(), r.clone()), Reply::Done);
+    let told = running(&f, 90);
+    // Its channel closed; the next one asks while the old attempt may
+    // still be in a read.
+    f.downloads.reset();
+    let r = next(r, &told);
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    let e = until_end(&f, 90).pop().unwrap();
+    assert_eq!((e.status, e.bytes), (status::SUCCESS, 200_000));
+    assert!(std::fs::read(sdcard(&f).join("Download/r.bin")).unwrap() == whole);
+    assert_eq!(files(&f), ["r.bin"]);
+    // One end only.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(f.events.try_iter().next().is_none());
+    assert!(lock(&f.downloads.state).jobs.is_empty());
+}
+
+#[test]
+fn a_paused_download_keeps_its_file_and_goes_on() {
+    let f = fixture("pause");
+    let whole = body(8, 200_000);
+    let port = slow_server(whole.clone());
+    let r = request(
+        91,
+        format!("http://127.0.0.1:{port}/x"),
+        DownloadArea::Shared,
+        "Download/p.bin",
+    );
+    assert!(matches!(
+        f.downloads.cancel(&caller(), 91, 200),
+        Reply::Error { .. }
+    ));
+    f.downloads.start(&caller(), r.clone());
+    running(&f, 91);
+    let wifi = status::QUEUED_FOR_WIFI;
+    assert_eq!(f.downloads.cancel(&caller(), 91, wifi), Reply::Done);
+    let e = until_end(&f, 91).pop().unwrap();
+    assert_eq!((e.status, e.failed), (wifi, 0));
+    assert_eq!(
+        std::fs::metadata(sdcard(&f).join("Download/p.bin"))
+            .unwrap()
+            .len(),
+        e.bytes
+    );
+    let Some(Change::Posted(p)) = f.shown.try_iter().last() else {
+        panic!("no notification");
+    };
+    assert_eq!(p.notification.progress, None);
+    let e = attempt(&f, &next(r, &e));
+    assert_eq!(e.status, status::SUCCESS);
+    assert!(std::fs::read(sdcard(&f).join("Download/p.bin")).unwrap() == whole);
+}
+
+#[test]
+fn a_removed_download_leaves_the_name_to_the_next() {
+    let f = fixture("name");
+    let whole = body(9, 100_000);
+    let port = slow_server(whole.clone());
+    let url = format!("http://127.0.0.1:{port}/x");
+    let r = request(92, url.clone(), DownloadArea::Shared, "Download/n.bin");
+    f.downloads.start(&caller(), r);
+    running(&f, 92);
+    assert_eq!(f.downloads.cancel(&caller(), 92, 0), Reply::Done);
+    // Deleted at once, not when the transfer notices.
+    assert!(files(&f).is_empty());
+    let r = request(93, url, DownloadArea::Shared, "Download/n.bin");
+    f.downloads.start(&caller(), r);
+    let e = loop {
+        let e = f.events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if status::is_final(e.status) {
+            break e;
+        }
+    };
+    assert_eq!(
+        (e.id, e.status, e.path.as_str()),
+        (93, status::SUCCESS, "Download/n.bin")
+    );
+    assert!(std::fs::read(sdcard(&f).join("Download/n.bin")).unwrap() == whole);
+}
+
+#[test]
+fn downloads_at_once_do_not_mix() {
+    let f = fixture("many");
+    let port = serve(|path, headers| {
+        let n: u32 = path[1..].parse().unwrap();
+        let b = body(n, 60_000 + n);
+        let etag = format!("\"{n}\"");
+        Answer::Raw(match value(headers, "Range") {
+            None => cut(&b, 10_000 + n as usize, &format!("ETag: {etag}\r\n")),
+            Some(r) => {
+                assert_eq!(value(headers, "If-Match").as_deref(), Some(etag.as_str()));
+                let from = r["bytes=".len()..r.len() - 1].parse().unwrap();
+                part_of(&b, from, &etag, b.len())
+            }
+        })
+    });
+    // More than run at once, all with one name.
+    let mut left: HashMap<u64, DownloadRequest> = (100..108)
+        .map(|id| {
+            let r = request(
+                id,
+                format!("http://127.0.0.1:{port}/{id}"),
+                DownloadArea::Shared,
+                "Download/m.bin",
+            );
+            (id, r)
+        })
+        .collect();
+    for r in left.values() {
+        assert_eq!(f.downloads.start(&caller(), r.clone()), Reply::Done);
+    }
+    let mut paths = std::collections::HashSet::new();
+    while !left.is_empty() {
+        let e = f.events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if status::is_waiting(e.status) {
+            let r = next(left[&e.id].clone(), &e);
+            assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+        } else if status::is_final(e.status) {
+            assert_eq!(e.status, status::SUCCESS);
+            assert!(left.remove(&e.id).is_some(), "two ends of {}", e.id);
+            let got = std::fs::read(sdcard(&f).join(&e.path)).unwrap();
+            assert!(got == body(e.id as u32, 60_000 + e.id as u32), "{}", e.id);
+            assert!(paths.insert(e.path));
+        }
+    }
+    assert_eq!(files(&f).len(), 8);
+}
+
+#[test]
+fn the_attempt_before_lets_go_of_the_file_first() {
+    let f = fixture("after");
+    let whole = body(10, 600_000);
+    let sent = whole.clone();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (n, c) in l.incoming().enumerate() {
+            let Ok(mut c) = c else { break };
+            let sent = sent.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut h = String::new();
+                while r.read_line(&mut h).unwrap_or(0) != 0 && !h.ends_with("\r\n\r\n") {}
+                if n > 0 {
+                    let _ = c.write_all(&part_of(&sent, 300_000, "\"v1\"", sent.len()));
+                    return;
+                }
+                // Wrong after what the next attempt starts from, so that
+                // any late write of this one shows; hangs in the middle.
+                let mut wrong = sent.clone();
+                wrong[300_000..].fill(0xee);
+                for p in cut(&wrong, 400_000, "ETag: \"v1\"\r\n").chunks(8192) {
+                    let _ = c.write_all(p);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(1_500));
+                let _ = c.write_all(&[0xee; 200_000]);
+            });
+        }
+    });
+    let r = request(
+        94,
+        format!("http://127.0.0.1:{port}/x"),
+        DownloadArea::Shared,
+        "Download/l.bin",
+    );
+    f.downloads.start(&caller(), r.clone());
+    let file = sdcard(&f).join("Download/l.bin");
+    let t = Instant::now();
+    // Until it waits in a read: nothing more comes for a while.
+    let mut len = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let now = std::fs::metadata(&file).map_or(0, |m| m.len());
+        if now == len && now >= 300_000 {
+            break;
+        }
+        len = now;
+        assert!(t.elapsed() < Duration::from_secs(10), "no data");
+    }
+    f.downloads.reset();
+    let mut r = r;
+    r.part = DownloadPart {
+        path: "Download/l.bin".into(),
+        bytes: 300_000,
+        total: 600_000,
+        etag: "\"v1\"".into(),
+        failed: 0,
+    };
+    assert_eq!(attempt(&f, &r).status, status::SUCCESS);
+    // The first attempt's read has returned by now in any case.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(std::fs::read(&file).unwrap() == whole, "both wrote");
+}
+
+#[test]
+fn a_removal_takes_only_the_downloads_own_file() {
+    let f = fixture("own");
+    let whole = body(11, 200_000);
+    let port = slow_server(whole.clone());
+    let r = |id| {
+        request(
+            id,
+            format!("http://127.0.0.1:{port}/x"),
+            DownloadArea::Shared,
+            "Download/own.bin",
+        )
+    };
+    f.downloads.start(&caller(), r(95));
+    running(&f, 95);
+    f.downloads.cancel(&caller(), 95, 0);
+    f.downloads.start(&caller(), r(96));
+    running(&f, 96);
+    // The system server deletes by name what the removed one had, late.
+    for path in ["Download/own.bin", "download/OWN.bin"] {
+        let done = f.downloads.delete(&caller(), DownloadArea::Shared, path);
+        assert_eq!(done, Reply::Done);
+    }
+    assert_eq!(files(&f), ["own.bin"]);
+    // One that waits, and whose file the app deleted, does not go on in it.
+    let mut old = r(97);
+    old.part = DownloadPart {
+        path: "Download/own.bin".into(),
+        bytes: 1_000,
+        total: 200_000,
+        etag: "\"v1\"".into(),
+        failed: 1,
+    };
+    f.downloads.start(&caller(), old);
+    let mut ended = HashMap::new();
+    while ended.len() < 2 {
+        let e = f.events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if status::is_final(e.status) {
+            assert_eq!(e.status, status::SUCCESS);
+            assert!(std::fs::read(sdcard(&f).join(&e.path)).unwrap() == whole);
+            ended.insert(e.id, e.path);
+        }
+    }
+    assert_eq!(ended[&96], "Download/own.bin");
+    assert_eq!(ended[&97], "Download/own-1.bin");
+    let t = Instant::now();
+    while !lock(&f.downloads.names).is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(5), "a name is kept");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Written no more: deleted.
+    f.downloads
+        .delete(&caller(), DownloadArea::Shared, "Download/own.bin");
+    assert_eq!(files(&f), ["own-1.bin"]);
+}
+
+#[test]
+fn a_download_removed_as_it_ends_leaves_no_file() {
+    let f = fixture("end");
+    let port = serve(|_, _| Answer::Body("text/plain", body(12, 10)));
+    for id in 200..260 {
+        let r = request(
+            id,
+            format!("http://127.0.0.1:{port}/x"),
+            DownloadArea::Shared,
+            "Download/e.bin",
+        );
+        f.downloads.start(&caller(), r);
+        std::thread::sleep(Duration::from_micros((id - 200) * 500));
+        f.downloads.cancel(&caller(), id, 0);
+        // As the system server: what the events told before the answer.
+        let told = f.events.try_iter().filter(|e| e.id == id).last();
+        if let Some(e) = told.filter(|e| !e.path.is_empty()) {
+            f.downloads.delete(&caller(), DownloadArea::Shared, &e.path);
+        }
+        let t = Instant::now();
+        while !lock(&f.downloads.state).jobs.is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(files(&f).is_empty(), "after {id}: {:?}", files(&f));
+        assert!(f.events.try_iter().next().is_none(), "{id} told more");
+    }
 }

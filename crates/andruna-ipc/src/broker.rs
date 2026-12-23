@@ -329,6 +329,36 @@ pub struct DownloadRequest {
     pub visibility: u8,
     /// The media type the app set (`setMimeType`), may be empty.
     pub mime_type: String,
+    /// What earlier attempts left: where this one goes on.
+    pub part: DownloadPart,
+}
+
+/// What earlier attempts at a download left (ADR 0220): the state Android's
+/// DownloadThread reads from its row. The default is a first attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadPart {
+    /// The partial file (relative to the area), empty for none.
+    pub path: String,
+    /// The bytes of it that are on disk.
+    pub bytes: u64,
+    /// The size the first response announced, or -1.
+    pub total: i64,
+    /// The first response's `ETag`, empty for none.
+    pub etag: String,
+    /// Attempts that failed since the last one that got data.
+    pub failed: u32,
+}
+
+impl Default for DownloadPart {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            bytes: 0,
+            total: -1,
+            etag: String::new(),
+            failed: 0,
+        }
+    }
 }
 
 /// What became of a download (ADR 0220), as the provider's row keeps it.
@@ -338,7 +368,9 @@ pub struct DownloadEvent {
     /// The app whose download it is.
     pub package: String,
     /// `Downloads.Impl.STATUS_*`: 190 pending, 192 running, 200 success,
-    /// 198 out of space (paused, not completed), and the error statuses
+    /// 194 waiting to retry, 195 waiting for a network, 196 waiting for an
+    /// unmetered one (this attempt ended and the file is kept: the system
+    /// server starts the next one), 198 out of space, and the error statuses
     /// (an HTTP status of 400 to 599, or 488 to 499 for Android's own
     /// errors).
     pub status: u16,
@@ -351,6 +383,15 @@ pub struct DownloadEvent {
     pub path: String,
     /// The response's media type, empty before the response.
     pub mime_type: String,
+    /// Where the download moved to for good (a permanent redirect), or
+    /// empty.
+    pub url: String,
+    /// The `ETag` of what the file holds, empty for none.
+    pub etag: String,
+    /// Attempts that failed since the last one that got data.
+    pub failed: u32,
+    /// Seconds a 503 asked to wait (30 to 86400), 0 without a 503.
+    pub retry_after: u32,
 }
 
 /// Where a position came from.
@@ -741,9 +782,11 @@ pub enum Call {
         caller: Caller,
         request: DownloadRequest,
     },
-    /// Stops the caller's download `id` and deletes its partial file:
-    /// [`Reply::Done`], also when it was not running.
-    DownloadCancel { caller: Caller, id: u64 },
+    /// Stops the caller's download `id`: [`Reply::Done`], also when it was
+    /// not running. With `pause` 0 its partial file is deleted and nothing
+    /// more is told; otherwise the file is kept and a last
+    /// [`Notice::Download`] has `pause` as its status (195 or 196).
+    DownloadCancel { caller: Caller, id: u64, pause: u16 },
     /// Opens a downloaded file of the caller in `mode`
     /// (`ParcelFileDescriptor.parseMode`'s): [`Reply::Handle`].
     DownloadOpen {
@@ -1552,11 +1595,17 @@ impl Message {
                     w.str(&request.title);
                     w.u8(request.visibility);
                     w.str(&request.mime_type);
+                    w.str(&request.part.path);
+                    w.u64(request.part.bytes);
+                    w.i64(request.part.total);
+                    w.str(&request.part.etag);
+                    w.u32(request.part.failed);
                     kind::DOWNLOAD_START
                 }
-                Call::DownloadCancel { caller, id } => {
+                Call::DownloadCancel { caller, id, pause } => {
                     w.caller(caller);
                     w.u64(*id);
+                    w.u16(*pause);
                     kind::DOWNLOAD_CANCEL
                 }
                 Call::DownloadOpen {
@@ -1741,6 +1790,10 @@ impl Message {
                 w.i64(e.total);
                 w.str(&e.path);
                 w.str(&e.mime_type);
+                w.str(&e.url);
+                w.str(&e.etag);
+                w.u32(e.failed);
+                w.u32(e.retry_after);
                 kind::DOWNLOAD_EVENT
             }
             Message::Notice(Notice::LocationChanged { package }) => {
@@ -2023,11 +2076,19 @@ impl Message {
                     title: r.str()?,
                     visibility: r.u8()?,
                     mime_type: r.str()?,
+                    part: DownloadPart {
+                        path: r.str()?,
+                        bytes: r.u64()?,
+                        total: r.i64()?,
+                        etag: r.str()?,
+                        failed: r.u32()?,
+                    },
                 },
             }),
             kind::DOWNLOAD_CANCEL => Message::Call(Call::DownloadCancel {
                 caller: r.caller()?,
                 id: r.u64()?,
+                pause: r.u16()?,
             }),
             kind::DOWNLOAD_OPEN => Message::Call(Call::DownloadOpen {
                 caller: r.caller()?,
@@ -2048,6 +2109,10 @@ impl Message {
                 total: r.i64()?,
                 path: r.str()?,
                 mime_type: r.str()?,
+                url: r.str()?,
+                etag: r.str()?,
+                failed: r.u32()?,
+                retry_after: r.u32()?,
             })),
             kind::BLUETOOTH_EVENT => Message::Notice(Notice::Bluetooth(r.bytes()?)),
             kind::LOCATION_CHANGED => {
@@ -2327,11 +2392,13 @@ mod tests {
                     title: "\u{5e9}".into(),
                     visibility: 1,
                     mime_type: String::new(),
+                    part: DownloadPart::default(),
                 },
             }),
             Message::Call(Call::DownloadCancel {
                 caller: c.clone(),
                 id: 7,
+                pause: 0,
             }),
             Message::Call(Call::DownloadOpen {
                 caller: c.clone(),
@@ -2352,6 +2419,10 @@ mod tests {
                 total: -1,
                 path: "a.apk".into(),
                 mime_type: "application/vnd.android.package-archive".into(),
+                url: String::new(),
+                etag: String::new(),
+                failed: 0,
+                retry_after: 0,
             })),
             Message::Call(Call::Choose {
                 caller: c.clone(),

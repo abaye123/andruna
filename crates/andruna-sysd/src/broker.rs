@@ -676,8 +676,8 @@ impl Broker {
                 Some(d) => d.start(&caller, request),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
             },
-            Call::DownloadCancel { caller, id } => match &self.downloads {
-                Some(d) => d.cancel(&caller, id),
+            Call::DownloadCancel { caller, id, pause } => match &self.downloads {
+                Some(d) => d.cancel(&caller, id, pause),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
             },
             Call::DownloadOpen {

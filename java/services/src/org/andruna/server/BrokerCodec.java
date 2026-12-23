@@ -463,6 +463,13 @@ public final class BrokerCodec {
         public int visibility;
         public long bytes;
         public long total;
+        /** DOWNLOAD_START: the partial file of earlier attempts, empty for none. */
+        public String part;
+        public String etag;
+        /** Attempts that failed since the last one that got data. */
+        public int failed;
+        /** Seconds a 503 asked to wait, 0 without one. */
+        public int retryAfter;
         // Notices.
         public List<Caller> callers;
     }
@@ -624,12 +631,14 @@ public final class BrokerCodec {
             case INSTALL_RESULT -> w.u32(m.status & 0xFFFFFFFFL).str(m.name).str(m.message);
             case DOWNLOAD_START -> w.caller(m.caller).u64(m.downloadId).str(m.uri)
                     .strs(m.headers).u8(m.area).str(m.path).str(m.title).u8(m.visibility)
-                    .str(m.mimeType);
-            case DOWNLOAD_CANCEL -> w.caller(m.caller).u64(m.downloadId);
+                    .str(m.mimeType).str(m.part).u64(m.bytes).u64(m.total).str(m.etag)
+                    .u32(m.failed);
+            case DOWNLOAD_CANCEL -> w.caller(m.caller).u64(m.downloadId).u16(m.status);
             case DOWNLOAD_OPEN -> w.caller(m.caller).u8(m.area).str(m.path).str(m.mode);
             case DOWNLOAD_DELETE -> w.caller(m.caller).u8(m.area).str(m.path);
             case DOWNLOAD_EVENT -> w.u64(m.downloadId).str(m.name).u16(m.status).u64(m.bytes)
-                    .u64(m.total).str(m.path).str(m.mimeType);
+                    .u64(m.total).str(m.path).str(m.mimeType).str(m.uri).str(m.etag)
+                    .u32(m.failed).u32(m.retryAfter);
             case CHOOSE -> {
                 w.caller(m.caller).str(m.name).str(m.mode).u32(m.targets.size());
                 for (ChooseTarget t : m.targets) {
@@ -983,10 +992,16 @@ public final class BrokerCodec {
                 m.title = r.str();
                 m.visibility = r.u8();
                 m.mimeType = r.str();
+                m.part = r.str();
+                m.bytes = r.u64();
+                m.total = r.u64();
+                m.etag = r.str();
+                m.failed = (int) r.u32();
             }
             case DOWNLOAD_CANCEL -> {
                 m.caller = r.caller();
                 m.downloadId = r.u64();
+                m.status = r.u16();
             }
             case DOWNLOAD_OPEN -> {
                 m.caller = r.caller();
@@ -1007,6 +1022,10 @@ public final class BrokerCodec {
                 m.total = r.u64();
                 m.path = r.str();
                 m.mimeType = r.str();
+                m.uri = r.str();
+                m.etag = r.str();
+                m.failed = (int) r.u32();
+                m.retryAfter = (int) r.u32();
             }
             case CHOOSE -> {
                 m.caller = r.caller();

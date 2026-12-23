@@ -1634,12 +1634,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `OnFileOk`) and says how many the app takes. (Pickers.java,
   ui/src/Andruna.Manager.Core/Dialogs/WindowsFileDialog.cs)
 - **DownloadManager, first stage** (ADR 0220) - sysd downloads with
-  WinHTTP, but: no retry or back-off (a 500 or 503 is final, a lost
-  connection fails the download with `ERROR_HTTP_DATA_ERROR` instead of
-  waiting and retrying); a download that did not end when the system
-  server stopped starts again from byte 0 (no `Range` resume, no
-  ETag check); a running download is not paused when the PC's network
-  becomes metered or roaming (only pending ones wait); no network
+  WinHTTP and retries and resumes as Android (amendment of 2026-12-23),
+  but: the network is the PC's default one as Windows reports it, not
+  bound per download or app, and a size limit for metered networks
+  (Android's `download_manager_max_bytes_over_mobile`) does not exist;
+  a completion broadcast can come twice when the system server is killed
+  in the moment between sending it and writing that it was sent, or when
+  the disk refused the state before; a system server killed between the
+  making of a file and the writing of its row leaves a partial file (the
+  download takes a numbered name); a name Windows does not take (`a:b`)
+  fails the download, where Android replaces the characters; the id
+  of a removed download can be given again after a restart when it was
+  the highest one; no network
   security config check (cleartext is allowed for every app); the
   extension of a name taken from the URL or `Content-Disposition` is not
   reconciled with the media type; the destinations an app may not name
@@ -1649,10 +1655,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   scanning (`allowScanningByMediaScanner`), `setRequiresCharging` /
   `setRequiresDeviceIdle` (ignored: a PC is always on power for this),
   and `COLUMN_LOCAL_FILENAME` for apps that target below Android 7 (null)
-  are not done. Proper: Android's DownloadThread semantics: retry with
-  back-off and `Retry-After`, resume with `If-Match` and `Range`, pause on
-  network changes, the app's network security config. (java/services
-  DownloadsProvider.java, crates/andruna-sysd/src/downloads, fix/download-manager)
+  are not done. Proper: the app's network security config, ids that are
+  never given twice (Android's `AUTOINCREMENT`), and the items above.
+  (java/services DownloadsProvider.java, crates/andruna-sysd/src/downloads, fix/download-manager)
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (no media.metrics service runs); no printing through Windows;

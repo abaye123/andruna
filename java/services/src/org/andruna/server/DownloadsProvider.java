@@ -34,14 +34,17 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -75,8 +78,12 @@ import java.util.function.Function;
  * completed (succeeded or failed); a click on its notification (sysd's)
  * opens a finished file, or sends {@code ACTION_NOTIFICATION_CLICKED}.</li>
  * </ul>
- * Downloads that did not end when the system server stopped start again
- * from the beginning when it starts.
+ * sysd makes one attempt at a time. One that lost its connection or got a
+ * 500 or 503 is followed by another after Android's delay
+ * ({@link DownloadRetry}), up to five without data; one that may not use
+ * the network that came is paused. Downloads that did not end when the
+ * system server stopped go on when it starts: from the bytes on disk with
+ * an ETag, else from the beginning.
  */
 public final class DownloadsProvider extends ContentProviderNative implements SystemProvider {
     private static final String TAG = "AndrunaDownloads";
@@ -87,8 +94,8 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
     /** Lets an app hide a download's notification (VISIBILITY_HIDDEN). */
     static final String DOWNLOAD_WITHOUT_NOTIFICATION =
             "android.permission.DOWNLOAD_WITHOUT_NOTIFICATION";
-    /** DownloadManager.Request.NETWORK_WIFI. */
-    private static final int NETWORK_WIFI = 2;
+    /** Before sysd is asked again when a call to it failed. */
+    private static final long ASK_AGAIN_MS = 5_000;
     /** Environment.STANDARD_DIRECTORIES, the public directories a download may go to. */
     private static final Set<String> PUBLIC_DIRS = Set.of("Music", "Podcasts", "Ringtones",
             "Alarms", "Notifications", "Pictures", "Movies", "Download", "DCIM", "Documents",
@@ -105,14 +112,21 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
     private final UriGrants mGrants;
     private final Packages mPackages;
     private final DownloadRows mRows;
-    /** The downloads handed to sysd in this run. */
+    /** The downloads sysd makes an attempt at now; {@link #mWork}'s. */
     private final Set<Long> mHanded = new HashSet<>();
+    /** Asked for without an answer: sysd may run them; {@link #mWork}'s. */
+    private final Set<Long> mAsked = new HashSet<>();
+    /** Removed while sysd ran them: their last events say which file is left; {@link #mWork}'s. */
+    private final Map<Long, DownloadRows.Row> mDropped = new HashMap<>();
     /** Calls to sysd and its events, in order and off the Binder threads. */
-    private final ExecutorService mWork = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "AndrunaDownloads");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ScheduledExecutorService mWork =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "AndrunaDownloads");
+                t.setDaemon(true);
+                return t;
+            });
+    /** The next look for a download whose delay ended; {@link #mWork}'s. */
+    private ScheduledFuture<?> mNextLook;
     private volatile Consumer<Intent> mBroadcaster;
     private volatile Opener mOpener;
     private Broker mNoticeSource;
@@ -140,13 +154,38 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         mHolder = new ContentProviderHolder(pi);
         mHolder.provider = this;
         mHolder.noReleaseNeeded = true;
-        mWork.execute(this::resume);
-        control.addNetworkListener(n -> mWork.execute(this::startWaiting));
+        work(this::resume);
+        control.addNetworkListener(n -> work(() -> {
+            pauseRefused();
+            startWaiting();
+        }));
     }
 
-    /** Where {@code ACTION_DOWNLOAD_COMPLETE} goes (the activity manager's broadcasts). */
+    /** Runs {@code r} after what was asked before; its failure ends nothing else. */
+    private void work(Runnable r) {
+        mWork.execute(guarded(r));
+    }
+
+    private static Runnable guarded(Runnable r) {
+        return () -> {
+            try {
+                r.run();
+            } catch (RuntimeException e) {
+                Slog.e(TAG, "a download step failed", e);
+            }
+        };
+    }
+
+    /**
+     * Where {@code ACTION_DOWNLOAD_COMPLETE} goes (the activity manager's
+     * broadcasts); set once the services are registered, since what an
+     * earlier run did not come to is sent at once.
+     */
     void setBroadcaster(Consumer<Intent> broadcaster) {
         mBroadcaster = broadcaster;
+        for (DownloadRows.Row r : mRows.all()) {
+            work(() -> completed(r));
+        }
     }
 
     /** What opens a finished download for the user. */
@@ -200,7 +239,7 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
                     mNoticeSource = b;
                     b.addNoticeListener(m -> {
                         if (m.kind == BrokerCodec.DOWNLOAD_EVENT) {
-                            mWork.execute(() -> onEvent(m));
+                            work(() -> onEvent(m));
                         }
                     });
                 }
@@ -229,134 +268,213 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         return MediaStoreProvider.sharedPath(Uri.parse(r.hint).getPath());
     }
 
-    /** The first run's downloads that did not end start again from the beginning. */
+    /** Milliseconds of a clock nobody sets. */
+    private static long ticks() {
+        return System.nanoTime() / 1_000_000;
+    }
+
+    /** The downloads of the run before that did not end go on. */
     private void resume() {
         broker();
+        long wall = now();
+        long ticks = ticks();
         for (DownloadRows.Row r : mRows.all()) {
-            if (!DownloadRows.unfinished(r.status)) {
-                continue;
-            }
-            String left;
             synchronized (mRows) {
-                left = r.path;
-                r.status = DownloadRows.STATUS_PENDING;
-                r.currentBytes = 0;
-                r.path = null;
-                mRows.put(r);
-            }
-            if (left != null) {
-                deleteFile(r, r.area, left);
+                if (r.status == DownloadRows.STATUS_RUNNING) {
+                    r.status = DownloadRows.STATUS_PENDING;
+                }
+                r.retryAt = ticks + DownloadRetry.latency(r, wall, Math.random());
             }
         }
         startWaiting();
     }
 
-    /** Whether the PC's network now is one {@code r} may use. */
-    private boolean networkAllows(DownloadRows.Row r) {
-        NetworkState n = NetworkCallbacks.systemDefault(mControl.networks());
-        if (n == null) {
-            return false;
-        }
-        boolean unmetered = !r.allowMetered || r.allowedNetworkTypes == NETWORK_WIFI;
-        return !(unmetered && n.metered) && !(!r.allowRoaming && n.roaming);
+    private NetworkState network() {
+        return NetworkCallbacks.systemDefault(mControl.networks());
     }
 
-    /** Hands each pending download the network allows to sysd. */
+    /**
+     * Hands each download that waits to sysd, once its delay ended and the
+     * PC's network is one it may use; looks again when the next is due.
+     */
     private void startWaiting() {
+        NetworkState n = network();
+        long now = ticks();
+        long next = Long.MAX_VALUE;
         for (DownloadRows.Row r : mRows.all()) {
-            if (r.status != DownloadRows.STATUS_PENDING || mHanded.contains(r.id)
-                    || !networkAllows(r)) {
+            if (!DownloadRows.unfinished(r.status) || mHanded.contains(r.id)) {
                 continue;
             }
-            hand(r);
+            if (r.retryAt > now) {
+                next = Math.min(next, r.retryAt - now);
+            } else if (DownloadRetry.allows(r, n) && !hand(r)) {
+                next = Math.min(next, ASK_AGAIN_MS);
+            }
+        }
+        if (mNextLook != null) {
+            mNextLook.cancel(false);
+            mNextLook = null;
+        }
+        if (next != Long.MAX_VALUE) {
+            mNextLook = mWork.schedule(guarded(this::startWaiting), next, TimeUnit.MILLISECONDS);
         }
     }
 
-    private void hand(DownloadRows.Row r) {
+    /**
+     * Stops the downloads that may not use the network that came, as
+     * DownloadThread.checkConnectivity does; their files stay. Without a
+     * network the connection ends by itself, or lives through it.
+     */
+    private void pauseRefused() {
+        NetworkState n = network();
+        if (n == null) {
+            return;
+        }
+        for (DownloadRows.Row r : mRows.all()) {
+            if (mHanded.contains(r.id) && !DownloadRetry.allows(r, n)) {
+                stop(r, DownloadRetry.waiting(r, DownloadRows.STATUS_WAITING_FOR_NETWORK, true));
+            }
+        }
+    }
+
+    /** Asks sysd for an attempt at {@code r}; false when it could not be asked. */
+    private boolean hand(DownloadRows.Row r) {
         BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOWNLOAD_START, owner(r));
         call.downloadId = r.id;
         call.uri = r.uri;
         call.headers = new ArrayList<>(r.headers);
         call.area = r.area;
         String path = requested(r);
+        // A file another row names too was taken over from one of them.
+        boolean mine = r.path != null && !shared(r);
         call.path = path != null ? path : "";
         call.title = r.title != null ? r.title : "";
         call.visibility = r.visibility;
         call.mimeType = r.appMimeType && r.mimeType != null ? r.mimeType : "";
+        call.part = mine ? r.path : "";
+        call.bytes = mine ? r.currentBytes : 0;
+        call.total = mine ? r.totalBytes : -1;
+        call.etag = mine && r.etag != null ? r.etag : "";
+        call.failed = r.failed;
         try {
-            BrokerCodec.Message reply = ask(call);
-            if (reply.kind == BrokerCodec.DONE) {
-                mHanded.add(r.id);
-                return;
-            }
-            Slog.w(TAG, r.packageName + ": download " + r.id + " refused: " + reply.errorMessage);
+            ask(call);
+            mAsked.remove(r.id);
+            mHanded.add(r.id);
+            return true;
+        } catch (IllegalArgumentException | UnsupportedOperationException e) {
+            // It would be refused again.
+            Slog.w(TAG, r.packageName + ": download " + r.id + " refused: " + e.getMessage());
             finish(r, DownloadRows.STATUS_UNKNOWN_ERROR);
+            return true;
         } catch (IOException | RuntimeException e) {
-            // No sysd now: the download waits for the next start.
+            // Maybe sysd took it: then its events come, or it says so when
+            // asked again.
+            mAsked.add(r.id);
             Slog.w(TAG, r.packageName + ": download " + r.id + " not started: " + e);
+            return false;
         }
     }
 
     private void finish(DownloadRows.Row r, int status) {
+        String left;
         synchronized (mRows) {
             if (mRows.get(r.id) != r) {
                 return;
             }
+            left = r.path;
+            r.path = null;
             r.status = status;
             r.lastModified = now();
+            r.announce = DownloadRows.completed(status);
             mRows.put(r);
+        }
+        if (left != null) {
+            deleteFile(r, left);
         }
         changed(r.id);
         completed(r);
     }
 
-    /** {@code ACTION_DOWNLOAD_COMPLETE} to the app, as Android's DownloadInfo sends it. */
+    /**
+     * {@code ACTION_DOWNLOAD_COMPLETE} to the app, as Android's DownloadInfo
+     * sends it, once: that it is due is on disk before it is sent, so a
+     * system server that ends in between sends it when it starts again, and
+     * a download that ended is not made again.
+     */
     private void completed(DownloadRows.Row r) {
-        if (!DownloadRows.completed(r.status)) {
+        Consumer<Intent> b = mBroadcaster;
+        if (!r.announce || b == null || mRows.get(r.id) != r) {
             return;
         }
-        Consumer<Intent> b = mBroadcaster;
-        if (b == null) {
-            return;
+        try {
+            mRows.sync();
+        } catch (IOException e) {
+            Slog.w(TAG, "the end of download " + r.id + " is not on disk: " + e);
         }
         Intent done = new Intent(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
         done.setPackage(r.packageName);
         done.putExtra(DownloadManager.EXTRA_DOWNLOAD_ID, r.id);
         b.accept(done);
+        synchronized (mRows) {
+            r.announce = false;
+            if (mRows.get(r.id) == r) {
+                mRows.put(r);
+            }
+        }
     }
 
     private void onEvent(BrokerCodec.Message m) {
-        DownloadRows.Row r = mRows.get(m.downloadId);
-        if (r == null || !r.packageName.equals(m.name) || !mHanded.contains(r.id)) {
+        DownloadRows.Row gone = mDropped.get(m.downloadId);
+        if (gone != null) {
+            gone.path = m.path.isEmpty() ? null : m.path;
             return;
         }
-        boolean ended = m.status != DownloadRows.STATUS_RUNNING
-                && m.status != DownloadRows.STATUS_PENDING;
+        DownloadRows.Row r = mRows.get(m.downloadId);
+        if (r == null || !r.packageName.equals(m.name)) {
+            return;
+        }
+        if (mAsked.remove(r.id)) {
+            mHanded.add(r.id);
+        }
+        if (!mHanded.contains(r.id)) {
+            return;
+        }
+        int status = DownloadRetry.waiting(r, m.status, network() != null);
         synchronized (mRows) {
-            boolean keep = ended || r.status != m.status
-                    || !java.util.Objects.equals(r.path, m.path.isEmpty() ? null : m.path);
-            r.status = m.status;
-            r.currentBytes = m.bytes;
-            r.totalBytes = m.total;
-            r.path = m.path.isEmpty() ? null : m.path;
-            if (!r.appMimeType && !m.mimeType.isEmpty()) {
-                r.mimeType = m.mimeType;
+            // Removed meanwhile: it does not come back.
+            if (mRows.get(r.id) != r) {
+                return;
             }
-            r.lastModified = now();
+            boolean keep = r.apply(m, status, now(), ticks());
+            r.retryAt = ticks() + DownloadRetry.latency(r, r.lastModified, Math.random());
             if (keep) {
                 mRows.put(r);
             }
         }
         changed(r.id);
-        if (ended) {
+        if (DownloadRows.waiting(status)) {
+            mHanded.remove(r.id);
+            startWaiting();
+        } else if (status != DownloadRows.STATUS_RUNNING
+                && status != DownloadRows.STATUS_PENDING) {
             mHanded.remove(r.id);
             completed(r);
         }
     }
 
-    private void deleteFile(DownloadRows.Row r, int area, String path) {
+    /** Whether another download of the app names the file of {@code r}. */
+    private boolean shared(DownloadRows.Row r) {
+        for (DownloadRows.Row o : mRows.all()) {
+            if (o.id != r.id && o.sameFile(r)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void deleteFile(DownloadRows.Row r, String path) {
         BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOWNLOAD_DELETE, owner(r));
-        call.area = area;
+        call.area = r.area;
         call.path = path;
         try {
             ask(call);
@@ -365,25 +483,36 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         }
     }
 
-    private void cancel(DownloadRows.Row r) {
+    /**
+     * Stops sysd's attempt at {@code r}: for good with {@code pause} 0,
+     * which deletes its file, else until it is handed again.
+     */
+    private void stop(DownloadRows.Row r, int pause) {
         BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOWNLOAD_CANCEL, owner(r));
         call.downloadId = r.id;
+        call.status = pause;
         try {
             ask(call);
         } catch (IOException | RuntimeException e) {
-            Slog.w(TAG, "cannot cancel download " + r.id + ": " + e);
+            Slog.w(TAG, "cannot stop download " + r.id + ": " + e);
         }
     }
 
     /** Stops and forgets {@code rows}: their transfers, files and notifications. */
     private void drop(List<DownloadRows.Row> rows) {
-        mWork.execute(() -> {
+        work(() -> {
             for (DownloadRows.Row r : rows) {
-                mHanded.remove(r.id);
-                cancel(r);
-                if (r.path != null) {
-                    deleteFile(r, r.area, r.path);
-                }
+                mDropped.put(r.id, r);
+                stop(r, 0);
+                // After the events sysd sent before it answered.
+                work(() -> {
+                    mDropped.remove(r.id);
+                    mHanded.remove(r.id);
+                    mAsked.remove(r.id);
+                    if (r.path != null && !shared(r)) {
+                        deleteFile(r, r.path);
+                    }
+                });
             }
         });
     }
@@ -552,7 +681,7 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         mRows.put(r);
         Slog.i(TAG, pkg + ": download " + r.id + " queued");
         changed(r.id);
-        mWork.execute(this::startWaiting);
+        work(this::startWaiting);
         return myUri(r.id);
     }
 
@@ -816,7 +945,7 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
      * {@code ACTION_NOTIFICATION_CLICKED}.
      */
     void notificationClicked(String pkg, int id) {
-        mWork.execute(() -> {
+        work(() -> {
             DownloadRows.Row r = mRows.get(id);
             if (r == null || !r.packageName.equals(pkg)) {
                 Slog.i(TAG, pkg + ": click on download " + id + ", which is not known");

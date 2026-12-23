@@ -44,6 +44,7 @@ services = [
     "clipboard_files",
     "contacts_app",
     "download_app",
+    "download_resume",
     "exit_records",
     "hello_app",
     "ime_uid",
