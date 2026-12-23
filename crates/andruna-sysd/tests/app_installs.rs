@@ -18,7 +18,7 @@
 //! Each confirmation is answered here
 //! as the manager answers it; the store and the app's results say what
 //! happened. app_installs_old.rs runs org.andruna.oldinstalls, the same
-//! app for API 25 without REQUEST_INSTALL_PACKAGES.
+//! app for API 23 without REQUEST_INSTALL_PACKAGES.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.

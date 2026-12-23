@@ -1,5 +1,5 @@
 //! org.andruna.oldinstalls (tests/install-requests-app/old-requester) is
-//! the app of app_installs.rs for API 25 without REQUEST_INSTALL_PACKAGES:
+//! the app of app_installs.rs for API 23 without REQUEST_INSTALL_PACKAGES:
 //! it is asked for the access to install apps the same way, as Android
 //! before 8 asked such apps through its "unknown sources" setting (ADR
 //! 0211, Q2), and the rest goes as for app_installs.rs.

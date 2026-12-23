@@ -5,7 +5,7 @@ signing key), target-2-extra.apk (a split of version 2), extra-1.apk
 (org.andruna.installextra, installed together with the target), and
 requester.apk (org.andruna.installs), which carries them as assets and
 asks Andruna to install them; old-requester.apk
-(org.andruna.oldinstalls) is the same code for API 25 without
+(org.andruna.oldinstalls) is the same code for API 23 without
 REQUEST_INSTALL_PACKAGES, as apps written before Android 8. The APKs are committed so
 the test needs no SDK; rerun this script only to change the apps.
 
@@ -103,7 +103,7 @@ def main():
         build(b, os.path.join(HERE, "requester"), os.path.join(HERE, "old-requester.apk"), 1,
               ks, work, targets,
               manifest=os.path.join(HERE, "old-requester", "AndroidManifest.xml"),
-              target_sdk=25)
+              target_sdk=23)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
