@@ -919,6 +919,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mStates.changed();
         mProviders.processDied(proc.pid);
         mUriGrants.processDied(proc.pid);
+        mBrokerProviders.values().forEach(p -> p.appEnded(proc.uid));
         java.util.function.IntConsumer deaths = mProcessDeaths;
         if (deaths != null) {
             deaths.accept(proc.pid);

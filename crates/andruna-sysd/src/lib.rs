@@ -88,6 +88,7 @@ pub mod secret_file;
 pub mod serial;
 pub mod server;
 pub mod share;
+pub mod shared_media;
 pub mod shortcuts;
 pub mod speech;
 pub mod state_file;

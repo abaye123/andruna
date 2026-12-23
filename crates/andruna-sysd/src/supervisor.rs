@@ -216,6 +216,12 @@ pub struct Supervisor {
     /// ([`Supervisor::google`]).
     google: std::sync::OnceLock<Arc<crate::gms::GoogleServices>>,
     accounts: std::sync::OnceLock<Arc<crate::accounts::Accounts>>,
+    /// The shared storage of all apps (ADR 0255).
+    shared_media: std::sync::OnceLock<Arc<crate::shared_media::SharedMedia>>,
+    /// Tells the system server that it changed.
+    media_sink: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// The old apps whose user is being asked about shared storage.
+    asking_storage: Mutex<std::collections::HashSet<String>>,
     /// Windows Hello (ADR 0169), made on first use ([`Supervisor::hello`]).
     hello: std::sync::OnceLock<Arc<crate::hello::HelloService>>,
     /// The saved passwords (ADR 0208), made on first use
@@ -439,6 +445,9 @@ impl Supervisor {
             nfc_readers: Mutex::new(andruna_nfc::system_readers()),
             google: std::sync::OnceLock::new(),
             accounts: std::sync::OnceLock::new(),
+            shared_media: std::sync::OnceLock::new(),
+            media_sink: Mutex::default(),
+            asking_storage: Mutex::default(),
             hello: std::sync::OnceLock::new(),
             passwords: std::sync::OnceLock::new(),
             downloads: std::sync::OnceLock::new(),
@@ -2268,6 +2277,17 @@ impl Supervisor {
         })
     }
 
+    /// The shared storage of all apps, for those the user lets have it (ADR
+    /// 0255), and the media store's index (ADR 0256).
+    pub fn shared_media(self: &Arc<Self>) -> &Arc<crate::shared_media::SharedMedia> {
+        self.shared_media.get_or_init(|| {
+            Arc::new(crate::shared_media::SharedMedia::new(
+                Arc::new(MediaHost(Arc::downgrade(self))),
+                &self.layout.root.join("system"),
+            ))
+        })
+    }
+
     /// The downloads of the `downloads` provider (ADR 0220): into the
     /// apps' shared storage or the provider's cache in sysd's data, with
     /// their notifications through the system server's presenter.
@@ -2419,6 +2439,14 @@ impl Supervisor {
                             targets,
                             crate::permissions::DIALOG_TIMEOUT,
                         )
+                    })
+                })
+                .with_shared_media(self.shared_media().clone(), {
+                    let me = Arc::downgrade(self);
+                    Box::new(move |sink| {
+                        if let Some(s) = me.upgrade() {
+                            *s.media_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+                        }
                     })
                 })
                 .with_contacts(
@@ -3528,7 +3556,12 @@ impl Supervisor {
         // as the process runs.
         let (folders, in_use) =
             match self.with_folder_app(pkg, |app| self.user_folders().prepare(app)) {
-                Ok((m, hold)) => (m, Some(hold)),
+                Ok((m, hold)) => {
+                    if let Some(shared) = self.shared_media.get() {
+                        shared.index().poke();
+                    }
+                    (m, Some(hold))
+                }
                 Err(e) => {
                     warn!("user_folders_unavailable", package = pkg.name, error = e);
                     (Vec::new(), None)
@@ -3684,6 +3717,17 @@ impl Supervisor {
                 self.dialogs.clone(),
             )) as Arc<dyn andruna_media::camera_remote::ImageSource>
         });
+        // Files of other apps, where the user allows them (ADR 0255).
+        let storage: Option<crate::apps::StorageSink> = (!matches!(pkg.launch, Launchable::System))
+            .then(|| {
+                let shared = self.shared_media().clone();
+                let name = pkg.name.clone();
+                Arc::new(
+                    move |request, give: &dyn Fn(std::fs::File) -> io::Result<u64>| {
+                        shared.file(&name, request, give)
+                    },
+                ) as crate::apps::StorageSink
+            });
         let ctx = StartContext {
             layout: &layout,
             config: &self.config,
@@ -3698,6 +3742,7 @@ impl Supervisor {
             microphone_use,
             camera,
             camera_images,
+            storage,
             cameras: self
                 .cameras
                 .lock()
@@ -3917,6 +3962,9 @@ impl Supervisor {
         {
             server.app_ended(&r.package, r.start_seq, &end.describe());
         }
+        if !replaced && let Some(shared) = self.shared_media.get() {
+            shared.forget(&r.package);
+        }
         // "Only this time" ends with the process (ADR 0134): a write, so
         // what waits for the end of a launch is told before it.
         if !replaced && crate::permissions::end_once(&*self.store, &r.package) {
@@ -4102,5 +4150,126 @@ impl Supervisor {
         }
         self.job.terminate(1);
         self.windows.shutdown();
+    }
+}
+
+/// What [`crate::shared_media`] needs of sysd.
+struct MediaHost(std::sync::Weak<Supervisor>);
+
+impl MediaHost {
+    fn sysd(&self) -> io::Result<Arc<Supervisor>> {
+        self.0
+            .upgrade()
+            .ok_or_else(|| io::Error::other("sysd is stopping"))
+    }
+}
+
+impl crate::shared_media::Host for MediaHost {
+    fn folders(&self) -> io::Result<Vec<crate::user_folders::SharedFolder>> {
+        self.sysd()?.user_folders().all()
+    }
+
+    fn parents(&self) -> Vec<PathBuf> {
+        self.0
+            .upgrade()
+            .map(|s| s.user_folders().parents())
+            .unwrap_or_default()
+    }
+
+    fn owner(&self, folder: &crate::user_folders::SharedFolder) -> Option<(String, u32)> {
+        let s = self.0.upgrade()?;
+        let (package, signers) = folder.made_for.as_ref()?;
+        let uid = s.store.get_installed(package).ok()??.uid?;
+        // Another developer's app of the same name is not the owner.
+        let theirs = s.store.signers(package) == *signers || s.store.rotated_from(package, signers);
+        theirs.then(|| (package.clone(), uid))
+    }
+
+    fn access(&self, package: &str) -> u32 {
+        self.0
+            .upgrade()
+            .and_then(|s| s.store.runtime(package))
+            .map_or(0, |i| crate::permissions::shared_access(&i))
+    }
+
+    fn first_use(&self, package: &str) {
+        let Some(s) = self.0.upgrade() else { return };
+        let ask = s
+            .store
+            .runtime(package)
+            .is_some_and(|i| crate::permissions::storage_not_asked(&i));
+        let asking = |s: &Supervisor| {
+            let mut a = s.asking_storage.lock().unwrap_or_else(|e| e.into_inner());
+            a.insert(package.to_string())
+        };
+        if !ask || !asking(&s) {
+            return;
+        }
+        let package = package.to_string();
+        let r = std::thread::Builder::new()
+            .name("ask-storage".into())
+            .spawn(move || {
+                let name = andruna_pkg::permissions::READ_EXTERNAL_STORAGE;
+                if s.may_use(&package, name) {
+                    crate::shared_media::Host::changed(&MediaHost(Arc::downgrade(&s)));
+                }
+                s.asking_storage
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&package);
+            });
+        if let Err(e) = r {
+            warn!("storage_not_asked", error = e);
+        }
+    }
+
+    fn own(
+        &self,
+        package: &str,
+        path: &str,
+    ) -> Result<crate::documents::shared::Place, crate::documents::DocError> {
+        self.sysd()?.shared_place(package, path)
+    }
+
+    fn ask(
+        &self,
+        package: &str,
+        action: andruna_ipc::media::MediaAction,
+        names: &[String],
+    ) -> bool {
+        /// The names a dialog shows.
+        const SHOWN: usize = 5;
+        let Some(s) = self.0.upgrade() else {
+            return false;
+        };
+        let body = andruna_ipc::DialogBody::MediaRequest(andruna_ipc::MediaRequestDialog {
+            action: action.to_u8(),
+            count: names.len() as u32,
+            names: names.iter().take(SHOWN).cloned().collect(),
+        });
+        let timeout = crate::permissions::DIALOG_TIMEOUT;
+        match s.dialogs.request(package, body, timeout) {
+            Ok(o) => o.choice == andruna_ipc::choice::ALLOW,
+            Err(e) => {
+                warn!(
+                    "media_dialog_failed",
+                    package = package,
+                    error = format!("{e:?}")
+                );
+                false
+            }
+        }
+    }
+
+    fn changed(&self) {
+        let sink = self.0.upgrade().and_then(|s| {
+            s.media_sink
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        });
+        if let Some(tell) = sink {
+            tell();
+        }
     }
 }

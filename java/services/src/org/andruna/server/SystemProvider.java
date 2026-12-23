@@ -28,6 +28,10 @@ public interface SystemProvider {
      */
     boolean holds(Uri uri, int uid, int modeFlags);
 
+    /** A process of the app {@code uid} ended. */
+    default void appEnded(int uid) {
+    }
+
     /**
      * Opens {@code uri} for the app {@code caller} in {@code mode} ("r",
      * or "w" for a picture taken for the app, ADR 0240), with the

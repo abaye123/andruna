@@ -129,6 +129,8 @@ features = [
     # The task that starts sysd for an app's alarm (ADR 0234).
     "Win32_System_TaskScheduler",
     "Win32_System_Threading",
+    # The time zone, for the dates in photos (ADR 0256).
+    "Win32_System_Time",
     "Win32_System_Variant",
     "Win32_System_WinRT",
     # src/hardening: out-of-context window event hooks.

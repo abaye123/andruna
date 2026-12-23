@@ -36,6 +36,99 @@ public final class MediaIndexTest {
         }
     }
 
+    private static MediaWire.Item file(String folder, String path, String owner, int uid,
+            long size) {
+        MediaWire.Item i = new MediaWire.Item();
+        i.folder = folder;
+        i.path = path;
+        i.owner = owner;
+        i.ownerUid = uid;
+        i.kind = 1;
+        i.mimeType = "image/jpeg";
+        i.size = size;
+        i.modifiedMs = 200_000;
+        return i;
+    }
+
+    private static MediaWire.Response items(long upto, boolean reset, boolean more,
+            MediaWire.Item... items) {
+        MediaWire.Response r = new MediaWire.Response();
+        r.kind = MediaWire.ITEMS;
+        r.session = 9;
+        r.upto = upto;
+        r.reset = reset;
+        r.more = more;
+        r.items = java.util.List.of(items);
+        r.removed = new java.util.ArrayList<>();
+        return r;
+    }
+
+    private static MediaIndex.Row at(MediaIndex x, String folder, String path) {
+        MediaIndex.Row found = null;
+        for (MediaIndex.Row r : x.rows()) {
+            if (r.folder.equals(folder) && r.path().equals(path)) {
+                check(found == null, "one item for " + folder + "/" + path);
+                found = r;
+            }
+        }
+        return found;
+    }
+
+    /** sysd's index (ADR 0256): one item for each file, whoever told of it first. */
+    private static void merges(File file) throws IOException {
+        Files.deleteIfExists(file.toPath());
+        MediaIndex x = new MediaIndex(file);
+        MediaIndex.Row own = add(x, "a.b", "one.jpg");
+        MediaIndex.Row pending = add(x, "a.b", "pending.jpg");
+        pending.pending = true;
+        pending.folder = "App";
+        MediaIndex.Row priv = add(x, "a.b", "private.jpg");
+        String dir = "DCIM/My Camera/";
+        MediaWire.Item one = file("App", dir + "one.jpg", "a.b", 10_001, 5);
+        MediaWire.Item two = file("App", dir + "two.jpg", "a.b", 10_001, 6);
+        // Another app has a file at the same path.
+        MediaWire.Item other = file("Other", dir + "one.jpg", "c.d", 10_002, 7);
+        MediaWire.Item nobody = file("Mine", "Pictures/x.jpg", "", 0, 8);
+        x.merge(items(2, true, true, one, two));
+        check(x.session() == 9 && x.upto() == 2, "where the next part begins");
+        x.merge(items(4, false, false, other, nobody));
+        check(x.rows().size() == 6, "a file each: " + x.rows().size());
+        check(at(x, "App", dir + "one.jpg") == own && own.size == 5, "the app's item stays");
+        MediaIndex.Row theirs = at(x, "Other", dir + "one.jpg");
+        check(theirs.uid == 10_002 && theirs.id != own.id, "the other app's is another");
+        MediaIndex.Row free = at(x, "Mine", "Pictures/x.jpg");
+        check(free.uid == -1 && free.packageName.isEmpty(), "nobody's");
+        check(x.get(pending.id) != null && x.get(priv.id) != null, "not known to sysd yet");
+        long two2 = at(x, "App", dir + "two.jpg").id;
+
+        // The same again changes nothing.
+        long generation = x.generation();
+        x.merge(items(4, true, false, one, two, other, nobody));
+        check(x.generation() == generation && x.rows().size() == 6, "nothing new");
+
+        // One gone, one with another owner.
+        MediaWire.Response r = items(6, false, false, file("Other", dir + "one.jpg", "", 0, 7));
+        r.removed.add(new String[] {"App", dir + "two.jpg"});
+        r.removed.add(new String[] {"App", "no/such.jpg"});
+        x.merge(r);
+        check(x.get(two2) == null && theirs.uid == -1, "gone, and nobody's");
+
+        // Across a run the ids stay, also of files that nobody owns.
+        written();
+        x = new MediaIndex(file);
+        check(x.session() == 0 && x.upto() == 0, "a new run asks for everything");
+        x.merge(items(5, true, false, one, file("Other", dir + "one.jpg", "", 0, 7), nobody));
+        check(at(x, "Mine", "Pictures/x.jpg").id == free.id
+                && at(x, "Other", dir + "one.jpg").id == theirs.id
+                && at(x, "App", dir + "one.jpg").id == own.id, "the same ids");
+
+        // The app goes: what is in the user's folders stays, without it.
+        check(x.forget("a.b") == 2, "its private items go");
+        check(x.get(own.id).uid == -1 && x.session() == 0, "its files stay");
+        x.merge(items(1, true, false));
+        check(x.rows().isEmpty(), "no files, no items");
+    }
+
     public static void main(String[] args) throws IOException {
         File dir = new File(args[0]);
         Files.createDirectories(dir.toPath());
@@ -99,6 +192,7 @@ public final class MediaIndexTest {
                 StandardOpenOption.APPEND);
         x = new MediaIndex(file);
         check(x.rows().size() == 1 && x.get(99) == null, "a broken line is no item");
+        merges(new File(dir, "media-merge.txt"));
         System.out.println("MediaIndexTest: ok");
     }
 }

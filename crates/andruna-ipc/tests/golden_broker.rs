@@ -830,6 +830,20 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::ContactsChanged),
         ),
         (
+            "call.media",
+            63,
+            Message::Call(Call::Media {
+                caller: c.clone(),
+                request: vec![1],
+            }),
+        ),
+        ("reply.media", 63, Message::Reply(Reply::Media(vec![0x83]))),
+        (
+            "notice.media_changed",
+            0,
+            Message::Notice(Notice::MediaChanged),
+        ),
+        (
             "call.drag_accept",
             170,
             Message::Call(Call::DragAccept {

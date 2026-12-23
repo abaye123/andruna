@@ -8,8 +8,9 @@
 use andruna_ipc::{
     AccountAccessDialog, AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget,
     CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog, FrameImageDialog, InstallDialog,
-    InstallFailedDialog, LocationUses, ManualLocation, PermissionDialog, PickedDocument,
-    PickerMode, Request, Response, TakePictureDialog, UninstallDialog, WindowsLocation, choice,
+    InstallFailedDialog, LocationUses, ManualLocation, MediaRequestDialog, PermissionDialog,
+    PickedDocument, PickerMode, Request, Response, TakePictureDialog, UninstallDialog,
+    WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -261,6 +262,24 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                     body: DialogBody::AccountAccess(AccountAccessDialog {
                         account: "dana".into(),
                         app: "Notes".into(),
+                    }),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_media_request",
+            50,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 18,
+                    package: "com.example.gallery".into(),
+                    label: "Gallery".into(),
+                    icon_png: String::new(),
+                    body: DialogBody::MediaRequest(MediaRequestDialog {
+                        action: 5,
+                        count: 3,
+                        names: vec!["a.jpg".into(), "\u{5d3}.jpg".into()],
                     }),
                 }),
             },

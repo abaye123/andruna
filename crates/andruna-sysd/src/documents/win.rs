@@ -70,6 +70,192 @@ pub fn rename_new(from: &std::path::Path, to: &std::path::Path) -> io::Result<()
     .map_err(|_| io::Error::last_os_error())
 }
 
+/// The identity of an open file: volume and file id.
+pub fn file_id(f: &File) -> io::Result<(u64, u128)> {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    let mut i = FILE_ID_INFO::default();
+    // SAFETY: an open handle borrowed from `f`, and a buffer of the type
+    // and size that `FileIdInfo` fills.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(f.as_raw_handle()),
+            FileIdInfo,
+            (&raw mut i).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .map_err(|_| io::Error::last_os_error())?;
+    Ok((
+        i.VolumeSerialNumber,
+        u128::from_le_bytes(i.FileId.Identifier),
+    ))
+}
+
+/// Deletes the file `f` is open on (with `DELETE` access), whatever its
+/// path names by now.
+pub fn delete_open(f: &File) -> io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+        FILE_DISPOSITION_INFO_EX_FLAGS, FileDispositionInfo, FileDispositionInfoEx,
+        SetFileInformationByHandle,
+    };
+    let h = HANDLE(f.as_raw_handle());
+    let ex = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
+            FILE_DISPOSITION_FLAG_DELETE.0
+                | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0
+                | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0,
+        ),
+    };
+    // SAFETY: an open handle borrowed from `f`, and a value of the type and
+    // size that `FileDispositionInfoEx` reads.
+    let r = unsafe {
+        SetFileInformationByHandle(
+            h,
+            FileDispositionInfoEx,
+            (&raw const ex).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if r.is_ok() {
+        return Ok(());
+    }
+    // File systems other than NTFS do not know it.
+    let old = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: as above, for `FileDispositionInfo`.
+    unsafe {
+        SetFileInformationByHandle(
+            h,
+            FileDispositionInfo,
+            (&raw const old).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .map_err(|_| io::Error::last_os_error())
+}
+
+/// Gives the file `f` is open on (with `DELETE` access) the full path `to`
+/// on the same volume; `AlreadyExists` when something has that name.
+pub fn rename_open(f: &File, to: &std::path::Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
+    };
+    let name: Vec<u16> = to.as_os_str().encode_wide().collect();
+    let at = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let bytes = at + (name.len() + 1) * 2;
+    // Of u64s, for the alignment of the structure.
+    let mut buf = vec![0u64; bytes.max(size_of::<FILE_RENAME_INFO>()).div_ceil(8)];
+    let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: `buf` is aligned for the structure and long enough for it with
+    // the name and its NUL; zeros are valid for its other fields (no
+    // replacing, no root directory). The handle is borrowed from `f`.
+    unsafe {
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            buf.as_mut_ptr().cast::<u8>().add(at).cast::<u16>(),
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            HANDLE(f.as_raw_handle()),
+            FileRenameInfo,
+            buf.as_ptr().cast(),
+            bytes as u32,
+        )
+    }
+    .map_err(|_| io::Error::last_os_error())
+}
+
+/// An entry of a folder.
+#[derive(Clone, Debug)]
+pub struct Listed {
+    pub name: String,
+    pub attributes: u32,
+    pub size: u64,
+    /// A Windows file time.
+    pub modified: u64,
+    /// It leads to another place: a link or a mount.
+    pub link: bool,
+}
+
+impl Listed {
+    pub fn is_dir(&self) -> bool {
+        self.attributes & 0x10 != 0
+    }
+}
+
+/// The entries of the folder `dir` is open on (with `FILE_LIST_DIRECTORY`),
+/// whatever its path names by now. Names that are no Unicode are left out.
+pub fn list_open(dir: &File) -> io::Result<Vec<Listed>> {
+    use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FULL_DIR_INFO, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
+        GetFileInformationByHandleEx,
+    };
+    const REPARSE_POINT: u32 = 0x400;
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    const NAME_AT: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
+    // Of u64s, for the alignment of the entries.
+    let mut buf = vec![0u64; 8 << 10];
+    let mut out = Vec::new();
+    let mut class = FileFullDirectoryRestartInfo;
+    loop {
+        // SAFETY: an open handle borrowed from `dir`, and a buffer of the
+        // size that is given.
+        let r = unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(dir.as_raw_handle()),
+                class,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 8) as u32,
+            )
+        };
+        if r.is_err() {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == Some(ERROR_NO_MORE_FILES.0 as i32) {
+                return Ok(out);
+            }
+            return Err(e);
+        }
+        class = FileFullDirectoryInfo;
+        let mut at = 0;
+        loop {
+            // SAFETY: Windows wrote an aligned entry at `at`, with its name
+            // of `FileNameLength` bytes behind it, all in `buf`.
+            let (e, name) = unsafe {
+                let p = buf.as_ptr().cast::<u8>().add(at);
+                let e = p.cast::<FILE_FULL_DIR_INFO>().read_unaligned();
+                let n = e.FileNameLength as usize / 2;
+                (
+                    e,
+                    std::slice::from_raw_parts(p.add(NAME_AT).cast::<u16>(), n),
+                )
+            };
+            if let Ok(name) = String::from_utf16(name)
+                && name != "."
+                && name != ".."
+            {
+                out.push(Listed {
+                    name,
+                    attributes: e.FileAttributes,
+                    size: e.EndOfFile as u64,
+                    modified: e.LastWriteTime as u64,
+                    // Of a reparse point, this is its tag.
+                    link: e.FileAttributes & REPARSE_POINT != 0 && e.EaSize & NAME_SURROGATE != 0,
+                });
+            }
+            if e.NextEntryOffset == 0 {
+                break;
+            }
+            at += e.NextEntryOffset as usize;
+        }
+    }
+}
+
 /// The path Windows resolves an open file or folder to (junctions and
 /// symbolic links followed), as a DOS path without the `\\?\` prefix.
 pub fn final_path(f: &File) -> io::Result<PathBuf> {

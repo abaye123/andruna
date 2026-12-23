@@ -33,17 +33,20 @@
 //! is part of [`Attach`]. The host asks for a connection to one of them
 //! with [`FromHost::Connect`]; sysd answers [`ToHost::Connected`] with the
 //! same id. A process that runs without a task window gets one with
-//! [`ToHost::Window`] (ADR 0187, stage 6). A host that ends without
+//! [`ToHost::Window`] (ADR 0187, stage 6). A path in other apps' shared
+//! storage is asked with [`FromHost::Storage`] and answered with
+//! [`ToHost::Stored`] (ADR 0255). A host that ends without
 //! [`FromHost::Exit`]
 //! (killed, or a fault in the host itself) is reported by sysd from its
 //! exit code.
 
 use std::io::{self, Read, Write};
 
+use crate::media::{FileReply, FileRequest};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 6;
+pub const HOST_PROTOCOL_VERSION: u16 = 7;
 
 /// The folder in a package's data directory with its WebViews' profile
 /// (WebView2's user data folder).
@@ -62,6 +65,7 @@ mod kind {
     pub const LOCAL_PROXIES: u16 = 0x0103;
     pub const CONNECTED: u16 = 0x0104;
     pub const WINDOW: u16 = 0x0105;
+    pub const STORED: u16 = 0x0106;
 
     pub const HELLO: u16 = 0x0181;
     pub const RUNNING: u16 = 0x0182;
@@ -70,6 +74,7 @@ mod kind {
     pub const EXIT: u16 = 0x0185;
     pub const CONNECT: u16 = 0x0186;
     pub const SIGN_IN: u16 = 0x0187;
+    pub const STORAGE: u16 = 0x0188;
 }
 
 /// What the host runs for the package.
@@ -197,6 +202,11 @@ pub enum ToHost {
     Window {
         read: u64,
         write: u64,
+    },
+    /// The answer to [`FromHost::Storage`] `id`.
+    Stored {
+        id: u32,
+        reply: FileReply,
     },
 }
 
@@ -330,6 +340,13 @@ pub enum FromHost {
     /// The Google sign-in's WebView ([`Attach::google_sign_in`]) came this
     /// far.
     SignIn(SignInStep),
+    /// A file or directory of the apps' shared storage, by a path of the
+    /// app (ADR 0255); sysd checks what this app may do and answers
+    /// [`ToHost::Stored`].
+    Storage {
+        id: u32,
+        request: FileRequest,
+    },
 }
 
 struct W(Vec<u8>);
@@ -418,12 +435,26 @@ impl<'a> R<'a> {
         }
         (0..n).map(|_| self.str()).collect()
     }
+    fn rest(&mut self) -> &'a [u8] {
+        std::mem::take(&mut self.0)
+    }
     fn end(&self) -> Result<(), DecodeError> {
         if self.0.is_empty() {
             Ok(())
         } else {
             Err(DecodeError::TrailingBytes)
         }
+    }
+}
+
+/// An error of [`crate::media`], which the broker channel shares.
+fn storage_error(e: crate::broker::DecodeError) -> DecodeError {
+    use crate::broker::DecodeError as E;
+    match e {
+        E::TrailingBytes => DecodeError::TrailingBytes,
+        E::InvalidUtf8 => DecodeError::InvalidUtf8,
+        E::UnknownKind(k) => DecodeError::UnknownKind(k),
+        _ => DecodeError::Truncated,
     }
 }
 
@@ -465,6 +496,12 @@ impl ToHost {
                         w.u32(*e as u32);
                     }
                 }
+                w.0
+            }
+            Self::Stored { id, reply } => {
+                let mut w = W::new(kind::STORED);
+                w.u32(*id);
+                w.0.extend_from_slice(&reply.encode());
                 w.0
             }
             Self::Window { read, write } => {
@@ -558,6 +595,10 @@ impl ToHost {
                 };
                 Self::Connected { id, result }
             }
+            kind::STORED => Self::Stored {
+                id: r.u32()?,
+                reply: FileReply::decode(r.rest()).map_err(storage_error)?,
+            },
             kind::WINDOW => Self::Window {
                 read: r.u64()?,
                 write: r.u64()?,
@@ -698,6 +739,12 @@ impl FromHost {
                 w.str(target);
                 w.0
             }
+            Self::Storage { id, request } => {
+                let mut w = W::new(kind::STORAGE);
+                w.u32(*id);
+                w.0.extend_from_slice(&request.encode());
+                w.0
+            }
             Self::SignIn(step) => {
                 let (step, code, text) = step.parts();
                 let mut w = W::new(kind::SIGN_IN);
@@ -733,6 +780,10 @@ impl FromHost {
                 id: r.u32()?,
                 family: r.u32()? as i32,
                 target: r.str()?,
+            },
+            kind::STORAGE => Self::Storage {
+                id: r.u32()?,
+                request: FileRequest::decode(r.rest()).map_err(storage_error)?,
             },
             kind::SIGN_IN => {
                 Self::SignIn(SignInStep::from_parts(r.u8()?, r.u32()? as i32, r.str()?)?)
@@ -841,6 +892,10 @@ mod tests {
                 read: 0x1a4,
                 write: u64::MAX,
             },
+            ToHost::Stored {
+                id: 5,
+                reply: FileReply::Error(2),
+            },
             ToHost::LocalProxies(vec![]),
             ToHost::LocalProxies(vec!["127.0.0.1:3128".into()]),
             ToHost::Connected {
@@ -902,6 +957,12 @@ mod tests {
                 id: 9,
                 family: 10,
                 target: "[::ffff:127.0.0.1]:8888".into(),
+            },
+            FromHost::Storage {
+                id: 5,
+                request: FileRequest::Stat {
+                    path: "Andruna".into(),
+                },
             },
             FromHost::Refused {
                 message: "no".into(),

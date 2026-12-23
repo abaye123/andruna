@@ -287,6 +287,7 @@ public class Screenshots
                              ("take-picture", new DialogBody.TakePicture(work, true)),
                              ("accounts", new DialogBody.Accounts(["someone@example.org", "dana"], [string.Empty, language == "hebrew" ? "פתקים" : "Notes"])),
                              ("account-access", new DialogBody.AccountAccess("dana", language == "hebrew" ? "פתקים" : "Notes")),
+                             ("media-request", new DialogBody.MediaRequest(MediaAction.Delete, 7, ["IMG_0001.jpg", "IMG_0002.jpg", "IMG_0003.jpg", "IMG_0004.jpg", "IMG_0005.jpg"])),
                              ("frame-image", new DialogBody.FrameImage(WriteIcon(Path.Combine(work, "framed.png"), 0x00838F), 1280, 720)),
                          })
                 {

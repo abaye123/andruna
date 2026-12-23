@@ -85,6 +85,7 @@ mod kind {
     pub const MEDIA_OPEN: u16 = 0x0318;
     pub const MEDIA_DELETE: u16 = 0x0319;
     pub const STORAGE_MKDIRS: u16 = 0x031A;
+    pub const MEDIA: u16 = 0x031B;
     pub const KEYSTORE: u16 = 0x0320;
     pub const PERM_REQUEST: u16 = 0x0330;
     pub const CHOOSE: u16 = 0x0331;
@@ -149,6 +150,7 @@ mod kind {
     pub const SHARE_RESULT: u16 = 0x0398;
     pub const PRINT_SETUP: u16 = 0x03A1;
     pub const PRINT_DRAWN: u16 = 0x03A2;
+    pub const MEDIA_REPLY: u16 = 0x03A3;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -160,6 +162,7 @@ mod kind {
     pub const ACCOUNTS_CHANGED: u16 = 0x03C4;
     pub const PASSWORDS_CHANGED: u16 = 0x03C5;
     pub const CONTACTS_CHANGED: u16 = 0x03C6;
+    pub const MEDIA_CHANGED: u16 = 0x03C7;
 }
 
 /// Why a message could not be decoded.
@@ -619,6 +622,9 @@ pub enum Call {
     /// (`Android/data/<package>/cache`): [`Reply::Done`], also when it is
     /// there already.
     StorageMkdirs { caller: Caller, path: String },
+    /// A [`crate::media::Request`] of the media store about the shared
+    /// storage of all apps (ADR 0255, ADR 0256).
+    Media { caller: Caller, request: Vec<u8> },
     /// `takePersistableUriPermission` (`take`) or
     /// `releasePersistableUriPermission`: [`Reply::Done`].
     DocPersist {
@@ -1084,6 +1090,8 @@ pub enum Reply {
     Passwords(Secret),
     /// A [`crate::contacts::Response`].
     Contacts(Secret),
+    /// A [`crate::media::Response`].
+    Media(Vec<u8>),
     /// A [`crate::speech::Response`].
     Speech(Secret),
     /// How an [`Call::InstallCommit`] or [`Call::Uninstall`] ended: Android's
@@ -1148,6 +1156,9 @@ pub enum Notice {
     /// Windows' contacts changed, or were turned on or off (ADR 0231): the
     /// contacts provider tells the apps that observe it.
     ContactsChanged,
+    /// Files in the apps' folders came, went or changed (ADR 0256): the
+    /// media store asks what, and tells the apps that observe it.
+    MediaChanged,
 }
 
 /// Anything on the channel.
@@ -1529,6 +1540,11 @@ impl Message {
                     w.caller(caller);
                     w.str(path);
                     kind::STORAGE_MKDIRS
+                }
+                Call::Media { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request);
+                    kind::MEDIA
                 }
                 Call::DocPersist { caller, uri, take } => {
                     w.caller(caller);
@@ -1968,6 +1984,10 @@ impl Message {
                     w.bytes(b.expose());
                     kind::PASSWORDS_REPLY
                 }
+                Reply::Media(b) => {
+                    w.bytes(b);
+                    kind::MEDIA_REPLY
+                }
                 Reply::Contacts(b) => {
                     w.bytes(b.expose());
                     kind::CONTACTS_REPLY
@@ -2056,6 +2076,7 @@ impl Message {
             Message::Notice(Notice::AccountsChanged) => kind::ACCOUNTS_CHANGED,
             Message::Notice(Notice::PasswordsChanged) => kind::PASSWORDS_CHANGED,
             Message::Notice(Notice::ContactsChanged) => kind::CONTACTS_CHANGED,
+            Message::Notice(Notice::MediaChanged) => kind::MEDIA_CHANGED,
         };
         (k, w.0)
     }
@@ -2275,6 +2296,12 @@ impl Message {
             }),
             kind::CONTACTS_REPLY => Message::Reply(Reply::Contacts(Secret::new(r.bytes()?))),
             kind::CONTACTS_CHANGED => Message::Notice(Notice::ContactsChanged),
+            kind::MEDIA => Message::Call(Call::Media {
+                caller: r.caller()?,
+                request: r.bytes()?,
+            }),
+            kind::MEDIA_REPLY => Message::Reply(Reply::Media(r.bytes()?)),
+            kind::MEDIA_CHANGED => Message::Notice(Notice::MediaChanged),
             kind::INSTALL_WRITE => Message::Call(Call::InstallWrite {
                 caller: r.caller()?,
                 session: r.u32()?,

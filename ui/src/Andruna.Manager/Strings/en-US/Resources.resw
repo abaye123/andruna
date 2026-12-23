@@ -795,6 +795,48 @@
   <data name="AccountsFailedTitle" xml:space="preserve">
     <value>The account was not changed</value>
   </data>
+  <data name="MediaAskWriteOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to change this file of another app?</value>
+  </data>
+  <data name="MediaAskWrite" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to change ⁨{1}⁩ files of other apps?</value>
+  </data>
+  <data name="MediaAskTrashOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to move this file of another app to its trash?</value>
+  </data>
+  <data name="MediaAskTrash" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to move ⁨{1}⁩ files of other apps to its trash?</value>
+  </data>
+  <data name="MediaAskUntrashOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to take this file of another app out of the trash?</value>
+  </data>
+  <data name="MediaAskUntrash" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to take ⁨{1}⁩ files of other apps out of the trash?</value>
+  </data>
+  <data name="MediaAskFavoriteOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to add this file of another app to the favorites?</value>
+  </data>
+  <data name="MediaAskFavorite" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to add ⁨{1}⁩ files of other apps to the favorites?</value>
+  </data>
+  <data name="MediaAskUnfavoriteOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to remove this file of another app from the favorites?</value>
+  </data>
+  <data name="MediaAskUnfavorite" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to remove ⁨{1}⁩ files of other apps from the favorites?</value>
+  </data>
+  <data name="MediaAskDeleteOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to delete this file of another app?</value>
+  </data>
+  <data name="MediaAskDelete" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to delete ⁨{1}⁩ files of other apps?</value>
+  </data>
+  <data name="MediaMoreFiles" xml:space="preserve">
+    <value>And ⁨{0}⁩ more</value>
+  </data>
+  <data name="MediaDeleteDetail" xml:space="preserve">
+    <value>The files are deleted from your Windows folders and do not go to the Recycle Bin.</value>
+  </data>
   <data name="AccountAccessAsk" xml:space="preserve">
     <value>Allow ⁨{0}⁩ to use your ⁨{1}⁩ account?</value>
   </data>
@@ -1462,10 +1504,10 @@
     <value>Allow &#x2068;{0}&#x2069; to access photos, media and files on this computer?</value>
   </data>
   <data name="PermissionAskAllFiles" xml:space="preserve">
-    <value>Allow &#x2068;{0}&#x2069; to manage all its files?</value>
+    <value>Allow &#x2068;{0}&#x2069; to manage the files of all your Android apps?</value>
   </data>
   <data name="PermissionAllFilesDetail" xml:space="preserve">
-    <value>Andruna keeps shared folders for &#x2068;{0}&#x2069;, such as Download, Pictures and Documents. Other apps and Windows do not see them. With this access, &#x2068;{0}&#x2069; can read, change and delete every file in those folders.</value>
+    <value>What Android apps save is in the &#x201C;Andruna&#x201D; folders in your Downloads, Pictures, Videos, Music and Documents. With this access, &#x2068;{0}&#x2069; can read, change and delete every file in those folders, also of other apps. It does not see your other files.</value>
   </data>
   <data name="PermissionAskOverlay" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to show its windows over other apps?</value>

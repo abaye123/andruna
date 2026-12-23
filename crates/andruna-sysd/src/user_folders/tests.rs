@@ -303,7 +303,8 @@ fn a_link_in_the_folders_place_is_not_used() {
     fs::create_dir_all(w.root.join("user/Downloads/Andruna")).unwrap();
     let made = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(w.downloads("App"))
+        // A slash would begin an option.
+        .arg(w.downloads("App").to_str().unwrap().replace('/', "\\"))
         .arg(&outside)
         .output()
         .is_ok_and(|o| o.status.success());
@@ -382,4 +383,65 @@ fn a_folder_in_use_stays() {
     fs::remove_file(dir.join("x")).unwrap();
     drop(hold);
     assert!(!dir.exists());
+}
+
+#[test]
+fn all_folders_say_whose_they_are() {
+    let w = World::new("all");
+    assert!(w.folders.all().unwrap().is_empty());
+    let (s1, s2) = (sid(1), sid(2));
+    let a = app(&w, "org.a", "App", &s1);
+    write(&w.folders.place(&a, "Download/x").unwrap(), b"1");
+    write(&w.folders.place(&a, "DCIM/Camera/y.jpg").unwrap(), b"1");
+    // The same package of another developer has another folder.
+    let mut b = app(&w, "org.a", "App", &s2);
+    b.signers = vec!["bb".into()];
+    write(&w.folders.place(&b, "Download/x").unwrap(), b"2");
+    fs::create_dir_all(w.downloads("My own")).unwrap();
+    fs::write(w.downloads("loose.txt"), b"x").unwrap();
+    let outside = w.root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let link = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(w.downloads("Link").to_str().unwrap().replace('/', "\\"))
+        .arg(&outside)
+        .output()
+        .unwrap();
+    assert!(link.status.success(), "{link:?}");
+
+    let mut all: Vec<_> = w
+        .folders
+        .all()
+        .unwrap()
+        .into_iter()
+        .map(|f| {
+            assert!(f.path.is_dir());
+            let signer = f.made_for.map(|(p, s)| format!("{p} {}", s.join(",")));
+            (f.name, f.dir, signer.unwrap_or_default())
+        })
+        .collect();
+    all.sort();
+    let of = |name: &str, dir, who: &str| (name.to_string(), dir, who.to_string());
+    assert_eq!(all.len(), 4, "{all:?}");
+    // The first folder is nobody's now, or still the first developer's:
+    // never the second's.
+    assert!(
+        all.contains(&of("App (2)", "Download", "org.a bb")),
+        "{all:?}"
+    );
+    assert!(all.contains(&of("My own", "Download", "")), "{all:?}");
+    assert!(
+        all.iter()
+            .filter(|f| !f.0.starts_with("App (2)"))
+            .all(|f| f.2 != "org.a bb"),
+        "{all:?}"
+    );
+    let parents = w.folders.parents();
+    assert_eq!(parents.len(), 5, "{parents:?}");
+    assert!(parents.iter().all(|p| p.ends_with("Andruna")));
+
+    // Names that cannot be read: whose they are is not guessed.
+    fs::write(w.root.join("system/user-folders.json"), "{").unwrap();
+    assert!(World::open(&w.root).all().is_err());
+    fs::remove_dir(w.downloads("Link")).unwrap();
 }

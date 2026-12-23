@@ -290,6 +290,9 @@ public final class SystemServer {
                 new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "media-index.txt"));
         am.addProvider(media);
+        MediaRequests mediaRequests = new MediaRequests(media, am.intentSenders());
+        media.setRequests(mediaRequests);
+        atm.setMediaRequests(mediaRequests);
         control.addPackageListener(media::forgetPackage);
         // Downloads through sysd, kept across runs (ADR 0220).
         DownloadsProvider downloads = new DownloadsProvider(control, content, uriGrants,

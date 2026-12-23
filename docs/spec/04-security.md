@@ -71,6 +71,7 @@ user or as administrator.
 | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | Brokered by sysd: the system server checks them (runtime permissions, group NEARBY_DEVICES) and sysd uses the PC's radio; the app process never opens it ([ADR 0135](../decisions/0135-bluetooth-on-the-pcs-radio.md)) |
 | (none) Text to speech | Brokered by sysd, as Android asks no permission for it: Windows synthesizes the text into memory and the app gets the sound over a pipe; the text is not kept or logged ([ADR 0239](../decisions/0239-text-to-speech.md)) |
 | Storage / media | Brokered: Storage Access Framework and MediaStore are served by sysd, which runs a Windows file picker outside the container |
+| `READ_MEDIA_*`, `READ_EXTERNAL_STORAGE`, `MANAGE_EXTERNAL_STORAGE` | Brokered by sysd: other apps' files in the `Andruna` folders, opened by sysd after it checked the user's answer and the file Windows opened; never the user's other files; the content is parsed only by sysd's bounded parsers ([ADR 0255](../decisions/0255-shared-storage-between-apps.md), [ADR 0256](../decisions/0256-the-media-index.md)) |
 
 - Brokered access also checks Windows privacy settings for Andruna, so both
   consents apply.

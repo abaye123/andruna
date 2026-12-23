@@ -403,6 +403,53 @@ pub fn rationale(store: &dyn PackageStore, package: &str) -> Vec<String> {
         .collect()
 }
 
+/// What the user let the package do with other apps' files in shared
+/// storage (bits of [`andruna_ipc::media::access`], ADR 0255), as Android's
+/// permissions say for the API level it targets. Only what the user
+/// answered counts: a permission held from install is no answer.
+pub fn shared_access(info: &RuntimeInfo) -> u32 {
+    use andruna_ipc::media::access::{AUDIO, IMAGES, OTHER, VIDEO, WRITE};
+    const MEDIA: u32 = IMAGES | VIDEO | AUDIO;
+    let all_files = rt::special(rt::MANAGE_EXTERNAL_STORAGE)
+        .is_some_and(|s| requests(info, s.permission) && info.state.op_allowed(s.op));
+    if all_files {
+        return MEDIA | OTHER | WRITE;
+    }
+    let given =
+        |name: &str| info.requested.iter().any(|p| p == name) && info.state.is_granted(name);
+    match info.target_sdk {
+        33.. => [
+            ("android.permission.READ_MEDIA_IMAGES", IMAGES),
+            ("android.permission.READ_MEDIA_VIDEO", VIDEO),
+            ("android.permission.READ_MEDIA_AUDIO", AUDIO),
+        ]
+        .into_iter()
+        .filter(|(name, _)| given(name))
+        .fold(0, |all, (_, bit)| all | bit),
+        // Scoped storage: media files, and none of them to change.
+        29..=32 if given(rt::READ_EXTERNAL_STORAGE) => MEDIA,
+        29..=32 => 0,
+        _ => {
+            let write = given(rt::WRITE_EXTERNAL_STORAGE);
+            let read = write || given(rt::READ_EXTERNAL_STORAGE);
+            (if read { MEDIA | OTHER } else { 0 }) | (if write { WRITE } else { 0 })
+        }
+    }
+}
+
+/// Whether an app that targets an API level below 23, which holds the
+/// storage permission from install, was not asked yet whether it may have
+/// other apps' files.
+pub fn storage_not_asked(info: &RuntimeInfo) -> bool {
+    !info.asks_at_runtime
+        && info
+            .requested
+            .iter()
+            .any(|p| p == rt::READ_EXTERNAL_STORAGE)
+        && !info.state.is_granted(rt::READ_EXTERNAL_STORAGE)
+        && info.state.denials(rt::READ_EXTERNAL_STORAGE) == 0
+}
+
 /// The app ops of special app accesses the user allowed for `package`
 /// (`MODE_ALLOWED` in the system server), for those it still requests.
 pub fn allowed_ops(store: &dyn PackageStore, package: &str) -> Vec<String> {
@@ -721,6 +768,74 @@ mod tests {
             &no_note,
             Duration::from_secs(5),
         )
+    }
+
+    /// Which other apps' files each permission opens, by the API level the
+    /// app targets; nothing without the user's own answer.
+    #[test]
+    fn shared_storage_follows_the_users_answers() {
+        use andruna_ipc::media::access::{AUDIO, IMAGES, OTHER, VIDEO, WRITE};
+        const PICS: &str = "android.permission.READ_MEDIA_IMAGES";
+        const CLIPS: &str = "android.permission.READ_MEDIA_VIDEO";
+        const SOUND: &str = "android.permission.READ_MEDIA_AUDIO";
+        const PART: &str = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
+        let (r, w) = (rt::READ_EXTERNAL_STORAGE, rt::WRITE_EXTERNAL_STORAGE);
+        let requested = [PICS, CLIPS, SOUND, PART, r, w, rt::MANAGE_EXTERNAL_STORAGE];
+        let access = |sdk: u32, granted: &[&str]| {
+            let s = Fake::new(sdk >= 23, &requested);
+            let mut i = s.info.lock().unwrap().clone();
+            i.target_sdk = sdk;
+            granted.iter().for_each(|g| i.state.grant(g, false));
+            shared_access(&i)
+        };
+        let media = IMAGES | VIDEO | AUDIO;
+        for (sdk, granted, want) in [
+            (34, &[][..], 0),
+            (34, &[PICS], IMAGES),
+            (34, &[CLIPS, SOUND], VIDEO | AUDIO),
+            (34, &[PART], 0),
+            (34, &[r, w], 0),
+            (32, &[PICS], 0),
+            (32, &[r], media),
+            (30, &[r, w], media),
+            (29, &[w], 0),
+            (28, &[r], media | OTHER),
+            (28, &[r, w], media | OTHER | WRITE),
+            (22, &[], 0),
+            (22, &[r], media | OTHER),
+        ] {
+            assert_eq!(access(sdk, granted), want, "{sdk} {granted:?}");
+        }
+        // Only what the manifest requests, whatever is kept.
+        let s = Fake::new(true, &[NET]);
+        s.info.lock().unwrap().state.grant(PICS, false);
+        assert_eq!(shared_access(&s.runtime("a").unwrap()), 0);
+        // All files access, and taken back.
+        let s = Fake::new(true, &[rt::MANAGE_EXTERNAL_STORAGE]);
+        assert_eq!(shared_access(&s.runtime("a").unwrap()), 0);
+        assert!(
+            set(&s, "a", rt::MANAGE_EXTERNAL_STORAGE, true)
+                .unwrap()
+                .changed
+        );
+        assert_eq!(
+            shared_access(&s.runtime("a").unwrap()),
+            media | OTHER | WRITE
+        );
+        assert!(
+            set(&s, "a", rt::MANAGE_EXTERNAL_STORAGE, false)
+                .unwrap()
+                .ends_process
+        );
+        assert_eq!(shared_access(&s.runtime("a").unwrap()), 0);
+        // An old app is asked once.
+        let s = Fake::new(false, &[r]);
+        assert!(storage_not_asked(&s.runtime("a").unwrap()));
+        s.info.lock().unwrap().state.deny(r);
+        assert!(!storage_not_asked(&s.runtime("a").unwrap()));
+        assert!(!storage_not_asked(
+            &Fake::new(true, &[r]).runtime("a").unwrap()
+        ));
     }
 
     /// A dangerous permission that another package declares is asked for on
