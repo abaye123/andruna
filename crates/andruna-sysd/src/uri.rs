@@ -151,6 +151,9 @@ fn settings_page(name: &str) -> Option<&'static str> {
         "REGION_SETTINGS" | "REGIONAL_PREFERENCES_SETTINGS" => "regionformatting",
         "HARD_KEYBOARD_SETTINGS" => "typing",
         "ACCESSIBILITY_SETTINGS" | "TEXT_READING_SETTINGS" => "easeofaccess-display",
+        // com.android.settings.TTS_SETTINGS, and the voice data an engine
+        // installs (ADR 0239).
+        "TTS_SETTINGS" => "speech",
         "CAPTIONING_SETTINGS" => "easeofaccess-closedcaptioning",
         "MAGNIFICATION_SETTINGS" => "easeofaccess-magnifier",
         "SECURITY_SETTINGS" | "BIOMETRIC_ENROLL" | "FINGERPRINT_ENROLL" => "signinoptions",
@@ -767,6 +770,7 @@ mod tests {
             ("WIFI_SETTINGS", "ms-settings:network-wifi"),
             ("LOCATION_SOURCE_SETTINGS", "ms-settings:privacy-location"),
             ("panel.action.VOLUME", "ms-settings:sound"),
+            ("TTS_SETTINGS", "ms-settings:speech"),
         ] {
             assert_eq!(uri(&format!("android.settings:{name}")), Ok(page.into()));
         }

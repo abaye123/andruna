@@ -1435,6 +1435,40 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
+    /**
+     * Binds the text to speech engine {@code service} finds, for an app's
+     * session with it (ADR 0239): the system binds it on Android too, so the
+     * app needs no access of its own to the service.
+     */
+    boolean bindSpeechEngine(Intent service, IServiceConnection connection, int uid,
+            String packageName) {
+        List<android.content.pm.ResolveInfo> found = mPackages.query(service, null, 0, true,
+                false);
+        if (found.isEmpty() || mAppServices == null) {
+            return false;
+        }
+        ComponentName cn = found.get(0).getComponentInfo().getComponentName();
+        long ident = Binder.clearCallingIdentity();
+        try {
+            if (mAppServices.bindApp(cn, service, connection,
+                    android.content.Context.BIND_AUTO_CREATE
+                            | android.content.Context.BIND_FOREGROUND_SERVICE,
+                    uid, packageName) == 0) {
+                return false;
+            }
+            ensureServiceProcess(cn.getPackageName(), "service");
+            return true;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+    }
+
+    void unbindSpeechEngine(IServiceConnection connection, int uid) {
+        if (mAppServices != null) {
+            mAppServices.unbindApp(connection, uid);
+        }
+    }
+
     @Override
     public boolean unbindService(IServiceConnection connection) {
         return connection != null && mAppServices != null

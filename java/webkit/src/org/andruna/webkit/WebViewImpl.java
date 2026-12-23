@@ -19,6 +19,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
 import android.os.SystemClock;
+import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.util.Log;
 import android.view.DragEvent;
@@ -694,7 +695,25 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
 
     @Override
     public PrintDocumentAdapter createPrintDocumentAdapter(String documentName) {
-        return null;
+        return new PagePrinter(this::pdf, documentName == null || documentName.isEmpty()
+                ? "default" : documentName);
+    }
+
+    private void pdf(PrintAttributes paper, String pages, ValueCallback<Long> done) {
+        JSONObject c = command("pdf");
+        PrintAttributes.MediaSize size = paper.getMediaSize();
+        PrintAttributes.Margins m = paper.getMinMargins();
+        put(c, "width", size.getWidthMils() / 1000.0);
+        put(c, "height", size.getHeightMils() / 1000.0);
+        JSONArray margins = new JSONArray();
+        for (int mils : m == null ? new int[4] : new int[] {m.getLeftMils(), m.getTopMils(),
+                m.getRightMils(), m.getBottomMils()}) {
+            margins.put((Object) (mils / 1000.0));
+        }
+        put(c, "margins", margins);
+        put(c, "pages", pages);
+        HostBridge.sendWithAnswer(c, r -> done.onReceiveValue(
+                r.optBoolean("ok") ? (Long) r.optLong("token") : null));
     }
 
     @Override

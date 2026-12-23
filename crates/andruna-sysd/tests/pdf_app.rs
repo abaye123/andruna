@@ -5,7 +5,8 @@
 //! page 2 for print with a matrix, and reports the pixels at known points;
 //! then what the renderer does for a page out of range, after close and for
 //! a file that is not a PDF. The test compares every pixel with the color
-//! the page has there.
+//! the page has there. Then the app writes a PDF of its own and prints (ADR
+//! 0242) on a printer of the test's.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs, with this
 //! branch's libpdfclient.so in the framework (cargo xtask guest-dev
@@ -23,6 +24,7 @@ use andruna_sysd::supervisor::FrameworkRuntime;
 use andruna_sysd::{Activity, Layout, Supervisor};
 
 mod common;
+use common::printer::{H, TestPrinter, W};
 
 const PACKAGE: &str = "org.andruna.pdf";
 
@@ -176,6 +178,9 @@ fn an_app_renders_pdf_pages() {
     let report = store.install(&[apk]).expect("install");
     assert_eq!(report.record.package, PACKAGE);
 
+    let printer = TestPrinter::default();
+    supervisor.print().set_printer(Box::new(printer.clone()));
+
     let t = Instant::now();
     let r = run(&supervisor, &log, PACKAGE);
     println!("pdf: {:.1} s: {r:#?}", t.elapsed().as_secs_f64());
@@ -219,6 +224,84 @@ fn an_app_renders_pdf_pages() {
     assert_eq!(find("page 2 "), "page 2 IllegalArgumentException");
     assert_eq!(find("after close "), "after close IllegalStateException");
     assert_eq!(find("junk "), "junk IOException");
+
+    // A PDF the app wrote with PdfDocument: three pages.
+    assert_eq!(
+        find("written "),
+        format!(
+            "written 200x100:50,50={RED} 150,50={GRAY} 200x100:50,50={GREEN} 150,50={GRAY} \
+             200x100:50,50={BLUE} 150,50={GRAY}"
+        )
+    );
+
+    // Printing (ADR 0242): the dialog first, then the document for the
+    // paper chosen there; pages 1 and 3 were chosen.
+    let p = printer.0.lock().unwrap();
+    assert_eq!(
+        p.asked
+            .iter()
+            .map(|r| (r.title.as_str(), r.width, r.height, r.mono))
+            .collect::<Vec<_>>(),
+        ["printed", "closed", "broken", "missing", "silent"].map(|t| (t, 11_690, 8270, false)),
+    );
+    assert_eq!(
+        find("printed c"),
+        "printed completed=true canceled=false failed=false jobs=1"
+    );
+    let layout = "layout ISO_A4 true 50 200 2";
+    assert_eq!(
+        find("printed asked"),
+        format!("printed asked start {layout} write 0-0 2-2 finish")
+    );
+    assert_eq!(find("printed activity"), "printed activity paused resumed");
+    // Blue, green, red: the left half painted, the right one paper.
+    assert_eq!(p.pages.len(), 2);
+    for (page, color) in p.pages.iter().zip([[0, 0, 255], [255, 0, 0]]) {
+        for (x, y, want) in [
+            (100, 300, color),
+            (5, 5, color),
+            (5, H - 5, color),
+            (W / 2 - 5, 300, color),
+            (W / 2 + 5, 300, [255; 3]),
+            (W - 5, H - 5, [255; 3]),
+        ] {
+            let i = ((y * W + x) * 4) as usize;
+            assert_eq!(page[i..i + 3], want, "at {x},{y}");
+        }
+    }
+    // The user closed the dialog: nothing is laid out.
+    assert_eq!(
+        find("closed c"),
+        "closed completed=false canceled=true failed=false jobs=2"
+    );
+    assert_eq!(find("closed asked"), "closed asked start finish");
+    assert_eq!(find("closed activity"), "closed activity paused resumed");
+    // The app cannot lay its document out: nothing reaches the printer.
+    assert_eq!(
+        find("broken c"),
+        "broken completed=false canceled=false failed=true jobs=3"
+    );
+    assert_eq!(
+        find("broken asked"),
+        format!("broken asked start {layout} finish")
+    );
+    // It writes one of the two pages chosen: not the document asked for.
+    assert_eq!(
+        find("missing c"),
+        "missing completed=false canceled=false failed=true jobs=4"
+    );
+    // It never answers: its activity goes on without the document.
+    assert_eq!(
+        find("silent c"),
+        "silent completed=false canceled=false failed=false jobs=5"
+    );
+    assert_eq!(
+        find("silent asked"),
+        format!("silent asked start {layout} write 0-0 2-2")
+    );
+    assert_eq!(find("silent activity"), "silent activity paused resumed");
+    assert_eq!(p.ended, [true, false, false]);
+    drop(p);
 
     supervisor.shutdown();
     drop(_inputd);

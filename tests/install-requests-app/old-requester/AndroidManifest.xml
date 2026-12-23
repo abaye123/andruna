@@ -5,6 +5,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.andruna.oldinstalls">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <application android:label="Old install requests" android:hasCode="true">
         <activity android:name="org.andruna.installs.MainActivity" android:exported="true"

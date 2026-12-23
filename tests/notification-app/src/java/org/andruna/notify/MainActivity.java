@@ -8,6 +8,7 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Icon;
+import android.media.session.MediaSession;
 import android.os.Bundle;
 import android.util.Log;
 
@@ -18,7 +19,8 @@ import android.util.Log;
  * progress bar; one with a picture and a large icon behind a content
  * address; and an ongoing one. Started again after a restart of the system
  * server, it reports what is left of its channels and cancels the first
- * notification. crates/andruna-sysd/tests/notification.rs checks what sysd
+ * notification; with its notifications off it posts one more and media
+ * controls. crates/andruna-sysd/tests/notification.rs checks what sysd
  * publishes. The activity shows no window (Theme.NoDisplay) and finishes.
  */
 public class MainActivity extends Activity {
@@ -118,8 +120,28 @@ public class MainActivity extends Activity {
         messages = nm.getNotificationChannel("messages");
         step("again: now " + messages.getName() + " " + messages.getImportance());
         nm.cancel("chat", 42);
+        if (!nm.areNotificationsEnabled()) {
+            off(nm);
+        }
         step("ready");
     }
+
+    /** The user turned the notifications off: the media controls are shown. */
+    private void off(NotificationManager nm) {
+        Notification.Builder plain = new Notification.Builder(this, "messages")
+                .setSmallIcon(R.drawable.glyph).setContentTitle("Not shown");
+        nm.notify(8, plain.build());
+        sSession = new MediaSession(this, "notify");
+        nm.notify(9, new Notification.Builder(this, "messages")
+                .setSmallIcon(R.drawable.glyph)
+                .setContentTitle("Playing")
+                .setStyle(new Notification.MediaStyle()
+                        .setMediaSession(sSession.getSessionToken()))
+                .build());
+        step("off: active " + nm.getActiveNotifications().length);
+    }
+
+    private static MediaSession sSession;
 
     @Override
     protected void onResume() {

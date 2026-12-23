@@ -33,5 +33,8 @@
              requests, against the app's own server on the loopback. -->
         <activity android:name=".MessageActivity" android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+        <!-- A page of three sheets, printed. -->
+        <activity android:name=".PrintActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
     </application>
 </manifest>

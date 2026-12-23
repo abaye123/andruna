@@ -717,6 +717,78 @@
   <data name="UpdateReleasesButton" xml:space="preserve">
     <value>פתיחת דף ההורדות</value>
   </data>
+  <data name="SettingsAppsHeader" xml:space="preserve">
+    <value>אפליקציות</value>
+  </data>
+  <data name="SettingsSpecialAccessDescription" xml:space="preserve">
+    <value>אילו אפליקציות רשאיות להציג חלונות מעל אחרות, לגשת לכל הקבצים, להתקין אפליקציות ועוד</value>
+  </data>
+  <data name="SettingsSpecialAccessButton" xml:space="preserve">
+    <value>פתיחה</value>
+  </data>
+  <data name="SpecialAccessTitle" xml:space="preserve">
+    <value>גישה מיוחדת</value>
+  </data>
+  <data name="SpecialAccessDescription" xml:space="preserve">
+    <value>מתחת לכל גישה מופיעות האפליקציות שמבקשות אותה. אפליקציה שאין לה את הגישה פועלת, רק בלי היכולת הזו.</value>
+  </data>
+  <data name="SpecialAccessLoading" xml:space="preserve">
+    <value>קריאת האפליקציות</value>
+  </data>
+  <data name="SpecialAccessEmpty" xml:space="preserve">
+    <value>אף אחת מהאפליקציות המותקנות אינה מבקשת גישה מיוחדת.</value>
+  </data>
+  <data name="SpecialAccessUnreadTitle" xml:space="preserve">
+    <value>לא ניתן היה לקרוא את הגישות של האפליקציות האלה</value>
+  </data>
+  <data name="GetAppsTitle" xml:space="preserve">
+    <value>מאיפה משיגים אפליקציות</value>
+  </data>
+  <data name="GetAppsDescription" xml:space="preserve">
+    <value>ל-&#x2066;Andruna&#x2069; אין חנות אפליקציות משלה. אלה מקומות שמנהלים אחרים; התוכן שבהם הוא באחריותם, ו-&#x2066;Andruna&#x2069; אינה בודקת אותו.</value>
+  </data>
+  <data name="GetAppsAuroraDescription" xml:space="preserve">
+    <value>אפליקציית חנות שמציגה ומתקינה את האפליקציות החינמיות של &#x2066;Google Play&#x2069;. פותחה בידי מיזם &#x2066;Aurora OSS&#x2069;, ולא בידי &#x2066;Google&#x2069;.</value>
+  </data>
+  <data name="GetAppsAuroraNote" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; מורידה את הגרסה האחרונה מדף המיזם ב-&#x2066;GitLab&#x2069; (כ-10 מגה-בייט), ומתקינה אותה רק אם היא חתומה בידי המפתחים שלה.</value>
+  </data>
+  <data name="GetAppsAuroraInstall" xml:space="preserve">
+    <value>הורדה והתקנה</value>
+  </data>
+  <data name="GetAppsAuroraFailed" xml:space="preserve">
+    <value>החנות &#x2066;Aurora Store&#x2069; לא הורדה</value>
+  </data>
+  <data name="GetAppsProjectPage" xml:space="preserve">
+    <value>דף המיזם</value>
+  </data>
+  <data name="GetAppsFdroidDescription" xml:space="preserve">
+    <value>קטלוג של אפליקציות חופשיות בקוד פתוח. בדף של כל אפליקציה יש קובץ להורדה.</value>
+  </data>
+  <data name="GetAppsOpenSite" xml:space="preserve">
+    <value>פתיחת האתר</value>
+  </data>
+  <data name="GetAppsMakerTitle" xml:space="preserve">
+    <value>האתר של יצרן האפליקציה</value>
+  </data>
+  <data name="GetAppsMakerDescription" xml:space="preserve">
+    <value>יצרנים רבים מציעים קובץ &#x2066;APK&#x2069; באתר שלהם. גררו את הקובץ לספרייה, או לחצו שם על הכפתור להתקנת &#x2066;APK&#x2069;.</value>
+  </data>
+  <data name="GetAppsFailNetwork" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; לא הצליחה להתחבר ל-&#x2066;GitLab&#x2069;. בדקו את החיבור לאינטרנט.</value>
+  </data>
+  <data name="GetAppsFailBlocked" xml:space="preserve">
+    <value>התשובה לא הגיעה מ-&#x2066;GitLab&#x2069;. ייתכן שסינון האינטרנט או הרשת חוסמים אותה.</value>
+  </data>
+  <data name="GetAppsFailServer" xml:space="preserve">
+    <value>האתר &#x2066;GitLab&#x2069; החזיר שגיאה. נסו שוב מאוחר יותר, או הורידו את הקובץ מדף המיזם.</value>
+  </data>
+  <data name="GetAppsFailDisk" xml:space="preserve">
+    <value>לא ניתן היה לשמור את הקובץ בכונן.</value>
+  </data>
+  <data name="InstallNotExpected" xml:space="preserve">
+    <value>הקובץ שהורד אינו חתום בידי מפתחי האפליקציה. &#x2066;Andruna&#x2069; לא התקינה אותו.</value>
+  </data>
   <data name="SettingsAboutHeader" xml:space="preserve">
     <value>אודות</value>
   </data>
@@ -918,6 +990,12 @@
   <data name="InstallLinksFailed" xml:space="preserve">
     <value>לא ניתן היה להגדיר שקישורים בדפדפן יפתחו אותה. אפשר להפעיל את זה בעמוד האפליקציה.</value>
   </data>
+  <data name="InstallDesktop" xml:space="preserve">
+    <value>להוסיף קיצור דרך לשולחן העבודה</value>
+  </data>
+  <data name="InstallDesktopFailed" xml:space="preserve">
+    <value>לא ניתן היה להוסיף קיצור דרך לשולחן העבודה. אפשר להוסיף אותו בעמוד האפליקציה.</value>
+  </data>
   <data name="InstallTrustNote" xml:space="preserve">
     <value>התקינו אפליקציות רק ממקורות שאתם סומכים עליהם. &#x2066;Andruna&#x2069; בדקה שהקובץ לא שונה מאז שהמפתח חתם עליו.</value>
   </data>
@@ -986,6 +1064,15 @@
   </data>
   <data name="AppPinButton" xml:space="preserve">
     <value>הצמדה להתחל</value>
+  </data>
+  <data name="AppDesktopAdd" xml:space="preserve">
+    <value>הוספה לשולחן העבודה</value>
+  </data>
+  <data name="AppDesktopRemove" xml:space="preserve">
+    <value>הסרה משולחן העבודה</value>
+  </data>
+  <data name="AppDesktopFailedTitle" xml:space="preserve">
+    <value>לא ניתן היה לשנות את קיצור הדרך בשולחן העבודה</value>
   </data>
   <data name="AppPinTitle" xml:space="preserve">
     <value>מוכן להצמדה</value>
@@ -1235,6 +1322,9 @@
   </data>
   <data name="SysdErrorDuplicatePermission" xml:space="preserve">
     <value>אפליקציה אחרת במחשב, של מפתח אחר, כבר מגדירה הרשאה שהאפליקציה הזו מגדירה. הסירו קודם את האפליקציה האחרת, או הורידו את שתיהן מאותו מקור.</value>
+  </data>
+  <data name="SysdErrorPermissionDowngrade" xml:space="preserve">
+    <value>הגרסה הזו נבנתה עבור גרסת אנדרואיד שלא שאלה על הרשאות, ולכן הייתה מקבלת את כולן בלי לשאול אתכם. כדי להשתמש בה בכל זאת, הסירו קודם את האפליקציה; הנתונים שלה יימחקו.</value>
   </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>לא ניתן היה לשמור את האפליקציה במחשב. בדקו שיש מקום פנוי בדיסק ונסו שוב.</value>

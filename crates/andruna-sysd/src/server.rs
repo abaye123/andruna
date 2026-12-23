@@ -438,6 +438,12 @@ impl Context {
             Request::SetInstallerSource { package, choice } => {
                 crate::installer_source::handle(self, &package, Some(choice))
             }
+            Request::GetDesktopShortcut { package } => {
+                crate::pkg::desktop_shortcut(&self.store, &package, None)
+            }
+            Request::SetDesktopShortcut { package, on } => {
+                crate::pkg::desktop_shortcut(&self.store, &package, Some(on))
+            }
             Request::GetAppLinks { .. }
             | Request::SetAppLinks { .. }
             | Request::OpenLink { .. } => crate::links::handle(self, req, peer_pid),

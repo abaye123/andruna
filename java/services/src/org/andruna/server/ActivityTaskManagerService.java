@@ -264,6 +264,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private volatile TextToSpeechManagerService mSpeech;
     private volatile AutofillManagerService mAutofill;
     private UriGrants mUriGrants;
     private PermissionRequests mPermissionRequests;
@@ -358,6 +359,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /** What answers {@code ACTION_CHECK_TTS_DATA} (ADR 0239). */
+    void setSpeech(TextToSpeechManagerService speech) {
+        mSpeech = speech;
+    }
+
     void setPickers(Pickers pickers) {
         mPickers = pickers;
     }
@@ -404,6 +410,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Takes pictures for apps that ask the camera app for one (ADR 0240). */
     void setPictureCapture(PictureCapture capture) {
         mPictureCapture = capture;
+    }
+
+    private volatile PrintManagerService mPrinting;
+
+    /** Windows' print dialog for apps that print (ADR 0242). */
+    void setPrinting(PrintManagerService printing) {
+        mPrinting = printing;
     }
 
     /** Answers KeyguardManager's credential confirmation with Windows Hello (ADR 0169). */
@@ -468,6 +481,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     + ": declined, RESULT_CANCELED");
             if (result != null) {
                 deliverResult(result, resultWho, requestCode, Activity.RESULT_CANCELED, null);
+            }
+            return ActivityManager.START_SUCCESS;
+        }
+        if (mSpeech != null && SpeechPackage.checksData(intent)) {
+            // An engine's activity answers this without a screen (ADR 0239).
+            if (result != null) {
+                deliverResult(result, resultWho, requestCode, mSpeech.checkResult(),
+                        mSpeech.checkData());
             }
             return ActivityManager.START_SUCCESS;
         }
@@ -719,6 +740,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     mPackages != null
                             && mPackages.uid(AccountManagerService.MICROG) >= 0)) {
                 return chooseAccount(last);
+            }
+            if (all.size() == 1 && last.uid == android.os.Process.SYSTEM_UID
+                    && PrintManagerService.asks(last.intent)) {
+                return print(last);
             }
             if (all.size() == 1 && home(last)) {
                 return toHome(last);
@@ -1338,6 +1363,28 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 }
             }
         });
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
+     * Opens Windows' print dialog for the app that sends the print
+     * manager's pending intent (ADR 0242), in front of its activity, which
+     * pauses until the document is written.
+     */
+    private int print(Start s) {
+        PrintManagerService printing = mPrinting;
+        PrintManagerService.Job job = printing != null ? printing.claim(s.intent, s.asker) : null;
+        // The print manager takes only an activity's request.
+        // Windows' dialog comes to the front: only for an app the user sees.
+        if (job == null || s.source == null || !seen(s.asker) || !hold(s.source)) {
+            if (job != null) {
+                printing.notStarted(job);
+            }
+            cancelResult(s);
+            return ActivityManager.START_CANCELED;
+        }
+        ActivityRecord page = s.source;
+        printing.start(job, () -> release(page));
         return ActivityManager.START_SUCCESS;
     }
 

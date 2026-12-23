@@ -993,7 +993,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   hosts the WebView2 visual in the composition tree once a cross-process
   visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)
 - **WebView API gaps** - not backed by WebView2 yet: saved state, find in page,
-  printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
+  `capturePicture`, `goBackOrForward` beyond single steps (sent
   as repeated back or forward), DOM storage and database switches, text
   zoom, `clearCache` and `clearHistory` (no-ops), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
@@ -1692,7 +1692,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (java/services DownloadsProvider.java, crates/andruna-sysd/src/downloads, fix/download-manager)
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
-  (no media.metrics service runs); no printing through Windows;
+  (no media.metrics service runs);
   Windows' assistive technology is not bridged to accessibility;
   `ACTION_BATTERY_CHANGED` is current when read but
   not sent on changes; a change of an app's own locales reaches a process
@@ -1700,8 +1700,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process; an activity that handles `locale` gets the new resources but
   its `onConfigurationChanged` was not seen to run in the services test
   (the change was sent as an activity configuration change; the cause in
-  the client is not found yet). Proper: a
-  Windows print bridge, the battery broadcast on sysd's power
+  the client is not found yet). Proper:
+  the battery broadcast on sysd's power
   line, the process configuration sent to every process of the package,
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).
@@ -2003,6 +2003,53 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `SetHtmlFormat` and `SetWebLink`. (java/services/src/org/andruna/server/WindowsShare.java,
   crates/andruna-sysd/src/share/win.rs)
 
+## Text to speech (ADR 0239)
+
+- **Only TextToSpeech reaches the engine** - an app that finds the engine's
+  service and binds it itself with `bindService` gets false. Proper: hand such
+  a connection the same in-process engine. (SpeechPackage.java,
+  patches/frameworks/base/0013)
+- **The whole utterance before its first sound** - Windows gives the stream
+  when the synthesis is complete, so a long text starts later (about 0.7 s
+  for 4000 characters). Proper: synthesize sentence by sentence.
+  (crates/andruna-sysd/src/speech.rs)
+- **Windows' voices run in sysd** - a voice that crashes ends sysd, and with
+  it every app. Proper: a helper process for the synthesis.
+  (crates/andruna-sysd/src/speech.rs)
+- **Rates below 0.5 and above 6, pitches above 2** - they are held to Windows'
+  limits instead of refused. Proper: stretch the sound beyond them.
+  (crates/andruna-sysd/src/speech.rs `RATE`, `PITCH`)
+- **`TtsSpan` is ignored** - the text is spoken as written. Proper: SSML's
+  `say-as` for the spans that have one.
+  (patches/frameworks/base/0013 `synthesize`)
+- **The default engine cannot be changed** - Windows' voices are the default
+  also when the user installed another engine; an app must ask for that one
+  by name. Proper: a choice in the manager, given as
+  `Settings.Secure.TTS_DEFAULT_SYNTH`. (SpeechPackage.java)
+- **No news of an installed voice** - `ACTION_TTS_DATA_INSTALLED` is not
+  sent; an app sees a new voice when it asks again, three seconds later at
+  most. Proper: watch Windows' list. (TextToSpeechManagerService.java)
+- **The languages Windows offers are a fixed list** - read from Microsoft's
+  page on 2026-12-23; a language added since is `LANG_NOT_SUPPORTED` until
+  its voice is installed. Proper: ask Windows for its optional features.
+  (SpeechVoices.java `OFFERED`)
+- **`ACTION_GET_SAMPLE_TEXT` has no answer** - no activity handles it, so an
+  app that asks for a sample sentence finds none. Proper: a sentence for each
+  language Windows offers. (SpeechPackage.java)
+- **Voice data is always Windows'** - `ACTION_CHECK_TTS_DATA` and
+  `ACTION_INSTALL_TTS_DATA` without a package go to Windows' voices also when
+  the user installed another engine that handles them. Proper: Android's
+  choice between the two. (PackageManagerService.java `resolveIntent`,
+  UriHandoff.java)
+- **The voices' binder is written twice** - its codes and parcels are in the
+  framework patch and in the service, and nothing but the guest test compares
+  them. Proper: an AIDL interface both are built from.
+  (patches/frameworks/base/0013, TextToSpeechManagerService.java)
+- **No event for the words of a file** - `synthesizeToFile` reports no
+  `onRangeStart`, because Android's `FileSynthesisCallback` would report wrong
+  numbers. Proper: fix the order there and send the events.
+  (patches/frameworks/base/0013 `read`)
+
 ## NFC on a PC/SC reader (ADR 0230)
 
 - **No NDEF** - a tag never has the `Ndef` technology, with or without
@@ -2038,6 +2085,33 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   only logged, and a later app of the same name would see the account.
   Proper: keep the app's signer with the choice.
   (crates/andruna-sysd/src/gms/, ui/)
+
+- **Printing** (ADR 0242) - no preview; pages are printed as pictures of at
+  most 300 dots per inch; the size `PrintManager.print` was given is only
+  the dialog's default, and per-page sizes are scaled to the paper; Windows'
+  dialog stays open when the app ends while it is shown. Proper: a preview in
+  Windows' own print window from pages the app renders, vector output
+  from a converter in the app's container, and closing the dialog.
+  (crates/andruna-sysd/src/print, PrintManagerService.java)
+- **Split permissions** (ADR 0134) - of what Android adds to an older app's
+  requests, only notifications and reading for writing files are added.
+  An app that targets API 32 or lower and looks for `READ_MEDIA_IMAGES` is
+  told that it does not have it; only the app op of such a permission
+  answers as on Android. Proper: Android's list of split permissions,
+  answered with the group. (crates/andruna-pkg/src/permissions.rs)
+- **YuvImage has no native code** (ADR 0076) - `compressToJpeg`, which older
+  camera and barcode apps turn preview frames into pictures with, throws
+  `UnsatisfiedLinkError`. Proper: its JPEG encoder on libjpeg-turbo,
+  without libultrahdr. (aosp/modules/hwui.cmake)
+- **A sensor connection's late reply leaks its handle** - `SENSOR_REPLY`
+  that arrives after the caller gave up is not closed, because its bytes do
+  not say which call they answer. Proper: a request id in the reply, as for
+  the other calls (PendingCalls). (java/services Broker.java)
+- **An input device that delivers nothing** - an output endpoint that stands
+  still is noticed after 3 seconds and the stream goes on without it; an
+  input endpoint that does so lets a blocking `AudioRecord.read` wait until
+  the app stops it. Proper: silence in its place, as Android's audio service
+  gives. (crates/andruna-media/src/stream.rs)
 
 ## Drags from Windows (ADR 0241)
 

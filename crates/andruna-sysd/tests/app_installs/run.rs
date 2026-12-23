@@ -141,6 +141,11 @@ pub fn run(name: &str, apk: &str, package: &str) {
             "{want:?} missing in {all:#?}"
         );
     }
+    // The op of a permission it does not hold is ignored, but not that of
+    // one that Android gives an app for an earlier version with BLUETOOTH.
+    let scan = u32::from(package != "org.andruna.oldinstalls");
+    let ops = format!("ops scan={scan} camera=1");
+    assert!(all.contains(&ops), "{ops:?} missing in {all:#?}");
     assert_eq!(
         world.store.get(TARGET).map(|r| r.version_code),
         Some(2),

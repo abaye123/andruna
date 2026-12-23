@@ -364,6 +364,9 @@ public final class Control {
         default void onStartActivity(String packageName, String activity) {}
     }
 
+    private static final String POST_NOTIFICATIONS =
+            android.Manifest.permission.POST_NOTIFICATIONS;
+
     /** Drops what a service holds for a package (its data was cleared, or it was removed). */
     public interface PackageListener {
         /**
@@ -391,6 +394,16 @@ public final class Control {
         synchronized (mPackageListeners) {
             mRemovalListeners.add(l);
         }
+    }
+
+    private volatile java.util.function.Consumer<String> mNotificationsOff = pkg -> {};
+
+    /**
+     * {@code l} hears of a package that may no longer show notifications,
+     * with this object's lock held: it only hands that on.
+     */
+    void setNotificationsOffListener(java.util.function.Consumer<String> l) {
+        mNotificationsOff = l;
     }
 
     private volatile java.util.function.Consumer<String> mPackageFiles = pkg -> {};
@@ -1167,8 +1180,14 @@ public final class Control {
                             ? new ArrayList<>() : Arrays.asList(w[5].split(","));
                     Pkg before = mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]),
                             granted, rationale, ops));
-                    if (before == null ? !ops.isEmpty() : !before.ops.equals(ops)) {
+                    // The modes of the runtime permissions' ops follow them.
+                    if (before == null ? !ops.isEmpty() || !granted.isEmpty()
+                            : !before.ops.equals(ops) || !before.granted.equals(granted)) {
                         opsChanged();
+                    }
+                    if (before != null && !granted.contains(POST_NOTIFICATIONS)
+                            && before.granted.contains(POST_NOTIFICATIONS)) {
+                        mNotificationsOff.accept(w[1]);
                     }
                     return true;
                 }
@@ -1335,6 +1354,7 @@ public final class Control {
             rationale.remove(s);
         }
         mPackages.put(name, new Pkg(name, p.uid, granted, rationale, p.ops));
+        opsChanged();
     }
 
     /**

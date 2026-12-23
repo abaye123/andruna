@@ -141,6 +141,8 @@ public sealed partial class SettingsPage : Page
 
     private void OnRestartClick(object sender, RoutedEventArgs e) => App.Restart();
 
+    private void OnSpecialAccessClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(SpecialAccessPage));
+
     private void OnNoticesClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(NoticesPage));
 
     private void OnTermsClick(object sender, RoutedEventArgs e) => Frame.Navigate(

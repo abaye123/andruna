@@ -40,6 +40,7 @@
                     AutomationProperties.Name="{l:Str Key=LibraryRefresh}" VerticalAlignment="Center">
                 <FontIcon Glyph="&#xE72C;" FontSize="16" />
             </Button>
+            <Button Content="{l:Str Key=GetAppsTitle}" Click="OnGetAppsClick" VerticalAlignment="Center" />
             <Button Style="{StaticResource AccentButtonStyle}" Click="OnInstallClick" AutomationProperties.Name="{l:Str Key=InstallApkButton}" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <FontIcon Glyph="&#xE710;" FontSize="14" />
@@ -159,6 +160,7 @@
                     <TextBlock Text="{l:Str Key=InstallApkButton}" />
                 </StackPanel>
             </Button>
+            <HyperlinkButton Content="{l:Str Key=GetAppsTitle}" HorizontalAlignment="Center" Click="OnGetAppsClick" />
         </StackPanel>
     </Grid>
 </Page>

@@ -80,6 +80,8 @@ public sealed partial class LibraryPage : Page
         }
     }
 
+    private void OnGetAppsClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(GetAppsPage));
+
     private void OnGridViewClick(object sender, RoutedEventArgs e) => ShowView(LibraryView.Grid);
 
     private void OnListViewClick(object sender, RoutedEventArgs e) => ShowView(LibraryView.List);

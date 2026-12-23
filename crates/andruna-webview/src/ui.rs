@@ -270,6 +270,7 @@ mod dark;
 mod file_access;
 mod messages;
 mod permission;
+mod print;
 
 /// The name of a `COREWEBVIEW2_PROCESS_FAILED_KIND`.
 fn failed_kind_name(kind: i32) -> &'static str {
@@ -594,7 +595,12 @@ fn command(c: Command, data: Vec<u8>) {
             match ready {
                 Some(true) => view_command(id, other, data),
                 Some(false) => {}
-                None => log(format_args!("command for unknown view {id}")),
+                None => {
+                    if let Command::Pdf { token, .. } = other {
+                        print::answer(token, Err("no such view".into()));
+                    }
+                    log(format_args!("command for unknown view {id}"));
+                }
             }
         }
     }
@@ -612,6 +618,7 @@ fn view_of(c: &Command) -> Option<u32> {
         | Command::LoadData { id, .. }
         | Command::Navigate { id, .. }
         | Command::Eval { id, .. }
+        | Command::Pdf { id, .. }
         | Command::Back { id }
         | Command::Forward { id }
         | Command::Reload { id }
@@ -1247,6 +1254,9 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             .and_then(|v| Some((v.hwnd, v.controller.clone()?, v.webview.clone()?)))
     })
     .flatten() else {
+        if let Command::Pdf { token, .. } = c {
+            print::answer(token, Err("the view is gone or was not created".into()));
+        }
         return;
     };
     // SAFETY: (the whole match) COM calls on this thread with arguments that
@@ -1351,6 +1361,23 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                     emit("evalResult", json!({"token": token, "result": "null"}));
                 }
             }
+            Command::Pdf {
+                token,
+                width,
+                height,
+                margins,
+                pages,
+                ..
+            } => print::to_pdf(
+                &wv,
+                token,
+                &print::Paper {
+                    width,
+                    height,
+                    margins,
+                    pages,
+                },
+            ),
             Command::Back { .. } => {
                 let _ = wv.GoBack();
             }

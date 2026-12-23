@@ -109,6 +109,10 @@ mod kind {
     pub const NSD: u16 = 0x037E;
     pub const NFC: u16 = 0x0341;
     pub const URI_HANDOFF: u16 = 0x0360;
+    pub const PRINT_OPEN: u16 = 0x0361;
+    pub const PRINT_PAGE: u16 = 0x0362;
+    pub const PRINT_DRAW: u16 = 0x0363;
+    pub const PRINT_END: u16 = 0x0364;
     pub const HELLO_STATUS: u16 = 0x0370;
     pub const HELLO_VERIFY: u16 = 0x0371;
     pub const HELLO_CANCEL: u16 = 0x0372;
@@ -117,6 +121,7 @@ mod kind {
     pub const ACCOUNT: u16 = 0x037A;
     pub const PASSWORDS: u16 = 0x037B;
     pub const CONTACTS: u16 = 0x037F;
+    pub const SPEECH: u16 = 0x0343;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -139,8 +144,11 @@ mod kind {
     pub const CHOSEN: u16 = 0x0395;
     pub const PASSWORDS_REPLY: u16 = 0x0396;
     pub const CONTACTS_REPLY: u16 = 0x039F;
+    pub const SPEECH_REPLY: u16 = 0x03A0;
     pub const INSTALL_RESULT: u16 = 0x0397;
     pub const SHARE_RESULT: u16 = 0x0398;
+    pub const PRINT_SETUP: u16 = 0x03A1;
+    pub const PRINT_DRAWN: u16 = 0x03A2;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -740,6 +748,11 @@ pub enum Call {
     /// and numbers are the user's: it is a [`Secret`], never shown by
     /// `Debug`.
     Contacts { caller: Caller, request: Secret },
+    /// A text to speech request of the caller, or of the system server
+    /// (ADR 0239): `request` is a [`crate::speech::Request`]; answered with
+    /// [`Reply::Speech`]. The text spoken is the app's: it is a
+    /// [`Secret`], never shown by `Debug`.
+    Speech { caller: Caller, request: Secret },
     /// A file of the caller's install `session` (ADR 0211): sysd creates
     /// (or truncates) `name` in the session's staging directory and answers
     /// [`Reply::Handle`] opened for writing. The system server hands it to
@@ -837,6 +850,31 @@ pub enum Call {
     /// longer takes a drop (`dragRecipientEntered`, `dragRecipientExited`):
     /// what Windows shows at the pointer (ADR 0241). [`Reply::Done`].
     DragAccept { caller: Caller, drag: u64, on: bool },
+    /// Shows Windows' print dialog over the caller's window for the
+    /// caller's print job `job` (ADR 0242): [`Reply::PrintSetup`] with the
+    /// paper the user chose, or [`Reply::Done`] when they closed it.
+    /// `width` and `height` are the paper the app asks for in thousandths
+    /// of an inch as it lies (0: none), `mono` asks for no color.
+    PrintOpen {
+        caller: Caller,
+        job: u32,
+        title: String,
+        width: u32,
+        height: u32,
+        mono: bool,
+    },
+    /// The next page of `job`: [`Reply::Handle`] of an empty file, open for
+    /// writing, for `pixel_width` x `pixel_height` pixels of four bytes
+    /// (blue, green, red, unused) from the top left.
+    PrintPage { caller: Caller, job: u32 },
+    /// Prints the page written last: [`Reply::PrintDrawn`].
+    PrintDraw { caller: Caller, job: u32 },
+    /// Ends `job`: [`Reply::Done`], also when it is not open.
+    PrintEnd {
+        caller: Caller,
+        job: u32,
+        outcome: PrintOutcome,
+    },
 }
 
 /// What happens to a drag from Windows over an app's window (ADR 0241). A
@@ -864,6 +902,58 @@ pub enum DragStep {
     },
     /// The drag ended without a drop on this window.
     End,
+}
+
+/// How a print job ended ([`Call::PrintEnd`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrintOutcome {
+    /// Every page was drawn.
+    Finished,
+    /// The app or the user gave it up.
+    Canceled,
+    /// It could not be done; the user is told.
+    Failed,
+}
+
+impl PrintOutcome {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Finished => 0,
+            Self::Canceled => 1,
+            Self::Failed => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> Result<Self, DecodeError> {
+        match v {
+            0 => Ok(Self::Finished),
+            1 => Ok(Self::Canceled),
+            2 => Ok(Self::Failed),
+            _ => Err(DecodeError::UnknownKind(u16::from(v))),
+        }
+    }
+}
+
+/// The printer and the paper the user chose. Lengths are thousandths of an
+/// inch of the paper as it lies (a landscape page is wider than high).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrintSetup {
+    pub printer: String,
+    pub width: u32,
+    pub height: u32,
+    /// What the printer cannot print on, at each edge.
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+    /// Dots per inch of the pages asked for.
+    pub dpi: u32,
+    /// The whole paper in those dots.
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub color: bool,
+    /// The pages chosen, first and last of each range from 0; empty: all.
+    pub ranges: Vec<(u32, u32)>,
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -954,6 +1044,13 @@ pub enum Reply {
         shared: bool,
         target: String,
     },
+    /// What the user chose in the print dialog ([`Call::PrintOpen`]).
+    PrintSetup(PrintSetup),
+    /// Whether the page went to the printer; false: the user gave up a
+    /// question of the printer's own (where to save the file).
+    PrintDrawn {
+        drawn: bool,
+    },
     Location(LocationAnswer),
     /// An `andruna_bluetooth::wire::Response`.
     Bluetooth(Vec<u8>),
@@ -987,6 +1084,8 @@ pub enum Reply {
     Passwords(Secret),
     /// A [`crate::contacts::Response`].
     Contacts(Secret),
+    /// A [`crate::speech::Response`].
+    Speech(Secret),
     /// How an [`Call::InstallCommit`] or [`Call::Uninstall`] ended: Android's
     /// legacy code (`PackageManager.INSTALL_SUCCEEDED` (1) or an
     /// `INSTALL_FAILED_*` / `INSTALL_PARSE_FAILED_*` code; for an uninstall
@@ -1564,6 +1663,11 @@ impl Message {
                     w.bytes(request.expose());
                     kind::CONTACTS
                 }
+                Call::Speech { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request.expose());
+                    kind::SPEECH
+                }
                 Call::InstallWrite {
                     caller,
                     session,
@@ -1622,6 +1726,42 @@ impl Message {
                     w.u64(*drag);
                     w.bool(*on);
                     kind::DRAG_ACCEPT
+                }
+                Call::PrintOpen {
+                    caller,
+                    job,
+                    title,
+                    width,
+                    height,
+                    mono,
+                } => {
+                    w.caller(caller);
+                    w.u32(*job);
+                    w.str(title);
+                    w.u32(*width);
+                    w.u32(*height);
+                    w.bool(*mono);
+                    kind::PRINT_OPEN
+                }
+                Call::PrintPage { caller, job } => {
+                    w.caller(caller);
+                    w.u32(*job);
+                    kind::PRINT_PAGE
+                }
+                Call::PrintDraw { caller, job } => {
+                    w.caller(caller);
+                    w.u32(*job);
+                    kind::PRINT_DRAW
+                }
+                Call::PrintEnd {
+                    caller,
+                    job,
+                    outcome,
+                } => {
+                    w.caller(caller);
+                    w.u32(*job);
+                    w.u8(outcome.to_u8());
+                    kind::PRINT_END
                 }
                 Call::InstallAbandon { caller, session } => {
                     w.caller(caller);
@@ -1744,6 +1884,33 @@ impl Message {
                     w.str(target);
                     kind::SHARE_RESULT
                 }
+                Reply::PrintSetup(s) => {
+                    w.str(&s.printer);
+                    for v in [
+                        s.width,
+                        s.height,
+                        s.left,
+                        s.top,
+                        s.right,
+                        s.bottom,
+                        s.dpi,
+                        s.pixel_width,
+                        s.pixel_height,
+                    ] {
+                        w.u32(v);
+                    }
+                    w.bool(s.color);
+                    w.u32(s.ranges.len() as u32);
+                    for (first, last) in &s.ranges {
+                        w.u32(*first);
+                        w.u32(*last);
+                    }
+                    kind::PRINT_SETUP
+                }
+                Reply::PrintDrawn { drawn } => {
+                    w.bool(*drawn);
+                    kind::PRINT_DRAWN
+                }
                 Reply::Location(a) => {
                     w.bool(a.enabled);
                     w.bool(a.gnss);
@@ -1804,6 +1971,10 @@ impl Message {
                 Reply::Contacts(b) => {
                     w.bytes(b.expose());
                     kind::CONTACTS_REPLY
+                }
+                Reply::Speech(b) => {
+                    w.bytes(b.expose());
+                    kind::SPEECH_REPLY
                 }
                 Reply::InstallResult {
                     status,
@@ -2093,6 +2264,11 @@ impl Message {
             }),
             kind::PASSWORDS_REPLY => Message::Reply(Reply::Passwords(Secret::new(r.bytes()?))),
             kind::PASSWORDS_CHANGED => Message::Notice(Notice::PasswordsChanged),
+            kind::SPEECH => Message::Call(Call::Speech {
+                caller: r.caller()?,
+                request: Secret::new(r.bytes()?),
+            }),
+            kind::SPEECH_REPLY => Message::Reply(Reply::Speech(Secret::new(r.bytes()?))),
             kind::CONTACTS => Message::Call(Call::Contacts {
                 caller: r.caller()?,
                 request: Secret::new(r.bytes()?),
@@ -2164,6 +2340,47 @@ impl Message {
                     step,
                 })
             }
+            kind::PRINT_OPEN => Message::Call(Call::PrintOpen {
+                caller: r.caller()?,
+                job: r.u32()?,
+                title: r.str()?,
+                width: r.u32()?,
+                height: r.u32()?,
+                mono: r.bool()?,
+            }),
+            kind::PRINT_PAGE => Message::Call(Call::PrintPage {
+                caller: r.caller()?,
+                job: r.u32()?,
+            }),
+            kind::PRINT_DRAW => Message::Call(Call::PrintDraw {
+                caller: r.caller()?,
+                job: r.u32()?,
+            }),
+            kind::PRINT_END => Message::Call(Call::PrintEnd {
+                caller: r.caller()?,
+                job: r.u32()?,
+                outcome: PrintOutcome::from_u8(r.u8()?)?,
+            }),
+            kind::PRINT_SETUP => Message::Reply(Reply::PrintSetup(PrintSetup {
+                printer: r.str()?,
+                width: r.u32()?,
+                height: r.u32()?,
+                left: r.u32()?,
+                top: r.u32()?,
+                right: r.u32()?,
+                bottom: r.u32()?,
+                dpi: r.u32()?,
+                pixel_width: r.u32()?,
+                pixel_height: r.u32()?,
+                color: r.bool()?,
+                ranges: {
+                    let n = r.count(8)?;
+                    (0..n)
+                        .map(|_| Ok((r.u32()?, r.u32()?)))
+                        .collect::<Result<_, DecodeError>>()?
+                },
+            })),
+            kind::PRINT_DRAWN => Message::Reply(Reply::PrintDrawn { drawn: r.bool()? }),
             kind::SHARE_RESULT => Message::Reply(Reply::ShareResult {
                 shared: r.bool()?,
                 target: r.str()?,

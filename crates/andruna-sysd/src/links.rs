@@ -840,7 +840,7 @@ mod tests {
             &crate::uninstall::Registrations {
                 classes: root.0.clone(),
                 uninstall_root: format!(r"{}\Uninstall", root.0),
-                programs,
+                shortcut_dirs: vec![programs],
             },
         );
         assert!(removed.failed.is_empty(), "{:?}", removed.failed);

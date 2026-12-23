@@ -42,6 +42,12 @@ public interface ISysdClient
     /// <summary>Stops an install (CancelInstall, 0x0062); false when it can no longer be stopped.</summary>
     Task<SysdResult<bool>> CancelInstallAsync(ulong install, CancellationToken ct = default);
 
+    /// <summary>Whether the app has a shortcut on the desktop (GetDesktopShortcut, 0x0072, ADR 0243).</summary>
+    Task<SysdResult<DesktopShortcutInfo>> GetDesktopShortcutAsync(string package, CancellationToken ct = default);
+
+    /// <summary>Makes or removes it (SetDesktopShortcut, 0x0073); the state after the change.</summary>
+    Task<SysdResult<DesktopShortcutInfo>> SetDesktopShortcutAsync(string package, bool on, CancellationToken ct = default);
+
     /// <summary>The app's "installed from Google Play" setting (GetInstallerSource, 0x0070, ADR 0174).</summary>
     Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default);
 
@@ -276,6 +282,18 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
         return r.Value is SysdResponse.RunningApps s
             ? SysdResult<IReadOnlyList<RunningApp>>.Ok(s.Apps)
             : Unexpected<IReadOnlyList<RunningApp>>(r);
+    }
+
+    public Task<SysdResult<DesktopShortcutInfo>> GetDesktopShortcutAsync(string package, CancellationToken ct = default) =>
+        DesktopShortcutAsync(SysdRequest.GetDesktopShortcut(package), ct);
+
+    public Task<SysdResult<DesktopShortcutInfo>> SetDesktopShortcutAsync(string package, bool on, CancellationToken ct = default) =>
+        DesktopShortcutAsync(SysdRequest.SetDesktopShortcut(package, on), ct);
+
+    private async Task<SysdResult<DesktopShortcutInfo>> DesktopShortcutAsync(SysdRequest request, CancellationToken ct)
+    {
+        var r = await RequestAsync(request, ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.DesktopShortcut s ? SysdResult<DesktopShortcutInfo>.Ok(s.Value) : Unexpected<DesktopShortcutInfo>(r);
     }
 
     public async Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default)

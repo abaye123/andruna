@@ -100,6 +100,20 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         mPackages = packages;
         mIntentSenders = intentSenders;
         mCoverage = new Coverage(NAME, getClass(), INotificationManager.Stub.class);
+        control.setNotificationsOffListener(pkg -> mWork.execute(() -> turnedOff(pkg)));
+    }
+
+    /**
+     * The user turned {@code pkg}'s notifications off: those shown go, the
+     * ongoing ones too, as on Android.
+     */
+    private synchronized void turnedOff(String pkg) {
+        NotificationState.App app = mApps.get(pkg);
+        // Turned on again meanwhile, or none.
+        if (app != null && !granted(mPackages.uid(pkg))) {
+            remove(pkg, app.cancelAll(null));
+            changed();
+        }
     }
 
     public Coverage coverage() {
@@ -154,6 +168,12 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         try {
             mPackages.awaitKnown();
             synchronized (this) {
+                // Turned off while no system server ran.
+                for (String pkg : new ArrayList<>(mApps.keySet())) {
+                    if (mPackages.uid(pkg) > 0) {
+                        turnedOff(pkg);
+                    }
+                }
                 for (NotificationState.App app : mApps.values()) {
                     for (NotificationStore.Shown s : app.earlier.values()) {
                         restore(s.content);
@@ -459,8 +479,10 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
             throw new IllegalArgumentException("null notification");
         }
         // Android drops a notification of an app without POST_NOTIFICATIONS
-        // (the user turned its notifications off, or never allowed them).
-        if (!granted(uid)) {
+        // (the user turned its notifications off, or never allowed them), but
+        // not the controls of what it plays. (Those of a call in progress
+        // neither, which needs the telecom service.)
+        if (!granted(uid) && !notification.isMediaNotification()) {
             Slog.i(TAG, pkg + ": notification " + id + " not shown: POST_NOTIFICATIONS is not granted");
             return;
         }
@@ -500,6 +522,10 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         int shownAs = importance;
         boolean first;
         synchronized (this) {
+            // Turned off since the check above: turnedOff was here or comes.
+            if (!granted(uid) && !notification.isMediaNotification()) {
+                return;
+            }
             first = !app.active.containsKey(NotificationState.key(tag, id));
             app.posted(sbn);
             changed();

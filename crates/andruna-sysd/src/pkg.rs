@@ -37,6 +37,7 @@ pub fn error_code(c: Code) -> ErrorCode {
         Code::IncompatibleAbi => ErrorCode::IncompatibleAbi,
         Code::Downgrade => ErrorCode::Downgrade,
         Code::DuplicatePermission => ErrorCode::DuplicatePermission,
+        Code::PermissionDowngrade => ErrorCode::PermissionDowngrade,
         Code::NotInstalled => ErrorCode::NotInstalled,
         Code::Io | Code::Database | Code::CompileFailed | Code::Desktop => ErrorCode::InstallFailed,
         Code::Cancelled => ErrorCode::Cancelled,
@@ -238,6 +239,33 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
         package,
         keep_data,
     )
+}
+
+/// `GetDesktopShortcut` and `SetDesktopShortcut` (`on` given, ADR 0243).
+pub fn desktop_shortcut(store: &Store, package: &str, on: Option<bool>) -> Response {
+    if !is_valid_package_name(package) {
+        return Response::error(
+            ErrorCode::InvalidPackageName,
+            format!("`{package}` is not a valid package name"),
+        );
+    }
+    let state = match on {
+        Some(on) => store.set_desktop_shortcut(package, on),
+        None => store.desktop_shortcut(package),
+    };
+    match state {
+        Ok(present) => Response::DesktopShortcut {
+            available: present.is_some(),
+            present: present.unwrap_or(false),
+        },
+        Err(e) if e.code == Code::NotInstalled => {
+            Response::error(ErrorCode::NotInstalled, e.to_string())
+        }
+        Err(e) => {
+            warn!("desktop_shortcut_failed", package = package, error = e);
+            Response::error(ErrorCode::Internal, e.to_string())
+        }
+    }
 }
 
 /// `UninstallPackage` with the store, the supervisor and sysd's root

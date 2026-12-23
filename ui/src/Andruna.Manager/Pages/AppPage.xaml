@@ -48,6 +48,13 @@
                                 <TextBlock Text="{l:Str Key=AppPinButton}" />
                             </StackPanel>
                         </Button>
+                        <Button IsEnabled="{x:Bind Vm.CanChangeDesktopShortcut, Mode=OneWay}" Click="OnDesktopClick"
+                                Visibility="{x:Bind Vm.ShowsDesktopShortcut, Mode=OneWay}"
+                                AutomationProperties.Name="{x:Bind Vm.DesktopShortcutText, Mode=OneWay}"
+                                ToolTipService.ToolTip="{x:Bind Vm.DesktopShortcutText, Mode=OneWay}">
+                            <!-- Without its text: three long buttons do not fit a narrow window. -->
+                            <FontIcon Glyph="{x:Bind Vm.DesktopShortcutGlyph, Mode=OneWay}" FontSize="16" />
+                        </Button>
                     </StackPanel>
             </local:HeaderPanel>
 

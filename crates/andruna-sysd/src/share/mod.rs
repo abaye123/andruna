@@ -25,6 +25,7 @@ use crate::{info, warn};
 
 mod win;
 
+pub(crate) use win::Stand;
 pub use win::WindowsSheet;
 
 /// The activity the system server offers in the chooser for Windows' share

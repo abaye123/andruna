@@ -75,6 +75,8 @@ pub struct ApkSpec {
     pub icon: IconSpec,
     pub activities: Vec<ActivitySpec>,
     pub permissions: Vec<String>,
+    /// `<uses-permission android:maxSdkVersion>`: name and level.
+    pub permissions_until: Vec<(String, u32)>,
     /// `<permission>` elements: name, protection level, and the digests of
     /// `android:knownCerts` (a string array resource; none: no attribute).
     pub declared: Vec<(String, u32, Vec<String>)>,
@@ -116,6 +118,7 @@ impl ApkSpec {
             },
             activities: vec![ActivitySpec::launcher(".MainActivity")],
             permissions: vec!["android.permission.INTERNET".into()],
+            permissions_until: Vec::new(),
             declared: Vec::new(),
             native_abis: Vec::new(),
             extract_native_libs: true,
@@ -194,6 +197,17 @@ impl ApkSpec {
                     attr::NAME,
                     p,
                 )),
+            );
+        }
+        for (name, max) in &self.permissions_until {
+            m = m.child(
+                XmlElement::new("uses-permission")
+                    .attr(XmlAttr::android_str("name", attr::NAME, name))
+                    .attr(XmlAttr::android_int(
+                        "maxSdkVersion",
+                        attr::MAX_SDK_VERSION,
+                        *max,
+                    )),
             );
         }
         for ((name, level, _), certs) in self.declared.iter().zip(certs) {

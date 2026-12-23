@@ -105,7 +105,6 @@ public final class SystemServer {
         control.addPackageListener(locales::forgetPackage);
         s.put(LocaleManagerService.NAME, locales);
         s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
-        s.put(PrintManagerService.NAME, new PrintManagerService());
         s.put(TextServicesService.NAME, new TextServicesService());
         s.put(LegacyPermissionService.NAME, new LegacyPermissionService(control, packages));
         s.put(VibratorManagerService.NAME, new VibratorManagerService());
@@ -168,6 +167,23 @@ public final class SystemServer {
                                 "system-settings.txt"))), uriGrants);
         AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
+        // Text to speech with Windows' voices, and engines that are apps
+        // (ADR 0239).
+        TextToSpeechManagerService speech = new TextToSpeechManagerService(control);
+        speech.setEngines(new TextToSpeechManagerService.Engines() {
+            @Override
+            public boolean bind(android.content.Intent service,
+                    android.app.IServiceConnection conn, int uid, String packageName) {
+                return am.bindSpeechEngine(service, conn, uid, packageName);
+            }
+
+            @Override
+            public void unbind(android.app.IServiceConnection conn, int uid) {
+                am.unbindSpeechEngine(conn, uid);
+            }
+        });
+        atm.setSpeech(speech);
+        s.put(TextToSpeechManagerService.NAME, speech);
         // Which packages' manifest receivers take which broadcasts, kept
         // across runs in the system server's data (ADR 0187).
         am.broadcasts().setIndexFile(new java.io.File(
@@ -345,6 +361,10 @@ public final class SystemServer {
         atm.setPictureCapture(new PictureCapture(packages, uriGrants,
                 authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
                         Packages.USER, true)));
+        // Windows' printers (ADR 0242).
+        PrintManagerService printing = new PrintManagerService(packages, am.intentSenders());
+        atm.setPrinting(printing);
+        s.put(PrintManagerService.NAME, printing);
         control.addRemovalListener(installs::forgetPackage);
         control.addRemovalListener(pm.installer()::forgetPackage);
         // A click on a notification sends its content intent.

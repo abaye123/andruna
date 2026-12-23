@@ -120,10 +120,10 @@ pub(super) fn manager(hwnd: HWND) -> Result<(IDataTransferManagerInterop, DataTr
 /// An invisible window of this thread over the app's window: the sheet
 /// takes only a window of the calling process, and the app's window may
 /// belong to the app's own process (ADR 0172).
-pub(super) struct Stand(pub(super) HWND);
+pub(crate) struct Stand(pub(crate) HWND);
 
 impl Stand {
-    pub(super) fn over(app: HWND) -> Result<Self> {
+    pub(crate) fn over(app: HWND) -> Result<Self> {
         let mut r = RECT::default();
         // SAFETY: a valid out pointer; a window that is gone is an error.
         unsafe { GetWindowRect(app, &mut r) }?;

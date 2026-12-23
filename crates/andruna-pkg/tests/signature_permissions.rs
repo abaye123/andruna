@@ -142,6 +142,37 @@ fn a_dangerous_permission_of_another_package_waits_for_the_user() {
     env.store.uninstall("org.example.owner", false).unwrap();
     assert!(!env.held("org.example.app"));
     assert!(env.store.declared_dangerous("org.example.app").is_empty());
+
+    // Another package that declares the name later is another permission:
+    // the user is asked again.
+    env.install(&declarer("org.example.taker", 1, &[]), other_key());
+    assert_eq!(env.store.declared_dangerous("org.example.app"), [PRIVATE]);
+    assert!(!env.held("org.example.app"));
+}
+
+/// The answer stays while a package still declares the permission, and goes
+/// with an update that does not declare it any more.
+#[test]
+fn an_answer_goes_with_the_last_declaration() {
+    let env = Env::new("undeclared");
+    env.install(&declarer("org.example.owner", 1, &[]), key());
+    env.install(&declarer("org.example.second", 1, &[]), key());
+    env.install(&requester("org.example.app"), other_key());
+    env.store
+        .update_runtime("org.example.app", |s| {
+            s.grant(PRIVATE, false);
+            s.grant(MIC, false);
+            true
+        })
+        .unwrap();
+    env.store.uninstall("org.example.owner", false).unwrap();
+    assert!(env.held("org.example.app"));
+    let mut second = ApkSpec::new("org.example.second");
+    second.version_code = 2;
+    env.install(&second, key());
+    let state = env.store.get("org.example.app").unwrap().runtime;
+    assert!(!state.is_granted(PRIVATE));
+    assert!(state.is_granted(MIC), "a platform permission stays");
 }
 
 /// Another signer's declaration of an installed package's permission is
@@ -198,4 +229,98 @@ fn records_without_declared_permissions_are_migrated() {
     assert_eq!(again.list(), before);
     assert_eq!(again.granted("org.example.owner"), [PRIVATE, MIC]);
     assert!(again.granted("org.example.stranger").is_empty());
+}
+
+/// A declared permission whose name would mislead in a question is not held
+/// by an app that has to ask.
+#[test]
+fn a_dangerous_permission_nobody_can_be_asked_about_is_refused() {
+    const BARE: &str = "READ_SECRET";
+    let env = Env::new("unshowable");
+    let mut owner = ApkSpec::new("org.example.owner");
+    owner.declared = vec![(BARE.into(), 1, Vec::new())];
+    env.install(&owner, key());
+    let mut app = ApkSpec::new("org.example.app");
+    app.permissions = vec![BARE.into()];
+    env.install(&app, other_key());
+    assert!(env.store.granted("org.example.app").is_empty());
+    assert!(env.store.declared_dangerous("org.example.app").is_empty());
+    assert_eq!(env.store.refused("org.example.app"), [BARE]);
+}
+
+/// A version from before Android asked would hold every permission: refused
+/// in place of one that asks, not as a new install.
+#[test]
+fn an_update_from_before_runtime_permissions_is_refused() {
+    let env = Env::new("model");
+    let mut app = ApkSpec::new("org.example.app");
+    app.permissions = vec![MIC.into()];
+    app.min_sdk = 16;
+    app.target_sdk = 23;
+    env.install(&app, key());
+    app.version_code = 2;
+    app.target_sdk = 22;
+    let e = env.store.install(&[env.apk(&app, key())]).unwrap_err();
+    assert_eq!(e.code, Code::PermissionDowngrade, "{e}");
+    assert_eq!(env.store.get("org.example.app").unwrap().version_code, 1);
+    let mic = || {
+        env.store
+            .granted("org.example.app")
+            .iter()
+            .any(|p| p == MIC)
+    };
+    assert!(!mic());
+    env.store.uninstall("org.example.app", false).unwrap();
+    env.install(&app, key());
+    assert!(mic());
+    // Between two of them, and forward, an update goes through.
+    app.version_code = 3;
+    env.install(&app, key());
+    app.version_code = 4;
+    app.target_sdk = 34;
+    env.install(&app, key());
+    assert!(!mic());
+}
+
+/// `maxSdkVersion`: a permission for earlier Android versions only is not
+/// requested; what an earlier Andruna recorded is corrected.
+#[test]
+fn a_permission_for_earlier_versions_is_not_requested() {
+    const WRITE: &str = "android.permission.WRITE_EXTERNAL_STORAGE";
+    const READ: &str = "android.permission.READ_EXTERNAL_STORAGE";
+    let env = Env::new("maxsdk");
+    let mut app = ApkSpec::new("org.example.app");
+    app.permissions = vec![MIC.into()];
+    app.permissions_until = vec![
+        (WRITE.into(), 28),
+        (READ.into(), 36),
+        (READ.into(), 37),
+        (MIC.into(), 22),
+    ];
+    env.install(&app, key());
+    let requested = |s: &Store| s.get("org.example.app").unwrap().permissions;
+    assert_eq!(requested(&env.store), [MIC, READ]);
+    assert_eq!(env.store.write_missing_links(), 0);
+
+    let db = env.dir.join("root").join("system").join("packages.json");
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&db).unwrap()).unwrap();
+    fn older(v: &mut serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Object(o) if o.contains_key("rules") => {
+                o.insert("rules".into(), 1.into());
+                o.insert("permissions".into(), serde_json::json!([MIC, WRITE, READ]));
+                1
+            }
+            serde_json::Value::Object(o) => o.values_mut().map(older).sum(),
+            serde_json::Value::Array(a) => a.iter_mut().map(older).sum(),
+            _ => 0,
+        }
+    }
+    assert_eq!(older(&mut doc), 1);
+    std::fs::write(&db, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let store = Store::open(StoreConfig::new(env.dir.join("root"))).unwrap();
+    assert_eq!(requested(&store), [MIC, WRITE, READ]);
+    assert_eq!(store.write_missing_links(), 1);
+    assert_eq!(requested(&store), [MIC, READ]);
+    assert_eq!(store.write_missing_links(), 0);
 }

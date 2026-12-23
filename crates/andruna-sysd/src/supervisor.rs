@@ -200,6 +200,8 @@ pub struct Supervisor {
     location: Arc<crate::location::LocationService>,
     /// Windows' contacts (ADR 0231).
     contacts: Arc<crate::contacts::ContactsService>,
+    /// The voices installed in Windows (ADR 0239).
+    speech: Arc<crate::speech::SpeechService>,
     defaults: crate::chooser::Defaults,
     /// Overrides whether app processes start in a job of their package
     /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
@@ -222,6 +224,8 @@ pub struct Supervisor {
     downloads: std::sync::OnceLock<Arc<crate::downloads::Downloads>>,
     /// What apps share with Windows (ADR 0229).
     share: std::sync::OnceLock<Arc<crate::share::Share>>,
+    /// What apps print (ADR 0242).
+    print: std::sync::OnceLock<Arc<crate::print::Print>>,
     /// Pictures taken for apps (ADR 0240).
     pictures: std::sync::OnceLock<Arc<crate::pictures::Pictures>>,
 }
@@ -427,6 +431,7 @@ impl Supervisor {
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
             contacts: Arc::new(crate::contacts::ContactsService::windows()),
+            speech: Arc::new(crate::speech::SpeechService::windows()),
             defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
@@ -436,6 +441,7 @@ impl Supervisor {
             passwords: std::sync::OnceLock::new(),
             downloads: std::sync::OnceLock::new(),
             share: std::sync::OnceLock::new(),
+            print: std::sync::OnceLock::new(),
             pictures: std::sync::OnceLock::new(),
         })
     }
@@ -619,7 +625,7 @@ impl Supervisor {
     /// permissions changed with another package: one that declares a
     /// permission they request was installed, updated or removed (ADR
     /// 0196).
-    fn announce_changed_grants(&self) {
+    pub fn announce_changed_grants(&self) {
         let Some(server) = self.system_server() else {
             return;
         };
@@ -2238,6 +2244,33 @@ impl Supervisor {
             .clone()
     }
 
+    /// Windows' print dialog and printers for what apps print (ADR 0242).
+    pub fn print(self: &Arc<Self>) -> &Arc<crate::print::Print> {
+        self.print.get_or_init(|| {
+            let windows = self.windows.clone();
+            let me = Arc::downgrade(self);
+            Arc::new(crate::print::Print::new(
+                self.layout.root.join("system").join("print"),
+                Box::new(crate::print::WindowsPrinter),
+                crate::print::Hooks {
+                    window_of: Box::new(move |package| {
+                        let hwnd = windows
+                            .window_of(package)
+                            .and_then(|w| windows.native_window(w));
+                        // As the share sheet: the dialog opens in front.
+                        windows.take_foreground();
+                        hwnd
+                    }),
+                    failed: Box::new(move |package| {
+                        if let Some(s) = me.upgrade() {
+                            s.settings_notice(package, "print_failed");
+                        }
+                    }),
+                },
+            ))
+        })
+    }
+
     /// Windows' share sheet for what apps share (ADR 0229), over the app's
     /// window.
     pub fn share(self: &Arc<Self>) -> &Arc<crate::share::Share> {
@@ -2292,7 +2325,9 @@ impl Supervisor {
                 .with_share(self.share().clone())
                 .with_pictures(self.pictures())
                 .with_drags(self.drags().clone())
+                .with_print(self.print().clone())
                 .with_nfc_readers(self.nfc_readers())
+                .with_speech(self.speech.clone())
                 .with_nsd_ledger(
                     self.layout
                         .root
@@ -2367,6 +2402,11 @@ impl Supervisor {
     /// Windows' location and the manual locations (ADR 0136).
     pub fn location(&self) -> &Arc<crate::location::LocationService> {
         &self.location
+    }
+
+    /// The voices installed in Windows (ADR 0239).
+    pub fn speech(&self) -> &Arc<crate::speech::SpeechService> {
+        &self.speech
     }
 
     /// Windows' contacts (ADR 0231).

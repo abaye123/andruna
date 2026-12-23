@@ -36,3 +36,5 @@ download_failed = ההורדה נכשלה
 share_with_windows = שיתוף דרך Windows...
 chooser_camera = מצלמה
 chooser_files = קבצים
+# A document an app prints (ADR 0242).
+print_failed = המסמך לא הודפס.

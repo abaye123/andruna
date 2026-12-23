@@ -87,6 +87,8 @@ public final class BrokerCodec {
     public static final int NSD = 0x037E;
     /** A request of the NFC service (ADR 0230): caller, NfcWire bytes. */
     public static final int NFC = 0x0341;
+    /** A request of the text to speech service (ADR 0239): caller, SpeechWire bytes. */
+    public static final int SPEECH = 0x0343;
     /**
      * An intent's URI for Windows' handler of its scheme (ADR 0160):
      * {@code uri}, and {@code flag} to open it (else only asked whether
@@ -116,6 +118,8 @@ public final class BrokerCodec {
     public static final int NSD_REPLY = 0x039E;
     /** The answer to {@link #NFC}: NfcWire response bytes. */
     public static final int NFC_REPLY = 0x0399;
+    /** The answer to {@link #SPEECH}: SpeechWire response bytes. */
+    public static final int SPEECH_REPLY = 0x03A0;
     /** Whether Windows Hello can verify the user (ADR 0169): HELLO_STATE. */
     public static final int HELLO_STATUS = 0x0370;
     /**
@@ -222,6 +226,26 @@ public final class BrokerCodec {
      * JPEG, open for reading, or DONE when none was taken.
      */
     public static final int TAKE_PICTURE = 0x033E;
+    /**
+     * Windows' print dialog over the caller's window (ADR 0242): {@link Message#request}
+     * the job, {@link Message#title}, {@link Message#width} and {@link Message#height} the
+     * paper asked for in mils (0: none), {@link Message#flag} no color. PRINT_SETUP, or
+     * DONE when the user closed it.
+     */
+    public static final int PRINT_OPEN = 0x0361;
+    /** The next page of job {@link Message#request}: HANDLE to write its pixels to. */
+    public static final int PRINT_PAGE = 0x0362;
+    /** Prints the page written last: PRINT_DRAWN. */
+    public static final int PRINT_DRAW = 0x0363;
+    /** Ends the job: {@link Message#outcome} one of {@code PRINT_*} below. DONE. */
+    public static final int PRINT_END = 0x0364;
+    /** {@link Message#print}: what the user chose. */
+    public static final int PRINT_SETUP = 0x03A1;
+    /** {@link Message#flag}: drawn; false when the user gave up a question of the printer's. */
+    public static final int PRINT_DRAWN = 0x03A2;
+    public static final int PRINT_FINISHED = 0;
+    public static final int PRINT_CANCELED = 1;
+    public static final int PRINT_FAILED = 2;
     /**
      * How a share ended: {@link Message#flag} shared (false: closed),
      * {@link Message#name} the target's name or "".
@@ -418,6 +442,23 @@ public final class BrokerCodec {
      * and notices are what the system server reads; calls are decoded too
      * so the codec round-trips the golden file.
      */
+    /** The printer and paper of a print job; lengths in mils, as the paper lies. */
+    public static final class PrintSetup {
+        public String printer;
+        public int width;
+        public int height;
+        public int left;
+        public int top;
+        public int right;
+        public int bottom;
+        public int dpi;
+        public int pixelWidth;
+        public int pixelHeight;
+        public boolean color;
+        /** First and last page of each range chosen, from 0; empty: all. */
+        public int[] ranges;
+    }
+
     public static final class Message {
         public int kind;
         public long seq;
@@ -465,6 +506,10 @@ public final class BrokerCodec {
         public int enrolled;
         public long secureUserId;
         public int outcome;
+        // PRINT_OPEN and PRINT_SETUP.
+        public int width;
+        public int height;
+        public PrintSetup print;
         // INSTALL_RESULT.
         public int status;
         public String message;
@@ -632,9 +677,10 @@ public final class BrokerCodec {
             case PASSKEY_REPLY -> w.str(m.errorMessage).str(m.name);
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
-                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY, NFC_EVENT ->
+                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY, NFC_EVENT,
+                    SPEECH_REPLY ->
                     w.bytes(m.data);
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD, NFC ->
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD, NFC, SPEECH ->
                     w.caller(m.caller).bytes(m.data);
             case ACCOUNTS_CHANGED, PASSWORDS_CHANGED, CONTACTS_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
@@ -652,6 +698,20 @@ public final class BrokerCodec {
                     w.clip(m.clip);
                 }
             }
+            case PRINT_OPEN -> w.caller(m.caller).u32(m.request).str(m.title).u32(m.width)
+                    .u32(m.height).bool(m.flag);
+            case PRINT_PAGE, PRINT_DRAW -> w.caller(m.caller).u32(m.request);
+            case PRINT_END -> w.caller(m.caller).u32(m.request).u8(m.outcome);
+            case PRINT_SETUP -> {
+                PrintSetup p = m.print;
+                w.str(p.printer).u32(p.width).u32(p.height).u32(p.left).u32(p.top).u32(p.right)
+                        .u32(p.bottom).u32(p.dpi).u32(p.pixelWidth).u32(p.pixelHeight)
+                        .bool(p.color).u32(p.ranges.length / 2);
+                for (int page : p.ranges) {
+                    w.u32(page);
+                }
+            }
+            case PRINT_DRAWN -> w.bool(m.flag);
             case SHARE_WRITE -> w.caller(m.caller).u32(m.request).str(m.name).str(m.mimeType);
             case SHARE -> w.caller(m.caller).u32(m.request).str(m.title).str(m.message);
             case SHARE_RESULT -> w.bool(m.flag).str(m.name);
@@ -762,6 +822,15 @@ public final class BrokerCodec {
 
         long u32() throws DecodeException {
             return (u16() & 0xFFFFL) | ((u16() & 0xFFFFL) << 16);
+        }
+
+        /** A u32 that is not above {@link Integer#MAX_VALUE}. */
+        int size() throws DecodeException {
+            long v = u32();
+            if (v > Integer.MAX_VALUE) {
+                throw new DecodeException("too large");
+            }
+            return (int) v;
         }
 
         long u64() throws DecodeException {
@@ -965,9 +1034,10 @@ public final class BrokerCodec {
                 m.data = r.bytes();
             }
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
-                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY, NFC_EVENT ->
+                    PASSWORDS_REPLY, CONTACTS_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY, NFC_EVENT,
+                    SPEECH_REPLY ->
                     m.data = r.bytes();
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD, NFC -> {
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, NSD, NFC, SPEECH -> {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
@@ -1027,6 +1097,45 @@ public final class BrokerCodec {
                     m.clip = r.clip();
                 }
             }
+            case PRINT_OPEN -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.title = r.str();
+                m.width = r.size();
+                m.height = r.size();
+                m.flag = r.bool();
+            }
+            case PRINT_PAGE, PRINT_DRAW -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+            }
+            case PRINT_END -> {
+                m.caller = r.caller();
+                m.request = r.u32();
+                m.outcome = r.u8();
+            }
+            case PRINT_SETUP -> {
+                PrintSetup p = new PrintSetup();
+                p.printer = r.str();
+                p.width = r.size();
+                p.height = r.size();
+                p.left = r.size();
+                p.top = r.size();
+                p.right = r.size();
+                p.bottom = r.size();
+                p.dpi = r.size();
+                p.pixelWidth = r.size();
+                p.pixelHeight = r.size();
+                p.color = r.bool();
+                int n = r.size();
+                r.need(n * 8L);
+                p.ranges = new int[n * 2];
+                for (int i = 0; i < p.ranges.length; i++) {
+                    p.ranges[i] = r.size();
+                }
+                m.print = p;
+            }
+            case PRINT_DRAWN -> m.flag = r.bool();
             case UNINSTALL -> {
                 m.caller = r.caller();
                 m.name = r.str();

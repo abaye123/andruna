@@ -99,8 +99,12 @@ pub struct Broker {
     /// Windows' contacts for the contacts provider (ADR 0231).
     contacts: Option<ContactsHandler>,
     contacts_changes: Option<ContactsWatch>,
+    /// Windows' voices for the text to speech service (ADR 0239).
+    speech: Option<Arc<crate::speech::SpeechService>>,
     /// What apps share with Windows (ADR 0229).
     share: Option<Arc<crate::share::Share>>,
+    /// What apps print (ADR 0242).
+    print: Option<Arc<crate::print::Print>>,
     /// Pictures taken for apps (ADR 0240).
     pictures: Option<Arc<crate::pictures::Pictures>>,
     /// Drags from Windows onto apps' windows (ADR 0241).
@@ -220,7 +224,9 @@ impl Broker {
             downloads: None,
             contacts: None,
             contacts_changes: None,
+            speech: None,
             share: None,
+            print: None,
             pictures: None,
             drags: None,
             current: Mutex::new(None),
@@ -249,6 +255,12 @@ impl Broker {
     /// Serves the downloads of the `downloads` provider too (ADR 0220).
     pub fn with_downloads(mut self, d: Arc<crate::downloads::Downloads>) -> Self {
         self.downloads = Some(d);
+        self
+    }
+
+    /// Serves text to speech too (ADR 0239).
+    pub fn with_speech(mut self, s: Arc<crate::speech::SpeechService>) -> Self {
+        self.speech = Some(s);
         self
     }
 
@@ -293,6 +305,12 @@ impl Broker {
     /// Serves the URI handoff to Windows' handlers too (ADR 0160).
     pub fn with_uri_handoff(mut self, uri: Arc<crate::uri::UriHandoff>) -> Self {
         self.uri = Some(uri);
+        self
+    }
+
+    /// Serves Windows' printers too (ADR 0242).
+    pub fn with_print(mut self, p: Arc<crate::print::Print>) -> Self {
+        self.print = Some(p);
         self
     }
 
@@ -380,7 +398,8 @@ impl Broker {
             | Call::PasskeyCancel { caller, .. } => caller,
             Call::Account { caller, .. }
             | Call::Passwords { caller, .. }
-            | Call::Contacts { caller, .. } => caller,
+            | Call::Contacts { caller, .. }
+            | Call::Speech { caller, .. } => caller,
             Call::InstallWrite { caller, .. }
             | Call::InstallCommit { caller, .. }
             | Call::InstallAbandon { caller, .. }
@@ -394,7 +413,18 @@ impl Broker {
             | Call::Share { caller, .. }
             | Call::ShareAbandon { caller, .. }
             | Call::TakePicture { caller }
-            | Call::DragAccept { caller, .. } => caller,
+            | Call::DragAccept { caller, .. }
+            | Call::PrintOpen { caller, .. }
+            | Call::PrintPage { caller, .. }
+            | Call::PrintDraw { caller, .. }
+            | Call::PrintEnd { caller, .. } => caller,
+        }
+    }
+
+    fn printing(&self, f: impl FnOnce(&crate::print::Print) -> Reply) -> Reply {
+        match &self.print {
+            Some(p) => f(p),
+            None => Reply::error(ErrorCode::Unsupported, "no printing in this sysd"),
         }
     }
 
@@ -405,10 +435,12 @@ impl Broker {
         // So do the account manager (its own account list, ADR 0181) and
         // the NFC service (the readers, ADR 0230). It also holds the files
         // dropped on apps' windows, and opens them for the apps it granted
-        // them to (ADR 0241).
+        // them to (ADR 0241). The text to speech service asks for the list
+        // of voices (ADR 0239).
         let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
             | Call::Nfc { caller, .. }
             | Call::DocOpen { caller, .. } | Call::DocQuery { caller, .. }
+            | Call::Speech { caller, .. }
             | Call::Account { caller, .. } if caller.package == "android");
         if !system && let Err(r) = package_ok(Self::caller(&call)) {
             return r;
@@ -723,6 +755,13 @@ impl Broker {
                 },
                 None => Reply::error(ErrorCode::Unsupported, "no contacts in this sysd"),
             },
+            Call::Speech { caller, request } => match &self.speech {
+                Some(s) => match andruna_ipc::speech::Request::decode(request.expose()) {
+                    Ok(r) => s.answer(&caller, r, peer.raw()),
+                    Err(e) => Reply::error(ErrorCode::Invalid, e.to_string()),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no speech in this sysd"),
+            },
             // The system server checked that the caller may read and pass on
             // what it writes here; the window is the caller's own.
             Call::ShareWrite {
@@ -747,6 +786,29 @@ impl Broker {
                 Some(s) => s.abandon(&caller, share),
                 None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
             },
+            Call::PrintOpen {
+                caller,
+                job,
+                title,
+                width,
+                height,
+                mono,
+            } => self.printing(|p| {
+                let request = crate::print::Request {
+                    title,
+                    width,
+                    height,
+                    mono,
+                };
+                p.open(&caller, job, request)
+            }),
+            Call::PrintPage { caller, job } => self.printing(|p| handle(p.page(&caller, job))),
+            Call::PrintDraw { caller, job } => self.printing(|p| p.draw(&caller, job)),
+            Call::PrintEnd {
+                caller,
+                job,
+                outcome,
+            } => self.printing(|p| p.end(&caller, job, outcome)),
             Call::TakePicture { caller } => match &self.pictures {
                 Some(p) => match p.take(&caller.package) {
                     Ok(Some(picture)) => handle(Ok(picture)),
@@ -788,6 +850,9 @@ impl Broker {
         }
         if let Some(d) = &self.drags {
             d.set_sink(None);
+        }
+        if let Some(p) = &self.print {
+            p.reset();
         }
         // The next system server starts again what did not end.
         if let Some(d) = &self.downloads {

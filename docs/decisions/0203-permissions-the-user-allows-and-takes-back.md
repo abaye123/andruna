@@ -54,3 +54,10 @@ and one denied twice could never be allowed again.
 - Andruna follows no stored setting yet (docs/plan/quality-debt.md).
 - Test on the production path: `special_access.rs`, with
   tests/special-access-app.
+
+## Amendment of 2026-12-23
+
+Settings > Special access in the management app lists every special app
+access with all the apps that ask for it, and the same switch as on each
+app's page. An access appears there only when Andruna has what it opens. An
+app whose settings cannot be read is named, not left out.

@@ -11,6 +11,7 @@
 //! - Every shortcut carries the AppUserModelID [`app_user_model_id`], so
 //!   the app's windows (which set the same ID, D-5) group under its
 //!   taskbar button and pinning works.
+//! - A shortcut on the desktop, only where the user asks for it (ADR 0243).
 //! - The uninstall entry `HKCU\...\Uninstall\Andruna.App.<package>` makes
 //!   the app appear in "Installed apps"; uninstalling there runs
 //!   `andruna-launch.exe --uninstall <package>`, which asks for
@@ -86,6 +87,9 @@ pub struct Desktop {
     /// The folder for shortcuts (the Start menu's `Programs` in the
     /// product; a test directory in tests).
     pub shortcuts_dir: PathBuf,
+    /// The folder of the shortcuts the user asks for on the desktop;
+    /// `None` when Windows names none.
+    pub desktop_dir: Option<PathBuf>,
     /// The registry key under `HKEY_CURRENT_USER` that holds uninstall
     /// entries; `None` writes none.
     pub uninstall_root: Option<String>,
@@ -109,6 +113,7 @@ impl Desktop {
         Ok(Self {
             shortcuts_dir: sys::programs_folder()
                 .map_err(|e| Error::new(Code::Desktop, e.to_string()))?,
+            desktop_dir: sys::desktop_folder().ok(),
             uninstall_root: Some(UNINSTALL_ROOT.into()),
             launch_exe,
         })
@@ -173,6 +178,47 @@ impl Desktop {
                 let _ = std::fs::remove_file(p);
             }
         }
+    }
+
+    /// Whether `path` is still a shortcut of `package` on the desktop: the
+    /// user can delete it there, or put another file in its place.
+    pub fn is_on_desktop(&self, package: &str, path: &Path) -> bool {
+        self.desktop_dir.is_some()
+            && path.parent() == self.desktop_dir.as_deref()
+            && sys::read_shortcut(path)
+                .is_ok_and(|s| s.app_user_model_id == app_user_model_id(package))
+    }
+
+    /// Puts a shortcut to the package's first launcher on the desktop.
+    pub fn add_to_desktop(
+        &self,
+        package: &str,
+        launcher: &LauncherShortcut<'_>,
+        icon: Option<&Path>,
+    ) -> Result<PathBuf> {
+        let dir = self
+            .desktop_dir
+            .clone()
+            .ok_or_else(|| Error::new(Code::Desktop, "Windows names no desktop folder"))?;
+        let on_desktop = Self {
+            shortcuts_dir: dir,
+            ..self.clone()
+        };
+        let made =
+            on_desktop.create_shortcuts(package, std::slice::from_ref(launcher), icon, "", &[])?;
+        made.into_iter()
+            .next()
+            .ok_or_else(|| Error::new(Code::Desktop, "no shortcut was made"))
+    }
+
+    /// Removes the package's shortcut from the desktop; what is not (or no
+    /// longer) its shortcut stays.
+    pub fn remove_from_desktop(&self, package: &str, path: &Path) -> Result<()> {
+        if self.is_on_desktop(package, path) {
+            std::fs::remove_file(path)
+                .map_err(|e| Error::new(Code::Desktop, format!("{}: {e}", path.display())))?;
+        }
+        Ok(())
     }
 
     /// The uninstall entry key of a package.

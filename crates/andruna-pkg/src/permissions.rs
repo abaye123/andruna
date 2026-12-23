@@ -531,6 +531,13 @@ impl RuntimeState {
         list.push(name.to_string());
     }
 
+    /// Drops every answer for the permissions `names`.
+    pub fn forget(&mut self, names: &[String]) {
+        self.granted.retain(|p| !names.contains(p));
+        self.once.retain(|p| !names.contains(p));
+        self.denials.retain(|(p, _)| !names.contains(p));
+    }
+
     /// Removes a grant (both kinds); denials stay.
     pub fn revoke(&mut self, name: &str) {
         self.granted.retain(|p| p != name);
@@ -586,7 +593,7 @@ impl RuntimeState {
 
     /// Keeps only the state of permissions in `requested` (an update that
     /// no longer requests a permission loses its grant, as on Android).
-    pub fn retain_requested(&mut self, requested: &[String]) {
+    pub fn retain_requested(&mut self, requested: &[String], target_sdk: u32) {
         let keep = |p: &String| requested.contains(p);
         self.granted.retain(keep);
         self.once.retain(keep);
@@ -594,7 +601,7 @@ impl RuntimeState {
         self.allowed_ops.retain(|o| {
             SPECIAL
                 .iter()
-                .any(|s| s.op == o && requested.iter().any(|p| p == s.permission))
+                .any(|s| s.op == o && requests_access(requested, target_sdk, s.permission))
         });
     }
 }
@@ -629,39 +636,83 @@ pub fn is_own(rec: &PackageRecord) -> bool {
     rec.system || crate::protection::is_microg(rec)
 }
 
-/// The version of [`rule`]'s stored form; see [`adopt`].
-pub const RULES: u32 = 1;
+/// The version of what a record keeps of an app's permissions: 1 since
+/// notifications are asked for ([`adopt`]), 2 since [`requested`] looks at
+/// `maxSdkVersion` ([`crate::store::Store::write_missing_links`]).
+pub const RULES: u32 = 2;
 
-/// What a package that targets an API level below 33 requests without
-/// saying so: notifications, as Android adds it to such a package.
-pub fn add_implied(target_sdk: u32, permissions: &mut Vec<String>) {
-    if target_sdk < TIRAMISU && !permissions.iter().any(|p| p == POST_NOTIFICATIONS) {
+/// The permissions the package of `m` requests on this Android version:
+/// without those only for earlier ones (`maxSdkVersion`), with those it
+/// requests without saying so.
+pub fn requested(m: &crate::manifest::Manifest) -> Vec<String> {
+    let mut p = m
+        .permissions
+        .iter()
+        .filter(|p| p.max_sdk.is_none_or(|max| max >= crate::PLATFORM_SDK))
+        .map(|p| p.name.clone())
+        .collect();
+    add_implied(m.target_sdk, &mut p);
+    p
+}
+
+/// What Android adds to what a package requests: reading files to writing
+/// them, and notifications to a package that targets an API level below 33.
+fn add_implied(target_sdk: u32, permissions: &mut Vec<String>) {
+    let has = |p: &[String], name: &str| p.iter().any(|p| p == name);
+    if has(permissions, WRITE_EXTERNAL_STORAGE) && !has(permissions, READ_EXTERNAL_STORAGE) {
+        permissions.push(READ_EXTERNAL_STORAGE.to_string());
+    }
+    if target_sdk < TIRAMISU && !has(permissions, POST_NOTIFICATIONS) {
         permissions.push(POST_NOTIFICATIONS.to_string());
     }
 }
 
+/// Gives the installed `rec` the `permissions` its APK turned out to
+/// request. The user who allowed it to write files allowed reading them,
+/// whatever it was called then, unless they answered that apart.
+pub fn set_requested(rec: &mut PackageRecord, permissions: Vec<String>) {
+    rec.permissions = permissions;
+    let has = |name: &str| rec.permissions.iter().any(|p| p == name);
+    if has(WRITE_EXTERNAL_STORAGE)
+        && has(READ_EXTERNAL_STORAGE)
+        && !rec.runtime.is_granted(READ_EXTERNAL_STORAGE)
+        && rec.runtime.denials(READ_EXTERNAL_STORAGE) == 0
+        && rec
+            .runtime
+            .granted
+            .iter()
+            .any(|p| p == WRITE_EXTERNAL_STORAGE)
+    {
+        rec.runtime.grant(READ_EXTERNAL_STORAGE, false);
+    }
+}
+
 /// Brings the record of a package installed before notifications were asked
-/// for to [`RULES`]; whether it changed. Its notifications stay on, as
+/// for to the first [`RULES`]; whether it changed. Its notifications stay on, as
 /// Android 13 kept those of the apps a phone already had. The other groups
 /// are asked for at the app's next request.
 pub fn adopt(rec: &mut PackageRecord) -> bool {
-    if rec.rules >= RULES {
+    if rec.rules >= 1 {
         return false;
     }
-    add_implied(rec.target_sdk, &mut rec.permissions);
+    let mut permissions = std::mem::take(&mut rec.permissions);
+    add_implied(rec.target_sdk, &mut permissions);
+    set_requested(rec, permissions);
     if rec.target_sdk >= TIRAMISU
         && rec.permissions.iter().any(|p| p == POST_NOTIFICATIONS)
         && rec.runtime.not_refused(POST_NOTIFICATIONS)
     {
         rec.runtime.grant(POST_NOTIFICATIONS, false);
     }
-    rec.rules = RULES;
+    rec.rules = 1;
     true
 }
 
 /// The answers an update `new` of the installed `now` starts with: those
-/// for what it still requests, and notifications that were on stay on when
-/// it begins to target API 33.
+/// for what it still requests. When it begins to target API 33,
+/// notifications that were on stay on, and what the user allowed for files
+/// holds for the media permissions that take its place; when it goes back,
+/// notifications nobody allowed stay off.
 pub fn after_update(now: &PackageRecord, new: &PackageRecord) -> RuntimeState {
     let mut state = now.runtime.clone();
     if now.target_sdk < TIRAMISU
@@ -671,8 +722,45 @@ pub fn after_update(now: &PackageRecord, new: &PackageRecord) -> RuntimeState {
     {
         state.grant(POST_NOTIFICATIONS, false);
     }
-    state.retain_requested(&new.permissions);
+    if now.target_sdk < TIRAMISU
+        && new.target_sdk >= TIRAMISU
+        && holds_storage(now)
+        && now.target_sdk >= RUNTIME_PERMISSIONS_SDK
+    {
+        for p in MEDIA {
+            // Its own answer, if there was one, counts.
+            if state.denials(p) == 0 {
+                state.grant(p, false);
+            }
+        }
+    }
+    if now.target_sdk >= TIRAMISU
+        && new.target_sdk < TIRAMISU
+        && !is_own(new)
+        && !state.is_granted(POST_NOTIFICATIONS)
+        && state.denials(POST_NOTIFICATIONS) == 0
+    {
+        state.deny(POST_NOTIFICATIONS);
+    }
+    state.retain_requested(&new.permissions, new.target_sdk);
     state
+}
+
+/// What [`READ_EXTERNAL_STORAGE`] became from API 33 on.
+const MEDIA: [&str; 3] = [
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VIDEO",
+    "android.permission.READ_MEDIA_AUDIO",
+];
+
+/// Whether the user allowed the app to read files, or to write them, which
+/// includes it; not only this time.
+fn holds_storage(rec: &PackageRecord) -> bool {
+    [READ_EXTERNAL_STORAGE, WRITE_EXTERNAL_STORAGE]
+        .iter()
+        .any(|s| {
+            rec.permissions.iter().any(|p| p == s) && rec.runtime.granted.iter().any(|p| p == s)
+        })
 }
 
 /// The permissions the package holds (see [`holds`]), in request order.
@@ -782,7 +870,8 @@ mod tests {
             assert!(!r.runtime.disallow_op(FULL_SCREEN_OP));
             assert!(ops(&r).is_empty(), "rings {rings}");
             // An update keeps the user's answer.
-            r.runtime.retain_requested(&r.permissions.clone());
+            r.runtime
+                .retain_requested(&r.permissions.clone(), r.target_sdk);
             assert!(ops(&r).is_empty(), "rings {rings}");
             assert!(r.runtime.allow_op(FULL_SCREEN_OP));
             assert_eq!(ops(&r), [FULL_SCREEN_OP]);
@@ -945,6 +1034,85 @@ mod tests {
         assert_eq!(s.denials(POST_NOTIFICATIONS), 1);
         // From 33 on the user's answer is what counts.
         assert!(after_update(&new, &new).granted.is_empty());
+        // Going back below 33 and up again does not turn them on.
+        let mut back = rec(32, &[POST_NOTIFICATIONS]);
+        back.runtime = after_update(&new, &back);
+        assert!(!holds(&back, POST_NOTIFICATIONS));
+        let mut again = new.clone();
+        again.runtime = after_update(&back, &again);
+        assert!(!holds(&again, POST_NOTIFICATIONS));
+        // Allowed ones stay.
+        let mut on = new.clone();
+        on.runtime.grant(POST_NOTIFICATIONS, false);
+        back.runtime = after_update(&on, &back);
+        assert!(holds(&back, POST_NOTIFICATIONS));
+    }
+
+    #[test]
+    fn an_update_to_api_33_keeps_the_files_the_user_allowed() {
+        let mut now = rec(32, &[READ_EXTERNAL_STORAGE]);
+        let new = rec(33, &[READ_EXTERNAL_STORAGE, MEDIA[0], MEDIA[2]]);
+        assert!(after_update(&now, &new).granted.is_empty());
+        now.runtime.grant(READ_EXTERNAL_STORAGE, true);
+        assert!(!after_update(&now, &new).is_granted(MEDIA[0]));
+        now.runtime.grant(READ_EXTERNAL_STORAGE, false);
+        let mut r = new.clone();
+        r.runtime = after_update(&now, &new);
+        assert_eq!(granted(&r), [MEDIA[0], MEDIA[2]]);
+        // One it does not request is not kept, and an answer counts.
+        assert!(!r.runtime.is_granted(MEDIA[1]));
+        now.runtime.deny(MEDIA[2]);
+        assert!(!after_update(&now, &new).is_granted(MEDIA[2]));
+        // From 33 on the old permission gives nothing.
+        let mut later = rec(33, &[READ_EXTERNAL_STORAGE]);
+        later.runtime.grant(READ_EXTERNAL_STORAGE, false);
+        assert!(!after_update(&later, &new).is_granted(MEDIA[0]));
+    }
+
+    #[test]
+    fn who_may_write_files_may_read_them() {
+        // From an earlier release: only the grant to write.
+        let mut old = rec(30, &[WRITE_EXTERNAL_STORAGE]);
+        old.runtime.grant(WRITE_EXTERNAL_STORAGE, false);
+        old.rules = 0;
+        let mut now = old.clone();
+        assert!(adopt(&mut now));
+        assert!(holds(&now, READ_EXTERNAL_STORAGE));
+        // An update to API 33 keeps it for the media permissions, also from
+        // a record without the grant to read.
+        let new = rec(33, &[MEDIA[0]]);
+        for r in [&now, &old] {
+            assert!(after_update(r, &new).is_granted(MEDIA[0]));
+        }
+        // Not when the user refused reading, or never allowed writing.
+        let mut refused = old.clone();
+        refused.runtime.deny(READ_EXTERNAL_STORAGE);
+        adopt(&mut refused);
+        assert!(!holds(&refused, READ_EXTERNAL_STORAGE));
+        let mut unasked = rec(30, &[WRITE_EXTERNAL_STORAGE]);
+        unasked.rules = 0;
+        adopt(&mut unasked);
+        assert!(!holds(&unasked, READ_EXTERNAL_STORAGE));
+    }
+
+    #[test]
+    fn writing_files_implies_reading_them() {
+        let mut p = vec![WRITE_EXTERNAL_STORAGE.to_string()];
+        add_implied(34, &mut p);
+        assert_eq!(p, [WRITE_EXTERNAL_STORAGE, READ_EXTERNAL_STORAGE]);
+        add_implied(34, &mut p);
+        assert_eq!(p.len(), 2);
+    }
+
+    /// An access asked for without a permission (an app older than the
+    /// permission) outlives an update.
+    #[test]
+    fn an_update_keeps_an_access_the_app_need_not_request() {
+        let op = special(REQUEST_INSTALL_PACKAGES).unwrap().op;
+        let mut now = rec(25, &[NET]);
+        now.runtime.allow_op(op);
+        assert!(after_update(&now, &now).op_allowed(op));
+        assert!(!after_update(&now, &rec(26, &[NET])).op_allowed(op));
     }
 
     #[test]
@@ -968,7 +1136,7 @@ mod tests {
         s.grant(MIC, false);
         assert_eq!(s.denials(MIC), 0);
         assert!(s.is_granted(MIC));
-        s.retain_requested(&[NET.to_string()]);
+        s.retain_requested(&[NET.to_string()], 34);
         assert_eq!(s, RuntimeState::default());
     }
 
@@ -985,7 +1153,7 @@ mod tests {
         // Still not a held permission: the op carries the access.
         assert!(!holds(&r, MANAGE_EXTERNAL_STORAGE));
         // An app that no longer requests it loses the access.
-        r.runtime.retain_requested(&[NET.to_string()]);
+        r.runtime.retain_requested(&[NET.to_string()], 34);
         assert!(!r.runtime.op_allowed(op));
         assert!(r.runtime.allow_op(op));
         assert!(r.runtime.disallow_op(op));
