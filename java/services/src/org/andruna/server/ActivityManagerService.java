@@ -1463,6 +1463,29 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
+    /**
+     * Binds {@code service}, whose package's record says it is there for
+     * {@code action}, for the system itself: an account authenticator (ADR
+     * 0245) or a sync adapter (ADR 0246). It takes no permission check, as
+     * the system's own bindings on Android.
+     */
+    boolean bindForSystem(ComponentName service, String action, IServiceConnection connection) {
+        if (mAppServices == null || mAppServices.bindApp(service,
+                new Intent(action).setComponent(service), connection,
+                android.content.Context.BIND_AUTO_CREATE, android.os.Process.SYSTEM_UID,
+                Packages.FRAMEWORK) == 0) {
+            return false;
+        }
+        ensureServiceProcess(service.getPackageName(), "service");
+        return true;
+    }
+
+    void unbindForSystem(IServiceConnection connection) {
+        if (mAppServices != null) {
+            mAppServices.unbindApp(connection, android.os.Process.SYSTEM_UID);
+        }
+    }
+
     void unbindSpeechEngine(IServiceConnection connection, int uid) {
         if (mAppServices != null) {
             mAppServices.unbindApp(connection, uid);

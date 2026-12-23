@@ -881,6 +881,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /** {@link #seen}, for a question about the app {@code uid}. */
+    synchronized boolean userSees(int uid) {
+        return seen(uid);
+    }
+
     /** Whether {@code s} may start anything now ({@link ActivityStarts#allowed}). */
     private synchronized boolean allowed(Start s) {
         boolean own = s.info != null && s.info.applicationInfo != null
