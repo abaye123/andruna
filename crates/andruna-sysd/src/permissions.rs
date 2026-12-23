@@ -239,7 +239,7 @@ pub struct Requested {
 pub fn local_network_refusals(store: &dyn PackageStore, package: &str) -> u32 {
     store
         .runtime(package)
-        .map_or(0, |i| u32::from(i.state.denials(rt::LOCAL_NETWORK)))
+        .map_or(0, |i| i.state.denials(rt::LOCAL_NETWORK))
 }
 
 /// [`request`] after a wait that began when the local network had been

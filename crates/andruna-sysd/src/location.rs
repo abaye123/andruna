@@ -552,6 +552,7 @@ impl LocationService {
     /// [`Access::None`] only the status is answered. A position can take a
     /// minute: `still` says what the app holds once it is there, and no more
     /// than both is answered.
+    #[allow(clippy::too_many_arguments)]
     pub fn answer(
         &self,
         package: &str,

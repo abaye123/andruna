@@ -1323,7 +1323,8 @@ fn a_name_that_turns_to_the_home_network_is_refused() {
     use crate::app_proxy::test_names;
     use crate::proxy::{Source, WinConfig, set_source};
     const HOME: &[&str] = &["10.255.255.1"];
-    let cases: [(&str, &[&str], fn() -> Via); 4] = [
+    type Case = (&'static str, &'static [&'static str], fn() -> Via);
+    let cases: [Case; 4] = [
         ("turns.invalid", &["203.0.113.9"], || Via::Windows),
         ("fails-first.invalid", &[], || Via::Windows),
         ("turns-direct.invalid", &["203.0.113.9"], || Via::Direct),
