@@ -33,6 +33,9 @@ const EINVAL: i32 = 22;
 const EAFNOSUPPORT: i32 = 97;
 /// Linux `ETIMEDOUT`.
 const ETIMEDOUT: i32 = 110;
+/// Linux `ENETUNREACH` and `EHOSTUNREACH`.
+const ENETUNREACH: i32 = 101;
+const EHOSTUNREACH: i32 = 113;
 /// Linux `ECONNREFUSED`.
 const ECONNREFUSED: i32 = 111;
 /// Linux `AF_INET` and `AF_INET6`.
@@ -181,9 +184,11 @@ pub fn line(s: &Settings) -> String {
     format!("proxy {host} {port} {excl} {pac}\n")
 }
 
-/// The loopback endpoints a proxy host names: a loopback address, or
-/// `localhost` (both of its addresses).
-fn loopback_endpoints(host: &str, port: u16) -> Vec<SocketAddr> {
+/// The endpoints of a proxy host that an app may not reach itself: a
+/// loopback address, `localhost` (both of its addresses), or an address of
+/// the local network, which an app without that permission must reach for
+/// the internet (ADR 0247).
+fn brokered_endpoints(host: &str, port: u16) -> Vec<SocketAddr> {
     if host.eq_ignore_ascii_case("localhost") {
         return vec![
             SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
@@ -191,7 +196,10 @@ fn loopback_endpoints(host: &str, port: u16) -> Vec<SocketAddr> {
         ];
     }
     match host.parse::<IpAddr>() {
-        Ok(ip) if ip.to_canonical().is_loopback() => {
+        Ok(ip)
+            if ip.to_canonical().is_loopback()
+                || andruna_lx::inet::local::is_local(&SocketAddr::new(ip, port)) =>
+        {
             vec![SocketAddr::new(ip.to_canonical(), port)]
         }
         _ => vec![],
@@ -278,7 +286,7 @@ fn endpoints_of(st: &State) -> Vec<SocketAddr> {
         .settings
         .proxy
         .as_ref()
-        .map(|(h, p)| loopback_endpoints(h, *p))
+        .map(|(h, p)| brokered_endpoints(h, *p))
         .unwrap_or_default();
     for e in &st.pac_local {
         if !v.contains(e) {
@@ -468,7 +476,7 @@ pub fn resolve(url: &str) -> String {
         let Some((h, p)) = e.strip_prefix("PROXY ").and_then(host_port) else {
             continue;
         };
-        for ep in loopback_endpoints(&h, p) {
+        for ep in brokered_endpoints(&h, p) {
             added |= with_state(|st| {
                 if st.pac_local.contains(&ep) || st.pac_local.len() >= MAX_PAC_LOCAL {
                     return false;
@@ -487,11 +495,23 @@ pub fn resolve(url: &str) -> String {
 /// Connects a TCP socket of Linux `family` to `target`, one of the
 /// loopback endpoints apps may reach, outside the container, and
 /// duplicates it into process `pid`: the `WSAPROTOCOL_INFOW` bytes, or the
-/// Linux errno. Any other target is refused.
-pub fn connect_for(pid: u32, family: i32, target: &str) -> Result<Vec<u8>, i32> {
+/// Linux errno. With `local_network`, `target` may also be a device of the
+/// local network, never this PC (ADR 0247). Any other target is refused.
+pub fn connect_for(
+    pid: u32,
+    family: i32,
+    target: &str,
+    local_network: bool,
+) -> Result<Vec<u8>, i32> {
+    use andruna_lx::inet::local;
     let addr: SocketAddr = target.parse().map_err(|_| EINVAL)?;
-    let canon = SocketAddr::new(addr.ip().to_canonical(), addr.port());
-    let allowed = with_state(|s| endpoints_of(s).contains(&canon));
+    // An IPv6 address keeps its scope (the adapter of a link-local one).
+    let canon = match addr.ip().to_canonical() {
+        IpAddr::V4(ip) => SocketAddr::new(ip.into(), addr.port()),
+        IpAddr::V6(_) => addr,
+    };
+    let allowed = with_state(|s| endpoints_of(s).contains(&canon))
+        || (local_network && local::is_local(&canon) && !local::is_own(canon.ip()));
     if !allowed {
         warn!("proxy_connect_refused", pid = pid, target = target);
         return Err(ECONNREFUSED);
@@ -516,7 +536,10 @@ pub mod win {
     use windows::Win32::Networking::WinSock as ws;
     use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-    use super::{AF_INET, AF_INET6, EAFNOSUPPORT, ECONNREFUSED, ETIMEDOUT, WinConfig};
+    use super::{
+        AF_INET, AF_INET6, EAFNOSUPPORT, ECONNREFUSED, EHOSTUNREACH, ENETUNREACH, ETIMEDOUT,
+        WinConfig,
+    };
 
     /// Takes a string WinHTTP allocated.
     fn take(p: PWSTR) -> Option<String> {
@@ -621,6 +644,8 @@ pub mod win {
     fn errno(wsa: i32) -> i32 {
         match wsa {
             x if x == ws::WSAETIMEDOUT.0 => ETIMEDOUT,
+            x if x == ws::WSAEHOSTUNREACH.0 => EHOSTUNREACH,
+            x if x == ws::WSAENETUNREACH.0 => ENETUNREACH,
             _ => ECONNREFUSED,
         }
     }
@@ -666,6 +691,9 @@ pub mod win {
                 ..Default::default()
             };
             a.sin6_addr.u.Byte = ip.octets();
+            if let SocketAddr::V6(t) = target {
+                a.Anonymous.sin6_scope_id = t.scope_id();
+            }
             // SAFETY: a live socket and a valid address of its size.
             unsafe {
                 ws::connect(
@@ -799,18 +827,23 @@ mod tests {
     }
 
     #[test]
-    fn loopback_endpoints_are_the_local_proxys_only() {
+    fn the_brokered_endpoints_are_the_proxys_only() {
         assert_eq!(
-            loopback_endpoints("127.0.0.1", 8888),
+            brokered_endpoints("127.0.0.1", 8888),
             ["127.0.0.1:8888".parse::<SocketAddr>().unwrap()]
         );
-        assert_eq!(loopback_endpoints("localhost", 3128).len(), 2);
+        assert_eq!(brokered_endpoints("localhost", 3128).len(), 2);
         assert_eq!(
-            loopback_endpoints("::ffff:127.0.0.1", 1),
+            brokered_endpoints("::ffff:127.0.0.1", 1),
             ["127.0.0.1:1".parse::<SocketAddr>().unwrap()]
         );
-        assert!(loopback_endpoints("proxy.corp", 8080).is_empty());
-        assert!(loopback_endpoints("192.168.1.1", 8080).is_empty());
+        assert!(brokered_endpoints("proxy.corp", 8080).is_empty());
+        assert!(brokered_endpoints("203.0.113.1", 8080).is_empty());
+        // On the local network: also for an app that may not go there.
+        assert_eq!(
+            brokered_endpoints("10.255.255.1", 8080),
+            ["10.255.255.1:8080".parse::<SocketAddr>().unwrap()]
+        );
     }
 
     #[test]

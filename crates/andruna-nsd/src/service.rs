@@ -16,7 +16,21 @@ use std::time::{Duration, Instant};
 
 use crate::dnssd;
 use crate::records::{self, Address, ServiceInfo, ServiceType};
-use crate::wire::{EBUSY, ECANCELED, EINVAL, EIO, ETIMEDOUT, Event, Request, Response};
+use crate::wire::{EBUSY, ECANCELED, EINVAL, EIO, EPERM, ETIMEDOUT, Event, Request, Response};
+
+/// Whether the encoded `request` looks for or announces something on the
+/// local network; ending such a request does not.
+pub fn uses_network(request: &[u8]) -> bool {
+    matches!(
+        Request::decode(request),
+        Ok(Request::Browse { .. } | Request::Resolve { .. } | Request::Register { .. })
+    )
+}
+
+/// The answer to a package that may not use the local network.
+pub fn refused() -> Vec<u8> {
+    Response::Status(-EPERM).encode()
+}
 
 /// `ENOENT`: no browse, resolve or registration with that id.
 pub const ENOENT: i32 = 2;

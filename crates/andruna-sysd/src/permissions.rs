@@ -163,10 +163,11 @@ fn holds(info: &RuntimeInfo, name: &str) -> bool {
     }
 }
 
-/// How the package comes to hold `name` ([`rt::rule`]).
+/// How the package comes to hold `name` ([`rt::rule_for`]).
 fn rule(info: &RuntimeInfo, name: &str) -> Rule {
     let declared = info.declared.iter().any(|d| d == name);
-    rt::rule(info.target_sdk, info.own, declared, name)
+    let implied = info.local_network_implied;
+    rt::rule_for(info.target_sdk, info.own, declared, implied, name)
 }
 
 /// The group the user is asked about for the runtime permission `name`: its
@@ -385,6 +386,65 @@ pub fn may_use(
     }
 }
 
+/// The outcome of [`local_network`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalUse {
+    pub allowed: bool,
+    /// Whether the stored state changed (announce the package again).
+    pub changed: bool,
+    /// The question was closed or could not be shown.
+    pub unanswered: bool,
+}
+
+/// Whether `package` may use the local network now (ADR 0247). With `ask`,
+/// an app that must be allowed and that the user never answered for is asked
+/// for; one the user refused is not asked again here, only at its own
+/// request ([`request`]).
+pub fn local_network(
+    store: &dyn PackageStore,
+    dialogs: &Dialogs,
+    package: &str,
+    ask_user: bool,
+    timeout: Duration,
+) -> LocalUse {
+    let is = |allowed| LocalUse {
+        allowed,
+        changed: false,
+        unanswered: false,
+    };
+    let name = rt::LOCAL_NETWORK;
+    let Some(info) = store.runtime(package) else {
+        // A hand-installed record: what it lists is granted.
+        let listed = store.get(package).ok().flatten();
+        return is(listed.is_some_and(|p| p.permissions.iter().any(|p| p == name)));
+    };
+    if holds(&info, name) {
+        return is(true);
+    }
+    let due = info.requested.iter().any(|p| p == name)
+        && rule(&info, name) == Rule::Ask
+        && info.state.denials(name) == 0;
+    if !ask_user || !due {
+        return is(false);
+    }
+    let answer = ask(
+        dialogs,
+        package,
+        rt::LOCAL_NETWORK_GROUP,
+        vec![name.to_string()],
+        false,
+        &no_note,
+        timeout,
+    );
+    let changed = record(store, package, &[name.to_string()], answer);
+    LocalUse {
+        // An answer that could not be kept is not a yes.
+        allowed: answer == Answer::Allow && changed,
+        changed,
+        unanswered: answer == Answer::None,
+    }
+}
+
 /// The runtime permissions `package` should show a rationale for before
 /// asking again (`shouldShowRequestPermissionRationale`): requested, not
 /// held, denied once (not twice, which is "don't ask again").
@@ -547,7 +607,7 @@ pub fn set(
             } else {
                 // Nothing stays open of a notification: Android does not
                 // end the process for it either.
-                let had = s.is_granted(&n) && n != rt::POST_NOTIFICATIONS;
+                let had = (s.is_granted(&n) || holds(&info, &n)) && n != rt::POST_NOTIFICATIONS;
                 if s.is_granted(&n) || s.denials(&n) == 0 {
                     s.deny(&n);
                     out.changed = true;
@@ -643,6 +703,7 @@ mod tests {
                     asks_at_runtime: asks,
                     target_sdk: if asks { 34 } else { 22 },
                     own: false,
+                    local_network_implied: false,
                     state: RuntimeState::default(),
                 }),
             }
@@ -863,6 +924,74 @@ mod tests {
         assert!(list(&s).is_empty());
         s.info.lock().unwrap().state.deny(MIC);
         assert_eq!(list(&s), [(MIC_GROUP.to_string(), off)]);
+    }
+
+    /// The local network (ADR 0247): asked once, an answer is remembered, a
+    /// closed question is no answer, and the switch on the app's page.
+    #[test]
+    fn the_local_network_is_asked_for_once() {
+        const APP: &str = "org.example.a";
+        const LAN: &str = rt::LOCAL_NETWORK;
+        const GROUP: &str = rt::LOCAL_NETWORK_GROUP;
+        let new = |target, implied| {
+            let s = Fake::new(true, &[NET, LAN]);
+            let mut i = s.info.lock().unwrap();
+            i.target_sdk = target;
+            i.local_network_implied = implied;
+            drop(i);
+            s
+        };
+        // First uses with a manager that answers `answer`: the outcomes and
+        // the number of dialogs.
+        let uses = |s: &Fake, answer, n: usize| {
+            let d = dialogs();
+            let (shown, t) = manager_for(&d, answer, GROUP, false);
+            let r: Vec<bool> = (0..n)
+                .map(|_| local_network(s, &d, APP, true, Duration::from_secs(5)).allowed)
+                .collect();
+            t.join().unwrap();
+            let shown = *shown.lock().unwrap();
+            (r, shown)
+        };
+        let page = |s: &Fake| settings(&s.runtime(APP).unwrap())[0].clone();
+
+        let s = new(37, false);
+        assert_eq!(page(&s).state, PermissionState::Off);
+        assert!(!local_network(&s, &dialogs(), APP, false, Duration::ZERO).allowed);
+        assert_eq!(uses(&s, choice::ALLOW, 2), (vec![true, true], 1));
+        assert_eq!(
+            (page(&s).name.as_str(), page(&s).state),
+            (GROUP, PermissionState::On)
+        );
+        let off = set(&s, APP, GROUP, false).unwrap();
+        assert!(off.changed && off.ends_process);
+        assert_eq!(uses(&s, choice::ALLOW, 1), (vec![false], 0));
+
+        let s = new(37, false);
+        assert_eq!(uses(&s, choice::DENY, 3), (vec![false; 3], 1));
+        assert_eq!(rationale(&s, APP), [LAN]);
+        assert!(set(&s, APP, GROUP, true).unwrap().changed);
+        assert_eq!(uses(&s, choice::DENY, 1), (vec![true], 0));
+
+        // Nobody can show the question: refused, and nothing is kept.
+        let s = new(37, false);
+        let r = local_network(&s, &dialogs(), APP, true, Duration::from_millis(50));
+        assert!(!r.allowed && !r.changed && r.unanswered);
+        assert_eq!(s.state(), RuntimeState::default());
+
+        // An app Android gives it to: held without a question, until off.
+        let s = new(36, true);
+        assert_eq!(uses(&s, choice::DENY, 1), (vec![true], 0));
+        assert_eq!(page(&s).state, PermissionState::On);
+        let off = set(&s, APP, GROUP, false).unwrap();
+        assert!(off.changed && off.ends_process);
+        assert_eq!(uses(&s, choice::ALLOW, 1), (vec![false], 0));
+        assert_eq!(page(&s).state, PermissionState::Off);
+
+        // One that does not name it from 37 on is refused unasked.
+        let s = Fake::new(true, &[NET]);
+        s.info.lock().unwrap().target_sdk = 37;
+        assert_eq!(uses(&s, choice::ALLOW, 1), (vec![false], 0));
     }
 
     /// Notifications are on for an app from before Android 13 until the

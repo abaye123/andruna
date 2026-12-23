@@ -24,6 +24,8 @@ pub const OP_UNREGISTER: u8 = 6;
 pub const EV_FOUND: u8 = 1;
 pub const EV_LOST: u8 = 2;
 
+/// The package may not use the local network (ADR 0247).
+pub const EPERM: i32 = 1;
 pub const EINVAL: i32 = 22;
 pub const EBUSY: i32 = 16;
 pub const ENOSYS: i32 = 38;

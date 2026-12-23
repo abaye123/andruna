@@ -74,6 +74,20 @@ pub const WRITE_EXTERNAL_STORAGE: &str = "android.permission.WRITE_EXTERNAL_STOR
 /// Body sensors in the background: as [`BACKGROUND_LOCATION`], not offered.
 pub const BODY_SENSORS_BACKGROUND: &str = "android.permission.BODY_SENSORS_BACKGROUND";
 
+/// Devices of the local network (ADR 0247).
+pub const LOCAL_NETWORK: &str = "android.permission.ACCESS_LOCAL_NETWORK";
+/// The question and the switch of [`LOCAL_NETWORK`]. The name is Andruna's:
+/// on Android the permission belongs to the nearby devices, but the user is
+/// asked for the home network apart, and an answer about Bluetooth does not
+/// give it.
+pub const LOCAL_NETWORK_GROUP: &str = "android.permission-group.LOCAL_NETWORK";
+/// Internet sockets.
+pub const INTERNET: &str = "android.permission.INTERNET";
+/// The API level from which an app must be allowed [`LOCAL_NETWORK`]
+/// (Android 17). Android gives it to an app that targets less, requests
+/// [`INTERNET`] and does not mention it (`split-permission`).
+pub const LOCAL_NETWORK_ASKED_FROM: u32 = 37;
+
 /// The API level that made notifications a runtime permission and split
 /// the storage permissions (Android 13).
 pub const TIRAMISU: u32 = 33;
@@ -92,6 +106,17 @@ pub enum Rule {
     /// Not at all, and nobody is asked: the storage permissions from API 33
     /// on, and what an app would do in the background.
     Never,
+}
+
+/// [`rule`] for a package whose [`LOCAL_NETWORK`] Android `implied`: it has
+/// that until the user takes it back.
+pub fn rule_for(target_sdk: u32, own: bool, declared: bool, implied: bool, name: &str) -> Rule {
+    // Every refusal can be made, so also by an app from before API 23.
+    if name == LOCAL_NETWORK && (implied || target_sdk < RUNTIME_PERMISSIONS_SDK) {
+        Rule::UntilRefused
+    } else {
+        rule(target_sdk, own, declared, name)
+    }
 }
 
 /// The [`Rule`] of permission `name` for an app targeting `target_sdk`;
@@ -362,6 +387,12 @@ pub const RUNTIME: &[RuntimePermission] = &[
         group: "android.permission-group.NEARBY_DEVICES",
         one_time: false,
     },
+    // The home network (ADR 0247), asked for apart from its group.
+    RuntimePermission {
+        name: LOCAL_NETWORK,
+        group: LOCAL_NETWORK_GROUP,
+        one_time: false,
+    },
 ];
 
 /// "All files access" (ADR 0146, amendment of 2026-12-03).
@@ -622,7 +653,9 @@ pub fn holds(rec: &PackageRecord, declared: &Registry, name: &str) -> bool {
         return false;
     }
     let own = is_own(rec);
-    match rule(rec.target_sdk, own, declared.declared_dangerous(name), name) {
+    let dangerous = declared.declared_dangerous(name);
+    let implied = rec.local_network_implied;
+    match rule_for(rec.target_sdk, own, dangerous, implied, name) {
         Rule::Install => true,
         Rule::UntilRefused => rec.runtime.not_refused(name),
         Rule::Ask => rec.runtime.is_granted(name),
@@ -667,11 +700,26 @@ fn add_implied(target_sdk: u32, permissions: &mut Vec<String>) {
     }
 }
 
+/// Adds [`LOCAL_NETWORK`] to what `rec` requests where Android does: the
+/// package targets an API level below 37, requests [`INTERNET`] and does not
+/// mention the other. Whether it changed the record.
+pub fn imply_local_network(rec: &mut PackageRecord) -> bool {
+    let has = |name: &str| rec.permissions.iter().any(|p| p == name);
+    if rec.target_sdk >= LOCAL_NETWORK_ASKED_FROM || !has(INTERNET) || has(LOCAL_NETWORK) {
+        return false;
+    }
+    rec.permissions.push(LOCAL_NETWORK.to_string());
+    rec.local_network_implied = true;
+    true
+}
+
 /// Gives the installed `rec` the `permissions` its APK turned out to
 /// request. The user who allowed it to write files allowed reading them,
 /// whatever it was called then, unless they answered that apart.
 pub fn set_requested(rec: &mut PackageRecord, permissions: Vec<String>) {
     rec.permissions = permissions;
+    rec.local_network_implied = false;
+    imply_local_network(rec);
     let has = |name: &str| rec.permissions.iter().any(|p| p == name);
     if has(WRITE_EXTERNAL_STORAGE)
         && has(READ_EXTERNAL_STORAGE)
@@ -693,7 +741,7 @@ pub fn set_requested(rec: &mut PackageRecord, permissions: Vec<String>) {
 /// are asked for at the app's next request.
 pub fn adopt(rec: &mut PackageRecord) -> bool {
     if rec.rules >= 1 {
-        return false;
+        return imply_local_network(rec);
     }
     let mut permissions = std::mem::take(&mut rec.permissions);
     add_implied(rec.target_sdk, &mut permissions);
@@ -944,8 +992,6 @@ mod tests {
         assert_eq!(
             without,
             [
-                // The local network (its own decision).
-                "ACCESS_LOCAL_NETWORK",
                 // Headsets.
                 "EYE_TRACKING_COARSE",
                 "EYE_TRACKING_FINE",
@@ -1005,17 +1051,17 @@ mod tests {
         let mut r = old(34, &[NET, POST_NOTIFICATIONS, CALENDAR]);
         assert!(!holds(&r, POST_NOTIFICATIONS));
         assert!(adopt(&mut r) && !adopt(&mut r));
-        assert_eq!(granted(&r), [NET, POST_NOTIFICATIONS]);
+        assert_eq!(granted(&r), [NET, POST_NOTIFICATIONS, LOCAL_NETWORK]);
         // Not requested: not given. One the user refused: neither.
         let mut r = old(34, &[NET]);
         assert!(adopt(&mut r));
-        assert_eq!(granted(&r), [NET]);
+        assert_eq!(granted(&r), [NET, LOCAL_NETWORK]);
         // An older target requests it without saying so.
         let mut r = old(30, &[NET]);
         assert!(adopt(&mut r));
-        assert_eq!(granted(&r), [NET, POST_NOTIFICATIONS]);
+        assert_eq!(granted(&r), [NET, POST_NOTIFICATIONS, LOCAL_NETWORK]);
         r.runtime.deny(POST_NOTIFICATIONS);
-        assert_eq!(granted(&r), [NET]);
+        assert_eq!(granted(&r), [NET, LOCAL_NETWORK]);
         // A new install targeting API 33 asks.
         let r = rec(34, &[NET, POST_NOTIFICATIONS]);
         assert_eq!(granted(&r), [NET]);
@@ -1187,5 +1233,58 @@ mod tests {
         v.as_object_mut().unwrap().remove("runtime");
         let r: PackageRecord = serde_json::from_value(v).unwrap();
         assert_eq!(r.runtime, RuntimeState::default());
+    }
+
+    /// The local network (ADR 0247): Android 17's rules by the target, the
+    /// user's answer over an update, and records written before it.
+    #[test]
+    fn the_local_network_follows_the_target_and_the_answer() {
+        let made = |sdk, perms: &[&str]| {
+            let mut r = rec(sdk, perms);
+            imply_local_network(&mut r);
+            r
+        };
+        // Below 37 it comes with INTERNET, until the user takes it back.
+        for sdk in [22, 30, 36] {
+            let mut r = made(sdk, &[INTERNET]);
+            assert!(r.local_network_implied && holds(&r, LOCAL_NETWORK));
+            assert!(!imply_local_network(&mut r));
+            r.runtime.deny(LOCAL_NETWORK);
+            assert!(!holds(&r, LOCAL_NETWORK), "{sdk}");
+            assert!(holds(&r, INTERNET));
+        }
+        // Not without INTERNET, and one that names it is asked, as is
+        // every app from 37 on; one that does not name it there never has it.
+        assert!(!holds(&made(36, &[MIC]), LOCAL_NETWORK));
+        for sdk in [36, 37] {
+            let mut r = made(sdk, &[INTERNET, LOCAL_NETWORK]);
+            assert!(!r.local_network_implied && !holds(&r, LOCAL_NETWORK));
+            r.runtime.grant(LOCAL_NETWORK, false);
+            assert!(holds(&r, LOCAL_NETWORK));
+        }
+        let mut silent = made(37, &[INTERNET]);
+        silent.runtime.grant(LOCAL_NETWORK, false);
+        assert!(!holds(&silent, LOCAL_NETWORK));
+        // An update keeps an answer; what nobody answered is asked from 37.
+        let new = made(37, &[INTERNET, LOCAL_NETWORK]);
+        let mut now = made(36, &[INTERNET]);
+        assert_eq!(after_update(&now, &new), RuntimeState::default());
+        now.runtime.deny(LOCAL_NETWORK);
+        assert_eq!(after_update(&now, &new).denials(LOCAL_NETWORK), 1);
+        let mut on = new.clone();
+        on.runtime.grant(LOCAL_NETWORK, false);
+        assert!(after_update(&on, &new).is_granted(LOCAL_NETWORK));
+        // A record from before, in the first pass and in a later one.
+        for rules in [0, RULES] {
+            let mut old = rec(34, &[INTERNET]);
+            old.rules = rules;
+            assert!(adopt(&mut old) && holds(&old, LOCAL_NETWORK), "{rules}");
+            assert!(!adopt(&mut old));
+        }
+        // Bluetooth allowed is not the home network allowed.
+        assert_ne!(
+            runtime(LOCAL_NETWORK).unwrap().group,
+            runtime("android.permission.BLUETOOTH_SCAN").unwrap().group
+        );
     }
 }

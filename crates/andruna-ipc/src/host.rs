@@ -43,7 +43,7 @@ use std::io::{self, Read, Write};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 6;
+pub const HOST_PROTOCOL_VERSION: u16 = 7;
 
 /// The folder in a package's data directory with its WebViews' profile
 /// (WebView2's user data folder).
@@ -62,6 +62,7 @@ mod kind {
     pub const LOCAL_PROXIES: u16 = 0x0103;
     pub const CONNECTED: u16 = 0x0104;
     pub const WINDOW: u16 = 0x0105;
+    pub const LOCAL_ACCESS: u16 = 0x0106;
 
     pub const HELLO: u16 = 0x0181;
     pub const RUNNING: u16 = 0x0182;
@@ -70,6 +71,7 @@ mod kind {
     pub const EXIT: u16 = 0x0185;
     pub const CONNECT: u16 = 0x0186;
     pub const SIGN_IN: u16 = 0x0187;
+    pub const LOCAL_NETWORK: u16 = 0x0188;
 }
 
 /// What the host runs for the package.
@@ -174,6 +176,19 @@ pub struct Attach {
     /// The process shows the Google sign-in (ADR 0180): its WebViews use
     /// [`SIGN_IN_WEBVIEW_PROFILE`].
     pub google_sign_in: bool,
+    /// The process may use the local network (ADR 0247), and its token says
+    /// so. Without it, the first use asks sysd ([`FromHost::LocalNetwork`]).
+    pub local_network: bool,
+}
+
+/// What a process may do on the local network ([`ToHost::LocalNetwork`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalAccess {
+    Refused,
+    Allowed,
+    /// Allowed after the process started, which its token does not know:
+    /// sysd makes its TCP connections ([`FromHost::Connect`]).
+    ThroughSysd,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,6 +213,9 @@ pub enum ToHost {
         read: u64,
         write: u64,
     },
+    /// Whether the process may use the local network from now on: the
+    /// answer to [`FromHost::LocalNetwork`], or the user changed it.
+    LocalNetwork(LocalAccess),
 }
 
 /// What kind of crash ended the app.
@@ -320,7 +338,8 @@ pub enum FromHost {
         crash: Option<Crash>,
     },
     /// Connect a TCP socket of Linux `family` (`AF_INET`, `AF_INET6`) to
-    /// `target` (`ip:port`, one of the local proxies) and duplicate it
+    /// `target` (`ip:port`, one of the local proxies, or a device of the
+    /// local network after [`LocalAccess::ThroughSysd`]) and duplicate it
     /// into this process; sysd answers [`ToHost::Connected`].
     Connect {
         id: u32,
@@ -330,6 +349,9 @@ pub enum FromHost {
     /// The Google sign-in's WebView ([`Attach::google_sign_in`]) came this
     /// far.
     SignIn(SignInStep),
+    /// The app uses the local network for the first time: sysd asks the
+    /// user when that is due and answers [`ToHost::LocalNetwork`].
+    LocalNetwork,
 }
 
 struct W(Vec<u8>);
@@ -473,6 +495,15 @@ impl ToHost {
                 w.u64(*write);
                 w.0
             }
+            Self::LocalNetwork(a) => {
+                let mut w = W::new(kind::LOCAL_ACCESS);
+                w.u8(match a {
+                    LocalAccess::Refused => 0,
+                    LocalAccess::Allowed => 1,
+                    LocalAccess::ThroughSysd => 2,
+                });
+                w.0
+            }
             Self::Attach(a) => {
                 let mut w = W::new(kind::ATTACH);
                 w.str(&a.package);
@@ -538,6 +569,7 @@ impl ToHost {
                 w.strs(&a.properties);
                 w.strs(&a.local_proxies);
                 w.u8(u8::from(a.google_sign_in));
+                w.u8(u8::from(a.local_network));
                 w.0
             }
         }
@@ -562,6 +594,12 @@ impl ToHost {
                 read: r.u64()?,
                 write: r.u64()?,
             },
+            kind::LOCAL_ACCESS => Self::LocalNetwork(match r.u8()? {
+                0 => LocalAccess::Refused,
+                1 => LocalAccess::Allowed,
+                2 => LocalAccess::ThroughSysd,
+                v => return Err(DecodeError::UnknownKind(u16::from(v))),
+            }),
             kind::ATTACH => {
                 let package = r.str()?;
                 let data_dir = r.str()?;
@@ -633,6 +671,7 @@ impl ToHost {
                 let properties = r.strs()?;
                 let local_proxies = r.strs()?;
                 let google_sign_in = r.bool()?;
+                let local_network = r.bool()?;
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -649,6 +688,7 @@ impl ToHost {
                     properties,
                     local_proxies,
                     google_sign_in,
+                    local_network,
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -676,6 +716,7 @@ impl FromHost {
                 w.0
             }
             Self::Running => W::new(kind::RUNNING).0,
+            Self::LocalNetwork => W::new(kind::LOCAL_NETWORK).0,
             Self::Refused { message } => {
                 let mut w = W::new(kind::REFUSED);
                 w.str(message);
@@ -729,6 +770,7 @@ impl FromHost {
                 version: r.str()?,
             },
             kind::RUNNING => Self::Running,
+            kind::LOCAL_NETWORK => Self::LocalNetwork,
             kind::CONNECT => Self::Connect {
                 id: r.u32()?,
                 family: r.u32()? as i32,
@@ -830,6 +872,7 @@ mod tests {
             properties: vec!["servicemanager.ready=true".into()],
             local_proxies: vec!["127.0.0.1:8888".into(), "[::1]:8888".into()],
             google_sign_in: boot,
+            local_network: !boot,
         }))
     }
 
@@ -841,6 +884,9 @@ mod tests {
                 read: 0x1a4,
                 write: u64::MAX,
             },
+            ToHost::LocalNetwork(LocalAccess::Refused),
+            ToHost::LocalNetwork(LocalAccess::Allowed),
+            ToHost::LocalNetwork(LocalAccess::ThroughSysd),
             ToHost::LocalProxies(vec![]),
             ToHost::LocalProxies(vec!["127.0.0.1:3128".into()]),
             ToHost::Connected {
@@ -898,6 +944,7 @@ mod tests {
                 version: "0.1.0".into(),
             },
             FromHost::Running,
+            FromHost::LocalNetwork,
             FromHost::Connect {
                 id: 9,
                 family: 10,

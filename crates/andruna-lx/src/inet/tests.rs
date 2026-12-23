@@ -368,6 +368,156 @@ fn tcp_refused_connection() {
     close(tmp);
 }
 
+/// A gate the test answers for (ADR 0247).
+struct TestGate;
+
+static GATE: std::sync::Mutex<(Option<local::Access>, Option<SocketAddr>)> =
+    std::sync::Mutex::new((None, None));
+
+impl local::Gate for TestGate {
+    fn access(&self, ask: local::Ask) -> Option<local::Access> {
+        loop {
+            let a = GATE.lock().unwrap().0;
+            if a.is_some() || ask != local::Ask::Wait {
+                return a;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// As sysd's connector: a connected socket, here to a server of the test.
+    fn connect(&self, family: i32, _: SocketAddr) -> Result<Vec<u8>, i32> {
+        assert_eq!(family, 2);
+        let to = GATE.lock().unwrap().1.ok_or(ETIMEDOUT)?;
+        let s = std::net::TcpStream::connect(to).map_err(|_| ECONNREFUSED)?;
+        Ok(duplicate_for_test(&s))
+    }
+}
+
+fn duplicate_for_test(s: &std::net::TcpStream) -> Vec<u8> {
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Networking::WinSock as ws;
+    let mut info = ws::WSAPROTOCOL_INFOW::default();
+    // SAFETY: a live socket, this process, a valid out structure.
+    let r = unsafe {
+        ws::WSADuplicateSocketW(
+            ws::SOCKET(s.as_raw_socket() as usize),
+            std::process::id(),
+            &mut info,
+        )
+    };
+    assert_eq!(r, 0);
+    // SAFETY: a plain-data structure viewed as its bytes.
+    unsafe {
+        std::slice::from_raw_parts(
+            &info as *const ws::WSAPROTOCOL_INFOW as *const u8,
+            size_of::<ws::WSAPROTOCOL_INFOW>(),
+        )
+    }
+    .to_vec()
+}
+
+/// The local network's permission on every path of a socket: refused, not
+/// answered yet, and allowed after the process started. The address is of
+/// nobody: nothing may be sent to it.
+#[test]
+fn the_local_network_needs_an_answer() {
+    assert!(local::set_gate(Box::new(TestGate)));
+    let answer = |a| GATE.lock().unwrap().0 = a;
+    let lan: SocketAddr = "10.255.255.1:9".parse().unwrap();
+    let to = v4([10, 255, 255, 1], 9);
+    let mapped = linux_sockaddr(&"[::ffff:10.255.255.1]:9".parse().unwrap());
+    let group = v4([239, 255, 255, 250], 1900);
+
+    // Refused: as if every packet was dropped, but at once.
+    answer(Some(local::Access::Refused));
+    let t0 = Instant::now();
+    for (domain, a) in [(2, &to), (10, &mapped)] {
+        for flags in [0, SOCK_NONBLOCK] {
+            let c = socket(domain, SOCK_STREAM | flags);
+            assert_eq!(connect(c, a), Err(ETIMEDOUT));
+            close(c);
+        }
+        let u = socket(domain, SOCK_DGRAM);
+        assert_eq!(sendto(u, b"x", a), Err(EPERM));
+        // Connecting a datagram socket sends nothing.
+        assert_eq!(connect(u, a), Ok(0));
+        assert_eq!(send(u, b"x", 0), Err(EPERM));
+        close(u);
+    }
+    let u = socket(2, SOCK_DGRAM);
+    assert_eq!(sendto(u, b"x", &group), Err(EPERM));
+    close(u);
+    assert!(t0.elapsed() < Duration::from_secs(2));
+    assert!(local::drops(&lan));
+    assert!(!local::drops(&"8.8.8.8:53".parse().unwrap()));
+    assert!(!local::drops(&"127.0.0.1:53".parse().unwrap()));
+
+    // Not answered: in progress until the user says no.
+    answer(None);
+    assert!(local::drops(&lan));
+    let u = socket(2, SOCK_DGRAM);
+    assert_eq!(sendto(u, b"x", &to), Err(EPERM));
+    close(u);
+    let c = socket(2, SOCK_STREAM | SOCK_NONBLOCK);
+    assert_eq!(connect(c, &to), Err(EINPROGRESS));
+    assert_eq!(connect(c, &to), Err(EALREADY));
+    assert_eq!(poll1(c, POLLOUT, 100), 0);
+    answer(Some(local::Access::Refused));
+    assert_ne!(poll1(c, POLLOUT, 5000) & POLLERR, 0);
+    assert_eq!(getopt(c, SOL_SOCKET, SO_ERROR), Ok(ETIMEDOUT));
+    close(c);
+    answer(None);
+    let blocked = std::thread::spawn(move || {
+        let c = socket(2, SOCK_STREAM);
+        let r = connect(c, &v4([10, 255, 255, 1], 9));
+        close(c);
+        r
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!blocked.is_finished());
+    // A socket closed while the user is asked is gone.
+    let c = socket(2, SOCK_STREAM | SOCK_NONBLOCK);
+    assert_eq!(connect(c, &to), Err(EINPROGRESS));
+    close(c);
+    answer(Some(local::Access::Refused));
+    assert_eq!(blocked.join().unwrap(), Err(ETIMEDOUT));
+
+    // Allowed after the start: the host's socket becomes the app's.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    GATE.lock().unwrap().1 = Some(server.local_addr().unwrap());
+    for flags in [0, SOCK_NONBLOCK] {
+        answer(None);
+        let c = socket(2, SOCK_STREAM | flags);
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            GATE.lock().unwrap().0 = Some(local::Access::ThroughHost);
+        });
+        let r = connect(c, &to);
+        if flags == 0 {
+            assert_eq!(r, Ok(0));
+        } else {
+            assert_eq!(r, Err(EINPROGRESS));
+            assert_ne!(poll1(c, POLLOUT, 5000) & POLLOUT, 0);
+            assert_eq!(getopt(c, SOL_SOCKET, SO_ERROR), Ok(0));
+        }
+        later.join().unwrap();
+        let (mut s, _) = server.accept().unwrap();
+        send(c, b"hi", 0).unwrap();
+        let mut b = [0u8; 2];
+        std::io::Read::read_exact(&mut s, &mut b).unwrap();
+        assert_eq!(&b, b"hi");
+        close(c);
+    }
+    assert!(!local::drops(&lan));
+    // sysd could not connect.
+    GATE.lock().unwrap().1 = None;
+    let c = socket(2, SOCK_STREAM);
+    assert_eq!(connect(c, &to), Err(ETIMEDOUT));
+    close(c);
+    answer(Some(local::Access::Refused));
+}
+
 #[test]
 fn udp_loopback() {
     let a = socket(2, SOCK_DGRAM);

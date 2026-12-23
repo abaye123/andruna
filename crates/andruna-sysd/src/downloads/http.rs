@@ -4,18 +4,22 @@
 //! here.
 
 use std::ffi::c_void;
+use std::net::SocketAddr;
 
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
-    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_CONNECTION, WINHTTP_QUERY_CONTENT_DISPOSITION,
-    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_LOCATION, WINHTTP_QUERY_CONTENT_RANGE,
-    WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
-    WINHTTP_QUERY_TRANSFER_ENCODING, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-    WinHttpSetTimeouts,
+    WINHTTP_CONNECTION_INFO, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_CONNECTION_INFO, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_QUERY_CONNECTION, WINHTTP_QUERY_CONTENT_DISPOSITION, WINHTTP_QUERY_CONTENT_LENGTH,
+    WINHTTP_QUERY_CONTENT_LOCATION, WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_CONTENT_TYPE,
+    WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
+    WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WINHTTP_QUERY_TRANSFER_ENCODING,
+    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData,
+    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+};
+use windows::Win32::Networking::WinSock::{
+    AF_INET, AF_INET6, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_STORAGE,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -196,6 +200,43 @@ impl Response {
     }
 
     /// `Location`.
+    /// The address the request went to.
+    pub fn remote(&self) -> Option<SocketAddr> {
+        let mut info = WINHTTP_CONNECTION_INFO {
+            cbSize: size_of::<WINHTTP_CONNECTION_INFO>() as u32,
+            ..Default::default()
+        };
+        let mut len = info.cbSize;
+        // SAFETY: a live request with a response; `info` has `len` bytes.
+        unsafe {
+            WinHttpQueryOption(
+                self.request.0,
+                WINHTTP_OPTION_CONNECTION_INFO,
+                Some(&mut info as *mut WINHTTP_CONNECTION_INFO as *mut c_void),
+                &mut len,
+            )
+        }
+        .ok()?;
+        let a = info.RemoteAddress;
+        match a.ss_family {
+            AF_INET => {
+                // SAFETY: the family says which address it is.
+                let v4 = unsafe { *(&a as *const SOCKADDR_STORAGE as *const SOCKADDR_IN) };
+                // SAFETY: every form of the address is four bytes.
+                let ip = unsafe { v4.sin_addr.S_un.S_addr }.to_ne_bytes();
+                Some(SocketAddr::from((ip, u16::from_be(v4.sin_port))))
+            }
+            AF_INET6 => {
+                // SAFETY: as above.
+                let v6 = unsafe { *(&a as *const SOCKADDR_STORAGE as *const SOCKADDR_IN6) };
+                // SAFETY: every form of the address is sixteen bytes.
+                let ip = unsafe { v6.sin6_addr.u.Byte };
+                Some(SocketAddr::from((ip, u16::from_be(v6.sin6_port))))
+            }
+            _ => None,
+        }
+    }
+
     pub fn location(&self) -> Option<String> {
         self.header(WINHTTP_QUERY_LOCATION)
     }

@@ -112,6 +112,10 @@ pub struct PackageRecord {
     /// ([`crate::permissions::adopt`]).
     #[serde(default)]
     pub rules: u32,
+    /// Android adds the local network to what the package requests, which
+    /// does not mention it ([`crate::permissions::imply_local_network`]).
+    #[serde(default)]
+    pub local_network_implied: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -380,6 +384,7 @@ pub(crate) mod tests {
             installer: None,
             rings: None,
             rules: crate::permissions::RULES,
+            local_network_implied: false,
         }
     }
 

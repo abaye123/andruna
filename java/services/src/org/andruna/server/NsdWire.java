@@ -29,6 +29,8 @@ public final class NsdWire {
     public static final int EV_FOUND = 1;
     public static final int EV_LOST = 2;
 
+    /** The app may not use the local network (ADR 0247). */
+    public static final int EPERM = 1;
     public static final int ENOENT = 2;
     public static final int EIO = 5;
     public static final int EBUSY = 16;

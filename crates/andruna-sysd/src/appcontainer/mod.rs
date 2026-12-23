@@ -800,19 +800,16 @@ impl Capability {
 /// Camera, microphone, location and storage are brokered by sysd and add
 /// no capability.
 ///
-/// `INTERNET` gives the internet and the local network: Android's
-/// separate local network permission (`ACCESS_LOCAL_NETWORK`) is behind
-/// an aconfig flag that is disabled in Andruna's build, so on Android
-/// `INTERNET` alone reaches the local network, and
-/// `ACCESS_LOCAL_NETWORK` alone gives no network access at all.
+/// `INTERNET` gives the internet, and with `ACCESS_LOCAL_NETWORK` also the
+/// local network (ADR 0247); that one alone gives no network access at all.
 pub fn capabilities_for<S: AsRef<str>>(granted: &[S]) -> Vec<Capability> {
     let mut caps = vec![Capability::Runtime];
-    if granted
-        .iter()
-        .any(|p| p.as_ref() == "android.permission.INTERNET")
-    {
+    let has = |name: &str| granted.iter().any(|p| p.as_ref() == name);
+    if has(andruna_pkg::permissions::INTERNET) {
         caps.push(Capability::InternetClient);
-        caps.push(Capability::PrivateNetworkClientServer);
+        if has(andruna_pkg::permissions::LOCAL_NETWORK) {
+            caps.push(Capability::PrivateNetworkClientServer);
+        }
     }
     caps
 }
@@ -1116,8 +1113,8 @@ mod tests {
             ]),
             net
         );
-        // INTERNET alone reaches the local network too (ADR 0100).
-        assert_eq!(capabilities_for(&["android.permission.INTERNET"]), net);
+        // INTERNET alone does not reach the local network (ADR 0247).
+        assert_eq!(capabilities_for(&["android.permission.INTERNET"]), net[..2]);
         // The local network permission without INTERNET gives no network.
         assert_eq!(
             capabilities_for(&[

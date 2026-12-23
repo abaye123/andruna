@@ -32,6 +32,7 @@ apps = [
     "server",
     "servicemanager",
     "special_access",
+    "local_network",
     "tasks",
 ]
 # What apps ask of the system: services, devices, media, input, graphics.

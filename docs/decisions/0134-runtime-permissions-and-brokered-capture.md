@@ -128,5 +128,5 @@ sensors and physical activity; `GET_ACCOUNTS` joins the contacts, and
   same answer.
 - A permission is not a capability: a PC has no telephony, SMS or body
   sensors, and the services say so after a permission is given too.
-- Not asked for: `ACCESS_LOCAL_NETWORK` (ADR 0100) and the permissions of
-  headsets.
+- Not asked for: the permissions of headsets. `ACCESS_LOCAL_NETWORK` is
+  since [ADR 0247](0247-the-home-network-is-asked-for.md).

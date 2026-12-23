@@ -535,6 +535,15 @@ public class PermissionPromptTests
     }
 
     [Fact]
+    public void LocalNetwork_SaysWhatItIsAndThatTheAppMayNeedToStartAgain()
+    {
+        var p = PermissionPrompt.For(Dialog("android.permission-group.LOCAL_NETWORK", false, "android.permission.ACCESS_LOCAL_NETWORK"), Strings);
+        Assert.Equal("PermissionAskLocalNetwork:\u2068Example\u2069", p.Question);
+        Assert.Equal(["PermissionLocalNetworkDetail"], p.Details);
+        Assert.Equal([DialogChoice.Allow, DialogChoice.Deny], p.Buttons.Select(b => b.Choice));
+    }
+
+    [Fact]
     public void CameraSource_AsksWhetherToUseTheCameraOrAnImage()
     {
         var d = new SysdDialog(4, "com.example.bank", "Bank", @"C:\x\icon.png", new DialogBody.CameraSource("Integrated Camera"));

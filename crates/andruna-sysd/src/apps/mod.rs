@@ -36,6 +36,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -207,6 +208,9 @@ pub struct HostProcess {
     /// The package's job, when it was started in one
     /// ([`StartContext::package_job`]).
     package_job: Option<Arc<crate::hardening::job::PackageJob>>,
+    private_network: bool,
+    /// A question about the local network is on its way.
+    asking_local: AtomicBool,
     to_host: Mutex<Option<File>>,
     start: Instant,
     /// [`ExitReport::start_seq`].
@@ -259,6 +263,22 @@ impl HostProcess {
             Some(w) => host::send(w, &m.encode()),
             None => Err(io::ErrorKind::BrokenPipe.into()),
         }
+    }
+
+    /// Whether its token gives it the local network (ADR 0247).
+    pub fn private_network(&self) -> bool {
+        self.private_network
+    }
+
+    /// Tells the process what it may do on the local network, when it has
+    /// its assignment (which tells the same).
+    pub fn send_local_network(&self, a: host::LocalAccess) {
+        let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        if p.hello.is_none() {
+            return;
+        }
+        drop(p);
+        let _ = self.send(&ToHost::LocalNetwork(a));
     }
 
     /// Sends the loopback endpoints the app may now reach (ADR 0148); only
@@ -387,6 +407,8 @@ pub struct StartContext<'a> {
     pub boot_image: Option<&'a BootImage>,
     /// Called with the missing-function reports of the host.
     pub on_missing: MissingSink,
+    /// Without it, the process is refused what its token does not give.
+    pub local_network: Option<LocalNetworkHooks>,
     /// The app's task window ([`crate::wm`]), whose channel the host
     /// inherits.
     pub window: Option<&'a crate::wm::OpenedTask>,
@@ -518,6 +540,16 @@ pub type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
 /// Called with every step of a sign-in's WebView.
 pub type SignInSink = Arc<dyn Fn(host::SignInStep) + Send + Sync>;
 
+/// The local network for a process (ADR 0247).
+#[derive(Clone)]
+pub struct LocalNetworkHooks {
+    /// The process uses it for the first time: asks the user when that is
+    /// due, and tells the process ([`HostProcess::send_local_network`]).
+    pub ask: Arc<dyn Fn(&HostProcess) + Send + Sync>,
+    /// Whether the package may use it now.
+    pub held: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
 /// The framework part of a start: Binder, the system root, the mounts.
 pub struct FrameworkStart<'a> {
     /// The broker; the process gets a private channel to it with `uid`.
@@ -611,6 +643,7 @@ fn attach_for(
         }),
         local_proxies: crate::proxy::local_endpoints(),
         google_sign_in: fw.is_some_and(|f| f.google_sign_in.is_some()),
+        local_network: false,
     }
 }
 
@@ -677,6 +710,10 @@ pub fn start_host(
     let mut caps = caps;
     if matches!(pkg.launch, Launchable::System) {
         caps.push(appcontainer::Capability::System);
+        // The services' own network use is not an app's.
+        if !caps.contains(&appcontainer::Capability::PrivateNetworkClientServer) {
+            caps.push(appcontainer::Capability::PrivateNetworkClientServer);
+        }
     }
     // A framework process gets a private channel to the broker as its last
     // inherited handle; `Attach::binder` names its value (ADR 0036).
@@ -862,6 +899,8 @@ pub fn start_host(
         pid: p.pid,
         process: p,
         package_job,
+        private_network: caps.contains(&appcontainer::Capability::PrivateNetworkClientServer),
+        asking_local: AtomicBool::new(false),
         to_host: Mutex::new(Some(File::from(std::os::windows::io::OwnedHandle::from(
             host_in_w,
         )))),
@@ -887,7 +926,7 @@ pub fn start_host(
         boot_image = ctx.boot_image.is_some()
     );
 
-    let attach = attach_for(
+    let mut attach = attach_for(
         pkg,
         layout,
         ctx.config,
@@ -897,11 +936,13 @@ pub fn start_host(
         fw,
         binder,
     );
+    attach.local_network = h.private_network;
     let channel = spawn_channel(
         h.clone(),
         File::from(std::os::windows::io::OwnedHandle::from(host_out_r)),
         attach,
         ctx.on_missing.clone(),
+        ctx.local_network.clone(),
         fw.and_then(|f| f.google_sign_in.clone()),
     );
     let on_stdout = fw.and_then(|f| f.on_stdout.clone());
@@ -999,6 +1040,7 @@ fn spawn_channel(
     mut from_host: File,
     attach: Attach,
     on_missing: MissingSink,
+    local_network: Option<LocalNetworkHooks>,
     on_sign_in: Option<SignInSink>,
 ) -> Option<thread::JoinHandle<()>> {
     let mut attach = Some(attach);
@@ -1078,13 +1120,39 @@ fn spawn_channel(
                     FromHost::Exit { code, crash } => {
                         p.exit_status = Some((code, crash));
                     }
+                    FromHost::LocalNetwork => {
+                        drop(p);
+                        let Some(l) = local_network.clone() else {
+                            h.send_local_network(host::LocalAccess::Refused);
+                            continue;
+                        };
+                        // One question at a time, whatever the app sends.
+                        if h.asking_local.swap(true, Ordering::SeqCst) {
+                            continue;
+                        }
+                        let me = h.clone();
+                        let asked = thread::Builder::new()
+                            .name("local-network-ask".into())
+                            .spawn(move || {
+                                (l.ask)(&me);
+                                me.asking_local.store(false, Ordering::SeqCst);
+                            });
+                        if asked.is_err() {
+                            h.asking_local.store(false, Ordering::SeqCst);
+                            h.send_local_network(host::LocalAccess::Refused);
+                        }
+                        continue;
+                    }
                     FromHost::Connect { id, family, target } => {
                         drop(p);
                         let h = h.clone();
+                        let held = local_network.as_ref().map(|l| l.held.clone());
                         let _ = thread::Builder::new()
                             .name("local-proxy-connect".into())
                             .spawn(move || {
-                                let result = crate::proxy::connect_for(h.pid, family, &target);
+                                let held = held.is_some_and(|f| f());
+                                let result =
+                                    crate::proxy::connect_for(h.pid, family, &target, held);
                                 info!(
                                     "local_proxy_connect",
                                     package = h.package,

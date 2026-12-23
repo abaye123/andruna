@@ -131,14 +131,18 @@ exactly what is sent.
 ## What network access apps get
 
 Andruna gives each app the network access its Android permissions give
-on a phone, and Windows enforces it:
+on a phone:
 
-- **Apps with Android's Internet permission** can reach the internet and
-  devices on your local network (a printer, a TV, a home server), as on a
-  phone. What counts as your local network is up to Windows: on a network
-  you marked as **Private** in Windows, the devices on it are your local
-  network; on a **Public** network (a café, an airport) apps can still
-  connect out, but other devices there cannot connect to an app.
+- **Apps with Android's Internet permission** can reach the internet.
+  Windows enforces it.
+- **Devices on your home network** (a printer, a TV, a home server) are a
+  permission of their own: apps made for Android 17 or later ask you, older
+  ones have it, and the app's page has a switch. On a network you marked as
+  **Private** in Windows, Windows itself blocks an app that may not use it.
+  On a **Public** network Windows does not tell those devices from the
+  internet, and only Andruna's own checks stop the app; an app written to get
+  around Andruna could pass them there. Devices of a Public network cannot
+  connect to an app.
 - **Apps without the Internet permission** have no network at all: they
   cannot connect anywhere or look up any address, exactly as on a phone.
 - **Apps cannot reach programs on your PC through the network**, such as
@@ -205,7 +209,7 @@ crates/andruna-sysd/src/protection.rs.
 Saved passwords: ADR 0208, crates/andruna-sysd/src/passwords (the store and
 who gets one), crates/andruna-sysd/tests/passwords.rs (no password in any file).
 Network access: docs/spec/04-security.md "Network access", ADR 0100
-(INTERNET gives internetClient and privateNetworkClientServer; without it
+(INTERNET gives internetClient) and ADR 0247 (the home network; without INTERNET
 EACCES / UnknownHostException), ADR 0101 (loopback within the package, no
 exemption, no firewall prompt); verified by
 crates/andruna-sysd/tests/appcontainer_network.rs. -->

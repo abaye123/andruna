@@ -49,6 +49,8 @@ use andruna_ipc::broker::{
 };
 use andruna_ipc::{Notification, Progress};
 
+use andruna_lx::inet::local;
+
 use crate::documents::shared::Place;
 use crate::documents::{self, DocError};
 use crate::l10n::{Lang, text};
@@ -523,12 +525,33 @@ pub struct Downloads {
     shared: SharedStorage,
     cache: PathBuf,
     notify: Notify,
+    local_network: LocalNetwork,
     sink: Mutex<Option<Sink>>,
     state: Mutex<State>,
     slots: Condvar,
     /// The files attempts write now, with the download's id. Held while a
     /// file is made, opened or deleted, after a job's `file`.
     names: Mutex<HashMap<Name, u64>>,
+}
+
+/// Whether a package may use the local network, after asking the user when
+/// that is due.
+pub type LocalNetwork = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Whether `url` names a device of the local network now. A name that does
+/// not resolve is not one: then there is no connection, or a proxy makes it.
+fn is_local_host(url: &Url) -> bool {
+    use std::net::ToSocketAddrs;
+    let host = url.host.trim_start_matches('[').trim_end_matches(']');
+    (host, url.port)
+        .to_socket_addrs()
+        .is_ok_and(|mut l| l.any(|a| local::is_local(&a)))
+}
+
+/// Whether Windows has no proxy that may be used.
+fn direct() -> bool {
+    let s = crate::proxy::current();
+    s.proxy.is_none() && s.pac.is_none()
 }
 
 /// A file's package, area and path, as Windows compares names.
@@ -592,12 +615,19 @@ impl End {
 
 impl Downloads {
     /// Downloads into the packages' shared storage (`shared`) and the
-    /// provider's cache below `cache`; `notify` shows the notifications.
-    pub fn new(shared: SharedStorage, cache: PathBuf, notify: Notify) -> Arc<Self> {
+    /// provider's cache below `cache`; `notify` shows the notifications;
+    /// `local_network` says what may come from there.
+    pub fn new(
+        shared: SharedStorage,
+        cache: PathBuf,
+        notify: Notify,
+        local_network: LocalNetwork,
+    ) -> Arc<Self> {
         Arc::new(Self {
             shared,
             cache,
             notify,
+            local_network,
             sink: Mutex::new(None),
             state: Mutex::new(State::default()),
             slots: Condvar::new(),
@@ -1103,6 +1133,19 @@ impl Downloads {
             if job.stopped() {
                 return Err(Ended::Stopped);
             }
+            // As a connection Android drops: the app may not reach the
+            // local network (ADR 0247), also where a redirect leads there.
+            let refused = |why: &str| {
+                warn!("download_refused", id = job.request.id, reason = why);
+                Err(Ended::Failed(status::HTTP_DATA_ERROR))
+            };
+            let mut allowed = None;
+            if is_local_host(&url) {
+                allowed = Some((self.local_network)(&job.caller.package));
+                if allowed == Some(false) {
+                    return refused("the local network");
+                }
+            }
             let r = match http::get(&url, &job.request.headers, resume) {
                 Ok(r) => r,
                 Err(e) => {
@@ -1110,6 +1153,15 @@ impl Downloads {
                     return Err(Ended::Failed(status::HTTP_DATA_ERROR));
                 }
             };
+            // The name may have led elsewhere this time. Through a proxy the
+            // other end is the proxy.
+            if allowed.is_none()
+                && r.remote().is_none_or(|a| local::is_local(&a))
+                && direct()
+                && !(self.local_network)(&job.caller.package)
+            {
+                return refused("the local network, by another address");
+            }
             if !is_redirect(r.status) {
                 return Ok((url, r));
             }

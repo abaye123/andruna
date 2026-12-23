@@ -57,6 +57,10 @@
 //! sees an ordinary connected TCP socket. Every other loopback endpoint
 //! stays as above.
 //!
+//! The local network has a permission of its own (ADR 0247, [`local`]):
+//! before the user allowed it, connections to it time out, datagrams fail
+//! with `EPERM`, and what its devices send is dropped.
+//!
 //! # Deviations from Linux
 //!
 //! - Address reuse follows Windows for TCP: `SO_REUSEADDR` is recorded
@@ -91,6 +95,7 @@
 
 pub mod dns;
 pub mod ifaces;
+pub mod local;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -351,6 +356,9 @@ enum Phase {
     /// Not connected, not listening.
     #[default]
     Idle,
+    /// A TCP connection to the local network waits for the user's answer
+    /// or for sysd ([`local`]); Windows knows nothing of it.
+    Asking,
     /// A TCP connection in progress.
     Connecting,
     Connected,
@@ -376,6 +384,8 @@ struct State {
     shut_wr: bool,
     /// A UDP socket with a default destination.
     udp_peer: bool,
+    /// That destination.
+    udp_to: Option<SocketAddr>,
     rcvtimeo: Option<i128>,
     sndtimeo: Option<i128>,
     reuseaddr: bool,
@@ -495,6 +505,115 @@ impl Inner {
 
     fn stream(&self) -> bool {
         self.ty == SOCK_STREAM
+    }
+
+    /// Replaces the Winsock socket by the connected one sysd duplicated into
+    /// this process, unless the socket left the phases `from` meanwhile.
+    fn take_over(&self, info: &[u8], from: &[Phase]) -> SysResult<()> {
+        let new = Sock::from_protocol_info(info).map_err(errno_of)?;
+        let w = watcher().ok_or(Errno(le::ENOBUFS))?;
+        new.event_select(&w.event, fdev::ALL).map_err(errno_of)?;
+        // Options the guest set before connecting.
+        for (level, opt) in [
+            (IPPROTO_TCP, win::TCP_NODELAY),
+            (win::SOL_SOCKET, win::SO_KEEPALIVE),
+        ] {
+            let mut b = [0u8; 4];
+            if self.sock.getsockopt(level, opt, &mut b).is_ok() {
+                let _ = new.setsockopt(level, opt, &b);
+            }
+        }
+        let mut st = lock(&self.st);
+        if !from.contains(&st.phase) {
+            // Another thread connected it meanwhile.
+            return Err(Errno::EISCONN);
+        }
+        self.sock.adopt(new);
+        st.phase = Phase::Connected;
+        st.so_error = 0;
+        st.peer_closed = false;
+        st.reset = false;
+        st.reset_reported = false;
+        drop(st);
+        self.changed();
+        waitq::notify();
+        Ok(())
+    }
+
+    /// Connects to the local network when the user or sysd has answered; the
+    /// connection is in progress until then.
+    fn connect_later(self: &Arc<Self>, target: SocketAddr) -> SysResult<()> {
+        {
+            let mut st = lock(&self.st);
+            match st.phase {
+                Phase::Connecting | Phase::Asking => return Err(Errno(le::EALREADY)),
+                Phase::Connected | Phase::Listening => return Err(Errno::EISCONN),
+                Phase::Idle | Phase::Failed => {}
+            }
+            st.phase = Phase::Asking;
+            st.so_error = 0;
+            st.peer_closed = false;
+            st.reset = false;
+            st.reset_reported = false;
+        }
+        // A socket the app closes meanwhile is gone.
+        let me = Arc::downgrade(self);
+        let family = i32::from(self.family);
+        let started = std::thread::Builder::new()
+            .name("lx-inet-ask".into())
+            .spawn(move || {
+                let r = match local::access(local::Ask::Wait) {
+                    Some(local::Access::Allowed) => Ok(None),
+                    Some(local::Access::ThroughHost) if me.strong_count() > 0 => local::gate()
+                        .ok_or(le::ETIMEDOUT)
+                        .and_then(|g| g.connect(family, target))
+                        .map(Some),
+                    _ => Err(le::ETIMEDOUT),
+                };
+                if let Some(i) = me.upgrade() {
+                    i.answered(&target, r);
+                }
+            });
+        if started.is_err() {
+            lock(&self.st).phase = Phase::Idle;
+            return Err(Errno(le::ENOBUFS));
+        }
+        Ok(())
+    }
+
+    /// Goes on with [`Self::connect_later`]: connects (`None`), takes sysd's
+    /// socket, or fails.
+    fn answered(&self, target: &SocketAddr, r: Result<Option<Vec<u8>>, i32>) {
+        let failed = match r {
+            Ok(Some(info)) => self.take_over(&info, &[Phase::Asking]).err(),
+            Ok(None) => {
+                let mut st = lock(&self.st);
+                if st.phase != Phase::Asking {
+                    return;
+                }
+                match self.sock.connect(&win_sockaddr(target)) {
+                    Ok(()) => {
+                        st.phase = Phase::Connected;
+                        None
+                    }
+                    Err(WOULDBLOCK) => {
+                        st.phase = Phase::Connecting;
+                        None
+                    }
+                    Err(e) => Some(errno_of(e)),
+                }
+            }
+            Err(e) => Some(Errno(e)),
+        };
+        if let Some(e) = failed {
+            let mut st = lock(&self.st);
+            if st.phase == Phase::Asking {
+                st.phase = Phase::Failed;
+                st.so_error = e.0;
+            }
+        }
+        self.changed();
+        waitq::notify();
     }
 
     /// Validates and converts an address the caller passed for this
@@ -669,7 +788,10 @@ impl InetSocket {
         }
         let mut st = lock(&i.st);
         i.refresh(&mut st);
-        if matches!(st.phase, Phase::Connected | Phase::Connecting) {
+        if matches!(
+            st.phase,
+            Phase::Connected | Phase::Connecting | Phase::Asking
+        ) {
             return Err(Errno::EINVAL);
         }
         // Linux binds an unbound socket to an ephemeral port; Windows
@@ -702,11 +824,13 @@ impl InetSocket {
                 Some(a) => {
                     i.sock.connect(&win_sockaddr(&a)).map_err(errno_of)?;
                     st.udp_peer = true;
+                    st.udp_to = Some(a);
                 }
                 None => {
                     // An all-zero address dissolves the association.
                     let _ = i.sock.connect(&win_sockaddr(&i.any_addr()));
                     st.udp_peer = false;
+                    st.udp_to = None;
                 }
             }
             drop(st);
@@ -728,7 +852,7 @@ impl InetSocket {
             let mut st = lock(&i.st);
             i.refresh(&mut st);
             match st.phase {
-                Phase::Connecting => return Err(Errno(le::EALREADY)),
+                Phase::Connecting | Phase::Asking => return Err(Errno(le::EALREADY)),
                 Phase::Connected | Phase::Listening => return Err(Errno::EISCONN),
                 Phase::Idle | Phase::Failed => {}
             }
@@ -736,41 +860,25 @@ impl InetSocket {
             loopback_connect(i.family, &target)
         };
         if let Some(r) = brokered {
-            let info = r.map_err(Errno)?;
-            let new = Sock::from_protocol_info(&info).map_err(errno_of)?;
-            let w = watcher().ok_or(Errno(le::ENOBUFS))?;
-            new.event_select(&w.event, fdev::ALL).map_err(errno_of)?;
-            // Options the guest set before connecting.
-            for (level, opt) in [
-                (IPPROTO_TCP, win::TCP_NODELAY),
-                (win::SOL_SOCKET, win::SO_KEEPALIVE),
-            ] {
-                let mut b = [0u8; 4];
-                if i.sock.getsockopt(level, opt, &mut b).is_ok() {
-                    let _ = new.setsockopt(level, opt, &b);
+            return i.take_over(&r.map_err(Errno)?, &[Phase::Idle, Phase::Failed]);
+        }
+        let mut later = false;
+        if !local::open() && local::is_local(&target) {
+            match local::access(local::Ask::Start) {
+                Some(local::Access::Allowed) => {}
+                // Android drops the packets, and the attempt times out.
+                Some(local::Access::Refused) => return Err(Errno::ETIMEDOUT),
+                Some(local::Access::ThroughHost) | None => {
+                    i.connect_later(target)?;
+                    later = true;
                 }
             }
-            let mut st = lock(&i.st);
-            if !matches!(st.phase, Phase::Idle | Phase::Failed) {
-                // Another thread connected it meanwhile.
-                return Err(Errno::EISCONN);
-            }
-            i.sock.adopt(new);
-            st.phase = Phase::Connected;
-            st.so_error = 0;
-            st.peer_closed = false;
-            st.reset = false;
-            st.reset_reported = false;
-            drop(st);
-            i.changed();
-            waitq::notify();
-            return Ok(());
         }
-        {
+        if !later {
             let mut st = lock(&i.st);
             i.refresh(&mut st);
             match st.phase {
-                Phase::Connecting => return Err(Errno(le::EALREADY)),
+                Phase::Connecting | Phase::Asking => return Err(Errno(le::EALREADY)),
                 Phase::Connected | Phase::Listening => return Err(Errno::EISCONN),
                 Phase::Idle | Phase::Failed => {}
             }
@@ -835,6 +943,14 @@ impl InetSocket {
         let timeout = lock(&i.st).rcvtimeo;
         let (s, from) = waitq::wait_until(waitq::deadline_in(timeout), || {
             match i.sock.accept() {
+                // Closed here: the app never sees it.
+                Ok((_, from)) if from_win(&from).is_some_and(|a| local::drops(&a)) => {
+                    if file.status_flags() & O_NONBLOCK != 0 {
+                        Err(Errno::EAGAIN)
+                    } else {
+                        Ok(None)
+                    }
+                }
                 Ok(x) => Ok(Some(x)),
                 // A connection reset before it was accepted is skipped, as
                 // Linux never queues it.
@@ -940,7 +1056,7 @@ impl InetSocket {
                 Some(b) => i.addr_for(b, Use::SendTo)?,
                 None => None,
             };
-            {
+            let peer = {
                 let st = lock(&i.st);
                 if st.shut_wr {
                     return Err(Errno::EPIPE);
@@ -948,6 +1064,17 @@ impl InetSocket {
                 if dest.is_none() && !st.udp_peer {
                     return Err(Errno::EDESTADDRREQ);
                 }
+                dest.or(st.udp_to)
+            };
+            // A datagram does not wait for the user's answer.
+            if !local::open()
+                && peer.is_some_and(|a| local::is_local(&a))
+                && !matches!(
+                    local::access(local::Ask::Start),
+                    Some(local::Access::Allowed | local::Access::ThroughHost)
+                )
+            {
+                return Err(Errno::EPERM);
             }
             let to = dest.map(|a| win_sockaddr(&a));
             return waitq::wait_until(deadline, || {
@@ -974,8 +1101,8 @@ impl InetSocket {
             }
             match st.phase {
                 Phase::Connected => Ok(Some(())),
-                Phase::Connecting if nb => Err(Errno::EAGAIN),
-                Phase::Connecting => Ok(None),
+                Phase::Connecting | Phase::Asking if nb => Err(Errno::EAGAIN),
+                Phase::Connecting | Phase::Asking => Ok(None),
                 Phase::Failed if st.so_error != 0 => Err(Errno(core::mem::take(&mut st.so_error))),
                 _ => Err(Errno::EPIPE),
             }
@@ -1044,7 +1171,18 @@ impl InetSocket {
         if !i.stream() {
             let mut buf = vec![0u8; DGRAM_MAX.max(max.min(DGRAM_MAX))];
             let (n, from) = waitq::wait_until(deadline, || {
-                match i.sock.recvfrom(&mut buf, wflags) {
+                let mut r = i.sock.recvfrom(&mut buf, wflags);
+                // What the local network may not send to the app is taken
+                // off the queue and forgotten.
+                while let Ok((_, from)) = &r
+                    && from_win(from).is_some_and(|a| local::drops(&a))
+                {
+                    if wflags & MSG_PEEK != 0 {
+                        let _ = i.sock.recvfrom(&mut buf, 0);
+                    }
+                    r = i.sock.recvfrom(&mut buf, wflags);
+                }
+                match r {
                     Ok(x) => Ok(Some(x)),
                     // Unbound: nothing can arrive until it is bound.
                     Err(WOULDBLOCK) | Err(WSAEINVAL) => {
@@ -1073,7 +1211,7 @@ impl InetSocket {
             let mut st = lock(&i.st);
             i.refresh(&mut st);
             match st.phase {
-                Phase::Connected | Phase::Connecting => {}
+                Phase::Connected | Phase::Connecting | Phase::Asking => {}
                 Phase::Failed if st.so_error != 0 => {
                     return Err(Errno(core::mem::take(&mut st.so_error)));
                 }
@@ -1094,7 +1232,7 @@ impl InetSocket {
             {
                 let mut st = lock(&i.st);
                 i.refresh(&mut st);
-                if st.phase == Phase::Connecting {
+                if matches!(st.phase, Phase::Connecting | Phase::Asking) {
                     return if nb { Err(Errno::EAGAIN) } else { Ok(None) };
                 }
             }
@@ -1514,29 +1652,16 @@ impl InetSocket {
                     .map_err(errno_of)
             }
             (IPPROTO_IP, IP_ADD_MEMBERSHIP | IP_DROP_MEMBERSHIP) if !i.stream() => {
-                let m = if val.len() >= size_of::<IpMreqn>() {
-                    let n = IpMreqn {
-                        multiaddr: val[..4].try_into().map_err(|_| Errno::EINVAL)?,
-                        address: val[4..8].try_into().map_err(|_| Errno::EINVAL)?,
-                        ifindex: i32::from_ne_bytes(
-                            val[8..12].try_into().map_err(|_| Errno::EINVAL)?,
-                        ),
-                    };
-                    IpMreq {
-                        multiaddr: n.multiaddr,
-                        interface: if n.address == [0; 4] && n.ifindex > 0 {
-                            (n.ifindex as u32).to_be_bytes()
-                        } else {
-                            n.address
-                        },
-                    }
-                } else if val.len() >= size_of::<IpMreq>() {
-                    IpMreq {
-                        multiaddr: val[..4].try_into().map_err(|_| Errno::EINVAL)?,
-                        interface: val[4..8].try_into().map_err(|_| Errno::EINVAL)?,
-                    }
+                // An ip_mreqn or ip_mreq.
+                let four = |at: usize| -> SysResult<[u8; 4]> {
+                    let b = val.get(at..at + 4).ok_or(Errno::EINVAL)?;
+                    b.try_into().map_err(|_| Errno::EINVAL)
+                };
+                let (group, address) = (four(0)?, four(4)?);
+                let index = if val.len() >= size_of::<IpMreqn>() {
+                    i32::from_ne_bytes(four(8)?)
                 } else {
-                    return Err(Errno::EINVAL);
+                    0
                 };
                 let interface = if address == [0; 4] && index > 0 {
                     interface_v4(index as u32)
@@ -1660,7 +1785,7 @@ impl FileOps for InetSocket {
                     0
                 }
             }
-            Phase::Connecting => 0,
+            Phase::Connecting | Phase::Asking => 0,
             Phase::Idle => POLLOUT | POLLWRNORM | POLLHUP,
             Phase::Failed => closed | err,
             Phase::Connected => {

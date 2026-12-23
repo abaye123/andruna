@@ -78,6 +78,34 @@ const WAKE_CLASS: PCWSTR = w!("Andruna.WebView.Wake");
 pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhost:80 ~NOTFOUND, \
      MAP localhost:443 ~NOTFOUND, MAP appassets.androidplatform.net ~NOTFOUND, \
      MAP *.andruna.invalid ~NOTFOUND\" --disable-breakpad";
+
+/// [`BROWSER_ARGUMENTS`], and without `local_network` no address of the
+/// local network either (ADR 0247), as the browser connects by itself: an
+/// address in a URL goes through the same rules. A name that resolves to
+/// such an address is stopped by the browser's own check of pages that
+/// reach into the local network, and by the process's token where Windows
+/// enforces it.
+fn browser_arguments(local_network: bool) -> String {
+    if local_network {
+        return BROWSER_ARGUMENTS.into();
+    }
+    let mut hosts: Vec<String> = ["10", "192.168", "169.254"].map(String::from).into();
+    hosts.extend((16..32).map(|n| format!("172.{n}")));
+    hosts.extend((64..128).map(|n| format!("100.{n}")));
+    for h in &mut hosts {
+        // Four parts: not a name such as `10.example`.
+        h.push_str(&".*".repeat(3 - h.matches('.').count()));
+    }
+    // Only an address has a colon; the names of the local network.
+    hosts.extend(["fe8", "fe9", "fea", "feb", "fc", "fd"].map(|p| format!("{p}*:*")));
+    hosts.push("*.local".into());
+    let rules: String = hosts
+        .iter()
+        .map(|h| format!("MAP {h} ~NOTFOUND, "))
+        .collect();
+    BROWSER_ARGUMENTS.replacen("MAP ", &format!("{rules}MAP "), 1)
+}
+
 /// The hidden view that holds the cookie manager before any WebView exists.
 const COOKIE_VIEW: u32 = u32::MAX;
 
@@ -665,8 +693,9 @@ fn ensure_environment() {
         // SAFETY: setter of the options object made above.
         unsafe { options.set_language(l) };
     }
+    let arguments = browser_arguments(crate::host::local_network());
     // SAFETY: setter of the options object made above.
-    unsafe { options.set_additional_browser_arguments(BROWSER_ARGUMENTS.into()) };
+    unsafe { options.set_additional_browser_arguments(arguments) };
     let folder = hs(&cfg.user_data.display().to_string());
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr, env| {
         match (hr, env) {
@@ -2772,6 +2801,30 @@ mod tests {
     #[test]
     fn the_crash_reporter_is_off() {
         assert!(BROWSER_ARGUMENTS.ends_with(" --disable-breakpad"));
+    }
+
+    #[test]
+    fn the_local_network_does_not_resolve_when_refused() {
+        assert_eq!(browser_arguments(true), BROWSER_ARGUMENTS);
+        let a = browser_arguments(false);
+        for h in [
+            "10.*.*.*",
+            "192.168.*.*",
+            "169.254.*.*",
+            "172.16.*.*",
+            "172.31.*.*",
+            "100.64.*.*",
+            "100.127.*.*",
+            "fe8*:*",
+            "fd*:*",
+            "*.local",
+            "localhost:80",
+        ] {
+            assert!(a.contains(&format!("MAP {h} ~NOTFOUND")), "{h}");
+        }
+        assert!(!a.contains("MAP 172.32") && !a.contains("MAP 100.128"));
+        assert!(a.starts_with("--host-resolver-rules=\"MAP 10."));
+        assert!(a.ends_with("\" --disable-breakpad"));
     }
 
     #[test]

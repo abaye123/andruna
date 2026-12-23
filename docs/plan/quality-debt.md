@@ -2112,3 +2112,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   input endpoint that does so lets a blocking `AudioRecord.read` wait until
   the app stops it. Proper: silence in its place, as Android's audio service
   gives. (crates/andruna-media/src/stream.rs)
+- **A refused home network on a Public network** (ADR 0247) - Windows counts
+  its devices as the internet there, so only the checks in lx, sysd and
+  WebView refuse them; native code that calls Windows directly is not
+  stopped, nor is a page the app opens by a name that resolves to a local
+  address. Proper: a block rule in Windows' firewall for the container's SID
+  and the local ranges, made by an elevated helper with the user's consent.
+  (crates/andruna-lx/src/inet/local.rs, crates/andruna-webview/src/ui.rs)
+- **The home network allowed while the app runs** (ADR 0247) - datagrams and
+  incoming connections on a Private network work only after the app's next
+  start, and so does its WebView. Proper: datagram sockets made by sysd too,
+  or an offer to start the app again. (crates/andruna-lx/src/inet)

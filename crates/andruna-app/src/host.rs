@@ -42,10 +42,11 @@ use std::net::SocketAddr;
 use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Condvar, Mutex, mpsc};
 use std::time::Duration;
 
-use andruna_ipc::host::{self, Attach, Entry, FromHost, ToHost};
+use andruna_ipc::host::{self, Attach, Entry, FromHost, LocalAccess, ToHost};
+use andruna_lx::inet::local::{Access, Ask, Gate};
 
 use crate::framework::{self, Role, SystemRoot};
 use crate::{
@@ -124,9 +125,11 @@ fn connect_through_sysd(family: i32, target: SocketAddr) -> Option<Result<Vec<u8
         &LOCAL_PROXIES.lock().unwrap_or_else(|e| e.into_inner()),
         &target,
     );
-    if !listed {
-        return None;
-    }
+    listed.then(|| ask_sysd_to_connect(family, target))
+}
+
+/// Has sysd make a connection and duplicate it into this process.
+fn ask_sysd_to_connect(family: i32, target: SocketAddr) -> Result<Vec<u8>, i32> {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel();
     PENDING
@@ -143,7 +146,81 @@ fn connect_through_sysd(family: i32, target: SocketAddr) -> Option<Result<Vec<u8
     if let Some(m) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         m.remove(&id);
     }
-    Some(r)
+    r
+}
+
+/// Whether the app may use the local network (ADR 0247), as sysd says.
+struct LocalNetwork {
+    state: Mutex<LocalState>,
+    changed: Condvar,
+    /// Sends the question to sysd.
+    ask: fn(),
+}
+
+#[derive(Default)]
+struct LocalState {
+    answer: Option<Access>,
+    asked: bool,
+}
+
+/// Longer than sysd waits for the user.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(660);
+
+impl LocalNetwork {
+    const fn new(ask: fn()) -> Self {
+        Self {
+            state: Mutex::new(LocalState {
+                answer: None,
+                asked: false,
+            }),
+            changed: Condvar::new(),
+            ask,
+        }
+    }
+
+    fn set(&self, a: LocalAccess) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).answer = Some(match a {
+            LocalAccess::Refused => Access::Refused,
+            LocalAccess::Allowed => Access::Allowed,
+            LocalAccess::ThroughSysd => Access::ThroughHost,
+        });
+        self.changed.notify_all();
+    }
+
+    fn access(&self, ask: Ask, timeout: Duration) -> Option<Access> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.answer.is_some() || ask == Ask::No {
+            return st.answer;
+        }
+        if !st.asked {
+            st.asked = true;
+            (self.ask)();
+        }
+        if ask == Ask::Start {
+            return None;
+        }
+        let (st, _) = self
+            .changed
+            .wait_timeout_while(st, timeout, |s| s.answer.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        // No answer is not a yes.
+        Some(st.answer.unwrap_or(Access::Refused))
+    }
+}
+
+static LOCAL_NETWORK: LocalNetwork = LocalNetwork::new(|| send(&FromHost::LocalNetwork));
+
+/// lx's gate of the local network.
+struct SysdGate;
+
+impl Gate for SysdGate {
+    fn access(&self, ask: Ask) -> Option<Access> {
+        LOCAL_NETWORK.access(ask, ANSWER_TIMEOUT)
+    }
+
+    fn connect(&self, family: i32, target: SocketAddr) -> Result<Vec<u8>, i32> {
+        ask_sysd_to_connect(family, target)
+    }
 }
 
 fn on_connected(id: u32, result: Result<Vec<u8>, i32>) {
@@ -157,10 +234,15 @@ fn on_connected(id: u32, result: Result<Vec<u8>, i32>) {
     }
 }
 
-/// Lets guest code reach the local proxies sysd names (ADR 0148).
-fn enable_local_proxies(a: &Attach) {
+/// Lets guest code reach the local proxies sysd names (ADR 0148), and the
+/// local network as sysd says (ADR 0247).
+fn enable_network(a: &Attach) {
     set_local_proxies(&a.local_proxies);
     andruna_lx::inet::set_loopback_connector(Box::new(connect_through_sysd));
+    if a.local_network {
+        LOCAL_NETWORK.set(LocalAccess::Allowed);
+    }
+    andruna_lx::inet::local::set_gate(Box::new(SysdGate));
 }
 
 fn on_exit(code: i32) {
@@ -584,7 +666,7 @@ fn start(a: &Attach, from_sysd: File) -> Result<std::convert::Infallible, String
     // Binder calling uid that sysd registered.
     andruna_lx::process::set_ids(a.uid, a.uid);
     andruna_lx::properties::define(&properties(&a.properties)?);
-    enable_local_proxies(a);
+    enable_network(a);
     if let Some(b) = a.binder {
         // SAFETY: the host has not started any thread yet (the channel
         // thread starts later), so nothing reads the environment
@@ -643,6 +725,12 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
             host::WEBVIEW_PROFILE
         };
         crate::configure_webview(Path::new(&a.data_dir), profile);
+        andruna_webview::host::set_local_network(|| {
+            matches!(
+                LOCAL_NETWORK.access(Ask::No, Duration::ZERO),
+                Some(Access::Allowed | Access::ThroughHost)
+            )
+        });
         if a.google_sign_in {
             // microG waits without a limit and shows no error of its page:
             // sysd ends a sign-in that does not get on (ADR 0191).
@@ -679,6 +767,7 @@ fn run_attached(p: crate::Plan, mut from_sysd: File) -> Result<std::convert::Inf
                     Ok(Some(ToHost::LocalProxies(v))) => set_local_proxies(&v),
                     Ok(Some(ToHost::Window { read, write })) => open_next_window(read, write),
                     Ok(Some(ToHost::Connected { id, result })) => on_connected(id, result),
+                    Ok(Some(ToHost::LocalNetwork(a))) => LOCAL_NETWORK.set(a),
                     // sysd closed the channel: it ends the process through
                     // the job when it needs to.
                     Ok(None) | Err(_) => break,
@@ -717,6 +806,7 @@ mod tests {
             properties: vec!["servicemanager.ready=true".into()],
             local_proxies: vec![],
             google_sign_in: false,
+            local_network: false,
         }
     }
 
@@ -731,6 +821,30 @@ mod tests {
         ] {
             assert_eq!(is_local_proxy(&list, &t.parse().unwrap()), want, "{t}");
         }
+    }
+
+    /// sysd is asked once, no answer is not a yes, and a change arrives.
+    #[test]
+    fn the_local_network_asks_sysd_once() {
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        static N: LocalNetwork = LocalNetwork::new(|| {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+        });
+        let soon = Duration::from_millis(50);
+        assert_eq!(N.access(Ask::No, soon), None);
+        assert_eq!(ASKED.load(Ordering::SeqCst), 0);
+        assert_eq!(N.access(Ask::Start, soon), None);
+        assert_eq!(N.access(Ask::Wait, soon), Some(Access::Refused));
+        let waiting: Vec<_> = (0..2)
+            .map(|_| std::thread::spawn(|| N.access(Ask::Wait, Duration::from_secs(30))))
+            .collect();
+        N.set(LocalAccess::ThroughSysd);
+        for t in waiting {
+            assert_eq!(t.join().unwrap(), Some(Access::ThroughHost));
+        }
+        assert_eq!(ASKED.load(Ordering::SeqCst), 1);
+        N.set(LocalAccess::Refused);
+        assert_eq!(N.access(Ask::Start, soon), Some(Access::Refused));
     }
 
     #[test]

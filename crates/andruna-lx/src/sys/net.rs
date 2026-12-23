@@ -440,11 +440,23 @@ pub fn wait(event: &OwnedHandle) {
 /// authority), sub-authorities 3 (capability) and 1.
 const INTERNET_CLIENT_SID: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 1, 0, 0, 0];
 
+/// The `privateNetworkClientServer` capability SID, `S-1-15-3-3`.
+const PRIVATE_NETWORK_SID: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 15, 3, 0, 0, 0, 3, 0, 0, 0];
+
 /// What this process's token says about network access: `None` when the
 /// process does not run in an AppContainer, otherwise whether the token
 /// holds the `internetClient` capability. A failure to read the token
 /// counts as an AppContainer without it.
 pub fn app_container_internet() -> Option<bool> {
+    app_container_has(INTERNET_CLIENT_SID)
+}
+
+/// [`app_container_internet`] for the local network's capability.
+pub fn app_container_private_network() -> Option<bool> {
+    app_container_has(PRIVATE_NETWORK_SID)
+}
+
+fn app_container_has(want: [u8; 16]) -> Option<bool> {
     use windows::Win32::Security::{
         EqualSid, GetTokenInformation, PSID, TOKEN_GROUPS, TOKEN_QUERY, TokenCapabilities,
         TokenIsAppContainer,
@@ -507,7 +519,6 @@ pub fn app_container_internet() -> Option<bool> {
         let g = &*(buf.as_ptr() as *const TOKEN_GROUPS);
         std::slice::from_raw_parts(g.Groups.as_ptr(), g.GroupCount as usize)
     };
-    let want = INTERNET_CLIENT_SID;
     let found = groups.iter().any(|g| {
         // SAFETY: both are valid SIDs: one from the token, one constant
         // that lives for the call; EqualSid only reads them.

@@ -184,6 +184,11 @@ pub struct Supervisor {
     ca_stores: Mutex<Option<crate::cacerts::StoreSet>>,
     /// Whether proxy changes are passed on (ADR 0148).
     proxy_wired: AtomicBool,
+    /// Per package, one question about the local network at a time, and the
+    /// last process whose question was closed without an answer.
+    local_turns: Mutex<HashMap<String, Arc<Mutex<Option<u32>>>>>,
+    /// Keeps what processes are told about the local network in order.
+    local_told: Mutex<()>,
     /// Whether changes of the user's languages are passed on (ADR 0139).
     locales_wired: AtomicBool,
     /// The PC's network, followed from the first system server start on
@@ -421,6 +426,8 @@ impl Supervisor {
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
             proxy_wired: AtomicBool::new(false),
+            local_turns: Mutex::new(HashMap::new()),
+            local_told: Mutex::new(()),
             locales_wired: AtomicBool::new(false),
             network: std::sync::OnceLock::new(),
             network_source: Mutex::new(None),
@@ -2178,7 +2185,7 @@ impl Supervisor {
     /// their notifications through the system server's presenter.
     pub fn downloads(self: &Arc<Self>) -> &Arc<crate::downloads::Downloads> {
         self.downloads.get_or_init(|| {
-            let me = Arc::downgrade(self);
+            let (me, lan) = (Arc::downgrade(self), Arc::downgrade(self));
             crate::downloads::Downloads::new(
                 self.shared_storage(),
                 self.layout.root.join("system").join("downloads"),
@@ -2186,6 +2193,9 @@ impl Supervisor {
                     if let Some(server) = me.upgrade().and_then(|s| s.system_server()) {
                         server.notification(change);
                     }
+                }),
+                Box::new(move |package| {
+                    lan.upgrade().is_some_and(|s| s.use_local_network(package))
                 }),
             )
         })
@@ -2303,6 +2313,12 @@ impl Supervisor {
                         .join("nsd-registrations.txt"),
                 )
                 .with_shared_storage(self.shared_storage())
+                .with_local_network({
+                    let me = Arc::downgrade(self);
+                    Box::new(move |package| {
+                        me.upgrade().is_some_and(|s| s.holds_local_network(package))
+                    })
+                })
                 .with_permissions(Box::new(move |package, asked| {
                     me.upgrade()
                         .map(|s| s.request_permissions(package, asked))
@@ -2565,6 +2581,14 @@ impl Supervisor {
     /// what needs asking, stores the answers and tells the system server
     /// the package's new permissions.
     pub fn request_permissions(&self, package: &str, asked: &[String]) -> Vec<bool> {
+        // Not while a connection of the app asks the same.
+        let turn = asked
+            .iter()
+            .any(|p| p == andruna_pkg::permissions::LOCAL_NETWORK)
+            .then(|| self.local_turn(package));
+        let _turn = turn
+            .as_ref()
+            .map(|t| t.lock().unwrap_or_else(|e| e.into_inner()));
         let note = |package: &str, group: &str| self.windows_note(package, group);
         let r = crate::permissions::request(
             &*self.store,
@@ -2646,8 +2670,82 @@ impl Supervisor {
         u.allowed
     }
 
-    /// Tells the running system server `package`'s current permissions.
+    fn local_turn(&self, package: &str) -> Arc<Mutex<Option<u32>>> {
+        self.local_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(package.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Whether `package` may use the local network now (ADR 0247); no
+    /// question.
+    pub fn holds_local_network(&self, package: &str) -> bool {
+        let none = Duration::ZERO;
+        crate::permissions::local_network(&*self.store, &self.dialogs, package, false, none).allowed
+    }
+
+    /// The first use of the local network by the process `h`: tells it the
+    /// answer.
+    fn ask_local_network(&self, h: &HostProcess) {
+        self.local_network_for(&h.package, h.pid);
+        self.tell_local_network(h, true);
+    }
+
+    /// A use of the local network that sysd makes for `package` (a
+    /// download): whether it may, after the question when that is due.
+    pub fn use_local_network(&self, package: &str) -> bool {
+        self.local_network_for(package, self.host(package).map_or(0, |h| h.pid))
+    }
+
+    /// Asks the user when that is due, once per process when the question
+    /// is closed without an answer.
+    fn local_network_for(&self, package: &str, pid: u32) -> bool {
+        let turn = self.local_turn(package);
+        let mut closed_for = turn.lock().unwrap_or_else(|e| e.into_inner());
+        let u = crate::permissions::local_network(
+            &*self.store,
+            &self.dialogs,
+            package,
+            *closed_for != Some(pid),
+            crate::permissions::DIALOG_TIMEOUT,
+        );
+        if u.unanswered {
+            *closed_for = Some(pid);
+        }
+        info!(
+            "local_network_used",
+            package = package,
+            pid = pid,
+            allowed = u.allowed
+        );
+        if u.changed {
+            self.announce_package(package);
+        }
+        u.allowed
+    }
+
+    /// Tells the process `h` what it may do on the local network now; a
+    /// refusal only as an `answer`, since the user may still be asked.
+    fn tell_local_network(&self, h: &HostProcess, answer: bool) {
+        use andruna_ipc::host::LocalAccess;
+        let _order = self.local_told.lock().unwrap_or_else(|e| e.into_inner());
+        let a = match (self.holds_local_network(&h.package), h.private_network()) {
+            (true, true) => LocalAccess::Allowed,
+            (true, false) => LocalAccess::ThroughSysd,
+            (false, _) if answer => LocalAccess::Refused,
+            (false, _) => return,
+        };
+        h.send_local_network(a);
+    }
+
+    /// Tells the running system server `package`'s current permissions, and
+    /// the app's process about the local network.
     fn announce_package(&self, package: &str) {
+        if let Some(h) = self.host(package) {
+            self.tell_local_network(&h, false);
+        }
         let Some(server) = self.system_server() else {
             return;
         };
@@ -3524,8 +3622,25 @@ impl Supervisor {
                 self.dialogs.clone(),
             )) as Arc<dyn andruna_media::camera_remote::ImageSource>
         });
+        let local_network = {
+            let (asks, holds) = (Arc::downgrade(self), Arc::downgrade(self));
+            let name = pkg.name.clone();
+            crate::apps::LocalNetworkHooks {
+                ask: Arc::new(move |h| {
+                    if let Some(s) = asks.upgrade() {
+                        s.ask_local_network(h);
+                    }
+                }),
+                held: Arc::new(move || {
+                    holds
+                        .upgrade()
+                        .is_some_and(|s| s.holds_local_network(&name))
+                }),
+            }
+        };
         let ctx = StartContext {
             layout: &layout,
+            local_network: Some(local_network),
             config: &self.config,
             job: self.job.handle(),
             boot_image: boot.as_deref(),

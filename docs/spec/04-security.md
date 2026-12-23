@@ -63,7 +63,8 @@ user or as administrator.
 
 | Android permission | AppContainer capability / mechanism |
 | --- | --- |
-| `INTERNET` | `internetClient` and `privateNetworkClientServer` (internet and local network; see [Network access](#network-access)) |
+| `INTERNET` | `internetClient`; see [Network access](#network-access) |
+| `ACCESS_LOCAL_NETWORK` with `INTERNET` | `privateNetworkClientServer`, and lx checks every local address ([ADR 0247](../decisions/0247-the-home-network-is-asked-for.md)) |
 | `CAMERA` | Brokered by sysd: the app never opens the camera device itself |
 | `RECORD_AUDIO` | Brokered by sysd: sysd captures the default microphone after the permission check and passes the frames; never loopback (see [Audio capture](#audio-capture)) |
 | `ACCESS_*_LOCATION` | Brokered by sysd; runtime permissions (ADR 0134), needed for Bluetooth scanning before API 31 |
@@ -150,10 +151,8 @@ through lx's system call dispatch, the path guest code takes);
 [ADR 0100](../decisions/0100-network-access-follows-the-internet-permission.md),
 [ADR 0101](../decisions/0101-loopback-stays-within-the-package.md).
 
-- **`INTERNET`** gives `internetClient` and `privateNetworkClientServer`.
-  Android's separate local network permission is behind an aconfig flag
-  that is disabled in Andruna's build, so on Android `INTERNET` alone
-  reaches the local network; `ACCESS_LOCAL_NETWORK` alone gives nothing.
+- **`INTERNET`** gives `internetClient`. `ACCESS_LOCAL_NETWORK` alone gives
+  nothing.
   Name resolution (lx's resolver, ADR 0065), TCP, UDP and TLS work.
 - **Without `INTERNET`** lx gives Android's answers from the token: an
   internet socket fails with `EACCES` at creation, and so does a
@@ -161,10 +160,15 @@ through lx's system call dispatch, the path guest code takes);
   `localhost`, and Java reports `UnknownHostException` for other names.
   Windows alone would drop UDP silently, so a receive would wait for its
   timeout.
-- **The local network** is what Windows counts as private: the subnets of
-  networks the user marked Private (or Domain). On a Public network the
-  devices around the PC count as the internet: an app connects to them,
-  but they cannot connect to an app's servers.
+- **The local network** needs the user's permission, by Android 17's rules
+  ([ADR 0247](../decisions/0247-the-home-network-is-asked-for.md)). A
+  refusal has two layers. Windows blocks a token without
+  `privateNetworkClientServer` on the networks the user marked Private (or
+  Domain). lx, NSD, downloads and WebView refuse local addresses on every
+  network. On a network marked Public only the second layer stands, and it
+  runs in the app's process: native code that calls Windows directly gets
+  past it there. Devices of a Public network cannot connect to an app's
+  servers.
 - **Loopback** works within a package: a process reaches its own
   listening sockets and those of the package's other processes on
   `127.0.0.1`, `::1` and the wildcard addresses. Loopback to or from

@@ -1460,7 +1460,9 @@ impl Store {
             installer: None,
             rings: Some(crate::permissions::rings(m)),
             rules: crate::permissions::RULES,
+            local_network_implied: false,
         };
+        crate::permissions::imply_local_network(&mut rec);
         if let Some(o) = &old {
             rec.runtime = crate::permissions::after_update(o, &rec);
         }

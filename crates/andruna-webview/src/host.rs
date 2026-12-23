@@ -53,6 +53,18 @@ pub struct Config {
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 
+static LOCAL_NETWORK: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Says whether the app may use the local network (ADR 0247), asked when the
+/// first WebView starts the browser. Never called: it may.
+pub fn set_local_network(allowed: fn() -> bool) {
+    let _ = LOCAL_NETWORK.set(allowed);
+}
+
+pub(crate) fn local_network() -> bool {
+    LOCAL_NETWORK.get().is_none_or(|f| f())
+}
+
 /// Where host windows go now, with the number of the change.
 static PARENT: Mutex<(Parent, u64)> = Mutex::new((Parent::None, 0));
 /// The last change the UI thread carried out.

@@ -27,8 +27,12 @@ Android apps declare the permissions they want. Andruna shows them in the
 install dialog and on the app's page.
 
 - **Internet.** An app that declares the Internet permission may use the
-  internet and your local network, as on a phone. An app without it has
-  no network access at all. Details: [Privacy](privacy.md#what-network-access-apps-get).
+  internet. An app without it has no network access at all. Details:
+  [Privacy](privacy.md#what-network-access-apps-get).
+- **Home network.** Printers, TVs, speakers and other computers near you.
+  Apps made for Android 17 or later ask you the first time; older apps may
+  use it, as on a phone. The app's page has a switch for both. When you turn
+  it off, a running app is closed.
 - **Microphone.** Andruna asks you in a dialog the first time an app
   wants it, and Windows' own privacy settings for Andruna apply as well:
   both must allow it. Andruna's service opens the microphone for the app;
@@ -98,7 +102,8 @@ package", "Honest limits, stated to users" (the first preview ships with
 isolation on); crates/andruna-sysd/src/appcontainer/mod.rs (data directory
 DACL, APK directory read-only, andrunaRuntime capability, "nothing falls back
 to running outside the container", capabilities_for: INTERNET to
-internetClient and privateNetworkClientServer, ADR 0100);
+internetClient, with ACCESS_LOCAL_NETWORK also privateNetworkClientServer,
+ADR 0100, 0247);
 docs/plan/phase2/app-lifecycle.md (token SID checked); docs/plan/phase4/e2e.md
 step 5; spike S7 docs/plan/spike-results/S7.md. File dialog:
 docs/plan/phase4/clipboard-and-files.md. Permission dialog: ui/README.md

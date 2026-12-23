@@ -1038,6 +1038,9 @@
   <data name="Perm_BLUETOOTH_CONNECT" xml:space="preserve">
     <value>התחברות למכשירי &#x2066;Bluetooth&#x2069;</value>
   </data>
+  <data name="Perm_ACCESS_LOCAL_NETWORK" xml:space="preserve">
+    <value>התחברות למכשירים ברשת הביתית</value>
+  </data>
   <data name="Perm_READ_PHONE_STATE" xml:space="preserve">
     <value>קריאת מצב הטלפון וזהותו</value>
   </data>
@@ -1370,6 +1373,12 @@
   </data>
   <data name="PermissionAskNearbyDevices" xml:space="preserve">
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; למצוא מכשירים קרובים, להתחבר אליהם ולאתר אותם?</value>
+  </data>
+  <data name="PermissionAskLocalNetwork" xml:space="preserve">
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להתחבר למכשירים ברשת הביתית שלך?</value>
+  </data>
+  <data name="PermissionLocalNetworkDetail" xml:space="preserve">
+    <value>מדפסות, טלוויזיות, רמקולים, נתבים ומחשבים אחרים בסביבה. אם האפליקציה לא מוצאת מכשיר מיד אחרי האישור, סגרו אותה ופתחו אותה שוב.</value>
   </data>
   <data name="PermissionAskNotifications" xml:space="preserve">
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לשלוח לך התראות?</value>

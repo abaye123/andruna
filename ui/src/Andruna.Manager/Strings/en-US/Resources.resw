@@ -1038,6 +1038,9 @@
   <data name="Perm_BLUETOOTH_CONNECT" xml:space="preserve">
     <value>Connect to Bluetooth devices</value>
   </data>
+  <data name="Perm_ACCESS_LOCAL_NETWORK" xml:space="preserve">
+    <value>Connect to devices on the home network</value>
+  </data>
   <data name="Perm_READ_PHONE_STATE" xml:space="preserve">
     <value>Read phone status and identity</value>
   </data>
@@ -1370,6 +1373,12 @@
   </data>
   <data name="PermissionAskNearbyDevices" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to find, connect to and locate nearby devices?</value>
+  </data>
+  <data name="PermissionAskLocalNetwork" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to connect to devices on your home network?</value>
+  </data>
+  <data name="PermissionLocalNetworkDetail" xml:space="preserve">
+    <value>Printers, TVs, speakers, routers and other computers near you. If the app does not find a device right after you allow it, close the app and open it again.</value>
   </data>
   <data name="PermissionAskNotifications" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to send you notifications?</value>

@@ -32,8 +32,8 @@ or an mDNS stack of our own on a socket in sysd.
   (API 34). Types are reported as Android has them (`_x._tcp.` when found,
   `._x._tcp` when resolved), with the active network and the interface.
   At most 10 requests per connection (`FAILURE_MAX_LIMIT`).
-- **Permissions as Android's.** `connect` needs `INTERNET`; local network
-  access follows it (ADR 0100). NSD needs neither `NEARBY_WIFI_DEVICES`
+- **Permissions as Android's.** `connect` needs `INTERNET`; looking for and
+  announcing services needs the local network (ADR 0247). NSD needs neither `NEARBY_WIFI_DEVICES`
   nor location on Android, so not here either.
 - **Registrations end with the app.** Its connection's death, the system
   server's exit or sysd's broker channel closing withdraws them. Windows

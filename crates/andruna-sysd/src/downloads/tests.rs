@@ -232,6 +232,7 @@ fn fixture(name: &str) -> Fixture {
         Box::new(move |c| {
             let _ = lock(&ntx).send(c);
         }),
+        Box::new(|_| false),
     );
     let (tx, events) = channel();
     let tx = Mutex::new(tx);
@@ -1227,5 +1228,29 @@ fn a_download_removed_as_it_ends_leaves_no_file() {
         }
         assert!(files(&f).is_empty(), "after {id}: {:?}", files(&f));
         assert!(f.events.try_iter().next().is_none(), "{id} told more");
+    }
+}
+
+/// The fixture's app may not use the local network (ADR 0247).
+#[test]
+fn a_device_of_the_home_network_is_refused_also_behind_a_redirect() {
+    let f = fixture("local");
+    let port = serve(|_, _| Answer::Redirect("http://10.255.255.1/x".into()));
+    let urls = [
+        "http://10.255.255.1/x".to_string(),
+        "http://[::ffff:10.255.255.1]/x".to_string(),
+        format!("http://127.0.0.1:{port}/away"),
+    ];
+    for (i, url) in urls.into_iter().enumerate() {
+        let id = 60 + i as u64;
+        let t = std::time::Instant::now();
+        let r = request(id, url.clone(), DownloadArea::Cache, "");
+        assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+        let last = until_end(&f, id).pop().unwrap();
+        // As a connection that failed, and none was tried: nobody answers
+        // at that address, so trying takes longer.
+        assert_eq!(last.status, status::WAITING_TO_RETRY, "{url}");
+        assert!(last.path.is_empty(), "{url}");
+        assert!(t.elapsed() < Duration::from_secs(10), "{url}");
     }
 }
