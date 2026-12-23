@@ -59,9 +59,11 @@ macro_rules! gfn {
 
 pub mod analysis;
 pub mod camera;
+pub mod camera_focus;
 pub mod camera_host;
 pub mod camera_image;
 pub mod camera_remote;
+pub mod capture_guard;
 pub mod codec;
 pub mod codecs;
 pub mod decode;

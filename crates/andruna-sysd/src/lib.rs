@@ -22,6 +22,7 @@
 //!   `--host` mode of sysd itself ([`host`]) is the earlier placeholder
 //!   and is no longer started.
 
+pub mod accounts;
 pub mod activity;
 pub mod alarms;
 pub mod app_installs;
@@ -85,6 +86,7 @@ pub mod proxy;
 pub mod regwatch;
 pub mod running;
 pub mod runtime;
+pub mod secret_file;
 pub mod serial;
 pub mod server;
 pub mod share;
@@ -708,7 +710,7 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
     });
     // A bundle's modules that require a feature go in when the PC has it
     // (ADR 0149): the measured hardware (ADR 0138) and WebView.
-    cfg.features = features::names(&features::detect())
+    cfg.features = features::names(&features::detect(Some(&layout.root.join("system"))))
         .into_iter()
         .chain(["android.software.webview"])
         .map(str::to_string)
@@ -1008,6 +1010,8 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
                     // app no longer holds.
                     sup.announce_changed_grants();
                 }
+                // For an uninstall that was cut off.
+                sup.accounts().forget_uninstalled();
                 app_links.reconcile();
                 site_links.sync();
             });
@@ -1190,6 +1194,16 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     if let Err(e) = memory::watch(&supervisor) {
         warn!("memory_not_watched", error = e);
     }
+
+    // An app's own code may open the microphone past sysd: it is ended
+    // (ADR 0254).
+    let guarded = Arc::downgrade(&supervisor);
+    let _capture_guard = andruna_media::capture_guard::watch(move |pid| {
+        if let Some(s) = guarded.upgrade() {
+            s.sound_input_opened(pid);
+        }
+    })
+    .inspect_err(|e| warn!("sound_inputs_not_watched", error = e));
 
     let idle = activity.clone();
     std::thread::Builder::new()

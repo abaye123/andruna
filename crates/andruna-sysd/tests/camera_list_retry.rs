@@ -42,6 +42,7 @@ impl Opener for FailsOnce {
                 max_fps: 30,
                 min_fps: 30,
             }],
+            autofocus: false,
         }])
     }
 
@@ -64,7 +65,7 @@ fn list() -> Vec<CameraInfo> {
             facing: 0,
             device: 0,
             modes: 0,
-            reserved: 0,
+            autofocus: 0,
             name: [0; 128],
         };
         16

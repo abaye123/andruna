@@ -31,7 +31,8 @@ BufferQueue; neither was registered.
   fixed range and the camera's whole range. Lens facing from the panel
   (ADR 0151), orientation 0. Auto exposure and white balance run in
   Windows and cannot be changed (AE ON, AWB AUTO, no compensation or
-  locks); fixed focus (AF OFF, minimum focus distance 0); no flash, zoom,
+  locks); fixed focus (AF OFF, minimum focus distance 0; ADR 0253: autofocus where
+  the camera has it); no flash, zoom,
   face detection, manual sensor, RAW, reprocessing or ZSL; the optics are a
   typical webcam's, as the legacy API reports them. The timestamp source is
   UNKNOWN (frames carry CLOCK_MONOTONIC time). The available request,

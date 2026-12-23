@@ -343,7 +343,13 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ["org/andruna/server/NetworkCallbacks.java",
                 "org/andruna/server/NetworkState.java"], None),
               ("org.andruna.server.AccountWireTest", ["org/andruna/server/AccountWire.java"],
-               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-account.txt")]
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-account.txt"),
+              ("org.andruna.server.CustomTokensTest",
+               ["org/andruna/server/AccountWire.java", "org/andruna/server/CustomTokens.java"],
+               None),
+              ("org.andruna.server.SyncEngineTest",
+               ["org/andruna/server/AccountWire.java", "org/andruna/server/JobStore.java",
+                "org/andruna/server/SyncEngine.java", *STATE], None)]
 
 
 def host_tests(out):

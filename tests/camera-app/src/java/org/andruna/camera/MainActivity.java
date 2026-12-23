@@ -8,7 +8,12 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.ImageFormat;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
+import android.graphics.YuvImage;
 import android.hardware.Camera;
 import android.hardware.camera2.CameraManager;
 import android.media.ExifInterface;
@@ -300,6 +305,7 @@ public class MainActivity extends Activity {
             // range expanded), to compare with what the view shows.
             int[] grid = new int[GW * GH];
             int w = size.width, h = size.height;
+            String[] yuv = {null};
             c.setPreviewCallbackWithBuffer((data, cam) -> {
                 // The mean luma of the frame (NV21: the Y plane first).
                 long sum = 0;
@@ -309,6 +315,25 @@ public class MainActivity extends Activity {
                         sum += data[y * w + x] & 0xff;
                         n++;
                     }
+                }
+                // The frame as a JPEG picture, as code scanners make one.
+                if (yuv[0] == null) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    boolean ok = new YuvImage(data, ImageFormat.NV21, w, h, null)
+                            .compressToJpeg(new Rect(0, 0, w, h), 90, out);
+                    Bitmap b = BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size());
+                    int diff = 0;
+                    for (int gy = 0; b != null && gy < GH; gy++) {
+                        for (int gx = 0; gx < GW; gx++) {
+                            int x = (2 * gx + 1) * w / (2 * GW), y = (2 * gy + 1) * h / (2 * GH);
+                            int px = b.getPixel(x, y);
+                            int l = (Color.red(px) * 299 + Color.green(px) * 587
+                                    + Color.blue(px) * 114) / 1000;
+                            diff = Math.max(diff, Math.abs(l - (data[y * w + x] & 0xff)));
+                        }
+                    }
+                    yuv[0] = ok + "," + (b == null ? "none"
+                            : b.getWidth() + "x" + b.getHeight()) + "," + diff;
                 }
                 synchronized (times) {
                     times.add(SystemClock.elapsedRealtimeNanos());
@@ -342,6 +367,17 @@ public class MainActivity extends Activity {
             }
             c.startPreview();
             boolean all = frames.await(60, TimeUnit.SECONDS);
+            // One callback, once the lens stands still.
+            CountDownLatch focused = new CountDownLatch(1);
+            boolean[] sharp = new boolean[1];
+            long asked = SystemClock.elapsedRealtime();
+            c.autoFocus((success, cam) -> {
+                sharp[0] = success;
+                focused.countDown();
+            });
+            String focus = " modes=" + String.join(",", p.getSupportedFocusModes())
+                    + " focused=" + (focused.await(20, TimeUnit.SECONDS) ? sharp[0] : "never")
+                    + " focus_ms=" + (SystemClock.elapsedRealtime() - asked);
             String shown = "";
             if (onScreen) {
                 // Let the view draw the newest frame, then read it back.
@@ -400,7 +436,7 @@ public class MainActivity extends Activity {
             }
             String r = "frames=" + times.size() + " all=" + all + " increasing=" + increasing
                     + " size=" + size.width + "x" + size.height + " format="
-                    + p.getPreviewFormat() + " focus=" + p.getFocusMode() + " luma=" + luma[0]
+                    + p.getPreviewFormat() + " focus=" + p.getFocusMode() + focus + " yuv=" + yuv[0] + " luma=" + luma[0]
                     + " holder=" + holder + shown;
             if (picture) {
                 Camera.Parameters turned = c.getParameters();

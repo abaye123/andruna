@@ -224,6 +224,11 @@ access and the channel to sysd in
 
 - Google account master tokens and other credentials live only in sysd,
   encrypted with DPAPI. Apps receive scoped tokens through `AccountManager`.
+- **Accounts of apps** ([ADR 0245](../decisions/0245-accounts-of-apps.md))
+  are kept the same way in a file of their own. The app that owns the type
+  and apps signed with the same certificate manage them; another app sees
+  one, or gets a token of it, only when the authenticator or the user
+  allowed it.
 - **Saved passwords** ([ADR 0208](../decisions/0208-saved-passwords.md)) are
   in one file of sysd, encrypted with DPAPI, each bound to a package and
   its signing certificates. The app gets one after the user's choice in a

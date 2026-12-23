@@ -21,6 +21,11 @@
 //!   camera "Andruna image" is a back camera: `android.hardware.camera`
 //!   and `.any` even without a PC camera.
 //!
+//!   `.autofocus` when one of them focuses by itself (ADR 0253). To know
+//!   that takes opening the device, up to half a second: it is measured
+//!   once per device, in the background, and kept in
+//!   `system\camera-autofocus.txt` (`yes|no <device path>` lines).
+//!
 //! - Sensors (ADR 0167), each only when Windows reports it:
 //!   `android.hardware.sensor.accelerometer`, `.gyroscope`, `.compass`
 //!   (a magnetometer), `.light`, `.stepcounter` and `.hinge_angle`.
@@ -30,6 +35,11 @@
 //!
 //! Not declared, though the PC may have the hardware: a gamepad
 //! (controllers do not reach apps yet).
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use andruna_media::camera::Device;
 
 /// What sysd measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,20 +51,28 @@ pub struct Hardware {
     pub camera_back: bool,
     pub camera_front: bool,
     pub camera_external: bool,
+    pub camera_autofocus: bool,
     /// A contactless card reader (ADR 0230).
     pub nfc: bool,
     /// The Android sensor types present, bit `1 << type` each.
     pub sensor_types: u64,
 }
 
-/// This PC's hardware.
-pub fn detect() -> Hardware {
-    detect_with(false, &*andruna_nfc::system_readers())
+/// This PC's hardware; `system`: sysd's data folder, without which no
+/// camera is known to focus.
+pub fn detect(system: Option<&Path>) -> Hardware {
+    detect_with(system, false, &*andruna_nfc::system_readers())
 }
 
 /// This PC's hardware; `image_camera`: the camera "Andruna image" is
 /// offered (ADR 0175); `nfc`: the PC/SC readers.
-pub fn detect_with(image_camera: bool, nfc: &dyn andruna_nfc::pcsc::Readers) -> Hardware {
+pub fn detect_with(
+    system: Option<&Path>,
+    image_camera: bool,
+    nfc: &dyn andruna_nfc::pcsc::Readers,
+) -> Hardware {
+    let present = andruna_media::camera::present();
+    let panels: Vec<_> = present.iter().map(|d| d.panel).collect();
     Hardware {
         touch_points: touch_points(),
         microphone: andruna_media::devices::default_device(true).is_some(),
@@ -63,8 +81,50 @@ pub fn detect_with(image_camera: bool, nfc: &dyn andruna_nfc::pcsc::Readers) -> 
         sensor_types: andruna_sensors::host::present()
             .iter()
             .fold(0, |m, p| m | 1u64 << p.info.kind),
-        ..cameras(&andruna_media::camera::panels(), image_camera)
+        camera_autofocus: system.is_some_and(|s| {
+            autofocus(
+                &s.join("camera-autofocus.txt"),
+                &present,
+                andruna_media::camera::devices,
+            )
+        }),
+        ..cameras(&panels, image_camera)
     }
+}
+
+/// Whether one of the `present` cameras focuses by itself, as `file` says.
+/// When it does not know one of them, `measure` runs on a thread of its own
+/// and the next caller gets its answer.
+fn autofocus(
+    file: &Path,
+    present: &[Device],
+    measure: impl FnOnce() -> Vec<Device> + Send + 'static,
+) -> bool {
+    let known: HashMap<String, bool> = std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(focuses, link)| (link.to_string(), focuses == "yes"))
+        .collect();
+    if present.iter().any(|d| !known.contains_key(&d.link)) {
+        let (file, mut known) = (file.to_path_buf(), known.clone());
+        let _ = std::thread::Builder::new()
+            .name("camera-autofocus".into())
+            .spawn(move || {
+                // A device without modes did not open: not measured.
+                let measured = measure().into_iter().filter(|d| !d.modes.is_empty());
+                known.extend(measured.map(|d| (d.link, d.autofocus)));
+                let mut lines: Vec<String> = known
+                    .iter()
+                    .map(|(link, f)| format!("{} {link}\n", if *f { "yes" } else { "no" }))
+                    .collect();
+                lines.sort();
+                if let Err(e) = std::fs::write(&file, lines.concat()) {
+                    crate::warn!("camera_autofocus_not_kept", error = e);
+                }
+            });
+    }
+    present.iter().any(|d| known.get(&d.link) == Some(&true))
 }
 
 /// The camera part of [`Hardware`] for these devices, and the image
@@ -129,6 +189,9 @@ pub fn names(h: &Hardware) -> Vec<&'static str> {
     }
     if h.camera_front {
         v.push("android.hardware.camera.front");
+    }
+    if h.camera_autofocus {
+        v.push("android.hardware.camera.autofocus");
     }
     if h.camera_external {
         v.push("android.hardware.camera.external");
@@ -236,6 +299,61 @@ mod tests {
         assert!(desktop.contains(&"android.hardware.camera"));
         assert!(!desktop.contains(&"android.hardware.camera.external"));
         assert!(!names(&cameras(&[], false)).contains(&"android.hardware.camera.any"));
+    }
+
+    #[test]
+    fn a_camera_is_measured_once_for_autofocus() {
+        use andruna_media::camera::{Mode, Panel};
+        let dir = std::env::temp_dir().join(format!("andruna-autofocus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("camera-autofocus.txt");
+        fn device(link: &str, opens: bool, autofocus: bool) -> Device {
+            Device {
+                name: String::new(),
+                link: link.into(),
+                panel: Panel::External,
+                modes: vec![
+                    Mode {
+                        width: 640,
+                        height: 480,
+                        max_fps: 30,
+                        min_fps: 30
+                    };
+                    usize::from(opens)
+                ],
+                autofocus,
+            }
+        }
+        let wait_for = |text: &str| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while std::fs::read_to_string(&file).unwrap_or_default() != text {
+                assert!(std::time::Instant::now() < end, "never {text:?}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        // Without a camera nothing is measured.
+        assert!(!autofocus(&file, &[], || unreachable!()));
+        let one = [device(r"\\?\usb#a b", false, false)];
+        // Not known yet, and one that does not open stays so.
+        assert!(!autofocus(&file, &one, || {
+            vec![
+                device(r"\\?\usb#a b", true, true),
+                device("c", false, false),
+            ]
+        }));
+        wait_for("yes \\\\?\\usb#a b\n");
+        assert!(autofocus(&file, &one, || panic!("measured again")));
+        // A second one is measured; one that is not there does not count.
+        let two = [device("c", false, false)];
+        assert!(!autofocus(&file, &two, || vec![device("c", true, false)]));
+        wait_for("no c\nyes \\\\?\\usb#a b\n");
+        assert!(!autofocus(&file, &two, || panic!("measured again")));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let h = Hardware {
+            camera_autofocus: true,
+            ..cameras(&[Panel::External], false)
+        };
+        assert!(names(&h).contains(&"android.hardware.camera.autofocus"));
     }
 
     #[test]

@@ -643,16 +643,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **Capture not guarded by the container** - capture is brokered by sysd
-  after the RECORD_AUDIO check (ADR 0134), but an app's own native code
-  can still call WASAPI in its process: neither an AppContainer nor LPAC
-  stops loopback or the microphone (measured, ADR 0114). A package
-  identity does stop the microphone (measured 2026-12-23, ADR 0114);
-  whether it stops loopback is not measured. Windows registers a package
-  only with a signature it trusts, or in developer mode. Proper: a package
-  identity per app (ADR 0114, option 2), which needs a certificate that
-  Windows trusts or an installer that adds ours with administrator rights:
-  the maintainer's decision. (ADR 0114, ADR 0134)
+- **Capture not refused by Windows** - capture is brokered by sysd after
+  the RECORD_AUDIO check (ADR 0134). An app's own native code can still call
+  WASAPI in its process; sysd ends an app that opens an input that way
+  (ADR 0254), after a moment and not before. Loopback, and a program such
+  code would start, are not noticed. Proper: a package identity per app
+  (ADR 0114, option 2), with which Windows refuses the microphone (measured
+  2026-12-23; loopback was not). It needs a certificate that Windows trusts
+  or an installer with administrator rights: the maintainer decides when
+  real apps show the need. (crates/andruna-media/src/capture_guard.rs)
 - **Microphone setting read from the consent store** - sysd reads
   Windows' microphone privacy switches from the capability access
   manager's registry values (ADR 0176), a layout Windows does not
@@ -718,6 +717,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   limits the rate, and set it up as DirectShow's path does.
   (`aosp/guest/jni/camera_legacy.cpp`, `aosp/guest/jni/camera_common.cpp`,
   `crates/andruna-media/src/camera.rs`)
+- **Autofocus without areas or a distance** - (ADR 0253) an app cannot
+  choose where to focus or set the lens by hand, and a lens that stands
+  still counts as focused, sharp or not. A camera's autofocus feature is
+  known from the second start of the system server on. No real camera with
+  a focus motor was tried. Proper: Windows' extended camera controls
+  (`KSPROPERTY_CAMERACONTROL_EXTENDED_FOCUSMODE`, regions of interest),
+  which also report the focus state, and a test on such a camera.
+  (`crates/andruna-media/src/camera_focus.rs`, `camera.rs`,
+  `crates/andruna-sysd/src/features.rs`)
 - **An image in place of a camera: shortcuts** - (ADR 0175) sysd keeps the
   answer to "Use the camera / Choose an image" while a stream of that
   camera is open and for 5 s after the last one closed, because the
@@ -1460,13 +1468,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `avatar_png`; the account store keeps no picture yet. Proper: microG
   hands the picture it fetched to sysd with the account (user data), and
   sysd answers it. (gms/account-store, ADR 0181)
-- **Account manager without authenticator sessions** - the system
-  server's `account` service answers `getAuthToken` only with a token
-  microG already issued for the calling app, and grants no account
-  visibility to apps other than microG (they see no account). Proper: bind
-  microG's authenticator service for new tokens, `addAccount` and
-  `confirmCredentials`, and keep per-package visibility in sysd's account
-  store. (gms/account-manager, ADR 0181)
+- **Google tokens without microG's session** (ADR 0181, 0245) -
+  `getAuthToken` for the Google account answers only with a token microG
+  already issued for the calling app, and `addAccount` opens Andruna's
+  sign-in; the sessions of ADR 0245 are used for the accounts of apps.
+  Proper: bind microG's authenticator for new tokens too.
+  (AccountManagerService.java)
+- **Account manager calls not there** (ADR 0245) - `startAddAccountSession`,
+  `startUpdateCredentialsSession`, `finishSession`,
+  `isCredentialsUpdateSuggested` and `getAuthTokenLabel` answer "not
+  supported"; the authenticator's cache for credentials is empty; the time
+  of the last authentication is not kept; the question about a token does
+  not show the token's label. Proper: the same sessions with the encrypted
+  bundle Android gives. (AccountManagerService.java)
+- **Sync's back-off is not kept** (ADR 0246) - after a restart a failing
+  sync is tried again at once, and the notification about too many
+  deletions is not shown (the sync stops, as Android's does before the
+  user answers). Proper: keep the back-off with the state, and the
+  notification. (SyncEngine.java, SyncService.java)
 
 - **Installer of record: no detection or suggestion dialog yet** (ADR
   0174) - the setting, its storage, the curated list, the exact
@@ -2082,14 +2101,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   NFC comes only with the next start of the system server. Proper: tell
   the user in the manager and offer the restart. (NfcService.java)
 
-- **Which apps see the account** (ADR 0238) - the user chooses the account
-  for an app but cannot see or take back the choice, short of signing out
-  or uninstalling the app; Android has it in the account's settings.
-  Proper: a list on the manager's Google page, with a switch per app.
-  Also: when the account file cannot be written at an uninstall, that is
-  only logged, and a later app of the same name would see the account.
-  Proper: keep the app's signer with the choice.
-  (crates/andruna-sysd/src/gms/, ui/)
+- **The Google account's viewers are kept by name** (ADR 0238) - when the
+  account file cannot be written at an uninstall, that is only logged, and
+  a later app of the same name would see the account. Proper: keep the
+  app's signer with the choice, as the accounts of apps keep the uid.
+  (crates/andruna-sysd/src/gms/)
 
 - **Printing** (ADR 0242) - no preview; pages are printed as pictures of at
   most 300 dots per inch; the size `PrintManager.print` was given is only
@@ -2104,10 +2120,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   told that it does not have it; only the app op of such a permission
   answers as on Android. Proper: Android's list of split permissions,
   answered with the group. (crates/andruna-pkg/src/permissions.rs)
-- **YuvImage has no native code** (ADR 0076) - `compressToJpeg`, which older
-  camera and barcode apps turn preview frames into pictures with, throws
-  `UnsatisfiedLinkError`. Proper: its JPEG encoder on libjpeg-turbo,
-  without libultrahdr. (aosp/modules/hwui.cmake)
+- **YuvImage makes no Ultra HDR picture** (ADR 0076) - `compressToJpegR`
+  answers false: libultrahdr is not built. Proper: build it into libhwui.
+  (aosp/modules/hwui.cmake, patches/frameworks/base/0003)
 - **A sensor connection's late reply leaks its handle** - `SENSOR_REPLY`
   that arrives after the caller gave up is not closed, because its bytes do
   not say which call they answer. Proper: a request id in the reply, as for

@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use andruna_ipc::account::{self, Account, Secret};
+use andruna_ipc::account::{self, Account, Secret, visibility};
 use andruna_ipc::broker::{Caller, ErrorCode, Reply};
 use andruna_ipc::proto::google::tier as tiers;
 use andruna_ipc::proto::{GoogleAccountState, SignInOutcome, SignInState};
@@ -235,6 +235,11 @@ impl GoogleServices {
         let _ = self.chooser.set(f);
     }
 
+    /// Fails while the account's file cannot be read.
+    pub fn accounts_ready(&self) -> std::io::Result<()> {
+        self.store.ready()
+    }
+
     /// [`store::AccountStore::forget_package`].
     pub fn forget_package(&self, package: &str) -> std::io::Result<()> {
         self.store.forget_package(package)
@@ -292,12 +297,22 @@ impl GoogleServices {
         let Some(account) = chosen else {
             return Ok(None);
         };
+        Ok(self.show_to(&account, package, asker)?.then_some(account))
+    }
+
+    /// `package`, which was `asker` when the user was asked, sees `account`
+    /// from now on. False when one of them is gone meanwhile.
+    fn show_to(
+        &self,
+        account: &Account,
+        package: &str,
+        asker: Option<Identity>,
+    ) -> Result<bool, Reply> {
         // The user may have signed out meanwhile, or uninstalled the app: the
         // package is gone before what is kept for it is forgotten, so one
         // still there is forgotten later.
-        let kept = self
-            .store
-            .with(|a| match a.get_mut(&account) {
+        self.store
+            .with(|a| match a.get_mut(account) {
                 Some(e) if asker.is_some() && (self.hooks.identity)(package) == asker => {
                     let new = !e.visible_to(package);
                     if new {
@@ -307,8 +322,46 @@ impl GoogleServices {
                 }
                 _ => (false, false),
             })
-            .map_err(io_error)?;
-        Ok(kept.then_some(account))
+            .map_err(io_error)
+    }
+
+    /// The user chose `account` for the app of `package` and `uid` among
+    /// the accounts of apps too ([`crate::accounts`]).
+    pub(crate) fn chosen(&self, account: &Account, package: &str, uid: u32) -> Result<bool, Reply> {
+        let asker = (self.hooks.identity)(package).filter(|i| i.uid == Some(uid));
+        self.show_to(account, package, asker)
+    }
+
+    /// The account the user may give apps: none without Google services.
+    pub(crate) fn offered(&self) -> Option<Account> {
+        self.google_account()
+            .filter(|_| self.tier() == tiers::MICROG)
+    }
+
+    /// The Google account, with the packages the user chose it for.
+    pub fn seen_by(&self) -> Option<(Account, Vec<String>)> {
+        let account = self.google_account()?;
+        let packages = self.store.read(|a| {
+            let tokens = a.get(&account).map(|e| e.tokens.keys());
+            tokens
+                .into_iter()
+                .flatten()
+                .filter(|(_, t)| t == store::VISIBLE)
+                .map(|(p, _)| p.clone())
+                .collect()
+        });
+        Some((account, packages))
+    }
+
+    /// Tells the system server that the accounts changed.
+    pub(crate) fn tell_accounts_changed(&self) {
+        if let Some(f) = &*self
+            .accounts_changed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            f();
+        }
     }
 
     /// The tier kept on disk: the user's choice, else microG.
@@ -598,13 +651,7 @@ impl GoogleServices {
             s.outcome = SignInOutcome::None;
             s.message.clear();
         });
-        if let Some(f) = &*self
-            .accounts_changed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-        {
-            f();
-        }
+        self.tell_accounts_changed();
         info!("google_signed_out", accounts_removed = removed);
         match first {
             None => Ok(self.state()),
@@ -923,6 +970,76 @@ impl GoogleServices {
                     Err(e) => io_error(e),
                 }
             }
+            account::Request::Visibility { account, package } => {
+                if role == Role::App {
+                    return denied();
+                }
+                answer(account::Response::Number(
+                    self.visibility(&account, &package),
+                ))
+            }
+            // The user alone says which app sees the account (ADR 0238).
+            account::Request::SetVisibility { .. } => match role {
+                Role::App => denied(),
+                _ => answer(account::Response::Number(0)),
+            },
+            account::Request::Packages { account } => {
+                if role == Role::App {
+                    return denied();
+                }
+                let seen = self.seen_by().filter(|(a, _)| *a == account);
+                let v = seen.map(|(_, p)| p).unwrap_or_default();
+                let v = v.into_iter().map(|p| (p, visibility::USER_MANAGED_VISIBLE));
+                answer(account::Response::Packages(v.collect()))
+            }
+            account::Request::AccountsFor { package, .. } => {
+                if role == Role::App {
+                    return denied();
+                }
+                let v = self.google_account().map(|a| {
+                    let v = self.visibility(&a, &package);
+                    (a, v)
+                });
+                answer(account::Response::Visibilities(v.into_iter().collect()))
+            }
+            account::Request::AddVisible {
+                account,
+                password,
+                user_data,
+                ..
+            } => self.call(
+                caller,
+                &account::Request::Add {
+                    account,
+                    password,
+                    user_data,
+                }
+                .encode(),
+            ),
+            // Its name is Google's; it had no other.
+            account::Request::PreviousName { account } => {
+                if role == Role::App && !self.sees(&account, &caller.package) {
+                    return error(ErrorCode::NotFound, "no such account");
+                }
+                answer(account::Response::Value(None))
+            }
+            _ => error(ErrorCode::Unsupported, "not for a Google account"),
+        }
+    }
+
+    /// Whether the user chose `account` for `package`.
+    fn sees(&self, account: &Account, package: &str) -> bool {
+        self.store
+            .read(|a| a.get(account).is_some_and(|e| e.visible_to(package)))
+    }
+
+    fn visibility(&self, account: &Account, package: &str) -> u32 {
+        if package == self.authenticator.package {
+            visibility::VISIBLE
+        } else if self.sees(account, package) {
+            visibility::USER_MANAGED_VISIBLE
+        } else {
+            visibility::USER_MANAGED_NOT_VISIBLE
         }
     }
 

@@ -54,6 +54,7 @@ impl Opener for TestOpener {
                 max_fps: 30,
                 min_fps: 30,
             }],
+            autofocus: false,
         }];
         if common::synthetic_camera::pc_cameras_allowed() {
             v.extend(MediaFoundation.devices());
@@ -86,6 +87,7 @@ impl Opener for TestOpener {
                     height: h,
                     data: &data,
                     time_ns: andruna_lx::time::monotonic_ns() as i64,
+                    focus: 0,
                 });
                 std::thread::sleep(Duration::from_millis(33));
             }
@@ -122,7 +124,7 @@ fn list() -> Vec<CameraInfo> {
             facing: 0,
             device: 0,
             modes: 0,
-            reserved: 0,
+            autofocus: 0,
             name: [0; 128],
         };
         16

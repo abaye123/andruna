@@ -210,7 +210,7 @@ fn the_app_uses_the_pcs_bluetooth_after_asking() {
 
     let seen = run(&sup, &log_file, choice::ALLOW);
     // The PC's hardware features, as sysd measured them (ADR 0138).
-    let hw = andruna_sysd::features::detect();
+    let hw = andruna_sysd::features::detect(None);
     assert_eq!(
         find(&seen, "hardware "),
         format!(

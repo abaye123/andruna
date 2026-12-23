@@ -11,6 +11,7 @@
 [shards]
 # Starting, ending and sharing: processes, tasks, packages, the runtime.
 apps = [
+    "accounts_app",
     "app_data",
     "app_installs",
     "app_installs_old",
@@ -89,6 +90,7 @@ audio_giant_stopwatch = "needs an audio output to record from; the runners have 
 # Use tests/common, but nothing of the guest: ci.yml runs them in full.
 [no_guest]
 camera_channel = "only the synthetic cameras of tests/common"
+camera_focus_channel = "only the synthetic cameras of tests/common"
 camera_image_channel = "only the synthetic cameras of tests/common"
 microg_checkin = "only the private data root of tests/common"
 packages = "andruna-app refuses the packages before it starts a runtime"

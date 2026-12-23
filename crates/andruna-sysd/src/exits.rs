@@ -29,6 +29,8 @@ pub enum StopCause {
     DataCleared,
     /// The user took a permission back from it.
     PermissionRevoked,
+    /// Its own code opened the PC's microphone past sysd (ADR 0254).
+    MicrophoneBlocked,
     /// It ran without a window and the app is opened: a process with a
     /// window takes its place.
     Replaced,
@@ -48,6 +50,7 @@ impl StopCause {
             Self::WindowClosed => "window-closed",
             Self::DataCleared => "data-cleared",
             Self::PermissionRevoked => "permission-revoked",
+            Self::MicrophoneBlocked => "microphone-blocked",
             Self::Replaced => "replaced",
             Self::Requested => "requested",
             Self::StartFailed => "start-failed",
@@ -271,6 +274,7 @@ mod tests {
             (StopCause::WindowClosed, "window-closed"),
             (StopCause::DataCleared, "data-cleared"),
             (StopCause::PermissionRevoked, "permission-revoked"),
+            (StopCause::MicrophoneBlocked, "microphone-blocked"),
             (StopCause::Replaced, "replaced"),
             (StopCause::Requested, "requested"),
             (StopCause::StartFailed, "start-failed"),

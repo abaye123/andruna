@@ -17,6 +17,8 @@
 //!   splits) and the choice of the APKs this PC installs.
 //! - [`proto`]: a minimal protocol buffers reader (`toc.pb`).
 //! - [`sig`]: APK signature verification (schemes v1, v2, v3, v3.1).
+//! - [`accounts`]: the account authenticators and sync adapters a package
+//!   offers (ADR 0245, ADR 0246).
 //! - [`icon`]: the launcher icon rendered to `.ico` and `.png`.
 //! - [`theme`]: the starting window's colors from the app's theme
 //!   (`starting-window.txt`, ADR 0165).
@@ -24,6 +26,7 @@
 //! - [`tree`]: file moves between directories (the install swap).
 //! - `sys`: Windows API wrappers; all `unsafe` code of the crate.
 
+pub mod accounts;
 pub mod apk;
 pub mod arsc;
 pub mod axml;

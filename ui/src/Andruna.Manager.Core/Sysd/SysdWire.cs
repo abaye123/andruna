@@ -95,6 +95,11 @@ public static class SysdWire
         public const ushort DeletePasswords = 0x00D5;
         public const ushort AllowSavingPasswords = 0x00D6;
 
+        // 0x00E0..=0x00EF: the accounts of the user's apps (ADR 0245).
+        public const ushort ListAccounts = 0x00E0;
+        public const ushort RemoveAccount = 0x00E1;
+        public const ushort HideAccount = 0x00E2;
+
         // 0x0080..=0x008F: the Google account and the Google services tier (ADR 0181).
         public const ushort GetGoogleAccount = 0x0080;
         public const ushort BeginGoogleSignIn = 0x0081;
@@ -138,6 +143,8 @@ public static class SysdWire
         public const ushort PasswordsChanged = 0x80D1;
         public const ushort PasswordRevealed = 0x80D2;
         public const ushort PasswordNotVerified = 0x80D3;
+        public const ushort Accounts = 0x80E0;
+        public const ushort AccountsChanged = 0x80E1;
         public const ushort Error = 0x80FF;
     }
 
@@ -148,6 +155,7 @@ public static class SysdWire
         public const ushort NotificationRemoved = 2;
         public const ushort AppCrashed = 3;
         public const ushort MicrophoneInUse = 4;
+        public const ushort MicrophoneBlocked = 5;
     }
 
     /// <summary>Dialog types inside a dialog.</summary>
@@ -161,6 +169,7 @@ public static class SysdWire
         public const ushort SignInOffer = 6;
         public const ushort Accounts = 11;
         public const ushort TakePicture = 12;
+        public const ushort AccountAccess = 13;
         public const ushort FrameImage = 14;
         public const ushort SavePassword = 7;
         public const ushort Install = 8;
@@ -203,11 +212,20 @@ public static class SysdWire
             case Kind.SetGoogleTier:
                 w.U8((byte)request.Tier);
                 break;
-            case Kind.ListPasswords:
+            case Kind.ListPasswords or Kind.ListAccounts:
                 w.Str(request.Locale ?? string.Empty);
                 break;
             case >= Kind.SetPasswordsEnabled and <= Kind.AllowSavingPasswords:
                 w.Passwords(request.Kind, request.Passwords ?? new PasswordArguments());
+                break;
+            case Kind.RemoveAccount or Kind.HideAccount:
+                w.Str(request.Account?.Name ?? string.Empty);
+                w.Str(request.Account?.Type ?? string.Empty);
+                if (request.Kind == Kind.HideAccount)
+                {
+                    w.Str(request.Package ?? string.Empty);
+                }
+
                 break;
             case Kind.GetInstallerSource:
                 w.Str(request.Package ?? string.Empty);
@@ -400,6 +418,8 @@ public static class SysdWire
             Kind.Passwords => new SysdResponse.Passwords(r.Passwords()),
             Kind.PasswordsChanged => new SysdResponse.PasswordsChanged(),
             Kind.PasswordRevealed => new SysdResponse.PasswordRevealed(r.Text()),
+            Kind.Accounts => new SysdResponse.Accounts(r.Accounts()),
+            Kind.AccountsChanged => new SysdResponse.AccountsChanged(),
             Kind.PasswordNotVerified => new SysdResponse.PasswordNotVerified(r.U8()),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
@@ -538,6 +558,12 @@ public static class SysdWire
                 case DialogBody.Accounts a:
                     type = DialogType.Accounts;
                     b.Strs(a.Names);
+                    b.Strs(a.Apps);
+                    break;
+                case DialogBody.AccountAccess a:
+                    type = DialogType.AccountAccess;
+                    b.Str(a.Account);
+                    b.Str(a.App);
                     break;
                 case DialogBody.TakePicture t:
                     type = DialogType.TakePicture;
@@ -953,6 +979,7 @@ public static class SysdWire
                     EventType.NotificationRemoved => new SysdEvent.NotificationRemoved(seq, time, body.Str(), body.I32(), body.Str()),
                     EventType.AppCrashed => new SysdEvent.AppCrashed(seq, time, body.Str(), body.U32(), body.U32(), body.Str()),
                     EventType.MicrophoneInUse => new SysdEvent.MicrophoneInUse(seq, time, body.Str(), body.Bool()),
+                    EventType.MicrophoneBlocked => new SysdEvent.MicrophoneBlocked(seq, time, body.Str()),
                     _ => new SysdEvent.Unknown(seq, time, type),
                 };
                 if (e is not SysdEvent.Unknown)
@@ -987,6 +1014,29 @@ public static class SysdWire
 
             return new DialogBatch(cancelled, dialog);
         }
+
+        /// <summary>The accounts (0x80E0).</summary>
+        public IReadOnlyList<AccountEntry> Accounts()
+        {
+            // An entry: five length prefixes and a count.
+            var entries = new List<AccountEntry>();
+            for (var n = Count((5 * 2) + 4); n > 0; n--)
+            {
+                var account = new UserAccount(Str(), Str());
+                var app = AccountApp();
+                var seenBy = new List<AccountApp>();
+                for (var k = Count(3 * 2); k > 0; k--)
+                {
+                    seenBy.Add(AccountApp());
+                }
+
+                entries.Add(new AccountEntry(account, app, seenBy));
+            }
+
+            return entries;
+        }
+
+        private AccountApp AccountApp() => new(Str(), Str(), Str());
 
         /// <summary>The Passwords body (0x80D0).</summary>
         public PasswordList Passwords()
@@ -1067,7 +1117,8 @@ public static class SysdWire
                 DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)body.U8(), body.StrList(), body.StrList(), body.Bool(), body.Str(), body.Str()),
                 DialogType.CameraSource => new DialogBody.CameraSource(body.Str()),
                 DialogType.Chooser => body.ChooserOf(),
-                DialogType.Accounts => new DialogBody.Accounts(body.StrList()),
+                DialogType.Accounts => new DialogBody.Accounts(body.StrList(), body.StrList()),
+                DialogType.AccountAccess => new DialogBody.AccountAccess(body.Str(), body.Str()),
                 DialogType.TakePicture => new DialogBody.TakePicture(body.Str(), body.Bool()),
                 DialogType.FrameImage => new DialogBody.FrameImage(body.Str(), body.U32(), body.U32()),
                 DialogType.SignInOffer => new DialogBody.SignInOffer(body.I32(), body.I32(), body.U32(), body.U32(), body.Bool(), body.StrList()),
@@ -1165,6 +1216,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     /// <summary>The saved password requests after ListPasswords: what they carry.</summary>
     public PasswordArguments? Passwords { get; init; }
+
+    /// <summary>RemoveAccount and HideAccount: which one.</summary>
+    public UserAccount? Account { get; init; }
 
     /// <summary>SetGoogleTier: the user's choice.</summary>
     public GoogleTier Tier { get; init; }
@@ -1276,6 +1330,13 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest FinishPicker(ulong id, IReadOnlyList<string> paths) =>
         new(SysdWire.Kind.FinishPicker) { DialogId = id, Paths = paths };
+
+    /// <summary>The accounts of the user's apps and the Google account (0x00E0, ADR 0245).</summary>
+    public static SysdRequest ListAccounts(string locale) => new(SysdWire.Kind.ListAccounts) { Locale = locale };
+
+    public static SysdRequest RemoveAccount(UserAccount account) => new(SysdWire.Kind.RemoveAccount) { Account = account };
+
+    public static SysdRequest HideAccount(UserAccount account, string package) => new(SysdWire.Kind.HideAccount, package) { Account = account };
 
     /// <summary>The saved sign-ins, without passwords (ListPasswords, 0x00D0, ADR 0208).</summary>
     public static SysdRequest ListPasswords(string locale) => new(SysdWire.Kind.ListPasswords) { Locale = locale };
@@ -1426,6 +1487,12 @@ public abstract record SysdResponse
 
         public override int GetHashCode() => Value.Count;
     }
+
+    /// <summary>ListAccounts's answer (0x80E0).</summary>
+    public sealed record Accounts(IReadOnlyList<AccountEntry> Entries) : SysdResponse;
+
+    /// <summary>The account was removed, or taken back (0x80E1).</summary>
+    public sealed record AccountsChanged : SysdResponse;
 
     /// <summary>ListPasswords's answer (0x80D0).</summary>
     public sealed record Passwords(PasswordList Value) : SysdResponse;

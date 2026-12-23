@@ -111,6 +111,10 @@ public class Screenshots
             id, apps[app].Package, locale.StartsWith("he", StringComparison.Ordinal) ? apps[app].He : apps[app].En,
             state == PasswordApp.Installed ? WriteIcon(Path.Combine(icons, apps[app].Package + ".png"), apps[app].Color) : string.Empty, state);
 
+        AccountApp Viewer(int app, string locale) => new(
+            apps[app].Package, locale.StartsWith("he", StringComparison.Ordinal) ? apps[app].He : apps[app].En,
+            WriteIcon(Path.Combine(icons, apps[app].Package + ".png"), apps[app].Color));
+
         byte[]? Handle(uint id, SysdRequest req) => google.Answer(id, req) ?? req.Kind switch
         {
             SysdWire.Kind.ListPasswords => TestWire.Encode(new SysdResponse.Passwords(new PasswordList(
@@ -121,6 +125,11 @@ public class Screenshots
                     new(Owner(3, 2, req.Locale ?? "en", PasswordApp.NotInstalled), "someone", 1_795_000_000_000),
                 ],
                 [Owner(4, 3, req.Locale ?? "en")])), id),
+            SysdWire.Kind.ListAccounts => TestWire.Encode(new SysdResponse.Accounts(
+                [
+                    new(new("someone@example.org", UserAccount.Google), Viewer(0, req.Locale ?? "en"), [Viewer(4, req.Locale ?? "en"), Viewer(3, req.Locale ?? "en")]),
+                    new(new("dana", "com.example.notes"), Viewer(2, req.Locale ?? "en"), []),
+                ]), id),
             SysdWire.Kind.WaitDialog => Dialog(id, req),
             SysdWire.Kind.DialogShown => TestWire.Encode(new SysdResponse.DialogShownNoted(), id),
             SysdWire.Kind.FinishDialog => TestWire.Encode(new SysdResponse.DialogFinished(), id),
@@ -180,6 +189,7 @@ public class Screenshots
                              ("diagnostics", ["--diagnostics", "com.example.notes"]),
                              ("settings", ["--page", "settings"]),
                              ("special-access", ["--page", "special-access"]),
+                             ("accounts-page", ["--page", "accounts"]),
                              ("get-apps", ["--page", "get-apps"]),
                              ("notices", ["--page", "notices"]),
                          })
@@ -279,8 +289,9 @@ public class Screenshots
                              ("chooser-open", new DialogBody.Chooser(string.Empty, [notes, Target("com.example.bank", "Bank", "הבנק", 0x00838F), windows], true)),
                              ("chooser-none", new DialogBody.Chooser(string.Empty, [], false)),
                              ("take-picture", new DialogBody.TakePicture(work, true)),
+                             ("accounts", new DialogBody.Accounts(["someone@example.org", "dana"], [string.Empty, language == "hebrew" ? "פתקים" : "Notes"])),
+                             ("account-access", new DialogBody.AccountAccess("dana", language == "hebrew" ? "פתקים" : "Notes")),
                              ("frame-image", new DialogBody.FrameImage(WriteIcon(Path.Combine(work, "framed.png"), 0x00838F), 1280, 720)),
-                             ("accounts", new DialogBody.Accounts(["someone@example.org"])),
                          })
                 {
                     Volatile.Write(ref nextDialog, body);

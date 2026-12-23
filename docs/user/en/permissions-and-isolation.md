@@ -43,8 +43,9 @@ install dialog and on the app's page.
   the app does not get it.
 - **Microphone.** Andruna asks you in a dialog the first time an app
   wants it, and Windows' own privacy settings for Andruna apply as well:
-  both must allow it. Andruna's service opens the microphone for the app;
-  the app itself gets no access to the device.
+  both must allow it. Andruna's service opens the microphone for the app.
+  An app that tries to open it by itself, without asking, is closed at
+  once, and Andruna tells you.
 - **Location.** Asked for the same way; you can allow only an approximate
   location (within about 2 km). Andruna's service asks Windows for the
   position, so Windows' location setting applies too. When Windows has

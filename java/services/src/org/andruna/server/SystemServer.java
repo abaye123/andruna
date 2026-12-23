@@ -200,6 +200,7 @@ public final class SystemServer {
         control.setPackageFilesListener(pkg -> {
             packages.forget(pkg);
             am.broadcasts().packageFilesChanged(pkg);
+            content.packagesChanged();
             shortcuts.packageFilesChanged(pkg);
         });
         // Why app processes ended, kept across runs in the system server's
@@ -255,8 +256,30 @@ public final class SystemServer {
             return java.util.Map.of();
         });
         // The accounts are kept by sysd (ADR 0181).
-        s.put(AccountManagerService.NAME,
-                new AccountManagerService(control, am::sendSystemBroadcast));
+        AccountSession.Services bindings = new AccountSession.Services() {
+            @Override
+            public boolean bind(android.content.ComponentName service, String action,
+                    android.app.IServiceConnection conn) {
+                return am.bindForSystem(service, action, conn);
+            }
+
+            @Override
+            public void unbind(android.app.IServiceConnection conn) {
+                am.unbindForSystem(conn);
+            }
+        };
+        AccountManagerService accounts = new AccountManagerService(control, packages, bindings,
+                atm::userSees, am::sendSystemBroadcast);
+        s.put(AccountManagerService.NAME, accounts);
+        // Background sync of the accounts (ADR 0246), in "content".
+        SyncService sync = new SyncService(control, accounts, bindings,
+                am::sendSystemBroadcast);
+        content.setSync(sync);
+        whenRegistered.add(sync::start);
+        control.addRemovalListener(pkg -> {
+            content.packagesChanged();
+            return java.util.Map.of();
+        });
         // Persisted jobs are kept across runs in the system server's data.
         JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
                 new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),

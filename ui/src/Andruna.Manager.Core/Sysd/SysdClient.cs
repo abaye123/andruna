@@ -162,7 +162,7 @@ public interface IDialogClient
 /// BUILTIN\Administrators, while sysd names the user SID as the owner, so an
 /// elevated manager would reject its own sysd.
 /// </remarks>
-public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClient, IPasswordClient, IDisposable
+public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClient, IPasswordClient, IAccountClient, IDisposable
 {
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;
@@ -378,6 +378,24 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
     {
         var r = await RequestAsync(SysdRequest.SetManualLocation(package, location), ct).ConfigureAwait(false);
         return r.Value is SysdResponse.ManualLocationSet ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
+    }
+
+    public async Task<SysdResult<IReadOnlyList<AccountEntry>>> ListAccountsAsync(string locale, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.ListAccounts(locale), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.Accounts a ? SysdResult<IReadOnlyList<AccountEntry>>.Ok(a.Entries) : Unexpected<IReadOnlyList<AccountEntry>>(r);
+    }
+
+    public Task<SysdResult<bool>> RemoveAccountAsync(UserAccount account, CancellationToken ct = default) =>
+        AccountChangeAsync(SysdRequest.RemoveAccount(account), ct);
+
+    public Task<SysdResult<bool>> HideAccountAsync(UserAccount account, string package, CancellationToken ct = default) =>
+        AccountChangeAsync(SysdRequest.HideAccount(account, package), ct);
+
+    private async Task<SysdResult<bool>> AccountChangeAsync(SysdRequest request, CancellationToken ct)
+    {
+        var r = await RequestAsync(request, ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.AccountsChanged ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
     }
 
     public async Task<SysdResult<PasswordList>> ListPasswordsAsync(string locale, CancellationToken ct = default)

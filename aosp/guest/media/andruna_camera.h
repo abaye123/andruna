@@ -29,13 +29,22 @@ extern "C" {
 #define ANDRUNA_CAMERA_FACING_FRONT 1u
 #define ANDRUNA_CAMERA_FACING_EXTERNAL 2u
 
+// andruna_camera_focus's op: focus all the time; focus once and stay there.
+#define ANDRUNA_FOCUS_RUN 0u
+#define ANDRUNA_FOCUS_SCAN 1u
+// andruna_camera_frame.focus's low byte.
+#define ANDRUNA_FOCUS_FREE 0u
+#define ANDRUNA_FOCUS_SCANNING 1u
+#define ANDRUNA_FOCUS_FOCUSED 2u
+#define ANDRUNA_FOCUS_NOT_FOCUSED 3u
+
 struct andruna_camera_info {
     uint32_t size;
     uint32_t id;        // 0 .. count-1: back cameras first, then front, then external
     uint32_t facing;
     uint32_t device;    // the same for the ids of one physical camera
     uint32_t modes;     // how many andruna_camera_modes returns
-    uint32_t reserved;
+    uint32_t autofocus; // not 0: andruna_camera_focus works
     char name[128];     // UTF-8
 };
 
@@ -50,7 +59,7 @@ struct andruna_camera_frame {
     uint32_t size;
     uint32_t width;
     uint32_t height;
-    uint32_t reserved;
+    uint32_t focus;     // the last andruna_camera_focus: number << 8 | ANDRUNA_FOCUS_*
     uint64_t sequence;
     int64_t time_ns;    // CLOCK_MONOTONIC
 };
@@ -84,6 +93,10 @@ ANDRUNA_CAMERA_WEAK int32_t andruna_camera_stop(uint64_t handle);
 // each picture after the first of an answer asks the user for the image
 // again (a Cancel keeps it). Hosts before it lack it (weak).
 ANDRUNA_CAMERA_WEAK int32_t andruna_camera_picture(uint64_t handle);
+// Focuses (ADR 0253); the frames that follow say how request `number` (1 to
+// 255) stands. -EOPNOTSUPP: fixed focus (also an image in place of the
+// camera). Hosts before it lack it (weak).
+ANDRUNA_CAMERA_WEAK int32_t andruna_camera_focus(uint64_t handle, uint32_t op, uint32_t number);
 ANDRUNA_CAMERA_WEAK int32_t andruna_camera_close(uint64_t handle);
 // Copies the next frame newer than the last one this handle gave; returns
 // its bytes. -ETIMEDOUT; -ENODEV: the camera went away; -EINVAL: stopped

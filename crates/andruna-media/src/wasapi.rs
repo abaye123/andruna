@@ -13,10 +13,11 @@ use windows::Win32::Media::Audio::Endpoints::{
 use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, EDataFlow, ERole,
-    IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioClock, IAudioRenderClient,
-    IAudioSessionControl, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AudioSessionStateExpired, DEVICE_STATE_ACTIVE,
+    EDataFlow, ERole, IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioClock,
+    IAudioRenderClient, IAudioSessionControl, IAudioSessionControl2, IAudioSessionManager2,
+    IAudioSessionNotification, IAudioSessionNotification_Impl, IMMDevice, IMMDeviceEnumerator,
+    IMMNotificationClient, IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator,
     PKEY_AudioEndpoint_FormFactor, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
     eCapture, eMultimedia, eRender,
 };
@@ -690,6 +691,69 @@ impl Drop for VolumeWatch {
     fn drop(&mut self) {
         // SAFETY: unregisters the callback registered in `new`.
         let _ = unsafe { self.volume.UnregisterControlChangeNotify(&self.callback) };
+    }
+}
+
+/// New sessions of an endpoint, forwarded to the capture guard.
+#[implement(IAudioSessionNotification)]
+struct SessionNotifier(std::sync::Arc<crate::capture_guard::Found>);
+
+impl IAudioSessionNotification_Impl for SessionNotifier_Impl {
+    fn OnSessionCreated(&self, session: windows_core::Ref<'_, IAudioSessionControl>) -> Result<()> {
+        if let Some(pid) = session.as_ref().and_then(session_pid) {
+            self.0.add(pid);
+        }
+        Ok(())
+    }
+}
+
+/// The process of a session that is not over.
+fn session_pid(s: &IAudioSessionControl) -> Option<u32> {
+    // SAFETY: COM calls on a live session.
+    unsafe {
+        if s.GetState().ok()? == AudioSessionStateExpired {
+            return None;
+        }
+        s.cast::<IAudioSessionControl2>().ok()?.GetProcessId().ok()
+    }
+    .filter(|&pid| pid != 0)
+}
+
+/// Watches the sessions of an endpoint; until dropped.
+pub struct SessionWatch {
+    manager: IAudioSessionManager2,
+    callback: IAudioSessionNotification,
+}
+
+impl SessionWatch {
+    /// Reports the processes of `d`'s sessions, those there are first.
+    pub fn new(
+        d: &IMMDevice,
+        found: std::sync::Arc<crate::capture_guard::Found>,
+    ) -> Result<SessionWatch> {
+        let callback: IAudioSessionNotification = SessionNotifier(found.clone()).into();
+        // SAFETY: COM activation on a live device, then a registration with
+        // a live callback object that the watch keeps until it unregisters.
+        // Windows notifies only after the sessions were enumerated.
+        unsafe {
+            let manager: IAudioSessionManager2 = d.Activate(CLSCTX_ALL, None)?;
+            manager.RegisterSessionNotification(&callback)?;
+            let watch = SessionWatch { manager, callback };
+            let sessions = watch.manager.GetSessionEnumerator()?;
+            for i in 0..sessions.GetCount()? {
+                if let Some(pid) = sessions.GetSession(i).ok().as_ref().and_then(session_pid) {
+                    found.add(pid);
+                }
+            }
+            Ok(watch)
+        }
+    }
+}
+
+impl Drop for SessionWatch {
+    fn drop(&mut self) {
+        // SAFETY: unregisters the callback registered in `new`.
+        let _ = unsafe { self.manager.UnregisterSessionNotification(&self.callback) };
     }
 }
 

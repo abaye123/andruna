@@ -22,6 +22,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+mod accounts;
 mod dialogs;
 mod events;
 pub mod google;
@@ -33,11 +34,12 @@ mod passwords;
 pub mod permissions;
 pub mod running;
 
+pub use accounts::{AccountApp, AccountEntry, AccountsRequest, AccountsResponse};
 pub use dialogs::{
-    AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog,
-    DialogBody, FilePickerDialog, FrameImageDialog, InstallDialog, InstallFailedDialog,
-    PermissionDialog, PickedDocument, PickerMode, SavePasswordDialog, SignInOfferDialog,
-    TakePictureDialog, UninstallDialog, choice,
+    AccountAccessDialog, AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget,
+    CrashDialog, Dialog, DialogBody, FilePickerDialog, FrameImageDialog, InstallDialog,
+    InstallFailedDialog, PermissionDialog, PickedDocument, PickerMode, SavePasswordDialog,
+    SignInOfferDialog, TakePictureDialog, UninstallDialog, choice,
 };
 pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_NOTIFICATION_ACTIONS, MAX_WAIT_MS,
@@ -163,6 +165,8 @@ mod kind {
 
     // 0x00D0..=0x00DF (responses 0x80D0..=0x80DF): the saved passwords
     // (ADR 0208). See proto/passwords.rs, which has the kinds.
+    // 0x00E0..=0x00EF (responses 0x80E0..=0x80EF): the accounts (ADR 0245).
+    // See proto/accounts.rs.
 
     // 0x00F0..=0x00FE (responses 0x80F0..=0x80FE): an app's proxy and
     // adapter (ADR 0250). See proto/network.rs.
@@ -579,6 +583,9 @@ pub enum Request {
     /// The saved passwords' page (ADR 0208); answered with
     /// [`Response::Passwords`]. Not from an app process.
     Passwords(PasswordsRequest),
+    /// The accounts' page (ADR 0245); answered with [`Response::Accounts`].
+    /// Not from an app process.
+    Accounts(AccountsRequest),
     /// The apps that run, with a window or without (ADR 0187); answered
     /// with [`Response::RunningApps`]. Not from an app process.
     ListRunningApps,
@@ -800,6 +807,8 @@ pub enum Response {
     RunningApps(Vec<RunningApp>),
     /// The answer to [`Request::Passwords`].
     Passwords(PasswordsResponse),
+    /// The answer to [`Request::Accounts`].
+    Accounts(AccountsResponse),
     Error {
         code: ErrorCode,
         message: String,
@@ -1501,6 +1510,7 @@ impl Request {
                 w
             }
             Self::Passwords(p) => p.write(id),
+            Self::Accounts(a) => a.write(id),
             Self::ListRunningApps => Writer::new(kind::LIST_RUNNING_APPS, id),
             Self::StopApp { package } => {
                 let mut w = Writer::new(kind::STOP_APP, id);
@@ -1685,6 +1695,7 @@ impl Request {
                 timeout_ms: r.u32()?,
             },
             kind::SET_GOOGLE_TIER => Self::SetGoogleTier { tier: r.u8()? },
+            k if accounts::is_request(k) => Self::Accounts(AccountsRequest::read(k, &mut r)?),
             k if passwords::is_request(k) => Self::Passwords(PasswordsRequest::read(k, &mut r)?),
             k => return Err(DecodeError::UnknownKind(k)),
         };
@@ -1943,6 +1954,7 @@ impl Response {
                 w
             }
             Self::Passwords(p) => p.write(id),
+            Self::Accounts(a) => a.write(id),
             Self::GoogleAccount(s) => {
                 let mut w = Writer::new(kind::GOOGLE_ACCOUNT, id);
                 google::write_state(&mut w, s);
@@ -2120,6 +2132,7 @@ impl Response {
             },
             kind::RUNNING_APPS => Self::RunningApps(running::read_apps(&mut r)?),
             kind::GOOGLE_ACCOUNT => Self::GoogleAccount(google::read_state(&mut r)?),
+            k if accounts::is_response(k) => Self::Accounts(AccountsResponse::read(k, &mut r)?),
             k if passwords::is_response(k) => Self::Passwords(PasswordsResponse::read(k, &mut r)?),
             kind::ERROR => Self::Error {
                 code: ErrorCode::from_u16(r.u16()?),

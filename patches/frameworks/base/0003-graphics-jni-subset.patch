@@ -1,9 +1,10 @@
 Graphics JNI: the registered subset Andruna builds, without media, perfetto and Vulkan.
 
 Under ANDRUNA, libhwui's android.graphics natives leave out what needs
-libraries Andruna does not build: Movie (libgif), YuvImage (libultrahdr's
-JPEG encoder) and PdfEditor (pdfium) are not registered, so their
-native methods throw UnsatisfiedLinkError; zygote_preload_graphics does not
+libraries Andruna does not build: Movie (libgif) and PdfEditor (pdfium) are
+not registered, so their native methods throw UnsatisfiedLinkError;
+YuvImage.compressToJpegR (libultrahdr) answers false, as for an image it
+cannot encode; zygote_preload_graphics does not
 preload a Vulkan driver (HWUI renders with SkiaGL only, patch 0002);
 HardwareRenderer.createHardwareBitmapFromRenderNode answers null (its
 ImageReader is libmediandk's), as it does off Android; Bitmap records no
@@ -28,7 +29,7 @@ SurfaceControl's natives, is not looked up as a requirement.
  
  extern int register_android_graphics_Bitmap(JNIEnv*);
  extern int register_android_graphics_BitmapFactory(JNIEnv*);
-@@ -37,13 +39,17 @@
+@@ -37,13 +39,15 @@
  extern int register_android_graphics_drawable_AnimatedImageDrawable(JNIEnv*);
  extern int register_android_graphics_Interpolator(JNIEnv* env);
  extern int register_android_graphics_MaskFilter(JNIEnv* env);
@@ -40,13 +41,11 @@ SurfaceControl's natives, is not looked up as a requirement.
  extern int register_android_graphics_Shader(JNIEnv* env);
  extern int register_android_graphics_RenderEffect(JNIEnv* env);
  extern int register_android_graphics_Typeface(JNIEnv* env);
-+#if !defined(ANDRUNA)
  extern int register_android_graphics_YuvImage(JNIEnv* env);
-+#endif
  
  namespace android {
  
-@@ -70,8 +76,10 @@
+@@ -70,8 +74,10 @@
  extern int register_android_graphics_drawable_VectorDrawable(JNIEnv* env);
  extern int register_android_graphics_fonts_Font(JNIEnv* env);
  extern int register_android_graphics_fonts_FontFamily(JNIEnv* env);
@@ -57,7 +56,7 @@ SurfaceControl's natives, is not looked up as a requirement.
  extern int register_android_graphics_text_MeasuredText(JNIEnv* env);
  extern int register_android_graphics_text_LineBreaker(JNIEnv *env);
  extern int register_android_graphics_text_TextShaper(JNIEnv *env);
-@@ -123,7 +131,9 @@
+@@ -123,7 +129,9 @@
              REG_JNI(register_android_graphics_Interpolator),
              REG_JNI(register_android_graphics_MaskFilter),
              REG_JNI(register_android_graphics_Matrix),
@@ -67,13 +66,11 @@ SurfaceControl's natives, is not looked up as a requirement.
              REG_JNI(register_android_graphics_NinePatch),
              REG_JNI(register_android_graphics_Paint),
              REG_JNI(register_android_graphics_Path),
-@@ -136,15 +146,19 @@
+@@ -136,15 +144,17 @@
              REG_JNI(register_android_graphics_RenderEffect),
              REG_JNI(register_android_graphics_TextureLayer),
              REG_JNI(register_android_graphics_Typeface),
-+#if !defined(ANDRUNA)
              REG_JNI(register_android_graphics_YuvImage),
-+#endif
              REG_JNI(register_android_graphics_animation_NativeInterpolatorFactory),
              REG_JNI(register_android_graphics_animation_RenderNodeAnimator),
              REG_JNI(register_android_graphics_drawable_AnimatedVectorDrawable),
@@ -87,7 +84,7 @@ SurfaceControl's natives, is not looked up as a requirement.
              REG_JNI(register_android_graphics_text_MeasuredText),
              REG_JNI(register_android_graphics_text_LineBreaker),
              REG_JNI(register_android_graphics_text_TextShaper),
-@@ -191,9 +205,11 @@
+@@ -191,9 +201,11 @@
          // Preload GL driver if HWUI renders with GL backend.
          eglGetDisplay(EGL_DEFAULT_DISPLAY);
      } else {
@@ -290,3 +287,67 @@ SurfaceControl's natives, is not looked up as a requirement.
      LOG_ALWAYS_FATAL_IF(toHardwareBuffer == nullptr,
                          "Failed to find symbol AHardwareBuffer_toHardwareBuffer, did you forget to "
                          "call HardwareBufferHelpers::init?");
+--- a/libs/hwui/jni/YuvToJpegEncoder.h
++++ b/libs/hwui/jni/YuvToJpegEncoder.h
+@@ -3,7 +3,9 @@
+ 
+ #include <android/data_space.h>
+ #include <nativehelper/ScopedPrimitiveArray.h>
++#if !defined(ANDRUNA)
+ #include <ultrahdr/jpegr.h>
++#endif
+ 
+ extern "C" {
+     #include "jpeglib.h"
+@@ -75,6 +77,7 @@
+             uint8_t* vRows, int rowIndex, int width, int height);
+ };
+ 
++#if !defined(ANDRUNA)
+ class P010Yuv420ToJpegREncoder {
+ public:
+     /** Encode YUV data to jpeg/r,  which is output to a stream.
+@@ -120,5 +123,6 @@
+     static ultrahdr::ultrahdr_transfer_function findHdrTransferFunction(JNIEnv* env,
+                                                                         int aDataSpace);
+ };
++#endif  // !defined(ANDRUNA)
+ 
+ #endif  // _ANDROID_GRAPHICS_YUV_TO_JPEG_ENCODER_H_
+--- a/libs/hwui/jni/YuvToJpegEncoder.cpp
++++ b/libs/hwui/jni/YuvToJpegEncoder.cpp
+@@ -296,6 +296,7 @@
+ }
+ ///////////////////////////////////////////////////////////////////////////////
+ 
++#if !defined(ANDRUNA)
+ using namespace ultrahdr;
+ 
+ ultrahdr_color_gamut P010Yuv420ToJpegREncoder::findColorGamut(JNIEnv* env, int aDataSpace) {
+@@ -413,6 +414,7 @@
+ 
+     return true;
+ }
++#endif  // !defined(ANDRUNA)
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+ 
+@@ -445,6 +447,10 @@
+         jint width, jint height, jint quality, jobject jstream,
+         jbyteArray jstorage, jbyteArray jExif,
+         jintArray jHdrStrides, jintArray jSdrStrides) {
++#if defined(ANDRUNA)
++    // No libultrahdr: not encoded.
++    return JNI_FALSE;
++#else
+     jbyte* hdr = env->GetByteArrayElements(inHdr, NULL);
+     jbyte* sdr = env->GetByteArrayElements(inSdr, NULL);
+     ScopedByteArrayRO exif(env, jExif);
+@@ -466,6 +472,7 @@
+ 
+     delete strm;
+     return result;
++#endif
+ }
+ ///////////////////////////////////////////////////////////////////////////////
+ 

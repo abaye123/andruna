@@ -300,9 +300,16 @@ fn camera_is_asked_for_and_captured_through_sysd() {
         // A SurfaceHolder without a surface yet (issue 156).
         assert!(back.contains("holder=ok"), "{back}");
         assert!(
-            back.contains("format=17 focus=fixed"),
-            "NV21, fixed focus: {back}"
+            back.contains("format=17 focus="),
+            "NV21, a focus mode: {back}"
         );
+        assert!(!back.contains("focused=never"), "autoFocus answers: {back}");
+        // A preview frame through YuvImage.compressToJpeg shows the frame.
+        assert!(back.contains(" yuv=true,"), "{back}");
+        let yuv = back.split(" yuv=true,").nth(1).unwrap();
+        let (size, diff) = yuv.split(' ').next().unwrap().split_once(',').unwrap();
+        assert!(back.contains(&format!(" size={size} ")), "{back}");
+        assert!(diff.parse::<u32>().unwrap() <= 12, "{back}");
         // The preview reaches the screen: the TextureView's pixels, read
         // back by the app, show the camera's picture (a lit scene is not
         // drawn black).
@@ -359,6 +366,26 @@ fn camera_is_asked_for_and_captured_through_sysd() {
         let front = find(&seen, "front ");
         assert!(num(front, "frames") >= 2, "frames arrive: {front}");
         assert!(front.contains("increasing=true"), "{front}");
+        if !real {
+            // The back camera focuses (ADR 0253): the callback comes once
+            // the lens stands still, and stays there.
+            assert!(
+                back.contains(
+                    "focus=auto modes=auto,continuous-picture,continuous-video focused=true"
+                ),
+                "{back}"
+            );
+            assert!(num(back, "focus_ms") >= 500, "{back}");
+            assert!(
+                front.contains("focus=fixed modes=fixed focused=true"),
+                "{front}"
+            );
+            let lens = cameras.lens.lock().unwrap().clone();
+            assert!(
+                lens.starts_with(&["run".to_string(), "hold 40".to_string()]),
+                "{lens:?}"
+            );
+        }
         // The setting is off: an open opens the device.
         assert!(real || cameras.opened() >= 4, "{}", cameras.opened());
         let log = std::fs::read_to_string(&log_file).unwrap();
