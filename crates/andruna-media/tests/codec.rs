@@ -150,7 +150,10 @@ fn the_clip_demuxes_into_avc_and_aac() {
     assert!((900_000..=1_100_000).contains(&dur), "duration {dur}");
     let video: Vec<&Sample> = d.samples.iter().filter(|s| s.track == v as i32).collect();
     assert_eq!(video.len(), 30);
-    assert!(video[0].flags & ex::SAMPLE_FLAG_SYNC != 0);
+    // The clip has one key frame, its first.
+    for (n, s) in video.iter().enumerate() {
+        assert_eq!(s.flags & ex::SAMPLE_FLAG_SYNC != 0, n == 0, "sample {n}");
+    }
     for s in &video {
         let d = &s.data;
         assert!(
@@ -295,8 +298,8 @@ fn unknown_types_have_no_codec() {
         Some(errno::ENOENT)
     );
     assert_eq!(
-        Codec::create("video/avc", false, true).err(),
+        Codec::create("video/mpeg2", false, true).err(),
         Some(errno::ENOENT)
     );
-    assert!(codecs::find("video/avc", false).is_some());
+    assert!(codecs::find("video/avc", false, false).is_some());
 }

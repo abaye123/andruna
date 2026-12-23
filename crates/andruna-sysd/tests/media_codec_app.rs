@@ -200,10 +200,16 @@ fn an_app_decodes_and_plays_audio_and_video() {
             .clone()
     };
 
-    // The list has this PC's H.264 and AAC decoders and no encoders.
+    // The list has this PC's H.264 and AAC decoders and encoders.
     let list = find("decoders ");
-    assert!(list.ends_with("encoders 0 avc true aac true"), "{list}");
+    assert!(list.ends_with(" avc true aac true"), "{list}");
     assert_eq!(find("find avc "), "find avc true");
+    assert_eq!(find("encoders "), "encoders video/avc audio/mp4a-latm");
+    // Windows' AAC encoder has no 16 kHz.
+    assert_eq!(
+        find("find encoder "),
+        "find encoder c2.andruna.avc.encoder null"
+    );
     assert_eq!(find("tracks "), "tracks 2 audio/mp4a-latm video/avc");
 
     // Every frame, at 1/30 s steps, each at its own gray level.
@@ -240,6 +246,23 @@ fn an_app_decodes_and_plays_audio_and_video() {
     assert_eq!(
         find("unknown type"),
         "unknown type IllegalArgumentException"
+    );
+    // An encoder without its flag, and an odd width (ADR 0258).
+    assert_eq!(
+        find("encoder refuses "),
+        "encoder refuses IllegalArgumentException CodecException"
+    );
+    // The first picture and the one asked for are key frames.
+    assert_eq!(find("encoded "), "encoded 30 configs 1 keys 0 20 ended");
+    // That stream in an MP4 file, and what MediaMuxer does not write.
+    assert_eq!(
+        find("muxer refuses "),
+        "muxer refuses IllegalStateException IllegalArgumentException"
+    );
+    assert_eq!(find("muxed "), "muxed 30 same rotation 270 keys 0 20");
+    assert_eq!(
+        find("decoded again "),
+        "decoded again 30 times ok color error ok"
     );
 
     // MediaPlayer: the size and duration, then the clip at its own pace.

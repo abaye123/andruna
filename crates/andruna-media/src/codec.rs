@@ -1,4 +1,5 @@
-//! MediaCodec decoders: a Media Foundation transform, or a decoder in the
+//! MediaCodec: Windows' encoders ([`crate::encoder`]) and the decoders, a
+//! Media Foundation transform, or a decoder in the
 //! process (Opus, Vorbis, raw PCM, VP8, VP9, AV1), on a worker thread of the codec's own.
 //!
 //! Input is queued without waiting (the worker decodes it in order);
@@ -23,6 +24,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::core::Interface;
 
 use crate::codecs::{self, CodecInfo, Engine};
+use crate::encoder::MftEncoder;
 use crate::errno;
 use crate::mformat::{self as mf, Format};
 use crate::mtype;
@@ -68,25 +70,31 @@ impl Shared {
     }
 }
 
-/// One decoder.
+/// One decoder or encoder.
 pub struct Codec {
     pub info: &'static CodecInfo,
-    worker: Worker<Option<Box<dyn Decoder>>>,
+    worker: Worker<Option<Box<dyn Coder>>>,
     shared: Arc<Shared>,
 }
 
-/// What every decoder does on the worker thread.
-trait Decoder {
+/// What every decoder and encoder does on the worker thread.
+pub(crate) trait Coder {
     /// Takes the format; returns the initial output format.
     fn configure(&mut self, f: &Format) -> Result<Format, i32>;
     fn input(&mut self, data: &[u8], time_us: i64, flags: i32, out: &mut Sink) -> Result<(), i32>;
     /// Gives what is left, then the end-of-stream buffer.
     fn drain(&mut self, out: &mut Sink) -> Result<(), i32>;
     fn flush(&mut self);
+    /// The input format as the app sees it.
+    fn input_format(&self, asked: &Format) -> Format {
+        asked.clone()
+    }
+    /// MediaCodec.setParameters.
+    fn parameters(&mut self, _p: &Format) {}
 }
 
-/// Where a decoder puts its output.
-struct Sink {
+/// Where a decoder or encoder puts its output.
+pub(crate) struct Sink {
     out: Vec<Out>,
     format: Format,
     announced: bool,
@@ -94,7 +102,11 @@ struct Sink {
 }
 
 impl Sink {
-    fn frame(&mut self, data: Vec<u8>, time_us: i64, flags: i32) {
+    pub(crate) fn format(&self) -> &Format {
+        &self.format
+    }
+
+    pub(crate) fn frame(&mut self, data: Vec<u8>, time_us: i64, flags: i32) {
         if !self.announced {
             self.announced = true;
             self.out.push(Out::FormatChanged(self.format.clone()));
@@ -107,7 +119,7 @@ impl Sink {
         });
     }
 
-    fn format_changed(&mut self, f: Format) {
+    pub(crate) fn format_changed(&mut self, f: Format) {
         self.format = f;
         self.announced = false;
     }
@@ -131,18 +143,14 @@ impl Codec {
     /// (MediaCodec throws IllegalArgumentException, NAME_NOT_FOUND);
     /// `EIO`: it is listed but cannot be made now.
     pub fn create(what: &str, by_name: bool, encoder: bool) -> Result<Codec, i32> {
-        if encoder {
-            // No encoders yet (quality debt): none is listed either.
-            return Err(errno::ENOENT);
-        }
-        let info = codecs::find(what, by_name).ok_or(errno::ENOENT)?;
+        let info = codecs::find(what, by_name, encoder).ok_or(errno::ENOENT)?;
         let shared = Arc::new(Shared {
             port: Mutex::new(Port::default()),
             cv: Condvar::new(),
         });
         let worker = Worker::spawn("andruna-codec", || None)?;
         let made = worker
-            .call(move |d: &mut Option<Box<dyn Decoder>>| -> Result<(), i32> {
+            .call(move |d: &mut Option<Box<dyn Coder>>| -> Result<(), i32> {
                 *d = Some(make(info)?);
                 Ok(())
             })
@@ -164,7 +172,7 @@ impl Codec {
                 let out = d.configure(&f)?;
                 let mut p = shared.lock();
                 p.format = out.clone();
-                p.input_format = f;
+                p.input_format = d.input_format(&f);
                 Ok(out)
             })
             .unwrap_or(Err(errno::EIO))
@@ -254,6 +262,16 @@ impl Codec {
         self.shared.lock().out.push_front(o);
     }
 
+    /// Changes a running codec (MediaCodec.setParameters); it takes effect
+    /// after the inputs already queued.
+    pub fn set_parameters(&self, f: Format) {
+        self.worker.post(move |d| {
+            if let Some(d) = d.as_mut() {
+                d.parameters(&f);
+            }
+        });
+    }
+
     /// Inputs queued and not yet decoded.
     pub fn pending(&self) -> usize {
         self.shared.lock().pending
@@ -278,8 +296,9 @@ impl Codec {
     }
 }
 
-fn make(info: &CodecInfo) -> Result<Box<dyn Decoder>, i32> {
+fn make(info: &CodecInfo) -> Result<Box<dyn Coder>, i32> {
     Ok(match info.engine {
+        Engine::Mft if info.encoder => Box::new(MftEncoder::new(info)?),
         Engine::Mft => Box::new(MftDecoder::new(info)?),
         Engine::Opus => Box::new(OpusDecoder::default()),
         Engine::Vorbis => Box::new(VorbisDecoder::default()),
@@ -314,9 +333,30 @@ struct MftDecoder {
     streaming: bool,
 }
 
-fn mft_err(e: windows::core::Error) -> i32 {
+pub(crate) fn mft_err(e: windows::core::Error) -> i32 {
     crate::log(false, format_args!("codec: {e}"));
     errno::EIO
+}
+
+/// A sample with a copy of `data`.
+pub(crate) fn mft_sample(data: &[u8], time_us: i64, key: bool) -> windows::core::Result<IMFSample> {
+    // SAFETY: a buffer of `data.len()` bytes is filled between Lock and
+    // Unlock, then attached to a new sample.
+    unsafe {
+        let buf = MFCreateMemoryBuffer(data.len().max(1) as u32)?;
+        let mut p = std::ptr::null_mut();
+        buf.Lock(&mut p, None, None)?;
+        std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+        buf.Unlock()?;
+        buf.SetCurrentLength(data.len() as u32)?;
+        let s = MFCreateSample()?;
+        s.AddBuffer(&buf)?;
+        s.SetSampleTime(time_us.saturating_mul(10))?;
+        if key {
+            s.SetUINT32(&MFSampleExtension_CleanPoint, 1)?;
+        }
+        Ok(s)
+    }
 }
 
 impl MftDecoder {
@@ -481,26 +521,6 @@ impl MftDecoder {
         }
     }
 
-    fn sample(data: &[u8], time_us: i64, key: bool) -> windows::core::Result<IMFSample> {
-        // SAFETY: a buffer of `data.len()` bytes is filled between Lock and
-        // Unlock, then attached to a new sample.
-        unsafe {
-            let buf = MFCreateMemoryBuffer(data.len().max(1) as u32)?;
-            let mut p = std::ptr::null_mut();
-            buf.Lock(&mut p, None, None)?;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-            buf.Unlock()?;
-            buf.SetCurrentLength(data.len() as u32)?;
-            let s = MFCreateSample()?;
-            s.AddBuffer(&buf)?;
-            s.SetSampleTime(time_us.saturating_mul(10))?;
-            if key {
-                s.SetUINT32(&MFSampleExtension_CleanPoint, 1)?;
-            }
-            Ok(s)
-        }
-    }
-
     /// Takes every output the transform has.
     fn pull(&mut self, out: &mut Sink) -> Result<(), i32> {
         loop {
@@ -572,7 +592,7 @@ impl MftDecoder {
     }
 }
 
-impl Decoder for MftDecoder {
+impl Coder for MftDecoder {
     fn configure(&mut self, f: &Format) -> Result<Format, i32> {
         if matches!(self.kind.mime, "video/avc" | "video/hevc") {
             self.prefix.clear();
@@ -635,7 +655,7 @@ impl Decoder for MftDecoder {
             owned = v;
             &owned[..]
         };
-        let s = Self::sample(data, time_us, flags & FLAG_KEY_FRAME != 0).map_err(mft_err)?;
+        let s = mft_sample(data, time_us, flags & FLAG_KEY_FRAME != 0).map_err(mft_err)?;
         loop {
             // SAFETY: a plain transform call with a sample made here.
             match unsafe { self.mft.ProcessInput(0, &s, 0) } {
@@ -695,7 +715,7 @@ struct OpusDecoder {
     gain: f32,
 }
 
-impl Decoder for OpusDecoder {
+impl Coder for OpusDecoder {
     fn configure(&mut self, f: &Format) -> Result<Format, i32> {
         let head = f.bytes("csd-0").ok_or(errno::EINVAL)?;
         if head.len() < 19 || !head.starts_with(b"OpusHead") {
@@ -762,7 +782,7 @@ struct VorbisDecoder {
     pwr: Option<lewton::audio::PreviousWindowRight>,
 }
 
-impl Decoder for VorbisDecoder {
+impl Coder for VorbisDecoder {
     fn configure(&mut self, f: &Format) -> Result<Format, i32> {
         let bad = |_| errno::EINVAL;
         let ident = lewton::header::read_header_ident(f.bytes("csd-0").ok_or(errno::EINVAL)?)
@@ -888,7 +908,7 @@ impl ProcessVideo {
     }
 }
 
-impl Decoder for ProcessVideo {
+impl Coder for ProcessVideo {
     fn configure(&mut self, f: &Format) -> Result<Format, i32> {
         let side = |k| {
             f.int(k)
@@ -946,7 +966,7 @@ impl Decoder for ProcessVideo {
 #[derive(Default)]
 struct RawDecoder;
 
-impl Decoder for RawDecoder {
+impl Coder for RawDecoder {
     fn configure(&mut self, f: &Format) -> Result<Format, i32> {
         let mut out = Format::new();
         out.set_str(mf::MIME, "audio/raw");

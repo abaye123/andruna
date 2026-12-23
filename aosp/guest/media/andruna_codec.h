@@ -1,4 +1,4 @@
-// Andruna: the host's media extractor, decoders and codec list for guest
+// Andruna: the host's media extractor, codecs and codec list for guest
 // code (ADR 0150), on Windows Media Foundation and the decoders in the
 // process.
 //
@@ -137,7 +137,7 @@ ANDRUNA_CODEC_WEAK int32_t andruna_extractor_sample(uint64_t handle,
 ANDRUNA_CODEC_WEAK int64_t andruna_extractor_sample_data(uint64_t handle, void* dst, uint64_t cap);
 ANDRUNA_CODEC_WEAK int32_t andruna_extractor_close(uint64_t handle);
 
-// The decoders of this PC (MediaCodecList).
+// The decoders and encoders of this PC (MediaCodecList).
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_count(void);
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_info(int32_t index, struct andruna_codec_info* out);
 // Capability details (string values) as a format.
@@ -162,14 +162,19 @@ ANDRUNA_CODEC_WEAK int32_t andruna_codec_queue(uint64_t handle, const void* data
 // ANDRUNA_CODEC_BUFFER (copied to `dst`), ANDRUNA_CODEC_FORMAT_CHANGED,
 // ANDRUNA_CODEC_NONE after `timeout_us`, -ENOSPC when it does not fit
 // (`b->bytes` says how much it needs), another negative errno on an error.
-// Video buffers are NV12 (layout in the output format), audio buffers
-// interleaved 16-bit PCM.
+// A decoder's video buffers are NV12 (layout in the output format), its
+// audio buffers interleaved 16-bit PCM; an encoder takes those (video as
+// its input format says).
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_dequeue(uint64_t handle, void* dst, uint32_t cap,
                                                  int64_t timeout_us,
                                                  struct andruna_codec_buffer* b);
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_status(uint64_t handle, uint32_t* pending,
                                                 uint32_t* ready);
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_flush(uint64_t handle);
+// MediaCodec.setParameters (request-sync, video-bitrate), after the inputs
+// already queued.
+ANDRUNA_CODEC_WEAK int32_t andruna_codec_parameters(uint64_t handle, const uint8_t* format,
+                                                    uint32_t bytes);
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_close(uint64_t handle);
 
 // The rectangle (x, y, w, h) of an NV12 frame as RGBA rows of

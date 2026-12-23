@@ -281,6 +281,7 @@ foreach(t soundpool media_jni)
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_codec.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_extractor.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_descrambler.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_muxer.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_recorder.cpp")
   endif()
   add_library(${t}_none SHARED ${_src})

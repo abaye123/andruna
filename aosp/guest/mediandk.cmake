@@ -31,6 +31,7 @@ add_library(mediandk SHARED
   "${CMAKE_CURRENT_SOURCE_DIR}/media/mediandk_codec_list.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/media/mediandk_extractor.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/media/mediandk_image.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/media/mediandk_muxer.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/media/mediandk_unavailable.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_common.cpp")
 target_include_directories(mediandk PRIVATE

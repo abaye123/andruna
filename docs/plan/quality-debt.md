@@ -457,12 +457,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **libmediandk's limits** - the codec's state machine is written twice,
   for Java (`aosp/guest/jni/media_codec.cpp`) and for the NDK
   (`aosp/guest/media/mediandk_codec.cpp`). `releaseOutputBufferAtTime` draws
-  at once, `setParameters` is ignored, every seek mode goes to the sync sample
+  at once, every seek mode goes to the sync sample
   before, and the cached duration is unknown. AImageReader keeps images in
   CPU memory: `AImage_getHardwareBuffer` is unsupported, and so are usages
-  that need a graphic buffer. No encoders, muxer, DRM or crypto. Proper: one
-  codec core for both, encoders and a muxer on Media Foundation, images on
-  graphic buffers. (ADR 0198)
+  that need a graphic buffer. No DRM or crypto. Proper: one
+  codec core for both, images on graphic buffers. (ADR 0198)
 - **Libraries loaded at a reserved address are copied** - Windows maps files
   at 64 KiB steps, so a library that android_dlopen_ext loads into a caller's
   reservation is mostly read into private memory instead of mapped, and its
@@ -806,12 +805,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   writes its complaints about a stream to stderr. Proper: the PC's decoder
   through D3D11 where it has one, P010 output, rav1d's next release with
   its threads once their panics are errors. (crates/andruna-media/src/vdec.rs)
-- **No encoders** - MediaCodecList lists no encoders and
-  `createEncoderByType` fails with IllegalArgumentException; encoders and
-  input surfaces fail as on a device without them. Proper: Media
-  Foundation's H.264, HEVC and AAC encoders. (ADR 0150)
-- **MediaCodec without Image or block model** - `getInputImage` and
-  `getOutputImage` answer null, the block model (LinearBlock,
+- **Two encoders, on the processor** (ADR 0258) - H.264 and AAC only, no
+  input surface (`createInputSurface`, persistent surfaces), AAC at 44.1
+  and 48 kHz only, level and complexity ignored. Proper: input surfaces,
+  Windows' hardware encoders (asynchronous transforms) for H.264 and HEVC,
+  Opus and AMR encoders, AAC's lower rates.
+  (crates/andruna-media/src/encoder.rs)
+- **MediaMuxer writes MP4 and 3GPP only** (ADR 0258) - no WebM, HEIF or
+  Ogg output, no VP8, VP9, AV1, Opus, MPEG-4 video, metadata or subtitle
+  tracks, no HDR metadata, no `append`; the `moov` is always at the end,
+  and the sample tables are in memory until `stop`. Proper: a WebM writer
+  and VP9/AV1/Opus in MP4 next. (crates/andruna-media/src/mux.rs)
+- **MediaCodec without the block model** - the block model (LinearBlock,
   HardwareBuffer) and secure decoding are refused, frame-rendered
   callbacks never come, and the render time of `releaseOutputBuffer` is
   ignored (drawn at once). Proper: as apps need them.

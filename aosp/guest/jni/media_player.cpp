@@ -1117,6 +1117,9 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
     }
     // MediaRecorder (media_recorder.cpp, ADR 0176): its static block loads
     // this library and calls native_init; AudioRecord uses its constants.
+    if (registerMediaMuxer(env) != 0) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "MediaMuxer not registered");
+    }
     if (registerMediaRecorder(env) != 0) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "MediaRecorder not registered");
     }

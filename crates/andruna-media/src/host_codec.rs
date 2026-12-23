@@ -12,7 +12,7 @@ use std::time::Duration;
 use andruna_linker::host::guard;
 
 use crate::codec::{Codec, Out};
-use crate::codecs::{self, FLAG_SOFTWARE_ONLY};
+use crate::codecs::{self, FLAG_ENCODER, FLAG_SOFTWARE_ONLY};
 use crate::errno;
 use crate::extractor::Extractor;
 use crate::mformat::{Format, copy_out};
@@ -345,7 +345,7 @@ gfn! {
             }
             let mut v = CodecInfoC {
                 size: size_of::<CodecInfoC>() as u32,
-                flags: FLAG_SOFTWARE_ONLY as u32,
+                flags: (FLAG_SOFTWARE_ONLY | if c.encoder { FLAG_ENCODER } else { 0 }) as u32,
                 video: u32::from(c.video),
                 profile_count: c.profiles.len().min(16) as u32,
                 name: [0; 64],
@@ -582,6 +582,34 @@ gfn! {
 }
 
 gfn! {
+    /// `int32_t andruna_codec_parameters(uint64_t, const uint8_t* format,
+    /// uint32_t bytes)`: MediaCodec.setParameters.
+    ///
+    /// # Safety
+    ///
+    /// `format` holds `bytes` bytes.
+    pub unsafe fn codec_parameters(h: u64, format: *const u8, bytes: u32) -> i32 {
+        guard(errno::EIO, || {
+            let Some(c) = codec(h) else {
+                return errno::EINVAL;
+            };
+            if format.is_null() {
+                return errno::EINVAL;
+            }
+            // SAFETY: the caller passes `bytes` readable bytes.
+            let b = unsafe { std::slice::from_raw_parts(format, bytes as usize) };
+            match Format::decode(b) {
+                Some(f) => {
+                    c.set_parameters(f);
+                    0
+                }
+                None => errno::EINVAL,
+            }
+        })
+    }
+}
+
+gfn! {
     /// `int32_t andruna_codec_flush(uint64_t)`.
     ///
     /// # Safety
@@ -674,6 +702,7 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ("andruna_codec_dequeue", codec_dequeue as usize as u64),
         ("andruna_codec_status", codec_status as usize as u64),
         ("andruna_codec_flush", codec_flush as usize as u64),
+        ("andruna_codec_parameters", codec_parameters as usize as u64),
         ("andruna_codec_close", codec_close as usize as u64),
         (
             "andruna_media_nv12_to_rgba",

@@ -149,7 +149,7 @@ fn several_decoders_run_at_once() {
 #[test]
 fn every_pc_lists_them() {
     for mime in ["video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/av01"] {
-        let i = codecs::find(mime, false).unwrap();
+        let i = codecs::find(mime, false, false).unwrap();
         assert!(matches!(i.engine, codecs::Engine::Video(_)), "{mime}");
     }
 }

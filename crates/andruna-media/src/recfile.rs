@@ -457,11 +457,11 @@ fn next_frame(codec: Codec, b: &[u8]) -> Result<Option<(usize, usize)>, i32> {
     Ok((b.len() >= whole).then_some((header, whole)))
 }
 
-fn be(v: &[u32]) -> Vec<u8> {
+pub(crate) fn be(v: &[u32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_be_bytes()).collect()
 }
 
-fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+pub(crate) fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut b = Vec::with_capacity(body.len() + 8);
     b.extend((body.len() as u32 + 8).to_be_bytes());
     b.extend(kind);
@@ -469,14 +469,14 @@ fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     b
 }
 
-fn full(kind: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
+pub(crate) fn full(kind: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
     let mut b = be(&[u32::from(version) << 24 | flags]);
     b.extend(body);
     boxed(kind, &b)
 }
 
 /// An MPEG-4 descriptor (all here are shorter than 128 bytes).
-fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut b = vec![tag, body.len() as u8];
     b.extend(body);
     b

@@ -553,6 +553,7 @@ fn run_case(
         "native-app: ndk audio callbacks 0 done 1 errors 0 formats 1 samples ok",
         "native-app: ndk data source closed 1",
         "native-app: ndk codec info 0 video/avc sizes ok",
+        "native-app: ndk muxer 0 tracks 2 of 2 opened 0 samples ok",
         "native-app: ndk unavailable muxer 1 encoder 0 drm 0 session 1 crypto 0",
         // libandroid's shared memory, and its functions on services this
         // system does not have; libsync and libamidi.

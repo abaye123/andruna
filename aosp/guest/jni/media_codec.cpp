@@ -1,23 +1,22 @@
 // Andruna: android.media.MediaCodec's and MediaCodecList's natives on the
-// host's decoders (ADR 0150; aosp/guest/media/andruna_codec.h).
+// host's codecs (ADR 0150, ADR 0258; aosp/guest/media/andruna_codec.h).
 //
-//   MediaCodecList   the decoders this PC has (Media Foundation's and the
-//                    in-process Opus, Vorbis and raw decoders), with their
-//                    profiles and capability details; no encoders
-//   MediaCodec       decoders by name or type (no codec for the type:
+//   MediaCodecList   the decoders this PC has (Media Foundation's and those
+//                    in the process) and Windows' H.264 and AAC encoders,
+//                    with their profiles and capability details
+//   MediaCodec       decoders and encoders by name or type (no codec for the type:
 //                    IllegalArgumentException, NAME_NOT_FOUND, as Android;
 //                    a listed codec that cannot be made: IOException);
 //                    synchronous and callback modes; input and output
 //                    buffers in this library's memory, as direct
-//                    ByteBuffers; video output as NV12 ByteBuffers or drawn
+//                    ByteBuffers, raw video also as Images; an encoder's
+//                    setParameters (key frame, bit rate); video output as NV12 ByteBuffers or drawn
 //                    to a Surface (converted and copied through
 //                    ANativeWindow_lock; quality debt); audio output as
 //                    16-bit PCM
 //
-// Not here, failing as on a device without them: encoders and input
-// surfaces, secure (DRM) input, the block model (LinearBlock,
-// HardwareBuffer), Image access (getInputImage/getOutputImage answer null),
-// tunneling, frame-rendered callbacks, vendor parameters.
+// Not here, failing as on a device without them: input surfaces, secure
+// (DRM) input, the block model (LinearBlock, HardwareBuffer), tunneling, frame-rendered callbacks, vendor parameters.
 
 #include <errno.h>
 #include <jni.h>
@@ -56,6 +55,8 @@ constexpr jint CONFIGURE_FLAG_USE_BLOCK_MODEL = 2;
 constexpr jint ACTION_CODE_FATAL = 2;
 constexpr jint COLOR_FormatSurface = 0x7F000789;
 constexpr jint COLOR_FormatYUV420Flexible = 0x7F420888;
+constexpr jint COLOR_FormatYUV420Planar = 19;
+constexpr jint COLOR_FormatYUV420PackedPlanar = 20;
 constexpr jint COLOR_FormatYUV420SemiPlanar = 21;
 
 constexpr int kInputSlots = 8;
@@ -86,6 +87,7 @@ struct Codec {
     jobject self = nullptr;  // weak global: the MediaCodec
     std::string name;
     bool video = false;
+    bool encoder = false;
     bool configured = false;
     bool started = false;
     bool released = false;
@@ -98,6 +100,7 @@ struct Codec {
     bool buffersChanged = false;
     bool buffersExposed = false;
     std::unique_ptr<VideoOut> surface;
+    Bytes inFormat;
     // Callback mode.
     bool async = false;
     bool paused = false;  // flushed in callback mode: start() resumes
@@ -216,7 +219,7 @@ Got takeOutput(Codec* c, int64_t timeoutUs, int& index, int& err) {
     if (r == ANDRUNA_CODEC_FORMAT_CHANGED) {
         c->outFormat = outputFormat(c);
         if (c->surface) c->surface->setFormat(c->outFormat);
-        size_t want = outputCapacityFor(c->outFormat, c->video);
+        size_t want = c->encoder ? 0 : outputCapacityFor(c->outFormat, c->video);
         if (want > c->outCapacity) {
             c->outCapacity = want;
             for (Slot& o : c->out) {
@@ -287,7 +290,7 @@ void pumpMain(Codec* c) {
         } else if (got == Got::Error) {
             c->errorPosted = true;
             jobject e = env->NewObject(gCodecExceptionClass, gCodecExceptionCtor, jint(err),
-                                       ACTION_CODE_FATAL, env->NewStringUTF("decoder error"));
+                                       ACTION_CODE_FATAL, env->NewStringUTF("codec error"));
             g.unlock();
             post(env, c, EVENT_CALLBACK, CB_ERROR, 0, e);
             if (e) env->DeleteLocalRef(e);
@@ -354,6 +357,7 @@ void setup(JNIEnv* env, jobject thiz, jstring name, jboolean nameIsType, jboolea
     char cname[64] = {};
     andruna_codec_name(h, cname, sizeof cname);
     c->name = cname;
+    c->encoder = c->name.size() > 8 && c->name.compare(c->name.size() - 8, 8, ".encoder") == 0;
     c->video = n.rfind("video/", 0) == 0 || c->name.find(".avc.") != std::string::npos ||
                c->name.find(".hevc.") != std::string::npos ||
                c->name.find(".vp") != std::string::npos ||
@@ -424,9 +428,17 @@ void configure(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray values
         throwIt(env, "java/lang/IllegalArgumentException", "secure decoding is not supported");
         return;
     }
-    if (flags & (CONFIGURE_FLAG_ENCODE | CONFIGURE_FLAG_USE_BLOCK_MODEL)) {
+    if (flags & CONFIGURE_FLAG_USE_BLOCK_MODEL) {
+        throwIt(env, "java/lang/IllegalArgumentException", "the block model is not supported");
+        return;
+    }
+    if (((flags & CONFIGURE_FLAG_ENCODE) != 0) != c->encoder) {
         throwIt(env, "java/lang/IllegalArgumentException",
-                (flags & CONFIGURE_FLAG_ENCODE) ? "not an encoder" : "the block model is not supported");
+                c->encoder ? "an encoder needs CONFIGURE_FLAG_ENCODE" : "not an encoder");
+        return;
+    }
+    if (c->encoder && surface != nullptr) {
+        throwIt(env, "java/lang/IllegalArgumentException", "an encoder has no output surface");
         return;
     }
     Bytes f;
@@ -436,11 +448,11 @@ void configure(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray values
     }
     int32_t r = andruna_codec_configure(c->h, f.data(), uint32_t(f.size()));
     if (r == -EINVAL) {
-        throwIt(env, "java/lang/IllegalArgumentException", "the format is incomplete for this decoder");
+        throwIt(env, "java/lang/IllegalArgumentException", "the format is incomplete for this codec");
         return;
     }
     if (r != 0) {
-        throwCodec(env, r, "the decoder does not take this format");
+        throwCodec(env, r, "the codec does not take this format");
         return;
     }
     if (surface != nullptr && c->video) {
@@ -454,6 +466,18 @@ void configure(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray values
         c->inCapacity = c->video ? size_t(std::max<int64_t>(w * h * 3 / 4, 1 << 20)) : 64 * 1024;
     }
     c->outCapacity = outputCapacityFor(c->outFormat, c->video);
+    int32_t n = andruna_codec_format(c->h, 1, nullptr, 0);
+    c->inFormat.assign(size_t(std::max(0, n)), 0);
+    if (n > 0) andruna_codec_format(c->h, 1, c->inFormat.data(), uint32_t(c->inFormat.size()));
+    if (c->encoder && c->video) {
+        // Whole pictures in the layout of the input format.
+        size_t picture = size_t(formatInt(c->inFormat, "stride", 0) *
+                                formatInt(c->inFormat, "slice-height", 0) * 3 / 2);
+        c->inCapacity = std::max(c->inCapacity, picture);
+        c->outCapacity = std::max<size_t>(picture / 2, 256 * 1024);  // grows when a frame needs it
+    } else if (c->encoder) {
+        c->outCapacity = 16 * 1024;
+    }
     c->configured = true;
 }
 
@@ -542,7 +566,7 @@ void queueInput(JNIEnv* env, jobject thiz, jint index, jint offset, jint size, j
     int32_t r = andruna_codec_queue(c->h, s.mem.data() + offset, uint32_t(size), timeUs, uint32_t(flags));
     s.client = false;
     c->cv.notify_all();
-    if (r < 0) throwCodec(env, r, "the decoder failed");
+    if (r < 0) throwCodec(env, r, "the codec failed");
 }
 
 void queueInputs(JNIEnv* env, jobject thiz, jint index, jobjectArray infos) {
@@ -627,7 +651,7 @@ jint dequeueOutput(JNIEnv* env, jobject thiz, jobject info, jlong timeoutUs) {
         switch (got) {
             case Got::Format: return INFO_OUTPUT_FORMAT_CHANGED;
             case Got::BuffersChanged: return INFO_OUTPUT_BUFFERS_CHANGED;
-            case Got::Error: throwCodec(env, err, "decoder error"); return INFO_TRY_AGAIN_LATER;
+            case Got::Error: throwCodec(env, err, "codec error"); return INFO_TRY_AGAIN_LATER;
             case Got::Buffer: {
                 const Slot& s = c->out[size_t(index)];
                 env->CallVoidMethod(info, gBufferInfoSet, 0, jint(s.size), jlong(s.timeUs), jint(s.flags));
@@ -670,10 +694,7 @@ jobject formatNative(JNIEnv* env, jobject thiz, jboolean input) {
         return nullptr;
     }
     if (input) {
-        int32_t n = andruna_codec_format(c->h, 1, nullptr, 0);
-        Bytes f(size_t(std::max(0, n)));
-        if (n > 0) andruna_codec_format(c->h, 1, f.data(), uint32_t(f.size()));
-        return formatToMap(env, f);
+        return formatToMap(env, c->inFormat);
     }
     return formatToMap(env, c->outFormat);
 }
@@ -728,7 +749,68 @@ jobject buffer(JNIEnv* env, jobject thiz, jboolean input, jint index) {
     return b;
 }
 
-jobject image(JNIEnv*, jobject, jboolean, jint) { return nullptr; }
+// A dequeued raw video buffer as an Image (YUV_420_888) over its memory:
+// an encoder's input, or a decoder's output without a Surface.
+jobject image(JNIEnv* env, jobject thiz, jboolean input, jint index) {
+    Codec* c = need(env, thiz);
+    if (!c) return nullptr;
+    std::unique_lock<std::mutex> g(c->mu);
+    std::vector<Slot>& slots = input ? c->in : c->out;
+    if (!c->video || bool(input) != c->encoder || c->surface || index < 0 ||
+        size_t(index) >= slots.size() || !slots[size_t(index)].client) {
+        return nullptr;
+    }
+    Slot& s = slots[size_t(index)];
+    const Bytes& f = input ? c->inFormat : c->outFormat;
+    const int32_t left = int32_t(formatInt(f, "crop-left", 0));
+    const int32_t top = int32_t(formatInt(f, "crop-top", 0));
+    const int32_t w = int32_t(formatInt(f, "width", 0)), h = int32_t(formatInt(f, "height", 0));
+    const int32_t stride = int32_t(formatInt(f, "stride", w));
+    const int32_t slice = int32_t(formatInt(f, "slice-height", h));
+    const int64_t color = formatInt(f, "color-format", 0);
+    const bool planar = color == COLOR_FormatYUV420Planar || color == COLOR_FormatYUV420PackedPlanar;
+    const int64_t luma = int64_t(stride) * slice;
+    const int64_t bytes = input ? int64_t(s.mem.size()) : int64_t(s.size);
+    // Within the buffer, whatever the format says.
+    if (w < 1 || h < 1 || left < 0 || top < 0 || left + w > stride || top + h > slice ||
+        luma + luma / 2 > bytes) {
+        return nullptr;
+    }
+    const int32_t u = int32_t(luma);
+    // MediaImage2: type YUV, 3 planes, the size, 8 bits in 8, then each
+    // plane's offset, column and row increments and subsampling.
+    const int32_t info[26] = {
+            1, 3, w, h, 8, 8,
+            0, 1, stride, 1, 1,
+            u, planar ? 1 : 2, planar ? stride / 2 : stride, 2, 2,
+            planar ? u + stride / 2 * (slice / 2) : u + 1, planar ? 1 : 2,
+            planar ? stride / 2 : stride, 2, 2,
+    };
+    static_assert(sizeof(info) == 104, "MediaImage2");
+    jclass cls = env->FindClass("android/media/MediaCodec$MediaImage");
+    jmethodID ctor = cls ? env->GetMethodID(cls, "<init>",
+                                            "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;ZJII"
+                                            "Landroid/graphics/Rect;)V")
+                         : nullptr;
+    jclass bb = env->FindClass("java/nio/ByteBuffer");
+    if (!ctor || !bb) return nullptr;  // the exception says what is missing
+    // The Image keeps its description: a buffer of its own.
+    jmethodID allocate = env->GetStaticMethodID(bb, "allocateDirect", "(I)Ljava/nio/ByteBuffer;");
+    jobject desc = env->CallStaticObjectMethod(bb, allocate, jint(sizeof(info)));
+    if (!desc) return nullptr;
+    memcpy(env->GetDirectBufferAddress(desc), info, sizeof(info));
+    jclass orderCls = env->FindClass("java/nio/ByteOrder");
+    jobject order = env->CallStaticObjectMethod(
+            orderCls, env->GetStaticMethodID(orderCls, "nativeOrder", "()Ljava/nio/ByteOrder;"));
+    env->CallObjectMethod(
+            desc, env->GetMethodID(bb, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;"),
+            order);
+    jobject data = directBuffer(env, s.mem.data(), bytes);
+    if (!data || env->ExceptionCheck()) return nullptr;
+    return env->NewObject(cls, ctor, data, desc, jboolean(!input),
+                          jlong(input ? 0 : s.timeUs * 1000), jint(left),
+                          jint(top), nullptr);
+}
 
 jstring canonicalName(JNIEnv* env, jobject thiz) {
     Codec* c = need(env, thiz);
@@ -749,7 +831,14 @@ jobject emptyList(JNIEnv* env) {
 jobject emptyListOf(JNIEnv* env, jobject) { return emptyList(env); }
 jobject emptyListStatic(JNIEnv* env, jclass) { return emptyList(env); }
 
-void setParameters(JNIEnv*, jobject, jobjectArray, jobjectArray) {}
+void setParameters(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray values) {
+    Codec* c = need(env, thiz);
+    if (!c) return;
+    std::unique_lock<std::mutex> g(c->mu);
+    Bytes f;
+    if (!c->started || !andruna_codec_parameters || !arraysToFormat(env, keys, values, f)) return;
+    andruna_codec_parameters(c->h, f.data(), uint32_t(f.size()));
+}
 void ignoreInt(JNIEnv*, jobject, jint) {}
 void ignoreInts(JNIEnv*, jobject, jint, jint) {}
 void ignoreBool(JNIEnv*, jobject, jboolean) {}
@@ -898,7 +987,12 @@ jobject listCapabilities(JNIEnv* env, jclass, jint index, jstring type) {
         env->DeleteLocalRef(pl);
     }
     std::vector<jint> colors;
-    if (i.video) colors = {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420SemiPlanar, COLOR_FormatSurface};
+    if (i.video && (i.flags & 1)) {
+        // An encoder: no input surface yet (docs/plan/quality-debt.md).
+        colors = {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420SemiPlanar, COLOR_FormatYUV420Planar};
+    } else if (i.video) {
+        colors = {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420SemiPlanar, COLOR_FormatSurface};
+    }
     jintArray colorArray = env->NewIntArray(jsize(colors.size()));
     if (!colors.empty()) env->SetIntArrayRegion(colorArray, 0, jsize(colors.size()), colors.data());
     Bytes def;

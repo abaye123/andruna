@@ -584,14 +584,14 @@ impl MfDemux {
                 buf.Lock(&mut p, None, Some(&mut len)).map_err(mf_err)?;
                 let v = std::slice::from_raw_parts(p, len as usize).to_vec();
                 let _ = buf.Unlock();
-                let sync = s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(1) != 0;
+                let sync = s
+                    .GetUINT32(&MFSampleExtension_CleanPoint)
+                    .ok()
+                    .map(|v| v != 0);
                 (v, sync)
             };
-            // The Matroska source marks every frame as one to start at.
-            let sync = match self.tracks[track].format.str(mf::MIME) {
-                Some(mime) => sync && crate::vdec::key_frame(mime, &data).unwrap_or(true),
-                None => sync,
-            };
+            let mime = self.tracks[track].format.str(mf::MIME).unwrap_or("");
+            let sync = is_sync(mime, sync, &data);
             return Ok(Some(Sample {
                 track: track as i32,
                 time_us: ts / 10,
@@ -994,9 +994,44 @@ impl Demux for OggDemux {
     }
 }
 
+/// Whether a sample can be started at. `marked` is what Windows' reader
+/// said: its sources mark key frames and say nothing of the other video
+/// frames, and the Matroska source marks every frame.
+fn is_sync(mime: &str, marked: Option<bool>, data: &[u8]) -> bool {
+    match (marked, mime) {
+        (Some(false), _) => false,
+        (Some(true), _) => crate::vdec::key_frame(mime, data).unwrap_or(true),
+        (None, "video/avc") => mtype::nal_units(data)
+            .iter()
+            .any(|u| u.first().is_some_and(|b| b & 0x1f == 5)),
+        (None, "video/hevc") => mtype::nal_units(data).iter().any(|u| {
+            u.first()
+                .is_some_and(|b| (16..=23).contains(&(b >> 1 & 0x3f)))
+        }),
+        (None, _) => {
+            !mime.starts_with("video/") || crate::vdec::key_frame(mime, data).unwrap_or(false)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_key_frames_are_sync_samples() {
+        let (idr, p) = ([0, 0, 0, 1, 0x65, 1], [0, 0, 0, 1, 0x41, 1]);
+        assert!(is_sync("video/avc", Some(true), &idr));
+        assert!(!is_sync("video/avc", None, &p));
+        assert!(is_sync("video/avc", None, &idr));
+        assert!(is_sync("video/hevc", None, &[0, 0, 1, 0x26, 1]));
+        assert!(!is_sync("video/hevc", None, &[0, 0, 1, 0x02, 1]));
+        assert!(!is_sync("video/mp4v-es", None, &p));
+        // Matroska marks all: the VP8 frame's own bit decides.
+        assert!(!is_sync("video/x-vnd.on2.vp8", Some(true), &[1]));
+        assert!(is_sync("audio/mp4a-latm", None, &[1]));
+        assert!(!is_sync("audio/mp4a-latm", Some(false), &[1]));
+    }
 
     #[test]
     fn mpeg_audio_and_flac_headers() {

@@ -121,6 +121,7 @@ private:
 int registerMediaCodec(JNIEnv* env);
 int registerMediaCodecList(JNIEnv* env);
 int registerMediaExtractor(JNIEnv* env);
+int registerMediaMuxer(JNIEnv* env);
 int registerMediaRecorder(JNIEnv* env);
 
 }  // namespace andruna_media
