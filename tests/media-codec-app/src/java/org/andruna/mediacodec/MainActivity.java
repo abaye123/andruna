@@ -713,6 +713,7 @@ public class MainActivity extends Activity {
     }
 
     void releases(int video) throws Exception {
+        String sound = "";
         for (int i = 0; i < 10; i++) {
             MediaPlayer p = new MediaPlayer();
             try (AssetFileDescriptor fd = getAssets().openFd("clip.mp4")) {
@@ -734,19 +735,26 @@ public class MainActivity extends Activity {
             }, c::release);
 
             // Silence; the write waits for room.
-            android.media.AudioTrack t = new android.media.AudioTrack.Builder()
+            android.media.AudioTrack.Builder b = new android.media.AudioTrack.Builder()
                     .setAudioFormat(new android.media.AudioFormat.Builder()
                             .setSampleRate(48000)
                             .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
                             .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO)
                             .build())
-                    .setBufferSizeInBytes(19200)
-                    .build();
+                    .setBufferSizeInBytes(19200);
+            android.media.AudioTrack t;
+            try {
+                t = b.build();
+            } catch (UnsupportedOperationException e) {
+                // Right on a PC without an audio output; the test checks that it is one.
+                sound = " without a track";
+                continue;
+            }
             t.play();
             byte[] silence = new byte[192000];
             releaseInUse(() -> t.write(silence, 0, silence.length) > 0, t::release);
         }
-        report("releases in use ok");
+        report("releases in use ok" + sound);
     }
 
     void encodeSurface(boolean persistent) throws Exception {
