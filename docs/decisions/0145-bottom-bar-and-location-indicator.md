@@ -106,3 +106,17 @@ Windows had no precise position, from the permission dialog.
   remembered before were forgotten once (the file got a version line).
 - Recorded in [quality debt](../plan/quality-debt.md): no keyboard focus
   on chrome buttons, no setting.
+
+## Amendment of 2026-12-23: the title bar mirrors too
+
+For a right-to-left language the title bar is laid out as a right-to-left
+Windows lays it out: minimize, maximize and close at the left, close at
+the edge; Back (with the right-pointing glyph) at the right, the title
+from there leftwards, and without a bottom bar the location indicator
+beside Windows' buttons.
+
+The buttons are still DWM's: `DWMWA_NONCLIENT_RTL_LAYOUT` moves them, so
+hover, Snap Layouts and accessibility stay Windows' own. The window does
+not get `WS_EX_LAYOUTRTL`, which would mirror the client coordinates that
+input and the app's surfaces use. `PrintWindow` gives such a window
+flipped as a whole; `capture::window` flips the picture back.

@@ -605,7 +605,7 @@ fn inside(args: &[String]) -> i32 {
         ),
         Err(e) => report(1, "dcomp_d3d11_swap_chain_present", "FAIL", e),
     }
-    win::style_frame(h, true, None);
+    win::style_frame(h, true, None, false);
     let dark = sys::dwm_dark(h, true);
     match &dark {
         Ok(()) => report(

@@ -1312,12 +1312,12 @@ fn command(c: Cmd) {
                 (win.spec.caption_color != c).then(|| {
                     win.spec.caption_color = c;
                     win.caption = None;
-                    (win.hwnd, frame_dark(&s.traits, c))
+                    (win.hwnd, frame_dark(&s.traits, c), win.spec.chrome_text.rtl)
                 })
             })
             .flatten();
-            if let Some((h, dark)) = h {
-                win::style_frame(h, dark, c);
+            if let Some((h, dark, rtl)) = h {
+                win::style_frame(h, dark, c, rtl);
                 relayout(h);
             }
         }
@@ -2174,6 +2174,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
             None => night,
         },
         spec.caption_color,
+        spec.chrome_text.rtl,
     );
     let min = min_client_size(&spec, dpi);
     MIN_SIZE.with(|m| m.borrow_mut().insert(hwnd.0, min));
@@ -2448,7 +2449,7 @@ fn glyphs(w: &Win, accent: Option<u32>, fg: Rgb, in_bar: bool) -> Vec<Glyph> {
             rect: *r,
             glyph: match b {
                 Button::Location => GLYPH_LOCATION,
-                Button::BarBack if w.spec.chrome_text.rtl => GLYPH_BACK_RTL,
+                _ if w.spec.chrome_text.rtl => GLYPH_BACK_RTL,
                 _ => GLYPH_BACK,
             },
             hover: w.hover == Some(*b),
@@ -2519,16 +2520,23 @@ fn relayout(h: Hwnd) {
                 refresh_period_ns: period,
             });
         }
-        let buttons_left = win::caption_button_bounds(h)
-            .map_or(size.width - config::dip_to_px(138, dpi), |b| b.left);
+        let rtl = w.spec.chrome_text.rtl;
+        let buttons = win::caption_button_bounds(h).map_or_else(
+            || {
+                let width = config::dip_to_px(138, dpi);
+                let left = if rtl { 0 } else { size.width - width };
+                (left, left + width)
+            },
+            |b| (b.left, b.right),
+        );
         let fg = caption_foreground(&s.traits, w.spec.caption_color);
         w.chrome = chrome::layout(
             size,
             dpi,
             caption_px,
-            buttons_left,
+            buttons,
             w.spec.bottom_bar,
-            w.spec.chrome_text.rtl,
+            rtl,
             w.location.is_on(Instant::now()),
         );
         uia::set(h, &w.chrome.buttons, &w.spec.chrome_text);
@@ -2540,7 +2548,8 @@ fn relayout(h: Hwnd) {
             foreground: fg,
             title: w.spec.title.clone(),
             glyphs: glyphs(w, s.accent, fg, false),
-            buttons_left,
+            buttons,
+            rtl,
         };
         if w.caption.as_ref() != Some(&caption) {
             let _ = s.gfx.draw_caption(&mut w.tree, &caption);
@@ -3279,7 +3288,14 @@ fn hit_test(m: Msg) -> isize {
                     .map(|w| w.chrome.hit(x, y).is_some())
             })
         })
-        .unwrap_or_else(|| x < config::dip_to_px(chrome::BACK_WIDTH_DIP, dpi));
+        .unwrap_or_else(|| {
+            let back = config::dip_to_px(chrome::BACK_WIDTH_DIP, dpi);
+            if win::caption_mirrored(m.hwnd) {
+                x >= size.width - back
+            } else {
+                x < back
+            }
+        });
     if on_button { HTCLIENT } else { HTCAPTION }
 }
 
@@ -3479,13 +3495,14 @@ fn handle_message(m: Msg) -> Option<isize> {
                             w.hwnd,
                             frame_dark(&s.traits, w.spec.caption_color),
                             w.spec.caption_color,
+                            w.spec.chrome_text.rtl,
                         )
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-            for (h, dark, c) in hs {
-                win::style_frame(h, dark, c);
+            for (h, dark, c, rtl) in hs {
+                win::style_frame(h, dark, c, rtl);
                 relayout(h);
             }
             None

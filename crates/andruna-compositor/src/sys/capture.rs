@@ -82,7 +82,8 @@ impl Drop for Dib {
 
 /// The window as DWM composes it, through `PrintWindow` with full
 /// content (works for occluded windows). The image is the window's outer
-/// rectangle.
+/// rectangle, as it is on the screen: `PrintWindow` gives a window whose
+/// frame DWM mirrors ([`super::win::caption_mirrored`]) flipped as a whole.
 pub fn window(h: Hwnd, width: i32, height: i32) -> io::Result<Image> {
     let _physical = super::win::PhysicalPixels::enter();
     let dib = Dib::new(width.max(1), height.max(1))?;
@@ -91,7 +92,19 @@ pub fn window(h: Hwnd, width: i32, height: i32) -> io::Result<Image> {
     if !ok.as_bool() {
         return Err(io::Error::other("PrintWindow failed"));
     }
-    Ok(dib.image())
+    let mut img = dib.image();
+    if super::win::caption_mirrored(h) {
+        flip(&mut img);
+    }
+    Ok(img)
+}
+
+/// Mirrors the rows of `img`.
+fn flip(img: &mut Image) {
+    for row in img.bgra.chunks_exact_mut(img.width as usize * 4) {
+        let (px, _) = row.as_chunks_mut::<4>();
+        px.reverse();
+    }
 }
 
 /// The window's client area as DWM composes it ([`window`], cropped).
@@ -145,4 +158,21 @@ pub fn screen(r: Rect) -> io::Result<Image> {
         res.map_err(io::Error::other)?;
     }
     Ok(dib.image())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flips_each_row() {
+        let mut img = Image {
+            width: 3,
+            height: 2,
+            bgra: (0..24).collect(),
+        };
+        flip(&mut img);
+        assert_eq!(img.bgra[..12], [8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3]);
+        assert_eq!(img.bgra[12..16], [20, 21, 22, 23]);
+    }
 }

@@ -349,9 +349,9 @@ impl Gfx {
 
     /// Draws the caption: the background (the app's color, or nothing so
     /// the backdrop shows), the back button (and the location indicator
-    /// when there is no bottom bar) and the title. `buttons_left` is where
-    /// DWM's caption buttons start; the background stops there so they
-    /// stay visible.
+    /// when there is no bottom bar) and the title. `buttons` is where DWM's
+    /// caption buttons are; the background stops there so they stay
+    /// visible.
     pub fn draw_caption(&self, tree: &mut WindowTree, c: &Caption) -> io::Result<()> {
         let size = Size::new(c.width.max(1), c.height.max(1));
         let surface = self.chrome_surface(&tree.caption, &mut tree.caption_surface, size)?;
@@ -359,33 +359,29 @@ impl Gfx {
         let glyph = self.glyph_format(scale)?;
         let title_format = self.text_format(w!("Segoe UI Variable Text"), 12.0 * scale)?;
         let title: Vec<u16> = c.title.encode_utf16().collect();
-        let back_right = c
-            .glyphs
-            .iter()
-            .filter(|g| g.glyph == GLYPH_BACK)
-            .map(|g| g.rect.right)
-            .max()
-            .unwrap_or(0);
-        let title_right = c
-            .glyphs
-            .iter()
-            .filter(|g| g.glyph != GLYPH_BACK)
-            .map(|g| g.rect.left)
-            .min()
-            .unwrap_or(c.buttons_left)
-            .min(c.buttons_left);
+        if c.rtl {
+            // SAFETY: a COM call without pointers. The title starts at the
+            // right.
+            let _ =
+                unsafe { title_format.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT) };
+        }
+        let (title_left, title_right) = c.title_span(scale);
         self.draw(&surface, |dc| {
             // SAFETY: drawing calls on a context inside BeginDraw/EndDraw.
             unsafe {
                 dc.Clear(Some(&D2D1_COLOR_F::default()));
                 if let Some(bg) = c.background {
                     let b = dc.CreateSolidColorBrush(&bg.f(1.0), None)?;
-                    let right = c.buttons_left.min(c.width) as f32;
+                    let (left, right) = if c.rtl {
+                        (c.buttons.1.max(0), c.width)
+                    } else {
+                        (0, c.buttons.0.min(c.width))
+                    };
                     dc.FillRectangle(
                         &D2D_RECT_F {
-                            left: 0.0,
+                            left: left as f32,
                             top: 0.0,
-                            right,
+                            right: right as f32,
                             bottom: c.height as f32,
                         },
                         &b,
@@ -396,9 +392,9 @@ impl Gfx {
                 }
                 let fg = dc.CreateSolidColorBrush(&c.foreground.f(1.0), None)?;
                 let title_rect = D2D_RECT_F {
-                    left: back_right as f32 + 8.0 * scale,
+                    left: title_left,
                     top: 0.0,
-                    right: (title_right - 8).max(0) as f32,
+                    right: title_right,
                     bottom: c.height as f32,
                 };
                 dc.DrawText(
@@ -649,27 +645,51 @@ pub struct Caption {
     /// The buttons (back, and the location indicator without a bottom
     /// bar), in client coordinates.
     pub glyphs: Vec<Glyph>,
-    pub buttons_left: i32,
+    /// Where DWM's caption buttons start and end.
+    pub buttons: (i32, i32),
+    /// Mirrored: DWM's buttons at the left, the title from the right.
+    pub rtl: bool,
 }
 
 impl Caption {
+    /// Where the title may be: between the back button, and the location
+    /// indicator or DWM's buttons.
+    fn title_span(&self, scale: f32) -> (f32, f32) {
+        let gap = 8.0 * scale;
+        let back = self.glyphs.iter().find(|g| g.glyph != GLYPH_LOCATION);
+        let ind = self.glyphs.iter().find(|g| g.glyph == GLYPH_LOCATION);
+        if self.rtl {
+            let left = ind.map_or(self.buttons.1, |g| g.rect.right.max(self.buttons.1));
+            let right = back.map_or(self.width, |g| g.rect.left);
+            (left as f32 + 8.0, right as f32 - gap)
+        } else {
+            let left = back.map_or(0, |g| g.rect.right);
+            let right = ind.map_or(self.buttons.0, |g| g.rect.left.min(self.buttons.0));
+            (left as f32 + gap, (right - 8).max(0) as f32)
+        }
+    }
+
     /// Fills where DWM's caption buttons are with the caption's color, in
     /// a picture of the window's client area composed away from its
     /// window (a minimized window's, ADR 0164): the caption stops where
     /// the buttons start ([`DeviceGfx::draw_caption`]) and DWM draws them
     /// only on the window itself, so that part would be black. The
-    /// buttons keep their distance from the right edge at any width.
+    /// buttons keep their distance from their edge at any width.
     /// Nothing changes without a caption color (the backdrop shows there).
     pub fn fill_buttons_area(&self, img: &mut Image) {
         let Some(bg) = self.background else {
             return;
         };
-        let from_right = (self.width - self.buttons_left).max(0) as u32;
-        let left = img.width.saturating_sub(from_right);
+        let columns = if self.rtl {
+            0..(self.buttons.1.max(0) as u32).min(img.width)
+        } else {
+            let from_right = (self.width - self.buttons.0).max(0) as u32;
+            img.width.saturating_sub(from_right)..img.width
+        };
         let rows = (self.height.max(0) as u32).min(img.height);
         let px = [bg.0 as u8, (bg.0 >> 8) as u8, (bg.0 >> 16) as u8, 0xFF];
         for y in 0..rows {
-            for x in left..img.width {
+            for x in columns.clone() {
                 let i = ((y * img.width + x) * 4) as usize;
                 img.bgra[i..i + 4].copy_from_slice(&px);
             }
@@ -679,7 +699,7 @@ impl Caption {
 
 /// The back arrow (Segoe Fluent Icons).
 pub const GLYPH_BACK: char = '\u{E72B}';
-/// The arrow pointing right: the back button of a right-to-left bar.
+/// The arrow pointing right: the back button of a right-to-left window.
 pub const GLYPH_BACK_RTL: char = '\u{E72A}';
 /// The location pin.
 pub const GLYPH_LOCATION: char = '\u{E81D}';
@@ -1286,7 +1306,8 @@ mod tests {
             foreground: Rgb(0),
             title: String::new(),
             glyphs: vec![],
-            buttons_left: 70,
+            buttons: (70, 100),
+            rtl: false,
         }
     }
 
@@ -1313,6 +1334,23 @@ mod tests {
         assert_eq!(px(10, 0), [0x33, 0x22, 0x11, 0xFF]);
         assert_eq!(px(39, 1), [0x33, 0x22, 0x11, 0xFF]);
         assert_eq!(px(39, 2), [0; 4], "below the caption");
+        // Mirrored: the first 30 px.
+        let mut rtl = super::Image {
+            width: 40,
+            height: 3,
+            bgra: vec![0; 40 * 3 * 4],
+        };
+        super::Caption {
+            buttons: (0, 30),
+            rtl: true,
+            ..caption(Some(Rgb(0x11_2233)))
+        }
+        .fill_buttons_area(&mut rtl);
+        assert_eq!(rtl.bgra[..4], [0x33, 0x22, 0x11, 0xFF]);
+        assert_eq!(
+            rtl.bgra[29 * 4..31 * 4],
+            [0x33, 0x22, 0x11, 0xFF, 0, 0, 0, 0]
+        );
         // Without a caption color nothing is drawn.
         let mut plain = super::Image {
             width: 40,

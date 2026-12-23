@@ -759,7 +759,7 @@ pub fn app_geometry(app: isize) -> Option<Geometry> {
                 origin.y + (client.bottom - client.top),
             ),
             dpi: if dpi == 0 { 96 } else { dpi },
-            buttons_left: has_buttons.then(|| buttons.left - inset.0),
+            buttons: has_buttons.then(|| (buttons.left - inset.0, buttons.right - inset.0)),
             caption_px: has_buttons.then(|| buttons.bottom - inset.1),
             shown: IsWindowVisible(a).as_bool() && !IsIconic(a).as_bool() && cloaked == 0,
         })

@@ -91,8 +91,8 @@ pub struct ChromeText {
     pub location: String,
     /// The location indicator's tooltip.
     pub location_tip: String,
-    /// The UI language is written right to left: the bottom bar is
-    /// mirrored.
+    /// The UI language is written right to left: the title bar and the
+    /// bottom bar are mirrored.
     pub rtl: bool,
 }
 
@@ -168,13 +168,14 @@ pub fn bar_height(bottom_bar: bool, dpi: u32) -> i32 {
 }
 
 /// Lays out the chrome of a client area of `client` at `dpi`. `caption_px`
-/// is the title bar's height, `buttons_left` where Windows' caption
-/// buttons start, `location` whether the location indicator shows.
+/// is the title bar's height, `buttons` where Windows' caption buttons
+/// start and end (at the left with `rtl`), `location` whether the location
+/// indicator shows.
 pub fn layout(
     client: Size,
     dpi: u32,
     caption_px: i32,
-    buttons_left: i32,
+    buttons: (i32, i32),
     bottom_bar: bool,
     rtl: bool,
     location: bool,
@@ -182,7 +183,12 @@ pub fn layout(
     let back_w = dip_to_px(BACK_WIDTH_DIP, dpi);
     let ind_w = dip_to_px(INDICATOR_WIDTH_DIP, dpi);
     let caption = Rect::new(0, 0, client.width, caption_px.min(client.height));
-    let mut buttons = vec![(Button::CaptionBack, Rect::new(0, 0, back_w, caption.bottom))];
+    let system = buttons;
+    let back_left = if rtl { client.width - back_w } else { 0 };
+    let mut buttons = vec![(
+        Button::CaptionBack,
+        Rect::new(back_left, 0, back_left + back_w, caption.bottom),
+    )];
     let h = bar_height(bottom_bar, dpi).min((client.height - caption.bottom).max(0));
     let bar = (h > 0).then(|| Rect::new(0, client.height - h, client.width, client.height));
     match bar {
@@ -205,11 +211,21 @@ pub fn layout(
             }
         }
         None => {
-            let right = buttons_left.min(client.width);
-            if location && right - ind_w >= back_w {
+            // Beside Windows' buttons, never over the back button.
+            let left = if rtl {
+                system.1.max(0)
+            } else {
+                system.0.min(client.width) - ind_w
+            };
+            let fits = if rtl {
+                left + ind_w <= back_left
+            } else {
+                left >= back_w
+            };
+            if location && fits {
                 buttons.push((
                     Button::Location,
-                    Rect::new(right - ind_w, 0, right, caption.bottom),
+                    Rect::new(left, 0, left + ind_w, caption.bottom),
                 ));
             }
         }
@@ -314,7 +330,7 @@ mod tests {
 
     #[test]
     fn bar_buttons_mirror_in_rtl() {
-        let l = layout(Size::new(600, 900), 96, 32, 462, true, false, true);
+        let l = layout(Size::new(600, 900), 96, 32, (462, 600), true, false, true);
         assert_eq!(l.bar, Some(Rect::new(0, 868, 600, 900)));
         assert_eq!(l.rect(Button::BarBack), Some(Rect::new(0, 868, 44, 900)));
         assert_eq!(
@@ -322,12 +338,14 @@ mod tests {
             Some(Rect::new(560, 868, 600, 900))
         );
         assert_eq!(l.rect(Button::CaptionBack), Some(Rect::new(0, 0, 44, 32)));
-        let r = layout(Size::new(600, 900), 96, 32, 462, true, true, true);
+        let r = layout(Size::new(600, 900), 96, 32, (0, 138), true, true, true);
         assert_eq!(r.rect(Button::BarBack), Some(Rect::new(556, 868, 600, 900)));
         assert_eq!(r.rect(Button::Location), Some(Rect::new(0, 868, 40, 900)));
-        // The title bar's back button stays where Windows' caption has its
-        // icon.
-        assert_eq!(r.rect(Button::CaptionBack), Some(Rect::new(0, 0, 44, 32)));
+        // The title bar too, opposite Windows' buttons.
+        assert_eq!(
+            r.rect(Button::CaptionBack),
+            Some(Rect::new(556, 0, 600, 32))
+        );
         assert_eq!(r.hit(570, 880), Some(Button::BarBack));
         assert!(r.in_bar(300, 880) && !r.in_bar(300, 860));
         assert_eq!(r.hit(300, 880), None);
@@ -335,15 +353,39 @@ mod tests {
 
     #[test]
     fn sized_by_dpi_and_without_a_bar() {
-        let l = layout(Size::new(900, 1350), 144, 48, 700, true, false, false);
+        let l = layout(
+            Size::new(900, 1350),
+            144,
+            48,
+            (700, 900),
+            true,
+            false,
+            false,
+        );
         assert_eq!(l.bar, Some(Rect::new(0, 1302, 900, 1350)));
         assert_eq!(l.rect(Button::BarBack), Some(Rect::new(0, 1302, 66, 1350)));
         assert_eq!(l.rect(Button::Location), None);
         // No bar: the indicator goes to the title bar, left of Windows'
         // buttons.
-        let l = layout(Size::new(900, 1350), 144, 48, 700, false, false, true);
+        let l = layout(
+            Size::new(900, 1350),
+            144,
+            48,
+            (700, 900),
+            false,
+            false,
+            true,
+        );
         assert_eq!(l.bar, None);
         assert_eq!(l.rect(Button::Location), Some(Rect::new(640, 0, 700, 48)));
+        // Mirrored: right of them.
+        let l = layout(Size::new(900, 1350), 144, 48, (0, 200), false, true, true);
+        assert_eq!(l.rect(Button::Location), Some(Rect::new(200, 0, 260, 48)));
+        // No room beside the back button.
+        for (rtl, buttons) in [(false, (100, 300)), (true, (0, 200))] {
+            let l = layout(Size::new(300, 1350), 144, 48, buttons, false, rtl, true);
+            assert_eq!(l.rect(Button::Location), None, "{rtl}");
+        }
         assert_eq!(bar_height(true, 192), 64);
         assert_eq!(bar_height(false, 192), 0);
     }

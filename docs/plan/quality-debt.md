@@ -1610,9 +1610,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Window chrome** (ADR 0145) - the bottom bar cannot be hidden (no
   window chrome setting in the manager); its buttons and the caption's
   back button are UI Automation buttons but not keyboard-focusable (Back
-  is Alt+Left or Esc); the caption is not mirrored for right-to-left
-  languages. Proper: a setting kept by the manager's settings writer,
-  focusable chrome buttons with a focus ring, and a mirrored caption.
+  is Alt+Left or Esc). Proper: a setting kept by the manager's settings
+  writer, and focusable chrome buttons with a focus ring.
 
 - **HIDL without its transport** - the framework's HIDL packages (the CAS
   interfaces that MediaCas falls back to, constants of the others) are

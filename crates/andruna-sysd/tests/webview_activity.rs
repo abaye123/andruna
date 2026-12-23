@@ -916,7 +916,11 @@ fn a_webview_at_the_top_of_an_immersive_activity_leaves_the_title_bar() {
     assert_eq!(win::nc_hit_test(h, mid.0, mid.1), HTCAPTION, "caption");
     let b = win::client_to_screen(h, win::caption_button_bounds(h).expect("caption buttons"));
     let third = b.width() / 3;
-    for (i, want) in [HTMINBUTTON, HTMAXBUTTON, HTCLOSE].into_iter().enumerate() {
+    let mut order = [HTMINBUTTON, HTMAXBUTTON, HTCLOSE];
+    if win::caption_mirrored(h) {
+        order.reverse();
+    }
+    for (i, want) in order.into_iter().enumerate() {
         let (x, y) = (
             b.left + third * i as i32 + third / 2,
             b.top + b.height() / 2,

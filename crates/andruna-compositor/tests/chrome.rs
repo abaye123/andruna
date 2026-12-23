@@ -375,7 +375,12 @@ fn button_centers(h: win::Hwnd) -> [(i32, i32); 3] {
     let b = win::client_to_screen(h, b);
     let third = b.width() / 3;
     let y = b.top + b.height() / 2;
-    [0, 1, 2].map(|i| (b.left + third * i + third / 2, y))
+    let order = if win::caption_mirrored(h) {
+        [2, 1, 0]
+    } else {
+        [0, 1, 2]
+    };
+    order.map(|i| (b.left + third * i + third / 2, y))
 }
 
 /// A maximized window's caption buttons are on the screen and are the
@@ -405,11 +410,17 @@ fn maximized_caption_works(rtl: bool) {
         );
         assert_eq!(win::nc_hit_test(h, x, y), want, "button {i} at ({x}, {y})");
     }
-    // The caption's back button (at the left in both directions, where
-    // Windows' caption has its icon) is the chrome's, the middle of the
-    // caption is the caption.
+    // Close is at the outer edge, at the left in a right-to-left window.
+    assert_eq!(centers[2].0 < centers[0].0, rtl, "{centers:?}");
+    // The caption's back button, at the other edge, is the chrome's; the
+    // middle of the caption is the caption.
     let caption = config::dip_to_px(CAPTION_HEIGHT_DIP, dpi);
-    let back_x = client.left + config::dip_to_px(BACK_WIDTH_DIP, dpi) / 2;
+    let half = config::dip_to_px(BACK_WIDTH_DIP, dpi) / 2;
+    let back_x = if rtl {
+        client.right - half
+    } else {
+        client.left + half
+    };
     assert_eq!(
         win::nc_hit_test(h, back_x, client.top + caption / 2),
         HTCLIENT,
@@ -619,9 +630,14 @@ fn caption_takes_the_app_color(rtl: bool) {
             panic!("#{rgb:06X} at {dpi} dpi: the back glyph: {e}");
         }
         // The title, between the back button and the caption buttons
-        // (both keep their sides in either direction).
+        // (each at the other's side in a right-to-left window).
         let buttons = win::caption_button_bounds(h).expect("caption buttons");
-        let title = Rect::new(back.right, 0, buttons.left, caption);
+        assert_eq!(buttons.left < back.left, rtl, "{buttons:?} {back:?}");
+        let title = if rtl {
+            Rect::new(buttons.right, 0, back.left, caption)
+        } else {
+            Rect::new(back.right, 0, buttons.left, caption)
+        };
         let text = strongest(&img, title, bgr);
         if let Err(e) = drawn_in(text, fg, bgr) {
             panic!("#{rgb:06X} at {dpi} dpi: the title: {e}");

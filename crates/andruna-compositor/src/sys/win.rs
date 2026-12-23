@@ -16,9 +16,10 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CAPTION_COLOR,
-    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWINDOWATTRIBUTE, DwmDefWindowProc, DwmExtendFrameIntoClientArea, DwmGetColorizationColor,
-    DwmGetWindowAttribute, DwmSetWindowAttribute,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NONCLIENT_RTL_LAYOUT, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmDefWindowProc,
+    DwmExtendFrameIntoClientArea, DwmGetColorizationColor, DwmGetWindowAttribute,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, GetWindowRgnBox, HMONITOR, MONITOR_DEFAULTTONEAREST,
@@ -233,8 +234,10 @@ fn set_attr<T>(h: Hwnd, attr: DWMWINDOWATTRIBUTE, v: &T) {
 /// The Windows 11 frame: the whole window is DWM's frame (so the backdrop
 /// shows where our visuals are transparent and DWM draws the caption
 /// buttons), with Mica, or a solid caption color, and dark or light
-/// caption buttons.
-pub fn style_frame(h: Hwnd, dark: bool, caption_color: Option<u32>) {
+/// caption buttons. With `rtl` DWM puts its caption buttons at the left,
+/// close first, as in the windows of a right-to-left Windows; the client
+/// area stays as it is (`WS_EX_LAYOUTRTL` would mirror its coordinates).
+pub fn style_frame(h: Hwnd, dark: bool, caption_color: Option<u32>, rtl: bool) {
     let margins = MARGINS {
         cxLeftWidth: -1,
         cxRightWidth: -1,
@@ -246,6 +249,7 @@ pub fn style_frame(h: Hwnd, dark: bool, caption_color: Option<u32>) {
         let _ = DwmExtendFrameIntoClientArea(h.raw(), &margins);
     }
     set_attr(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(dark));
+    set_attr(h, DWMWA_NONCLIENT_RTL_LAYOUT, &BOOL::from(rtl));
     let backdrop = if caption_color.is_some() {
         DWMSBT_NONE
     } else {
@@ -275,7 +279,17 @@ pub fn caption_button_bounds(h: Hwnd) -> Option<Rect> {
         )
         .ok()?;
     }
-    Some(Rect::new(r.left, r.top, r.right, r.bottom))
+    // DWM counts from the window's edge, the client area starts after the
+    // resize border.
+    let inset = client_origin(h).0 - window_rect(h).left;
+    Some(Rect::new(r.left - inset, r.top, r.right - inset, r.bottom))
+}
+
+/// Whether DWM has the window's caption buttons at the left
+/// ([`style_frame`] with `rtl`); of a window of another process too.
+pub fn caption_mirrored(h: Hwnd) -> bool {
+    caption_button_bounds(h)
+        .is_some_and(|b| b.width() > 0 && b.left.abs() < (client_size(h).width - b.right).abs())
 }
 
 /// Whether DWM draws the window's frame (its caption buttons) dark.
@@ -300,8 +314,8 @@ pub fn dark_frame(h: Hwnd) -> bool {
 /// the window is restored: a maximized window, whose client area starts
 /// below the screen edge (see [`nccalcsize`]), gets no answer and the
 /// buttons would be caption. The window style is always
-/// `WS_OVERLAPPEDWINDOW` without a mirrored layout, so DWM shows the three
-/// buttons in this order, of equal width, in every language.
+/// `WS_OVERLAPPEDWINDOW`, so DWM shows the three buttons, of equal width,
+/// in this order, or in the opposite one when they are at the left.
 pub fn caption_button_at(h: Hwnd, x: i32, y: i32) -> Option<isize> {
     const HTMINBUTTON: isize = 8;
     const HTMAXBUTTON: isize = 9;
@@ -310,7 +324,8 @@ pub fn caption_button_at(h: Hwnd, x: i32, y: i32) -> Option<isize> {
     if b.width() < 3 || x < b.left || x >= b.right || y < b.top || y >= b.bottom {
         return None;
     }
-    Some(match (x - b.left) * 3 / b.width() {
+    let i = (x - b.left) * 3 / b.width();
+    Some(match if caption_mirrored(h) { 2 - i } else { i } {
         0 => HTMINBUTTON,
         1 => HTMAXBUTTON,
         _ => HTCLOSE,
