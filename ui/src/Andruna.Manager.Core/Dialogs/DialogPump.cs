@@ -295,7 +295,7 @@ public sealed class DialogPump(
                 Track(session);
                 presenter.ShowSavePassword(session, SavePasswordPrompt.For(d, strings));
                 break;
-            case DialogBody.Install or DialogBody.Uninstall or DialogBody.InstallFailed:
+            case DialogBody.Install or DialogBody.InstallSet or DialogBody.Uninstall or DialogBody.InstallFailed:
                 Track(session);
                 presenter.ShowInstallRequest(session, InstallRequestPrompt.For(d, strings));
                 break;

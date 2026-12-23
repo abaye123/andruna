@@ -606,6 +606,25 @@ internal static class TestWire
             b.AddRange(bytes);
         }
 
+        void Install(DialogBody.Install i)
+        {
+            Str(i.Package);
+            Str(i.Label);
+            Str(i.IconPngPath);
+            Str(i.VersionName);
+            b.AddRange(BitConverter.GetBytes(i.VersionCode));
+            Str(i.InstalledVersionName);
+            b.AddRange(BitConverter.GetBytes(i.InstalledVersionCode));
+            foreach (var list in new[] { i.Permissions, i.NewPermissions })
+            {
+                b.AddRange(BitConverter.GetBytes((uint)list.Count));
+                foreach (var s in list)
+                {
+                    Str(s);
+                }
+            }
+        }
+
         ushort type;
         switch (dialog)
         {
@@ -736,20 +755,14 @@ internal static class TestWire
                 break;
             case DialogBody.Install i:
                 type = SysdWire.DialogType.Install;
-                Str(i.Package);
-                Str(i.Label);
-                Str(i.IconPngPath);
-                Str(i.VersionName);
-                b.AddRange(BitConverter.GetBytes(i.VersionCode));
-                Str(i.InstalledVersionName);
-                b.AddRange(BitConverter.GetBytes(i.InstalledVersionCode));
-                foreach (var list in new[] { i.Permissions, i.NewPermissions })
+                Install(i);
+                break;
+            case DialogBody.InstallSet set:
+                type = SysdWire.DialogType.InstallSet;
+                b.AddRange(BitConverter.GetBytes((uint)set.Apps.Count));
+                foreach (var app in set.Apps)
                 {
-                    b.AddRange(BitConverter.GetBytes((uint)list.Count));
-                    foreach (var s in list)
-                    {
-                        Str(s);
-                    }
+                    Install(app);
                 }
 
                 break;

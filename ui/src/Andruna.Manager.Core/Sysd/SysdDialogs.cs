@@ -285,6 +285,17 @@ public abstract record DialogBody
     }
 
     /// <summary>
+    /// Whether the dialog's app may install or update several apps together,
+    /// all or none (type 16, ADR 0211). Answered as <see cref="Install"/>.
+    /// </summary>
+    public sealed record InstallSet(IReadOnlyList<Install> Apps) : DialogBody
+    {
+        public bool Equals(InstallSet? other) => other is not null && Apps.SequenceEqual(other.Apps);
+
+        public override int GetHashCode() => Apps.Count;
+    }
+
+    /// <summary>
     /// Whether the dialog's app may uninstall another app (type 9, ADR 0211).
     /// Answered with <see cref="DialogChoice.Uninstall"/>; closing it is "Cancel".
     /// </summary>

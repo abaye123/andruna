@@ -108,6 +108,15 @@ public class DialogGoldenTests
                     ["android.permission.INTERNET", "android.permission.CAMERA"], ["android.permission.CAMERA"]))))
         },
         {
+            "response.dialogs_install_set", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
+                15, "org.example.store", "Store", string.Empty,
+                new DialogBody.InstallSet([
+                    new("org.example.notes", "Notes", @"C:\Andruna\cache\inspect\0a1b\icon.png", "2.1", 21, "2.0", 20,
+                        ["android.permission.CAMERA"], ["android.permission.CAMERA"]),
+                    new("org.example.extra", "Extra", string.Empty, "1", 1, string.Empty, 0, [], []),
+                ]))))
+        },
+        {
             "response.dialogs_uninstall", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
                 13, "org.example.store", "Store", string.Empty, new DialogBody.Uninstall("org.example.notes", "Notes", string.Empty))))
         },

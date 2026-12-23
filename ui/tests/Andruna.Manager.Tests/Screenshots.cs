@@ -267,6 +267,12 @@ public class Screenshots
                              ("update-request", new DialogBody.Install(
                                  "org.example.transit", language == "hebrew" ? "תחבורה" : "Transit", transitIcon, "3.3", 33, "3.2", 32,
                                  ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.CAMERA"], ["android.permission.CAMERA"])),
+                             ("install-set-request", new DialogBody.InstallSet([
+                                 new("org.example.transit", language == "hebrew" ? "תחבורה" : "Transit", transitIcon, "3.3", 33, "3.2", 32,
+                                     ["android.permission.INTERNET", "android.permission.CAMERA"], ["android.permission.CAMERA"]),
+                                 new("org.example.maps", language == "hebrew" ? "מפות" : "Maps", string.Empty, "1.0", 1, string.Empty, 0,
+                                     ["android.permission.INTERNET"], []),
+                             ])),
                              ("uninstall-request", new DialogBody.Uninstall("org.example.transit", language == "hebrew" ? "תחבורה" : "Transit", transitIcon)),
                              ("permission-install-apps", new DialogBody.Permission(PermissionPrompt.InstallApps, [PermissionPrompt.InstallApps], false)),
                              ("permission-contacts", new DialogBody.Permission("android.permission-group.CONTACTS", ["android.permission.READ_CONTACTS"], false)),

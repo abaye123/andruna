@@ -2271,6 +2271,15 @@
   <data name="InstallRequestUpdateNote" xml:space="preserve">
     <value>&#x200F;&#x2066;Andruna&#x2069; בדקה את החבילה כמו כל אפליקציה שאתם מתקינים: היא חתומה על ידי אותו מפתח כמו הגרסה המותקנת, והיא לא גרסה ישנה יותר.</value>
   </data>
+  <data name="InstallRequestSetWindowTitle" xml:space="preserve">
+    <value>התקנת אפליקציות</value>
+  </data>
+  <data name="InstallRequestAskSet" xml:space="preserve">
+    <value>האפליקציה &#x2068;{0}&#x2069; מבקשת להתקין יחד את האפליקציות האלה.</value>
+  </data>
+  <data name="InstallRequestSetNote" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; בדקה את החבילות כמו כל אפליקציה שאתם מתקינים. או שכולן יותקנו, או שאף אחת לא תותקן.</value>
+  </data>
   <data name="InstallRequestInstall" xml:space="preserve">
     <value>התקנה</value>
   </data>
