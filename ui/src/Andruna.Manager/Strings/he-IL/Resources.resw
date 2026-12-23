@@ -1617,6 +1617,153 @@
   <data name="AppDataClearedMessage" xml:space="preserve">
     <value>הנתונים של &#x2068;{0}&#x2069; נמחקו (&#x2068;{1}&#x2069;). האפליקציה תיפתח כאילו הותקנה עכשיו.</value>
   </data>
+  <data name="AppBackUp" xml:space="preserve">
+    <value>גיבוי נתונים...</value>
+  </data>
+  <data name="AppRestore" xml:space="preserve">
+    <value>שחזור נתונים...</value>
+  </data>
+  <data name="AppBackupTitle" xml:space="preserve">
+    <value>גיבוי נתוני האפליקציה</value>
+  </data>
+  <data name="AppRestoreTitle" xml:space="preserve">
+    <value>שחזור נתוני האפליקציה</value>
+  </data>
+  <data name="AppBackupStart" xml:space="preserve">
+    <value>לגבות</value>
+  </data>
+  <data name="AppRestoreStart" xml:space="preserve">
+    <value>לשחזר</value>
+  </data>
+  <data name="AppBackupFileTitle" xml:space="preserve">
+    <value>איפה לשמור את הגיבוי</value>
+  </data>
+  <data name="AppRestoreFileTitle" xml:space="preserve">
+    <value>בחירת קובץ גיבוי</value>
+  </data>
+  <data name="AppBackupFileType" xml:space="preserve">
+    <value>גיבויים של נתוני אפליקציות</value>
+  </data>
+  <data name="AppBackupExplanation" xml:space="preserve">
+    <value>האפליקציה תיסגר, והקבצים, ההגדרות והחשבונות המחוברים שלה יישמרו בקובץ אחד, מוצפן בסיסמה שתבחרו. אפשר לשחזר אותם אחר כך, גם במחשב אחר.</value>
+  </data>
+  <data name="AppBackupNotIncluded" xml:space="preserve">
+    <value>לא נכללים בגיבוי: האפליקציה עצמה, המטמון שלה, קבצים שהיא שמרה בתיקיות שלכם ב-&#x2066;Windows&#x2069;, וההרשאות וההגדרות שלה ב-&#x2066;Andruna&#x2069;. מפתחות האבטחה של האפליקציה נשארים תמיד במחשב הזה.</value>
+  </data>
+  <data name="AppBackupNoRecovery" xml:space="preserve">
+    <value>שמרו את הסיסמה במקום בטוח. בלעדיה אי אפשר לפתוח את הגיבוי, ואף אחד לא יכול לשחזר אותה, גם לא &#x2066;Andruna&#x2069;.</value>
+  </data>
+  <data name="AppRestoreExplanation" xml:space="preserve">
+    <value>האפליקציה תיסגר, וכל הנתונים הנוכחיים שלה יוחלפו בנתונים שבגיבוי. מה שהשתנה באפליקציה מאז הגיבוי יאבד. אם השחזור לא יצליח, הנתונים הנוכחיים יישארו כמו שהם.</value>
+  </data>
+  <data name="AppRestoreKeysNote" xml:space="preserve">
+    <value>אם הגיבוי נוצר במחשב אחר, ייתכן שהאפליקציה תבקש להתחבר שוב: מפתחות האבטחה שלה נשארים במחשב שבו נוצרו.</value>
+  </data>
+  <data name="AppBackupPasswordLabel" xml:space="preserve">
+    <value>סיסמה</value>
+  </data>
+  <data name="AppBackupPasswordAgainLabel" xml:space="preserve">
+    <value>אותה סיסמה שוב</value>
+  </data>
+  <data name="AppBackupPasswordEmpty" xml:space="preserve">
+    <value>הקלידו את הסיסמה של הגיבוי.</value>
+  </data>
+  <data name="AppBackupPasswordShort" xml:space="preserve">
+    <value>בחרו סיסמה של &#x2068;{0}&#x2069; תווים לפחות.</value>
+  </data>
+  <data name="AppBackupPasswordDiffers" xml:space="preserve">
+    <value>שתי הסיסמאות לא זהות.</value>
+  </data>
+  <data name="AppBackupPreparing" xml:space="preserve">
+    <value>בודקים את האפליקציה וסוגרים אותה...</value>
+  </data>
+  <data name="AppBackupCopying" xml:space="preserve">
+    <value>שומרים: &#x2068;{0}&#x2069; מתוך &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="AppRestoreCopying" xml:space="preserve">
+    <value>קוראים את הגיבוי: &#x2068;{0}&#x2069; מתוך &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="AppBackupFinishing" xml:space="preserve">
+    <value>מסיימים...</value>
+  </data>
+  <data name="AppBackupCancelling" xml:space="preserve">
+    <value>עוצרים...</value>
+  </data>
+  <data name="AppBackupDoneTitle" xml:space="preserve">
+    <value>הנתונים גובו</value>
+  </data>
+  <data name="AppBackupDoneMessage" xml:space="preserve">
+    <value>הנתונים של &#x2068;{0}&#x2069; נמצאים בקובץ &#x2068;{1}&#x2069; (&#x2068;{2}&#x2069;). שמרו את הסיסמה: בלעדיה אי אפשר לפתוח את הקובץ.</value>
+  </data>
+  <data name="AppBackupDoneLeftOut" xml:space="preserve">
+    <value>קישורים בתוך נתוני האפליקציה לא יכולים להיות חלק מגיבוי, ולא נשמרו: &#x2068;{0}&#x2069;.</value>
+  </data>
+  <data name="AppBackupFailedTitle" xml:space="preserve">
+    <value>הנתונים לא גובו</value>
+  </data>
+  <data name="AppBackupUnavailable" xml:space="preserve">
+    <value>הגרסה הזו של שירות &#x2066;Andruna&#x2069; לא יכולה לגבות או לשחזר נתונים של אפליקציה. הפעילו מחדש את &#x2066;Andruna&#x2069;, או עדכנו אותה.</value>
+  </data>
+  <data name="AppBackupLost" xml:space="preserve">
+    <value>הקשר עם שירות &#x2066;Andruna&#x2069; נותק באמצע העבודה. אם קובץ הגיבוי קיים, הוא שלם.</value>
+  </data>
+  <data name="AppRestoreDoneTitle" xml:space="preserve">
+    <value>הנתונים שוחזרו</value>
+  </data>
+  <data name="AppRestoreDoneMessage" xml:space="preserve">
+    <value>ב-&#x2068;{0}&#x2069; נמצאים עכשיו הנתונים שהיו בגיבוי.</value>
+  </data>
+  <data name="AppRestoreDoneKeysMissing" xml:space="preserve">
+    <value>חלק ממפתחות האבטחה של האפליקציה לא נמצאים במחשב הזה, כי הם אף פעם לא יוצאים מהמחשב שבו נוצרו. מה שהאפליקציה הצפינה איתם לא ניתן לקריאה כאן, ולכן ייתכן שהיא תבקש להתחבר שוב. אם היא לא נפתחת, מחקו את הנתונים שלה והתחברו מחדש.</value>
+  </data>
+  <data name="AppRestoreDoneKeysUnknown" xml:space="preserve">
+    <value>לא היה אפשר לבדוק אם מפתחות האבטחה של האפליקציה נמצאים במחשב הזה. אם לא, ייתכן שהיא תבקש להתחבר שוב.</value>
+  </data>
+  <data name="AppRestoreFailedTitle" xml:space="preserve">
+    <value>הנתונים לא שוחזרו</value>
+  </data>
+  <data name="AppRestoreNothingChanged" xml:space="preserve">
+    <value>הנתונים הנוכחיים של האפליקציה נשמרו.</value>
+  </data>
+  <data name="AppRestoreLost" xml:space="preserve">
+    <value>הקשר עם שירות &#x2066;Andruna&#x2069; נותק באמצע העבודה. לאפליקציה יש או את כל הנתונים הקודמים או את כל הנתונים ששוחזרו. פתחו אותה כדי לראות, ושחזרו שוב אם צריך.</value>
+  </data>
+  <data name="SysdErrorBackupNotAllowed" xml:space="preserve">
+    <value>מפתחי האפליקציה לא מאפשרים לגבות או לשחזר את הנתונים שלה. הרבה אפליקציות של בנקים ותשלומים עושות זאת, כדי להגן עליכם.</value>
+  </data>
+  <data name="SysdErrorWrongPassword" xml:space="preserve">
+    <value>הסיסמה לא נכונה. נסו שוב.</value>
+  </data>
+  <data name="SysdErrorBackupDamaged" xml:space="preserve">
+    <value>קובץ הגיבוי פגום או לא שלם. אם יש לכם עותק אחר שלו, נסו אותו.</value>
+  </data>
+  <data name="SysdErrorNotABackup" xml:space="preserve">
+    <value>הקובץ הזה הוא לא גיבוי של נתוני אפליקציה.</value>
+  </data>
+  <data name="SysdErrorBackupOfOtherApp" xml:space="preserve">
+    <value>זה גיבוי של אפליקציה אחרת. כדי לשחזר אותו, פתחו את הדף של האפליקציה ההיא.</value>
+  </data>
+  <data name="SysdErrorBackupOfOtherSigner" xml:space="preserve">
+    <value>הגיבוי הוא של אפליקציה באותו שם ממפתח אחר (היא חתומה במפתח אחר), ולכן אי אפשר להעביר ממנו נתונים לאפליקציה הזו.</value>
+  </data>
+  <data name="SysdErrorBackupOfNewerVersion" xml:space="preserve">
+    <value>הגיבוי נוצר בגרסה חדשה יותר של האפליקציה מזו שמותקנת. עדכנו את האפליקציה, ואז שחזרו.</value>
+  </data>
+  <data name="SysdErrorBackupNewerFormat" xml:space="preserve">
+    <value>הגיבוי נוצר בגרסה חדשה יותר של &#x2066;Andruna&#x2069;. עדכנו את &#x2066;Andruna&#x2069;, ואז שחזרו.</value>
+  </data>
+  <data name="SysdErrorNoSpace" xml:space="preserve">
+    <value>אין מספיק מקום פנוי בכונן. פנו מקום ונסו שוב.</value>
+  </data>
+  <data name="SysdErrorBackupFile" xml:space="preserve">
+    <value>אי אפשר לקרוא את הקובץ שבחרתם או לכתוב אליו. בדקו שהתיקייה עדיין קיימת ושמותר לכם להשתמש בה, או בחרו תיקייה אחרת, מחוץ לתיקייה של &#x2066;Andruna&#x2069;.</value>
+  </data>
+  <data name="SysdErrorAppDataInUse" xml:space="preserve">
+    <value>תוכנה אחרת משתמשת בנתוני האפליקציה, או שהם השתנו בינתיים. סגרו תוכנות שמציגות את הקבצים שלה, ונסו שוב.</value>
+  </data>
+  <data name="SysdErrorAppDataUnusable" xml:space="preserve">
+    <value>אי אפשר לקרוא או לכתוב את כל נתוני האפליקציה.</value>
+  </data>
   <data name="AppClearCacheFailedTitle" xml:space="preserve">
     <value>המטמון לא נוקה</value>
   </data>

@@ -423,6 +423,18 @@ public enum SysdErrorCode : ushort
     PermissionDowngrade = 27,
     NotPermitted = 32,
     SystemPackage = 33,
+    BackupNotAllowed = 34,
+    WrongPassword = 35,
+    BackupDamaged = 36,
+    NotABackup = 37,
+    BackupOfOtherApp = 38,
+    BackupOfOtherSigner = 39,
+    BackupOfNewerVersion = 40,
+    BackupNewerFormat = 41,
+    NoSpace = 42,
+    BackupFile = 43,
+    AppDataInUse = 44,
+    AppDataUnusable = 45,
     NoDialogHost = 48,
     UnknownDialog = 49,
     InvalidChoice = 50,
@@ -438,6 +450,7 @@ public static class SysdErrorCodes
     /// <summary>True for the codes this client knows.</summary>
     public static bool IsKnown(this SysdErrorCode code) =>
         code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.PermissionDowngrade or SysdErrorCode.NotPermitted or SysdErrorCode.SystemPackage
+            or >= SysdErrorCode.BackupNotAllowed and <= SysdErrorCode.AppDataUnusable
             or >= SysdErrorCode.NoDialogHost and <= SysdErrorCode.DialogTimedOut;
 }
 

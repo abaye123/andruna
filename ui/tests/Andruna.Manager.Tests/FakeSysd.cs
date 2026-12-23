@@ -547,6 +547,39 @@ internal static class TestWire
             case SysdResponse.PasswordsChanged:
                 kind = SysdWire.Kind.PasswordsChanged;
                 break;
+            case SysdResponse.BackupPossible:
+                kind = SysdWire.Kind.BackupPossible;
+                break;
+            case SysdResponse.BackupBegun b:
+                kind = SysdWire.Kind.BackupBegun;
+                U64(b.Job);
+                break;
+            case SysdResponse.BackupProgressed { Value: var bp }:
+                kind = SysdWire.Kind.BackupProgress;
+                U32(bp.Sequence);
+                body.Add((byte)bp.Stage);
+                U64(bp.Done);
+                U64(bp.Total);
+                body.Add(bp.Cancellable ? (byte)1 : (byte)0);
+                break;
+            case SysdResponse.AppDataSaved b:
+                kind = SysdWire.Kind.AppDataSaved;
+                U64(b.Files);
+                U64(b.Bytes);
+                U64(b.FileSize);
+                U64(b.LeftOut);
+                break;
+            case SysdResponse.AppDataRestored b:
+                kind = SysdWire.Kind.AppDataRestored;
+                U64(b.Files);
+                U64(b.Bytes);
+                body.Add((byte)b.Keys);
+                U32(b.MissingKeys);
+                break;
+            case SysdResponse.BackupCancelNoted b:
+                kind = SysdWire.Kind.BackupCancelNoted;
+                body.Add(b.Cancelling ? (byte)1 : (byte)0);
+                break;
             case SysdResponse.PasswordRevealed r:
                 kind = SysdWire.Kind.PasswordRevealed;
                 var secret = Encoding.UTF8.GetBytes(r.Password);
@@ -831,6 +864,13 @@ internal static class TestWire
             return v;
         }
 
+        byte[] Blob()
+        {
+            var n = (int)U32();
+            at += n;
+            return payload[(at - n)..at];
+        }
+
         ushort U16()
         {
             var v = BinaryPrimitives.ReadUInt16LittleEndian(payload.AsSpan(at));
@@ -908,6 +948,10 @@ internal static class TestWire
             SysdWire.Kind.InstallPackage or SysdWire.Kind.BeginInstall => new SysdRequest(kind) { Paths = Strs() },
             SysdWire.Kind.WaitInstall => new SysdRequest(kind) { InstallId = U64(), Sequence = U32(), TimeoutMs = U32() },
             SysdWire.Kind.CancelInstall => new SysdRequest(kind) { InstallId = U64() },
+            SysdWire.Kind.CheckBackup => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SaveAppData or SysdWire.Kind.RestoreAppData => new SysdRequest(kind, Str()) { Backup = new() { Path = Str(), Password = Blob() } },
+            SysdWire.Kind.WaitBackup => new SysdRequest(kind) { BackupJob = U64(), Sequence = U32(), TimeoutMs = U32() },
+            SysdWire.Kind.CancelBackup => new SysdRequest(kind) { BackupJob = U64() },
             SysdWire.Kind.WaitGoogleAccount => new SysdRequest(kind) { Sequence = U32(), TimeoutMs = U32() },
             SysdWire.Kind.SetGoogleTier => new SysdRequest(kind) { Tier = (GoogleTier)payload[at++] },
             SysdWire.Kind.ListPasswords or SysdWire.Kind.ListAccounts => new SysdRequest(kind) { Locale = Str() },

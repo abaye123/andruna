@@ -144,6 +144,13 @@ public sealed partial class AppPage : Page
         }
     }
 
+    private async void OnBackUpClick(object sender, RoutedEventArgs e) => await BackUpAsync(restore: false);
+
+    private async void OnRestoreClick(object sender, RoutedEventArgs e) => await BackUpAsync(restore: true);
+
+    private Task BackUpAsync(bool restore) =>
+        Vm.BackUpAsync(() => BackupDialog.ShowAsync(Vm.Backup(restore), XamlRoot, ActualTheme));
+
     private void OnChooseLocationClick(object sender, RoutedEventArgs e)
     {
         var button = (Button)sender;

@@ -100,6 +100,13 @@ public static class SysdWire
         public const ushort RemoveAccount = 0x00E1;
         public const ushort HideAccount = 0x00E2;
 
+        // 0x0100..=0x010F: saving and restoring an app's data (ADR 0263).
+        public const ushort CheckBackup = 0x0100;
+        public const ushort SaveAppData = 0x0101;
+        public const ushort RestoreAppData = 0x0102;
+        public const ushort WaitBackup = 0x0103;
+        public const ushort CancelBackup = 0x0104;
+
         // 0x0080..=0x008F: the Google account and the Google services tier (ADR 0181).
         public const ushort GetGoogleAccount = 0x0080;
         public const ushort BeginGoogleSignIn = 0x0081;
@@ -145,6 +152,12 @@ public static class SysdWire
         public const ushort PasswordNotVerified = 0x80D3;
         public const ushort Accounts = 0x80E0;
         public const ushort AccountsChanged = 0x80E1;
+        public const ushort BackupPossible = 0x8100;
+        public const ushort BackupBegun = 0x8101;
+        public const ushort BackupProgress = 0x8102;
+        public const ushort AppDataSaved = 0x8103;
+        public const ushort AppDataRestored = 0x8104;
+        public const ushort BackupCancelNoted = 0x8105;
         public const ushort Error = 0x80FF;
     }
 
@@ -206,6 +219,23 @@ public static class SysdWire
                 break;
             case Kind.CancelInstall:
                 w.U64(request.InstallId);
+                break;
+            case Kind.CheckBackup:
+                w.Str(request.Package ?? string.Empty);
+                break;
+            case Kind.SaveAppData or Kind.RestoreAppData:
+                var backup = request.Backup ?? new BackupArguments();
+                w.Str(request.Package ?? string.Empty);
+                w.Str(backup.Path);
+                w.Secret(backup.Password);
+                return w.TakeSecret();
+            case Kind.WaitBackup:
+                w.U64(request.BackupJob);
+                w.U32(request.Sequence);
+                w.U32(request.TimeoutMs);
+                break;
+            case Kind.CancelBackup:
+                w.U64(request.BackupJob);
                 break;
             case Kind.WaitGoogleAccount:
                 w.U32(request.Sequence);
@@ -423,6 +453,17 @@ public static class SysdWire
             Kind.Accounts => new SysdResponse.Accounts(r.Accounts()),
             Kind.AccountsChanged => new SysdResponse.AccountsChanged(),
             Kind.PasswordNotVerified => new SysdResponse.PasswordNotVerified(r.U8()),
+            Kind.BackupPossible => new SysdResponse.BackupPossible(),
+            Kind.BackupBegun => new SysdResponse.BackupBegun(r.U64()),
+            Kind.BackupProgress => new SysdResponse.BackupProgressed(new BackupProgress(
+                Sequence: r.U32(),
+                Stage: (BackupStage)r.U8(),
+                Done: r.U64(),
+                Total: r.U64(),
+                Cancellable: r.Bool())),
+            Kind.AppDataSaved => new SysdResponse.AppDataSaved(r.U64(), r.U64(), r.U64(), r.U64()),
+            Kind.AppDataRestored => new SysdResponse.AppDataRestored(r.U64(), r.U64(), (BackupKeys)r.U8(), r.U32()),
+            Kind.BackupCancelNoted => new SysdResponse.BackupCancelNoted(r.Bool()),
             Kind.Error => new SysdResponse.Error(SysdErrorCodes.FromWire(r.U16()), r.Str()),
             _ => throw new SysdProtocolException($"unknown message kind 0x{kind:x4}"),
         };
@@ -441,8 +482,16 @@ public static class SysdWire
         var frame = new byte[4 + payload.Length];
         BinaryPrimitives.WriteUInt32LittleEndian(frame, (uint)payload.Length);
         payload.CopyTo(frame, 4);
-        await stream.WriteAsync(frame, ct).ConfigureAwait(false);
-        await stream.FlushAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await stream.WriteAsync(frame, ct).ConfigureAwait(false);
+            await stream.FlushAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Some requests have a password.
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(frame);
+        }
     }
 
     /// <summary>
@@ -685,6 +734,25 @@ public static class SysdWire
                     U64(p.Ids[0]);
                     break;
             }
+        }
+
+        /// <summary>
+        /// Bytes that must not stay in memory: the buffer grows before they are
+        /// in it, so <see cref="TakeSecret"/> can clear the only copy.
+        /// </summary>
+        public void Secret(byte[] value)
+        {
+            _bytes.EnsureCapacity(_bytes.Count + sizeof(uint) + value.Length);
+            Bytes(value);
+        }
+
+        /// <summary>The payload, whose copy here is cleared.</summary>
+        public byte[] TakeSecret()
+        {
+            var payload = _bytes.ToArray();
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(
+                System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_bytes));
+            return payload;
         }
 
         private void Bytes(byte[] value)
@@ -1255,6 +1323,12 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     /// <summary>The saved password requests after ListPasswords: what they carry.</summary>
     public PasswordArguments? Passwords { get; init; }
 
+    /// <summary>SaveAppData and RestoreAppData: the file and its password.</summary>
+    public BackupArguments? Backup { get; init; }
+
+    /// <summary>WaitBackup and CancelBackup: which job.</summary>
+    public ulong BackupJob { get; init; }
+
     /// <summary>RemoveAccount and HideAccount: which one.</summary>
     public UserAccount? Account { get; init; }
 
@@ -1375,6 +1449,20 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     public static SysdRequest RemoveAccount(UserAccount account) => new(SysdWire.Kind.RemoveAccount) { Account = account };
 
     public static SysdRequest HideAccount(UserAccount account, string package) => new(SysdWire.Kind.HideAccount, package) { Account = account };
+
+    /// <summary>Whether the app lets its data be saved (CheckBackup, 0x0100, ADR 0263).</summary>
+    public static SysdRequest CheckBackup(string package) => new(SysdWire.Kind.CheckBackup, package);
+
+    public static SysdRequest SaveAppData(string package, string path, byte[] password) =>
+        new(SysdWire.Kind.SaveAppData, package) { Backup = new() { Path = path, Password = password } };
+
+    public static SysdRequest RestoreAppData(string package, string path, byte[] password) =>
+        new(SysdWire.Kind.RestoreAppData, package) { Backup = new() { Path = path, Password = password } };
+
+    public static SysdRequest WaitBackup(ulong job, uint after, uint timeoutMs) =>
+        new(SysdWire.Kind.WaitBackup) { BackupJob = job, Sequence = after, TimeoutMs = timeoutMs };
+
+    public static SysdRequest CancelBackup(ulong job) => new(SysdWire.Kind.CancelBackup) { BackupJob = job };
 
     /// <summary>The saved sign-ins, without passwords (ListPasswords, 0x00D0, ADR 0208).</summary>
     public static SysdRequest ListPasswords(string locale) => new(SysdWire.Kind.ListPasswords) { Locale = locale };
@@ -1531,6 +1619,24 @@ public abstract record SysdResponse
 
     /// <summary>The account was removed, or taken back (0x80E1).</summary>
     public sealed record AccountsChanged : SysdResponse;
+
+    /// <summary>CheckBackup's answer (0x8100).</summary>
+    public sealed record BackupPossible : SysdResponse;
+
+    /// <summary>The answer to SaveAppData and RestoreAppData (0x8101).</summary>
+    public sealed record BackupBegun(ulong Job) : SysdResponse;
+
+    /// <summary>WaitBackup's answer while the job runs (0x8102).</summary>
+    public sealed record BackupProgressed(BackupProgress Value) : SysdResponse;
+
+    /// <summary>The data is in the file (0x8103). <paramref name="LeftOut"/>: links and sockets, which no backup contains.</summary>
+    public sealed record AppDataSaved(ulong Files, ulong Bytes, ulong FileSize, ulong LeftOut) : SysdResponse;
+
+    /// <summary>The app has the data of the backup (0x8104).</summary>
+    public sealed record AppDataRestored(ulong Files, ulong Bytes, BackupKeys Keys, uint MissingKeys) : SysdResponse;
+
+    /// <summary>CancelBackup's answer (0x8105): false when the job can no longer be stopped.</summary>
+    public sealed record BackupCancelNoted(bool Cancelling) : SysdResponse;
 
     /// <summary>ListPasswords's answer (0x80D0).</summary>
     public sealed record Passwords(PasswordList Value) : SysdResponse;
