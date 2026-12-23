@@ -84,6 +84,7 @@ pub mod remote;
 pub mod ring;
 pub mod stream;
 pub mod synth;
+pub mod vdec;
 mod wasapi;
 pub mod worker;
 pub mod yuv;

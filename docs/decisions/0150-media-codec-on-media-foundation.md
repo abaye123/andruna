@@ -67,3 +67,6 @@ FLAC, AC-3) plus the in-process Opus and Vorbis decoders of ADR 0126.
   Image API, no NDK AMediaCodec, approximate Ogg seek, the render time of
   releaseOutputBuffer ignored, MediaPlayer's empty track list, profile
   tables instead of asking the transforms.
+
+**Amended 2026-12-23:** VP8, VP9 and AV1 no longer depend on Windows'
+extensions (ADR 0257).

@@ -5,9 +5,29 @@ use std::time::{Duration, Instant};
 
 use windows::Storage::Streams::DataReaderLoadOperation;
 use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_TIMEOUT};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::{Error, Interface, Result, RuntimeType};
 use windows_future::{AsyncStatus, IAsyncOperation};
+
+/// Keeps COM's multithreaded apartment for the life of the process. Every
+/// part of sysd that uses the Windows Runtime relies on it, so what makes
+/// sysd's parts ([`crate::Supervisor`], [`crate::broker::Broker`]) calls it.
+///
+/// A thread that never joined it may use the runtime's classes while
+/// another has; when that one, the last, leaves, COM unloads the classes'
+/// DLLs, also under the first thread and under the factories the `windows`
+/// crate keeps in statics (tests/winrt_lifetime.rs).
+pub fn keep() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        // SAFETY: a plain call; the cookie is dropped on purpose, so the
+        // apartment is never given up.
+        if let Err(e) = unsafe { CoIncrementMTAUsage() } {
+            crate::warn!("com_not_kept", error = e);
+        }
+    });
+}
 
 /// Joins the Windows Runtime's multithreaded apartment on this thread
 /// (sysd's broker threads are plain threads).

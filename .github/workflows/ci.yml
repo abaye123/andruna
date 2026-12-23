@@ -96,6 +96,16 @@ jobs:
           # xtask's symbol archive tests build and crash a guest program.
           ANDRUNA_REQUIRE_LLVM_MINGW: "1"
 
+      # As release builds decode (ADR 0257), with the speed.
+      - name: Video decoders with their assembly
+        run: |
+          if ('${{ matrix.arch }}' -eq 'x64') {
+            cargo xtask fetch-nasm
+            if ($LASTEXITCODE -ne 0) { throw "cargo xtask fetch-nasm failed" }
+            $env:NASM = (Resolve-Path .cache/nasm-*/nasm-*/nasm.exe).Path
+          }
+          cargo test -p andruna-media --release --features video-asm --test video --target ${{ matrix.target }} -- --nocapture --test-threads 1
+
       # Committed test APKs that record their sources are made from the
       # sources in the checkout (tests/apk_sources.py).
       - name: Test APKs match their sources
