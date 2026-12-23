@@ -33,7 +33,16 @@ public final class NotificationStoreTest {
         a.channels.add(new byte[0]);
         a.groups.add(new byte[] {4});
         a.shown.add(new NotificationStore.Shown(null, -7, "messages", false));
-        a.shown.add(new NotificationStore.Shown("תג", 8, null, true));
+        NotificationStore.Shown clicked = new NotificationStore.Shown("תג", 8, null, true);
+        clicked.autoCancel = true;
+        clicked.content = new KeptIntent("com.example.other", 10_005, 2, 9, 1 << 26,
+                new byte[] {5, 6});
+        for (int i = 0; i < 2; i++) {
+            clicked.presses.add(new NotificationStore.Press(i, 77 + i, i == 1,
+                    i == 0 ? "text" : null, new KeptIntent("com.example.chat", 10_001, 1, i, 0,
+                            new byte[i])));
+        }
+        a.shown.add(clicked);
         apps.put("com.example.chat", a);
         apps.put("com.example.empty", new NotificationStore.App());
         s.save(() -> apps);
@@ -54,6 +63,17 @@ public final class NotificationStoreTest {
         check(first.tag == null && first.id == -7 && "messages".equals(first.channel)
                 && !first.ongoing, "a shown notification without a tag");
         check("תג".equals(second.tag) && second.channel == null && second.ongoing, "an ongoing one");
+        check(!first.autoCancel && first.content == null && first.presses.isEmpty(),
+                "one that sends nothing");
+        check(second.autoCancel && second.content.packageName.equals("com.example.other")
+                && second.content.uid == 10_005 && second.content.type == 2
+                && second.content.requestCode == 9 && second.content.flags == 1 << 26
+                && Arrays.equals(second.content.intents, new byte[] {5, 6}), "what a click sends");
+        check(second.presses.size() == 2 && second.presses.get(0).index == 0
+                && second.presses.get(0).key == 77 && !second.presses.get(0).unlocked
+                && "text".equals(second.presses.get(0).input)
+                && second.presses.get(1).unlocked && second.presses.get(1).input == null
+                && second.presses.get(1).intent.intents.length == 1, "its buttons");
         byte[] bytes = Files.readAllBytes(file);
         // The new file alone, as after a save cut between its two steps.
         Files.move(file, dir.resolve("notifications.bin.new"));
@@ -63,6 +83,35 @@ public final class NotificationStoreTest {
             Files.write(file, Arrays.copyOf(bytes, cut));
             check(s.load().isEmpty(), "cut at " + cut);
         }
+    }
+
+    /** A file of version 1, before a click was kept: nothing of it is lost. */
+    private static void older(Path dir) throws Exception {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        java.io.DataOutputStream out = new java.io.DataOutputStream(b);
+        out.writeInt(0x4e4f5446);
+        out.writeInt(1);
+        out.writeInt(1);
+        out.writeUTF("com.example.chat");
+        out.writeBoolean(false);
+        out.writeInt(1);
+        out.writeInt(2);
+        out.write(new byte[] {8, 9});
+        out.writeInt(0);
+        out.writeInt(2);
+        for (int id = 1; id <= 2; id++) {
+            out.writeBoolean(false);
+            out.writeInt(id);
+            out.writeBoolean(true);
+            out.writeUTF("messages");
+            out.writeBoolean(false);
+        }
+        Path file = dir.resolve("older.bin");
+        Files.write(file, b.toByteArray());
+        NotificationStore.App a = new NotificationStore(file.toFile()).load()
+                .get("com.example.chat");
+        check(a != null && a.channels.size() == 1 && a.shown.size() == 2
+                && a.shown.get(1).id == 2 && a.shown.get(1).content == null, "version 1");
     }
 
     private static void text() {
@@ -84,6 +133,7 @@ public final class NotificationStoreTest {
 
     public static void main(String[] args) throws Exception {
         store(Path.of(args[0]));
+        older(Path.of(args[0]));
         text();
         System.out.println("notification store and text, " + sFailures + " failures");
         if (sFailures != 0) {

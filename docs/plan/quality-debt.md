@@ -1539,12 +1539,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).
-- **A click on a notification from before a restart** - the active
-  notifications live in memory: a click on a Windows notification from
-  before the system server restarted opens the app, without the content
-  intent. A press on one of its buttons does the same, and a typed reply is
-  lost (ADR 0207). Proper: keep what a click needs with the notification, as
-  far as its PendingIntent can be made again. (ADR 0187 stage 3)
 - **Pipes between apps** - a pipe or socket pair lives inside one process,
   and Binder refuses to pass one (ADR 0025), so a provider that answers
   with a pipe (`ContentProvider.openPipeHelper`,
@@ -2003,4 +1997,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   for an app but cannot see or take back the choice, short of signing out
   or uninstalling the app; Android has it in the account's settings.
   Proper: a list on the manager's Google page, with a switch per app.
+  Also: when the account file cannot be written at an uninstall, that is
+  only logged, and a later app of the same name would see the account.
+  Proper: keep the app's signer with the choice.
   (crates/andruna-sysd/src/gms/, ui/)

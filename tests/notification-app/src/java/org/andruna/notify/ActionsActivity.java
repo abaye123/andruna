@@ -31,6 +31,10 @@ public class ActionsActivity extends Activity {
         RemoteInput text = new RemoteInput.Builder("text").setLabel("Message Dana").build();
         Intent reply = new Intent("reply").setClass(this, ActionReceiver.class);
         nm.notify("chat", ID, builder(this, "Dana")
+                .setContentIntent(PendingIntent.getActivity(this, 5,
+                        new Intent(this, ThreadActivity.class).putExtra("by", "content"),
+                        PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true)
                 .addAction(new Notification.Action.Builder((Icon) null, "Reply",
                         PendingIntent.getBroadcast(this, 1, reply, PendingIntent.FLAG_MUTABLE))
                         .addRemoteInput(choices).addRemoteInput(text).build())

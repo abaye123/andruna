@@ -54,6 +54,22 @@ final class NotificationActions {
         return a != null && a.key == key ? n.actions[index] : null;
     }
 
+    /** The buttons of {@code n} that can be sent after a system server start. */
+    static List<NotificationStore.Press> keep(Notification n) {
+        List<NotificationStore.Press> out = new ArrayList<>();
+        for (NotificationCodec.Action o : offered(n)) {
+            Notification.Action a = n.actions[o.index];
+            KeptIntent intent = NotificationState.small(
+                    IntentSenders.keep(a.actionIntent.getTarget()));
+            if (intent != null) {
+                RemoteInput text = textInput(a);
+                out.add(new NotificationStore.Press(o.index, o.key, a.isAuthenticationRequired(),
+                        text != null ? text.getResultKey() : null, intent));
+            }
+        }
+        return out;
+    }
+
     private static NotificationCodec.Action describe(Notification.Action a, int index) {
         if (a == null || a.actionIntent == null || a.title == null
                 || a.title.toString().isBlank()) {
@@ -88,12 +104,22 @@ final class NotificationActions {
      * of the action's input.
      */
     static Intent fillIn(Notification.Action a, String text) {
-        Intent fill = new Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
         RemoteInput input = textInput(a);
-        if (input != null && text != null) {
+        return fillIn(a.getRemoteInputs(), input != null ? input.getResultKey() : null, text);
+    }
+
+    /** The same for a button kept from an earlier system server. */
+    static Intent fillIn(NotificationStore.Press p, String text) {
+        return fillIn(p.input != null
+                ? new RemoteInput[] {new RemoteInput.Builder(p.input).build()} : null, p.input, text);
+    }
+
+    private static Intent fillIn(RemoteInput[] inputs, String key, String text) {
+        Intent fill = new Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        if (key != null && text != null) {
             Bundle results = new Bundle();
-            results.putString(input.getResultKey(), text);
-            RemoteInput.addResultsToIntent(a.getRemoteInputs(), fill, results);
+            results.putString(key, text);
+            RemoteInput.addResultsToIntent(inputs, fill, results);
             RemoteInput.setResultsSource(fill, RemoteInput.SOURCE_FREE_FORM_INPUT);
         }
         return fill;

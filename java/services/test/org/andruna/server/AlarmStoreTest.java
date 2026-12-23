@@ -22,13 +22,13 @@ public final class AlarmStoreTest {
     }
 
     private static AlarmStore.Record record(String pkg, long wall, long clock, boolean show) {
-        AlarmStore.Sent s = new AlarmStore.Sent("org.example.creator", 10_009, 1, 7,
+        KeptIntent s = new KeptIntent("org.example.creator", 10_009, 1, 7,
                 0x4000000, new byte[] {1, 2, 3});
         return new AlarmStore.Record(pkg, 10_001, 0, wall, 60_000, 1, s, clock,
-                show ? new AlarmStore.Sent(pkg, 10_001, 2, 8, 0, new byte[0]) : null);
+                show ? new KeptIntent(pkg, 10_001, 2, 8, 0, new byte[0]) : null);
     }
 
-    private static boolean same(AlarmStore.Sent a, AlarmStore.Sent b) {
+    private static boolean same(KeptIntent a, KeptIntent b) {
         return a == null ? b == null : b != null && a.type == b.type
                 && a.packageName.equals(b.packageName) && a.uid == b.uid
                 && a.requestCode == b.requestCode && a.flags == b.flags
@@ -65,8 +65,8 @@ public final class AlarmStoreTest {
         byte[] b = Files.readAllBytes(file.toPath());
         Files.write(file.toPath(), Arrays.copyOf(b, b.length - 1));
         check(new AlarmStore(file).load().isEmpty(), "a cut file gives none");
-        check(!AlarmStore.fits(new AlarmStore.Sent("p", 1, 1, 0, 0,
-                new byte[(1 << 20) + 1])),
+        check(!new KeptIntent("p", 1, 1, 0, 0,
+                new byte[(1 << 20) + 1]).fits(),
                 "too large to keep");
         if (sFailures > 0) {
             System.out.println(sFailures + " failure(s)");

@@ -1653,12 +1653,16 @@ impl Supervisor {
     /// Starts the system server for an alarm that is due, without an app: it
     /// delivers the alarm, which starts the app's process (ADR 0234).
     pub fn start_system_server_for_alarm(self: &Arc<Self>) -> Result<(), Failure> {
+        self.start_system_server().map(|_| ())
+    }
+
+    fn start_system_server(self: &Arc<Self>) -> Result<Arc<SystemServer>, Failure> {
         self.wait_startup(framework::SYSTEM_PACKAGE)?;
         let fw = self
             .framework()
             .ok_or_else(|| Failure::new(ErrorCode::HostStartFailed, "the framework is missing"))?;
         let _starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
-        self.ensure_system_server(&fw).map(|_| ())
+        self.ensure_system_server(&fw)
     }
 
     pub fn set_app_links(&self, links: Arc<crate::links::AppLinks>) {
@@ -1806,13 +1810,9 @@ impl Supervisor {
 
     /// Forgets that `package`, now uninstalled, sees the user's account,
     /// and its tokens.
-    pub(crate) fn forget_account_of(&self, package: &str) -> std::io::Result<()> {
-        match self.google.get() {
-            Some(g) => g.forget_package(package),
-            // Not used yet: only the file has them.
-            None => crate::gms::store::AccountStore::new(&self.layout.root.join("system"))
-                .forget_package(package),
-        }
+    pub(crate) fn forget_account_of(self: &Arc<Self>, package: &str) -> std::io::Result<()> {
+        // Not through the file: a second store of it would race with this one.
+        self.google().forget_package(package)
     }
 
     /// The Google account, its tokens and the tier (ADR 0181, ADR 0182).
@@ -2714,7 +2714,22 @@ impl Supervisor {
                 format!("`{package}` is not a valid package name"),
             ));
         }
-        if let Some(server) = self.system_server() {
+        // Without a system server it is started: it knows what the
+        // notification sends from before (ADR 0207).
+        let server = self.system_server().or_else(|| {
+            let installed = matches!(self.store.get_installed(package), Ok(Some(_)));
+            let server = installed.then(|| self.start_system_server())?;
+            server
+                .inspect_err(|e| {
+                    warn!(
+                        "notification_click_without_server",
+                        package = package,
+                        error = e.message
+                    )
+                })
+                .ok()
+        });
+        if let Some(server) = server {
             match tell(&server) {
                 Ok(()) => {
                     info!(

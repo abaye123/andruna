@@ -291,6 +291,53 @@ public final class IntentSenders {
         return s;
     }
 
+    /**
+     * What {@code token} sends, to be kept for {@link #restore}; null when it
+     * is cancelled or cannot be written.
+     */
+    static KeptIntent keep(IIntentSender token) {
+        Sender s = of(token);
+        if (s == null || s.canceled()) {
+            return null;
+        }
+        android.os.Parcel p = android.os.Parcel.obtain();
+        try {
+            p.writeTypedArray(s.intents(), 0);
+            KeptIntent k = new KeptIntent(s.packageName, s.uid, s.type, s.requestCode, s.flags,
+                    p.marshall());
+            return k.fits() ? k : null;
+        } catch (RuntimeException e) {
+            // Parcel.marshall refuses Binders and file descriptors.
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    /**
+     * The pending intent {@code k} as the apps get it again: its creator's,
+     * which the caller checked is still installed with that uid. Null when it
+     * cannot be read.
+     */
+    Sender restore(KeptIntent k) {
+        android.os.Parcel p = android.os.Parcel.obtain();
+        try {
+            p.unmarshall(k.intents, 0, k.intents.length);
+            p.setDataPosition(0);
+            Intent[] intents = p.createTypedArray(Intent.CREATOR);
+            // What the flags asked of an existing one is done.
+            int flags = k.flags & ~(PendingIntent.FLAG_NO_CREATE
+                    | PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_UPDATE_CURRENT);
+            return get(k.type, k.packageName, k.uid, k.requestCode, intents, flags);
+        } catch (RuntimeException e) {
+            android.util.Slog.w("AndrunaActivity",
+                    "a kept intent of " + k.packageName + " is unreadable", e);
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
     /** The sender behind a token of this process, or null. */
     public static Sender of(IIntentSender token) {
         return token instanceof Sender s ? s : null;

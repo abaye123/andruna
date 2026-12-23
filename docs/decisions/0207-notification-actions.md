@@ -58,11 +58,28 @@ numbers and hex, never text of the app.
 
 ## Consequences
 - After Andruna was closed, a press opens the app and a typed reply is lost:
-  the PendingIntents lived in the system server (quality-debt.md, as for
-  clicks).
+  the PendingIntents lived in the system server. Changed on 2026-12-23, see
+  the amendment.
 - An app that uses a trampoline although it targets Android 12 does not open
   from its notification, as on a device.
 - Tests: the golden line and event are shared by the Java, Rust and C# tests;
   `crates/andruna-sysd/tests/notification_actions.rs` presses the buttons of a
   real app, also after its process ended. How Windows draws the buttons, and a
   press on a real toast, are not covered by an automatic test.
+
+## Amendment of 2026-12-23: notifications from before a restart
+
+Windows keeps an app's notifications when Andruna stops, which happens
+whenever no app needs it. What a click and each shown button send is
+therefore kept with the notification in the system server's data, as
+[ADR 0234](0234-alarms-while-andruna-is-stopped.md) keeps an alarm's pending
+intent. At the next start the pending intents are made again for packages
+still installed with their uid, so the app finds, updates and cancels them as
+its own. A click or press without a running system server starts it first.
+
+- A typed reply reaches the app as before. A press that needs an unlocked
+  session, and `FLAG_AUTO_CANCEL`, are honoured.
+- An intent over 64 KiB, or one with a Binder or a file descriptor in it, is
+  not kept: the app is opened.
+- Ongoing notifications are still taken away at the start.
+- A file of the earlier version is read; its notifications open the app.
