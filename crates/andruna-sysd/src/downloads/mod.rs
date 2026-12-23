@@ -466,6 +466,10 @@ struct Job {
     file: Mutex<Option<Place>>,
     /// The attempt this one takes over from, which may still write.
     after: Option<Arc<Job>>,
+    /// Its end was told: another attempt may be asked for. Set with
+    /// `file` held, so a removal comes before the end is told, and is not
+    /// told, or after, and deletes the file here.
+    ended: AtomicBool,
     /// Set with the state's lock held, once nothing of it runs.
     finished: AtomicBool,
 }
@@ -473,6 +477,11 @@ struct Job {
 impl Job {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst) != stop::NONE
+    }
+
+    /// Whether it is still at work for the system server.
+    fn live(&self) -> bool {
+        !self.stopped() && !self.ended.load(Ordering::SeqCst)
     }
 
     /// Whether nobody waits for this attempt's outcome any more.
@@ -517,6 +526,23 @@ pub struct Downloads {
     sink: Mutex<Option<Sink>>,
     state: Mutex<State>,
     slots: Condvar,
+    /// The files attempts write now, with the download's id. Held while a
+    /// file is made, opened or deleted, after a job's `file`.
+    names: Mutex<HashMap<Name, u64>>,
+}
+
+/// A file's package, area and path, as Windows compares names.
+type Name = (String, u8, String);
+
+fn name_of(package: &str, area: DownloadArea, path: &str) -> Name {
+    (package.to_string(), area.to_u8(), path.to_lowercase())
+}
+
+impl Place {
+    /// The path as the system server names it.
+    fn full(&self) -> String {
+        format!("{}{}", self.prefix, self.path)
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -575,6 +601,7 @@ impl Downloads {
             sink: Mutex::new(None),
             state: Mutex::new(State::default()),
             slots: Condvar::new(),
+            names: Mutex::new(HashMap::new()),
         })
     }
 
@@ -629,13 +656,13 @@ impl Downloads {
         let job = {
             let mut st = lock(&self.state);
             let after = st.jobs.get(&key).cloned();
-            if after.as_ref().is_some_and(|j| !j.stopped()) {
+            if after.as_ref().is_some_and(|j| j.live()) {
                 return Reply::Done;
             }
             let others = st
                 .jobs
                 .iter()
-                .filter(|(k, j)| k.0 == caller.package && **k != key && !j.stopped());
+                .filter(|(k, j)| k.0 == caller.package && **k != key && j.live());
             if others.count() >= MAX_PER_APP {
                 return Reply::error(ErrorCode::Denied, "too many downloads");
             }
@@ -645,6 +672,7 @@ impl Downloads {
                 stop: AtomicU16::new(stop::NONE),
                 file: Mutex::new(None),
                 after,
+                ended: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
             });
             st.jobs.insert(key.clone(), job.clone());
@@ -690,7 +718,7 @@ impl Downloads {
             job.tell_stop(how);
             self.slots.notify_all();
             if how == stop::REMOVE {
-                delete_place(lock(&job.file).take());
+                self.delete_file(&job, lock(&job.file).take());
             }
         }
         if how == stop::REMOVE {
@@ -734,10 +762,25 @@ impl Downloads {
             .map_err(doc_reply)
     }
 
-    /// Deletes a downloaded file of the caller.
+    /// Deletes `file` of `job`.
+    fn delete_file(&self, job: &Job, file: Option<Place>) {
+        let Some(p) = file else { return };
+        let mut names = lock(&self.names);
+        if let Err(e) = p.delete() {
+            warn!("download_cleanup_failed", path = p.path, error = e);
+        }
+        names.remove(&name_of(&job.caller.package, job.request.area, &p.full()));
+    }
+
+    /// Deletes a downloaded file of the caller, but not one that a
+    /// download writes: a download that took the name since.
     pub fn delete(&self, caller: &Caller, area: DownloadArea, path: &str) -> Reply {
         if !Self::path_ok(&caller.package, area, path) {
             return Reply::error(ErrorCode::Invalid, "not a download's file");
+        }
+        let names = lock(&self.names);
+        if names.contains_key(&name_of(&caller.package, area, path)) {
+            return Reply::Done;
         }
         match self
             .place(&caller.package, area, path)
@@ -884,7 +927,27 @@ impl Downloads {
             st.running += 1;
         }
         let end = self.transfer(&job);
-        let dropped = job.dropped();
+        let dropped = {
+            let _file = lock(&job.file);
+            let dropped = job.dropped();
+            if !dropped {
+                info!(
+                    "download_ended",
+                    package = job.caller.package,
+                    id = job.request.id,
+                    status = end.status,
+                    bytes = end.bytes,
+                    failed = end.failed
+                );
+                job.ended.store(true, Ordering::SeqCst);
+                self.show(&job, &end);
+                self.tell(&job, &end);
+            }
+            dropped
+        };
+        if let Some(p) = &*lock(&job.file) {
+            lock(&self.names).remove(&name_of(&job.caller.package, job.request.area, &p.full()));
+        }
         if dropped {
             // One shown while it was being stopped.
             self.unshow(&job.caller.package, job.request.id);
@@ -903,18 +966,6 @@ impl Downloads {
             }
         }
         self.slots.notify_all();
-        if !dropped {
-            info!(
-                "download_ended",
-                package = job.caller.package,
-                id = job.request.id,
-                status = end.status,
-                bytes = end.bytes,
-                failed = end.failed
-            );
-            self.show(&job, &end);
-            self.tell(&job, &end);
-        }
     }
 
     /// One attempt at the job's URL. Its file is kept when the download
@@ -937,12 +988,17 @@ impl Downloads {
         if !job.dropped() && status::is_final(end.status) && end.status != status::SUCCESS {
             let mut file = lock(&job.file);
             // An attempt that got no answer has not opened its file.
-            if file.is_none() && !end.path.is_empty() && !job.dropped() {
+            let name = name_of(&job.caller.package, job.request.area, &end.path);
+            if file.is_none()
+                && !end.path.is_empty()
+                && !job.dropped()
+                && !lock(&self.names).contains_key(&name)
+            {
                 *file = self
                     .place(&job.caller.package, job.request.area, &end.path)
                     .ok();
             }
-            delete_place(file.take());
+            self.delete_file(job, file.take());
             end.path.clear();
         }
         end
@@ -959,6 +1015,12 @@ impl Downloads {
         if job.stopped() {
             return Err(Ended::Stopped);
         }
+        let mut names = lock(&self.names);
+        let name = name_of(&job.caller.package, job.request.area, &part.path);
+        if names.contains_key(&name) {
+            // The file was deleted and another download took the name.
+            return Ok(None);
+        }
         let opened = self
             .place(&job.caller.package, job.request.area, &part.path)
             .and_then(|p| p.open("rw").map(|f| (p, f)));
@@ -966,6 +1028,7 @@ impl Downloads {
             // Shorter than what was on disk: another file of that name.
             Ok((_, (_, len))) if len > 0 && len < part.bytes => Ok(None),
             Ok((p, f)) => {
+                names.insert(name, job.request.id);
                 *slot = Some(p);
                 Ok(Some(f))
             }
@@ -997,11 +1060,17 @@ impl Downloads {
         }
         // Never a file that is there, also one that comes this moment.
         let name = place.path.clone();
+        let mut names = lock(&self.names);
         for n in 0..1000 {
             place.path = numbered(&name, n);
+            let claim = name_of(&job.caller.package, job.request.area, &place.full());
+            if names.contains_key(&claim) {
+                continue;
+            }
             match place.create() {
                 Ok(f) => {
-                    end.path = format!("{}{}", place.prefix, place.path);
+                    names.insert(claim, job.request.id);
+                    end.path = place.full();
                     *slot = Some(place);
                     return Ok(f);
                 }
@@ -1157,7 +1226,10 @@ impl Downloads {
                     &end.mime,
                 ),
             };
-            self.check_space(job, &wanted, u64::try_from(end.total).unwrap_or(0))?;
+            // What the old file holds is free before the new bytes come.
+            let held = old.as_ref().map_or(0, |(_, len)| *len);
+            let need = u64::try_from(end.total).unwrap_or(0);
+            self.check_space(job, &wanted, need.saturating_sub(held))?;
             match old {
                 Some((f, _)) => {
                     f.set_len(0).map_err(|e| Ended::Failed(write_status(&e)))?;
@@ -1171,7 +1243,10 @@ impl Downloads {
         let mut on_disk = end.bytes;
         let r = self.receive(job, &response, &mut file, end, progress, &mut on_disk);
         match (r, file.sync_all()) {
-            (Ok(()), Err(e)) => return failed(write_status(&e)),
+            (Ok(()), Err(e)) => {
+                end.bytes = on_disk;
+                return failed(write_status(&e));
+            }
             (Err(e), Err(_)) => {
                 end.bytes = on_disk;
                 return Err(e);
@@ -1249,14 +1324,6 @@ impl Downloads {
             Some(free) if need > free => Err(Ended::Failed(status::INSUFFICIENT_SPACE)),
             _ => Ok(()),
         }
-    }
-}
-
-fn delete_place(p: Option<Place>) {
-    if let Some(p) = p
-        && let Err(e) = p.delete()
-    {
-        warn!("download_cleanup_failed", path = p.path, error = e);
     }
 }
 

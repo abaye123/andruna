@@ -160,6 +160,12 @@ public final class DownloadRows {
             this.packageName = packageName;
         }
 
+        /** Whether {@code o} names the same file, as Windows compares names. */
+        boolean sameFile(Row o) {
+            return path != null && path.equalsIgnoreCase(o.path) && area == o.area
+                    && packageName.equals(o.packageName);
+        }
+
         /** The file as the app names it (Downloads.Impl._DATA), or null. */
         public String data() {
             if (path == null || path.isEmpty()) {

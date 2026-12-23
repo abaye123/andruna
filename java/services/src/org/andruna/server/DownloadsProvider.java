@@ -34,6 +34,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -113,6 +114,10 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
     private final DownloadRows mRows;
     /** The downloads sysd makes an attempt at now; {@link #mWork}'s. */
     private final Set<Long> mHanded = new HashSet<>();
+    /** Asked for without an answer: sysd may run them; {@link #mWork}'s. */
+    private final Set<Long> mAsked = new HashSet<>();
+    /** Removed while sysd ran them: their last events say which file is left; {@link #mWork}'s. */
+    private final Map<Long, DownloadRows.Row> mDropped = new HashMap<>();
     /** Calls to sysd and its events, in order and off the Binder threads. */
     private final ScheduledExecutorService mWork =
             Executors.newSingleThreadScheduledExecutor(r -> {
@@ -171,11 +176,16 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         };
     }
 
-    /** Where {@code ACTION_DOWNLOAD_COMPLETE} goes (the activity manager's broadcasts). */
+    /**
+     * Where {@code ACTION_DOWNLOAD_COMPLETE} goes (the activity manager's
+     * broadcasts); set once the services are registered, since what an
+     * earlier run did not come to is sent at once.
+     */
     void setBroadcaster(Consumer<Intent> broadcaster) {
         mBroadcaster = broadcaster;
-        // What an earlier run did not come to.
-        work(() -> mRows.all().forEach(this::completed));
+        for (DownloadRows.Row r : mRows.all()) {
+            work(() -> completed(r));
+        }
     }
 
     /** What opens a finished download for the user. */
@@ -335,26 +345,31 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         call.headers = new ArrayList<>(r.headers);
         call.area = r.area;
         String path = requested(r);
+        // A file another row names too was taken over from one of them.
+        boolean mine = r.path != null && !shared(r);
         call.path = path != null ? path : "";
         call.title = r.title != null ? r.title : "";
         call.visibility = r.visibility;
         call.mimeType = r.appMimeType && r.mimeType != null ? r.mimeType : "";
-        call.part = r.path != null ? r.path : "";
-        call.bytes = r.currentBytes;
-        call.total = r.totalBytes;
-        call.etag = r.etag != null ? r.etag : "";
+        call.part = mine ? r.path : "";
+        call.bytes = mine ? r.currentBytes : 0;
+        call.total = mine ? r.totalBytes : -1;
+        call.etag = mine && r.etag != null ? r.etag : "";
         call.failed = r.failed;
         try {
-            BrokerCodec.Message reply = ask(call);
-            if (reply.kind == BrokerCodec.DONE) {
-                mHanded.add(r.id);
-                return true;
-            }
-            Slog.w(TAG, r.packageName + ": download " + r.id + " refused: " + reply.errorMessage);
+            ask(call);
+            mAsked.remove(r.id);
+            mHanded.add(r.id);
+            return true;
+        } catch (IllegalArgumentException | UnsupportedOperationException e) {
+            // It would be refused again.
+            Slog.w(TAG, r.packageName + ": download " + r.id + " refused: " + e.getMessage());
             finish(r, DownloadRows.STATUS_UNKNOWN_ERROR);
             return true;
         } catch (IOException | RuntimeException e) {
-            // Maybe sysd took it: asked again, it says so.
+            // Maybe sysd took it: then its events come, or it says so when
+            // asked again.
+            mAsked.add(r.id);
             Slog.w(TAG, r.packageName + ": download " + r.id + " not started: " + e);
             return false;
         }
@@ -374,7 +389,7 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
             mRows.put(r);
         }
         if (left != null) {
-            deleteFile(r, r.area, left);
+            deleteFile(r, left);
         }
         changed(r.id);
         completed(r);
@@ -409,8 +424,19 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
     }
 
     private void onEvent(BrokerCodec.Message m) {
+        DownloadRows.Row gone = mDropped.get(m.downloadId);
+        if (gone != null) {
+            gone.path = m.path.isEmpty() ? null : m.path;
+            return;
+        }
         DownloadRows.Row r = mRows.get(m.downloadId);
-        if (r == null || !r.packageName.equals(m.name) || !mHanded.contains(r.id)) {
+        if (r == null || !r.packageName.equals(m.name)) {
+            return;
+        }
+        if (mAsked.remove(r.id)) {
+            mHanded.add(r.id);
+        }
+        if (!mHanded.contains(r.id)) {
             return;
         }
         int status = DownloadRetry.waiting(r, m.status, network() != null);
@@ -436,9 +462,19 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         }
     }
 
-    private void deleteFile(DownloadRows.Row r, int area, String path) {
+    /** Whether another download of the app names the file of {@code r}. */
+    private boolean shared(DownloadRows.Row r) {
+        for (DownloadRows.Row o : mRows.all()) {
+            if (o.id != r.id && o.sameFile(r)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void deleteFile(DownloadRows.Row r, String path) {
         BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.DOWNLOAD_DELETE, owner(r));
-        call.area = area;
+        call.area = r.area;
         call.path = path;
         try {
             ask(call);
@@ -466,11 +502,17 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
     private void drop(List<DownloadRows.Row> rows) {
         work(() -> {
             for (DownloadRows.Row r : rows) {
-                mHanded.remove(r.id);
+                mDropped.put(r.id, r);
                 stop(r, 0);
-                if (r.path != null) {
-                    deleteFile(r, r.area, r.path);
-                }
+                // After the events sysd sent before it answered.
+                work(() -> {
+                    mDropped.remove(r.id);
+                    mHanded.remove(r.id);
+                    mAsked.remove(r.id);
+                    if (r.path != null && !shared(r)) {
+                        deleteFile(r, r.path);
+                    }
+                });
             }
         });
     }

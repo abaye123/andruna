@@ -101,6 +101,9 @@ DownloadInfo (android-17.0.0_r1).
   starts again from the beginning in the same file (Android asks for the
   rest unchecked). An attempt waits for the one it replaces to let go of
   the file.
+- **One owner per file.** sysd knows which files attempts write and never
+  opens or deletes one for another download; a download whose file name was
+  taken over starts again under a numbered name.
 - **One broadcast.** The end and that `ACTION_DOWNLOAD_COMPLETE` is due
   are on disk before it is sent; one that was due is sent at the next
   start.

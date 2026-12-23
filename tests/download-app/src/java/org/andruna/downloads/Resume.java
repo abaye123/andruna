@@ -19,13 +19,14 @@ import java.util.zip.CRC32;
  * version, for crates/andruna-sysd/tests/download_resume.rs (ADR 0220).
  *
  * <p>The first run asks for each and says "state NAME STATUS REASON" for
- * each change; it removes "gone" while that waits, and says "waiting" once
+ * each change ("bad" has a name Windows does not take); it removes "gone" while that waits, and says "waiting" once
  * the others wait or ended and "slow" got data. The test then ends the
  * system server. The run after that says "end NAME STATUS REASON BYTES
  * TOTAL CRC" and "broadcasts NAME COUNT" when all ended, then "ready".
  */
 final class Resume extends Thread {
-    private static final String[] NAMES = {"cut", "changed", "busy", "noetag", "gone", "slow"};
+    private static final String[] NAMES = {"cut", "changed", "busy", "noetag", "gone", "slow",
+            "bad"};
     /** Longer than a second broadcast would take. */
     private static final long QUIET_MS = 3_000;
 
@@ -54,8 +55,12 @@ final class Resume extends Thread {
             } else {
                 StringBuilder b = new StringBuilder();
                 for (String name : NAMES) {
-                    long id = mDm.enqueue(
-                            new DownloadManager.Request(Uri.parse(mServer + "/" + name)));
+                    DownloadManager.Request r =
+                            new DownloadManager.Request(Uri.parse(mServer + "/" + name));
+                    if (name.equals("bad")) {
+                        r.setDestinationInExternalFilesDir(mContext, "Download", "a:b.bin");
+                    }
+                    long id = mDm.enqueue(r);
                     mIds.put(name, id);
                     b.append(name).append(' ').append(id).append('\n');
                 }

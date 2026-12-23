@@ -118,6 +118,18 @@ public final class DownloadRetryTest {
                 && r.etag == null, "no space is not");
     }
 
+    private static void files() {
+        DownloadRows.Row a = row(200, 0, 0);
+        DownloadRows.Row b = row(200, 0, 0);
+        check(!a.sameFile(b), "no files");
+        a.path = "Download/a.apk";
+        check(!a.sameFile(b) && !b.sameFile(a), "one file");
+        b.path = "download/A.apk";
+        check(a.sameFile(b), "the same file");
+        b.area = a.area + 1;
+        check(!a.sameFile(b), "another area");
+    }
+
     /** The count, the bytes and the broadcast that is due survive a restart. */
     private static void restarts(File dir) throws Exception {
         File file = new File(dir, "retry.txt");
@@ -153,6 +165,7 @@ public final class DownloadRetryTest {
         delays();
         networks();
         events();
+        files();
         restarts(dir);
         System.out.println("DownloadRetryTest: ok");
     }

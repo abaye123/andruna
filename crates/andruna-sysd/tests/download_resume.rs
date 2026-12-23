@@ -9,6 +9,8 @@
 //! - "busy": a 503 with `Retry-After`, then the file;
 //! - "noetag": cut without an `ETag`: `ERROR_CANNOT_RESUME` at once;
 //! - "gone": a 503; the app removes the download while it waits;
+//! - "bad": a file name Windows does not take: it fails, and is not
+//!   asked for again and again;
 //! - "slow": still being downloaded when the system server ends.
 //!
 //! The app sees `STATUS_PAUSED` with `PAUSED_WAITING_TO_RETRY`. Then the
@@ -210,6 +212,8 @@ fn downloads_are_tried_again_and_go_on_after_a_restart() {
         "removed 1 left=0",
         // STATUS_FAILED, ERROR_CANNOT_RESUME.
         "state noetag 16 1008",
+        // ERROR_UNKNOWN.
+        "state bad 16 1000",
         // STATUS_RUNNING.
         "state slow 2 0",
     ] {
@@ -235,7 +239,7 @@ fn downloads_are_tried_again_and_go_on_after_a_restart() {
         "end gone none".into(),
     ];
     want.push("broadcasts gone 0".into());
-    for name in ["cut", "changed", "busy", "noetag", "slow"] {
+    for name in ["cut", "changed", "busy", "noetag", "slow", "bad"] {
         want.push(format!("broadcasts {name} 1"));
     }
     for w in &want {
@@ -263,6 +267,7 @@ fn downloads_are_tried_again_and_go_on_after_a_restart() {
     assert_eq!(asked("/busy"), [(None, None), (None, None)]);
     assert_eq!(asked("/noetag"), [(None, None)]);
     assert_eq!(asked("/gone"), [(None, None)]);
+    assert!(asked("/bad").is_empty());
     let slow = asked("/slow");
     assert_eq!(slow.len(), 2, "{slow:?}");
     assert!(

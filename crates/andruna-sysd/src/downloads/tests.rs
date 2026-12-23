@@ -1144,3 +1144,88 @@ fn the_attempt_before_lets_go_of_the_file_first() {
     std::thread::sleep(Duration::from_secs(2));
     assert!(std::fs::read(&file).unwrap() == whole, "both wrote");
 }
+
+#[test]
+fn a_removal_takes_only_the_downloads_own_file() {
+    let f = fixture("own");
+    let whole = body(11, 200_000);
+    let port = slow_server(whole.clone());
+    let r = |id| {
+        request(
+            id,
+            format!("http://127.0.0.1:{port}/x"),
+            DownloadArea::Shared,
+            "Download/own.bin",
+        )
+    };
+    f.downloads.start(&caller(), r(95));
+    running(&f, 95);
+    f.downloads.cancel(&caller(), 95, 0);
+    f.downloads.start(&caller(), r(96));
+    running(&f, 96);
+    // The system server deletes by name what the removed one had, late.
+    for path in ["Download/own.bin", "download/OWN.bin"] {
+        let done = f.downloads.delete(&caller(), DownloadArea::Shared, path);
+        assert_eq!(done, Reply::Done);
+    }
+    assert_eq!(files(&f), ["own.bin"]);
+    // One that waits, and whose file the app deleted, does not go on in it.
+    let mut old = r(97);
+    old.part = DownloadPart {
+        path: "Download/own.bin".into(),
+        bytes: 1_000,
+        total: 200_000,
+        etag: "\"v1\"".into(),
+        failed: 1,
+    };
+    f.downloads.start(&caller(), old);
+    let mut ended = HashMap::new();
+    while ended.len() < 2 {
+        let e = f.events.recv_timeout(Duration::from_secs(30)).unwrap();
+        if status::is_final(e.status) {
+            assert_eq!(e.status, status::SUCCESS);
+            assert!(std::fs::read(sdcard(&f).join(&e.path)).unwrap() == whole);
+            ended.insert(e.id, e.path);
+        }
+    }
+    assert_eq!(ended[&96], "Download/own.bin");
+    assert_eq!(ended[&97], "Download/own-1.bin");
+    let t = Instant::now();
+    while !lock(&f.downloads.names).is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(5), "a name is kept");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Written no more: deleted.
+    f.downloads
+        .delete(&caller(), DownloadArea::Shared, "Download/own.bin");
+    assert_eq!(files(&f), ["own-1.bin"]);
+}
+
+#[test]
+fn a_download_removed_as_it_ends_leaves_no_file() {
+    let f = fixture("end");
+    let port = serve(|_, _| Answer::Body("text/plain", body(12, 10)));
+    for id in 200..260 {
+        let r = request(
+            id,
+            format!("http://127.0.0.1:{port}/x"),
+            DownloadArea::Shared,
+            "Download/e.bin",
+        );
+        f.downloads.start(&caller(), r);
+        std::thread::sleep(Duration::from_micros((id - 200) * 500));
+        f.downloads.cancel(&caller(), id, 0);
+        // As the system server: what the events told before the answer.
+        let told = f.events.try_iter().filter(|e| e.id == id).last();
+        if let Some(e) = told.filter(|e| !e.path.is_empty()) {
+            f.downloads.delete(&caller(), DownloadArea::Shared, &e.path);
+        }
+        let t = Instant::now();
+        while !lock(&f.downloads.state).jobs.is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(files(&f).is_empty(), "after {id}: {:?}", files(&f));
+        assert!(f.events.try_iter().next().is_none(), "{id} told more");
+    }
+}

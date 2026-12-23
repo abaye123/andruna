@@ -1640,7 +1640,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   bound per download or app, and a size limit for metered networks
   (Android's `download_manager_max_bytes_over_mobile`) does not exist;
   a completion broadcast can come twice when the system server is killed
-  in the moment between sending it and writing that it was sent; the id
+  in the moment between sending it and writing that it was sent, or when
+  the disk refused the state before; a system server killed between the
+  making of a file and the writing of its row leaves a partial file (the
+  download takes a numbered name); a name Windows does not take (`a:b`)
+  fails the download, where Android replaces the characters; the id
   of a removed download can be given again after a restart when it was
   the highest one; no network
   security config check (cleartext is allowed for every app); the

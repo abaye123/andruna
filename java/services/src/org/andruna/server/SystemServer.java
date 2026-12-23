@@ -247,7 +247,8 @@ public final class SystemServer {
         DownloadsProvider downloads = new DownloadsProvider(control, content, uriGrants,
                 packages, new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "downloads.txt"));
-        downloads.setBroadcaster(am::sendSystemBroadcast);
+        // A broadcast needs the registered services.
+        whenRegistered.add(() -> downloads.setBroadcaster(am::sendSystemBroadcast));
         downloads.setOpener(atm::startForUser);
         am.addProvider(downloads);
         control.addPackageListener(downloads::forgetPackage);
