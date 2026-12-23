@@ -1845,6 +1845,15 @@
   <data name="AppUninstallPasswordsStay" xml:space="preserve">
     <value>האפליקציה הוסרה, אבל לא ניתן היה למחוק את הסיסמאות השמורות שלה. אפשר למחוק אותן בדף הסיסמאות.</value>
   </data>
+  <data name="Perm_USE_FULL_SCREEN_INTENT" xml:space="preserve">
+    <value>פתיחת חלון בשעון מעורר ובשיחות</value>
+  </data>
+  <data name="PermissionAskFullScreen" xml:space="preserve">
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לפתוח חלון כשמגיעה התראה?</value>
+  </data>
+  <data name="PermissionFullScreenDetail" xml:space="preserve">
+    <value>היא תוכל לפתוח את החלון שלה מיד, מעל מה שאתם עושים, כשיש שעון מעורר, שיחה או התראה דחופה אחרת.</value>
+  </data>
   <data name="Perm_REQUEST_INSTALL_PACKAGES" xml:space="preserve">
     <value>התקנה של אפליקציות אחרות</value>
   </data>

@@ -58,8 +58,8 @@ import java.util.function.Function;
  * ({@link AppToasts}).
  *
  * <p>Answered as a device without the feature, or where the user allowed
- * this app nothing of it: bubbles, promoted notifications, full-screen
- * intents, notification listeners and assistants, and do-not-disturb access
+ * this app nothing of it: bubbles, promoted notifications, notification
+ * listeners and assistants, and do-not-disturb access
  * (its setters throw Android's SecurityException). Other methods: Android's
  * unsupported path.
  *
@@ -213,6 +213,12 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         void touched(int uid);
 
         void open(String packageName);
+
+        /** Whether the user works in the app {@code packageName} now. */
+        boolean inFront(String packageName);
+
+        /** Runs {@code r}, which starts activities, in order with other starts. */
+        void later(Runnable r);
     }
 
     private volatile Apps mOpener;
@@ -354,9 +360,18 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         long now = System.currentTimeMillis();
         StatusBarNotification sbn = new StatusBarNotification(pkg, opPkg != null ? opPkg : pkg, id,
                 tag, uid, Binder.getCallingPid(), notification, UserHandle.of(userId), null, now);
+        if (notification.fullScreenIntent != null && !mayFullScreen(pkg)) {
+            // As Android tells the app that asks for its active notifications.
+            notification.fullScreenIntent = null;
+            notification.flags |= Notification.FLAG_FSI_REQUESTED_BUT_DENIED;
+            Slog.i(TAG, pkg + ": notification " + id + " without its full-screen intent: the user"
+                    + " has not allowed it");
+        }
         String activity = activityOf(pkg, notification.contentIntent);
         int shownAs = importance;
+        boolean first;
         synchronized (this) {
+            first = !app.active.containsKey(NotificationState.key(tag, id));
             app.posted(sbn);
             changed();
             // With the lock held: the lines have the order of the state.
@@ -367,6 +382,9 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
                     Slog.e(TAG, pkg + ": notification " + id + " not shown", e);
                 }
             });
+        }
+        if (first) {
+            openFullScreen(sbn, importance);
         }
     }
 
@@ -560,10 +578,43 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         return false;
     }
 
-    /** Full-screen intents are not started: the notification is shown. */
     @Override
     public boolean canUseFullScreenIntent(AttributionSource source) {
-        return false;
+        source.enforceCallingUid();
+        String pkg = source.getPackageName();
+        Callers.checkPackage(mControl, Binder.getCallingUid(), pkg);
+        return mayFullScreen(pkg);
+    }
+
+    /**
+     * Whether notifications of {@code pkg} may open their full-screen
+     * activity: an app for alarms or calls may until the user says
+     * otherwise, every other app once the user allowed it (ADR 0237).
+     */
+    private boolean mayFullScreen(String pkg) {
+        Control.Pkg p = mControl.pkg(pkg);
+        return p != null && p.ops.contains(PermissionRequests.FULL_SCREEN.op);
+    }
+
+    /**
+     * Opens the full-screen activity of the new notification {@code sbn},
+     * for an alarm or a call. As on Android not for an update of one shown
+     * already, nor for one that is not of high importance; and not while the
+     * user works in the app, which shows it there.
+     */
+    private void openFullScreen(StatusBarNotification sbn, int importance) {
+        PendingIntent pi = sbn.getNotification().fullScreenIntent;
+        String pkg = sbn.getPackageName();
+        Apps apps = mOpener;
+        if (pi == null || importance < NotificationManager.IMPORTANCE_HIGH || apps == null) {
+            return;
+        }
+        String what = pkg + ": full-screen intent of notification " + sbn.getId();
+        if (apps.inFront(pkg)) {
+            Slog.i(TAG, what + " not sent: the app is in front");
+            return;
+        }
+        apps.later(() -> Slog.i(TAG, what + ": sent (" + send(sbn, pi, null) + ")"));
     }
 
     /** Promoted ("live update") notifications have no place in Windows. */

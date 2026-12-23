@@ -345,6 +345,16 @@ public final class SystemServer {
             public void open(String packageName) {
                 atm.openApp(packageName, null, false);
             }
+
+            @Override
+            public boolean inFront(String packageName) {
+                return atm.inFront(packageName);
+            }
+
+            @Override
+            public void later(Runnable r) {
+                atm.inOrder(r);
+            }
         });
         control.setClickListener(nms);
         control.addPackageListener(nms::forgetPackage);

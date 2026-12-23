@@ -128,7 +128,7 @@ pub struct PermissionDeclaration {
 }
 
 /// The parts of the manifest an installer uses.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub package: String,
     /// `versionCodeMajor << 32 | versionCode`.

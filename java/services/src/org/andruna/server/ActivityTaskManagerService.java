@@ -865,6 +865,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return at != null && SystemClock.uptimeMillis() - at < SEEN_MS;
     }
 
+    /** Whether a window of {@code packageName} has Windows' focus. */
+    boolean inFront(String packageName) {
+        synchronized (this) {
+            AppProcess p = processOf(packageName);
+            return p != null && mTasks.running(packageName, p.pid)
+                    && mControl.windowState(packageName) == Lifecycle.Window.FOCUSED;
+        }
+    }
+
     /** The user just used the app {@code uid} (a click on its notification). */
     synchronized void touched(int uid) {
         mSeen.put(uid, SystemClock.uptimeMillis());

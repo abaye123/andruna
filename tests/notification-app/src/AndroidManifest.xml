@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.andruna.notify">
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <application android:label="Notify" android:hasCode="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:theme="@android:style/Theme.NoDisplay">
@@ -13,6 +14,8 @@
         <activity android:name=".ThreadActivity" android:exported="false"
             android:theme="@android:style/Theme.NoDisplay" />
         <activity android:name=".ActionsActivity" android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay" />
+        <activity android:name=".RingActivity" android:exported="false"
             android:theme="@android:style/Theme.NoDisplay" />
         <receiver android:name=".ActionReceiver" android:exported="false" />
         <service android:name=".ActionService" android:exported="false" />

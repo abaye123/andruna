@@ -100,6 +100,11 @@ pub struct PackageRecord {
     /// manager. Each install writes it again.
     #[serde(default)]
     pub installer: Option<String>,
+    /// Whether it is an app for alarms or calls
+    /// ([`crate::permissions::rings`]); `None` for a package installed
+    /// before this was recorded ([`crate::store::Store::write_missing_links`]).
+    #[serde(default)]
+    pub rings: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -335,6 +340,7 @@ pub(crate) mod tests {
             system: false,
             links: None,
             installer: None,
+            rings: None,
         }
     }
 

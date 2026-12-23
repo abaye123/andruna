@@ -185,6 +185,11 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
         if (Permissions.opAllowed(AppOpsManager.opToPublicName(code), uid, packageName)) {
             return AppOpsManager.MODE_ALLOWED;
         }
+        if (code == AppOpsManager.OP_USE_FULL_SCREEN_INTENT) {
+            // Its default is MODE_ALLOWED; an app the user has not allowed
+            // it has Android's "not allowed" (ADR 0237).
+            return AppOpsManager.MODE_ERRORED;
+        }
         // All files access included: MODE_DEFAULT, which follows
         // MANAGE_EXTERNAL_STORAGE, a signature permission no app holds,
         // until the user allows it (ADR 0146).

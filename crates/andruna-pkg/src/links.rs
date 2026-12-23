@@ -72,8 +72,9 @@ pub fn link_activities(m: &Manifest, table: Option<&ResTable>) -> Vec<LinkActivi
     out
 }
 
-/// Reads them from a base APK.
-pub fn of_apk(path: &Path) -> Result<Vec<LinkActivity>> {
+/// Reads them from a base APK, and whether the app is one for alarms or
+/// calls ([`crate::permissions::rings`]).
+pub fn of_apk(path: &Path) -> Result<(Vec<LinkActivity>, bool)> {
     let map = MappedFile::open(path)
         .map_err(|e| Error::new(Code::Io, format!("{}: {e}", path.display())))?;
     let a = Archive::parse(&map)?;
@@ -85,7 +86,10 @@ pub fn of_apk(path: &Path) -> Result<Vec<LinkActivity>> {
         .find("AndroidManifest.xml")
         .ok_or_else(|| Error::new(Code::InvalidManifest, "no AndroidManifest.xml"))?;
     let m = crate::manifest::parse(&a.read(e)?)?;
-    Ok(link_activities(&m, table.as_ref()))
+    Ok((
+        link_activities(&m, table.as_ref()),
+        crate::permissions::rings(&m),
+    ))
 }
 
 /// Whether `s` is a URI scheme (RFC 3986) in lower case.

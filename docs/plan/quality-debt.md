@@ -650,9 +650,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Capture not guarded by the container** - capture is brokered by sysd
   after the RECORD_AUDIO check (ADR 0134), but an app's own native code
   can still call WASAPI in its process: neither an AppContainer nor LPAC
-  stops loopback or the microphone (measured, ADR 0114). Proper: a
-  package identity per app (ADR 0114, option 2), measured for whether
-  the audio service then refuses both. (ADR 0114, ADR 0134)
+  stops loopback or the microphone (measured, ADR 0114). A package
+  identity does stop the microphone (measured 2026-12-23, ADR 0114);
+  whether it stops loopback is not measured. Windows registers a package
+  only with a signature it trusts, or in developer mode. Proper: a package
+  identity per app (ADR 0114, option 2), which needs a certificate that
+  Windows trusts or an installer that adds ours with administrator rights:
+  the maintainer's decision. (ADR 0114, ADR 0134)
 - **Microphone setting read from the consent store** - sysd reads
   Windows' microphone privacy switches from the capability access
   manager's registry values (ADR 0176), a layout Windows does not
