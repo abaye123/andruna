@@ -23,6 +23,7 @@
 //! - [`theme`]: the starting window's colors from the app's theme
 //!   (`starting-window.txt`, ADR 0165).
 //! - [`progress`]: an install's progress reports and its cancel.
+//! - `transaction`: the journal that makes an install all or nothing.
 //! - [`tree`]: file moves between directories (the install swap).
 //! - `sys`: Windows API wrappers; all `unsafe` code of the crate.
 
@@ -47,6 +48,7 @@ pub mod sig;
 pub mod store;
 pub mod sys;
 pub mod theme;
+pub(crate) mod transaction;
 pub mod tree;
 pub mod zip;
 
