@@ -105,8 +105,10 @@ sensors and physical activity; `GET_ACCOUNTS` joins the contacts, and
   does not mention `POST_NOTIFICATIONS`; before this change such an app
   showed none. (Android asks when it makes its first channel; here the
   switch is the user's way.) The storage permissions are refused without a
-  question from API 33 on, and `BODY_SENSORS_BACKGROUND` always, as
-  background location.
+  question from API 33 on, and `BODY_SENSORS_BACKGROUND` always.
+  Background location has a question of its own, and the camera, the
+  microphone and the location are for an app in use
+  ([ADR 0248](0248-permissions-for-an-app-in-use.md)).
 - **Apps already installed.** Those that had notifications keep them, as
   Android 13 kept those of the apps on a phone. The other groups are asked
   for when the app requests them next. An app whose update begins to target
@@ -128,5 +130,5 @@ sensors and physical activity; `GET_ACCOUNTS` joins the contacts, and
   same answer.
 - A permission is not a capability: a PC has no telephony, SMS or body
   sensors, and the services say so after a permission is given too.
-- Not asked for: `ACCESS_LOCAL_NETWORK` (ADR 0100) and the permissions of
-  headsets.
+- Not asked for: the permissions of headsets. `ACCESS_LOCAL_NETWORK` is
+  since [ADR 0247](0247-the-home-network-is-asked-for.md).

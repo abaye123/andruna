@@ -12,12 +12,12 @@ use std::time::Duration;
 use andruna_linker::host::guard;
 
 use crate::codec::{Codec, Out};
-use crate::codecs::{self, FLAG_SOFTWARE_ONLY};
+use crate::codecs::{self, FLAG_ENCODER, FLAG_SOFTWARE_ONLY};
 use crate::errno;
 use crate::extractor::Extractor;
 use crate::mformat::{Format, copy_out};
 use crate::pump::Event;
-use crate::yuv::{self, Nv12};
+use crate::yuv::{self, Flip, Nv12, Rgb};
 
 /// Returned by the extractor's calls when the guest is to read.
 pub const MEDIA_READ: i32 = 1;
@@ -79,7 +79,21 @@ pub struct Nv12C {
     pub flags: u32,
 }
 
+/// `struct andruna_rgb`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RgbC {
+    pub size: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: u32,
+    pub transform: u32,
+}
+
 const _: () = {
+    assert!(size_of::<RgbC>() == 24);
+    assert!(std::mem::offset_of!(RgbC, transform) == 20);
     assert!(size_of::<MediaIo>() == 16);
     assert!(std::mem::offset_of!(MediaIo, offset) == 8);
     assert!(size_of::<MediaSample>() == 32);
@@ -345,7 +359,7 @@ gfn! {
             }
             let mut v = CodecInfoC {
                 size: size_of::<CodecInfoC>() as u32,
-                flags: FLAG_SOFTWARE_ONLY as u32,
+                flags: (FLAG_SOFTWARE_ONLY | if c.encoder { FLAG_ENCODER } else { 0 }) as u32,
                 video: u32::from(c.video),
                 profile_count: c.profiles.len().min(16) as u32,
                 name: [0; 64],
@@ -582,6 +596,34 @@ gfn! {
 }
 
 gfn! {
+    /// `int32_t andruna_codec_parameters(uint64_t, const uint8_t* format,
+    /// uint32_t bytes)`: MediaCodec.setParameters.
+    ///
+    /// # Safety
+    ///
+    /// `format` holds `bytes` bytes.
+    pub unsafe fn codec_parameters(h: u64, format: *const u8, bytes: u32) -> i32 {
+        guard(errno::EIO, || {
+            let Some(c) = codec(h) else {
+                return errno::EINVAL;
+            };
+            if format.is_null() {
+                return errno::EINVAL;
+            }
+            // SAFETY: the caller passes `bytes` readable bytes.
+            let b = unsafe { std::slice::from_raw_parts(format, bytes as usize) };
+            match Format::decode(b) {
+                Some(f) => {
+                    c.set_parameters(f);
+                    0
+                }
+                None => errno::EINVAL,
+            }
+        })
+    }
+}
+
+gfn! {
     /// `int32_t andruna_codec_flush(uint64_t)`.
     ///
     /// # Safety
@@ -646,6 +688,57 @@ gfn! {
     }
 }
 
+gfn! {
+    /// `int32_t andruna_media_rgb_to_nv12(const void* src, const struct
+    /// andruna_rgb*, void* dst, uint64_t bytes, const struct
+    /// andruna_nv12*)`: a graphic buffer's picture as an encoder's input;
+    /// `-EOPNOTSUPP` for a format not read here.
+    ///
+    /// # Safety
+    ///
+    /// `src` holds the picture's rows, `dst` has `bytes` writable bytes.
+    pub unsafe fn media_rgb_to_nv12(src: *const u8, i: *const RgbC, dst: *mut u8, bytes: u64, o: *const Nv12C) -> i32 {
+        guard(errno::EIO, || {
+            if src.is_null() || i.is_null() || dst.is_null() || o.is_null() {
+                return errno::EINVAL;
+            }
+            // SAFETY: the caller's structs.
+            let (i, o) = unsafe { (*i, *o) };
+            // HAL_PIXEL_FORMAT_*.
+            let (format, pixel) = match i.format {
+                1 | 2 => (Rgb::Rgba, 4),
+                4 => (Rgb::Rgb565, 2),
+                5 => (Rgb::Bgra, 4),
+                _ => return errno::EOPNOTSUPP,
+            };
+            let (w, h, stride) = (i.width as usize, i.height as usize, i.stride as usize);
+            if w == 0 || h == 0 || stride < w * pixel {
+                return errno::EINVAL;
+            }
+            // SAFETY: the picture's rows, the last without its padding, and
+            // the caller's buffer.
+            let (s, d) = unsafe {
+                let s = std::slice::from_raw_parts(src, stride * (h - 1) + w * pixel);
+                (s, std::slice::from_raw_parts_mut(dst, bytes as usize))
+            };
+            let flip = Flip {
+                horizontal: i.transform & 1 != 0,
+                vertical: i.transform & 2 != 0,
+                rotate: i.transform & 4 != 0,
+            };
+            let l = Nv12 {
+                width: o.width,
+                height: o.height,
+                stride: o.stride,
+                slice_height: o.slice_height,
+                bt709: o.flags & 1 != 0,
+                full_range: o.flags & 2 != 0,
+            };
+            if yuv::rgb_to_nv12(s, (w, h, stride), format, flip, d, &l) { 0 } else { errno::EINVAL }
+        })
+    }
+}
+
 /// The host symbols of this module.
 pub fn symbols() -> Vec<(&'static str, u64)> {
     vec![
@@ -674,10 +767,15 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ("andruna_codec_dequeue", codec_dequeue as usize as u64),
         ("andruna_codec_status", codec_status as usize as u64),
         ("andruna_codec_flush", codec_flush as usize as u64),
+        ("andruna_codec_parameters", codec_parameters as usize as u64),
         ("andruna_codec_close", codec_close as usize as u64),
         (
             "andruna_media_nv12_to_rgba",
             media_nv12_to_rgba as usize as u64,
+        ),
+        (
+            "andruna_media_rgb_to_nv12",
+            media_rgb_to_nv12 as usize as u64,
         ),
     ]
 }

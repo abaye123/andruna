@@ -147,7 +147,7 @@ fn adopt(v: usize, flags: u32) -> SysResult<i32> {
         // SAFETY: a pipe end in this process's handle table that the caller
         // hands over by opening its path; owned by the descriptor from here.
         let owned = unsafe { std::os::windows::io::FromRawHandle::from_raw_handle(h.0) };
-        return crate::hostsock::adopt_handle(owned, cloexec, 0);
+        return crate::hostsock::adopt_handle(owned, crate::hostsock::Kind::Plain, cloexec, 0);
     }
     // SAFETY: GetFileType only reads the handle's object type; an invalid
     // value reports FILE_TYPE_UNKNOWN.

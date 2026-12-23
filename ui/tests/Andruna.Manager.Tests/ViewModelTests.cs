@@ -189,6 +189,24 @@ public class ServiceConnectionTests
         public Task<SysdResult<AppLinksInfo>> GetAppLinksAsync(string package, CancellationToken ct = default) =>
             (current() ?? Nothing).GetAppLinksAsync(package, ct);
 
+        public Task<SysdResult<AppNetworkInfo>> GetAppNetworkAsync(string package, CancellationToken ct = default) =>
+            (current() ?? Nothing).GetAppNetworkAsync(package, ct);
+
+        public Task<SysdResult<AppNetworkInfo>> SetAppProxyAsync(string package, AppProxy proxy, CancellationToken ct = default) =>
+            (current() ?? Nothing).SetAppProxyAsync(package, proxy, ct);
+
+        public Task<SysdResult<AppNetworkInfo>> SetAppAdapterAsync(string package, string id, bool fallBack, CancellationToken ct = default) =>
+            (current() ?? Nothing).SetAppAdapterAsync(package, id, fallBack, ct);
+
+        public Task<SysdResult<SiteLinksInfo>> GetSiteLinksAsync(string package, CancellationToken ct = default) =>
+            (current() ?? Nothing).GetSiteLinksAsync(package, ct);
+
+        public Task<SysdResult<SiteLinksInfo>> SetSiteLinksAsync(string package, bool on, CancellationToken ct = default) =>
+            (current() ?? Nothing).SetSiteLinksAsync(package, on, ct);
+
+        public Task<SysdResult<SiteLinksInfo>> CheckSiteLinksAsync(string package, CancellationToken ct = default) =>
+            (current() ?? Nothing).CheckSiteLinksAsync(package, ct);
+
         public Task<SysdResult<AppLinksInfo>> SetAppLinksAsync(string package, LinkChoice choice, CancellationToken ct = default) =>
             (current() ?? Nothing).SetAppLinksAsync(package, choice, ct);
 

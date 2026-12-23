@@ -268,9 +268,10 @@ function environment(report) {
 
 /**
  * The text of a new issue, or of a comment on an existing one (without the
- * marker). The log loses its oldest lines until the text fits GitHub's limit.
+ * marker). The log loses its oldest lines until the text fits `max`, by
+ * default GitHub's limit.
  */
-export function body(report, mark) {
+export function body(report, mark, max = MAX_ISSUE_BODY) {
   const build = (log) => {
     const parts = [];
     if (mark) {
@@ -292,8 +293,8 @@ export function body(report, mark) {
 
   let log = report.log;
   let text = build(log);
-  while (text.length > MAX_ISSUE_BODY && log.length > 0) {
-    log = keepNewest(log, Math.max(0, log.length - (text.length - MAX_ISSUE_BODY) - 1000));
+  while (text.length > max && log.length > 0) {
+    log = keepNewest(log, Math.max(0, log.length - (text.length - max) - 1000));
     text = build(log);
   }
   return text;

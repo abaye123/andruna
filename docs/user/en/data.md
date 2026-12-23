@@ -19,8 +19,11 @@ for other users of the PC.
 Files an app saves to shared storage (downloads, pictures, photos, videos,
 music, recordings and documents) are in your own Windows folders, in a folder
 with the app's name: for example `Downloads\Andruna\<app name>`. Each app sees
-only its own folders. A file you put there opens to the app the next time it
-starts. These files stay when you uninstall the app or Andruna.
+only its own folders, unless you allow it more: a gallery or a file manager
+asks for your permission to see the files of your other Android apps. Even
+then it sees only what is in the `Andruna` folders, not your other files. A
+file you put in an app's folder opens to that app the next time it starts.
+These files stay when you uninstall the app or Andruna.
 
 To open the folder, paste `%LOCALAPPDATA%\Andruna` into File Explorer's
 address bar.

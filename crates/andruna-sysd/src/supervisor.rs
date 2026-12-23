@@ -143,6 +143,10 @@ pub struct Supervisor {
     uri_handoff: Arc<crate::uri::UriHandoff>,
     /// The links Windows hands to apps (ADR 0199), set by sysd's start.
     app_links: std::sync::OnceLock<Arc<crate::links::AppLinks>>,
+    app_networks: std::sync::OnceLock<crate::app_network::AppNetworks>,
+    /// How many connections each app has through sysd now.
+    app_ways: Mutex<HashMap<String, Arc<std::sync::atomic::AtomicUsize>>>,
+    site_links: std::sync::OnceLock<Arc<crate::site_links::SiteLinks>>,
     /// The apps' folders in the user's folders (ADR 0236).
     user_folders: std::sync::OnceLock<crate::user_folders::UserFolders>,
     /// Apps' alarms while Andruna is stopped (ADR 0234).
@@ -187,6 +191,13 @@ pub struct Supervisor {
     ca_stores: Mutex<Option<crate::cacerts::StoreSet>>,
     /// Whether proxy changes are passed on (ADR 0148).
     proxy_wired: AtomicBool,
+    /// Per package, one question about the local network at a time, and the
+    /// last process whose question was closed without an answer.
+    local_turns: Mutex<HashMap<String, Arc<Mutex<Option<u32>>>>>,
+    /// Keeps what processes are told about the local network in order.
+    local_told: Mutex<()>,
+    /// `while-in-use` lines of processes whose start is not finished here.
+    early_uses: crate::apps::in_use::Early,
     /// Whether changes of the user's languages are passed on (ADR 0139).
     locales_wired: AtomicBool,
     /// The PC's network, followed from the first system server start on
@@ -216,6 +227,12 @@ pub struct Supervisor {
     /// ([`Supervisor::google`]).
     google: std::sync::OnceLock<Arc<crate::gms::GoogleServices>>,
     accounts: std::sync::OnceLock<Arc<crate::accounts::Accounts>>,
+    /// The shared storage of all apps (ADR 0255).
+    shared_media: std::sync::OnceLock<Arc<crate::shared_media::SharedMedia>>,
+    /// Tells the system server that it changed.
+    media_sink: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// The old apps whose user is being asked about shared storage.
+    asking_storage: Mutex<std::collections::HashSet<String>>,
     /// Windows Hello (ADR 0169), made on first use ([`Supervisor::hello`]).
     hello: std::sync::OnceLock<Arc<crate::hello::HelloService>>,
     /// The saved passwords (ADR 0208), made on first use
@@ -398,6 +415,9 @@ impl Supervisor {
                     .with_events(layout_root.join("cache").join("events")),
             ),
             app_links: std::sync::OnceLock::new(),
+            app_networks: std::sync::OnceLock::new(),
+            app_ways: Mutex::default(),
+            site_links: std::sync::OnceLock::new(),
             user_folders: std::sync::OnceLock::new(),
             alarms: std::sync::OnceLock::new(),
             app_installs: std::sync::OnceLock::new(),
@@ -427,6 +447,9 @@ impl Supervisor {
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
             proxy_wired: AtomicBool::new(false),
+            local_turns: Mutex::new(HashMap::new()),
+            local_told: Mutex::new(()),
+            early_uses: Default::default(),
             locales_wired: AtomicBool::new(false),
             network: std::sync::OnceLock::new(),
             network_source: Mutex::new(None),
@@ -440,6 +463,9 @@ impl Supervisor {
             nfc_readers: Mutex::new(andruna_nfc::system_readers()),
             google: std::sync::OnceLock::new(),
             accounts: std::sync::OnceLock::new(),
+            shared_media: std::sync::OnceLock::new(),
+            media_sink: Mutex::default(),
+            asking_storage: Mutex::default(),
             hello: std::sync::OnceLock::new(),
             passwords: std::sync::OnceLock::new(),
             downloads: std::sync::OnceLock::new(),
@@ -704,7 +730,9 @@ impl Supervisor {
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
-        let _ = self.network().with_current(|w, n| server.network_now(w, n));
+        let _ = self
+            .network()
+            .with_current(|w, n, o| server.network_now(w, n, o));
         // The launched activity's window attributes go to its task window;
         // the system server gets the window's monitor and configuration
         // back before it launches the activity (ADR 0088).
@@ -838,6 +866,12 @@ impl Supervisor {
                     }
                     return;
                 }
+                framework::ProcessRequest::Uses { package, pid, uses } => {
+                    if let Some(s) = me.upgrade() {
+                        s.set_uses(package, *pid, *uses);
+                    }
+                    return;
+                }
                 framework::ProcessRequest::Refused { package, .. } => {
                     // Asked in the order of the lines: the system server
                     // may close the window with its next one.
@@ -877,7 +911,8 @@ impl Supervisor {
                             attached,
                             reason,
                         } => sup.start_refused(&package, seq, attached, windowed, &reason),
-                        framework::ProcessRequest::State { .. } => {}
+                        framework::ProcessRequest::State { .. }
+                        | framework::ProcessRequest::Uses { .. } => {}
                     }
                 });
         }));
@@ -898,6 +933,7 @@ impl Supervisor {
             google_sign_in: None,
         };
         let closer = server.clone();
+        let server_number = self.windows.forget_secure();
         self.start_host_locked(
             &pkg,
             None,
@@ -958,13 +994,30 @@ impl Supervisor {
         let me = Arc::downgrade(self);
         server.set_request_handler(Some(Arc::new(move |r| {
             if let Some(sup) = me.upgrade() {
+                if let framework::Request::Secure { package, secure } = &r {
+                    // Here, in the order of the lines: a later "secure" must
+                    // not be overtaken by the "not secure" before it.
+                    sup.windows.set_secure(server_number, package, *secure);
+                    return;
+                }
                 sup.server_request(r);
             }
         })));
         *fw.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
+        // From here on a change reaches it; one before is in these lines.
+        for name in self.store.names() {
+            self.announce_links(&server, &name);
+        }
         // Network changes reach it from here on; one since its first lines
         // is in this one (the same networks again change nothing).
-        let _ = self.network().with_current(|w, n| server.network_now(w, n));
+        let _ = self
+            .network()
+            .with_current(|w, n, o| server.network_now(w, n, o));
+        self.network().with_all(|all| {
+            for name in self.app_networks().packages() {
+                self.announce_app_network(&server, &name, all);
+            }
+        });
         self.wire_locales();
         let _ = server.locales_changed(&crate::locales::current());
         let _ = server.clock_changed(crate::locales::clock());
@@ -1238,6 +1291,12 @@ impl Supervisor {
         }
     }
 
+    /// What `package`'s running process may use of the camera, the microphone
+    /// and the location now (ADR 0248).
+    pub fn uses_now(&self, package: &str) -> Option<crate::apps::in_use::Uses> {
+        self.host(package).map(|h| h.in_use.get())
+    }
+
     /// Whether nobody needs `package`'s running process.
     pub fn is_cached(&self, package: &str) -> bool {
         self.host_pid(package).is_some_and(|pid| {
@@ -1497,6 +1556,8 @@ impl Supervisor {
                     framework::Request::Caption { package, color } => {
                         sup.windows.set_app_color(&package, color);
                     }
+                    // Taken in the order of the lines, before this.
+                    framework::Request::Secure { .. } => {}
                     framework::Request::SurfaceRemove { package, surface } => {
                         if let Some(w) = sup.windows.window_of(&package)
                             && let Err(e) = sup.windows.remove_child_surface(
@@ -1763,7 +1824,7 @@ impl Supervisor {
     }
 
     /// Where `path` of the shared storage of `package` is.
-    fn shared_place(
+    pub(crate) fn shared_place(
         &self,
         package: &str,
         path: &str,
@@ -1775,6 +1836,53 @@ impl Supervisor {
             .ok_or(DocError::NotFound)?;
         self.with_folder_app(&pkg, |app| self.user_folders().place(app, path))
             .map_err(|e| DocError::Io(std::io::Error::other(e.to_string())))?
+    }
+
+    pub fn site_links(&self) -> Option<Arc<crate::site_links::SiteLinks>> {
+        self.site_links.get().cloned()
+    }
+
+    /// Verifies which links of the web open the apps (ADR 0249), and keeps
+    /// the result at `path`.
+    pub fn set_up_site_links(
+        self: &Arc<Self>,
+        path: std::path::PathBuf,
+        store: Arc<andruna_pkg::store::Store>,
+        sites: Arc<dyn crate::site_links::Sites>,
+    ) -> Arc<crate::site_links::SiteLinks> {
+        let me = Arc::downgrade(self);
+        let links = crate::site_links::SiteLinks::new(
+            path,
+            Box::new(move || {
+                store
+                    .list()
+                    .iter()
+                    .map(crate::site_links::App::of)
+                    .collect()
+            }),
+            sites,
+            Box::new(move |package| {
+                if let Some(s) = me.upgrade()
+                    && let Some(server) = s.system_server()
+                {
+                    s.announce_links(&server, package);
+                }
+            }),
+        );
+        let _ = self.site_links.set(links.clone());
+        links
+    }
+
+    /// Tells `server` which links of the web open `package`.
+    fn announce_links(&self, server: &SystemServer, package: &str) {
+        let Some(links) = self.site_links() else {
+            return;
+        };
+        links.tell(package, |v| {
+            if let Err(e) = server.announce_links(package, v) {
+                warn!("links_not_announced", package = package, error = e);
+            }
+        });
     }
 
     pub fn app_links(&self) -> Option<Arc<crate::links::AppLinks>> {
@@ -2041,9 +2149,16 @@ impl Supervisor {
         if let Some(l) = self.app_links() {
             l.reconcile();
         }
+        if let Some(l) = self.site_links() {
+            l.sync();
+        }
         let Some(server) = self.system_server() else {
             return false;
         };
+        // Before the first line: the server reads the new files at once.
+        if self.sees(package) {
+            self.grant_code_to_system(package);
+        }
         let announced = server
             .package_changed(package)
             .and_then(|_| self.announce_new_package(&server, package))
@@ -2065,10 +2180,7 @@ impl Supervisor {
         let Some(uid) = p.uid else {
             return Ok(false);
         };
-        let code = self.layout.app_dir().join(&p.name);
-        if let Err(e) = crate::appcontainer::grant_system(&code) {
-            warn!("grant_system_failed", dir = code.display(), error = e);
-        }
+        self.grant_code_to_system(&p.name);
         server.announce(
             &p.name,
             uid,
@@ -2078,7 +2190,16 @@ impl Supervisor {
         )?;
         server.announce_signers(&p.name, &self.store.signers(&p.name))?;
         server.announce_installer(&p.name, self.store.installer(&p.name).as_deref())?;
+        self.announce_links(server, &p.name);
         Ok(true)
+    }
+
+    /// Lets the system server read `package`'s code directory.
+    fn grant_code_to_system(&self, package: &str) {
+        let code = self.layout.app_dir().join(package);
+        if let Err(e) = crate::appcontainer::grant_system(&code) {
+            warn!("grant_system_failed", dir = code.display(), error = e);
+        }
     }
 
     /// Whether the supervisor sees `package` (installed, and not hidden).
@@ -2269,12 +2390,24 @@ impl Supervisor {
         })
     }
 
+    /// The shared storage of all apps, for those the user lets have it (ADR
+    /// 0255), and the media store's index (ADR 0256).
+    pub fn shared_media(self: &Arc<Self>) -> &Arc<crate::shared_media::SharedMedia> {
+        self.shared_media.get_or_init(|| {
+            Arc::new(crate::shared_media::SharedMedia::new(
+                Arc::new(MediaHost(Arc::downgrade(self))),
+                &self.layout.root.join("system"),
+            ))
+        })
+    }
+
     /// The downloads of the `downloads` provider (ADR 0220): into the
     /// apps' shared storage or the provider's cache in sysd's data, with
     /// their notifications through the system server's presenter.
     pub fn downloads(self: &Arc<Self>) -> &Arc<crate::downloads::Downloads> {
         self.downloads.get_or_init(|| {
-            let me = Arc::downgrade(self);
+            let (me, lan) = (Arc::downgrade(self), Arc::downgrade(self));
+            let way = Arc::downgrade(self);
             crate::downloads::Downloads::new(
                 self.shared_storage(),
                 self.layout.root.join("system").join("downloads"),
@@ -2283,6 +2416,10 @@ impl Supervisor {
                         server.notification(change);
                     }
                 }),
+                Box::new(move |package| {
+                    lan.upgrade().is_some_and(|s| s.use_local_network(package))
+                }),
+                Box::new(move |package| way.upgrade().ok_or(111)?.download_way(package)),
             )
         })
     }
@@ -2400,6 +2537,12 @@ impl Supervisor {
                         .join("nsd-registrations.txt"),
                 )
                 .with_shared_storage(self.shared_storage())
+                .with_local_network({
+                    let me = Arc::downgrade(self);
+                    Box::new(move |package| {
+                        me.upgrade().is_some_and(|s| s.holds_local_network(package))
+                    })
+                })
                 .with_permissions(Box::new(move |package, asked| {
                     me.upgrade()
                         .map(|s| s.request_permissions(package, asked))
@@ -2420,6 +2563,14 @@ impl Supervisor {
                             targets,
                             crate::permissions::DIALOG_TIMEOUT,
                         )
+                    })
+                })
+                .with_shared_media(self.shared_media().clone(), {
+                    let me = Arc::downgrade(self);
+                    Box::new(move |sink| {
+                        if let Some(s) = me.upgrade() {
+                            *s.media_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+                        }
                     })
                 })
                 .with_contacts(
@@ -2561,6 +2712,49 @@ impl Supervisor {
         Access::None
     }
 
+    /// What the process `pid` of `package` may use from now on (ADR 0248).
+    fn set_uses(&self, package: &str, pid: u32, uses: crate::apps::in_use::Uses) {
+        let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        match hosts.get(package).filter(|h| h.pid == pid) {
+            Some(h) => h.in_use.set(uses),
+            // Its start is not finished here: kept until it is.
+            None => self.early_uses.said(package, pid, uses),
+        }
+    }
+
+    /// Whether `package` may have the location now: it is in use, or the user
+    /// allowed it all the time (ADR 0248).
+    fn locates_now(&self, package: &str) -> bool {
+        use crate::apps::in_use::SETTLE;
+        crate::permissions::locates_always(&*self.store, package)
+            || self
+                .host(package)
+                .is_some_and(|h| h.in_use.wait(|u| u.location, SETTLE))
+    }
+
+    /// What `package` may have of the location at this moment: nothing is
+    /// waited for and nobody is asked.
+    fn location_still(&self, package: &str) -> crate::location::Access {
+        use crate::location::Access;
+        use andruna_pkg::permissions::{COARSE_LOCATION, FINE_LOCATION};
+        let in_use = crate::permissions::locates_always(&*self.store, package)
+            || self.host(package).is_some_and(|h| h.in_use.get().location);
+        if !in_use {
+            return Access::None;
+        }
+        let Some(info) = self.store.runtime(package) else {
+            return self.location_access(package);
+        };
+        let has = |n: &str| info.requested.iter().any(|p| p == n) && info.state.is_granted(n);
+        if has(FINE_LOCATION) {
+            Access::Fine
+        } else if has(COARSE_LOCATION) {
+            Access::Coarse
+        } else {
+            Access::None
+        }
+    }
+
     /// The `location` service's call for `caller` (ADR 0136).
     fn location_call(
         &self,
@@ -2589,6 +2783,14 @@ impl Supervisor {
             info!("location_served_by_other", package = caller.package);
             return Reply::Location(Default::default());
         }
+        // Not in use, and not allowed all the time: as Android, no position
+        // and no error (ADR 0248).
+        let mode = if mode != LocationMode::Status && !self.locates_now(&caller.package) {
+            info!("location_not_in_use", package = caller.package);
+            LocationMode::Status
+        } else {
+            mode
+        };
         let access = if mode == LocationMode::Status {
             // An app that requests location but does not hold it yet will
             // likely ask: the dialog's look at Windows starts now.
@@ -2625,6 +2827,7 @@ impl Supervisor {
             satellite,
             Duration::from_millis(u64::from(max_age_ms)),
             Duration::from_millis(u64::from(timeout_ms)),
+            &|| self.location_still(&caller.package),
         );
         // The task window's location indicator follows the app's use (ADR
         // 0145): a request for a position turns it on for the request's
@@ -2662,12 +2865,23 @@ impl Supervisor {
     /// what needs asking, stores the answers and tells the system server
     /// the package's new permissions.
     pub fn request_permissions(&self, package: &str, asked: &[String]) -> Vec<bool> {
+        // Not while a connection of the app asks the same; a refusal there
+        // meanwhile is the answer here too.
+        let refusals = crate::permissions::local_network_refusals(&*self.store, package);
+        let turn = asked
+            .iter()
+            .any(|p| p == andruna_pkg::permissions::LOCAL_NETWORK)
+            .then(|| self.local_turn(package));
+        let _turn = turn
+            .as_ref()
+            .map(|t| t.lock().unwrap_or_else(|e| e.into_inner()));
         let note = |package: &str, group: &str| self.windows_note(package, group);
-        let r = crate::permissions::request(
+        let r = crate::permissions::request_after(
             &*self.store,
             &self.dialogs,
             package,
             asked,
+            refusals,
             &note,
             crate::permissions::DIALOG_TIMEOUT,
         );
@@ -2743,8 +2957,82 @@ impl Supervisor {
         u.allowed
     }
 
-    /// Tells the running system server `package`'s current permissions.
+    fn local_turn(&self, package: &str) -> Arc<Mutex<Option<u32>>> {
+        self.local_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(package.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Whether `package` may use the local network now (ADR 0247); no
+    /// question.
+    pub fn holds_local_network(&self, package: &str) -> bool {
+        let none = Duration::ZERO;
+        crate::permissions::local_network(&*self.store, &self.dialogs, package, false, none).allowed
+    }
+
+    /// The first use of the local network by the process `h`: tells it the
+    /// answer.
+    fn ask_local_network(&self, h: &Arc<HostProcess>) {
+        self.local_network_for(&h.package, h.pid);
+        self.tell_local_network(h, true);
+    }
+
+    /// A use of the local network that sysd makes for `package` (a
+    /// download): whether it may, after the question when that is due.
+    pub fn use_local_network(&self, package: &str) -> bool {
+        self.local_network_for(package, self.host(package).map_or(0, |h| h.pid))
+    }
+
+    /// Asks the user when that is due, once per process when the question
+    /// is closed without an answer.
+    fn local_network_for(&self, package: &str, pid: u32) -> bool {
+        let turn = self.local_turn(package);
+        let mut closed_for = turn.lock().unwrap_or_else(|e| e.into_inner());
+        let u = crate::permissions::local_network(
+            &*self.store,
+            &self.dialogs,
+            package,
+            *closed_for != Some(pid),
+            crate::permissions::DIALOG_TIMEOUT,
+        );
+        if u.unanswered {
+            *closed_for = Some(pid);
+        }
+        info!(
+            "local_network_used",
+            package = package,
+            pid = pid,
+            allowed = u.allowed
+        );
+        if u.changed {
+            self.announce_package(package);
+        }
+        u.allowed
+    }
+
+    /// Tells the process `h` what it may do on the local network now; a
+    /// refusal only as an `answer`, since the user may still be asked.
+    fn tell_local_network(&self, h: &Arc<HostProcess>, answer: bool) {
+        use andruna_ipc::host::LocalAccess;
+        let _order = self.local_told.lock().unwrap_or_else(|e| e.into_inner());
+        let a = match (self.holds_local_network(&h.package), h.private_network()) {
+            (true, true) => LocalAccess::Allowed,
+            (true, false) => LocalAccess::ThroughSysd,
+            (false, _) if answer => LocalAccess::Refused,
+            (false, _) => return,
+        };
+        h.send_local_network(a);
+    }
+
+    /// Tells the running system server `package`'s current permissions, and
+    /// the app's process about the local network.
     fn announce_package(&self, package: &str) {
+        if let Some(h) = self.host(package) {
+            self.tell_local_network(&h, false);
+        }
         let Some(server) = self.system_server() else {
             return;
         };
@@ -3400,11 +3688,139 @@ impl Supervisor {
                 .unwrap_or_else(|| Arc::new(crate::network::win::WindowsNetwork::default()));
             let me = Arc::downgrade(self);
             crate::network::Monitor::start(source, move |change| {
-                if let Some(s) = me.upgrade().and_then(|s| s.system_server()) {
+                let Some(me) = me.upgrade() else { return };
+                if let crate::network::Change::Settled(all) = change {
+                    me.tell_app_networks(all);
+                } else if let Some(s) = me.system_server() {
                     let _ = s.network_changed(change);
                 }
             })
         })
+    }
+
+    /// What the user chose for each app's network (ADR 0250).
+    pub fn app_networks(&self) -> &crate::app_network::AppNetworks {
+        self.app_networks.get_or_init(|| {
+            crate::app_network::AppNetworks::new(self.layout.root.join("system").join("network"))
+        })
+    }
+
+    /// The adapters the user can choose from now.
+    pub fn network_adapters(self: &Arc<Self>) -> Vec<crate::network::Adapter> {
+        self.network().with_all(crate::network::adapters_of)
+    }
+
+    /// The user changed `package`'s proxy or adapter: tells its process and
+    /// the system server.
+    pub fn app_network_changed(self: &Arc<Self>, package: &str) {
+        self.network()
+            .with_all(|all| self.tell_app_network(package, all));
+    }
+
+    /// The PC's networks changed: tells the apps with a choice of their own.
+    fn tell_app_networks(&self, all: &[crate::network::Network]) {
+        for name in self.app_networks().packages() {
+            self.tell_app_network(&name, all);
+        }
+    }
+
+    fn tell_app_network(&self, package: &str, all: &[crate::network::Network]) {
+        self.tell_host(package, all);
+        if let Some(server) = self.system_server() {
+            self.announce_app_network(&server, package, all);
+        }
+    }
+
+    /// Tells the process of `package`, if one runs.
+    fn tell_host(&self, package: &str, all: &[crate::network::Network]) {
+        if let Some(h) = self.host(package) {
+            let t = self.app_networks().told(
+                package,
+                &crate::network::adapters_of(all),
+                crate::proxy::local_endpoints(),
+            );
+            h.send_network(t);
+        }
+    }
+
+    /// Tells `server` which network and proxy `package` has.
+    fn announce_app_network(
+        &self,
+        server: &SystemServer,
+        package: &str,
+        all: &[crate::network::Network],
+    ) {
+        let (network, proxy) = self.app_networks().announced(package, all);
+        if let Err(e) = server.announce_network(package, network, proxy) {
+            warn!("app_network_not_announced", package = package, error = e);
+        }
+    }
+
+    /// How a connection of `package` through sysd goes on now, or the Linux
+    /// errno of the refusal.
+    fn app_way(self: &Arc<Self>, package: &str) -> Result<crate::app_proxy::Way, i32> {
+        use crate::app_network::Proxy;
+        use crate::app_proxy::{Upstream, Way};
+        let upstream = match self.app_networks().proxy(package) {
+            Proxy::Own(o) => Upstream::Proxy(o),
+            Proxy::Windows => Upstream::Direct {
+                windows_proxy: true,
+            },
+            Proxy::None => Upstream::Direct {
+                windows_proxy: false,
+            },
+            Proxy::Unreadable => return Err(111), // ECONNREFUSED
+        };
+        Ok(Way {
+            upstream,
+            route: self.app_networks().route(package, &self.network_adapters()),
+            local_network: self.holds_local_network(package),
+            this_pc: false,
+            open: self
+                .app_ways
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(package.to_string())
+                .or_default()
+                .clone(),
+        })
+    }
+
+    /// The way of a download sysd makes for `package`.
+    fn download_way(self: &Arc<Self>, package: &str) -> Result<crate::downloads::Via, i32> {
+        use crate::app_network::{Proxy, Route};
+        use crate::downloads::Via;
+        let n = self.app_networks();
+        match (n.proxy(package), n.route(package, &self.network_adapters())) {
+            (Proxy::Windows, Route::Auto) => Ok(Via::Windows),
+            (Proxy::None, Route::Auto) => Ok(Via::Direct),
+            _ => self.app_way(package).map(Via::Way),
+        }
+    }
+
+    fn network_hooks(self: &Arc<Self>, package: &str) -> crate::apps::NetworkHooks {
+        let me = || (Arc::downgrade(self), package.to_string());
+        let (told, way, windows) = (me(), me(), me());
+        crate::apps::NetworkHooks {
+            told: Arc::new(move || match told.0.upgrade() {
+                Some(s) => s.app_networks().told(
+                    &told.1,
+                    &s.network_adapters(),
+                    crate::proxy::local_endpoints(),
+                ),
+                None => crate::app_network::Told {
+                    local_proxies: Vec::new(),
+                    route: crate::app_network::Route::Gone,
+                    web_proxy: andruna_ipc::host::WebProxy::Windows,
+                },
+            }),
+            way: Arc::new(move || way.0.upgrade().ok_or(111)?.app_way(&way.1)),
+            windows: Arc::new(move || {
+                windows.0.upgrade().is_some_and(|s| {
+                    s.app_networks().proxy(&windows.1) == crate::app_network::Proxy::Windows
+                })
+            }),
+        }
     }
 
     /// Passes Windows' proxy changes on (ADR 0148): the loopback endpoints
@@ -3423,9 +3839,15 @@ impl Supervisor {
                 .values()
                 .cloned()
                 .collect();
-            for h in hosts {
-                let _ = h.send_local_proxies(endpoints);
-            }
+            sup.network().with_all(|all| {
+                let adapters = crate::network::adapters_of(all);
+                for h in hosts {
+                    let t = sup
+                        .app_networks()
+                        .told(&h.package, &adapters, endpoints.to_vec());
+                    h.send_network(t);
+                }
+            });
             if let Some(s) = sup.system_server() {
                 let _ = s.proxy_changed(settings);
             }
@@ -3529,7 +3951,12 @@ impl Supervisor {
         // as the process runs.
         let (folders, in_use) =
             match self.with_folder_app(pkg, |app| self.user_folders().prepare(app)) {
-                Ok((m, hold)) => (m, Some(hold)),
+                Ok((m, hold)) => {
+                    if let Some(shared) = self.shared_media.get() {
+                        shared.index().poke();
+                    }
+                    (m, Some(hold))
+                }
                 Err(e) => {
                     warn!("user_folders_unavailable", package = pkg.name, error = e);
                     (Vec::new(), None)
@@ -3638,6 +4065,13 @@ impl Supervisor {
             None
         };
         let layout = self.layout.clone();
+        // The system server says what an app may use now (ADR 0248); one
+        // without it is not limited.
+        let in_use = Arc::new(crate::apps::in_use::InUse::new(if fw.is_some() {
+            Default::default()
+        } else {
+            crate::apps::in_use::Uses::ALL
+        }));
         // Apps capture through sysd, after the RECORD_AUDIO check (ADR
         // 0134); the system server does not capture.
         let capture: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
@@ -3685,8 +4119,37 @@ impl Supervisor {
                 self.dialogs.clone(),
             )) as Arc<dyn andruna_media::camera_remote::ImageSource>
         });
+        // Files of other apps, where the user allows them (ADR 0255).
+        let storage: Option<crate::apps::StorageSink> = (!matches!(pkg.launch, Launchable::System))
+            .then(|| {
+                let shared = self.shared_media().clone();
+                let name = pkg.name.clone();
+                Arc::new(
+                    move |request, give: &dyn Fn(std::fs::File) -> io::Result<u64>| {
+                        shared.file(&name, request, give)
+                    },
+                ) as crate::apps::StorageSink
+            });
+        let local_network = {
+            let (asks, holds) = (Arc::downgrade(self), Arc::downgrade(self));
+            let name = pkg.name.clone();
+            crate::apps::LocalNetworkHooks {
+                ask: Arc::new(move |h| {
+                    if let Some(s) = asks.upgrade() {
+                        s.ask_local_network(h);
+                    }
+                }),
+                held: Arc::new(move || {
+                    holds
+                        .upgrade()
+                        .is_some_and(|s| s.holds_local_network(&name))
+                }),
+            }
+        };
         let ctx = StartContext {
             layout: &layout,
+            local_network: Some(local_network),
+            network: Some(self.network_hooks(&pkg.name)),
             config: &self.config,
             job: self.job.handle(),
             boot_image: boot.as_deref(),
@@ -3697,8 +4160,10 @@ impl Supervisor {
             icon: presentation.icon.as_deref(),
             capture,
             microphone_use,
+            in_use,
             camera,
             camera_images,
+            storage,
             cameras: self
                 .cameras
                 .lock()
@@ -3721,9 +4186,11 @@ impl Supervisor {
             }
             this.ended(h, r)
         });
+        self.early_uses.begin(package);
         let h = match apps::start_host(&ctx, pkg, activity, on_exit) {
             Ok(h) => h,
             Err(e) => {
+                self.early_uses.end(package, 0);
                 // A host that was created ends through `ended`, which
                 // balances the count; one that never existed does not.
                 if counted && matches!(e, StartError::Launch(_)) {
@@ -3770,10 +4237,19 @@ impl Supervisor {
             .unwrap_or_else(|e| e.into_inner())
             .get(package)
             .is_some_and(|r| r.pid == pid);
+        // Under the lock: a later line finds the process.
+        if let Some(u) = self.early_uses.end(package, pid) {
+            h.in_use.set(u);
+        }
         if !gone {
             hosts.insert(package.to_string(), h);
         } else {
             self.windows.close_package(package, Some(pid));
+        }
+        drop(hosts);
+        // What changed since its assignment found no process to tell.
+        if !gone && package != framework::SYSTEM_PACKAGE {
+            self.network().with_all(|all| self.tell_host(package, all));
         }
         Ok((pid, false))
     }
@@ -3917,6 +4393,19 @@ impl Supervisor {
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
             server.app_ended(&r.package, r.start_seq, &end.describe());
+        }
+        // Also when the app runs again already: what was allowed was for the
+        // process that ended.
+        if let Some(shared) = self.shared_media.get() {
+            shared.forget(&r.package);
+        }
+        // Nobody says any more what the apps may use.
+        if r.package == framework::SYSTEM_PACKAGE && !replaced {
+            let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+            for h in hosts.values() {
+                h.in_use.set(Default::default());
+            }
+            self.early_uses.unsay();
         }
         // "Only this time" ends with the process (ADR 0134): a write, so
         // what waits for the end of a launch is told before it.
@@ -4103,5 +4592,130 @@ impl Supervisor {
         }
         self.job.terminate(1);
         self.windows.shutdown();
+    }
+}
+
+/// What [`crate::shared_media`] needs of sysd.
+struct MediaHost(std::sync::Weak<Supervisor>);
+
+impl MediaHost {
+    fn sysd(&self) -> io::Result<Arc<Supervisor>> {
+        self.0
+            .upgrade()
+            .ok_or_else(|| io::Error::other("sysd is stopping"))
+    }
+}
+
+impl crate::shared_media::Host for MediaHost {
+    fn folders(&self) -> io::Result<crate::user_folders::Listing> {
+        self.sysd()?.user_folders().all()
+    }
+
+    fn parents(&self) -> Vec<PathBuf> {
+        self.0
+            .upgrade()
+            .map(|s| s.user_folders().parents())
+            .unwrap_or_default()
+    }
+
+    fn running(&self, package: &str) -> Option<u32> {
+        self.0.upgrade()?.host_pid(package)
+    }
+
+    fn owner(&self, folder: &crate::user_folders::SharedFolder) -> Option<(String, u32)> {
+        let s = self.0.upgrade()?;
+        let (package, signers) = folder.made_for.as_ref()?;
+        let uid = s.store.get_installed(package).ok()??.uid?;
+        // Another developer's app of the same name is not the owner.
+        let theirs = s.store.signers(package) == *signers || s.store.rotated_from(package, signers);
+        theirs.then(|| (package.clone(), uid))
+    }
+
+    fn access(&self, package: &str) -> u32 {
+        self.0
+            .upgrade()
+            .and_then(|s| s.store.runtime(package))
+            .map_or(0, |i| crate::permissions::shared_access(&i))
+    }
+
+    fn first_use(&self, package: &str) {
+        let Some(s) = self.0.upgrade() else { return };
+        let ask = s
+            .store
+            .runtime(package)
+            .is_some_and(|i| crate::permissions::storage_not_asked(&i));
+        let asking = |s: &Supervisor| {
+            let mut a = s.asking_storage.lock().unwrap_or_else(|e| e.into_inner());
+            a.insert(package.to_string())
+        };
+        if !ask || !asking(&s) {
+            return;
+        }
+        let package = package.to_string();
+        let r = std::thread::Builder::new()
+            .name("ask-storage".into())
+            .spawn(move || {
+                let name = andruna_pkg::permissions::READ_EXTERNAL_STORAGE;
+                if s.may_use(&package, name) {
+                    crate::shared_media::Host::changed(&MediaHost(Arc::downgrade(&s)));
+                }
+                s.asking_storage
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&package);
+            });
+        if let Err(e) = r {
+            warn!("storage_not_asked", error = e);
+        }
+    }
+
+    fn own(
+        &self,
+        package: &str,
+        path: &str,
+    ) -> Result<crate::documents::shared::Place, crate::documents::DocError> {
+        self.sysd()?.shared_place(package, path)
+    }
+
+    fn ask(
+        &self,
+        package: &str,
+        action: andruna_ipc::media::MediaAction,
+        names: &[String],
+    ) -> bool {
+        /// The names a dialog shows.
+        const SHOWN: usize = 5;
+        let Some(s) = self.0.upgrade() else {
+            return false;
+        };
+        let body = andruna_ipc::DialogBody::MediaRequest(andruna_ipc::MediaRequestDialog {
+            action: action.to_u8(),
+            count: names.len() as u32,
+            names: names.iter().take(SHOWN).cloned().collect(),
+        });
+        let timeout = crate::permissions::DIALOG_TIMEOUT;
+        match s.dialogs.request(package, body, timeout) {
+            Ok(o) => o.choice == andruna_ipc::choice::ALLOW,
+            Err(e) => {
+                warn!(
+                    "media_dialog_failed",
+                    package = package,
+                    error = format!("{e:?}")
+                );
+                false
+            }
+        }
+    }
+
+    fn changed(&self) {
+        let sink = self.0.upgrade().and_then(|s| {
+            s.media_sink
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        });
+        if let Some(tell) = sink {
+            tell();
+        }
     }
 }

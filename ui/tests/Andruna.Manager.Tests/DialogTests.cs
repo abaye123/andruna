@@ -3,6 +3,7 @@ using Andruna.Manager.Core.Diagnostics;
 using Andruna.Manager.Core.Dialogs;
 using Andruna.Manager.Core.Events;
 using Andruna.Manager.Core.Sysd;
+using Andruna.Manager.Core.ViewModels;
 
 namespace Andruna.Manager.Tests;
 
@@ -95,6 +96,7 @@ public class DialogGoldenTests
         { "response.dialogs_camera_source", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(11, "com.example.bank", "Bank", string.Empty, new DialogBody.CameraSource("Integrated Camera")))) },
         { "response.dialogs_accounts", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(15, "com.example.mail", "Mail", string.Empty, Accounts))) },
         { "response.dialogs_account_access", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(17, "com.example.tasks", "Tasks", string.Empty, new DialogBody.AccountAccess("dana", "Notes")))) },
+        { "response.dialogs_media_request", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(18, "com.example.gallery", "Gallery", string.Empty, new DialogBody.MediaRequest(MediaAction.Delete, 3, ["a.jpg", "ד.jpg"])))) },
         { "response.dialogs_frame_image", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(17, "com.example.bank", "Bank", string.Empty, FrameImage))) },
         { "response.dialogs_take_picture", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(16, "com.example.chat", "Chat", string.Empty, TakePicture))) },
         { "response.dialogs_chooser", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(12, "com.example.bank", "Bank", string.Empty, Share))) },
@@ -104,6 +106,15 @@ public class DialogGoldenTests
                 new DialogBody.Install(
                     "org.example.notes", "\u05e4\u05ea\u05e7\u05d9\u05dd", @"C:\Andruna\cache\inspect\0a1b\icon.png", "2.1", 21, "2.0", 20,
                     ["android.permission.INTERNET", "android.permission.CAMERA"], ["android.permission.CAMERA"]))))
+        },
+        {
+            "response.dialogs_install_set", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
+                15, "org.example.store", "Store", string.Empty,
+                new DialogBody.InstallSet([
+                    new("org.example.notes", "Notes", @"C:\Andruna\cache\inspect\0a1b\icon.png", "2.1", 21, "2.0", 20,
+                        ["android.permission.CAMERA"], ["android.permission.CAMERA"]),
+                    new("org.example.extra", "Extra", string.Empty, "1", 1, string.Empty, 0, [], []),
+                ]))))
         },
         {
             "response.dialogs_uninstall", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
@@ -542,6 +553,33 @@ public class PermissionPromptTests
     }
 
     [Fact]
+    public void BackgroundLocation_IsAQuestionOfItsOwnAndSaysAllTheTime()
+    {
+        const string group = "android.permission-group.BACKGROUND_LOCATION";
+        var p = PermissionPrompt.For(Dialog(group, false, "android.permission.ACCESS_BACKGROUND_LOCATION"), Strings);
+        Assert.Equal("PermissionAskBackgroundLocation:\u2068Example\u2069", p.Question);
+        Assert.Equal(["PermissionBackgroundLocationDetail"], p.Details);
+        Assert.Equal(["PermissionAllTheTime", "PermissionDeny"], p.Buttons.Select(b => b.Text));
+        Assert.Equal([DialogChoice.Allow, DialogChoice.Deny], p.Buttons.Select(b => b.Choice));
+        Assert.Empty(p.LocationNote);
+
+        // Its switch is not the location's.
+        var toggles = Permissions.Toggles([new(group, PermissionState.Off), new("android.permission-group.LOCATION", PermissionState.On)], Strings);
+        Assert.Equal([("Perm_ACCESS_BACKGROUND_LOCATION", false), ("PermGroupLocation", true)], toggles.Select(t => (t.Description, t.IsOn)));
+        Assert.False(Permissions.IsToggled("android.permission.ACCESS_BACKGROUND_LOCATION", [toggles[1]]));
+        Assert.True(Permissions.IsToggled("android.permission.ACCESS_BACKGROUND_LOCATION", [toggles[0]]));
+    }
+
+    [Fact]
+    public void LocalNetwork_SaysWhatItIsAndThatTheAppMayNeedToStartAgain()
+    {
+        var p = PermissionPrompt.For(Dialog("android.permission-group.LOCAL_NETWORK", false, "android.permission.ACCESS_LOCAL_NETWORK"), Strings);
+        Assert.Equal("PermissionAskLocalNetwork:\u2068Example\u2069", p.Question);
+        Assert.Equal(["PermissionLocalNetworkDetail"], p.Details);
+        Assert.Equal([DialogChoice.Allow, DialogChoice.Deny], p.Buttons.Select(b => b.Choice));
+    }
+
+    [Fact]
     public void CameraSource_AsksWhetherToUseTheCameraOrAnImage()
     {
         var d = new SysdDialog(4, "com.example.bank", "Bank", @"C:\x\icon.png", new DialogBody.CameraSource("Integrated Camera"));
@@ -608,6 +646,30 @@ public class PermissionPromptTests
         Assert.Equal([DialogChoice.Allow, DialogChoice.Deny], p.Buttons.Select(b => b.Choice));
         Assert.False(p.OffersManualLocation);
         Assert.DoesNotContain("dana", body.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(MediaAction.Write, "MediaAskWrite", false)]
+    [InlineData(MediaAction.Trash, "MediaAskTrash", false)]
+    [InlineData(MediaAction.Untrash, "MediaAskUntrash", false)]
+    [InlineData(MediaAction.Favorite, "MediaAskFavorite", false)]
+    [InlineData(MediaAction.Unfavorite, "MediaAskUnfavorite", false)]
+    [InlineData(MediaAction.Delete, "MediaAskDelete", true)]
+    public void MediaRequest_NamesTheAppAndTheFiles(MediaAction action, string key, bool deletes)
+    {
+        PermissionPrompt Ask(uint count, params string[] names) => MediaRequestPrompt.For(
+            new SysdDialog(4, "com.example.gallery", "Gallery", string.Empty, new DialogBody.MediaRequest(action, count, names)), Strings);
+        string[] last = deletes ? ["MediaDeleteDetail"] : [];
+
+        var one = Ask(1, "a.jpg");
+        Assert.Equal(key + "One:\u2068Gallery\u2069", one.Question);
+        Assert.Equal(["\u2068a.jpg\u2069", .. last], one.Details);
+        Assert.Equal([DialogChoice.Allow, DialogChoice.Deny], one.Buttons.Select(b => b.Choice));
+
+        var many = Ask(12, "1", "2", "3", "4", "5", "6");
+        Assert.Equal(key + ":\u2068Gallery\u2069|12", many.Question);
+        Assert.Equal(["\u20681\u2069", "\u20682\u2069", "\u20683\u2069", "\u20684\u2069", "\u20685\u2069", "MediaMoreFiles:7", .. last], many.Details);
+        Assert.DoesNotContain("a.jpg", new DialogBody.MediaRequest(action, 1, ["a.jpg"]).ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

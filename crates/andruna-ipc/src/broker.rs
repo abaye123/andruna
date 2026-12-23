@@ -85,6 +85,7 @@ mod kind {
     pub const MEDIA_OPEN: u16 = 0x0318;
     pub const MEDIA_DELETE: u16 = 0x0319;
     pub const STORAGE_MKDIRS: u16 = 0x031A;
+    pub const MEDIA: u16 = 0x031B;
     pub const KEYSTORE: u16 = 0x0320;
     pub const PERM_REQUEST: u16 = 0x0330;
     pub const CHOOSE: u16 = 0x0331;
@@ -104,6 +105,8 @@ mod kind {
     pub const LOCATION: u16 = 0x0350;
     pub const DRAG: u16 = 0x0351;
     pub const DRAG_ACCEPT: u16 = 0x0352;
+    pub const INSTALL_COPY: u16 = 0x0353;
+    pub const INSTALL_SYNC: u16 = 0x0354;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
     pub const NSD: u16 = 0x037E;
@@ -149,6 +152,8 @@ mod kind {
     pub const SHARE_RESULT: u16 = 0x0398;
     pub const PRINT_SETUP: u16 = 0x03A1;
     pub const PRINT_DRAWN: u16 = 0x03A2;
+    pub const MEDIA_REPLY: u16 = 0x03A3;
+    pub const INSTALL_SESSIONS: u16 = 0x03A4;
     pub const ERROR: u16 = 0x03FF;
 
     pub const CLIP_CHANGED: u16 = 0x03C0;
@@ -160,6 +165,7 @@ mod kind {
     pub const ACCOUNTS_CHANGED: u16 = 0x03C4;
     pub const PASSWORDS_CHANGED: u16 = 0x03C5;
     pub const CONTACTS_CHANGED: u16 = 0x03C6;
+    pub const MEDIA_CHANGED: u16 = 0x03C7;
 }
 
 /// Why a message could not be decoded.
@@ -318,6 +324,30 @@ impl DownloadArea {
             _ => Err(DecodeError::UnknownKind(u16::from(v))),
         }
     }
+}
+
+/// One package of an [`Call::InstallCommit`]: what one session holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallPart {
+    /// The session whose files are installed.
+    pub session: u32,
+    /// The package the session names (`setAppPackageName`); empty when it
+    /// names none.
+    pub package: String,
+    /// `MODE_INHERIT_EXISTING`: the files add to the installed version.
+    pub inherit: bool,
+    /// The names of installed splits to leave out (`removeSplit`).
+    pub remove: Vec<String>,
+}
+
+/// A session the system server kept ([`Call::InstallSync`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptInstall {
+    /// The app whose session it is.
+    pub owner: Caller,
+    pub session: u32,
+    /// Files were written to it.
+    pub files: bool,
 }
 
 /// A download the system server's `downloads` provider hands to sysd
@@ -619,6 +649,9 @@ pub enum Call {
     /// (`Android/data/<package>/cache`): [`Reply::Done`], also when it is
     /// there already.
     StorageMkdirs { caller: Caller, path: String },
+    /// A [`crate::media::Request`] of the media store about the shared
+    /// storage of all apps (ADR 0255, ADR 0256).
+    Media { caller: Caller, request: Vec<u8> },
     /// `takePersistableUriPermission` (`take`) or
     /// `releasePersistableUriPermission`: [`Reply::Done`].
     DocPersist {
@@ -754,24 +787,49 @@ pub enum Call {
     /// [`Secret`], never shown by `Debug`.
     Speech { caller: Caller, request: Secret },
     /// A file of the caller's install `session` (ADR 0211): sysd creates
-    /// (or truncates) `name` in the session's staging directory and answers
-    /// [`Reply::Handle`] opened for writing. The system server hands it to
-    /// the app (`openWrite`) or copies an intent's APK into it. `name` is
-    /// the app's name for the file (letters, digits, `.`, `-`, `_`).
+    /// `name` in the session's staging directory unless it is there, and
+    /// answers [`Reply::Handle`] opened for writing. The system server hands
+    /// it to the app (`openWrite`) or copies an intent's APK into it. `name`
+    /// is the app's name for the file (letters, digits, `.`, `-`, `_`).
+    /// From an `offset` past 0 the handle only appends there: what the file
+    /// had after it is cut. `length`: how much will be written, 0 when that
+    /// is not known; refused when there is no room for it.
     InstallWrite {
         caller: Caller,
         session: u32,
         name: String,
+        offset: u64,
+        length: u64,
     },
-    /// Installs what the caller staged in `session` after the user's
-    /// "Install" (and the caller's "install unknown apps" access): answered
-    /// with [`Reply::InstallResult`] once it ended. The staged files are
-    /// gone afterwards, whatever the result. `intent`: the session holds the
-    /// APK of an `ACTION_INSTALL_PACKAGE` or `ACTION_VIEW` intent.
+    /// Copies the APK at the guest path `path` (a `file://` address of an
+    /// app below API 24) into the file `base.apk` of the caller's
+    /// `session`, when it is in the caller's own data or shared storage:
+    /// [`Reply::Done`].
+    InstallCopy {
+        caller: Caller,
+        session: u32,
+        path: String,
+    },
+    /// The system server started and kept these install sessions of
+    /// earlier runs: sysd deletes the files of all others, and answers
+    /// [`Reply::InstallSessions`] with those that still have their app and
+    /// their files. The caller is the system server (`android`).
+    InstallSync {
+        caller: Caller,
+        kept: Vec<KeptInstall>,
+    },
+    /// Installs what the caller staged in the sessions of `parts` after the
+    /// user's "Install" (and the caller's "install unknown apps" access),
+    /// all or nothing: answered with [`Reply::InstallResult`] once it
+    /// ended. The staged files are gone afterwards, whatever the result.
+    /// `session`: the one that was committed, the only part's or the parent
+    /// of the parts' sessions. `intent`: it holds the APK of an
+    /// `ACTION_INSTALL_PACKAGE` or `ACTION_VIEW` intent.
     InstallCommit {
         caller: Caller,
         session: u32,
         intent: bool,
+        parts: Vec<InstallPart>,
     },
     /// Deletes what the caller staged in `session`: [`Reply::Done`], also
     /// when there was nothing.
@@ -1084,18 +1142,24 @@ pub enum Reply {
     Passwords(Secret),
     /// A [`crate::contacts::Response`].
     Contacts(Secret),
+    /// A [`crate::media::Response`].
+    Media(Vec<u8>),
     /// A [`crate::speech::Response`].
     Speech(Secret),
     /// How an [`Call::InstallCommit`] or [`Call::Uninstall`] ended: Android's
     /// legacy code (`PackageManager.INSTALL_SUCCEEDED` (1) or an
     /// `INSTALL_FAILED_*` / `INSTALL_PARSE_FAILED_*` code; for an uninstall
-    /// `DELETE_SUCCEEDED` (1) or a `DELETE_FAILED_*` code), the package, and
-    /// a message for the app (empty on success).
+    /// `DELETE_SUCCEEDED` (1) or a `DELETE_FAILED_*` code), the package
+    /// (empty when it is not known, or for several), a message for the app
+    /// (empty on success), and the packages that were installed.
     InstallResult {
         status: i32,
         package: String,
         message: String,
+        installed: Vec<String>,
     },
+    /// The sessions of an [`Call::InstallSync`] that can go on.
+    InstallSessions(Vec<u32>),
     Error {
         code: ErrorCode,
         message: String,
@@ -1148,6 +1212,9 @@ pub enum Notice {
     /// Windows' contacts changed, or were turned on or off (ADR 0231): the
     /// contacts provider tells the apps that observe it.
     ContactsChanged,
+    /// Files in the apps' folders came, went or changed (ADR 0256): the
+    /// media store asks what, and tells the apps that observe it.
+    MediaChanged,
 }
 
 /// Anything on the channel.
@@ -1324,6 +1391,21 @@ impl<'a> R<'a> {
             Some(self.str()?)
         } else {
             None
+        })
+    }
+    fn install_part(&mut self) -> Result<InstallPart, DecodeError> {
+        Ok(InstallPart {
+            session: self.u32()?,
+            package: self.str()?,
+            inherit: self.bool()?,
+            remove: self.strs()?,
+        })
+    }
+    fn kept_install(&mut self) -> Result<KeptInstall, DecodeError> {
+        Ok(KeptInstall {
+            owner: self.caller()?,
+            session: self.u32()?,
+            files: self.bool()?,
         })
     }
     fn caller(&mut self) -> Result<Caller, DecodeError> {
@@ -1530,6 +1612,11 @@ impl Message {
                     w.str(path);
                     kind::STORAGE_MKDIRS
                 }
+                Call::Media { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request);
+                    kind::MEDIA
+                }
                 Call::DocPersist { caller, uri, take } => {
                     w.caller(caller);
                     w.str(uri);
@@ -1672,20 +1759,52 @@ impl Message {
                     caller,
                     session,
                     name,
+                    offset,
+                    length,
                 } => {
                     w.caller(caller);
                     w.u32(*session);
                     w.str(name);
+                    w.u64(*offset);
+                    w.u64(*length);
                     kind::INSTALL_WRITE
+                }
+                Call::InstallCopy {
+                    caller,
+                    session,
+                    path,
+                } => {
+                    w.caller(caller);
+                    w.u32(*session);
+                    w.str(path);
+                    kind::INSTALL_COPY
+                }
+                Call::InstallSync { caller, kept } => {
+                    w.caller(caller);
+                    w.u32(kept.len() as u32);
+                    for k in kept {
+                        w.caller(&k.owner);
+                        w.u32(k.session);
+                        w.bool(k.files);
+                    }
+                    kind::INSTALL_SYNC
                 }
                 Call::InstallCommit {
                     caller,
                     session,
                     intent,
+                    parts,
                 } => {
                     w.caller(caller);
                     w.u32(*session);
                     w.bool(*intent);
+                    w.u32(parts.len() as u32);
+                    for p in parts {
+                        w.u32(p.session);
+                        w.str(&p.package);
+                        w.bool(p.inherit);
+                        w.strs(&p.remove);
+                    }
                     kind::INSTALL_COMMIT
                 }
                 Call::ShareWrite {
@@ -1968,6 +2087,10 @@ impl Message {
                     w.bytes(b.expose());
                     kind::PASSWORDS_REPLY
                 }
+                Reply::Media(b) => {
+                    w.bytes(b);
+                    kind::MEDIA_REPLY
+                }
                 Reply::Contacts(b) => {
                     w.bytes(b.expose());
                     kind::CONTACTS_REPLY
@@ -1980,11 +2103,20 @@ impl Message {
                     status,
                     package,
                     message,
+                    installed,
                 } => {
                     w.u32(*status as u32);
                     w.str(package);
                     w.str(message);
+                    w.strs(installed);
                     kind::INSTALL_RESULT
+                }
+                Reply::InstallSessions(ids) => {
+                    w.u32(ids.len() as u32);
+                    for id in ids {
+                        w.u32(*id);
+                    }
+                    kind::INSTALL_SESSIONS
                 }
                 Reply::Error { code, message } => {
                     w.u16(code.to_u16());
@@ -2056,6 +2188,7 @@ impl Message {
             Message::Notice(Notice::AccountsChanged) => kind::ACCOUNTS_CHANGED,
             Message::Notice(Notice::PasswordsChanged) => kind::PASSWORDS_CHANGED,
             Message::Notice(Notice::ContactsChanged) => kind::CONTACTS_CHANGED,
+            Message::Notice(Notice::MediaChanged) => kind::MEDIA_CHANGED,
         };
         (k, w.0)
     }
@@ -2275,16 +2408,44 @@ impl Message {
             }),
             kind::CONTACTS_REPLY => Message::Reply(Reply::Contacts(Secret::new(r.bytes()?))),
             kind::CONTACTS_CHANGED => Message::Notice(Notice::ContactsChanged),
+            kind::MEDIA => Message::Call(Call::Media {
+                caller: r.caller()?,
+                request: r.bytes()?,
+            }),
+            kind::MEDIA_REPLY => Message::Reply(Reply::Media(r.bytes()?)),
+            kind::MEDIA_CHANGED => Message::Notice(Notice::MediaChanged),
             kind::INSTALL_WRITE => Message::Call(Call::InstallWrite {
                 caller: r.caller()?,
                 session: r.u32()?,
                 name: r.str()?,
+                offset: r.u64()?,
+                length: r.u64()?,
+            }),
+            kind::INSTALL_COPY => Message::Call(Call::InstallCopy {
+                caller: r.caller()?,
+                session: r.u32()?,
+                path: r.str()?,
+            }),
+            kind::INSTALL_SYNC => Message::Call(Call::InstallSync {
+                caller: r.caller()?,
+                kept: {
+                    let n = r.count(13)?;
+                    (0..n).map(|_| r.kept_install()).collect::<Result<_, _>>()?
+                },
             }),
             kind::INSTALL_COMMIT => Message::Call(Call::InstallCommit {
                 caller: r.caller()?,
                 session: r.u32()?,
                 intent: r.bool()?,
+                parts: {
+                    let n = r.count(13)?;
+                    (0..n).map(|_| r.install_part()).collect::<Result<_, _>>()?
+                },
             }),
+            kind::INSTALL_SESSIONS => Message::Reply(Reply::InstallSessions({
+                let n = r.count(4)?;
+                (0..n).map(|_| r.u32()).collect::<Result<_, _>>()?
+            })),
             kind::SHARE_WRITE => Message::Call(Call::ShareWrite {
                 caller: r.caller()?,
                 share: r.u32()?,
@@ -2402,6 +2563,7 @@ impl Message {
                 status: r.u32()? as i32,
                 package: r.str()?,
                 message: r.str()?,
+                installed: r.strs()?,
             }),
             kind::DOWNLOAD_START => Message::Call(Call::DownloadStart {
                 caller: r.caller()?,
@@ -2695,11 +2857,24 @@ mod tests {
                 caller: c.clone(),
                 session: 0x7fff_0001,
                 name: "base.apk".into(),
+                offset: 1 << 33,
+                length: 7,
             }),
+            Message::Call(Call::InstallCopy {
+                caller: c.clone(),
+                session: 3,
+                path: "/sdcard/a.apk".into(),
+            }),
+            Message::Call(Call::InstallSync {
+                caller: c.clone(),
+                kept: vec![],
+            }),
+            Message::Reply(Reply::InstallSessions(vec![])),
             Message::Call(Call::InstallCommit {
                 caller: c.clone(),
                 session: 3,
                 intent: true,
+                parts: vec![],
             }),
             Message::Call(Call::InstallAbandon {
                 caller: c.clone(),
@@ -2718,6 +2893,7 @@ mod tests {
                 status: -25,
                 package: "org.example.notes".into(),
                 message: "downgrade".into(),
+                installed: vec![],
             }),
             Message::Call(Call::DownloadStart {
                 caller: c.clone(),

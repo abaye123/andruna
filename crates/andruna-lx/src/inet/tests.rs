@@ -368,6 +368,157 @@ fn tcp_refused_connection() {
     close(tmp);
 }
 
+/// A gate the test answers for (ADR 0247).
+struct TestGate;
+
+static GATE: std::sync::Mutex<(Option<local::Access>, Option<SocketAddr>)> =
+    std::sync::Mutex::new((None, None));
+
+impl local::Gate for TestGate {
+    fn access(&self, ask: local::Ask) -> Option<local::Access> {
+        loop {
+            let a = GATE.lock().unwrap().0;
+            if a.is_some() || ask != local::Ask::Wait {
+                return a;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// As sysd's connector: a connected socket, here to a server of the test.
+    fn connect(&self, family: i32, _: SocketAddr) -> Result<Vec<u8>, i32> {
+        assert_eq!(family, 2);
+        let to = GATE.lock().unwrap().1.ok_or(ETIMEDOUT)?;
+        let s = std::net::TcpStream::connect(to).map_err(|_| ECONNREFUSED)?;
+        Ok(duplicate_for_test(&s))
+    }
+}
+
+fn duplicate_for_test(s: &std::net::TcpStream) -> Vec<u8> {
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Networking::WinSock as ws;
+    let mut info = ws::WSAPROTOCOL_INFOW::default();
+    // SAFETY: a live socket, this process, a valid out structure.
+    let r = unsafe {
+        ws::WSADuplicateSocketW(
+            ws::SOCKET(s.as_raw_socket() as usize),
+            std::process::id(),
+            &mut info,
+        )
+    };
+    assert_eq!(r, 0);
+    // SAFETY: a plain-data structure viewed as its bytes.
+    unsafe {
+        std::slice::from_raw_parts(
+            &info as *const ws::WSAPROTOCOL_INFOW as *const u8,
+            size_of::<ws::WSAPROTOCOL_INFOW>(),
+        )
+    }
+    .to_vec()
+}
+
+/// The local network's permission on every path of a socket: refused, not
+/// answered yet, and allowed after the process started. The address is of
+/// nobody: nothing may be sent to it.
+#[test]
+fn the_local_network_needs_an_answer() {
+    let _turn = lock(&PROCESS_WIDE);
+    assert!(local::set_gate(Box::new(TestGate)));
+    let answer = |a| GATE.lock().unwrap().0 = a;
+    let lan: SocketAddr = "10.255.255.1:9".parse().unwrap();
+    let to = v4([10, 255, 255, 1], 9);
+    let mapped = linux_sockaddr(&"[::ffff:10.255.255.1]:9".parse().unwrap());
+    let group = v4([239, 255, 255, 250], 1900);
+
+    // Refused: as if every packet was dropped, but at once.
+    answer(Some(local::Access::Refused));
+    let t0 = Instant::now();
+    for (domain, a) in [(2, &to), (10, &mapped)] {
+        for flags in [0, SOCK_NONBLOCK] {
+            let c = socket(domain, SOCK_STREAM | flags);
+            assert_eq!(connect(c, a), Err(ETIMEDOUT));
+            close(c);
+        }
+        let u = socket(domain, SOCK_DGRAM);
+        assert_eq!(sendto(u, b"x", a), Err(EPERM));
+        // Connecting a datagram socket sends nothing.
+        assert_eq!(connect(u, a), Ok(0));
+        assert_eq!(send(u, b"x", 0), Err(EPERM));
+        close(u);
+    }
+    let u = socket(2, SOCK_DGRAM);
+    assert_eq!(sendto(u, b"x", &group), Err(EPERM));
+    close(u);
+    assert!(t0.elapsed() < Duration::from_secs(2));
+    assert!(local::drops(&lan));
+    assert!(!local::drops(&"8.8.8.8:53".parse().unwrap()));
+    assert!(!local::drops(&"127.0.0.1:53".parse().unwrap()));
+
+    // Not answered: in progress until the user says no.
+    answer(None);
+    assert!(local::drops(&lan));
+    let u = socket(2, SOCK_DGRAM);
+    assert_eq!(sendto(u, b"x", &to), Err(EPERM));
+    close(u);
+    let c = socket(2, SOCK_STREAM | SOCK_NONBLOCK);
+    assert_eq!(connect(c, &to), Err(EINPROGRESS));
+    assert_eq!(connect(c, &to), Err(EALREADY));
+    assert_eq!(poll1(c, POLLOUT, 100), 0);
+    answer(Some(local::Access::Refused));
+    assert_ne!(poll1(c, POLLOUT, 5000) & POLLERR, 0);
+    assert_eq!(getopt(c, SOL_SOCKET, SO_ERROR), Ok(ETIMEDOUT));
+    close(c);
+    answer(None);
+    let blocked = std::thread::spawn(move || {
+        let c = socket(2, SOCK_STREAM);
+        let r = connect(c, &v4([10, 255, 255, 1], 9));
+        close(c);
+        r
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!blocked.is_finished());
+    // A socket closed while the user is asked is gone.
+    let c = socket(2, SOCK_STREAM | SOCK_NONBLOCK);
+    assert_eq!(connect(c, &to), Err(EINPROGRESS));
+    close(c);
+    answer(Some(local::Access::Refused));
+    assert_eq!(blocked.join().unwrap(), Err(ETIMEDOUT));
+
+    // Allowed after the start: the host's socket becomes the app's.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    GATE.lock().unwrap().1 = Some(server.local_addr().unwrap());
+    for flags in [0, SOCK_NONBLOCK] {
+        answer(None);
+        let c = socket(2, SOCK_STREAM | flags);
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            GATE.lock().unwrap().0 = Some(local::Access::ThroughHost);
+        });
+        let r = connect(c, &to);
+        if flags == 0 {
+            assert_eq!(r, Ok(0));
+        } else {
+            assert_eq!(r, Err(EINPROGRESS));
+            assert_ne!(poll1(c, POLLOUT, 5000) & POLLOUT, 0);
+            assert_eq!(getopt(c, SOL_SOCKET, SO_ERROR), Ok(0));
+        }
+        later.join().unwrap();
+        let (mut s, _) = server.accept().unwrap();
+        send(c, b"hi", 0).unwrap();
+        let mut b = [0u8; 2];
+        std::io::Read::read_exact(&mut s, &mut b).unwrap();
+        assert_eq!(&b, b"hi");
+        close(c);
+    }
+    assert!(!local::drops(&lan));
+    // sysd could not connect.
+    GATE.lock().unwrap().1 = None;
+    let c = socket(2, SOCK_STREAM);
+    assert_eq!(connect(c, &to), Err(ETIMEDOUT));
+    close(c);
+    answer(Some(local::Access::Refused));
+}
+
 #[test]
 fn udp_loopback() {
     let a = socket(2, SOCK_DGRAM);
@@ -865,4 +1016,127 @@ fn mdns_port_beside_windows_responder() {
         reuse.is_ok() && bound.is_ok() && joined.is_ok(),
         "an app's socket shares 5353 with Windows' responder"
     );
+}
+
+/// What `java.net.DatagramSocket` and `MulticastSocket` do: an IPv6 socket
+/// for both families, `IP_MULTICAST_ALL` off, and groups by `group_req`.
+#[test]
+fn a_java_datagram_socket_opens_and_joins_groups() {
+    let group = |level: i32, opt: i32, fd: i32, addr: &[u8]| {
+        let mut r = GroupReq {
+            ifindex: 0,
+            pad: 0,
+            group: [0; 128],
+        };
+        r.group[..addr.len()].copy_from_slice(addr);
+        sys(
+            Sysno::Setsockopt,
+            [
+                i64::from(fd),
+                i64::from(level),
+                i64::from(opt),
+                p(&r),
+                size_of::<GroupReq>() as i64,
+                0,
+            ],
+        )
+    };
+    let mut v4 = vec![2, 0, 0, 0, 239, 255, 77, 9];
+    v4.resize(16, 0);
+    let mut v6 = vec![10, 0, 0, 0, 0, 0, 0, 0, 0xff, 0x01];
+    v6.resize(23, 0);
+    v6.extend([0x77, 0, 0, 0, 0]);
+    let fd = socket(10, SOCK_DGRAM);
+    setopt(fd, IPPROTO_IP, IP_MULTICAST_ALL, 0).unwrap();
+    setopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_ALL, 0).unwrap();
+    // A socket gets only the groups it joined: Windows has no other way.
+    assert_eq!(getopt(fd, IPPROTO_IP, IP_MULTICAST_ALL), Ok(0));
+    assert_eq!(
+        setopt(fd, IPPROTO_IP, IP_MULTICAST_ALL, 1),
+        Err(ENOPROTOOPT)
+    );
+    for (level, addr) in [(IPPROTO_IP, &v4), (IPPROTO_IPV6, &v6)] {
+        group(level, MCAST_JOIN_GROUP, fd, addr).unwrap();
+        assert!(group(level, MCAST_JOIN_GROUP, fd, addr).is_err(), "twice");
+        group(level, MCAST_LEAVE_GROUP, fd, addr).unwrap();
+        assert!(group(level, MCAST_LEAVE_GROUP, fd, addr).is_err());
+    }
+    // Not a group, and the other family's address.
+    assert_eq!(group(IPPROTO_IP, MCAST_JOIN_GROUP, fd, &v6), Err(EINVAL));
+    v4[4] = 10;
+    assert!(group(IPPROTO_IP, MCAST_JOIN_GROUP, fd, &v4).is_err());
+    let tcp = socket(10, SOCK_STREAM);
+    assert_eq!(
+        setopt(tcp, IPPROTO_IP, IP_MULTICAST_ALL, 0),
+        Err(ENOPROTOOPT)
+    );
+}
+
+/// Held by the tests that change what holds for the whole process and look
+/// at addresses outside the PC.
+pub(super) static PROCESS_WIDE: Mutex<()> = Mutex::new(());
+
+#[test]
+fn a_chosen_adapter_that_is_gone_is_no_network() {
+    let _turn = lock(&PROCESS_WIDE);
+    let u = socket(2, SOCK_DGRAM);
+    let t = socket(2, SOCK_STREAM);
+    let t6 = socket(10, SOCK_STREAM);
+    let l = socket(2, SOCK_STREAM);
+    bind(l, &v4([127, 0, 0, 1], 0)).unwrap();
+    sys(Sysno::Listen, [i64::from(l), 1, 0, 0, 0, 0]).unwrap();
+    let here = name(l, false).unwrap().port();
+    // TEST-NET-1 and its IPv4-mapped form: no host has them.
+    let far = v4([192, 0, 2, 1], 9);
+    let mapped = v6(Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped(), 9);
+    route::set_user(route::Route::Gone);
+    assert_eq!(connect(t, &far), Err(ENETUNREACH));
+    assert_eq!(connect(t6, &mapped), Err(ENETUNREACH));
+    assert_eq!(sendto(u, b"x", &far), Err(ENETUNREACH));
+    assert_eq!(connect(u, &far), Err(ENETUNREACH));
+    // The PC itself is there.
+    let here = connect(t, &v4([127, 0, 0, 1], here));
+    route::set_user(route::Route::Auto);
+    here.unwrap();
+    for fd in [u, t, t6, l] {
+        close(fd);
+    }
+}
+
+/// `android_setsocknetwork` takes a local socket too, to no network and to
+/// one that is there.
+#[test]
+fn a_local_socket_takes_an_adapter_and_uses_none() {
+    let u = socket(1, SOCK_DGRAM);
+    assert_eq!(setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, 0), Ok(0));
+    assert_eq!(
+        setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, 0x7fff_0000),
+        Err(ENODEV)
+    );
+    assert_eq!(setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, -1), Err(EINVAL));
+    close(u);
+}
+
+#[test]
+fn a_socket_is_bound_to_an_adapter_that_is_there() {
+    let _turn = lock(&PROCESS_WIDE);
+    let u = socket(2, SOCK_DGRAM);
+    assert_eq!(getopt(u, SOL_SOCKET, SO_BINDTOIFINDEX), Ok(0));
+    assert_eq!(setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, -1), Err(EINVAL));
+    assert_eq!(
+        setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, 0x7fff_0000),
+        Err(ENODEV)
+    );
+    let list = crate::sys::netif::adapters().unwrap();
+    let index = list.iter().find(|a| a.up).unwrap().index as i32;
+    setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, index).unwrap();
+    assert_eq!(getopt(u, SOL_SOCKET, SO_BINDTOIFINDEX), Ok(index));
+    // The process's own is apart, and another socket has it.
+    setopt(u, SOL_SOCKET, SO_PROCESS_BINDTOIFINDEX, index).unwrap();
+    let now = route::process();
+    setopt(u, SOL_SOCKET, SO_PROCESS_BINDTOIFINDEX, 0).unwrap();
+    assert_eq!((now, route::process()), (index as u32, 0));
+    setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, 0).unwrap();
+    assert_eq!(getopt(u, SOL_SOCKET, SO_BINDTOIFINDEX), Ok(0));
+    close(u);
 }

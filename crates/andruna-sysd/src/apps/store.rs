@@ -220,6 +220,8 @@ pub struct RuntimeInfo {
     pub target_sdk: u32,
     /// Whether it is a package Andruna ships (microG).
     pub own: bool,
+    /// Whether it has the local network without naming it (ADR 0247).
+    pub local_network_implied: bool,
     pub state: RuntimeState,
 }
 
@@ -578,6 +580,7 @@ impl PackageStore for DatabaseStore {
             asks_at_runtime: andruna_pkg::permissions::asks_at_runtime(&r),
             target_sdk: r.target_sdk,
             own: andruna_pkg::permissions::is_own(&r),
+            local_network_implied: r.local_network_implied,
             requested: r.permissions,
             refused: self.db.refused(package),
             declared: self.db.declared_dangerous(package),

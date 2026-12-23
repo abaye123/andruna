@@ -795,6 +795,48 @@
   <data name="AccountsFailedTitle" xml:space="preserve">
     <value>The account was not changed</value>
   </data>
+  <data name="MediaAskWriteOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to change this file of another app?</value>
+  </data>
+  <data name="MediaAskWrite" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to change ⁨{1}⁩ files of other apps?</value>
+  </data>
+  <data name="MediaAskTrashOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to move this file of another app to its trash?</value>
+  </data>
+  <data name="MediaAskTrash" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to move ⁨{1}⁩ files of other apps to its trash?</value>
+  </data>
+  <data name="MediaAskUntrashOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to take this file of another app out of the trash?</value>
+  </data>
+  <data name="MediaAskUntrash" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to take ⁨{1}⁩ files of other apps out of the trash?</value>
+  </data>
+  <data name="MediaAskFavoriteOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to add this file of another app to the favorites?</value>
+  </data>
+  <data name="MediaAskFavorite" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to add ⁨{1}⁩ files of other apps to the favorites?</value>
+  </data>
+  <data name="MediaAskUnfavoriteOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to remove this file of another app from the favorites?</value>
+  </data>
+  <data name="MediaAskUnfavorite" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to remove ⁨{1}⁩ files of other apps from the favorites?</value>
+  </data>
+  <data name="MediaAskDeleteOne" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to delete this file of another app?</value>
+  </data>
+  <data name="MediaAskDelete" xml:space="preserve">
+    <value>Allow ⁨{0}⁩ to delete ⁨{1}⁩ files of other apps?</value>
+  </data>
+  <data name="MediaMoreFiles" xml:space="preserve">
+    <value>And ⁨{0}⁩ more</value>
+  </data>
+  <data name="MediaDeleteDetail" xml:space="preserve">
+    <value>The files are deleted from your Windows folders and do not go to the Recycle Bin.</value>
+  </data>
   <data name="AccountAccessAsk" xml:space="preserve">
     <value>Allow ⁨{0}⁩ to use your ⁨{1}⁩ account?</value>
   </data>
@@ -1098,6 +1140,12 @@
   <data name="Perm_BLUETOOTH_CONNECT" xml:space="preserve">
     <value>Connect to Bluetooth devices</value>
   </data>
+  <data name="Perm_ACCESS_BACKGROUND_LOCATION" xml:space="preserve">
+    <value>Use your location also when you are not using the app</value>
+  </data>
+  <data name="Perm_ACCESS_LOCAL_NETWORK" xml:space="preserve">
+    <value>Connect to devices on the home network</value>
+  </data>
   <data name="Perm_READ_PHONE_STATE" xml:space="preserve">
     <value>Read phone status and identity</value>
   </data>
@@ -1279,7 +1327,7 @@
     <value>Problem report saved</value>
   </data>
   <data name="DiagReportSavedMessage" xml:space="preserve">
-    <value>Saved to &#x2068;{0}&#x2069; and shown in File Explorer. It holds the logs, the crashes and the missing functions, and no app data.</value>
+    <value>Saved to &#x2068;{0}&#x2069; and shown in File Explorer. It holds what you wrote and added here, the logs, the crashes and the missing functions, and no app data.</value>
   </data>
   <data name="DiagReportFailedTitle" xml:space="preserve">
     <value>The problem report couldn't be saved</value>
@@ -1437,6 +1485,21 @@
   <data name="PermissionAskNearbyDevices" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to find, connect to and locate nearby devices?</value>
   </data>
+  <data name="PermissionAskBackgroundLocation" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to access this computer's location also when you are not using it?</value>
+  </data>
+  <data name="PermissionBackgroundLocationDetail" xml:space="preserve">
+    <value>The app then gets your location after you close its window, for as long as it runs in the background. You can change this on the app's page.</value>
+  </data>
+  <data name="PermissionAllTheTime" xml:space="preserve">
+    <value>Allow all the time</value>
+  </data>
+  <data name="PermissionAskLocalNetwork" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to connect to devices on your home network?</value>
+  </data>
+  <data name="PermissionLocalNetworkDetail" xml:space="preserve">
+    <value>Printers, TVs, speakers, routers and other computers near you. If the app does not find a device right after you allow it, close the app and open it again.</value>
+  </data>
   <data name="PermissionAskNotifications" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to send you notifications?</value>
   </data>
@@ -1462,10 +1525,10 @@
     <value>Allow &#x2068;{0}&#x2069; to access photos, media and files on this computer?</value>
   </data>
   <data name="PermissionAskAllFiles" xml:space="preserve">
-    <value>Allow &#x2068;{0}&#x2069; to manage all its files?</value>
+    <value>Allow &#x2068;{0}&#x2069; to manage the files of all your Android apps?</value>
   </data>
   <data name="PermissionAllFilesDetail" xml:space="preserve">
-    <value>Andruna keeps shared folders for &#x2068;{0}&#x2069;, such as Download, Pictures and Documents. Other apps and Windows do not see them. With this access, &#x2068;{0}&#x2069; can read, change and delete every file in those folders.</value>
+    <value>What Android apps save is in the &#x201C;Andruna&#x201D; folders in your Downloads, Pictures, Videos, Music and Documents. With this access, &#x2068;{0}&#x2069; can read, change and delete every file in those folders, also of other apps. It does not see your other files.</value>
   </data>
   <data name="PermissionAskOverlay" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to show its windows over other apps?</value>
@@ -1760,6 +1823,105 @@
   <data name="AppStopFailedTitle" xml:space="preserve">
     <value>The app was not stopped</value>
   </data>
+  <data name="AppSectionNetwork" xml:space="preserve">
+    <value>Network</value>
+  </data>
+  <data name="AppProxy" xml:space="preserve">
+    <value>Proxy</value>
+  </data>
+  <data name="AppProxyDescription" xml:space="preserve">
+    <value>The app and its web pages are told to use it. Parts of an app that connect by themselves, such as some games and calls, can pass it by. Web pages change when the app starts again.</value>
+  </data>
+  <data name="AppProxyWindows" xml:space="preserve">
+    <value>As in Windows</value>
+  </data>
+  <data name="AppProxyNone" xml:space="preserve">
+    <value>No proxy</value>
+  </data>
+  <data name="AppProxyOwn" xml:space="preserve">
+    <value>Own proxy</value>
+  </data>
+  <data name="AppProxyHost" xml:space="preserve">
+    <value>Address of an HTTP proxy</value>
+  </data>
+  <data name="AppProxyPort" xml:space="preserve">
+    <value>Port</value>
+  </data>
+  <data name="AppProxyUser" xml:space="preserve">
+    <value>User name (optional)</value>
+  </data>
+  <data name="AppProxyPassword" xml:space="preserve">
+    <value>Password (optional)</value>
+  </data>
+  <data name="AppProxyPasswordKept" xml:space="preserve">
+    <value>Saved. Type to replace it.</value>
+  </data>
+  <data name="AppProxySave" xml:space="preserve">
+    <value>Save proxy</value>
+  </data>
+  <data name="AppProxyNotSaved" xml:space="preserve">
+    <value>Not in use until it is saved.</value>
+  </data>
+  <data name="AppProxyUnreadable" xml:space="preserve">
+    <value>The saved choice cannot be read, so the app cannot connect through a proxy. Choose again.</value>
+  </data>
+  <data name="AppProxyInvalid" xml:space="preserve">
+    <value>Enter an address and a port between 1 and 65535.</value>
+  </data>
+  <data name="AppProxySavedTitle" xml:space="preserve">
+    <value>The proxy was saved</value>
+  </data>
+  <data name="AppProxyPasswordAgain" xml:space="preserve">
+    <value>The password was removed, as the address, the port or the user name changed. Enter it again if the proxy needs one.</value>
+  </data>
+  <data name="AppNetworkFailedTitle" xml:space="preserve">
+    <value>The network was not changed</value>
+  </data>
+  <data name="AppAdapter" xml:space="preserve">
+    <value>Network adapter</value>
+  </data>
+  <data name="AppAdapterDescription" xml:space="preserve">
+    <value>New connections of the app go out through it. Programs an app starts and calls in web pages can use another. This is no lock against an app that wants to pass it by.</value>
+  </data>
+  <data name="AppAdapterAutomatic" xml:space="preserve">
+    <value>Automatic</value>
+  </data>
+  <data name="AppAdapterNotConnected" xml:space="preserve">
+    <value>&#x2066;{0}&#x2069; (not connected)</value>
+  </data>
+  <data name="AppAdapterFallBack" xml:space="preserve">
+    <value>Use another network while this one is not connected</value>
+  </data>
+  <data name="AppAdapterGone" xml:space="preserve">
+    <value>It is not connected: the app has no network.</value>
+  </data>
+  <data name="AppAdapterGoneFallsBack" xml:space="preserve">
+    <value>It is not connected: the app uses the network Windows chooses.</value>
+  </data>
+  <data name="AppSectionSites" xml:space="preserve">
+    <value>Websites</value>
+  </data>
+  <data name="AppSitesOpen" xml:space="preserve">
+    <value>Links to its websites open this app</value>
+  </data>
+  <data name="AppSitesDescription" xml:space="preserve">
+    <value>Only in links that apps open, and only for websites that say this app is theirs. They are asked when the app is installed or updated. Links in the browser stay in the browser.</value>
+  </data>
+  <data name="AppSitesVerified" xml:space="preserve">
+    <value>Confirmed: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesRefused" xml:space="preserve">
+    <value>Do not name this app, open in the browser: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesUnread" xml:space="preserve">
+    <value>Could not be checked, open in the browser: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesChecking" xml:space="preserve">
+    <value>Checking the websites...</value>
+  </data>
+  <data name="AppSitesCheck" xml:space="preserve">
+    <value>Check again</value>
+  </data>
   <data name="AppSectionLinks" xml:space="preserve">
     <value>Links</value>
   </data>
@@ -1789,9 +1951,6 @@
   </data>
   <data name="SendReportButton" xml:space="preserve">
     <value>Send report</value>
-  </data>
-  <data name="SendTitle" xml:space="preserve">
-    <value>Send a report</value>
   </data>
   <data name="SendKindHeader" xml:space="preserve">
     <value>What do you want to send?</value>
@@ -1823,12 +1982,6 @@
   <data name="SendDescriptionRequired" xml:space="preserve">
     <value>Required, at least &#x2068;{0}&#x2069; characters. Write in English or Hebrew, up to 2,000 characters. Don't write personal details: the report is public.</value>
   </data>
-  <data name="SendNext" xml:space="preserve">
-    <value>Next</value>
-  </data>
-  <data name="SendReviewTitle" xml:space="preserve">
-    <value>Review what will be sent</value>
-  </data>
   <data name="SendPublicTitle" xml:space="preserve">
     <value>This report becomes a PUBLIC issue on GitHub</value>
   </data>
@@ -1838,20 +1991,11 @@
   <data name="SendPublicMessageSuggestion" xml:space="preserve">
     <value>Anyone on the internet can read it.</value>
   </data>
-  <data name="SendReviewIntro" xml:space="preserve">
-    <value>This is exactly what Andruna sends, field by field:</value>
-  </data>
-  <data name="SendIncludeLog" xml:space="preserve">
-    <value>Include the log</value>
-  </data>
   <data name="SendRedactionNote" xml:space="preserve">
     <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Andruna connects to the report service only now, when you choose Send.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>Send</value>
-  </data>
-  <data name="SendBack" xml:space="preserve">
-    <value>Back</value>
   </data>
   <data name="SendSendingTitle" xml:space="preserve">
     <value>Sending the report...</value>
@@ -1904,11 +2048,104 @@
   <data name="SendErrorMessage" xml:space="preserve">
     <value>Something went wrong while preparing it: &#x2068;{0}&#x2069;. You can save the report to a file instead.</value>
   </data>
+  <data name="ReportTitle" xml:space="preserve">
+    <value>Report a problem or suggest an idea</value>
+  </data>
+  <data name="ReportPicturesHeader" xml:space="preserve">
+    <value>Pictures (up to 4)</value>
+  </data>
+  <data name="ReportPictureAdd" xml:space="preserve">
+    <value>Add a picture</value>
+  </data>
+  <data name="ReportPicturePaste" xml:space="preserve">
+    <value>Paste</value>
+  </data>
+  <data name="ReportPictureHide" xml:space="preserve">
+    <value>Hide a part</value>
+  </data>
+  <data name="ReportPictureRemove" xml:space="preserve">
+    <value>Remove the picture</value>
+  </data>
+  <data name="ReportPictureName" xml:space="preserve">
+    <value>Picture for the report</value>
+  </data>
+  <data name="ReportPictureWindow" xml:space="preserve">
+    <value>This is the app's window as it was when you chose to report. Hide what others shouldn't see, or remove the picture.</value>
+  </data>
+  <data name="ReportPictureProtected" xml:space="preserve">
+    <value>The app doesn't allow pictures of its window, so none was taken.</value>
+  </data>
+  <data name="ReportPictureNone" xml:space="preserve">
+    <value>The app's window couldn't be captured. You can add a picture yourself.</value>
+  </data>
+  <data name="ReportPictureBad" xml:space="preserve">
+    <value>This picture can't be used. Try a PNG or JPEG file.</value>
+  </data>
+  <data name="ReportPictureTooMany" xml:space="preserve">
+    <value>A report takes up to 4 pictures.</value>
+  </data>
+  <data name="ReportPicturePasteNone" xml:space="preserve">
+    <value>There's no picture in the clipboard.</value>
+  </data>
+  <data name="ReportHideTitle" xml:space="preserve">
+    <value>Hide a part of the picture</value>
+  </data>
+  <data name="ReportHideMessage" xml:space="preserve">
+    <value>Draw over what others shouldn't see. It's erased from the picture for good.</value>
+  </data>
+  <data name="ReportHideUndo" xml:space="preserve">
+    <value>Undo</value>
+  </data>
+  <data name="ReportHideDone" xml:space="preserve">
+    <value>Hide</value>
+  </data>
+  <data name="ReportAppLog" xml:space="preserve">
+    <value>Include the app's log</value>
+  </data>
+  <data name="ReportSystemLog" xml:space="preserve">
+    <value>Include the system's log</value>
+  </data>
+  <data name="ReportPreviewHeader" xml:space="preserve">
+    <value>See exactly what is sent</value>
+  </data>
+  <data name="ReportPublicMessagePictures" xml:space="preserve">
+    <value>Anyone on the internet can read it and see the pictures. The logs list the names of your installed apps and what the app printed.</value>
+  </data>
+  <data name="ReportClear" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="ReportReplaceTitle" xml:space="preserve">
+    <value>Start a new report?</value>
+  </data>
+  <data name="ReportReplaceMessage" xml:space="preserve">
+    <value>You began another report and didn't send it. Starting a new one deletes it.</value>
+  </data>
+  <data name="ReportReplaceNew" xml:space="preserve">
+    <value>Start new</value>
+  </data>
+  <data name="ReportReplaceKeep" xml:space="preserve">
+    <value>Keep the one I began</value>
+  </data>
+  <data name="ReportSentWithoutPicturesTitle" xml:space="preserve">
+    <value>Report sent, without the pictures</value>
+  </data>
+  <data name="ReportPicturesNotSupported" xml:space="preserve">
+    <value>The report service doesn't take pictures right now. You can save them and add them on GitHub, on the report's page.</value>
+  </data>
+  <data name="ReportPicturesFailed" xml:space="preserve">
+    <value>The pictures didn't get through. You can save them and add them on GitHub, on the report's page.</value>
+  </data>
+  <data name="AppSectionProblems" xml:space="preserve">
+    <value>Something not working?</value>
+  </data>
+  <data name="AppSectionProblemsDescription" xml:space="preserve">
+    <value>Report a problem with this app, also when it doesn't crash.</value>
+  </data>
+  <data name="ReportPicturesSave" xml:space="preserve">
+    <value>Save the pictures</value>
+  </data>
   <data name="ReportProblemButton" xml:space="preserve">
     <value>Report a problem</value>
-  </data>
-  <data name="SuggestFeatureButton" xml:space="preserve">
-    <value>Suggest a feature</value>
   </data>
   <data name="NavPasswords" xml:space="preserve">
     <value>Passwords</value>
@@ -2122,6 +2359,15 @@
   </data>
   <data name="InstallRequestUpdateNote" xml:space="preserve">
     <value>&#x2066;Andruna&#x2069; checked this package as it checks any app you install: it is signed by the same developer as the installed version, and it is not an older version.</value>
+  </data>
+  <data name="InstallRequestSetWindowTitle" xml:space="preserve">
+    <value>Install apps</value>
+  </data>
+  <data name="InstallRequestAskSet" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; wants to install these apps together.</value>
+  </data>
+  <data name="InstallRequestSetNote" xml:space="preserve">
+    <value>&#x2066;Andruna&#x2069; checked these packages as it checks any app you install. Either all of them are installed, or none.</value>
   </data>
   <data name="InstallRequestInstall" xml:space="preserve">
     <value>Install</value>

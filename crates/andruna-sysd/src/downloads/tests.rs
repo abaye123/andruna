@@ -220,6 +220,10 @@ impl Drop for Fixture {
 }
 
 fn fixture(name: &str) -> Fixture {
+    fixture_with(name, Box::new(|_| Ok(Via::Windows)))
+}
+
+fn fixture_with(name: &str, way: DownloadWay) -> Fixture {
     let dir = std::env::temp_dir().join(format!("andruna-downloads-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -232,6 +236,8 @@ fn fixture(name: &str) -> Fixture {
         Box::new(move |c| {
             let _ = lock(&ntx).send(c);
         }),
+        Box::new(|_| false),
+        way,
     );
     let (tx, events) = channel();
     let tx = Mutex::new(tx);
@@ -782,7 +788,7 @@ fn a_download_whose_end_was_not_told_needs_no_request() {
     std::fs::write(dir.join("w.bin"), b"0123456789").unwrap();
     let mut r = request(
         61,
-        "http://127.0.0.1:1/none".into(),
+        "http://site.invalid/none".into(),
         DownloadArea::Shared,
         "Download/w.bin",
     );
@@ -1228,4 +1234,153 @@ fn a_download_removed_as_it_ends_leaves_no_file() {
         assert!(files(&f).is_empty(), "after {id}: {:?}", files(&f));
         assert!(f.events.try_iter().next().is_none(), "{id} told more");
     }
+}
+
+/// The fixture's app may not use the local network (ADR 0247).
+#[test]
+fn a_device_of_the_home_network_is_refused_also_behind_a_redirect() {
+    let f = fixture("local");
+    let port = serve(|_, _| Answer::Redirect("http://10.255.255.1/x".into()));
+    let urls = [
+        "http://10.255.255.1/x".to_string(),
+        "http://[::ffff:10.255.255.1]/x".to_string(),
+        format!("http://127.0.0.1:{port}/away"),
+    ];
+    for (i, url) in urls.into_iter().enumerate() {
+        let id = 60 + i as u64;
+        let t = std::time::Instant::now();
+        let r = request(id, url.clone(), DownloadArea::Cache, "");
+        assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+        let last = until_end(&f, id).pop().unwrap();
+        // As a connection that failed, and none was tried: nobody answers
+        // at that address, so trying takes longer.
+        assert_eq!(last.status, status::WAITING_TO_RETRY, "{url}");
+        assert!(last.path.is_empty(), "{url}");
+        assert!(t.elapsed() < Duration::from_secs(10), "{url}");
+    }
+}
+
+/// The app's proxy (ADR 0250) makes its downloads too, and what cannot be
+/// read makes none.
+#[test]
+fn a_download_takes_the_app_s_own_way() {
+    use crate::app_network::{Own, Route};
+    use crate::app_proxy::{Upstream, Way};
+    // The proxy; the site has no address.
+    let (tx, asked) = channel();
+    let tx = Mutex::new(tx);
+    let port = serve(move |target, head| {
+        let _ = lock(&tx).send(format!("{target}\n{}", head.join("\n")));
+        Answer::Redirect("http://site.invalid/last".into())
+    });
+    let own = Own {
+        host: "127.0.0.1".into(),
+        port,
+        login: Some(("me".into(), "s3cret".into())),
+    };
+    let way = Way {
+        upstream: Upstream::Proxy(own),
+        route: Route::Auto,
+        local_network: false,
+        this_pc: false,
+        open: Default::default(),
+    };
+    let f = fixture_with("own-way", Box::new(move |_| Ok(Via::Way(way.clone()))));
+    let r = request(
+        70,
+        "http://site.invalid/first".into(),
+        DownloadArea::Cache,
+        "",
+    );
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    until_end(&f, 70);
+    let heads: Vec<String> = asked.try_iter().collect();
+    assert!(heads.len() > 1, "{heads:?}");
+    assert!(
+        heads[0].starts_with("http://site.invalid/first\n"),
+        "{heads:?}"
+    );
+    for h in &heads {
+        assert!(h.contains("Proxy-Authorization: Basic bWU6czNjcmV0"), "{h}");
+    }
+    let f = fixture_with("no-way", Box::new(|_| Err(111)));
+    let url = format!("http://127.0.0.1:{port}/direct");
+    let r = request(71, url, DownloadArea::Cache, "");
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    assert_eq!(
+        until_end(&f, 71).pop().unwrap().status,
+        status::WAITING_TO_RETRY
+    );
+    assert!(asked.try_iter().next().is_none());
+}
+
+/// What a name leads to is checked where it is connected to (ADR 0247),
+/// whatever proxy Windows looks for: a name that turns to a device of the
+/// home network between the two lookups, or that did not resolve at the
+/// first, reaches nothing.
+#[test]
+fn a_name_that_turns_to_the_home_network_is_refused() {
+    use crate::app_proxy::test_names;
+    use crate::proxy::{Source, WinConfig, set_source};
+    const HOME: &[&str] = &["10.255.255.1"];
+    type Case = (&'static str, &'static [&'static str], fn() -> Via);
+    let cases: [Case; 4] = [
+        ("turns.invalid", &["203.0.113.9"], || Via::Windows),
+        ("fails-first.invalid", &[], || Via::Windows),
+        ("turns-direct.invalid", &["203.0.113.9"], || Via::Direct),
+        ("fails-direct.invalid", &[], || Via::Direct),
+    ];
+    // Windows looks for a proxy and there is none: a direct connection.
+    set_source(Source::Fixed(WinConfig {
+        auto_detect: true,
+        ..WinConfig::default()
+    }));
+    assert!(crate::proxy::current().pac.is_some());
+    for (i, (host, first, via)) in cases.into_iter().enumerate() {
+        let f = fixture_with(host, Box::new(move |_| Ok(via())));
+        test_names::set(host, &[first, HOME]);
+        let id = 80 + i as u64;
+        let r = request(id, format!("http://{host}/x"), DownloadArea::Cache, "");
+        assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+        let last = until_end(&f, id).pop().unwrap();
+        assert_eq!(last.status, status::WAITING_TO_RETRY, "{host}");
+        assert!(last.path.is_empty(), "{host}");
+        // The connection went by sysd's own lookup, not by one of WinHTTP.
+        assert_eq!(test_names::left(host), 0, "{host}");
+    }
+    set_source(Source::Fixed(WinConfig::default()));
+}
+
+/// An app that was not asked for the home network downloads from everywhere
+/// else, and a server that does not answer is no answer of a server.
+#[test]
+fn a_checked_download_arrives_or_waits() {
+    use crate::app_proxy::test_names;
+    let f = fixture_with("checked", Box::new(|_| Ok(Via::Direct)));
+    let whole = body(7, 300_000);
+    let sent = whole.clone();
+    let port = serve(move |_, _| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", sent.len());
+        Answer::Raw([head.into_bytes(), sent.clone()].concat())
+    });
+    test_names::set("site.invalid", &[&["127.0.0.1"], &["127.0.0.1"]]);
+    let url = format!("http://site.invalid:{port}/f");
+    let r = request(90, url, DownloadArea::Shared, "Download/f.bin");
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    assert_eq!(until_end(&f, 90).pop().unwrap().status, status::SUCCESS);
+    assert_eq!(test_names::left("site.invalid"), 0);
+    let got = std::fs::read(sdcard(&f).join("Download").join("f.bin")).unwrap();
+    assert!(got == whole);
+
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = closed.local_addr().unwrap().port();
+    drop(closed);
+    test_names::set("dead.invalid", &[&["127.0.0.1"], &["127.0.0.1"]]);
+    let url = format!("http://dead.invalid:{dead}/f");
+    let r = request(91, url, DownloadArea::Cache, "");
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    assert_eq!(
+        until_end(&f, 91).pop().unwrap().status,
+        status::WAITING_TO_RETRY
+    );
 }

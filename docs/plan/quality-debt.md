@@ -457,12 +457,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **libmediandk's limits** - the codec's state machine is written twice,
   for Java (`aosp/guest/jni/media_codec.cpp`) and for the NDK
   (`aosp/guest/media/mediandk_codec.cpp`). `releaseOutputBufferAtTime` draws
-  at once, `setParameters` is ignored, every seek mode goes to the sync sample
+  at once, every seek mode goes to the sync sample
   before, and the cached duration is unknown. AImageReader keeps images in
   CPU memory: `AImage_getHardwareBuffer` is unsupported, and so are usages
-  that need a graphic buffer. No encoders, muxer, DRM or crypto. Proper: one
-  codec core for both, encoders and a muxer on Media Foundation, images on
-  graphic buffers. (ADR 0198)
+  that need a graphic buffer. No DRM or crypto. Proper: one
+  codec core for both, images on graphic buffers. (ADR 0198)
 - **Libraries loaded at a reserved address are copied** - Windows maps files
   at 64 KiB steps, so a library that android_dlopen_ext loads into a caller's
   reservation is mostly read into private memory instead of mapped, and its
@@ -670,14 +669,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Windows processes it (no unprocessed source, no echo cancellation of
   Andruna's own output). Each capture is a sysd stream plus one copy and
   a pipe hop per period. Proper: each as an app needs it. (ADR 0134)
-- **MediaRecorder: audio only** - MediaRecorder records
+- **MediaRecorder's gaps** - MediaRecorder records
   AAC (MPEG-4, 3GPP, ADTS) and AMR-NB (3GPP, raw) from the default
-  microphone (ADR 0176, ADR 0235). `setNextOutputFile`, video
-  sources, AMR-WB, HE-AAC, Opus and Vorbis fail (IllegalStateException
+  microphone (ADR 0176, ADR 0235), and video with either (ADR
+  0259). `setNextOutputFile`, time lapse (`setCaptureRate`),
+  H.263, MPEG-4 and VP8 video, AMR-WB, HE-AAC, Opus and Vorbis fail (IllegalStateException
   or `prepare`'s IOException); rates and bit rates are rounded to what
   Windows' AAC encoder takes; routing (`setPreferredDevice`) keeps the
-  default input. Proper: the
-  missing encoders in the process, video through the camera broker.
+  default input. A `CAMERA` source without `setCamera` opens no camera of
+  its own, and its video is made of preview frames through an RGBA copy.
+  Pictures have the PC clock's times and sound those of its samples, so a
+  long recording drifts where the two clocks differ. Proper: the missing
+  encoders in the process, the camera's NV12 frames straight to the
+  encoder at the video's size, the capture's own times for the sound.
   (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
 - **Runtime permissions** (ADR 0134) - permission change listeners are not
   called; "select photos" (`READ_MEDIA_VISUAL_USER_SELECTED`) is not offered,
@@ -705,11 +709,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`aosp/guest/jni/image_reader.cpp`, `aosp/guest/jni/camera2_device.cpp`,
   `patches/frameworks/base/0009-camera2-in-process-camera-service.patch`)
 - **Camera gaps** - a picture's EXIF block has its orientation only: no
-  thumbnail, time, size or camera name; there is no video recording
-  (`MediaRecorder` has no camera source, `CamcorderProfile` lists none), and draws the preview with the
+  thumbnail, time, size or camera name; the preview is drawn with the
   CPU (a 720p NV12 to RGBA conversion per frame in the app process).
-  Proper: the rest of EXIF and thumbnails in the host's encoder, a video
-  source for the encoder, and a GPU conversion into the preview buffer.
+  Proper: the rest of EXIF and thumbnails in the host's encoder, and a GPU conversion into the preview buffer.
   A camera Media Foundation reads slowly (5 to 9 frames in 15 s from a
   laptop camera in a dim room, where DirectShow got 10 a second; ADR
   0151) is slow in apps too. Proper: find which part of the camera's
@@ -806,12 +808,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   writes its complaints about a stream to stderr. Proper: the PC's decoder
   through D3D11 where it has one, P010 output, rav1d's next release with
   its threads once their panics are errors. (crates/andruna-media/src/vdec.rs)
-- **No encoders** - MediaCodecList lists no encoders and
-  `createEncoderByType` fails with IllegalArgumentException; encoders and
-  input surfaces fail as on a device without them. Proper: Media
-  Foundation's H.264, HEVC and AAC encoders. (ADR 0150)
-- **MediaCodec without Image or block model** - `getInputImage` and
-  `getOutputImage` answer null, the block model (LinearBlock,
+- **Two encoders, on the processor** (ADR 0258) - H.264 and AAC only, AAC at 44.1
+  and 48 kHz only, level and complexity ignored. Proper:
+  Windows' hardware encoders (asynchronous transforms) for H.264 and HEVC,
+  Opus and AMR encoders, AAC's lower rates.
+  (crates/andruna-media/src/encoder.rs)
+- **An encoder's input surface goes through the CPU** (ADR 0258) - pictures
+  are read back and converted to NV12 in the app process; repeating the last
+  picture (`repeat-previous-frame-after`), `max-fps-to-encoder`,
+  `capture-rate` and `create-input-buffers-suspended` are ignored; a
+  persistent surface of the NDK lives as long as the process. Proper: the
+  conversion on the GPU into a texture a hardware encoder takes, and the
+  keys. (`aosp/guest/media/input_surface.cpp`,
+  `aosp/guest/view/input_surface.cpp`)
+- **MediaMuxer writes MP4 and 3GPP only** (ADR 0258) - no WebM, HEIF or
+  Ogg output, no VP8, VP9, AV1, Opus, MPEG-4 video, metadata or subtitle
+  tracks, no HDR metadata, no `append`; the `moov` is always at the end,
+  and the sample tables are in memory until `stop`. Proper: a WebM writer
+  and VP9/AV1/Opus in MP4 next. (crates/andruna-media/src/mux.rs)
+- **MediaCodec without the block model** - the block model (LinearBlock,
   HardwareBuffer) and secure decoding are refused, frame-rendered
   callbacks never come, and the render time of `releaseOutputBuffer` is
   ignored (drawn at once). Proper: as apps need them.
@@ -1221,13 +1236,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   [activity-process-model.md](activity-process-model.md). (AppServices)
 - **Background start rules, the rest** - `startService` by an app that was
   in the background for a minute throws (API 26, ADR 0187 stage 8); a
-  location foreground service needs FOREGROUND_SERVICE_LOCATION and a
-  location permission (API 34, ServiceRules.foregroundTypeDenial). Not
+  location, camera or microphone foreground service needs the type's
+  permissions and a start while the app is in use (API 34, ADR 0248, ServiceRules.foregroundTypeDenial). Not
   applied: the limits on `startForegroundService` from the background (API
-  31), the permissions the other foreground service types need (API 34),
-  the while-in-use rule of a location, camera or microphone service
-  started from the background (API 30 and 34) and the time limits (API
-  35). Two cases are more open than a device's: an app in
+  31), the permissions the foreground service types other than location,
+  camera and microphone need (API 34) and the time limits (API 35). Two cases are more open than a device's: an app in
   its first background minute may start the services of another app that is
   idle, and a service started through a pending intent is not checked.
   The system packages on the power-save allowlist (microG, ADR 0218) may
@@ -1251,30 +1264,38 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process is ranked TOP instead of one step lower; neither is ever ended.
   Proper: the focused window from sysd's `window-state`.
   (ActivityManagerService.processFacts)
-- **Shared storage holds the app's own files only** - its folders are in the
-  user's (ADR 0236), but no permission opens other apps' files yet, and the
-  media store does not list what the user put there. A file the user puts
-  there while the app runs is opened to it at its next start, and only the
-  first 4000 entries are looked at. When Windows has a folder on another
-  volume than Andruna's data, files of earlier versions stay in the app's
-  data (and with them that directory), and a rename between the two fails
-  with `EXDEV`. The manager has no button that opens the folders. Proper: an
-  index over the folders with access by permission; sysd copies what cannot
-  be renamed, with a check before the source goes; the button.
-  (andruna-sysd `user_folders`, MediaStoreProvider)
-- **The media store has only simple queries and no renames** - an app's
-  media store items (ADR 0128, amendments of 2026-12-03 and 2026-12-11)
-  are kept across restarts, but: `update` does not rename or move an
-  item's file; a pending item's file has its final name (Android names it
-  `.pending-`); no thumbnails are made (`openTypedAssetFile` gives the item
-  itself); selections are the simple `AND`ed forms (anything else matches
-  nothing, counted as missing); `applyBatch` passes no selection; a file
-  the app wrote itself is an item only after `scan_file`, and one it
-  deleted stays in lists until its address is queried or the system server
-  restarts. Proper: an index
-  over the files themselves (per user folder with D-19) with
-  MediaProvider's SQL. (MediaStoreProvider, MediaIndex, andruna-sysd
-  `documents::shared`)
+- **Other apps' files are in a tree of their own** - an app with the
+  permission has them at `/sdcard/Andruna/<app>/...`, not merged into
+  `/sdcard/<directory>` as on Android (ADR 0255), so a fixed path of another
+  app is not found. `mkdir`, `rename`, `chmod` and hard links by path there
+  are refused; the media store renames. Photos the user selected
+  (`READ_MEDIA_VISUAL_USER_SELECTED`) give nothing, and
+  `requestLegacyExternalStorage` is not followed for an app that targets 29.
+  Proper: a merged view, those calls through sysd, a picker of photos whose
+  choice is kept, and the flag. (andruna-lx `fs::shared`, andruna-sysd
+  `shared_media`)
+- **What the user puts into an app's folder is opened to that app at its
+  next start** (ADR 0236), and only the first 4000 entries are looked at. When
+  Windows has a folder on another volume than Andruna's data, files of
+  earlier versions stay in the app's data (and with them that directory), and
+  a rename by path between the two fails with `EXDEV`. The manager has no
+  button that opens the folders. Proper: the index's watch opens new files to
+  the owner; sysd copies what cannot be renamed, with a check before the
+  source goes; the button. (andruna-sysd `user_folders`)
+- **The media store is not all of Android's** (ADR 0256): an item that is
+  pending or in the trash keeps its file's name and place (Android names it
+  `.pending-` or `.trashed-`, and empties the trash after 30 days); videos
+  have no thumbnail and music no album art; the details of Matroska and WebM
+  files are not read; `album_id`, `artist_id` and the collections of albums,
+  artists, genres and playlists are missing; a picture's location is given to
+  apps without `ACCESS_MEDIA_LOCATION`; an app can learn that an item id is
+  in use, and by which app, from `checkUriPermission` for another uid and
+  from the addresses in change notices; `MediaStore.setIncludePending` is not
+  followed (`QUERY_ARG_MATCH_PENDING` is); each change of a folder has all
+  folders listed again. Files that do not lie in
+  the user's folders are items only after `scan_file`. Proper: each of these,
+  and an incremental watch. (MediaStoreProvider, andruna-sysd
+  `shared_media`)
 - **Values of system settings are checked for a few names** - Android
   validates every public `Settings.System` value; its validators are not
   in framework.jar, so `SystemSettings.valid` checks the switches, the
@@ -1329,12 +1350,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   consent; a watch on the registry keys of taken schemes; for `https`
   nothing is known that does not see all of the user's browsing.
   (crates/andruna-sysd/src/links.rs)
-- **Handoff details** (ADR 0160, part A) - other apps' `https` filters
-  never win, as there is no domain verification (assetlinks.json); the
-  denylist is a fixed list. Proper: domain verification through sysd, and
-  a denylist kept with Windows' own list of
-  dangerous protocols. (java/services UriHandoff.java,
-  crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
+- **Handoff details** (ADR 0160, part A) - the denylist is a fixed list.
+  Proper: one kept with Windows' own list of dangerous protocols.
+  (crates/andruna-sysd/src/uri.rs)
+- **Verified site links: what is not read** (ADR 0249) - `include`
+  statements of an assetlinks.json (a site that uses only them does not
+  confirm its app), and `relation_extensions` (rules by path and query,
+  API 35): the filters of the manifest alone decide. The user cannot choose
+  an unverified host for an app. The file is fetched also from a host that
+  resolves to a private address; the app learns only whether it was
+  confirmed. Proper: follow `include` with a limit on the files, apply
+  UriRelativeFilterGroups in the system server, a list of the hosts with
+  their own switches on the app's page, and the check of the connected
+  address that downloads have. (crates/andruna-sysd/src/site_links.rs,
+  java/services DomainRules)
+- **One app's slow sites delay the others'** (ADR 0249) - one thread reads
+  the sites, all of an app before the next app's. An app that names many
+  hosts that answer slowly, but do answer, holds up the links of the apps
+  after it; until then those links open the browser. Proper: one site of each
+  app in turn, with a time budget for each app and a limit on the hosts.
+  (crates/andruna-sysd/src/site_links.rs `run`, `read_sites`)
 
 - **Vsync of a process without a window** - an app process started for
   background work serves its Choreographer from a timer at the primary
@@ -1505,18 +1540,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   signal needs framework code in the app process (Dialog, Activity and
   Toast text). (java/services Control.java, crates/andruna-sysd,
   ui/src/Andruna.Manager, installer-of-record/code)
-- **Installs by apps: first stage only** (ADR 0211) - apps install
-  through `ACTION_INSTALL_PACKAGE`, `ACTION_VIEW` of an APK and
-  `PackageInstaller` sessions, and uninstall through `ACTION_DELETE` and
-  `PackageInstaller.uninstall`, each confirmed by the user in sysd's
-  dialog. Not yet: `MODE_INHERIT_EXISTING` (an app's split update without
-  its base fails with `INSTALL_FAILED_INVALID_APK`), `openWrite` from an
-  offset other than 0 and `write` from one (IllegalArgumentException),
-  multi-package and staged sessions and `transfer`, `file://` addresses of apps
-  below API 24 (refused), sessions
-  across a restart of the system server (sysd deletes their files at its
-  start), the session size limit checked at commit rather than while
-  writing, a progress or "installed, open" window, the start of an install
+- **Installs by apps: what is left** (ADR 0211, amendment of
+  2026-12-23) - `setDontKillApp` does not keep the app running (its files
+  are replaced in place; proper: a directory per version); writing in the
+  middle of a staged file is refused (a descriptor's position does not
+  cross processes); what an app writes through its own descriptor is
+  measured at its next `openWrite` and at commit, not while it writes; a
+  session counts to the limit of 8 per app also as a child and for the 3
+  days it is kept (Android: 50 for an app without `INSTALL_PACKAGES`);
+  `Session.openRead` is missing. Not yet: a progress or "installed,
+  open" window, the start of an install
   request from a pending intent with several activities, and the install
   source's package source (`PACKAGE_SOURCE_UNSPECIFIED`). Proper: each as
   Android has it. (java/services InstallRequests, PackageInstallerService;
@@ -1596,13 +1629,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).
-- **Pipes between apps** - a pipe or socket pair lives inside one process,
-  and Binder refuses to pass one (ADR 0025), so a provider that answers
-  with a pipe (`ContentProvider.openPipeHelper`,
-  `ParcelFileDescriptor.createPipe`) gives another app's reader a
-  FileNotFoundException; one that answers with a file works. Proper: a pipe
-  on a host object both processes have, made when an end is first passed.
-  (crates/andruna-lx/src/pipe.rs, crates/andruna-binder-device)
+- **Socket pairs between apps** - Binder passes pipes and
+  sequenced-packet socket pairs (ADR 0260), but refuses an end of a stream
+  or datagram pair (`ParcelFileDescriptor.createSocketPair`), and
+  descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Proper:
+  a framed channel with half-close and handles, shared with named sockets
+  between an app's processes. (crates/andruna-lx/src/hostsock.rs,
+  crates/andruna-binder-device)
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read
@@ -1651,11 +1684,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   per request, stages 2 and 3, and a client library check that may run in
   CI if one becomes allowed.
 
-- **App ops** - camera, microphone and the other runtime permission ops
-  are answered as allowed without looking at the permission (the location
-  ops do), `MODE_FOREGROUND` is never answered, and notes are not kept (no
-  history, no watchers). Proper: each op's mode from its permission, and
-  Android's attributed op history.
+- **A MediaPlayer released from its own MediaDataSource** - `readAt` runs on
+  the player's thread, so a `release()` or `reset()` called inside it would
+  have that thread join itself; the join is refused and the media is closed
+  under the read. Proper fix: hand the end to the player's thread when the
+  caller is that thread. Where: `stopThreads` in
+  `aosp/guest/jni/media_player.cpp`.
+- **App ops** - notes are not kept (no usage history), and the watchers of
+  active, started and noted ops are not told (those of modes are). Proper:
+  Android's attributed op history and its watchers.
   (java/services/src/org/andruna/server/AppOpsService.java)
 
 - **Window chrome** (ADR 0145) - the bottom bar cannot be hidden (no
@@ -2133,6 +2170,30 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   input endpoint that does so lets a blocking `AudioRecord.read` wait until
   the app stops it. Proper: silence in its place, as Android's audio service
   gives. (crates/andruna-media/src/stream.rs)
+- **A refused home network on a Public network** (ADR 0247) - Windows counts
+  its devices as the internet there, so only the checks in lx, sysd and
+  WebView refuse them; native code that calls Windows directly is not
+  stopped, nor is a page the app opens by a name that resolves to a local
+  address. Proper: a block rule in Windows' firewall for the container's SID
+  and the local ranges, made by an elevated helper with the user's consent.
+  (crates/andruna-lx/src/inet/local.rs, crates/andruna-webview/src/ui.rs)
+- **The home network allowed while the app runs** (ADR 0247) - datagrams and
+  incoming connections on a Private network work only after the app's next
+  start, and so does its WebView. Proper: datagram sockets made by sysd too,
+  or an offer to start the app again. (crates/andruna-lx/src/inet)
+- **A page that records while its app is left** (ADR 0248) - WebView2 opens
+  the camera and the microphone of `getUserMedia` itself, so a page that
+  records goes on when the app is no longer in use. Proper: the WebView
+  host ends the page's capture when sysd says that the app is not in use.
+  (crates/andruna-webview/src/ui.rs)
+- **An app is not told that it hears silence** (ADR 0248) -
+  `AudioRecordingConfiguration.isClientSilenced` stays false. Proper: the
+  recording configurations carry the state of
+  `while-in-use`. (java/services AudioService)
+- **"Only this time" lasts until the process ends** - Android ends it a
+  minute after the app was left, unless a foreground service goes on.
+  Proper: a timer in sysd on `while-in-use`, which revokes and ends the
+  process as Android does. (crates/andruna-sysd/src/permissions.rs)
 
 ## Drags from Windows (ADR 0241)
 
@@ -2165,3 +2226,43 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   a folder when the drag comes over a window; on a network drive that does
   not answer, the drag stops for that time. Proper: ask on another thread and
   answer when it is known. (crates/andruna-sysd/src/drag/mod.rs)
+
+## An app's own proxy and adapter (ADR 0250)
+
+- **What passes a chosen adapter by** - programs an app starts, Windows'
+  name lookups, WebRTC in web pages and native code that calls Windows
+  directly use the adapter Windows chooses. Proper: hand the choice to child
+  processes, a resolver bound to the adapter (`DnsQueryEx` with an interface
+  index), and a filter per container SID, which needs an administrator.
+  (crates/andruna-lx/src/inet/route.rs)
+- **WebView's proxy at the next start** - the browser takes it on its command
+  line. Proper: restart the browser when no page is open, or say on the page
+  that the app has to start again. (crates/andruna-webview/src/ui.rs)
+- **Legacy broadcasts are the PC's** - `CONNECTIVITY_ACTION` tells every app
+  about the default network, also one tied to another adapter; the queries
+  answer right. Proper: a broadcast per app. (java/services
+  NetworkCallbacks.java, ConnectivityService.java)
+- **Own proxies are HTTP only** - no SOCKS, no script per app, and only the
+  Basic login. Proper: Digest and Negotiate in sysd; SOCKS behind the same
+  address. (crates/andruna-sysd/src/app_proxy.rs)
+- **Windows' proxy change is told to every app** - an app with a proxy of its
+  own gets Windows' in the `PROXY_CHANGE_ACTION` broadcast and its own right
+  after. Proper: a broadcast per app. (java/services SystemServer.java)
+- **Only the first proxy of a list for checked downloads** - a download of an
+  app that was not asked for the home network is connected by sysd
+  (`app_proxy::bridge`), which takes the first entry of a script's answer;
+  when that proxy is down the download waits instead of trying the next.
+  Proper: go through the list. (crates/andruna-sysd/src/app_proxy.rs `serve`)
+- **A process that does not read** - a test for a process that stops reading
+  sysd's channel (it must not hold up other apps) needs a process of its own.
+  (crates/andruna-sysd/src/apps/mod.rs `post`)
+
+- **A report's picture does not know secure surfaces** - `FLAG_SECURE` of a
+  window stops the picture of a report (ADR 0261), `SurfaceView.setSecure`
+  on a surface inside an unprotected window does not. Proper: carry the
+  surface's secure flag to sysd as well. (java/services SecureWindows.java,
+  crates/andruna-sysd/src/wm/report.rs)
+- **Blacking out needs a pointer** - the tool that hides a part of a report's
+  picture is drawn with the mouse, a pen or touch; with the keyboard a picture
+  can only be removed. Proper: a rectangle moved and sized with the arrow
+  keys. (ui/src/Andruna.Manager/Pages/PictureEditor.cs)

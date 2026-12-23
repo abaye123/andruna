@@ -47,6 +47,7 @@ public final class NetworkCallbacksTest {
                         has = !n.metered;
                         break;
                     case "any":
+                    case "tied":
                         has = true;
                         break;
                     default:
@@ -57,7 +58,17 @@ public final class NetworkCallbacksTest {
                 }
             }
             return true;
-        }, new NetworkCallbacks.Sink<String>() {
+        }, new Collector(), (request, networks, others) -> {
+            // "tied" stands for a request of an app tied to one network.
+            return request.startsWith("tied") ? NetworkCallbacks.only(sTied, networks, others)
+                    : networks;
+        });
+    }
+
+    /** The network of the app whose requests start with "tied". */
+    private static int sTied;
+
+    private static final class Collector implements NetworkCallbacks.Sink<String> {
             @Override
             public void callback(String r, NetworkCallbacks.What what, NetworkState n) {
                 sGot.add(r + " " + what + " " + n.id);
@@ -68,12 +79,59 @@ public final class NetworkCallbacksTest {
                 sGot.add("broadcast " + (connected ? "CONNECTED " : "DISCONNECTED ") + n.id
                         + (none ? " none" : ""));
             }
-        });
     }
 
     private static void got(String... want) {
         check(sGot.equals(List.of(want)), "got " + sGot + ", want " + List.of(want));
         sGot.clear();
+    }
+
+    /** Networks beside the default one (ADR 0250). */
+    private static void others() {
+        List<NetworkState> none = List.of();
+        // On a network-others line nothing carries a VPN.
+        List<NetworkState> line = NetworkState.parse(("network-others 2" + VPN + CABLE).split(" "));
+        check(line.get(0).transports.equals(List.of("vpn")), line);
+
+        NetworkCallbacks<String> c = callbacks();
+        c.add("any+default", NetworkCallbacks.Kind.DEFAULT);
+        c.add("ethernet", NetworkCallbacks.Kind.REQUEST);
+        c.add("any", NetworkCallbacks.Kind.LISTEN);
+        c.update(nets(WIFI), none);
+        sGot.clear();
+        // Only who asked for a cable hears of it.
+        c.update(nets(WIFI), nets(CABLE));
+        got("ethernet AVAILABLE 101");
+        check(c.requested(r -> true).equals(java.util.Set.of(101)), c.requested(r -> true));
+        check(c.requested(r -> r.equals("any")).isEmpty(), "a listen asks for nothing");
+        // It becomes the default one, and the Wi-Fi stays.
+        c.update(nets(CABLE), nets(WIFI));
+        got("any LOST 100", "any+default AVAILABLE 101", "any AVAILABLE 101",
+                "broadcast DISCONNECTED 100", "broadcast CONNECTED 101");
+        c.update(nets(WIFI), none);
+        got("any+default LOST 101", "ethernet LOST 101", "any LOST 101", "broadcast DISCONNECTED 101 none",
+                "any+default AVAILABLE 100", "any AVAILABLE 100", "broadcast CONNECTED 100");
+        check(c.requested(r -> true).isEmpty(), "gone");
+
+        // An app tied to the cable has it and nothing else.
+        c = callbacks();
+        sTied = 101;
+        c.add("tied+default", NetworkCallbacks.Kind.DEFAULT);
+        c.add("tied+wifi", NetworkCallbacks.Kind.REQUEST);
+        c.add("tied", NetworkCallbacks.Kind.LISTEN);
+        c.add("any", NetworkCallbacks.Kind.LISTEN);
+        c.update(nets(WIFI), nets(CABLE));
+        got("tied+default AVAILABLE 101", "any AVAILABLE 100", "tied AVAILABLE 101",
+                "broadcast CONNECTED 100");
+        // Unplugged: no network, though the PC has one.
+        c.update(nets(WIFI), none);
+        got("tied+default LOST 101", "tied LOST 101");
+        // The user chooses another; nobody else hears of it.
+        sTied = 100;
+        c.update(nets(WIFI), none);
+        got("tied+default AVAILABLE 100", "tied+wifi AVAILABLE 100", "tied AVAILABLE 100");
+        c.linkChanged(r -> r.startsWith("tied"));
+        got("tied+default LINK 100", "tied+wifi LINK 100", "tied LINK 100");
     }
 
     private static void lines() {
@@ -147,7 +205,7 @@ public final class NetworkCallbacksTest {
         // Another address: link properties only.
         c.update(nets(metered.replace("1.7/24", "1.8/24")));
         got("default LINK 100", "validated LINK 100");
-        c.linkChanged();
+        c.linkChanged(r -> true);
         got("default LINK 100", "validated LINK 100");
         // Both, capabilities first, as onAvailable gives them.
         c.update(nets(WIFI));
@@ -234,6 +292,7 @@ public final class NetworkCallbacksTest {
 
     public static void main(String[] args) {
         lines();
+        others();
         comesAndGoes();
         properties();
         handover();

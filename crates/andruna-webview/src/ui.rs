@@ -48,7 +48,7 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::host::{ContentArea, Parent, Shared};
+use crate::host::{ContentArea, Parent, Proxy, Shared};
 use crate::progress::{self, Progress};
 use crate::proto::{self, Bounds, Command, Settings};
 use crate::url;
@@ -78,6 +78,58 @@ const WAKE_CLASS: PCWSTR = w!("Andruna.WebView.Wake");
 pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhost:80 ~NOTFOUND, \
      MAP localhost:443 ~NOTFOUND, MAP appassets.androidplatform.net ~NOTFOUND, \
      MAP *.andruna.invalid ~NOTFOUND\" --disable-breakpad";
+
+/// [`BROWSER_ARGUMENTS`], and without `local_network` no address of the
+/// local network either (ADR 0247), as the browser connects by itself: an
+/// address in a URL goes through the same rules. A name that resolves to
+/// such an address is stopped by the browser's own check of pages that
+/// reach into the local network, and by the process's token where Windows
+/// enforces it.
+fn browser_arguments(local_network: bool, proxy: Proxy) -> String {
+    let hosts = host_rules(local_network);
+    match proxy {
+        Proxy::Windows => hosts,
+        Proxy::None => format!("{hosts} --no-proxy-server"),
+        Proxy::Loopback(p) => format!("{hosts} --proxy-server=http://127.0.0.1:{p}"),
+        // The discard port: a proxy that never answers, not none.
+        Proxy::Unavailable => format!("{hosts} --proxy-server=http://127.0.0.1:9"),
+    }
+}
+
+fn host_rules(local_network: bool) -> String {
+    if local_network {
+        return BROWSER_ARGUMENTS.into();
+    }
+    let mut hosts: Vec<String> = ["10", "192.168", "169.254"].map(String::from).into();
+    hosts.extend((16..32).map(|n| format!("172.{n}")));
+    hosts.extend((64..128).map(|n| format!("100.{n}")));
+    for h in &mut hosts {
+        // Four parts: not a name such as `10.example`.
+        h.push_str(&".*".repeat(3 - h.matches('.').count()));
+    }
+    // The same addresses in IPv6 form (`::ffff:a.b.c.d`), as the browser
+    // writes them: two groups without leading zeros. `?` is one character
+    // or none.
+    let mapped = ["a??", "c0a8", "a9fe", "ac1?"].map(String::from);
+    let shared = (0x644..0x648).map(|n| format!("{n:x}?"));
+    hosts.extend(
+        mapped
+            .into_iter()
+            .chain(shared)
+            .map(|g| format!("::ffff:{g}:*")),
+    );
+    // A rule is held against the host and against `host:port`: only an
+    // address has two colons.
+    hosts.extend(["fe8", "fe9", "fea", "feb", "fc", "fd"].map(|p| format!("{p}*:*:*")));
+    // The names of the local network, also written as complete ones.
+    hosts.extend(["*.local", "*.local."].map(String::from));
+    let rules: String = hosts
+        .iter()
+        .map(|h| format!("MAP {h} ~NOTFOUND, "))
+        .collect();
+    BROWSER_ARGUMENTS.replacen("MAP ", &format!("{rules}MAP "), 1)
+}
+
 /// The hidden view that holds the cookie manager before any WebView exists.
 const COOKIE_VIEW: u32 = u32::MAX;
 
@@ -665,8 +717,9 @@ fn ensure_environment() {
         // SAFETY: setter of the options object made above.
         unsafe { options.set_language(l) };
     }
+    let arguments = browser_arguments(crate::host::local_network(), cfg.proxy);
     // SAFETY: setter of the options object made above.
-    unsafe { options.set_additional_browser_arguments(BROWSER_ARGUMENTS.into()) };
+    unsafe { options.set_additional_browser_arguments(arguments) };
     let folder = hs(&cfg.user_data.display().to_string());
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr, env| {
         match (hr, env) {
@@ -2772,6 +2825,137 @@ mod tests {
     #[test]
     fn the_crash_reporter_is_off() {
         assert!(BROWSER_ARGUMENTS.ends_with(" --disable-breakpad"));
+    }
+
+    #[test]
+    fn the_browser_gets_the_app_s_network() {
+        let of = |proxy| browser_arguments(true, proxy);
+        assert_eq!(of(Proxy::Windows), BROWSER_ARGUMENTS);
+        assert!(of(Proxy::None).ends_with(" --no-proxy-server"));
+        assert!(of(Proxy::Loopback(4000)).ends_with(" --proxy-server=http://127.0.0.1:4000"));
+        assert!(of(Proxy::Unavailable).contains(" --proxy-server="));
+        let a = browser_arguments(false, Proxy::Windows);
+        for h in [
+            "10.*.*.*",
+            "192.168.*.*",
+            "169.254.*.*",
+            "172.16.*.*",
+            "172.31.*.*",
+            "100.64.*.*",
+            "100.127.*.*",
+            "fe8*:*:*",
+            "fd*:*:*",
+            "*.local",
+            "localhost:80",
+        ] {
+            assert!(a.contains(&format!("MAP {h} ~NOTFOUND")), "{h}");
+        }
+        assert!(!a.contains("MAP 172.32") && !a.contains("MAP 100.128"));
+        assert!(a.starts_with("--host-resolver-rules=\"MAP 10."));
+        assert!(a.ends_with("\" --disable-breakpad"));
+    }
+
+    /// Chromium's `base::MatchPattern`, without its escapes.
+    fn matches(s: &[u8], p: &[u8]) -> bool {
+        match p.split_first() {
+            None => s.is_empty(),
+            Some((b'*', r)) => (0..=s.len()).any(|i| matches(&s[i..], r)),
+            Some((b'?', r)) => matches(s, r) || (!s.is_empty() && matches(&s[1..], r)),
+            Some((c, r)) => s.first() == Some(c) && matches(&s[1..], r),
+        }
+    }
+
+    /// Whether the browser started with `arguments` looks `host` up, by
+    /// Chromium's `HostMappingRules::RewriteHost`: a rule is held against
+    /// the host (an IPv6 address without brackets) and against `host:port`.
+    fn looked_up(arguments: &str, host: &str, port: u16) -> bool {
+        let rules = arguments
+            .split_once("--host-resolver-rules=\"")
+            .and_then(|(_, r)| r.split_once('"'))
+            .unwrap()
+            .0;
+        let with_port = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        !rules.split(',').any(|r| {
+            let parts: Vec<&str> = r.trim().split(' ').collect();
+            let ["MAP", pattern, "~NOTFOUND"] = parts[..] else {
+                panic!("{r}")
+            };
+            [host, &with_port]
+                .iter()
+                .any(|h| matches(h.as_bytes(), pattern.as_bytes()))
+        })
+    }
+
+    #[test]
+    fn the_rules_stop_the_local_network_in_every_form_and_nothing_else() {
+        let refused = browser_arguments(false, Proxy::Windows);
+        let allowed = browser_arguments(true, Proxy::Windows);
+        let mapped = |a: &str| {
+            // As the browser writes it: hexadecimal groups.
+            let [a, b, c, d] = a.parse::<std::net::Ipv4Addr>().unwrap().octets();
+            let (hi, lo) = (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]));
+            format!("::ffff:{hi:x}:{lo:x}")
+        };
+        let v4 = [
+            "10.0.0.1",
+            "10.255.255.255",
+            "192.168.0.0",
+            "192.168.1.10",
+            "169.254.7.7",
+            "172.16.0.1",
+            "172.31.255.1",
+            "100.64.0.1",
+            "100.127.255.255",
+        ];
+        let v4 = v4.iter().flat_map(|a| [a.to_string(), mapped(a)]);
+        let other = [
+            "printer.local",
+            "printer.local.",
+            "a.b.local.",
+            "fe80::1",
+            "febf::1",
+            "fc00::1",
+            "fd12:3456::9",
+        ];
+        for h in v4.chain(other.map(String::from)) {
+            for port in [80, 443, 631] {
+                assert!(!looked_up(&refused, &h, port), "{h}:{port}");
+                assert!(looked_up(&allowed, &h, port), "{h}:{port}");
+            }
+        }
+        let v4 = [
+            "9.9.9.9",
+            "11.0.0.1",
+            "192.169.0.1",
+            "172.15.0.1",
+            "172.32.0.1",
+        ];
+        let more = ["100.63.0.1", "100.128.0.1", "161.35.0.1", "172.1.2.3"];
+        let v4 = v4
+            .iter()
+            .chain(&more)
+            .flat_map(|a| [a.to_string(), mapped(a)]);
+        let names = [
+            "fcbarcelona.com",
+            "fdic.gov",
+            "fe80.example",
+            "local.example",
+            "notlocal",
+            "10.example.com",
+            "2001:db8::fd00",
+            "2606:4700::1111",
+        ];
+        for h in v4.chain(names.map(String::from)) {
+            for port in [80, 443] {
+                assert!(looked_up(&refused, &h, port), "{h}:{port}");
+            }
+        }
+        assert!(!looked_up(&allowed, "localhost", 80));
+        assert!(looked_up(&allowed, "localhost", 8080));
     }
 
     #[test]

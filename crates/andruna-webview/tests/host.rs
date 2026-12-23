@@ -156,6 +156,7 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
     assert!(configure(Config {
         user_data: root.join("app_webview"),
         parent: Parent::None,
+        proxy: Default::default(),
     }));
     assert!(progress::observe(Box::new(|p| {
         STEPS.lock().unwrap().push(p)

@@ -44,6 +44,11 @@ public sealed class AppPageViewModel : ObservableObject
     private bool _changingDesktop;
     private AppLinksInfo? _links;
     private bool _changingLinks;
+    private SiteLinksInfo? _sites;
+    private bool _changingSites;
+    private AppNetworkInfo? _network;
+    private bool _changingNetwork;
+    private bool _enteringProxy;
     private bool _runsInBackground;
     private bool _stopping;
     private IReadOnlyList<PermissionToggle> _toggles = [];
@@ -197,6 +202,8 @@ public sealed class AppPageViewModel : ObservableObject
             await LoadDesktopShortcutAsync();
             await LoadInstallerSourceAsync();
             await LoadLinksAsync();
+            await LoadSitesAsync();
+            await LoadNetworkAsync();
             await LoadPermissionsAsync();
         }
         finally
@@ -773,6 +780,305 @@ public sealed class AppPageViewModel : ObservableObject
     private void RaiseLinks()
     {
         foreach (var name in new[] { nameof(ShowsLinks), nameof(OpensLinks), nameof(CanChangeLinks), nameof(LinksText), nameof(LinksTakenText) })
+        {
+            OnPropertyChanged(name);
+        }
+    }
+
+    /// <summary>The card about links to websites (ADR 0249): shown for an app that wants any.</summary>
+    public bool ShowsSites => _sites is { Links.Count: > 0 };
+
+    /// <summary>Whether links to the websites that confirmed the app may open it.</summary>
+    public bool OpensSites => _sites?.On == true;
+
+    public bool CanChangeSites => ShowsSites && !_changingSites && IsInstalled;
+
+    public bool CanCheckSites => CanChangeSites && !IsCheckingSites;
+
+    public bool IsCheckingSites => _sites?.Checking == true;
+
+    /// <summary>The websites that confirmed the app, or an empty string.</summary>
+    public string SitesVerifiedText => SitesText("AppSitesVerified", SiteState.Verified);
+
+    /// <summary>Those that do not name it.</summary>
+    public string SitesRefusedText => SitesText("AppSitesRefused", SiteState.Refused);
+
+    /// <summary>Those that were not read, while none is being read.</summary>
+    public string SitesUnreadText => IsCheckingSites
+        ? _strings.Get("AppSitesChecking")
+        : SitesText("AppSitesUnread", SiteState.Unread, SiteState.Unchecked);
+
+    private string SitesText(string key, params SiteState[] states) =>
+        _sites?.Links.Where(x => states.Contains(x.State)).Select(x => x.Host).ToList() is { Count: > 0 } hosts
+            ? _strings.Format(key, InstallViewModel.FormatSchemes(hosts))
+            : string.Empty;
+
+    /// <summary>Reads what the websites said from sysd; an older sysd has nothing.</summary>
+    public async Task LoadSitesAsync()
+    {
+        var r = await _service.Client.GetSiteLinksAsync(PackageName);
+        _sites = r.IsOk ? r.Value : null;
+        RaiseSites();
+    }
+
+    /// <summary>Lets links to confirmed websites open the app, or not.</summary>
+    public Task SetOpensSitesAsync(bool on)
+    {
+        if (OpensSites == on)
+        {
+            RaiseSites();
+            return Task.CompletedTask;
+        }
+
+        return ChangeSitesAsync(() => _service.Client.SetSiteLinksAsync(PackageName, on));
+    }
+
+    /// <summary>Has the websites read again and follows it to the end.</summary>
+    public async Task CheckSitesAsync()
+    {
+        await ChangeSitesAsync(() => _service.Client.CheckSiteLinksAsync(PackageName));
+        for (var i = 0; i < SitePolls && IsCheckingSites; i++)
+        {
+            await Task.Delay(SitePoll);
+            await LoadSitesAsync();
+        }
+    }
+
+    /// <summary>How often a running check is looked at, and how many times.</summary>
+    internal TimeSpan SitePoll { get; init; } = TimeSpan.FromSeconds(1);
+
+    private const int SitePolls = 300;
+
+    private async Task ChangeSitesAsync(Func<Task<SysdResult<SiteLinksInfo>>> change)
+    {
+        if (_sites is null || _changingSites)
+        {
+            RaiseSites();
+            return;
+        }
+
+        _changingSites = true;
+        RaiseSites();
+        try
+        {
+            var r = await change();
+            if (r.IsOk)
+            {
+                _sites = r.Value;
+            }
+            else
+            {
+                Notice = new UserMessage(
+                    _strings.Get("AppInstallerFailedTitle"),
+                    r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+            }
+        }
+        finally
+        {
+            _changingSites = false;
+            RaiseSites();
+        }
+    }
+
+    private void RaiseSites()
+    {
+        foreach (var name in new[]
+        {
+            nameof(ShowsSites), nameof(OpensSites), nameof(CanChangeSites), nameof(CanCheckSites), nameof(IsCheckingSites),
+            nameof(SitesVerifiedText), nameof(SitesRefusedText), nameof(SitesUnreadText),
+        })
+        {
+            OnPropertyChanged(name);
+        }
+    }
+
+    /// <summary>The cards about the app's proxy and adapter (ADR 0250); an older sysd has none.</summary>
+    public bool ShowsNetwork => _network is not null;
+
+    public bool CanChangeNetwork => ShowsNetwork && !_changingNetwork && IsInstalled;
+
+    /// <summary>Windows', none, or the app's own; -1 when the choice cannot be read.</summary>
+    public int ProxyIndex => _enteringProxy ? 2 : _network?.Mode switch
+    {
+        ProxyMode.Windows => 0,
+        ProxyMode.None => 1,
+        ProxyMode.Own => 2,
+        _ => -1,
+    };
+
+    public bool ShowsProxyFields => ProxyIndex == 2;
+
+    /// <summary>What the user types, until it is saved.</summary>
+    public string ProxyHost { get; set; } = string.Empty;
+
+    public string ProxyPort { get; set; } = string.Empty;
+
+    public string ProxyUser { get; set; } = string.Empty;
+
+    /// <summary>Typed by the user; the saved one is never shown.</summary>
+    public string ProxyPassword { get; set; } = string.Empty;
+
+    public string ProxyPasswordHint => _network?.HasPassword == true ? _strings.Get("AppProxyPasswordKept") : string.Empty;
+
+    /// <summary>What the user has to know about the proxy, or an empty string.</summary>
+    public string ProxyProblemText => _enteringProxy && _network?.Mode != ProxyMode.Own
+        ? _strings.Get("AppProxyNotSaved")
+        : _network?.Mode == ProxyMode.Unreadable ? _strings.Get("AppProxyUnreadable") : string.Empty;
+
+    /// <summary>The adapters to choose from: the one Windows chooses, those there are, and the chosen one if it is gone.</summary>
+    public IReadOnlyList<string> AdapterNames { get; private set; } = [];
+
+    private List<string> _adapterIds = [];
+
+    public int AdapterIndex => _network is { } n ? _adapterIds.IndexOf(n.Adapter) : -1;
+
+    public bool ShowsFallBack => _network is { Adapter.Length: > 0 };
+
+    public bool FallsBack => _network?.FallBack == true;
+
+    /// <summary>What the app does while its adapter is gone, or an empty string.</summary>
+    public string AdapterProblemText => _network is { Adapter.Length: > 0, Connected: false }
+        ? _strings.Get(FallsBack ? "AppAdapterGoneFallsBack" : "AppAdapterGone")
+        : string.Empty;
+
+    public async Task LoadNetworkAsync()
+    {
+        var r = await _service.Client.GetAppNetworkAsync(PackageName);
+        TakeNetwork(r.IsOk ? r.Value : null);
+    }
+
+    /// <summary>Windows' proxy or none at once; the app's own once its fields are saved.</summary>
+    public Task SetProxyIndexAsync(int index)
+    {
+        if (index == ProxyIndex || index is < 0 or > 2)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (index == 2)
+        {
+            _enteringProxy = true;
+            RaiseNetwork();
+            return Task.CompletedTask;
+        }
+
+        return ChangeNetworkAsync(() => _service.Client.SetAppProxyAsync(
+            PackageName, new AppProxy(index == 0 ? ProxyMode.Windows : ProxyMode.None, string.Empty, 0, string.Empty, null)));
+    }
+
+    /// <summary>Saves the app's own proxy as typed.</summary>
+    public async Task SaveProxyAsync()
+    {
+        var host = ProxyHost.Trim();
+        if (host.Length == 0 || !ushort.TryParse(ProxyPort.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port) || port == 0)
+        {
+            Notice = new UserMessage(_strings.Get("AppNetworkFailedTitle"), _strings.Get("AppProxyInvalid"));
+            return;
+        }
+
+        var user = ProxyUser.Trim();
+        var had = _network?.HasPassword == true;
+        var typed = ProxyPassword;
+        var saved = await ChangeNetworkAsync(() => _service.Client.SetAppProxyAsync(
+            PackageName, new AppProxy(ProxyMode.Own, host, port, user, typed.Length > 0 ? typed : null)));
+        if (saved && had && user.Length > 0 && _network?.HasPassword == false)
+        {
+            // The password belonged to another proxy or user.
+            Notice = new UserMessage(_strings.Get("AppProxySavedTitle"), _strings.Get("AppProxyPasswordAgain"));
+        }
+        else if (saved)
+        {
+            Notice = new UserMessage(_strings.Get("AppProxySavedTitle"), string.Empty);
+        }
+    }
+
+    public Task SetAdapterIndexAsync(int index) =>
+        index == AdapterIndex || index < 0 || index >= _adapterIds.Count
+            ? Task.CompletedTask
+            : ChangeNetworkAsync(() => _service.Client.SetAppAdapterAsync(PackageName, _adapterIds[index], false));
+
+    public Task SetFallsBackAsync(bool on) =>
+        on == FallsBack || _network is not { Adapter: { Length: > 0 } id }
+            ? Task.CompletedTask
+            : ChangeNetworkAsync(() => _service.Client.SetAppAdapterAsync(PackageName, id, on));
+
+    private async Task<bool> ChangeNetworkAsync(Func<Task<SysdResult<AppNetworkInfo>>> change)
+    {
+        if (!CanChangeNetwork)
+        {
+            RaiseNetwork();
+            return false;
+        }
+
+        _changingNetwork = true;
+        RaiseNetwork();
+        try
+        {
+            var r = await change();
+            if (r.IsOk)
+            {
+                TakeNetwork(r.Value);
+                return true;
+            }
+
+            Notice = new UserMessage(
+                _strings.Get("AppNetworkFailedTitle"),
+                r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+            return false;
+        }
+        finally
+        {
+            _changingNetwork = false;
+            RaiseNetwork();
+        }
+    }
+
+    private void TakeNetwork(AppNetworkInfo? n)
+    {
+        var before = _network;
+        _network = n;
+        _enteringProxy = false;
+        // What is typed stays while something else is changed.
+        if (n is not null && (before is null || (before.Mode, before.Host, before.Port, before.User) != (n.Mode, n.Host, n.Port, n.User)))
+        {
+            ProxyHost = n.Host;
+            ProxyPort = n.Port == 0 ? string.Empty : n.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            ProxyUser = n.User;
+        }
+
+        ProxyPassword = string.Empty;
+        var ids = new List<string> { string.Empty };
+        var names = new List<string> { _strings.Get("AppAdapterAutomatic") };
+        foreach (var a in n?.Adapters ?? [])
+        {
+            ids.Add(a.Id);
+            names.Add(a.Name);
+        }
+
+        if (n is { Adapter.Length: > 0 } && !ids.Contains(n.Adapter))
+        {
+            ids.Add(n.Adapter);
+            names.Add(_strings.Format("AppAdapterNotConnected", n.AdapterName));
+        }
+
+        _adapterIds = ids;
+        if (!names.SequenceEqual(AdapterNames))
+        {
+            AdapterNames = names;
+            OnPropertyChanged(nameof(AdapterNames));
+        }
+
+        RaiseNetwork();
+    }
+
+    private void RaiseNetwork()
+    {
+        foreach (var name in new[]
+        {
+            nameof(ShowsNetwork), nameof(CanChangeNetwork), nameof(ProxyIndex), nameof(ShowsProxyFields), nameof(ProxyHost),
+            nameof(ProxyPort), nameof(ProxyUser), nameof(ProxyPassword), nameof(ProxyPasswordHint), nameof(ProxyProblemText),
+            nameof(AdapterIndex), nameof(ShowsFallBack), nameof(FallsBack), nameof(AdapterProblemText),
+        })
         {
             OnPropertyChanged(name);
         }

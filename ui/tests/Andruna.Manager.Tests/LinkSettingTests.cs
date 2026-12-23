@@ -146,6 +146,66 @@ public sealed class LinkSettingTests
     }
 
     [Fact]
+    public async Task TheAppPage_ShowsWhatTheSitesSaid_ChecksThemAgainAndHasASwitch()
+    {
+        var on = true;
+        var polls = 0;
+        var info = new SiteLinksInfo(true, false, [new("a.example", SiteState.Verified), new("*.b.example", SiteState.Refused), new("c.example", SiteState.Unread)]);
+        await using var sysd = TestServices.PackageSysd([TestServices.Info(Package)], (id, req) =>
+        {
+            switch (req.Kind)
+            {
+                case SysdWire.Kind.SetSiteLinks:
+                    on = req.Allowed;
+                    break;
+                case SysdWire.Kind.CheckSiteLinks:
+                    info = info with { Checking = true };
+                    break;
+                case SysdWire.Kind.GetSiteLinks when info.Checking && ++polls == 2:
+                    info = new SiteLinksInfo(true, false, [.. info.Links.Select(x => x with { State = SiteState.Verified })]);
+                    break;
+                case SysdWire.Kind.GetSiteLinks:
+                    break;
+                default:
+                    return null;
+            }
+
+            return TestWire.Encode(new SysdResponse.SiteLinks(info with { On = on }), id);
+        });
+        var vm = new AppPageViewModel(Package, new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings, TestServices.AppPage()) { SitePoll = TimeSpan.Zero };
+        await vm.LoadAsync();
+        Assert.True(vm.ShowsSites && vm.OpensSites && vm.CanCheckSites);
+        Assert.Equal("AppSitesVerified:\u2066a.example\u2069", vm.SitesVerifiedText);
+        Assert.Equal("AppSitesRefused:\u2066*.b.example\u2069", vm.SitesRefusedText);
+        Assert.Equal("AppSitesUnread:\u2066c.example\u2069", vm.SitesUnreadText);
+
+        await vm.CheckSitesAsync();
+        Assert.Equal(2, polls);
+        Assert.False(vm.IsCheckingSites);
+        Assert.Empty(vm.SitesRefusedText);
+        Assert.Empty(vm.SitesUnreadText);
+
+        await vm.SetOpensSitesAsync(false);
+        Assert.False(on || vm.OpensSites);
+        await vm.SetOpensSitesAsync(true);
+        Assert.True(on && vm.OpensSites);
+    }
+
+    [Fact]
+    public async Task WithoutSites_OrWithAnOlderSysd_TheCardIsHidden()
+    {
+        await using var none = TestServices.PackageSysd([TestServices.Info(Package)], (id, req) =>
+            req.Kind == SysdWire.Kind.GetSiteLinks ? TestWire.Encode(new SysdResponse.SiteLinks(new SiteLinksInfo(true, false, [])), id) : null);
+        await using var old = TestServices.PackageSysd([TestServices.Info(Package)]);
+        foreach (var sysd in new[] { none, old })
+        {
+            var vm = new AppPageViewModel(Package, new ServiceConnection(sysd.Client(), new FakeHost(true)), Strings, TestServices.AppPage());
+            await vm.LoadAsync();
+            Assert.False(vm.ShowsSites || vm.CanCheckSites);
+        }
+    }
+
+    [Fact]
     public void ManyOrLongSchemes_AreShortened()
     {
         Assert.Equal("\u2066a1\u2069, \u2066a2\u2069, \u2066a3\u2069, \u2066a4\u2069 ...", InstallViewModel.FormatSchemes(["a1", "a2", "a3", "a4", "a5"]));

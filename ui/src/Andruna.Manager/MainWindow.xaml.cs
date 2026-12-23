@@ -35,14 +35,20 @@ public sealed partial class MainWindow : Window
 
         var scale = NativeWindow.GetScale(this);
         var width = 1080;
+        var height = 720;
 #if DEBUG
         // Screenshots of a narrow window (tests/Andruna.Manager.Tests/Screenshots.cs).
         if (int.TryParse(Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_DEBUG_WIDTH"), out var w) && w >= 640)
         {
             width = w;
         }
+
+        if (int.TryParse(Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_DEBUG_HEIGHT"), out var h) && h >= 480)
+        {
+            height = h;
+        }
 #endif
-        AppWindow.Resize(new SizeInt32((int)(width * scale), (int)(720 * scale)));
+        AppWindow.Resize(new SizeInt32((int)(width * scale), (int)(height * scale)));
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.PreferredMinimumWidth = (int)(640 * scale);
@@ -108,11 +114,18 @@ public sealed partial class MainWindow : Window
                 Navigate(typeof(NoticesPage), null);
                 break;
             case "diagnostics":
+                Navigate(typeof(DiagnosticsPage), request.Package ?? string.Empty);
+                break;
+            case "report":
                 Navigate(
-                    typeof(DiagnosticsPage),
-                    request.CrashSummary is { } crash
-                        ? new CrashToReport(request.Package ?? string.Empty, crash, request.CrashExitCode, request.CrashReason, request.CrashClosed, request.CrashDetails)
-                        : request.Package ?? string.Empty);
+                    typeof(ReportPage),
+                    new ReportRequest(
+                        request.Package,
+                        request.CrashSummary is { } crash
+                            ? new CrashToReport(crash, request.CrashExitCode, request.CrashReason, request.CrashClosed, request.CrashDetails)
+                            : null,
+                        request.Capture,
+                        request.Suggestion));
                 break;
             case "app" when request.Package is not null:
                 if (ContentFrame.Content is null)
@@ -213,6 +226,9 @@ public sealed partial class MainWindow : Window
             case "passwords":
                 Navigate(typeof(PasswordsPage), null);
                 break;
+            case "report":
+                Navigate(typeof(ReportPage), null);
+                break;
             case "diagnostics":
                 Navigate(typeof(DiagnosticsPage), null);
                 break;
@@ -247,6 +263,7 @@ public sealed partial class MainWindow : Window
         Nav.SelectedItem = e.SourcePageType == typeof(SettingsPage) || e.SourcePageType == typeof(NoticesPage) || e.SourcePageType == typeof(SpecialAccessPage) || e.SourcePageType == typeof(AccountsPage) ? SettingsItem
             : e.SourcePageType == typeof(LibraryPage) || e.SourcePageType == typeof(GetAppsPage) ? LibraryItem
             : e.SourcePageType == typeof(DiagnosticsPage) ? DiagnosticsItem
+            : e.SourcePageType == typeof(ReportPage) ? ReportItem
             : e.SourcePageType == typeof(GooglePage) ? GoogleItem
             : e.SourcePageType == typeof(PasswordsPage) ? PasswordsItem
             : null;

@@ -31,7 +31,9 @@ impl Packed {
 /// Packs the guest's write stream `orig`: the data and offsets of each
 /// transaction are copied inline, and each file descriptor object gets the
 /// Windows handle `fd_handle` gives for its descriptor (0 when it has
-/// none, which the broker refuses).
+/// none, which the broker refuses) in the low half of its value. The high
+/// half says what the handle is, in the devices' own terms: the broker
+/// passes it on as the sender's claim.
 ///
 /// # Safety
 ///
@@ -40,7 +42,7 @@ impl Packed {
 /// for the kernel's `copy_from_user`).
 pub unsafe fn pack(
     orig: &[u8],
-    fd_handle: &mut dyn FnMut(i32) -> Option<u32>,
+    fd_handle: &mut dyn FnMut(i32) -> Option<u64>,
 ) -> Result<Packed, (i32, usize)> {
     let mut out = Packed::default();
     let mut pos = 0usize;
@@ -101,7 +103,7 @@ pub unsafe fn pack(
                 let mut obj: flat_binder_object = read_at(&out.bytes, at + o).unwrap();
                 if obj.hdr_type == BINDER_TYPE_FD {
                     let fd = obj.binder as u32 as i32;
-                    obj.binder = u64::from(fd_handle(fd).unwrap_or(0));
+                    obj.binder = fd_handle(fd).unwrap_or(0);
                     write_at(&mut out.bytes, at + o, &obj);
                 }
             }
@@ -120,7 +122,7 @@ pub unsafe fn pack(
 ///
 /// The buffers the stream points to must be this process's writable
 /// receive buffer, as delivered by the broker.
-pub unsafe fn install_fds(read: &[u8], install: &mut dyn FnMut(u32) -> i32) {
+pub unsafe fn install_fds(read: &[u8], install: &mut dyn FnMut(u64) -> i32) {
     let mut pos = 0usize;
     while let Some(cmd) = read_at::<u32>(read, pos) {
         let size = ioc_size(cmd);
@@ -142,7 +144,7 @@ pub unsafe fn install_fds(read: &[u8], install: &mut dyn FnMut(u32) -> i32) {
                 // SAFETY: inside the delivered data (checked above).
                 let mut obj = unsafe { objp.read_unaligned() };
                 if obj.hdr_type == BINDER_TYPE_FD {
-                    let fd = install(obj.binder as u32);
+                    let fd = install(obj.binder);
                     obj.binder = u64::from(fd as u32);
                     // SAFETY: as above; the buffer is writable here.
                     unsafe { objp.write_unaligned(obj) };

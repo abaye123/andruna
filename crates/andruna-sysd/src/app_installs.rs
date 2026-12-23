@@ -6,27 +6,35 @@
 //! calls. sysd stages the files itself: [`AppInstalls::write`] creates a
 //! file in the session's directory under sysd's root and gives the system
 //! server a handle to write it; the app (or the system server, copying the
-//! intent's `content://` address as the app) writes through it. Nothing
-//! the app names outside that directory is ever read.
+//! intent's `content://` address as the app) writes through it. A
+//! `file://` address of an app below API 24 is copied by
+//! [`AppInstalls::copy`], from the app's own data and shared storage only.
 //!
-//! [`AppInstalls::commit`] then
-//! 1. checks that the app requests `REQUEST_INSTALL_PACKAGES` (an app below
-//!    API 26 need not, as on Android before 8) and that the
+//! [`AppInstalls::commit`] installs what one session holds, or the
+//! children of a multi-package session together:
+//! 1. nobody can write the staged files from here on;
+//! 2. it checks that the app requests `REQUEST_INSTALL_PACKAGES` (an app
+//!    below API 26 need not, as on Android before 8) and that the
 //!    user allows it to install apps (the special app access of ADR 0203,
 //!    asked in sysd's dialog when not yet allowed);
-//! 2. verifies the staged APKs with andruna-pkg as a manager install does,
-//!    and refuses at once what the install would refuse anyway: a
+//! 3. verifies the staged APKs with andruna-pkg as a manager install does,
+//!    with those of the installed version a partial session adds to, and
+//!    refuses at once what the install would refuse anyway: a
 //!    downgrade, or an update signed by another key;
-//! 3. asks the user in the manager's window (dialog type 8), in front of
-//!    the app;
-//! 4. stops the app being replaced when it runs, as Android does, and
-//!    installs with the store; the requesting app becomes the installer of
-//!    record.
+//! 4. asks the user in the manager's window (dialog type 8, or 16 which
+//!    names every app of several), in front of the app;
+//! 5. stops the apps being replaced when they run, as Android does, and
+//!    installs with the store, all of them or none; the requesting app
+//!    becomes the installer of record.
 //!
 //! Every outcome is one of Android's legacy codes (`INSTALL_SUCCEEDED`,
 //! `INSTALL_FAILED_*`), which the system server turns into the status the
-//! app receives. The staged files are deleted after a commit, an abandon,
-//! and when sysd starts.
+//! app receives. The staged files are deleted after a commit and an
+//! abandon. Those of other sessions stay when sysd or the system server
+//! ends; the next system server says which sessions it kept
+//! ([`AppInstalls::sync`]), and the rest goes. A session whose install had
+//! begun is not kept: its files are marked before the first change, so
+//! that it installs at most once.
 //!
 //! [`AppInstalls::uninstall`] asks the user (dialog type 9) and then
 //! uninstalls as the manager does.
@@ -37,18 +45,23 @@
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use andruna_ipc::broker::{Caller, ErrorCode as BrokerError, Reply};
+use andruna_ipc::broker::{Caller, ErrorCode as BrokerError, InstallPart, KeptInstall, Reply};
 use andruna_ipc::{
-    DialogBody, ErrorCode, InstallDialog, InstallFailedDialog, Response, UninstallDialog, choice,
+    DialogBody, ErrorCode, InstallDialog, InstallFailedDialog, InstallSetDialog, Response,
+    UninstallDialog, choice,
 };
 use andruna_pkg::permissions::REQUEST_INSTALL_PACKAGES;
-use andruna_pkg::store::Store;
+use andruna_pkg::store::{self, Store};
 
 use crate::dialogs::{Dialogs, RequestError};
+use crate::documents::DocError;
+use crate::documents::shared::Place;
 use crate::{info, warn};
 
 /// Android's legacy install codes (`PackageManager.INSTALL_*`).
@@ -81,6 +94,16 @@ pub const MAX_FILES: usize = 64;
 pub const MAX_BYTES: u64 = 4 << 30;
 /// Most open sessions of one app.
 pub const MAX_SESSIONS: usize = 8;
+/// The file an intent's APK is staged as.
+const INTENT_FILE: &str = "base.apk";
+/// Apps from this API level on may not give `file://` addresses
+/// (`FileUriExposedException`).
+const NO_FILE_URIS_SDK: u32 = 24;
+/// In the directory of a session whose install has begun. No name an app
+/// can give.
+const BEGUN: &str = ".installing";
+/// How long a commit waits for the staged files' last writer to close.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 /// How long the user has to answer.
 pub const DIALOG_TIMEOUT: Duration = crate::permissions::DIALOG_TIMEOUT;
 
@@ -98,6 +121,9 @@ pub trait Host: Send + Sync {
     fn installed(&self, package: &str);
     /// Uninstalls `package` as the manager does.
     fn uninstall(&self, package: &str) -> Response;
+    /// Opens the file at the guest path `path` for reading when it is in
+    /// `package`'s own data or shared storage ([`open_own`]).
+    fn open_file(&self, package: &str, path: &str) -> Result<(File, u64), DocError>;
 }
 
 /// The installs of one sysd.
@@ -108,6 +134,23 @@ pub struct AppInstalls {
     host: Box<dyn Host>,
     /// Sessions being committed, by package and session.
     committing: Mutex<HashSet<(String, u32)>>,
+    /// [`MAX_BYTES`]; less in tests.
+    max_bytes: u64,
+}
+
+/// The sessions of one commit, until it ends.
+struct Committing<'a> {
+    installs: &'a AppInstalls,
+    keys: Vec<(String, u32)>,
+}
+
+impl Drop for Committing<'_> {
+    fn drop(&mut self) {
+        let mut c = self.installs.committing();
+        for k in &self.keys {
+            c.remove(k);
+        }
+    }
 }
 
 /// The legacy code for a pipe error of the store.
@@ -149,45 +192,167 @@ fn result(status: i32, package: &str, message: impl Into<String>) -> Reply {
         status,
         package: package.to_string(),
         message: message.into(),
+        installed: Vec::new(),
     }
 }
 
+/// The file `rel` in the folder `dir` of the app's directory `data`.
+fn below(data: &Path, dir: &str, rel: &str) -> Result<(File, u64), DocError> {
+    // `..` must not lead out of `dir` either.
+    if rel.split(['/', '\\']).any(|c| c == "..") {
+        return Err(DocError::Denied);
+    }
+    Place::new(data.into(), &format!("{dir}{rel}")).open("r")
+}
+
+/// An app's own file at the guest path `path`, for reading: below `data`,
+/// the app's data directory as Windows has it, or where `shared` says that
+/// a path in its shared storage is. Any other path is refused, and so is a
+/// link that leads out, also one in the place of a folder above the storage
+/// or the private files: the app can change everything in `data`.
+pub fn open_own(
+    data: &Path,
+    package: &str,
+    path: &str,
+    shared: &dyn Fn(&str) -> Result<Place, DocError>,
+) -> Result<(File, u64), DocError> {
+    const SHARED: [&str; 4] = [
+        "/sdcard/",
+        "/storage/emulated/0/",
+        "/storage/self/primary/",
+        "/mnt/sdcard/",
+    ];
+    if let Some(rel) = SHARED.iter().find_map(|p| path.strip_prefix(p)) {
+        return match shared(rel).and_then(|p| p.open("r")) {
+            // Where apps wrote by the fixed path.
+            Err(DocError::NotFound) => below(data, "storage/emulated/0/", rel),
+            r => r,
+        };
+    }
+    for (guest, dir) in [
+        ("/data/data/", "user"),
+        ("/data/user/0/", "user"),
+        ("/data/user_de/0/", "user_de"),
+    ] {
+        let rel = path
+            .strip_prefix(guest)
+            .and_then(|r| r.strip_prefix(package))
+            .and_then(|r| r.strip_prefix('/'));
+        if let Some(rel) = rel {
+            return below(data, &format!("data/{dir}/0/{package}/"), rel);
+        }
+    }
+    Err(DocError::Denied)
+}
+
+fn refuse(code: BrokerError, message: impl Into<String>) -> Reply {
+    Reply::error(code, message)
+}
+
 impl AppInstalls {
-    /// Installs staged under `dir` (deleted now: a session does not
-    /// outlive sysd).
+    /// Installs staged under `dir`. What earlier runs left there stays for
+    /// [`AppInstalls::sync`], except the sessions whose install had begun
+    /// and those of apps that are gone.
     pub fn new(
         dir: PathBuf,
         store: Arc<Store>,
         dialogs: Arc<Dialogs>,
         host: Box<dyn Host>,
     ) -> Self {
-        let _ = std::fs::remove_dir_all(&dir);
-        Self {
+        let me = Self {
             dir,
             store,
             dialogs,
             host,
             committing: Mutex::new(HashSet::new()),
+            max_bytes: MAX_BYTES,
+        };
+        me.sweep(&|package, session| {
+            me.store.get(package).is_some()
+                && !me.session_dir(package, session).join(BEGUN).exists()
+        });
+        me
+    }
+
+    fn committing(&self) -> std::sync::MutexGuard<'_, HashSet<(String, u32)>> {
+        self.committing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_committing(&self, package: &str, session: u32) -> bool {
+        self.committing().contains(&(package.to_string(), session))
+    }
+
+    /// Deletes the staged files of every session `keep` does not name.
+    fn sweep(&self, keep: &dyn Fn(&str, u32) -> bool) {
+        for app in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let package = app.file_name().to_string_lossy().into_owned();
+            for s in std::fs::read_dir(app.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let name = s.file_name().to_string_lossy().into_owned();
+                let id = u32::from_str_radix(&name, 16).ok();
+                if id.is_some_and(|id| format!("{id:08x}") == name && keep(&package, id)) {
+                    continue;
+                }
+                info!("install_session_dropped", package = package, session = name);
+                if let Err(e) = std::fs::remove_dir_all(s.path()) {
+                    warn!(
+                        "install_session_not_deleted",
+                        package = package,
+                        session = name,
+                        error = e
+                    );
+                }
+            }
+            // Only an empty one goes.
+            let _ = std::fs::remove_dir(app.path());
         }
+    }
+
+    /// `InstallSync`: the system server started and has kept these sessions.
+    pub fn sync(&self, kept: &[KeptInstall]) -> Reply {
+        let live: Vec<&KeptInstall> = kept
+            .iter()
+            .filter(|k| {
+                let app = &k.owner.package;
+                self.store.get(app).is_some_and(|r| r.uid == k.owner.uid)
+                    && (!k.files
+                        || self.is_committing(app, k.session)
+                        || !staged(&self.session_dir(app, k.session)).is_empty())
+            })
+            .collect();
+        self.sweep(&|package, session| {
+            self.is_committing(package, session)
+                || live
+                    .iter()
+                    .any(|k| k.owner.package == package && k.session == session)
+        });
+        info!(
+            "install_sessions_kept",
+            told = kept.len(),
+            kept = live.len()
+        );
+        Reply::InstallSessions(live.iter().map(|k| k.session).collect())
     }
 
     fn session_dir(&self, package: &str, session: u32) -> PathBuf {
         self.dir.join(package).join(format!("{session:08x}"))
     }
 
-    /// `InstallWrite`: the file `name` of the caller's `session`, created
-    /// or emptied, open for writing.
-    pub fn write(&self, caller: &Caller, session: u32, name: &str) -> Result<(File, u64), Reply> {
-        if !valid_name(name) {
-            return Err(Reply::error(
-                BrokerError::Invalid,
-                format!("`{name}` is not a file name for a session"),
-            ));
-        }
+    /// The directory of the caller's `session`, made when it is new.
+    fn staging(&self, caller: &Caller, session: u32) -> Result<PathBuf, Reply> {
         if self.store.get(&caller.package).is_none() {
-            return Err(Reply::error(
+            return Err(refuse(
                 BrokerError::Denied,
                 format!("{} is not installed", caller.package),
+            ));
+        }
+        if self.is_committing(&caller.package, session) {
+            return Err(refuse(
+                BrokerError::Denied,
+                "the session is being installed",
             ));
         }
         let dir = self.session_dir(&caller.package, session);
@@ -196,87 +361,222 @@ impl AppInstalls {
                 .map(|d| d.count())
                 .unwrap_or(0);
             if sessions >= MAX_SESSIONS {
-                return Err(Reply::error(
+                return Err(refuse(
                     BrokerError::Io,
                     format!("{} has too many open install sessions", caller.package),
                 ));
             }
         }
         std::fs::create_dir_all(&dir)
-            .map_err(|e| Reply::error(BrokerError::Io, format!("cannot stage: {e}")))?;
+            .map_err(|e| refuse(BrokerError::Io, format!("cannot stage: {e}")))?;
+        Ok(dir)
+    }
+
+    /// Room for a file that grows from `now` to `end` bytes in a session
+    /// whose other files have `others`.
+    fn room(&self, others: u64, now: u64, end: u64) -> Result<(), String> {
+        if others.saturating_add(end) > self.max_bytes {
+            return Err(format!(
+                "an install session holds at most {} bytes",
+                self.max_bytes
+            ));
+        }
+        let more = end.saturating_sub(now);
+        match crate::sys::disk_free(&self.dir) {
+            Ok(free) if more > free => Err(format!("{more} bytes needed, {free} are free")),
+            _ => Ok(()),
+        }
+    }
+
+    /// `InstallWrite`: the file `name` of the caller's `session`, created
+    /// when it is not there, open for writing from `offset`; `length` bytes
+    /// will come, 0 when that is not known.
+    pub fn write(
+        &self,
+        caller: &Caller,
+        session: u32,
+        name: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<(File, u64), Reply> {
+        if !valid_name(name) {
+            return Err(refuse(
+                BrokerError::Invalid,
+                format!("`{name}` is not a file name for a session"),
+            ));
+        }
+        let dir = self.staging(caller, session)?;
         let path = dir.join(file_name(name));
-        if !path.exists() && staged(&dir).len() >= MAX_FILES {
-            return Err(Reply::error(
+        let files = staged(&dir);
+        if !files.contains(&path) && files.len() >= MAX_FILES {
+            return Err(refuse(
                 BrokerError::Io,
                 "too many files in one install session",
             ));
         }
-        let f = OpenOptions::new()
+        let now = size(&path);
+        let others = files.iter().filter(|f| **f != path).map(|f| size(f)).sum();
+        let end = offset
+            .checked_add(length)
+            .ok_or_else(|| refuse(BrokerError::Invalid, "an offset past any file"))?;
+        if offset > 0 && length > 0 && end < now {
+            // The handle appends (below); the rest would be lost.
+            return Err(refuse(
+                BrokerError::Unsupported,
+                "writing in the middle of a staged file",
+            ));
+        }
+        let end = if offset > 0 { end } else { end.max(now) };
+        self.room(others, now, end)
+            .map_err(|e| refuse(BrokerError::Io, e))?;
+        let io = |e: std::io::Error| refuse(BrokerError::Io, format!("cannot stage {name}: {e}"));
+        let mut f = OpenOptions::new()
             .write(true)
             .create(true)
-            .truncate(true)
+            .truncate(false)
             .open(&path)
-            .map_err(|e| Reply::error(BrokerError::Io, format!("cannot stage {name}: {e}")))?;
+            .map_err(io)?;
+        if offset > 0 {
+            // The place to write at does not go with a file handle to
+            // another process. One that can only append needs none.
+            if now != offset {
+                f.set_len(offset).map_err(io)?;
+            }
+            f = OpenOptions::new().append(true).open(&path).map_err(io)?;
+        }
         info!(
             "install_file_staged",
             package = caller.package,
             session = format!("{session:08x}"),
-            name = name
+            name = name,
+            offset = offset
         );
-        Ok((f, 0))
+        Ok((f, if offset > 0 { offset } else { now }))
+    }
+
+    /// `InstallCopy`: the APK at the guest path `path`, a file of the
+    /// caller's own, as the caller's `session`.
+    pub fn copy(&self, caller: &Caller, session: u32, path: &str) -> Reply {
+        let Some(app) = self.store.get(&caller.package) else {
+            return refuse(
+                BrokerError::Denied,
+                format!("{} is not installed", caller.package),
+            );
+        };
+        if app.target_sdk >= NO_FILE_URIS_SDK {
+            return refuse(
+                BrokerError::Denied,
+                format!(
+                    "an app for API {} gives no file:// addresses",
+                    app.target_sdk
+                ),
+            );
+        }
+        let (from, len) = match self.host.open_file(&caller.package, path) {
+            Ok(f) => f,
+            Err(e) => {
+                let code = match &e {
+                    DocError::Denied | DocError::Invalid(_) => BrokerError::Denied,
+                    DocError::NotFound => BrokerError::NotFound,
+                    _ => BrokerError::Io,
+                };
+                return refuse(code, format!("cannot open {path}: {e}"));
+            }
+        };
+        let dir = match self.staging(caller, session) {
+            Ok(d) => d,
+            Err(r) => return r,
+        };
+        let to = dir.join(INTENT_FILE);
+        let copied = self.room(0, 0, len).and_then(|()| {
+            let mut out = File::create(&to).map_err(|e| e.to_string())?;
+            // The app can write on meanwhile: one byte more is too many.
+            let n = std::io::copy(&mut from.take(self.max_bytes + 1), &mut out)
+                .map_err(|e| e.to_string())?;
+            self.room(0, n, n)
+        });
+        match copied {
+            Ok(()) => Reply::Done,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                refuse(BrokerError::Io, format!("cannot copy {path}: {e}"))
+            }
+        }
     }
 
     /// `InstallAbandon`: deletes what the caller staged in `session`.
     pub fn abandon(&self, caller: &Caller, session: u32) -> Reply {
-        if self
-            .committing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&(caller.package.clone(), session))
-        {
+        if self.is_committing(&caller.package, session) {
             // Its install reads the files; the commit deletes them after.
             return Reply::Done;
         }
-        let dir = self.session_dir(&caller.package, session);
-        if dir.exists() {
-            let _ = std::fs::remove_dir_all(&dir);
+        if self.delete(caller, session) {
             info!(
                 "install_session_abandoned",
                 package = caller.package,
                 session = format!("{session:08x}")
             );
         }
-        let _ = std::fs::remove_dir(self.dir.join(&caller.package));
         Reply::Done
     }
 
-    /// `InstallCommit` (see the module documentation).
-    pub fn commit(&self, caller: &Caller, session: u32, intent: bool) -> Reply {
-        let key = (caller.package.clone(), session);
-        if !self
-            .committing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone())
-        {
-            return result(
-                status::INTERNAL_ERROR,
-                "",
-                "the session is being committed already",
+    /// Deletes the caller's `session`; whether there was one.
+    fn delete(&self, caller: &Caller, session: u32) -> bool {
+        let dir = self.session_dir(&caller.package, session);
+        let there = dir.exists();
+        if there && let Err(e) = std::fs::remove_dir_all(&dir) {
+            warn!(
+                "install_session_not_deleted",
+                package = caller.package,
+                session = format!("{session:08x}"),
+                error = e
             );
         }
-        let dir = self.session_dir(&caller.package, session);
-        let r = self.commit_staged(caller, &dir, intent);
-        let _ = std::fs::remove_dir_all(&dir);
+        // Only an empty one goes.
         let _ = std::fs::remove_dir(self.dir.join(&caller.package));
-        self.committing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
+        there
+    }
+
+    /// `InstallCommit` (see the module documentation).
+    pub fn commit(
+        &self,
+        caller: &Caller,
+        session: u32,
+        intent: bool,
+        parts: &[InstallPart],
+    ) -> Reply {
+        let mut ids: HashSet<u32> = parts.iter().map(|p| p.session).collect();
+        if ids.len() != parts.len() || parts.len() > MAX_SESSIONS {
+            return result(status::INTERNAL_ERROR, "", "bad sessions in the commit");
+        }
+        ids.insert(session);
+        let keys: Vec<(String, u32)> = ids.iter().map(|id| (caller.package.clone(), *id)).collect();
+        {
+            let mut c = self.committing();
+            if keys.iter().any(|k| c.contains(k)) {
+                return result(
+                    status::INTERNAL_ERROR,
+                    "",
+                    "the session is being committed already",
+                );
+            }
+            c.extend(keys.iter().cloned());
+        }
+        let _committing = Committing {
+            installs: self,
+            keys,
+        };
+        let r = self
+            .commit_staged(caller, intent, parts)
+            .unwrap_or_else(|r| r);
+        for id in ids {
+            self.delete(caller, id);
+        }
         if let Reply::InstallResult {
             status,
             package,
             message,
+            installed,
         } = &r
         {
             info!(
@@ -285,6 +585,7 @@ impl AppInstalls {
                 session = format!("{session:08x}"),
                 intent = intent,
                 package = package,
+                installed = installed.join(","),
                 status = status,
                 message = message
             );
@@ -292,31 +593,162 @@ impl AppInstalls {
         r
     }
 
-    fn commit_staged(&self, caller: &Caller, dir: &Path, intent: bool) -> Reply {
-        let paths = staged(dir);
-        if paths.is_empty() {
-            return result(status::INVALID_APK, "", "no APK was written to the session");
-        }
-        let bytes: u64 = paths
-            .iter()
-            .filter_map(|p| std::fs::metadata(p).ok())
-            .map(|m| m.len())
-            .sum();
-        if bytes > MAX_BYTES {
-            return result(
-                status::INSUFFICIENT_STORAGE,
+    fn commit_staged(
+        &self,
+        caller: &Caller,
+        intent: bool,
+        parts: &[InstallPart],
+    ) -> Result<Reply, Reply> {
+        if parts.is_empty() {
+            return Err(result(
+                status::INVALID_APK,
                 "",
-                format!("the session holds {bytes} bytes, more than {MAX_BYTES}"),
-            );
+                "the session has no child sessions",
+            ));
         }
-        // The requester: an installed app that requests the permission and
-        // that the user allows to install apps.
+        let mut held = Vec::new();
+        let mut wanted = Vec::new();
+        for p in parts {
+            let paths = staged(&self.session_dir(&caller.package, p.session));
+            if paths.is_empty() && p.remove.is_empty() {
+                return Err(result(
+                    status::INVALID_APK,
+                    "",
+                    "no APK was written to the session",
+                ));
+            }
+            // What is checked now is what is installed later.
+            held.extend(hold(&paths).map_err(|e| result(status::INTERNAL_ERROR, "", e))?);
+            let bytes: u64 = paths.iter().map(|p| size(p)).sum();
+            if bytes > self.max_bytes {
+                return Err(result(
+                    status::INSUFFICIENT_STORAGE,
+                    "",
+                    format!(
+                        "the session holds {bytes} bytes, more than {}",
+                        self.max_bytes
+                    ),
+                ));
+            }
+            wanted.push(store::InstallPart {
+                paths,
+                package: Some(p.package.clone()).filter(|p| !p.is_empty()),
+                inherit: p.inherit,
+                remove: p.remove.clone(),
+            });
+        }
+        self.may_install(caller)?;
+        let mut apps: Vec<InstallDialog> = Vec::new();
+        for w in &mut wanted {
+            let d = self.inspect(w)?;
+            if apps.iter().any(|a| a.package == d.package) {
+                return Err(result(
+                    status::INVALID_APK,
+                    "",
+                    format!("{} is in the session twice", d.package),
+                ));
+            }
+            // Files of another app than the one the user is asked about
+            // are never installed.
+            w.package = Some(d.package.clone());
+            apps.push(d);
+        }
+        // The one package an outcome is about.
+        let about = match &apps[..] {
+            [one] => one.package.clone(),
+            _ => String::new(),
+        };
+        let names: Vec<String> = apps.iter().map(|a| a.package.clone()).collect();
+        let body = match <[InstallDialog; 1]>::try_from(apps) {
+            Ok([one]) => DialogBody::Install(one),
+            Err(apps) => DialogBody::InstallSet(InstallSetDialog { apps }),
+        };
+        match self.dialogs.request(&caller.package, body, DIALOG_TIMEOUT) {
+            Ok(o) if o.choice == choice::INSTALL => {}
+            Ok(_) => {
+                return Err(result(
+                    status::ABORTED,
+                    &about,
+                    "the user cancelled the install",
+                ));
+            }
+            Err(e) => {
+                let (code, why) = match e {
+                    RequestError::NoHost => {
+                        (status::INTERNAL_ERROR, "no manager showed the confirmation")
+                    }
+                    RequestError::TimedOut => (status::ABORTED, "the user did not answer"),
+                    RequestError::Stopped => (status::INTERNAL_ERROR, "sysd is stopping"),
+                    RequestError::Withdrawn => (status::ABORTED, "the requesting app ended"),
+                };
+                return Err(result(code, &about, why));
+            }
+        }
+        info!(
+            "app_install_confirmed",
+            requester = caller.package,
+            package = names.join(","),
+            intent = intent
+        );
+        for p in parts {
+            begun(&self.session_dir(&caller.package, p.session)).map_err(|e| {
+                result(
+                    status::INTERNAL_ERROR,
+                    &about,
+                    format!("cannot begin the install: {e}"),
+                )
+            })?;
+        }
+        // Android stops an app it replaces, also the one that asked.
+        for n in &names {
+            if self.store.get(n).is_some() && self.host.running(n) {
+                self.host
+                    .stop(n)
+                    .map_err(|e| result(status::INTERNAL_ERROR, &about, e))?;
+            }
+        }
+        // Asked once no start of the app can come: one that came since the
+        // stop above, while another app was prepared, is stopped again.
+        let running = |p: &str| {
+            if self.host.running(p)
+                && let Err(e) = self.host.stop(p)
+            {
+                warn!("app_install_not_stopped", package = p, error = e);
+            }
+            self.host.running(p)
+        };
+        let done = crate::pkg::install_parts(&self.store, &wanted, &running, &caller.package);
+        drop(held);
+        match done {
+            Ok(all) => {
+                let installed: Vec<String> = all.into_iter().map(|o| o.package).collect();
+                for p in &installed {
+                    self.host.installed(p);
+                }
+                Ok(Reply::InstallResult {
+                    status: status::INSTALL_SUCCEEDED,
+                    package: about,
+                    message: String::new(),
+                    installed,
+                })
+            }
+            Err(why) => Err(match *why {
+                Response::Error { code, message } => result(legacy_status(code), &about, message),
+                other => result(
+                    status::INTERNAL_ERROR,
+                    &about,
+                    format!("unexpected answer {other:?}"),
+                ),
+            }),
+        }
+    }
+
+    /// Whether the caller may install: an installed app that requests the
+    /// permission and that the user allows to install apps.
+    fn may_install(&self, caller: &Caller) -> Result<(), Reply> {
+        let no = |why: String| Err(result(status::ABORTED, "", why));
         let Some(requester) = self.store.get(&caller.package) else {
-            return result(
-                status::ABORTED,
-                "",
-                format!("{} is not installed", caller.package),
-            );
+            return no(format!("{} is not installed", caller.package));
         };
         // An app below API 26 never had to request it: it is asked for the
         // access as Android asked it for "unknown sources" (ADR 0211).
@@ -325,59 +757,55 @@ impl AppInstalls {
             requester.target_sdk,
             REQUEST_INSTALL_PACKAGES,
         ) {
-            return result(
-                status::ABORTED,
-                "",
-                format!(
-                    "{} must request {REQUEST_INSTALL_PACKAGES} to install apps",
-                    caller.package
-                ),
-            );
+            return no(format!(
+                "{} must request {REQUEST_INSTALL_PACKAGES} to install apps",
+                caller.package
+            ));
         }
         if !self.host.allows_installs(&caller.package) {
-            return result(
-                status::ABORTED,
-                "",
-                format!("the user does not allow {} to install apps", caller.package),
-            );
+            return no(format!(
+                "the user does not allow {} to install apps",
+                caller.package
+            ));
         }
-        // What is staged is checked as any install checks it.
+        Ok(())
+    }
+
+    /// Checks one staged app as any install checks it, and what the install
+    /// would refuse after the user's "Install"; what the user is asked.
+    fn inspect(&self, part: &store::InstallPart) -> Result<InstallDialog, Reply> {
         let loc = crate::locales::first();
-        let inspected = match self.store.inspect(&paths, &loc) {
-            Ok(i) => i,
-            Err(e) => {
-                let code = crate::pkg::error_code(e.code);
-                return result(legacy_status(code), "", e.to_string());
-            }
-        };
+        let inspected = self.store.inspect_part(part, &loc).map_err(|e| {
+            let code = crate::pkg::error_code(e.code);
+            result(legacy_status(code), "", e.to_string())
+        })?;
         let m = &inspected.set.base.manifest;
         let package = m.package.clone();
         let installed = self.store.get(&package);
         if let Some(old) = &installed {
-            // What the install would refuse after the user's "Install".
             if m.version_code < old.version_code {
-                return result(
+                return Err(result(
                     status::VERSION_DOWNGRADE,
                     &package,
                     format!(
                         "version {} is older than the installed {}",
                         m.version_code, old.version_code
                     ),
-                );
+                ));
             }
             if !inspected.set.base.signing.can_update(&old.signing) {
-                return result(
+                return Err(result(
                     status::UPDATE_INCOMPATIBLE,
                     &package,
                     format!("{package} is installed with another signing key"),
-                );
+                ));
             }
             if old.system {
-                return result(
+                return Err(result(
                     status::UPDATE_INCOMPATIBLE,
                     &package,
                     format!("{package} is part of Andruna"),
-                );
+                ));
             }
         }
         let permissions: Vec<String> = m.permissions.iter().map(|p| p.name.clone()).collect();
@@ -389,8 +817,8 @@ impl AppInstalls {
                 .collect(),
             None => Vec::new(),
         };
-        let body = DialogBody::Install(InstallDialog {
-            package: package.clone(),
+        Ok(InstallDialog {
+            package,
             label: inspected.label.clone(),
             icon_png: inspected
                 .icon_png
@@ -406,60 +834,7 @@ impl AppInstalls {
             installed_version_code: installed.as_ref().map_or(0, |o| o.version_code),
             permissions,
             new_permissions,
-        });
-        match self.dialogs.request(&caller.package, body, DIALOG_TIMEOUT) {
-            Ok(o) if o.choice == choice::INSTALL => {}
-            Ok(_) => return result(status::ABORTED, &package, "the user cancelled the install"),
-            Err(e) => {
-                let (code, why) = match e {
-                    RequestError::NoHost => {
-                        (status::INTERNAL_ERROR, "no manager showed the confirmation")
-                    }
-                    RequestError::TimedOut => (status::ABORTED, "the user did not answer"),
-                    RequestError::Stopped => (status::INTERNAL_ERROR, "sysd is stopping"),
-                    RequestError::Withdrawn => (status::ABORTED, "the requesting app ended"),
-                };
-                return result(code, &package, why);
-            }
-        }
-        info!(
-            "app_install_confirmed",
-            requester = caller.package,
-            package = package,
-            intent = intent
-        );
-        // Android stops an app it replaces, also the one that asked.
-        if installed.is_some()
-            && self.host.running(&package)
-            && let Err(e) = self.host.stop(&package)
-        {
-            return result(status::INTERNAL_ERROR, &package, e);
-        }
-        let running = |p: &str| self.host.running(p);
-        let resp = crate::pkg::install_observed(
-            &self.store,
-            &paths,
-            &running,
-            &andruna_pkg::progress::NoObserver,
-        );
-        match resp {
-            Response::Installed(o) => {
-                if let Err(e) =
-                    self.store
-                        .set_installer(&o.package, o.version_code, Some(&caller.package))
-                {
-                    warn!("installer_not_recorded", package = o.package, error = e);
-                }
-                self.host.installed(&o.package);
-                result(status::INSTALL_SUCCEEDED, &o.package, "")
-            }
-            Response::Error { code, message } => result(legacy_status(code), &package, message),
-            other => result(
-                status::INTERNAL_ERROR,
-                &package,
-                format!("unexpected answer {other:?}"),
-            ),
-        }
+        })
     }
 
     /// `Uninstall` (see the module documentation).
@@ -582,13 +957,51 @@ fn file_name(name: &str) -> String {
     }
 }
 
+fn size(file: &Path) -> u64 {
+    std::fs::metadata(file).map_or(0, |m| m.len())
+}
+
+/// Marks the session in `dir`: its install begins.
+fn begun(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut f = File::create(dir.join(BEGUN))?;
+    f.write_all(b"1")?;
+    f.sync_all()
+}
+
+/// Opens the staged files so that nobody writes them until these are
+/// closed. A file that is still open for writing is an error, as Android's
+/// "Files still open".
+fn hold(paths: &[PathBuf]) -> Result<Vec<File>, String> {
+    /// `FILE_SHARE_READ | FILE_SHARE_DELETE`.
+    const NO_WRITERS: u32 = 0x1 | 0x4;
+    let end = Instant::now() + CLOSE_WAIT;
+    let mut held = Vec::with_capacity(paths.len());
+    for p in paths {
+        loop {
+            match OpenOptions::new().read(true).share_mode(NO_WRITERS).open(p) {
+                Ok(f) => {
+                    held.push(f);
+                    break;
+                }
+                Err(e) if Instant::now() >= end => {
+                    let name = p.file_name().unwrap_or_default().to_string_lossy();
+                    return Err(format!("Files still open: {name}: {e}"));
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+    Ok(held)
+}
+
 /// The files staged in `dir`, sorted.
 fn staged(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|d| {
             d.flatten()
                 .map(|e| e.path())
-                .filter(|p| p.is_file())
+                .filter(|p| p.is_file() && p.file_name().is_some_and(|n| n != BEGUN))
                 .collect()
         })
         .unwrap_or_default();
@@ -643,46 +1056,13 @@ impl Host for SupervisorHost {
             None => Response::error(ErrorCode::Internal, "sysd is stopping"),
         }
     }
+
+    fn open_file(&self, package: &str, path: &str) -> Result<(File, u64), DocError> {
+        let s = self.supervisor.upgrade().ok_or(DocError::NotFound)?;
+        let data = self.root.join("data").join(package);
+        open_own(&data, package, path, &|rel| s.shared_place(package, rel))
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_are_plain_file_names() {
-        for ok in [
-            "base.apk",
-            "split_config.arm64_v8a.apk",
-            "PackageName-12",
-            "a",
-        ] {
-            assert!(valid_name(ok), "{ok}");
-        }
-        for bad in [
-            "",
-            ".hidden",
-            "../x",
-            "a/b",
-            "a\\b",
-            "c:x",
-            "a b",
-            &"x".repeat(101),
-        ] {
-            assert!(!valid_name(bad), "{bad}");
-        }
-        assert_eq!(file_name("base.apk"), "base.apk");
-        assert_eq!(file_name("Base.APK"), "Base.APK");
-        assert_eq!(file_name("package"), "package.apk");
-    }
-
-    #[test]
-    fn store_errors_are_android_codes() {
-        assert_eq!(legacy_status(ErrorCode::Downgrade), -25);
-        assert_eq!(legacy_status(ErrorCode::SignerMismatch), -7);
-        assert_eq!(legacy_status(ErrorCode::InvalidSignature), -103);
-        assert_eq!(legacy_status(ErrorCode::IncompatibleAbi), -113);
-        assert_eq!(legacy_status(ErrorCode::Cancelled), -115);
-        assert_eq!(legacy_status(ErrorCode::Busy), -110);
-    }
-}
+mod tests;

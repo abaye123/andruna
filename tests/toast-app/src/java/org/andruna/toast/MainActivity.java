@@ -6,13 +6,15 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Toast;
 
 /**
  * Shows a toast with a view of its own, a text toast after it, and a long
  * text toast it cancels (ADR 0200), and reports when each comes and goes.
  * crates/andruna-sysd/tests/toast_app.rs reads the reports and looks for
- * the view's color in the app's window.
+ * the view's color in the app's window. Last, its window has FLAG_SECURE for
+ * a while: sysd takes no picture of it for a problem report (ADR 0261).
  */
 public class MainActivity extends Activity {
     private static final int BACKGROUND = 0xFF202020;
@@ -85,6 +87,12 @@ public class MainActivity extends Activity {
         step("queued");
     }
 
+    private void secureForAWhile() {
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        getWindow().getDecorView().postDelayed(
+                () -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE), 6000);
+    }
+
     private void cancelled() {
         Toast t = Toast.makeText(this, "Cancelled", Toast.LENGTH_LONG);
         long[] shown = new long[1];
@@ -100,6 +108,7 @@ public class MainActivity extends Activity {
                 long ms = (System.nanoTime() - shown[0]) / 1_000_000;
                 step(ms < 2000 ? "cancelled early" : "failed: hidden after " + ms + " ms");
                 step("ready");
+                secureForAWhile();
             }
         });
         t.show();

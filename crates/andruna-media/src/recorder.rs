@@ -50,8 +50,10 @@ use windows::core::{GUID, HRESULT, PCWSTR, Ref, implement};
 
 use crate::errno;
 use crate::format::Encoding;
+use crate::mformat::Format;
+use crate::movie::{Movie, VideoConfig};
 use crate::mtype::new_type;
-use crate::recfile::{AMR_MAGIC, FileBuilder, FileWrite};
+use crate::recfile::{AMR_MAGIC, FileBuilder, FileWrite, Splitter};
 use crate::remote::RemoteStream;
 use crate::stream::{Config, Direction};
 
@@ -340,12 +342,20 @@ impl IStream_Impl for TailStream_Impl {
     }
 }
 
+/// Where encoded sound goes.
+enum Output {
+    /// A file of its own.
+    File(FileBuilder),
+    /// Frame by frame into a video's file ([`Movie`]).
+    Frames(Splitter, Vec<Vec<u8>>),
+}
+
 /// A sink writer encoding PCM, and the file built from its output. Media
 /// Foundation must be started on the thread that makes and uses it.
 pub struct Encoder {
     writer: IMFSinkWriter,
     tail: SharedTail,
-    file: FileBuilder,
+    out: Output,
     index: u32,
     params: Params,
     frames: u64,
@@ -355,6 +365,22 @@ impl Encoder {
     /// Errors: `EOPNOTSUPP` when this Windows has no encoder or sink for
     /// the pair.
     pub fn new(container: Container, codec: Codec, p: Params) -> Result<Encoder, i32> {
+        let file = FileBuilder::new(container, codec, p);
+        Self::with_output(container, codec, p, Output::File(file))
+    }
+
+    /// One whose frames are taken with [`Self::take_frames`].
+    pub fn frames_only(codec: Codec, p: Params) -> Result<Encoder, i32> {
+        let out = Output::Frames(Splitter::new(codec), vec![]);
+        Self::with_output(Container::Mpeg4, codec, p, out)
+    }
+
+    fn with_output(
+        container: Container,
+        codec: Codec,
+        p: Params,
+        output: Output,
+    ) -> Result<Encoder, i32> {
         let fail = |e: windows::core::Error| {
             crate::log(
                 true,
@@ -427,7 +453,7 @@ impl Encoder {
             Ok(Encoder {
                 writer,
                 tail,
-                file: FileBuilder::new(container, codec, p),
+                out: output,
                 index,
                 params: p,
                 frames: 0,
@@ -486,19 +512,38 @@ impl Encoder {
             }
             std::mem::take(&mut t.ready)
         };
-        self.file.push(&b)
+        match &mut self.out {
+            Output::File(f) => f.push(&b),
+            Output::Frames(s, frames) => {
+                frames.extend(s.push(&b)?);
+                Ok(())
+            }
+        }
+    }
+
+    /// The frames encoded since the last call.
+    pub fn take_frames(&mut self) -> Vec<Vec<u8>> {
+        match &mut self.out {
+            Output::File(_) => vec![],
+            Output::Frames(_, frames) => std::mem::take(frames),
+        }
     }
 
     /// The writes the file needs now, in their order.
     pub fn take(&mut self) -> Vec<FileWrite> {
-        self.file.take()
+        match &mut self.out {
+            Output::File(f) => f.take(),
+            Output::Frames(..) => vec![],
+        }
     }
 
     /// Puts all that is encoded into the file, for a pause of unknown
     /// length.
     pub fn flush(&mut self) -> Result<(), i32> {
         self.collect()?;
-        self.file.flush();
+        if let Output::File(f) = &mut self.out {
+            f.flush();
+        }
         Ok(())
     }
 
@@ -514,12 +559,28 @@ impl Encoder {
 
     /// The bytes the file has when it ends now, its index included.
     pub fn file_bytes(&self) -> u64 {
-        self.file.size_if_ended() + self.file.bytes_to_come(self.frames)
+        match &self.out {
+            Output::File(f) => f.size_if_ended() + f.bytes_to_come(self.frames),
+            Output::Frames(..) => 0,
+        }
     }
 
     /// Ends the file; returns its last writes and its length. `ENODATA`
     /// when nothing was encoded (Android's `stop` then fails too).
     pub fn finish(mut self) -> Result<(Vec<FileWrite>, u64), i32> {
+        self.end()?;
+        let Output::File(f) = &mut self.out else {
+            return Err(errno::EINVAL);
+        };
+        f.finish();
+        if f.is_empty() {
+            return Err(errno::ENODATA);
+        }
+        Ok((f.take(), f.len()))
+    }
+
+    /// Encodes what is left. `ENODATA` when there was nothing.
+    fn end(&mut self) -> Result<(), i32> {
         if self.frames == 0 {
             return Err(errno::ENODATA);
         }
@@ -534,11 +595,7 @@ impl Encoder {
             crate::log(true, format_args!("recorder: the encoder left a hole"));
             return Err(errno::EIO);
         }
-        self.file.finish();
-        if self.file.is_empty() {
-            return Err(errno::ENODATA);
-        }
-        Ok((self.file.take(), self.file.len()))
+        Ok(())
     }
 }
 
@@ -575,6 +632,10 @@ pub struct RecorderConfig {
     /// 0 or less: no limit.
     pub max_duration_ms: i64,
     pub max_file_bytes: i64,
+    /// The file has a video track ([`Recorder::video`]).
+    pub video: Option<VideoConfig>,
+    /// A video without sound.
+    pub silent: bool,
 }
 
 enum Cmd {
@@ -592,32 +653,42 @@ struct State {
     closed: bool,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     m: Mutex<State>,
     cv: Condvar,
 }
 
 impl Shared {
+    pub(crate) fn new() -> Shared {
+        Shared {
+            m: Mutex::new(State::default()),
+            cv: Condvar::new(),
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.m.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn write(&self, w: Vec<FileWrite>) {
+    pub(crate) fn write(&self, w: Vec<FileWrite>) {
         self.lock().writes.extend(w);
     }
 
-    fn event(&self, e: i32) {
+    pub(crate) fn event(&self, e: i32) {
         self.lock().events.push_back(e);
         self.cv.notify_all();
     }
 }
 
-/// One MediaRecorder's recording: a thread of its own owns the encoder.
+/// One MediaRecorder's recording: a thread of its own owns the sound's
+/// encoder. Pictures come encoded.
 pub struct Recorder {
     tx: Mutex<Option<Sender<Cmd>>>,
     sh: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
     params: Params,
+    movie: Option<Arc<Movie>>,
+    silent: bool,
 }
 
 impl Recorder {
@@ -627,6 +698,9 @@ impl Recorder {
     pub fn prepare(cfg: &RecorderConfig) -> Result<Recorder, i32> {
         let (container, codec) = choose(cfg.output_format, cfg.audio_encoder)?;
         let p = params(codec, cfg.sample_rate, cfg.channels, cfg.bit_rate);
+        if cfg.silent {
+            return Self::silent(container, p, cfg);
+        }
         let capture = RemoteStream::open(&Config {
             direction: Direction::Input,
             rate: p.rate,
@@ -639,6 +713,27 @@ impl Recorder {
         Self::with_source(Box::new(capture), container, codec, p, cfg)
     }
 
+    /// A video without sound: nothing is captured.
+    fn silent(container: Container, p: Params, cfg: &RecorderConfig) -> Result<Recorder, i32> {
+        let sh = Arc::new(Shared::new());
+        let v = cfg.video.ok_or(errno::EINVAL)?;
+        let limits = (cfg.max_duration_ms, cfg.max_file_bytes);
+        Ok(Recorder {
+            tx: Mutex::new(None),
+            movie: Some(Arc::new(Movie::new(
+                container,
+                v,
+                None,
+                limits,
+                sh.clone(),
+            )?)),
+            sh,
+            thread: Mutex::new(None),
+            params: p,
+            silent: true,
+        })
+    }
+
     /// A recorder on any source (tests use a generated tone).
     pub fn with_source(
         src: Box<dyn Source>,
@@ -647,17 +742,27 @@ impl Recorder {
         p: Params,
         cfg: &RecorderConfig,
     ) -> Result<Recorder, i32> {
-        let sh = Arc::new(Shared {
-            m: Mutex::new(State::default()),
-            cv: Condvar::new(),
-        });
+        let sh = Arc::new(Shared::new());
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let limits = (cfg.max_duration_ms, cfg.max_file_bytes);
-        let sh2 = sh.clone();
+        let movie = match cfg.video {
+            Some(v) => {
+                let sound = Some((codec, p));
+                Some(Arc::new(Movie::new(
+                    container,
+                    v,
+                    sound,
+                    limits,
+                    sh.clone(),
+                )?))
+            }
+            None => None,
+        };
+        let (sh2, movie2) = (sh.clone(), movie.clone());
         let thread = std::thread::Builder::new()
             .name("andruna-recorder".into())
-            .spawn(move || run(src, container, codec, p, limits, rx, sh2, ready_tx))
+            .spawn(move || run(src, container, codec, p, limits, movie2, rx, sh2, ready_tx))
             .map_err(|_| errno::ENOMEM)?;
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Recorder {
@@ -665,6 +770,8 @@ impl Recorder {
                 sh,
                 thread: Mutex::new(Some(thread)),
                 params: p,
+                movie,
+                silent: false,
             }),
             Ok(Err(e)) => {
                 let _ = thread.join();
@@ -691,11 +798,20 @@ impl Recorder {
 
     /// Starts (or resumes) the capture.
     pub fn start(&self) -> i32 {
+        if self.silent {
+            return 0;
+        }
         self.send(Cmd::Start).unwrap_or(errno::EINVAL)
     }
 
     /// Pauses: the time paused is not in the file.
     pub fn pause(&self) -> i32 {
+        if let Some(m) = &self.movie {
+            m.flush();
+        }
+        if self.silent {
+            return 0;
+        }
         self.send(Cmd::Pause).unwrap_or(errno::EINVAL)
     }
 
@@ -703,10 +819,31 @@ impl Recorder {
     /// was recorded). The file is whole once the writes left are done
     /// ([`Self::take`]).
     pub fn stop(&self) -> Result<u64, i32> {
-        let r = self.send(Cmd::Stop).unwrap_or(Err(errno::EINVAL));
+        let mut r = if self.silent {
+            Ok(0)
+        } else {
+            self.send(Cmd::Stop).unwrap_or(Err(errno::EINVAL))
+        };
+        if let Some(m) = &self.movie {
+            // The file ends well also when the sound did not.
+            let whole = m.finish();
+            r = r.and(whole);
+        }
         *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.join();
         r
+    }
+
+    /// The encoder's output format, before its first picture.
+    pub fn video_format(&self, f: Format) -> Result<(), i32> {
+        self.movie.as_ref().ok_or(errno::EINVAL)?.video_format(f)
+    }
+
+    /// An encoded picture; its time counts from the start of the recording
+    /// without the pauses.
+    pub fn video(&self, data: &[u8], time_us: i64, flags: i32) -> Result<(), i32> {
+        let m = self.movie.as_ref().ok_or(errno::EINVAL)?;
+        m.video(data, time_us, flags)
     }
 
     /// The next bytes for the app's file: copies them into `dst` and
@@ -786,6 +923,7 @@ fn run(
     codec: Codec,
     p: Params,
     (max_ms, max_bytes): (i64, i64),
+    movie: Option<Arc<Movie>>,
     rx: Receiver<Cmd>,
     sh: Arc<Shared>,
     ready: Sender<Result<(), i32>>,
@@ -795,7 +933,11 @@ fn run(
         let _ = ready.send(Err(errno::EIO));
         return;
     }
-    let mut enc = match Encoder::new(container, codec, p) {
+    let made = match movie {
+        Some(_) => Encoder::frames_only(codec, p),
+        None => Encoder::new(container, codec, p),
+    };
+    let mut enc = match made {
         Ok(e) => Some(e),
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -832,12 +974,21 @@ fn run(
             Some(Cmd::Pause(r)) => {
                 src.stop();
                 running = false;
-                flush(enc.as_mut(), &sh);
+                flush(enc.as_mut(), &sh, movie.as_deref());
                 let _ = r.send(0);
                 continue;
             }
             Some(Cmd::Stop(r)) => {
                 src.stop();
+                if let Some(m) = &movie {
+                    let ended = enc.as_mut().map_or(Err(errno::EINVAL), |e| {
+                        let ended = e.end();
+                        m.sound(e.take_frames());
+                        ended
+                    });
+                    let _ = r.send(ended.map(|()| 0));
+                    break;
+                }
                 let out = enc.take().map_or(Err(errno::EINVAL), Encoder::finish);
                 let _ = r.send(out.map(|(w, len)| {
                     sh.write(w);
@@ -857,7 +1008,7 @@ fn run(
                 src.stop();
                 running = false;
                 ended = true;
-                flush(Some(e), &sh);
+                flush(Some(e), &sh, movie.as_deref());
                 sh.event(err);
                 continue;
             }
@@ -885,6 +1036,11 @@ fn run(
             sh.event(err);
             continue;
         }
+        if let Some(m) = &movie {
+            // It knows the limits: they are the whole file's.
+            m.sound(e.take_frames());
+            continue;
+        }
         sh.write(e.take());
         let info = if max_ms > 0 && e.duration_ms() >= max_ms as u64 {
             INFO_MAX_DURATION_REACHED
@@ -897,7 +1053,7 @@ fn run(
             src.stop();
             running = false;
             ended = true;
-            flush(Some(e), &sh);
+            flush(Some(e), &sh, None);
             sh.event(info);
         }
     }
@@ -907,10 +1063,16 @@ fn run(
 
 /// Puts what is encoded so far into the file while nothing is recorded.
 /// An error comes back from the next write or the end.
-fn flush(e: Option<&mut Encoder>, sh: &Shared) {
+fn flush(e: Option<&mut Encoder>, sh: &Shared, movie: Option<&Movie>) {
     if let Some(e) = e {
         let _ = e.flush();
-        sh.write(e.take());
+        match movie {
+            Some(m) => {
+                m.sound(e.take_frames());
+                m.flush();
+            }
+            None => sh.write(e.take()),
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The requester's code as an app for API 25 (Android 7.1) that, written
+<!-- The requester's code as an app for API 23 (Android 6) that, written
      before Android 8, does not request REQUEST_INSTALL_PACKAGES (ADR 0211).
      Built from ../requester/java by ../build.py. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"

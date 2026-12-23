@@ -227,21 +227,7 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
 /// Whether `id` may be a relying party id here: a lowercase domain name
 /// with at least two labels (no IP address, port, path or bare host).
 pub fn valid_rp_id(id: &str) -> bool {
-    if id.is_empty() || id.len() > 253 || !id.contains('.') {
-        return false;
-    }
-    let labels: Vec<&str> = id.split('.').collect();
-    let ok = labels.iter().all(|l| {
-        !l.is_empty()
-            && l.len() <= 63
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-            && l.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    });
-    // An all-digit last label is an IPv4 address, not a domain.
-    let last = labels.last().copied().unwrap_or("");
-    ok && !last.bytes().all(|b| b.is_ascii_digit())
+    andruna_pkg::links::is_domain(id)
 }
 
 /// The app's WebAuthn origin, as Android's provider writes it:
@@ -275,10 +261,16 @@ pub fn client_data(create: bool, challenge: &[u8], origin: &str, package: &str) 
 /// Whether the asset links in `json` let `package`, signed by one of
 /// `signers` (lowercase hex SHA-256), use the site's credentials.
 pub fn links_allow(json: &str, package: &str, signers: &[String]) -> bool {
+    statement_names(json, &RELATIONS, package, signers)
+}
+
+/// Whether a statement of the asset links in `json` gives one of
+/// `relations` to `package`, signed by one of `signers`.
+pub fn statement_names(json: &str, relations: &[&str], package: &str, signers: &[String]) -> bool {
     let Ok(Value::Array(statements)) = serde_json::from_str::<Value>(json) else {
         return false;
     };
-    let delegates = |v: &Value| v.as_str().is_some_and(|v| RELATIONS.contains(&v));
+    let delegates = |v: &Value| v.as_str().is_some_and(|v| relations.contains(&v));
     statements.iter().any(|s| {
         let relation_ok = s["relation"]
             .as_array()

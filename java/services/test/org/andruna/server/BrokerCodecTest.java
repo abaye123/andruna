@@ -183,11 +183,35 @@ public final class BrokerCodecTest {
             }
             if (name.equals("call.install_write")) {
                 check(m.kind == BrokerCodec.INSTALL_WRITE && m.request == 0x12345678L
-                        && m.name.equals("base.apk"), name + ": fields");
+                        && m.name.equals("base.apk") && m.offset == 0x1_0000_0002L
+                        && m.length == 0x2_0000_0003L, name + ": fields");
+            }
+            if (name.equals("call.install_copy")) {
+                check(m.kind == BrokerCodec.INSTALL_COPY && m.request == 0x12345678L
+                        && m.path.equals("/sdcard/Download/a.apk"), name + ": fields");
+            }
+            if (name.equals("call.install_sync")) {
+                check(m.kind == BrokerCodec.INSTALL_SYNC && m.caller.uid == 1000
+                        && m.kept.size() == 2 && m.kept.get(0).session == 0x12345678
+                        && m.kept.get(0).owner.uid == 10042 && m.kept.get(0).files
+                        && m.kept.get(1).owner.packageName.equals("org.example.b")
+                        && m.kept.get(1).session == 7 && !m.kept.get(1).files,
+                        name + ": fields");
+            }
+            if (name.equals("reply.install_sessions")) {
+                check(m.kind == BrokerCodec.INSTALL_SESSIONS
+                        && m.sessions.equals(java.util.List.of(0x12345678, 7)),
+                        name + ": fields");
             }
             if (name.equals("call.install_commit")) {
-                check(m.kind == BrokerCodec.INSTALL_COMMIT && m.request == 0x12345678L && m.flag,
-                        name + ": fields");
+                check(m.kind == BrokerCodec.INSTALL_COMMIT && m.request == 0x12345678L && m.flag
+                        && m.parts.size() == 2 && m.parts.get(0).session == 0x12345679
+                        && m.parts.get(0).packageName.equals("org.example.notes")
+                        && m.parts.get(0).inherit && m.parts.get(0).remove.equals(
+                                java.util.List.of("config.de", "extra"))
+                        && m.parts.get(1).session == 0x1234567a
+                        && m.parts.get(1).packageName.isEmpty() && !m.parts.get(1).inherit
+                        && m.parts.get(1).remove.isEmpty(), name + ": fields");
             }
             if (name.equals("call.uninstall")) {
                 check(m.kind == BrokerCodec.UNINSTALL && m.name.equals("org.example.notes"),
@@ -200,7 +224,12 @@ public final class BrokerCodecTest {
             if (name.equals("reply.install_result")) {
                 check(m.kind == BrokerCodec.INSTALL_RESULT && m.status == -25
                         && m.name.equals("org.example.notes")
-                        && m.message.startsWith("INSTALL_FAILED_VERSION_DOWNGRADE"),
+                        && m.message.startsWith("INSTALL_FAILED_VERSION_DOWNGRADE")
+                        && m.installed.isEmpty(), name + ": fields");
+            }
+            if (name.equals("reply.install_result_set")) {
+                check(m.status == 1 && m.name.isEmpty() && m.installed.equals(
+                        java.util.List.of("org.example.notes", "org.example.b")),
                         name + ": fields");
             }
             if (name.equals("reply.print_setup")) {

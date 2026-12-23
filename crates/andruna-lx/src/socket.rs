@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::errno::{Errno, SysResult};
 use crate::fd::{FDS, FileOps, OpenFile};
+use crate::hostsock::{Framed, HostEnd};
 use crate::linux::fcntl::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_EXCL, O_NONBLOCK, O_RDWR, O_WRONLY};
 use crate::linux::poll::*;
 use crate::linux::stat::{S_IFSOCK, StatData};
@@ -79,6 +80,12 @@ pub const SO_SNDBUFFORCE: i32 = 32;
 pub const SO_RCVBUFFORCE: i32 = 33;
 pub const SO_PROTOCOL: i32 = 38;
 pub const SO_DOMAIN: i32 = 39;
+pub const SO_BINDTOIFINDEX: i32 = 62;
+/// Andruna's own ("ANDR"): the adapter's index for every inet socket of the
+/// process that is not bound itself, 0 for none. Linux has no such option;
+/// Android does this with a mark netd puts on each socket. Set by
+/// `aosp/guest/connectivity_jni_no_netd.cpp`.
+pub const SO_PROCESS_BINDTOIFINDEX: i32 = 0x414e_4452;
 
 pub const SHUT_RD: i32 = 0;
 pub const SHUT_WR: i32 = 1;
@@ -168,6 +175,8 @@ struct Queue {
     /// The reader is gone: writes fail with `EPIPE` (or `ECONNREFUSED`
     /// for datagrams).
     closed: bool,
+    /// Who brings messages here from another process.
+    feeders: Vec<Weak<Framed>>,
 }
 
 type QueueRef = Arc<Mutex<Queue>>;
@@ -179,6 +188,7 @@ fn new_queue() -> QueueRef {
         cap: DEFAULT_BUF,
         eof: false,
         closed: false,
+        feeders: Vec::new(),
     }))
 }
 
@@ -341,6 +351,8 @@ fn lookup(n: &Name) -> Option<Arc<Inner>> {
 #[derive(Debug)]
 pub struct Socket {
     inner: Arc<Inner>,
+    /// Set on an end that came from another process.
+    host: Option<HostEnd>,
 }
 
 /// The ancillary data of `sendmsg`.
@@ -376,13 +388,118 @@ pub fn own_cred() -> (i32, u32, u32) {
 }
 
 impl Socket {
+    fn of(inner: Arc<Inner>) -> Socket {
+        Socket { inner, host: None }
+    }
+
     pub fn ty(&self) -> i32 {
         self.inner.ty
     }
 
+    /// The same socket for one more owner (its peer sees it closed when
+    /// all have given it up).
+    pub(crate) fn another(&self) -> Socket {
+        Socket {
+            inner: self.used().clone(),
+            host: None,
+        }
+    }
+
+    /// The socket's inner state, for a use of it: an end that came from
+    /// another process is connected to that one from here on.
+    fn used(&self) -> &Arc<Inner> {
+        if let Some(h) = &self.host {
+            h.start();
+        }
+        &self.inner
+    }
+
+    /// What this end is while nothing has used it: an end of a pipe to
+    /// another process.
+    pub(crate) fn host(&self) -> Option<&HostEnd> {
+        self.host.as_ref()
+    }
+
+    /// A guest's end whose other one, the socket `bridge` makes of it, is
+    /// connected to another process at the first use.
+    pub(crate) fn with_host(mut self, host: HostEnd) -> Socket {
+        self.host = Some(host);
+        self
+    }
+
+    /// The first message that waits, without waiting for one.
+    pub(crate) fn take_message(&self) -> Option<Vec<u8>> {
+        let m = {
+            let mut q = lock(&self.inner.rx);
+            let m = q.msgs.pop_front()?;
+            q.bytes -= m.data.len();
+            m
+        };
+        waitq::notify();
+        Some(m.data)
+    }
+
+    /// Messages that [`Self::take_message`] took and nobody got, back in
+    /// their place.
+    pub(crate) fn put_back(&self, msgs: Vec<Vec<u8>>) {
+        {
+            let mut q = lock(&self.inner.rx);
+            for data in msgs.into_iter().rev() {
+                q.bytes += data.len();
+                q.msgs.push_front(Msg {
+                    data,
+                    ..Msg::default()
+                });
+            }
+        }
+        waitq::notify();
+    }
+
+    /// Whether a message waits; `None` at the end (the peer closed).
+    pub(crate) fn waiting(&self) -> Option<bool> {
+        let q = lock(&self.inner.rx);
+        match (q.msgs.is_empty(), q.eof) {
+            (false, _) => Some(true),
+            (true, false) => Some(false),
+            (true, true) => None,
+        }
+    }
+
+    /// How many messages wait.
+    pub(crate) fn count_waiting(&self) -> usize {
+        lock(&self.inner.rx).msgs.len()
+    }
+
+    /// Whether the peer is gone, not only done with sending.
+    pub(crate) fn peer_closed(&self) -> bool {
+        let st = lock(&self.inner.state);
+        st.peer.as_ref().is_none_or(|p| lock(&p.rx).closed)
+    }
+
+    /// Whether another process may still bring messages here.
+    #[cfg(test)]
+    pub(crate) fn fed(&self) -> bool {
+        let q = lock(&self.inner.rx);
+        q.feeders.iter().any(|f| f.strong_count() > 0)
+    }
+
+    /// Names `f` as who brings the messages that this socket's peer gets.
+    pub(crate) fn feeds(&self, f: Weak<Framed>) {
+        if let Some(p) = &lock(&self.inner.state).peer {
+            let mut q = lock(&p.rx);
+            q.feeders.retain(|f| f.strong_count() > 0);
+            q.feeders.push(f);
+        }
+    }
+
+    /// Whether the socket was connected to a peer.
+    pub(crate) fn has_peer(&self) -> bool {
+        lock(&self.used().state).peer.is_some()
+    }
+
     /// `bind`.
     pub fn bind(&self, addr: Addr) -> SysResult<()> {
-        let mut st = lock(&self.inner.state);
+        let mut st = lock(&self.used().state);
         if st.name.is_some() {
             return Err(Errno::EINVAL);
         }
@@ -421,7 +538,7 @@ impl Socket {
                 n
             }
         };
-        m.insert(name.clone(), Arc::downgrade(&self.inner));
+        m.insert(name.clone(), Arc::downgrade(self.used()));
         st.name = Some(name);
         Ok(())
     }
@@ -431,7 +548,7 @@ impl Socket {
         if self.inner.ty == SOCK_DGRAM {
             return Err(Errno::EOPNOTSUPP);
         }
-        let mut st = lock(&self.inner.state);
+        let mut st = lock(&self.used().state);
         if st.name.is_none() || st.peer.is_some() {
             return Err(Errno::EINVAL);
         }
@@ -455,7 +572,7 @@ impl Socket {
             if target.is_none()
                 && let Some(sink) = sink_at(&name)
             {
-                lock(&self.inner.state).peer = Some(Peer {
+                lock(&self.used().state).peer = Some(Peer {
                     rx: new_queue(),
                     name: Some(name),
                     sink: Some(sink),
@@ -466,7 +583,7 @@ impl Socket {
             if t.ty != SOCK_DGRAM {
                 return Err(Errno::EPROTOTYPE);
             }
-            let mut st = lock(&self.inner.state);
+            let mut st = lock(&self.used().state);
             st.peer = Some(Peer {
                 rx: t.rx.clone(),
                 name: Some(name),
@@ -475,7 +592,7 @@ impl Socket {
             return Ok(());
         }
         {
-            let st = lock(&self.inner.state);
+            let st = lock(&self.used().state);
             if st.peer.is_some() {
                 return Err(Errno::EISCONN);
             }
@@ -499,7 +616,7 @@ impl Socket {
             return Err(Errno::EPROTOTYPE);
         }
         let server = Inner::new(self.inner.ty);
-        let timeout = lock(&self.inner.opts).sndtimeo;
+        let timeout = lock(&self.used().opts).sndtimeo;
         waitq::wait_until(waitq::deadline_in(timeout), || {
             let mut ls = lock(&listener.state);
             let Some((q, max)) = ls.backlog.as_mut() else {
@@ -521,17 +638,17 @@ impl Socket {
                 e
             }
         })?;
-        let my_name = lock(&self.inner.state).name.clone();
+        let my_name = lock(&self.used().state).name.clone();
         {
             let mut ss = lock(&server.state);
             ss.name = Some(name.clone());
             ss.peer = Some(Peer {
-                rx: self.inner.rx.clone(),
+                rx: self.used().rx.clone(),
                 name: my_name,
                 sink: None,
             });
         }
-        lock(&self.inner.state).peer = Some(Peer {
+        lock(&self.used().state).peer = Some(Peer {
             rx: server.rx.clone(),
             name: Some(name),
             sink: None,
@@ -543,23 +660,23 @@ impl Socket {
     /// Connects to a host [`Service`]: its end runs on a new thread.
     fn connect_service(&self, name: Name, svc: Service) -> SysResult<()> {
         let server = Inner::new(self.inner.ty);
-        let my_name = lock(&self.inner.state).name.clone();
+        let my_name = lock(&self.used().state).name.clone();
         {
             let mut ss = lock(&server.state);
             ss.name = Some(name.clone());
             ss.peer = Some(Peer {
-                rx: self.inner.rx.clone(),
+                rx: self.used().rx.clone(),
                 name: my_name,
                 sink: None,
             });
         }
         let srx = server.rx.clone();
-        let end = Socket { inner: server };
+        let end = Socket::of(server);
         std::thread::Builder::new()
             .name("lx-service".into())
             .spawn(move || svc(end))
             .map_err(|_| Errno::EAGAIN)?;
-        lock(&self.inner.state).peer = Some(Peer {
+        lock(&self.used().state).peer = Some(Peer {
             rx: srx,
             name: Some(name),
             sink: None,
@@ -573,9 +690,9 @@ impl Socket {
         if self.inner.ty == SOCK_DGRAM {
             return Err(Errno::EOPNOTSUPP);
         }
-        let timeout = lock(&self.inner.opts).rcvtimeo;
+        let timeout = lock(&self.used().opts).rcvtimeo;
         let s = waitq::wait_until(waitq::deadline_in(timeout), || {
-            let mut st = lock(&self.inner.state);
+            let mut st = lock(&self.used().state);
             let Some((q, _)) = st.backlog.as_mut() else {
                 return Err(Errno::EINVAL);
             };
@@ -595,16 +712,16 @@ impl Socket {
             }
         })?;
         let peer_name = lock(&s.state).peer.as_ref().and_then(|p| p.name.clone());
-        Ok((Socket { inner: s }, peer_name))
+        Ok((Socket::of(s), peer_name))
     }
 
     pub fn name(&self) -> Option<Name> {
-        lock(&self.inner.state).name.clone()
+        lock(&self.used().state).name.clone()
     }
 
     /// `getpeername`.
     pub fn peer_name(&self) -> SysResult<Option<Name>> {
-        let st = lock(&self.inner.state);
+        let st = lock(&self.used().state);
         let p = st.peer.as_ref().ok_or(Errno::ENOTCONN)?;
         if self.inner.ty != SOCK_DGRAM && lock(&p.rx).closed {
             return Err(Errno::ENOTCONN);
@@ -641,7 +758,7 @@ impl Socket {
         }
         let ty = self.inner.ty;
         let (rx, from) = {
-            let st = lock(&self.inner.state);
+            let st = lock(&self.used().state);
             if st.shut_wr {
                 return Err(Errno::EPIPE);
             }
@@ -678,7 +795,7 @@ impl Socket {
         if ty != SOCK_STREAM && data.len() > cap {
             return Err(Errno::EMSGSIZE);
         }
-        let timeout = lock(&self.inner.opts).sndtimeo;
+        let timeout = lock(&self.used().opts).sndtimeo;
         let deadline = waitq::deadline_in(timeout);
         let mut fds = Some(anc.fds);
         let mut done = 0usize;
@@ -737,26 +854,44 @@ impl Socket {
 
     /// `recvmsg` of up to `max` bytes.
     pub fn recv(&self, file: &OpenFile, max: usize, flags: i32) -> SysResult<Received> {
+        let r = self.recv_here(file, max, flags);
+        if r.as_ref().err() != Some(&Errno::EAGAIN) || !nonblock(file, flags) {
+            return r;
+        }
+        // Nothing has come, but the other process may have sent something
+        // before what brought the caller here (the end of a pipe's data).
+        let feeders = lock(&self.inner.rx).feeders.clone();
+        if feeders.is_empty() {
+            return r;
+        }
+        // One that has ended brought its last messages just now.
+        for f in feeders.iter().filter_map(Weak::upgrade) {
+            f.settle();
+        }
+        self.recv_here(file, max, flags)
+    }
+
+    fn recv_here(&self, file: &OpenFile, max: usize, flags: i32) -> SysResult<Received> {
         if flags & MSG_OOB != 0 {
             return Err(Errno::EOPNOTSUPP);
         }
         let ty = self.inner.ty;
         {
-            let st = lock(&self.inner.state);
+            let st = lock(&self.used().state);
             if st.backlog.is_some() {
                 return Err(Errno::EINVAL);
             }
-            if ty != SOCK_DGRAM && st.peer.is_none() && lock(&self.inner.rx).msgs.is_empty() {
+            if ty != SOCK_DGRAM && st.peer.is_none() && lock(&self.used().rx).msgs.is_empty() {
                 return Err(Errno::ENOTCONN);
             }
         }
         let peek = flags & MSG_PEEK != 0;
-        let timeout = lock(&self.inner.opts).rcvtimeo;
-        let passcred = lock(&self.inner.opts).passcred;
+        let timeout = lock(&self.used().opts).rcvtimeo;
+        let passcred = lock(&self.used().opts).passcred;
         let mut out = Received::default();
         let r = waitq::wait_until(waitq::deadline_in(timeout), || {
-            let shut_rd = lock(&self.inner.state).shut_rd;
-            let mut q = lock(&self.inner.rx);
+            let shut_rd = lock(&self.used().state).shut_rd;
+            let mut q = lock(&self.used().rx);
             if q.msgs.is_empty() {
                 if q.eof
                     || shut_rd
@@ -856,7 +991,7 @@ impl Socket {
         if !(SHUT_RD..=SHUT_RDWR).contains(&how) {
             return Err(Errno::EINVAL);
         }
-        let mut st = lock(&self.inner.state);
+        let mut st = lock(&self.used().state);
         if st.peer.is_none() && self.inner.ty != SOCK_DGRAM {
             return Err(Errno::ENOTCONN);
         }
@@ -882,7 +1017,7 @@ impl Socket {
             return Err(Errno::EOPNOTSUPP);
         }
         let int = |v: i32| Ok(v.to_ne_bytes().to_vec());
-        let o = lock(&self.inner.opts);
+        let o = lock(&self.used().opts);
         let tv = |t: Option<i128>| {
             let us = t.unwrap_or(0) / 1000;
             let mut v = ((us / 1_000_000) as i64).to_ne_bytes().to_vec();
@@ -894,7 +1029,7 @@ impl Socket {
             SO_DOMAIN => int(AF_UNIX),
             SO_PROTOCOL => int(0),
             SO_ERROR => int(0),
-            SO_ACCEPTCONN => int(i32::from(lock(&self.inner.state).backlog.is_some())),
+            SO_ACCEPTCONN => int(i32::from(lock(&self.used().state).backlog.is_some())),
             SO_SNDBUF => int(o.sndbuf),
             SO_RCVBUF => int(o.rcvbuf),
             SO_PASSCRED => int(i32::from(o.passcred)),
@@ -909,7 +1044,7 @@ impl Socket {
             SO_RCVTIMEO => tv(o.rcvtimeo),
             SO_SNDTIMEO => tv(o.sndtimeo),
             SO_PEERCRED => {
-                let connected = lock(&self.inner.state).peer.is_some();
+                let connected = lock(&self.used().state).peer.is_some();
                 let (pid, uid, gid) = if connected {
                     own_cred()
                 } else {
@@ -948,7 +1083,7 @@ impl Socket {
             let ns = (i128::from(s) * 1_000_000 + i128::from(us)) * 1000;
             Ok(if ns <= 0 { None } else { Some(ns) })
         };
-        let mut o = lock(&self.inner.opts);
+        let mut o = lock(&self.used().opts);
         match opt {
             SO_SNDBUF | SO_SNDBUFFORCE => {
                 // Linux doubles the value for its own bookkeeping.
@@ -972,6 +1107,16 @@ impl Socket {
             SO_SNDTIMEO => o.sndtimeo = tv()?,
             SO_RCVLOWAT => {
                 int()?;
+            }
+            // As on Linux for a socket of any family; a local one uses no
+            // adapter.
+            SO_BINDTOIFINDEX => {
+                let v = u32::try_from(int()?).map_err(|_| Errno::EINVAL)?;
+                let known =
+                    || crate::sys::netif::adapters().is_ok_and(|l| l.iter().any(|a| a.index == v));
+                if v != 0 && !known() {
+                    return Err(Errno(crate::linux::errno::ENODEV));
+                }
             }
             _ => return Err(Errno::ENOPROTOOPT),
         }
@@ -1028,10 +1173,10 @@ impl FileOps for Socket {
         use crate::linux::ioctl::{FIONREAD, TIOCOUTQ};
         match cmd {
             FIONREAD => {
-                if lock(&self.inner.state).backlog.is_some() {
+                if lock(&self.used().state).backlog.is_some() {
                     return Err(Errno::EINVAL);
                 }
-                let q = lock(&self.inner.rx);
+                let q = lock(&self.used().rx);
                 let n = if self.inner.ty == SOCK_DGRAM {
                     q.msgs.front().map_or(0, |m| m.data.len())
                 } else {
@@ -1040,7 +1185,7 @@ impl FileOps for Socket {
                 crate::fd::put_int(arg, n.min(i32::MAX as usize) as i32)
             }
             TIOCOUTQ => {
-                let st = lock(&self.inner.state);
+                let st = lock(&self.used().state);
                 if st.backlog.is_some() {
                     return Err(Errno::EINVAL);
                 }
@@ -1052,13 +1197,13 @@ impl FileOps for Socket {
     }
 
     fn poll(&self) -> u32 {
-        let st = lock(&self.inner.state);
+        let st = lock(&self.used().state);
         if let Some((q, _)) = &st.backlog {
             return if q.is_empty() { 0 } else { POLLIN | POLLRDNORM };
         }
         let mut ev = 0;
         {
-            let q = lock(&self.inner.rx);
+            let q = lock(&self.used().rx);
             if !q.msgs.is_empty() {
                 ev |= POLLIN | POLLRDNORM;
             }
@@ -1122,12 +1267,7 @@ fn check_args(domain: i32, ty: i32, protocol: i32) -> SysResult<i32> {
 /// `socket`.
 pub fn socket(domain: i32, ty: i32, protocol: i32) -> SysResult<i32> {
     let base = check_args(domain, ty, protocol)?;
-    install(
-        Socket {
-            inner: Inner::new(base),
-        },
-        ty,
-    )
+    install(Socket::of(Inner::new(base)), ty)
 }
 
 /// `socketpair`.
@@ -1144,8 +1284,8 @@ pub fn socketpair(domain: i32, ty: i32, protocol: i32) -> SysResult<[i32; 2]> {
         name: None,
         sink: None,
     });
-    let fa = install(Socket { inner: a }, ty)?;
-    match install(Socket { inner: b }, ty) {
+    let fa = install(Socket::of(a), ty)?;
+    match install(Socket::of(b), ty) {
         Ok(fb) => Ok([fa, fb]),
         Err(e) => {
             let _ = FDS.close(fa);
@@ -1169,7 +1309,7 @@ pub(crate) fn pair_objects(ty: i32) -> (Socket, Socket) {
         name: None,
         sink: None,
     });
-    (Socket { inner: a }, Socket { inner: b })
+    (Socket::of(a), Socket::of(b))
 }
 
 impl Socket {

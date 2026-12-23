@@ -46,6 +46,14 @@ pub const MAX_INPUT_SIZE: &str = "max-input-size";
 pub const IS_ADTS: &str = "is-adts";
 pub const AAC_PROFILE: &str = "aac-profile";
 pub const BIT_RATE: &str = "bitrate";
+pub const BITRATE_MODE: &str = "bitrate-mode";
+pub const I_FRAME_INTERVAL: &str = "i-frame-interval";
+pub const PROFILE: &str = "profile";
+pub const LEVEL: &str = "level";
+pub const COLOR_TRANSFER: &str = "color-transfer";
+/// MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME and _VIDEO_BITRATE.
+pub const REQUEST_SYNC: &str = "request-sync";
+pub const VIDEO_BITRATE: &str = "video-bitrate";
 pub const LANGUAGE: &str = "language";
 pub const CROP_LEFT: &str = "crop-left";
 pub const CROP_TOP: &str = "crop-top";

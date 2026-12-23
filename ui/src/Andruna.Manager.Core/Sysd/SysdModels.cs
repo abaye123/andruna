@@ -75,6 +75,70 @@ public enum LinkState : byte
 /// <summary>One URI scheme of an app's links.</summary>
 public sealed record AppLink(string Scheme, LinkState State);
 
+/// <summary>Which proxy an app uses (ADR 0250).</summary>
+public enum ProxyMode : byte
+{
+    /// <summary>The one in Windows' settings.</summary>
+    Windows = 0,
+    None = 1,
+
+    /// <summary>One the user entered for the app.</summary>
+    Own = 2,
+
+    /// <summary>The choice cannot be read any more: the app is refused until the user chooses again.</summary>
+    Unreadable = 3,
+}
+
+/// <summary>The proxy the user chose; a null password keeps the one there is. Never printed with it.</summary>
+public sealed record AppProxy(ProxyMode Mode, string Host, ushort Port, string User, string? Password)
+{
+    public override string ToString() => $"AppProxy {Mode}";
+}
+
+/// <summary>A connected network adapter of the PC, with Windows' name.</summary>
+public sealed record AdapterInfo(string Id, string Name);
+
+/// <summary>Body of the AppNetwork response (0x80F0). An empty adapter is the one Windows chooses.</summary>
+public sealed record AppNetworkInfo(
+    ProxyMode Mode, string Host, ushort Port, string User, bool HasPassword,
+    string Adapter, string AdapterName, bool FallBack, bool Connected, IReadOnlyList<AdapterInfo> Adapters)
+{
+    public bool Equals(AppNetworkInfo? o) =>
+        o is not null && (Mode, Host, Port, User, HasPassword) == (o.Mode, o.Host, o.Port, o.User, o.HasPassword)
+        && (Adapter, AdapterName, FallBack, Connected) == (o.Adapter, o.AdapterName, o.FallBack, o.Connected)
+        && Adapters.SequenceEqual(o.Adapters);
+
+    public override int GetHashCode() => HashCode.Combine(Mode, Host, Port, Adapter);
+}
+
+/// <summary>What a website said about the app (ADR 0249).</summary>
+public enum SiteState : byte
+{
+    /// <summary>It was not read yet.</summary>
+    Unchecked = 0,
+
+    /// <summary>It names the app: its links open the app.</summary>
+    Verified = 1,
+
+    /// <summary>It does not name the app.</summary>
+    Refused = 2,
+
+    /// <summary>It could not be read.</summary>
+    Unread = 3,
+}
+
+/// <summary>A host whose links an app wants; "*." in front: also those below it.</summary>
+public sealed record SiteLink(string Host, SiteState State);
+
+/// <summary>Body of the SiteLinks response (0x8093): the switch, whether the sites are being read, and what they said.</summary>
+public sealed record SiteLinksInfo(bool On, bool Checking, IReadOnlyList<SiteLink> Links)
+{
+    public bool Equals(SiteLinksInfo? other) =>
+        other is not null && On == other.On && Checking == other.Checking && Links.SequenceEqual(other.Links);
+
+    public override int GetHashCode() => Links.Count;
+}
+
 /// <summary>Body of the AppLinks response (0x8090): the user's choice and the app's schemes.</summary>
 public sealed record AppLinksInfo(LinkChoice Choice, IReadOnlyList<AppLink> Links)
 {

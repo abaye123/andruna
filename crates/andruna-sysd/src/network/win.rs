@@ -93,6 +93,8 @@ fn hint_of_interface(index: u32) -> Hint {
 /// One adapter of `GetAdaptersAddresses`.
 #[derive(Clone, Debug, Default)]
 struct Adapter {
+    /// `AdapterName`, a GUID.
+    id: String,
     luid: u64,
     index: u32,
     index6: u32,
@@ -179,6 +181,7 @@ unsafe fn walk(first: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapter> {
     unsafe {
         while let Some(a) = next.as_ref() {
             let mut v = Adapter {
+                id: a.AdapterName.to_string().unwrap_or_default(),
                 luid: a.Luid.Value,
                 index: a.Anonymous1.Anonymous.IfIndex,
                 index6: a.Ipv6IfIndex,
@@ -372,28 +375,49 @@ fn snapshot(
         gateways: a.gateways.clone(),
         dns: a.dns.clone(),
         domain: a.domain.clone(),
+        id: super::Adapter {
+            id: a.id.clone(),
+            name: a.name.clone(),
+            index: if a.index != 0 { a.index } else { a.index6 },
+        },
     };
-    let Some(default) = route.and_then(|r| {
+    let default = route.and_then(|r| {
         adapters
             .iter()
             .find(|a| a.up && r != 0 && (a.index == r || a.index6 == r))
-    }) else {
-        return s;
-    };
+    });
     // The PC's hint is the one of the network internet traffic uses.
-    let Some(level) = pc.level else { return s };
-    s.links.push(link(default, pc, level));
-    if s.links[0].transport == Transport::Vpn {
-        // What carries it: the adapter Windows prefers without the VPN.
-        let below = connected
-            .into_iter()
-            .filter(|a| a.luid != default.luid && transport(a, probe) != Transport::Vpn)
-            .min_by_key(|a| a.metric);
-        if let Some(a) = below {
-            let h = (probe.hint)(a.index);
-            s.links.push(link(a, h, h.level.unwrap_or(Level::Local)));
+    if let (Some(default), Some(level)) = (default, pc.level) {
+        s.links.push(link(default, pc, level));
+        if s.links[0].transport == Transport::Vpn {
+            // What carries it: the adapter Windows prefers without the VPN.
+            let below = connected
+                .into_iter()
+                .filter(|a| a.luid != default.luid && transport(a, probe) != Transport::Vpn)
+                .min_by_key(|a| a.metric);
+            if let Some(a) = below {
+                let h = (probe.hint)(a.index);
+                s.links.push(link(a, h, h.level.unwrap_or(Level::Local)));
+            }
         }
     }
+    // A VPN often has no gateway: it is the route itself.
+    let leads_out = |a: &&Adapter| {
+        let route = matches!(
+            a.if_type,
+            IF_TYPE_PPP | IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL
+        );
+        a.up && !a.addresses.is_empty() && (route || !a.gateways.is_empty())
+    };
+    s.others = adapters
+        .iter()
+        .filter(leads_out)
+        .filter(|a| s.links.iter().all(|l| l.adapter != a.luid))
+        .filter_map(|a| {
+            let h = (probe.hint)(a.index);
+            Some(link(a, h, h.level?))
+        })
+        .collect();
     s
 }
 
@@ -638,6 +662,28 @@ mod tests {
         assert_eq!(s.links[0].interface, "eth0");
         assert!(!s.links[0].metered);
         assert_eq!(s.connected, [5, 6]);
+    }
+
+    #[test]
+    fn an_adapter_that_leads_out_can_be_chosen() {
+        let others = |s: Snapshot| s.others.iter().map(|l| l.adapter).collect::<Vec<_>>();
+        // A VPN has no gateway; a card without one leads nowhere.
+        let mut down = adapter(8, 71, true);
+        down.up = false;
+        let a = [
+            adapter(5, 71, true),
+            adapter(6, 6, true),
+            adapter(7, 6, false),
+            down,
+            adapter(9, IF_TYPE_TUNNEL, false),
+        ];
+        assert_eq!(others(of(&a, Some(6), INTERNET)), [5, 9]);
+        assert_eq!(others(of(&a, None, INTERNET)), [5, 6, 9]);
+        // Also the one that carries a VPN is there once.
+        let s = of(&a, Some(9), INTERNET);
+        assert_eq!(s.links.len() + s.others.len(), 3);
+        assert_eq!(s.links[0].id.index, 9);
+        assert!(others(of(&[], None, INTERNET)).is_empty());
     }
 
     #[test]

@@ -26,6 +26,13 @@ enabled = true
 # binding = "INSTALLER_ISSUES"
 # id = "<namespace id>"
 
+# Optional (ADR 0261): a KV namespace for the pictures of reports. Create it
+# with `wrangler kv namespace create REPORT_PICTURES` and paste the id here.
+# Without it reports are filed without their pictures.
+# [[kv_namespaces]]
+# binding = "REPORT_PICTURES"
+# id = "<namespace id>"
+
 [vars]
 # The repository issues are filed in.
 GITHUB_REPO = "abaye123/andruna"

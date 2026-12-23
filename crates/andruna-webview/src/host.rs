@@ -42,6 +42,19 @@ pub enum Parent {
     Window(isize),
 }
 
+/// The proxy the browser uses for as long as the process runs (ADR 0250).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Proxy {
+    /// The one in Windows' settings.
+    #[default]
+    Windows,
+    None,
+    /// An HTTP proxy this process has at that port of the loopback.
+    Loopback(u16),
+    /// There should be one and is not: nothing is reached.
+    Unavailable,
+}
+
 /// The process's WebView configuration, set by andruna-app at start.
 pub struct Config {
     /// WebView2's user data folder: the app's own data directory
@@ -49,9 +62,22 @@ pub struct Config {
     pub user_data: PathBuf,
     /// Where host windows go until [`set_parent`] changes it.
     pub parent: Parent,
+    pub proxy: Proxy,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
+
+static LOCAL_NETWORK: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Says whether the app may use the local network (ADR 0247), asked when the
+/// first WebView starts the browser. Never called: it may.
+pub fn set_local_network(allowed: fn() -> bool) {
+    let _ = LOCAL_NETWORK.set(allowed);
+}
+
+pub(crate) fn local_network() -> bool {
+    LOCAL_NETWORK.get().is_none_or(|f| f())
+}
 
 /// Where host windows go now, with the number of the change.
 static PARENT: Mutex<(Parent, u64)> = Mutex::new((Parent::None, 0));

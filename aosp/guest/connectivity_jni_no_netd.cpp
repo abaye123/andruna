@@ -6,15 +6,17 @@
 // Windows' network stack and its default route (ADR 0095). So:
 //
 // - Which networks exist is asked of the system server's connectivity
-//   service at each call: they come and go (ADR 0188). Binding the process,
-//   its DNS or a socket to the default network, which Windows routes the
-//   sockets through, or to "unspecified" succeeds and changes nothing.
-//   Binding to another network of the service (the one that carries a VPN,
-//   or the one a handover leaves) fails with EPERM, as netd answers an app
-//   that may not leave its VPN: Windows would not use it. Binding to a
-//   network that does not exist fails with ENONET, as from netd. A binding
-//   does not outlive its network on Android either, but there the socket
-//   calls fail; here they use Windows' route.
+//   service at each call: they come and go (ADR 0188). A socket bound to one
+//   uses its adapter (lx's SO_BINDTOIFINDEX, ADR 0250), found by an address
+//   the network's link properties name; the process's binding holds for each
+//   socket that is not bound itself. The user's choice of an adapter for the
+//   app comes before both.
+// - Binding to another network while a VPN is the default one fails with
+//   EPERM, as netd answers an app that may not leave its VPN. Binding to a
+//   network that does not exist fails with ENONET, as from netd.
+// - Host names are resolved by Windows on whatever network it chooses, also
+//   for a bound process; binding only the resolution succeeds for a network
+//   that exists and changes nothing.
 // - DNS queries on a chosen network (DnsResolver's raw queries), eBPF
 //   socket filters, TCP repair windows and socket cookies are not available:
 //   the calls fail with the errno Linux gives for an unsupported operation,
@@ -29,8 +31,15 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/utsname.h>
+#include <unistd.h>
 
 #include <atomic>
+
+#ifndef SO_BINDTOIFINDEX
+#define SO_BINDTOIFINDEX 62
+#endif
+// lx's own (crates/andruna-lx/src/socket.rs).
+#define SO_PROCESS_BINDTOIFINDEX 0x414e4452
 
 namespace {
 
@@ -66,7 +75,13 @@ public:
                      : nullptr;
         all_ = active_ ? env->GetMethodID(manager, "getAllNetworks", "()[Landroid/net/Network;")
                        : nullptr;
-        netId_ = all_ ? env->GetFieldID(network, "netId", "I") : nullptr;
+        properties_ = all_ ? env->GetMethodID(manager, "getLinkProperties",
+                                     "(Landroid/net/Network;)Landroid/net/LinkProperties;")
+                           : nullptr;
+        info_ = properties_ ? env->GetMethodID(manager, "getNetworkInfoForUid",
+                                      "(Landroid/net/Network;IZ)Landroid/net/NetworkInfo;")
+                            : nullptr;
+        netId_ = info_ ? env->GetFieldID(network, "netId", "I") : nullptr;
         jstring name = netId_ ? env->NewStringUTF("connectivity") : nullptr;
         jobject binder = name ? env->CallStaticObjectMethod(sm, get, name) : nullptr;
         if (!cleared() && binder != nullptr) {
@@ -93,31 +108,102 @@ public:
         return cleared() || n == nullptr ? 0 : env_->GetIntField(n, netId_);
     }
 
-    // 0 when sockets use network `id`, else the errno.
-    int use(jint id) {
-        if (id == active() && id != 0) {
-            return 0;
+    // The adapter of network `id` in `index`; 0, else the errno.
+    int use(jint id, int* index) {
+        jobject active = service_ ? env_->CallObjectMethod(service_, active_) : nullptr;
+        if (cleared()) {
+            active = nullptr;
         }
-        jobjectArray all = service_ ? static_cast<jobjectArray>(
-                                              env_->CallObjectMethod(service_, all_))
-                                    : nullptr;
-        if (cleared() || all == nullptr) {
-            return ENONET;
-        }
-        for (jsize i = 0; i < env_->GetArrayLength(all); i++) {
-            jobject n = env_->GetObjectArrayElement(all, i);
-            if (n != nullptr && env_->GetIntField(n, netId_) == id) {
+        jobject network = nullptr;
+        if (active != nullptr && env_->GetIntField(active, netId_) == id) {
+            network = active;
+        } else {
+            jobjectArray all = service_ ? static_cast<jobjectArray>(
+                                                  env_->CallObjectMethod(service_, all_))
+                                        : nullptr;
+            if (cleared() || all == nullptr) {
+                return ENONET;
+            }
+            for (jsize i = 0; i < env_->GetArrayLength(all) && network == nullptr; i++) {
+                jobject n = env_->GetObjectArrayElement(all, i);
+                if (n != nullptr && env_->GetIntField(n, netId_) == id) {
+                    network = n;
+                } else {
+                    env_->DeleteLocalRef(n);
+                }
+            }
+            if (network == nullptr) {
+                return ENONET;
+            }
+            if (active != nullptr && isVpn(active)) {
                 return EPERM;
             }
-            env_->DeleteLocalRef(n);
         }
-        return ENONET;
+        *index = indexOf(network);
+        // Not the network Windows would choose instead.
+        return *index > 0 ? 0 : ENONET;
     }
 
 private:
     jclass find(const char* name) {
         jclass c = env_->FindClass(name);
         return cleared() ? nullptr : c;
+    }
+
+    // Whether the network's legacy type is TYPE_VPN; also when that cannot
+    // be told.
+    bool isVpn(jobject network) {
+        jobject info = env_->CallObjectMethod(service_, info_, network, 0, JNI_TRUE);
+        jclass cls = cleared() || info == nullptr ? nullptr : env_->GetObjectClass(info);
+        jmethodID type = cls ? env_->GetMethodID(cls, "getType", "()I") : nullptr;
+        if (cleared() || type == nullptr) {
+            return true;
+        }
+        jint t = env_->CallIntMethod(info, type);
+        return cleared() || t == 17;
+    }
+
+    // The interface index of the adapter that has one of the network's
+    // addresses; 0 when there is none.
+    int indexOf(jobject network) {
+        jobject lp = env_->CallObjectMethod(service_, properties_, network);
+        if (cleared() || lp == nullptr) {
+            return 0;
+        }
+        jclass lpClass = env_->GetObjectClass(lp);
+        jclass list = find("java/util/List");
+        jclass nif = list ? find("java/net/NetworkInterface") : nullptr;
+        if (nif == nullptr) {
+            return 0;
+        }
+        jmethodID addresses = env_->GetMethodID(lpClass, "getAddresses", "()Ljava/util/List;");
+        jmethodID size = addresses ? env_->GetMethodID(list, "size", "()I") : nullptr;
+        jmethodID get = size ? env_->GetMethodID(list, "get", "(I)Ljava/lang/Object;") : nullptr;
+        jmethodID by = get ? env_->GetStaticMethodID(nif, "getByInetAddress",
+                                     "(Ljava/net/InetAddress;)Ljava/net/NetworkInterface;")
+                           : nullptr;
+        jmethodID index = by ? env_->GetMethodID(nif, "getIndex", "()I") : nullptr;
+        if (cleared() || index == nullptr) {
+            return 0;
+        }
+        jobject all = env_->CallObjectMethod(lp, addresses);
+        jint n = cleared() || all == nullptr ? 0 : env_->CallIntMethod(all, size);
+        if (cleared()) {
+            return 0;
+        }
+        for (jint i = 0; i < n; i++) {
+            jobject a = env_->CallObjectMethod(all, get, i);
+            jobject at = cleared() || a == nullptr ? nullptr
+                                                   : env_->CallStaticObjectMethod(nif, by, a);
+            if (!cleared() && at != nullptr) {
+                jint found = env_->CallIntMethod(at, index);
+                if (!cleared() && found > 0) {
+                    return found;
+                }
+            }
+            env_->DeleteLocalRef(a);
+        }
+        return 0;
     }
 
     // Whether the last call threw; the exception is cleared.
@@ -134,21 +220,37 @@ private:
     jobject service_ = nullptr;
     jmethodID active_ = nullptr;
     jmethodID all_ = nullptr;
+    jmethodID properties_ = nullptr;
+    jmethodID info_ = nullptr;
     jfieldID netId_ = nullptr;
 };
 
-int useNetId(JNIEnv* env, jint id) {
-    return id == 0 ? 0 : Networks(env).use(id);
+int useNetId(JNIEnv* env, jint id, int* index) {
+    *index = 0;
+    return id == 0 ? 0 : Networks(env).use(id, index);
 }
 
-int useHandle(JNIEnv* env, jlong handle) {
+int useHandle(JNIEnv* env, jlong handle, int* index) {
+    *index = 0;
     if (handle == kUnspecified) {
         return 0;
     }
     if ((handle & 0xffffffffL) != kHandleMagic) {
         return EINVAL;
     }
-    return useNetId(env, static_cast<jint>(handle >> 32));
+    return useNetId(env, static_cast<jint>(handle >> 32), index);
+}
+
+// Points the process's sockets at an adapter; 0, else the errno.
+int bindProcess(int index) {
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        return errno;
+    }
+    int r = setsockopt(fd, SOL_SOCKET, SO_PROCESS_BINDTOIFINDEX, &index, sizeof(index));
+    int error = r == 0 ? 0 : errno;
+    close(fd);
+    return error;
 }
 
 int fdOf(JNIEnv* env, jobject javaFd) {
@@ -156,7 +258,14 @@ int fdOf(JNIEnv* env, jobject javaFd) {
 }
 
 jboolean bindProcessToNetworkHandle(JNIEnv* env, jclass, jlong handle) {
-    if (int error = useHandle(env, handle); error != 0) {
+    int index = 0;
+    int error = useHandle(env, handle, &index);
+    // Nothing to take back when nothing was bound: an app without the
+    // INTERNET permission has no socket to say so with.
+    if (error == 0 && (index != 0 || gProcessNetwork.load() != kUnspecified)) {
+        error = bindProcess(index);
+    }
+    if (error != 0) {
         errno = error;
         return JNI_FALSE;
     }
@@ -169,11 +278,21 @@ jlong getBoundNetworkHandleForProcess(JNIEnv*, jclass) {
 }
 
 jboolean bindProcessToNetworkForHostResolution(JNIEnv* env, jclass, jint netId) {
-    return useNetId(env, netId) == 0 ? JNI_TRUE : JNI_FALSE;
+    int index = 0;
+    return useNetId(env, netId, &index) == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
-jint bindSocketToNetworkHandle(JNIEnv* env, jclass, jobject, jlong handle) {
-    return -useHandle(env, handle);
+jint bindSocketToNetworkHandle(JNIEnv* env, jclass, jobject javaFd, jlong handle) {
+    int index = 0;
+    if (int error = useHandle(env, handle, &index); error != 0) {
+        return -error;
+    }
+    if (javaFd == nullptr) {
+        // libandroid.so asks only whether a socket could be bound.
+        return 0;
+    }
+    int fd = fdOf(env, javaFd);
+    return setsockopt(fd, SOL_SOCKET, SO_BINDTOIFINDEX, &index, sizeof(index)) == 0 ? 0 : -errno;
 }
 
 void attachDropAllBPFFilter(JNIEnv* env, jclass, jobject) {

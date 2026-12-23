@@ -26,6 +26,8 @@ pub mod accounts;
 pub mod activity;
 pub mod alarms;
 pub mod app_installs;
+pub mod app_network;
+pub mod app_proxy;
 pub mod appcontainer;
 pub mod apps;
 pub mod binder;
@@ -88,7 +90,9 @@ pub mod secret_file;
 pub mod serial;
 pub mod server;
 pub mod share;
+pub mod shared_media;
 pub mod shortcuts;
+pub mod site_links;
 pub mod speech;
 pub mod state_file;
 pub mod supervisor;
@@ -968,6 +972,12 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         ),
     ));
     supervisor.set_app_links(app_links.clone());
+    // Which links of the web open the apps, as their sites say (ADR 0249).
+    let site_links = supervisor.set_up_site_links(
+        layout.root.join("system").join("site-links.json"),
+        store.clone(),
+        Arc::new(passkey::fetch::Https),
+    );
     // Only the installed product writes to the user's own folders (ADR
     // 0236).
     if cfg.root.is_none() && cfg.instance == DEFAULT_INSTANCE {
@@ -1004,6 +1014,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
                 // For an uninstall that was cut off.
                 sup.accounts().forget_uninstalled();
                 app_links.reconcile();
+                site_links.sync();
             });
     }
     // microG as system packages (ADR 0178), from the install folder, off
@@ -1055,6 +1066,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     if cfg.root.is_none() {
         supervisor.keystore().start();
     }
+    let layout_diagnostics = layout.diagnostics_dir();
     let ctx = Arc::new(Context {
         layout,
         activity: activity.clone(),
@@ -1091,6 +1103,35 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
             }
         },
     ));
+    // "Report a problem" on a task window opens the manager's report page
+    // with a picture of that window (ADR 0261), taken before the manager
+    // comes up; the foreground goes to it as above.
+    let open_manager = manager_opener(cfg, &exe_dir);
+    let for_report = Arc::downgrade(&supervisor);
+    let captures = layout_diagnostics.join(wm::REPORT_CAPTURES);
+    wm::clear_report_captures(&captures);
+    supervisor
+        .windows()
+        .set_report_handler(Box::new(move |package: &str, window| {
+            let Some(sup) = for_report.upgrade() else {
+                return;
+            };
+            let capture = sup.windows().report_capture(package, window, &captures);
+            sup.windows().take_foreground();
+            for pid in sup.dialogs().hosts() {
+                sys::allow_foreground(pid);
+            }
+            let manager = open_manager(
+                &["--report", package, "--capture", &capture],
+                "report_problem",
+            );
+            if let Some(pid) = manager {
+                sys::allow_foreground(pid);
+            }
+            // On this thread, which is the request's own.
+            drop(sup);
+            wm::drop_report_capture(&captures, &capture, manager.is_some());
+        }));
     // The background driver (ADR 0164): only when asked for.
     let _drive = if drive::enabled(cfg.drive) {
         match drive::DriveServer::start(&endpoint, drive::DriveTarget::of(&supervisor)) {

@@ -795,6 +795,48 @@
   <data name="AccountsFailedTitle" xml:space="preserve">
     <value>החשבון לא השתנה</value>
   </data>
+  <data name="MediaAskWriteOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ לשנות את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskWrite" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ לשנות ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskTrashOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להעביר לאשפה שלה את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskTrash" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להעביר לאשפה שלה ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskUntrashOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להוציא מהאשפה את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskUntrash" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להוציא מהאשפה ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskFavoriteOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להוסיף למועדפים את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskFavorite" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להוסיף למועדפים ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskUnfavoriteOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להסיר מהמועדפים את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskUnfavorite" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להסיר מהמועדפים ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaAskDeleteOne" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ למחוק את הקובץ הזה של אפליקציה אחרת?</value>
+  </data>
+  <data name="MediaAskDelete" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ למחוק ⁨{1}⁩ קבצים של אפליקציות אחרות?</value>
+  </data>
+  <data name="MediaMoreFiles" xml:space="preserve">
+    <value>ועוד ⁨{0}⁩</value>
+  </data>
+  <data name="MediaDeleteDetail" xml:space="preserve">
+    <value>הקבצים נמחקים מהתיקיות שלכם ב-⁦Windows⁩ ולא עוברים לסל המיחזור.</value>
+  </data>
   <data name="AccountAccessAsk" xml:space="preserve">
     <value>לאפשר לאפליקציה ⁨{0}⁩ להשתמש בחשבון שלכם ב-⁨{1}⁩?</value>
   </data>
@@ -1098,6 +1140,12 @@
   <data name="Perm_BLUETOOTH_CONNECT" xml:space="preserve">
     <value>התחברות למכשירי &#x2066;Bluetooth&#x2069;</value>
   </data>
+  <data name="Perm_ACCESS_BACKGROUND_LOCATION" xml:space="preserve">
+    <value>שימוש במיקום שלכם גם כשלא משתמשים באפליקציה</value>
+  </data>
+  <data name="Perm_ACCESS_LOCAL_NETWORK" xml:space="preserve">
+    <value>התחברות למכשירים ברשת הביתית</value>
+  </data>
   <data name="Perm_READ_PHONE_STATE" xml:space="preserve">
     <value>קריאת מצב הטלפון וזהותו</value>
   </data>
@@ -1279,7 +1327,7 @@
     <value>דוח הבעיה נשמר</value>
   </data>
   <data name="DiagReportSavedMessage" xml:space="preserve">
-    <value>נשמר ב-&#x2068;{0}&#x2069; ומוצג בסייר הקבצים. הוא כולל את היומנים, הקריסות והפונקציות החסרות, בלי נתוני אפליקציות.</value>
+    <value>נשמר ב-&#x2068;{0}&#x2069; ומוצג בסייר הקבצים. הוא כולל את מה שכתבתם וצירפתם כאן, את היומנים, הקריסות והפונקציות החסרות, בלי נתוני אפליקציות.</value>
   </data>
   <data name="DiagReportFailedTitle" xml:space="preserve">
     <value>לא ניתן היה לשמור את דוח הבעיה</value>
@@ -1437,6 +1485,21 @@
   <data name="PermissionAskNearbyDevices" xml:space="preserve">
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; למצוא מכשירים קרובים, להתחבר אליהם ולאתר אותם?</value>
   </data>
+  <data name="PermissionAskBackgroundLocation" xml:space="preserve">
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לגשת למיקום של המחשב גם כשלא משתמשים בה?</value>
+  </data>
+  <data name="PermissionBackgroundLocationDetail" xml:space="preserve">
+    <value>האפליקציה תקבל את המיקום שלכם גם אחרי שתסגרו את החלון שלה, כל עוד היא פועלת ברקע. אפשר לשנות את זה בעמוד האפליקציה.</value>
+  </data>
+  <data name="PermissionAllTheTime" xml:space="preserve">
+    <value>לאפשר כל הזמן</value>
+  </data>
+  <data name="PermissionAskLocalNetwork" xml:space="preserve">
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להתחבר למכשירים ברשת הביתית שלך?</value>
+  </data>
+  <data name="PermissionLocalNetworkDetail" xml:space="preserve">
+    <value>מדפסות, טלוויזיות, רמקולים, נתבים ומחשבים אחרים בסביבה. אם האפליקציה לא מוצאת מכשיר מיד אחרי האישור, סגרו אותה ופתחו אותה שוב.</value>
+  </data>
   <data name="PermissionAskNotifications" xml:space="preserve">
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לשלוח לך התראות?</value>
   </data>
@@ -1462,10 +1525,10 @@
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לגשת לתמונות, למדיה ולקבצים במחשב?</value>
   </data>
   <data name="PermissionAskAllFiles" xml:space="preserve">
-    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לנהל את כל הקבצים שלה?</value>
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; לנהל את הקבצים של כל אפליקציות ה-&#x2066;Android&#x2069; שלכם?</value>
   </data>
   <data name="PermissionAllFilesDetail" xml:space="preserve">
-    <value>&#x200F;&#x2066;Andruna&#x2069; שומרת תיקיות משותפות עבור &#x2068;{0}&#x2069;, כמו &#x2066;Download&#x2069;, &#x2066;Pictures&#x2069; ו-&#x2066;Documents&#x2069;. אפליקציות אחרות ו-&#x2066;Windows&#x2069; לא רואות אותן. עם הגישה הזו &#x2068;{0}&#x2069; יכולה לקרוא, לשנות ולמחוק כל קובץ בתיקיות האלה.</value>
+    <value>הקבצים שאפליקציות &#x2066;Android&#x2069; שומרות נמצאים בתיקיות &#x2066;Andruna&#x2069; שבתוך ההורדות, התמונות, הסרטונים, המוזיקה והמסמכים שלכם. עם הגישה הזו &#x2068;{0}&#x2069; יכולה לקרוא, לשנות ולמחוק כל קובץ בתיקיות האלה, גם של אפליקציות אחרות. היא לא רואה את שאר הקבצים שלכם.</value>
   </data>
   <data name="PermissionAskOverlay" xml:space="preserve">
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להציג את החלונות שלה מעל אפליקציות אחרות?</value>
@@ -1746,6 +1809,105 @@
   <data name="AppStopFailedTitle" xml:space="preserve">
     <value>האפליקציה לא נעצרה</value>
   </data>
+  <data name="AppSectionNetwork" xml:space="preserve">
+    <value>רשת</value>
+  </data>
+  <data name="AppProxy" xml:space="preserve">
+    <value>שרת פרוקסי</value>
+  </data>
+  <data name="AppProxyDescription" xml:space="preserve">
+    <value>האפליקציה ודפי האינטרנט שבתוכה מונחים להשתמש בו. חלקים באפליקציה שמתחברים בעצמם, למשל בחלק מהמשחקים והשיחות, יכולים לעקוף אותו. בדפי אינטרנט השינוי חל בהפעלה הבאה של האפליקציה.</value>
+  </data>
+  <data name="AppProxyWindows" xml:space="preserve">
+    <value>כמו ב-&#x2066;Windows&#x2069;</value>
+  </data>
+  <data name="AppProxyNone" xml:space="preserve">
+    <value>בלי פרוקסי</value>
+  </data>
+  <data name="AppProxyOwn" xml:space="preserve">
+    <value>פרוקסי משלה</value>
+  </data>
+  <data name="AppProxyHost" xml:space="preserve">
+    <value>כתובת של פרוקסי &#x2066;HTTP&#x2069;</value>
+  </data>
+  <data name="AppProxyPort" xml:space="preserve">
+    <value>יציאה (פורט)</value>
+  </data>
+  <data name="AppProxyUser" xml:space="preserve">
+    <value>שם משתמש (לא חובה)</value>
+  </data>
+  <data name="AppProxyPassword" xml:space="preserve">
+    <value>סיסמה (לא חובה)</value>
+  </data>
+  <data name="AppProxyPasswordKept" xml:space="preserve">
+    <value>שמורה. אפשר להקליד כדי להחליף.</value>
+  </data>
+  <data name="AppProxySave" xml:space="preserve">
+    <value>שמירת הפרוקסי</value>
+  </data>
+  <data name="AppProxyNotSaved" xml:space="preserve">
+    <value>לא בשימוש עד שיישמר.</value>
+  </data>
+  <data name="AppProxyUnreadable" xml:space="preserve">
+    <value>אי אפשר לקרוא את הבחירה השמורה, ולכן האפליקציה לא יכולה להתחבר דרך פרוקסי. צריך לבחור שוב.</value>
+  </data>
+  <data name="AppProxyInvalid" xml:space="preserve">
+    <value>צריך להזין כתובת, ויציאה בין 1 ל-65535.</value>
+  </data>
+  <data name="AppProxySavedTitle" xml:space="preserve">
+    <value>הפרוקסי נשמר</value>
+  </data>
+  <data name="AppProxyPasswordAgain" xml:space="preserve">
+    <value>הסיסמה הוסרה, כי הכתובת, היציאה או שם המשתמש השתנו. אם הפרוקסי דורש סיסמה, צריך להזין אותה שוב.</value>
+  </data>
+  <data name="AppNetworkFailedTitle" xml:space="preserve">
+    <value>הרשת לא שונתה</value>
+  </data>
+  <data name="AppAdapter" xml:space="preserve">
+    <value>מתאם רשת</value>
+  </data>
+  <data name="AppAdapterDescription" xml:space="preserve">
+    <value>חיבורים חדשים של האפליקציה יוצאים דרכו. תוכניות שהאפליקציה מפעילה ושיחות בדפי אינטרנט יכולות להשתמש במתאם אחר. זו אינה חסימה מפני אפליקציה שרוצה לעקוף.</value>
+  </data>
+  <data name="AppAdapterAutomatic" xml:space="preserve">
+    <value>אוטומטי</value>
+  </data>
+  <data name="AppAdapterNotConnected" xml:space="preserve">
+    <value>לא מחובר: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppAdapterFallBack" xml:space="preserve">
+    <value>להשתמש ברשת אחרת כשהמתאם לא מחובר</value>
+  </data>
+  <data name="AppAdapterGone" xml:space="preserve">
+    <value>המתאם לא מחובר: לאפליקציה אין רשת.</value>
+  </data>
+  <data name="AppAdapterGoneFallsBack" xml:space="preserve">
+    <value>המתאם לא מחובר: האפליקציה משתמשת ברשת ש-&#x2066;Windows&#x2069; בוחר.</value>
+  </data>
+  <data name="AppSectionSites" xml:space="preserve">
+    <value>אתרים</value>
+  </data>
+  <data name="AppSitesOpen" xml:space="preserve">
+    <value>קישורים לאתרים של האפליקציה נפתחים בה</value>
+  </data>
+  <data name="AppSitesDescription" xml:space="preserve">
+    <value>רק בקישורים שאפליקציות פותחות, ורק לאתרים שמצהירים שהאפליקציה שלהם. האתרים נשאלים כשהאפליקציה מותקנת או מתעדכנת. קישורים בדפדפן נשארים בדפדפן.</value>
+  </data>
+  <data name="AppSitesVerified" xml:space="preserve">
+    <value>אושרו: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesRefused" xml:space="preserve">
+    <value>לא מצהירים על האפליקציה, נפתחים בדפדפן: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesUnread" xml:space="preserve">
+    <value>לא היה אפשר לבדוק, נפתחים בדפדפן: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesChecking" xml:space="preserve">
+    <value>האתרים נבדקים...</value>
+  </data>
+  <data name="AppSitesCheck" xml:space="preserve">
+    <value>בדיקה חוזרת</value>
+  </data>
   <data name="AppSectionLinks" xml:space="preserve">
     <value>קישורים</value>
   </data>
@@ -1774,9 +1936,6 @@
     <value>ההגדרה לא שונתה</value>
   </data>
   <data name="SendReportButton" xml:space="preserve">
-    <value>שליחת דיווח</value>
-  </data>
-  <data name="SendTitle" xml:space="preserve">
     <value>שליחת דיווח</value>
   </data>
   <data name="SendKindHeader" xml:space="preserve">
@@ -1809,12 +1968,6 @@
   <data name="SendDescriptionRequired" xml:space="preserve">
     <value>חובה, לפחות &#x2068;{0}&#x2069; תווים. אפשר לכתוב בעברית או באנגלית, עד 2,000 תווים. אל תכתבו פרטים אישיים: הדיווח גלוי לכולם.</value>
   </data>
-  <data name="SendNext" xml:space="preserve">
-    <value>הבא</value>
-  </data>
-  <data name="SendReviewTitle" xml:space="preserve">
-    <value>בדקו מה יישלח</value>
-  </data>
   <data name="SendPublicTitle" xml:space="preserve">
     <value>הדיווח הזה יפורסם ב-&#x2066;GitHub&#x2069; ויהיה גלוי לכולם</value>
   </data>
@@ -1824,20 +1977,11 @@
   <data name="SendPublicMessageSuggestion" xml:space="preserve">
     <value>כל אחד באינטרנט יכול לקרוא אותו.</value>
   </data>
-  <data name="SendReviewIntro" xml:space="preserve">
-    <value>זה בדיוק מה ש-&#x2066;Andruna&#x2069; שולחת, שדה אחרי שדה:</value>
-  </data>
-  <data name="SendIncludeLog" xml:space="preserve">
-    <value>לצרף את היומן</value>
-  </data>
   <data name="SendRedactionNote" xml:space="preserve">
     <value>שם המשתמש שלכם, שם המחשב, כתובות דוא"ל, התיקיות של פרופיל המשתמש, מזהי חשבון, כתובות &#x2066;IP&#x2069; ו-&#x2066;MAC&#x2069;, שמות רשתות &#x2066;Wi-Fi&#x2069;, וסיסמאות וקודי כניסה ש-&#x2066;Andruna&#x2069; מזהה הוחלפו. נתוני אפליקציות לעולם לא נכללים. &#x2066;Andruna&#x2069; מתחברת לשירות הדיווחים רק עכשיו, כשאתם בוחרים לשלוח.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>שליחה</value>
-  </data>
-  <data name="SendBack" xml:space="preserve">
-    <value>חזרה</value>
   </data>
   <data name="SendSendingTitle" xml:space="preserve">
     <value>שולחים את הדיווח...</value>
@@ -1890,11 +2034,104 @@
   <data name="SendErrorMessage" xml:space="preserve">
     <value>משהו השתבש בהכנת הדיווח: &#x2068;{0}&#x2069;. אפשר לשמור את הדיווח לקובץ במקום זאת.</value>
   </data>
+  <data name="ReportTitle" xml:space="preserve">
+    <value>דיווח על בעיה או הצעת רעיון</value>
+  </data>
+  <data name="ReportPicturesHeader" xml:space="preserve">
+    <value>תמונות (עד 4)</value>
+  </data>
+  <data name="ReportPictureAdd" xml:space="preserve">
+    <value>הוספת תמונה</value>
+  </data>
+  <data name="ReportPicturePaste" xml:space="preserve">
+    <value>הדבקה</value>
+  </data>
+  <data name="ReportPictureHide" xml:space="preserve">
+    <value>הסתרת חלק</value>
+  </data>
+  <data name="ReportPictureRemove" xml:space="preserve">
+    <value>הסרת התמונה</value>
+  </data>
+  <data name="ReportPictureName" xml:space="preserve">
+    <value>תמונה לדיווח</value>
+  </data>
+  <data name="ReportPictureWindow" xml:space="preserve">
+    <value>זה חלון האפליקציה כפי שהיה כשבחרתם לדווח. הסתירו את מה שאחרים לא צריכים לראות, או הסירו את התמונה.</value>
+  </data>
+  <data name="ReportPictureProtected" xml:space="preserve">
+    <value>האפליקציה לא מאפשרת לצלם את החלון שלה, ולכן לא צורפה תמונה.</value>
+  </data>
+  <data name="ReportPictureNone" xml:space="preserve">
+    <value>לא ניתן היה לצלם את חלון האפליקציה. אפשר להוסיף תמונה בעצמכם.</value>
+  </data>
+  <data name="ReportPictureBad" xml:space="preserve">
+    <value>אי אפשר להשתמש בתמונה הזו. נסו קובץ &#x2066;PNG&#x2069; או &#x2066;JPEG&#x2069;.</value>
+  </data>
+  <data name="ReportPictureTooMany" xml:space="preserve">
+    <value>אפשר לצרף לדיווח עד 4 תמונות.</value>
+  </data>
+  <data name="ReportPicturePasteNone" xml:space="preserve">
+    <value>אין תמונה בלוח.</value>
+  </data>
+  <data name="ReportHideTitle" xml:space="preserve">
+    <value>הסתרת חלק מהתמונה</value>
+  </data>
+  <data name="ReportHideMessage" xml:space="preserve">
+    <value>סמנו בגרירה את מה שאחרים לא צריכים לראות. הוא יימחק מהתמונה לתמיד.</value>
+  </data>
+  <data name="ReportHideUndo" xml:space="preserve">
+    <value>ביטול הסימון האחרון</value>
+  </data>
+  <data name="ReportHideDone" xml:space="preserve">
+    <value>הסתרה</value>
+  </data>
+  <data name="ReportAppLog" xml:space="preserve">
+    <value>לצרף את יומן האפליקציה</value>
+  </data>
+  <data name="ReportSystemLog" xml:space="preserve">
+    <value>לצרף את יומן המערכת</value>
+  </data>
+  <data name="ReportPreviewHeader" xml:space="preserve">
+    <value>לראות בדיוק מה נשלח</value>
+  </data>
+  <data name="ReportPublicMessagePictures" xml:space="preserve">
+    <value>כל אחד באינטרנט יכול לקרוא אותו ולראות את התמונות. היומנים כוללים את השמות של האפליקציות שהתקנתם ואת מה שהאפליקציה כתבה.</value>
+  </data>
+  <data name="ReportClear" xml:space="preserve">
+    <value>ניקוי</value>
+  </data>
+  <data name="ReportReplaceTitle" xml:space="preserve">
+    <value>להתחיל דיווח חדש?</value>
+  </data>
+  <data name="ReportReplaceMessage" xml:space="preserve">
+    <value>התחלתם דיווח אחר ולא שלחתם אותו. התחלת דיווח חדש תמחק אותו.</value>
+  </data>
+  <data name="ReportReplaceNew" xml:space="preserve">
+    <value>דיווח חדש</value>
+  </data>
+  <data name="ReportReplaceKeep" xml:space="preserve">
+    <value>להמשיך בקודם</value>
+  </data>
+  <data name="ReportSentWithoutPicturesTitle" xml:space="preserve">
+    <value>הדיווח נשלח, בלי התמונות</value>
+  </data>
+  <data name="ReportPicturesNotSupported" xml:space="preserve">
+    <value>שירות הדיווחים לא מקבל תמונות כרגע. אפשר לשמור אותן ולהוסיף אותן ב-&#x2066;GitHub&#x2069;, בעמוד של הדיווח.</value>
+  </data>
+  <data name="ReportPicturesFailed" xml:space="preserve">
+    <value>התמונות לא הגיעו. אפשר לשמור אותן ולהוסיף אותן ב-&#x2066;GitHub&#x2069;, בעמוד של הדיווח.</value>
+  </data>
+  <data name="AppSectionProblems" xml:space="preserve">
+    <value>משהו לא עובד?</value>
+  </data>
+  <data name="AppSectionProblemsDescription" xml:space="preserve">
+    <value>אפשר לדווח על בעיה באפליקציה הזו, גם אם היא לא קורסת.</value>
+  </data>
+  <data name="ReportPicturesSave" xml:space="preserve">
+    <value>שמירת התמונות</value>
+  </data>
   <data name="ReportProblemButton" xml:space="preserve">
     <value>דיווח על בעיה</value>
-  </data>
-  <data name="SuggestFeatureButton" xml:space="preserve">
-    <value>הצעת תכונה</value>
   </data>
   <data name="NavPasswords" xml:space="preserve">
     <value>סיסמאות</value>
@@ -2108,6 +2345,15 @@
   </data>
   <data name="InstallRequestUpdateNote" xml:space="preserve">
     <value>&#x200F;&#x2066;Andruna&#x2069; בדקה את החבילה כמו כל אפליקציה שאתם מתקינים: היא חתומה על ידי אותו מפתח כמו הגרסה המותקנת, והיא לא גרסה ישנה יותר.</value>
+  </data>
+  <data name="InstallRequestSetWindowTitle" xml:space="preserve">
+    <value>התקנת אפליקציות</value>
+  </data>
+  <data name="InstallRequestAskSet" xml:space="preserve">
+    <value>האפליקציה &#x2068;{0}&#x2069; מבקשת להתקין יחד את האפליקציות האלה.</value>
+  </data>
+  <data name="InstallRequestSetNote" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; בדקה את החבילות כמו כל אפליקציה שאתם מתקינים. או שכולן יותקנו, או שאף אחת לא תותקן.</value>
   </data>
   <data name="InstallRequestInstall" xml:space="preserve">
     <value>התקנה</value>

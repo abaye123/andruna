@@ -223,9 +223,6 @@ public sealed class DiagnosticsViewModel : ObservableObject
     /// <summary>Where problem reports saved as the fallback of "Send report" go.</summary>
     public string ReportsDirectory => Path.Combine(_paths.Diagnostics, "reports");
 
-    /// <summary>Lines of each log a sent report carries at most (before the size cap).</summary>
-    public const int SendLogLines = 400;
-
     /// <summary>
     /// The report worker, when one is configured (ADR 0161); without it the
     /// Send report buttons are hidden and nothing is ever sent.
@@ -236,14 +233,14 @@ public sealed class DiagnosticsViewModel : ObservableObject
     public bool CanSend => SendEndpoint is not null;
 
     /// <summary>
-    /// What "Send report" sends, with personal data removed: the versions,
-    /// the user's description, the crash (from the crash dialog) and, when
-    /// <paramref name="includeLog"/>, the end of the service and app logs.
+    /// What a report sends, with personal data removed: the versions, the
+    /// user's description, the crash (from the crash dialog) and the logs the
+    /// user left ticked: the reported app's lines
+    /// (<paramref name="appLog"/>) and the system's (<paramref name="systemLog"/>).
+    /// Reads the logs, so not for the UI thread.
     /// </summary>
-    public ReportPayload BuildSendPayload(SendKind kind, string? package, string description, uint crashExitCode = 0, string? crashReason = null, bool includeLog = true, bool closed = false, string? crashDetails = null)
-    {
-        var log = includeLog && kind != SendKind.Suggestion ? SendLog() : string.Empty;
-        return ReportPayloadBuilder.Build(
+    public ReportPayload BuildSendPayload(SendKind kind, string? package, string description, uint crashExitCode = 0, string? crashReason = null, bool appLog = true, bool systemLog = true, bool closed = false, string? crashDetails = null, int pictures = 0) =>
+        ReportPayloadBuilder.Build(
             kind,
             package,
             _appVersion,
@@ -254,17 +251,15 @@ public sealed class DiagnosticsViewModel : ObservableObject
             kind == SendKind.Crash ? ReportPayloadBuilder.CrashText(crashExitCode, crashReason ?? string.Empty) : null,
             crashExitCode,
             crashReason,
-            log,
-            includeLog,
+            kind == SendKind.Suggestion ? null : SendLogs(package, appLog, systemLog),
             _redaction,
             closed,
-            crashDetails);
-    }
+            crashDetails) with { Pictures = pictures };
 
-    /// <summary>Sends <paramref name="payload"/> to the report worker: the only connection the manager makes for reports.</summary>
-    public Task<SendResult> SendAsync(ReportPayload payload, HttpClient http, CancellationToken cancel = default) =>
+    /// <summary>Sends <paramref name="payload"/> and its pictures to the report worker: the only connection the manager makes for reports.</summary>
+    public Task<SendResult> SendAsync(ReportPayload payload, IReadOnlyList<ReportPicture> pictures, HttpClient http, CancellationToken cancel = default) =>
         SendEndpoint is { } endpoint
-            ? new ReportClient(http, endpoint).SendAsync(payload, cancel)
+            ? new ReportClient(http, endpoint).SendAsync(payload, pictures, cancel)
             : throw new InvalidOperationException("No report endpoint is configured.");
 
     /// <summary>
@@ -273,10 +268,8 @@ public sealed class DiagnosticsViewModel : ObservableObject
     /// </summary>
     public const string LaunchLogFile = "launch.log";
 
-    /// <summary>Lines and characters of the launcher's log a sent report carries at most.</summary>
+    /// <summary>Lines of the launcher's log a sent report carries at most.</summary>
     public const int SendLaunchLogLines = 40;
-
-    public const int SendLaunchLogChars = 4_000;
 
     /// <summary>
     /// The installer's log (what the setup program did, and why the runtime
@@ -285,34 +278,60 @@ public sealed class DiagnosticsViewModel : ObservableObject
     /// </summary>
     public const string InstallerLogFile = "installer.log";
 
-    /// <summary>Lines and characters of the installer's log a sent report carries at most.</summary>
+    /// <summary>Lines of the installer's log a sent report carries at most.</summary>
     public const int SendInstallerLogLines = 60;
 
-    public const int SendInstallerLogChars = 4_000;
+    /// <summary>
+    /// The newest lines of each log looked at: a log file is at most 1 MiB,
+    /// and the reported app's lines may be a small part of it.
+    /// </summary>
+    private const int SendLogLines = 20_000;
 
     /// <summary>
-    /// The end of each log: the service's and the app processes', each at
-    /// most half of what the small ones leave, then the launcher's and the
-    /// installer's (small). A log that is missing is left out, so a report
-    /// still carries what there is when the runtime never started.
+    /// The logs of a report, the most useful first: the app's own lines (from
+    /// the service's log, and the file before it, which a busy app fills
+    /// quickly), then the system's: the rest of the service's log, the app
+    /// hosts', the launcher's and the installer's. A log that is missing is
+    /// left out, so a report still carries what there is when the runtime
+    /// never started.
     /// </summary>
-    private string SendLog()
+    private List<LogPart> SendLogs(string? package, bool appLog, bool systemLog)
     {
-        var parts = new List<string>();
-        var share = ((ReportPayloadBuilder.MaxLog - SendLaunchLogChars - SendInstallerLogChars) / 2) - 100;
-        foreach (var (name, lines, chars) in LogFiles.Select(n => (n, SendLogLines, share))
-            .Append((LaunchLogFile, SendLaunchLogLines, SendLaunchLogChars - 100))
-            .Append((InstallerLogFile, SendInstallerLogLines, SendInstallerLogChars - 100)))
+        var parts = new List<LogPart>();
+        if (string.IsNullOrEmpty(package))
         {
-            var tail = AndrunaPaths.Tail(Path.Combine(_paths.Logs, name), lines);
-            if (tail.Count > 0)
-            {
-                var text = ReportPayloadBuilder.KeepNewest(string.Join("\n", tail), chars);
-                parts.Add($"== {name} ==\n{text}");
-            }
+            package = null;
         }
 
-        return string.Join("\n\n", parts);
+        var (app, sysd) = ReportLogs.Split(SendTail("sysd.1.log", SendLogLines).Concat(SendTail(LogFiles[0], SendLogLines)), package);
+        var (appHost, host) = ReportLogs.Split(SendTail(LogFiles[1], SendLogLines), package);
+        if (appLog && package is not null)
+        {
+            parts.Add(new LogPart("app log", string.Join("\n", appHost.Concat(app)), 32_000));
+        }
+
+        if (systemLog)
+        {
+            parts.Add(new LogPart(LogFiles[0], string.Join("\n", sysd), package is null ? 21_000 : 8_000));
+            parts.Add(new LogPart(LogFiles[1], string.Join("\n", host), package is null ? 21_000 : 2_000));
+            parts.Add(new LogPart(LaunchLogFile, string.Join("\n", SendTail(LaunchLogFile, SendLaunchLogLines)), 4_000));
+            parts.Add(new LogPart(InstallerLogFile, string.Join("\n", SendTail(InstallerLogFile, SendInstallerLogLines)), 4_000));
+        }
+
+        return parts;
+    }
+
+    /// <summary>The end of a log; a log a program holds unshared is one line that says so.</summary>
+    private IReadOnlyList<string> SendTail(string name, int lines)
+    {
+        try
+        {
+            return AndrunaPaths.Tail(Path.Combine(_paths.Logs, name), lines);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return new[] { $"{name} could not be read: {e.Message}" };
+        }
     }
 
     /// <summary>Removes personal data from <paramref name="text"/>.</summary>
@@ -321,9 +340,11 @@ public sealed class DiagnosticsViewModel : ObservableObject
     /// <summary>
     /// Writes the problem report: the summary and the logs, as a .zip, with
     /// personal data removed; the fallback when a report cannot be sent.
-    /// <paramref name="summary"/> is made here when it is not given.
+    /// <paramref name="summary"/> is made here when it is not given;
+    /// <paramref name="description"/> and <paramref name="pictures"/> are what
+    /// the user wrote and added on the report page.
     /// </summary>
-    public async Task SaveReportAsync(string zipPath, string? summary = null)
+    public async Task SaveReportAsync(string zipPath, string? summary = null, string? description = null, IReadOnlyList<ReportPicture>? pictures = null)
     {
         summary ??= await BuildSummaryAsync();
         await Task.Run(() =>
@@ -342,6 +363,18 @@ public sealed class DiagnosticsViewModel : ObservableObject
             using (var writer = new StreamWriter(zip.CreateEntry("summary.txt").Open(), new UTF8Encoding(false)))
             {
                 writer.Write(summary);
+            }
+
+            if (!string.IsNullOrWhiteSpace(description))
+            {
+                using var writer = new StreamWriter(zip.CreateEntry("description.txt").Open(), new UTF8Encoding(false));
+                writer.Write(Redact(description.Trim()));
+            }
+
+            for (var i = 0; i < (pictures?.Count ?? 0); i++)
+            {
+                using var target = zip.CreateEntry("pictures/" + PictureName(pictures![i], i)).Open();
+                target.Write(pictures[i].Bytes);
             }
 
             if (Directory.Exists(_paths.Logs))
@@ -370,6 +403,23 @@ public sealed class DiagnosticsViewModel : ObservableObject
             }
         });
     }
+
+    /// <summary>Saves the pictures of a report that was filed without them, for the user to add; their paths.</summary>
+    public IReadOnlyList<string> SavePictures(IReadOnlyList<ReportPicture> pictures, DateTime now)
+    {
+        var folder = Path.Combine(ReportsDirectory, $"pictures {now:yyyy-MM-dd HHmmss}");
+        Directory.CreateDirectory(folder);
+        var files = pictures.Select((p, i) => Path.Combine(folder, PictureName(p, i))).ToList();
+        for (var i = 0; i < files.Count; i++)
+        {
+            File.WriteAllBytes(files[i], pictures[i].Bytes);
+        }
+
+        return files;
+    }
+
+    private static string PictureName(ReportPicture picture, int index) =>
+        $"{index + 1}{(picture.MediaType == "image/png" ? ".png" : ".jpg")}";
 
     /// <summary>The report's summary.txt, redacted.</summary>
     private async Task<string> BuildSummaryAsync()

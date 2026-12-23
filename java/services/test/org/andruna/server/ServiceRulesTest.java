@@ -47,23 +47,49 @@ public final class ServiceRulesTest {
         final String fine = "android.permission.ACCESS_FINE_LOCATION";
         java.util.Set<String> held = new java.util.HashSet<>();
         java.util.function.Predicate<String> holds = held::contains;
-        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds).contains(fgs),
+        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds, true).contains(fgs),
                 "location without any permission");
         held.add(fgs);
-        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds).contains(fine),
+        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds, true).contains(fine),
                 "location without a location permission");
         held.add(coarse);
-        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds) == null,
+        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds, true) == null,
                 "approximate location is enough");
         held.clear();
         held.add(coarse);
         held.add(fine);
-        check(ServiceRules.foregroundTypeDenial(8 | 2, 36, "a", holds) != null,
+        check(ServiceRules.foregroundTypeDenial(8 | 2, 36, "a", holds, true) != null,
                 "location among other types still needs its own permission");
-        check(ServiceRules.foregroundTypeDenial(8, 33, "a", holds) == null,
+        check(ServiceRules.foregroundTypeDenial(8, 33, "a", holds, true) == null,
                 "not before target SDK 34");
-        check(ServiceRules.foregroundTypeDenial(2, 36, "a", holds) == null,
+        check(ServiceRules.foregroundTypeDenial(2, 36, "a", holds, true) == null,
                 "other types are not checked here");
+        // Used only while the app is in use, so started then; the location
+        // also when the user allowed it all the time.
+        held.add(fgs);
+        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds, false) != null,
+                "location, started in the background");
+        held.add("android.permission.ACCESS_BACKGROUND_LOCATION");
+        check(ServiceRules.foregroundTypeDenial(8, 34, "a", holds, false) == null,
+                "location all the time, started in the background");
+        String[][] types = {{"128", "MICROPHONE", "RECORD_AUDIO"}, {"64", "CAMERA", "CAMERA"}};
+        for (String[] t : types) {
+            int type = Integer.parseInt(t[0]);
+            held.clear();
+            held.add("android.permission." + t[2]);
+            check(ServiceRules.foregroundTypeDenial(type, 34, "a", holds, true)
+                    .contains("FOREGROUND_SERVICE_" + t[1]), t[1] + " without its own permission");
+            held.add("android.permission.FOREGROUND_SERVICE_" + t[1]);
+            check(ServiceRules.foregroundTypeDenial(type, 34, "a", holds, true) == null,
+                    t[1] + " started in use");
+            check(ServiceRules.foregroundTypeDenial(type, 34, "a", holds, false) != null,
+                    t[1] + " started in the background");
+            check(ServiceRules.foregroundTypeDenial(type, 33, "a", holds, false) == null,
+                    t[1] + " before target SDK 34");
+            held.remove("android.permission." + t[2]);
+            check(ServiceRules.foregroundTypeDenial(type, 34, "a", holds, true) != null,
+                    t[1] + " that the user refused");
+        }
         System.out.println("ServiceRulesTest: ok");
     }
 }

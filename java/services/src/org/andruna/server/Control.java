@@ -92,6 +92,8 @@ public final class Control {
 
     /** The networks apps have (sysd's {@code network} line); null before it. */
     private List<NetworkState> mNetworks;
+    /** The PC's other networks (sysd's {@code network-others} line). */
+    private volatile List<NetworkState> mOtherNetworks = java.util.Collections.emptyList();
     private final List<java.util.function.Consumer<List<NetworkState>>> mNetworkListeners =
             new ArrayList<>();
 
@@ -475,6 +477,7 @@ public final class Control {
         Map<String, Integer> dropped = forget(packageName, removed);
         dropped.putAll(installer);
         if (removed) {
+            mSiteLinks.remove(packageName);
             synchronized (this) {
                 mPackages.remove(packageName);
             }
@@ -806,12 +809,165 @@ public final class Control {
         }
     }
 
+    /** What sysd found about the packages' web links (ADR 0249). */
+    private final Map<String, DomainRules.Links> mSiteLinks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** What the user chose for an app's network (ADR 0250). */
+    public static final class AppNetwork {
+        /** Of {@link #network}: the PC's networks. */
+        public static final int AUTO = 0;
+        /** Of {@link #network}: the chosen adapter is not connected. */
+        public static final int NONE = -1;
+
+        /** The id of the app's only network, or one of the above. */
+        public final int network;
+        /** Whether it has Windows' proxy; else {@link #proxy}. */
+        public final boolean windowsProxy;
+        /** Its own proxy; null for none. */
+        public final ProxySpec proxy;
+
+        AppNetwork(int network, boolean windowsProxy, ProxySpec proxy) {
+            this.network = network;
+            this.windowsProxy = windowsProxy;
+            this.proxy = proxy;
+        }
+
+        boolean sameProxy(AppNetwork o) {
+            return windowsProxy == o.windowsProxy
+                    && (proxy == null ? o.proxy == null : proxy.same(o.proxy));
+        }
+
+        /**
+         * {@code package-network <name> <network id|auto|none>
+         * <windows|none|own> <host|-> <port>}; null for another line.
+         */
+        static AppNetwork parse(String[] w) {
+            if (w.length != 6) {
+                return null;
+            }
+            try {
+                int network = w[2].equals("auto") ? AUTO
+                        : w[2].equals("none") ? NONE : Integer.parseInt(w[2]);
+                switch (w[3]) {
+                    case "windows":
+                        return new AppNetwork(network, true, null);
+                    case "none":
+                        return new AppNetwork(network, false, null);
+                    case "own":
+                        // As Windows' bypass list for the PC itself.
+                        return new AppNetwork(network, false, new ProxySpec(w[4],
+                                Integer.parseInt(w[5]),
+                                new String[] {"localhost", "127.*", "[::1]"}, null));
+                    default:
+                        return null;
+                }
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+    }
+
+    private static final AppNetwork THE_PCS = new AppNetwork(AppNetwork.AUTO, true, null);
+    private final Map<String, AppNetwork> mAppNetworks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** Gets a package whose network or proxy changed, and whether the proxy did. */
+    private volatile java.util.function.BiConsumer<String, Boolean> mAppNetworkListener;
+
+    void setAppNetworkListener(java.util.function.BiConsumer<String, Boolean> l) {
+        mAppNetworkListener = l;
+    }
+
+    /** What the user chose for a package; the PC's network and proxy without a choice. */
+    public AppNetwork appNetwork(String packageName) {
+        AppNetwork n = packageName != null ? mAppNetworks.get(packageName) : null;
+        return n != null ? n : THE_PCS;
+    }
+
+    /** The proxy of an app: its own, or Windows'; null for none. */
+    public ProxySpec proxyOf(String packageName) {
+        AppNetwork n = appNetwork(packageName);
+        return n.windowsProxy ? proxy() : n.proxy;
+    }
+
+    /** The networks of a package among these (ADR 0250). */
+    List<NetworkState> viewOf(String packageName, List<NetworkState> networks,
+            List<NetworkState> others) {
+        int id = appNetwork(packageName).network;
+        return id == AppNetwork.AUTO ? networks : NetworkCallbacks.only(id, networks, others);
+    }
+
+    /** The networks a package has now. */
+    List<NetworkState> networksFor(String packageName) {
+        return viewOf(packageName, networks(), mOtherNetworks);
+    }
+
+    /** The packages that do not have Windows' proxy. */
+    List<String> packagesWithOwnProxy() {
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, AppNetwork> e : mAppNetworks.entrySet()) {
+            if (!e.getValue().windowsProxy) {
+                out.add(e.getKey());
+            }
+        }
+        return out;
+    }
+
+    public List<NetworkState> otherNetworks() {
+        return mOtherNetworks;
+    }
+
+    private boolean applyAppNetwork(String[] w) {
+        AppNetwork n = AppNetwork.parse(w);
+        if (n == null) {
+            return false;
+        }
+        AppNetwork before = appNetwork(w[1]);
+        mAppNetworks.put(w[1], n);
+        java.util.function.BiConsumer<String, Boolean> l = mAppNetworkListener;
+        if (l != null && (before.network != n.network || !before.sameProxy(n))) {
+            l.accept(w[1], !before.sameProxy(n));
+        }
+        return true;
+    }
+
+    /** The verified web links of a package, or null: none. */
+    DomainRules.Links links(String packageName) {
+        return mSiteLinks.get(packageName);
+    }
+
+    /**
+     * {@code package-links <package> <on|off> <installed, ms> <host,...|->}:
+     * whether its links may open the app, and the hosts whose sites
+     * confirmed it. Replaces what was said before.
+     */
+    private boolean applyLinks(String[] w) {
+        if (w.length != 5 || !(w[2].equals("on") || w[2].equals("off"))) {
+            return false;
+        }
+        long installed;
+        try {
+            installed = Long.parseLong(w[3]);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+        mSiteLinks.put(w[1], new DomainRules.Links(w[2].equals("on"), installed,
+                w[4].equals("-") ? List.of() : List.of(w[4].split(","))));
+        return true;
+    }
+
     /** Applies one control line; false for a line it does not accept. */
     public boolean apply(String line) {
         String[] w = line.trim().split(" ");
         if (w.length > 0 && (w[0].equals("installer-list") || w[0].equals("package-signers")
                 || w[0].equals("installer-source") || w[0].equals("package-installer"))) {
             return applyInstaller(w);
+        }
+        if (w.length > 0 && w[0].equals("package-links")) {
+            return applyLinks(w);
+        }
+        if (w.length > 0 && w[0].equals("package-network")) {
+            return applyAppNetwork(w);
         }
         // Listeners run outside the lock (they call into the app).
         if (w.length > 0 && w[0].equals("task-display")) {
@@ -1113,6 +1269,20 @@ public final class Control {
                     }
                     return true;
                 }
+                case "network-others": {
+                    List<NetworkState> n = NetworkState.parse(w);
+                    if (n == null) {
+                        return false;
+                    }
+                    mOtherNetworks = n;
+                    // Before the first networks there is nobody to tell.
+                    if (mNetworks != null) {
+                        for (java.util.function.Consumer<List<NetworkState>> l : mNetworkListeners) {
+                            l.accept(mNetworks);
+                        }
+                    }
+                    return true;
+                }
                 case "proxy": {
                     if (w.length != 5) {
                         return false;
@@ -1204,9 +1374,9 @@ public final class Control {
                     Pkg before = mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]),
                             granted, rationale, ops));
                     // The modes of the runtime permissions' ops follow them.
-                    if (before == null ? !ops.isEmpty() || !granted.isEmpty()
-                            : !before.ops.equals(ops) || !before.granted.equals(granted)) {
-                        opsChanged();
+                    if (before == null
+                            || !before.ops.equals(ops) || !before.granted.equals(granted)) {
+                        opsChanged(w[1]);
                     }
                     if (before != null && !granted.contains(POST_NOTIFICATIONS)
                             && before.granted.contains(POST_NOTIFICATIONS)) {
@@ -1377,7 +1547,7 @@ public final class Control {
             rationale.remove(s);
         }
         mPackages.put(name, new Pkg(name, p.uid, granted, rationale, p.ops));
-        opsChanged();
+        opsChanged(name);
     }
 
     /**
@@ -1392,15 +1562,23 @@ public final class Control {
         List<String> ops = new ArrayList<>(p.ops);
         ops.add(op);
         mPackages.put(name, new Pkg(name, p.uid, p.granted, p.rationale, ops));
-        opsChanged();
+        opsChanged(name);
     }
 
     /**
      * Apps cache app op modes (AppOpsManager's IpcDataCache): a mode that
      * changed is told, as Android's AppOpsService does on every change.
      */
-    private static void opsChanged() {
+    private void opsChanged(String packageName) {
         android.app.AppOpsManager.invalidateAppOpModeCache();
+        mOpsChanged.accept(packageName);
+    }
+
+    private volatile java.util.function.Consumer<String> mOpsChanged = p -> { };
+
+    /** {@code l} is told a package whose app op modes may have changed; it must not block. */
+    void setOpsListener(java.util.function.Consumer<String> l) {
+        mOpsChanged = l;
     }
 
     /** The names of the packages sysd announced. */

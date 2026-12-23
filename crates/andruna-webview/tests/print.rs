@@ -68,6 +68,7 @@ fn a_page_becomes_a_pdf_for_the_paper() {
     assert!(configure(Config {
         user_data: root.join("app_webview"),
         parent: Parent::None,
+        proxy: Default::default(),
     }));
     Host::get().send(
         Command::Create {

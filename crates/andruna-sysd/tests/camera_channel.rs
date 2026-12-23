@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use andruna_media::camera::{Device, Frame, Mode, Panel, Sink};
 use andruna_media::camera_host::{CameraFrame, CameraInfo, CameraMode};
-use andruna_media::camera_remote::{MediaFoundation, Opener};
+use andruna_media::camera_remote::{Hooks, MediaFoundation, NoImages, Opener};
 
 mod common;
 
@@ -107,6 +107,15 @@ impl Opener for TestOpener {
     }
 }
 
+/// The app is in use while this is `false` (ADR 0248).
+struct Blocked(Arc<AtomicBool>);
+
+impl Hooks for Blocked {
+    fn blocked(&self) -> Arc<AtomicBool> {
+        self.0.clone()
+    }
+}
+
 fn list() -> Vec<CameraInfo> {
     let mut v = vec![
         CameraInfo {
@@ -192,8 +201,10 @@ fn cameras_go_through_the_check() {
         opened: AtomicU32::new(0),
     });
     let o2 = opener.clone();
+    let blocked = Arc::new(AtomicBool::new(false));
+    let hooks = Blocked(blocked.clone());
     let served = std::thread::spawn(move || {
-        andruna_media::camera_remote::serve(
+        andruna_media::camera_remote::serve_with(
             File::from(control),
             File::from(data),
             move || {
@@ -201,6 +212,8 @@ fn cameras_go_through_the_check() {
                 a2.load(Ordering::SeqCst)
             },
             &*o2,
+            &NoImages,
+            &hooks,
         )
     });
     andruna_media::camera_remote::set_channels(File::from(control_client), File::from(data_client));
@@ -263,6 +276,65 @@ fn cameras_go_through_the_check() {
         assert_eq!(andruna_media::camera_host::camera_close(h), 0);
         assert_eq!(andruna_media::camera_host::camera_close(h), -22);
     }
+
+    // Two cameras run when the app is not in use any more: both end as if
+    // unplugged, none starts, and one opened when it is in use again runs.
+    let two = [
+        open(synthetic.id, 320, 240).unwrap(),
+        open(synthetic.id, 320, 240).unwrap(),
+    ];
+    let start = |h| {
+        // SAFETY: a handle of this test.
+        unsafe { andruna_media::camera_host::camera_start(h) }
+    };
+    for h in two {
+        assert_eq!(start(h), 0);
+        frames(h, 3);
+    }
+    blocked.store(true, Ordering::SeqCst);
+    for h in two {
+        let mut buf = vec![0u8; 1 << 20];
+        let mut info = CameraFrame::default();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        let ended = loop {
+            // SAFETY: a buffer of its length and a writable struct.
+            let r = unsafe {
+                andruna_media::camera_host::camera_frame(
+                    h,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as u64,
+                    1_000_000_000,
+                    &mut info,
+                )
+            };
+            if r < 0 {
+                break r;
+            }
+            assert!(std::time::Instant::now() < end, "frames go on");
+        };
+        assert_eq!(ended, -19);
+    }
+    blocked.store(false, Ordering::SeqCst);
+    for h in two {
+        assert_eq!(start(h), -19, "an ended stream does not come back");
+        // SAFETY: a handle of this test.
+        assert_eq!(unsafe { andruna_media::camera_host::camera_close(h) }, 0);
+    }
+    let h = open(synthetic.id, 320, 240).unwrap();
+    blocked.store(true, Ordering::SeqCst);
+    assert_eq!(start(h), -1);
+    // Nobody is asked for an app that is not in use.
+    let before = asked.load(Ordering::SeqCst);
+    assert_eq!(open(synthetic.id, 320, 240).err(), Some(-1));
+    assert_eq!(asked.load(Ordering::SeqCst), before);
+    blocked.store(false, Ordering::SeqCst);
+    // SAFETY: a handle of this test.
+    assert_eq!(unsafe { andruna_media::camera_host::camera_close(h) }, 0);
+    let h = open(synthetic.id, 320, 240).unwrap();
+    assert_eq!(start(h), 0);
+    frames(h, 3);
+    // SAFETY: a handle of this test.
+    assert_eq!(unsafe { andruna_media::camera_host::camera_close(h) }, 0);
 
     // The PC's own camera, when it has one.
     match real.first() {

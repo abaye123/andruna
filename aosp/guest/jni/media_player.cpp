@@ -58,6 +58,7 @@
 
 #include "andruna_audio.h"
 #include "media_common.h"
+#include "native_held.h"
 
 using namespace andruna_media;
 
@@ -110,8 +111,16 @@ struct Pcm {
 };
 
 struct Player {
+    ~Player() {
+        ScopedAttach a("MediaPlayer end");
+        if (a.env() && weakRef) a.env()->DeleteGlobalRef(weakRef);
+    }
+
     jobject weakRef = nullptr;  // global: the WeakReference<MediaPlayer>
+    // Held by reset and release, which join the player's threads.
+    std::mutex control;
     std::mutex mu;
+    bool released = false;  // nothing is prepared any more
     std::condition_variable cv;
     std::unique_ptr<Source> src;
     uint64_t ex = 0;
@@ -161,8 +170,8 @@ struct Player {
     bool preparing = false;
 };
 
-Player* playerOf(JNIEnv* env, jobject thiz) {
-    return reinterpret_cast<Player*>(static_cast<intptr_t>(env->GetLongField(thiz, gNativeContext)));
+andruna::Held<Player> playerOf(JNIEnv* env, jobject thiz) {
+    return andruna::heldOf<Player>(env, thiz, gNativeContext);
 }
 
 void post(JNIEnv* env, Player* p, jint what, jint arg1, jint arg2) {
@@ -621,8 +630,8 @@ void* prepareMain(void* arg) {
     return nullptr;
 }
 
-Player* need(JNIEnv* env, jobject thiz) {
-    Player* p = playerOf(env, thiz);
+andruna::Held<Player> need(JNIEnv* env, jobject thiz) {
+    auto p = playerOf(env, thiz);
     if (!p) jniThrowException(env, "java/lang/IllegalStateException", nullptr);
     return p;
 }
@@ -635,23 +644,30 @@ void cannotOpen(JNIEnv* env, const char* why) {
 void init(JNIEnv*, jclass) {}
 
 void setup(JNIEnv* env, jobject thiz, jobject weakThis, jobject, jint) {
-    Player* p = new Player();
+    auto p = std::make_shared<Player>();
     p->weakRef = env->NewGlobalRef(weakThis);
-    env->SetLongField(thiz, gNativeContext, static_cast<jlong>(reinterpret_cast<intptr_t>(p)));
+    andruna::setHeld(env, thiz, gNativeContext, std::move(p));
 }
 
 void release(JNIEnv* env, jobject thiz) {
-    Player* p = playerOf(env, thiz);
+    const auto p = andruna::takeHeld<Player>(env, thiz, gNativeContext);
     if (!p) return;
-    env->SetLongField(thiz, gNativeContext, 0);
+    std::lock_guard<std::mutex> control(p->control);
+    {
+        std::lock_guard<std::mutex> g(p->mu);
+        p->released = true;
+    }
     stopThreads(p);
-    env->DeleteGlobalRef(p->weakRef);
-    delete p;
+    std::lock_guard<std::mutex> g(p->mu);
+    p->prepared = p->playing = false;
+    p->src.reset();
+    p->surface.reset();
 }
 
 void reset(JNIEnv* env, jobject thiz) {
-    Player* p = playerOf(env, thiz);
+    const auto p = playerOf(env, thiz);
     if (!p) return;
+    std::lock_guard<std::mutex> control(p->control);
     stopThreads(p);
     std::lock_guard<std::mutex> g(p->mu);
     p->src.reset();
@@ -682,7 +698,7 @@ void setSource(JNIEnv* env, Player* p, std::unique_ptr<Source> src, const char* 
 
 void dataSourceUrl(JNIEnv* env, jobject thiz, jobject, jstring path, jobjectArray keys,
                    jobjectArray values) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return;
     if (!path) {
         jniThrowException(env, "java/lang/IllegalArgumentException", nullptr);
@@ -713,7 +729,7 @@ void dataSourceUrl(JNIEnv* env, jobject thiz, jobject, jstring path, jobjectArra
 }
 
 void dataSourceFd(JNIEnv* env, jobject thiz, jobject fileDescriptor, jlong offset, jlong length) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return;
     int fd = fileDescriptor ? env->GetIntField(fileDescriptor, gDescriptor) : -1;
     if (fd < 0) {
@@ -726,7 +742,7 @@ void dataSourceFd(JNIEnv* env, jobject thiz, jobject fileDescriptor, jlong offse
 }
 
 void dataSourceCallback(JNIEnv* env, jobject thiz, jobject ds) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return;
     if (!ds) {
         jniThrowException(env, "java/lang/IllegalArgumentException", nullptr);
@@ -736,7 +752,7 @@ void dataSourceCallback(JNIEnv* env, jobject thiz, jobject ds) {
 }
 
 void setVideoSurface(JNIEnv* env, jobject thiz, jobject surface) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return;
     std::unique_ptr<VideoOut> out = surface ? VideoOut::fromSurface(env, surface) : nullptr;
     std::lock_guard<std::mutex> g(p->mu);
@@ -750,7 +766,7 @@ void setVideoSurface(JNIEnv* env, jobject thiz, jobject surface) {
 }
 
 jint prepare(JNIEnv* env, jobject thiz, jobject) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return -EINVAL;
     int r;
     {
@@ -758,7 +774,7 @@ jint prepare(JNIEnv* env, jobject thiz, jobject) {
         if (p->prepared) {
             // Prepared again after stop().
             r = 0;
-        } else if (!p->src || p->preparing) {
+        } else if (!p->src || p->preparing || p->released) {
             jniThrowException(env, "java/lang/IllegalStateException", nullptr);
             return -EINVAL;
         } else {
@@ -781,7 +797,7 @@ jint prepare(JNIEnv* env, jobject thiz, jobject) {
 }
 
 jint prepareAsync(JNIEnv* env, jobject thiz, jobject) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return -EINVAL;
     std::unique_lock<std::mutex> g(p->mu);
     if (p->prepared) {
@@ -789,7 +805,7 @@ jint prepareAsync(JNIEnv* env, jobject thiz, jobject) {
         post(env, p, MEDIA_PREPARED, 0, 0);
         return 0;
     }
-    if (!p->src || p->preparing) {
+    if (!p->src || p->preparing || p->released) {
         jniThrowException(env, "java/lang/IllegalStateException", nullptr);
         return -EINVAL;
     }
@@ -798,17 +814,17 @@ jint prepareAsync(JNIEnv* env, jobject thiz, jobject) {
     return 0;
 }
 
-Player* needPrepared(JNIEnv* env, jobject thiz) {
-    Player* p = need(env, thiz);
+andruna::Held<Player> needPrepared(JNIEnv* env, jobject thiz) {
+    auto p = need(env, thiz);
     if (p && !p->prepared) {
         jniThrowException(env, "java/lang/IllegalStateException", nullptr);
-        return nullptr;
+        return {};
     }
     return p;
 }
 
 void start(JNIEnv* env, jobject thiz) {
-    Player* p = needPrepared(env, thiz);
+    const auto p = needPrepared(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
     if (p->playing) return;
@@ -829,7 +845,7 @@ void start(JNIEnv* env, jobject thiz) {
 }
 
 void pause(JNIEnv* env, jobject thiz) {
-    Player* p = needPrepared(env, thiz);
+    const auto p = needPrepared(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
     if (!p->playing) return;
@@ -843,7 +859,7 @@ void pause(JNIEnv* env, jobject thiz) {
 }
 
 void stop(JNIEnv* env, jobject thiz) {
-    Player* p = needPrepared(env, thiz);
+    const auto p = needPrepared(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
     p->playing = false;
@@ -865,7 +881,7 @@ void stop(JNIEnv* env, jobject thiz) {
 // and drops what comes before the time. SEEK_NEXT_SYNC and
 // SEEK_CLOSEST_SYNC are taken as SEEK_PREVIOUS_SYNC (quality debt).
 void seekTo(JNIEnv* env, jobject thiz, jlong ms, jint mode) {
-    Player* p = needPrepared(env, thiz);
+    const auto p = needPrepared(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
     int64_t us = std::max<int64_t>(0, ms) * 1000;
@@ -883,14 +899,14 @@ void seekTo(JNIEnv* env, jobject thiz, jlong ms, jint mode) {
 }
 
 jboolean isPlaying(JNIEnv* env, jobject thiz) {
-    Player* p = playerOf(env, thiz);
+    const auto p = playerOf(env, thiz);
     if (!p) return JNI_FALSE;
     std::lock_guard<std::mutex> g(p->mu);
     return p->playing ? JNI_TRUE : JNI_FALSE;
 }
 
 jint currentPosition(JNIEnv* env, jobject thiz) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return 0;
     std::lock_guard<std::mutex> g(p->mu);
     if (!p->prepared) return 0;
@@ -900,7 +916,7 @@ jint currentPosition(JNIEnv* env, jobject thiz) {
 }
 
 jint duration(JNIEnv* env, jobject thiz) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return 0;
     std::lock_guard<std::mutex> g(p->mu);
     if (!p->prepared || p->durationUs < 0) return -1;
@@ -908,33 +924,33 @@ jint duration(JNIEnv* env, jobject thiz) {
 }
 
 jint videoWidth(JNIEnv* env, jobject thiz) {
-    Player* p = playerOf(env, thiz);
+    const auto p = playerOf(env, thiz);
     if (!p) return 0;
     std::lock_guard<std::mutex> g(p->mu);
     return p->video.codec ? p->width : 0;
 }
 
 jint videoHeight(JNIEnv* env, jobject thiz) {
-    Player* p = playerOf(env, thiz);
+    const auto p = playerOf(env, thiz);
     if (!p) return 0;
     std::lock_guard<std::mutex> g(p->mu);
     return p->video.codec ? p->height : 0;
 }
 
 void setLooping(JNIEnv* env, jobject thiz, jboolean loop) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
     p->looping = loop;
 }
 
 jboolean isLooping(JNIEnv* env, jobject thiz) {
-    Player* p = playerOf(env, thiz);
+    const auto p = playerOf(env, thiz);
     return p && p->looping ? JNI_TRUE : JNI_FALSE;
 }
 
 void setVolume(JNIEnv* env, jobject thiz, jfloat l, jfloat r) {
-    Player* p = need(env, thiz);
+    const auto p = need(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
     p->left = std::clamp(l, 0.0f, 1.0f);
@@ -943,7 +959,7 @@ void setVolume(JNIEnv* env, jobject thiz, jfloat l, jfloat r) {
 }
 
 jintArray routedDevices(JNIEnv* env, jobject thiz) {
-    Player* p = playerOf(env, thiz);
+    const auto p = playerOf(env, thiz);
     struct andruna_audio_status st{};
     st.size = sizeof(st);
     if (!p || !p->out || andruna_audio_status(p->out, &st) != 0 || st.device_id == 0) {
@@ -1117,6 +1133,9 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
     }
     // MediaRecorder (media_recorder.cpp, ADR 0176): its static block loads
     // this library and calls native_init; AudioRecord uses its constants.
+    if (registerMediaMuxer(env) != 0) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "MediaMuxer not registered");
+    }
     if (registerMediaRecorder(env) != 0) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "MediaRecorder not registered");
     }

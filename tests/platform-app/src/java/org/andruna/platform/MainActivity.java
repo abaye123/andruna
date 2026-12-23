@@ -139,8 +139,11 @@ public class MainActivity extends Activity {
             Uri item = cr.insert(images, v);
             String[] cols = {MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.SIZE};
             boolean hidden;
-            try (Cursor c = cr.query(item, cols, null, null)) {
-                hidden = c.getCount() == 0;
+            // Not in its collection, but there at its own address.
+            try (Cursor c = cr.query(images, cols, "_id=?",
+                         new String[] {item.getLastPathSegment()}, null);
+                    Cursor own = cr.query(item, cols, null, null)) {
+                hidden = c.getCount() == 0 && own.getCount() == 1;
             }
             try (OutputStream out = cr.openOutputStream(item)) {
                 out.write(want);

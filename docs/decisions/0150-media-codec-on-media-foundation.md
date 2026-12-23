@@ -38,7 +38,7 @@ FLAC, AC-3) plus the in-process Opus and Vorbis decoders of ADR 0126.
   process: a type is listed only when a transform for it is registered
   and can be activated in the process (Opus, Vorbis and raw PCM always).
   Profiles and size limits come from a table per type, not from the
-  transform (quality debt). No encoders are listed.
+  transform (quality debt). Encoders: ADR 0258.
 - **Failure as Android's.** `createDecoderByType` for a type with no
   decoder throws IllegalArgumentException (NAME_NOT_FOUND), as the AOSP
   code at the pinned tag does (the documentation says IOException; the

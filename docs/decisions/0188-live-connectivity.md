@@ -68,3 +68,10 @@ changed. Jobs with a network constraint used the same snapshot.
   and job. Its source of the state is a script, because a test must not change
   the PC's network; the Windows source has unit tests and a read of the PC as
   it is. A real cable, VPN or metered change was not exercised.
+
+## Amendment of 2026-12-23
+
+[ADR 0250](0250-an-app-s-own-proxy-and-adapter.md) replaces two points: a
+request for a network that is not the default one is met by another connected
+adapter, and binding to a network points the socket or the process at its
+adapter instead of changing nothing or failing with `EPERM`.

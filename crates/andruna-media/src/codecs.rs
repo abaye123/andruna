@@ -1,4 +1,4 @@
-//! MediaCodecList: the decoders this PC has.
+//! MediaCodecList: the decoders and encoders this PC has.
 //!
 //! Each Android type is listed when its decoder can be made in this
 //! process: a synchronous Media Foundation decoder (`MFTEnumEx`, Windows'
@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::core::GUID;
 
 use crate::mtype::{self, Kind};
 use crate::vdec::Video;
@@ -33,6 +34,7 @@ pub struct CodecInfo {
     pub name: String,
     pub mime: &'static str,
     pub video: bool,
+    pub encoder: bool,
     pub engine: Engine,
     /// (profile, level) pairs, MediaCodecInfo.CodecProfileLevel's values.
     pub profiles: Vec<(i32, i32)>,
@@ -40,6 +42,8 @@ pub struct CodecInfo {
     pub caps: Vec<(&'static str, String)>,
 }
 
+/// MediaCodecInfo's attribute flag of encoders.
+pub const FLAG_ENCODER: i32 = 1;
 /// MediaCodecInfo's attribute flag of software-only codecs.
 pub const FLAG_SOFTWARE_ONLY: i32 = 4;
 
@@ -126,6 +130,43 @@ fn caps(k: &Kind) -> Vec<(&'static str, String)> {
     }
 }
 
+/// The types there are encoders for, with their capabilities.
+const ENCODERS: &[&str] = &["video/avc", "audio/mp4a-latm"];
+
+fn encoder_caps(k: &Kind) -> Vec<(&'static str, String)> {
+    let s = |v: &str| v.to_string();
+    if k.video {
+        vec![
+            ("size-range", s("32x32-4096x2304")),
+            ("alignment", s("2x2")),
+            ("block-size", s("16x16")),
+            ("block-count-range", s("4-36864")),
+            ("blocks-per-second-range", s("1-2073600")),
+            ("frame-rate-range", s("1-240")),
+            ("bitrate-range", s("1-100000000")),
+            ("feature-bitrate-modes", s("VBR,CBR")),
+        ]
+    } else {
+        vec![
+            ("sample-rate-ranges", s("44100,48000")),
+            ("max-channel-count", s("2")),
+            ("bitrate-range", s("96000-192000")),
+        ]
+    }
+}
+
+fn encoder_profiles(k: &Kind) -> Vec<(i32, i32)> {
+    if k.video {
+        // Baseline, Main, High and Constrained Baseline, to AVCLevel51.
+        [0x01, 0x02, 0x08, 0x10000]
+            .iter()
+            .map(|&p| (p, 0x8000))
+            .collect()
+    } else {
+        vec![(2, 0)]
+    }
+}
+
 /// The synchronous Media Foundation decoders of a type, best first.
 pub fn transforms(k: &Kind) -> Vec<IMFActivate> {
     let category = if k.video {
@@ -133,7 +174,21 @@ pub fn transforms(k: &Kind) -> Vec<IMFActivate> {
     } else {
         MFT_CATEGORY_AUDIO_DECODER
     };
-    let input = MFT_REGISTER_TYPE_INFO {
+    enumerate(k, category, false)
+}
+
+/// The synchronous Media Foundation encoders of a type, best first.
+pub fn encoders(k: &Kind) -> Vec<IMFActivate> {
+    let category = if k.video {
+        MFT_CATEGORY_VIDEO_ENCODER
+    } else {
+        MFT_CATEGORY_AUDIO_ENCODER
+    };
+    enumerate(k, category, true)
+}
+
+fn enumerate(k: &Kind, category: GUID, encoder: bool) -> Vec<IMFActivate> {
+    let coded = MFT_REGISTER_TYPE_INFO {
         guidMajorType: if k.video {
             MFMediaType_Video
         } else {
@@ -148,14 +203,17 @@ pub fn transforms(k: &Kind) -> Vec<IMFActivate> {
             | MFT_ENUM_FLAG_UNTRUSTED_STOREMFT.0,
     );
     let mut out = Vec::new();
+    let (input, output) = if encoder {
+        (None, Some(&raw const coded))
+    } else {
+        (Some(&raw const coded), None)
+    };
     // SAFETY: MFTEnumEx gives a CoTaskMemAlloc'd array of `n` activation
     // objects; each is taken (and released by Rust) and the array freed.
     unsafe {
         let mut arr: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut n = 0u32;
-        if MFTEnumEx(category, flags, Some(&input), None, &mut arr, &mut n).is_ok()
-            && !arr.is_null()
-        {
+        if MFTEnumEx(category, flags, input, output, &mut arr, &mut n).is_ok() && !arr.is_null() {
             for i in 0..n as usize {
                 if let Some(a) = (*arr.add(i)).take() {
                     out.push(a);
@@ -167,9 +225,9 @@ pub fn transforms(k: &Kind) -> Vec<IMFActivate> {
     out
 }
 
-/// Whether one of the type's transforms can be made in this process.
-fn can_make(k: &Kind) -> bool {
-    transforms(k).iter().any(|a| {
+/// Whether one of the transforms can be made in this process.
+fn can_make(transforms: &[IMFActivate]) -> bool {
+    transforms.iter().any(|a| {
         // SAFETY: activates the transform and shuts the activation down.
         unsafe {
             let ok = a.ActivateObject::<IMFTransform>().is_ok();
@@ -190,7 +248,7 @@ fn probe() -> Vec<CodecInfo> {
             "video/x-vnd.on2.vp9" => Engine::Video(Video::Vp9),
             "video/av01" => Engine::Video(Video::Av1),
             _ => {
-                if !can_make(k) {
+                if !can_make(&transforms(k)) {
                     crate::log(false, format_args!("codecs: no decoder for {}", k.mime));
                     continue;
                 }
@@ -201,9 +259,25 @@ fn probe() -> Vec<CodecInfo> {
             name: format!("c2.andruna.{}.decoder", short(k.mime)),
             mime: k.mime,
             video: k.video,
+            encoder: false,
             engine,
             profiles: profiles(k.mime),
             caps: caps(k),
+        });
+    }
+    for k in ENCODERS.iter().filter_map(|m| mtype::by_mime(m)) {
+        if !can_make(&encoders(k)) {
+            crate::log(false, format_args!("codecs: no encoder for {}", k.mime));
+            continue;
+        }
+        out.push(CodecInfo {
+            name: format!("c2.andruna.{}.encoder", short(k.mime)),
+            mime: k.mime,
+            video: k.video,
+            encoder: true,
+            engine: Engine::Mft,
+            profiles: encoder_profiles(k),
+            caps: encoder_caps(k),
         });
     }
     out
@@ -226,13 +300,14 @@ pub fn list() -> &'static [CodecInfo] {
 }
 
 /// The codec a name or type picks: `by_name` looks the name up, otherwise
-/// the first decoder of the type. `None`: no such codec (NAME_NOT_FOUND).
-pub fn find(what: &str, by_name: bool) -> Option<&'static CodecInfo> {
+/// the first decoder (or encoder) of the type. `None`: no such codec (NAME_NOT_FOUND).
+pub fn find(what: &str, by_name: bool, encoder: bool) -> Option<&'static CodecInfo> {
     let l = list();
     if by_name {
         l.iter().find(|c| c.name == what)
     } else {
-        l.iter().find(|c| c.mime.eq_ignore_ascii_case(what))
+        l.iter()
+            .find(|c| c.encoder == encoder && c.mime.eq_ignore_ascii_case(what))
     }
 }
 
@@ -256,9 +331,14 @@ mod tests {
             "audio/vorbis",
             "audio/raw",
         ] {
-            assert!(find(m, false).is_some(), "{m}");
+            assert!(find(m, false, false).is_some(), "{m}");
         }
-        assert!(find("c2.andruna.avc.decoder", true).is_some());
-        assert!(find("video/x-nothing", false).is_none());
+        assert!(find("c2.andruna.avc.decoder", true, false).is_some());
+        assert!(find("video/x-nothing", false, false).is_none());
+        for m in ENCODERS {
+            assert!(find(m, false, true).is_some_and(|c| c.encoder), "{m}");
+            assert!(find(m, false, false).is_some_and(|c| !c.encoder), "{m}");
+        }
+        assert!(find("video/hevc", false, true).is_none());
     }
 }

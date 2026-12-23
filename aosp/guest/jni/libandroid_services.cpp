@@ -13,6 +13,7 @@
 
 #define LOG_TAG "libandroid"
 
+#include <android/file_descriptor_jni.h>
 #include <android/multinetwork.h>
 #include <android/performance_hint.h>
 #include <android/system_health.h>
@@ -75,15 +76,24 @@ class NetworkUtils {
         }
     }
 
-    // 0, or the error of binding a socket to the network.
-    int bindSocket(jlong handle) {
+    // 0, or the error of binding socket `fd` to the network; -1: only whether
+    // it could be.
+    int bindSocket(jlong handle, int fd = -1) {
         jmethodID m = method("bindSocketToNetworkHandle", "(Ljava/io/FileDescriptor;J)I");
         if (m == nullptr) {
             return ENOSYS;
         }
-        // The socket is not used: the PC has one route table.
-        jint r = env_->CallStaticIntMethod(cls_, m, static_cast<jobject>(nullptr), handle);
-        return env_->ExceptionCheck() ? ENOSYS : -r;
+        jobject javaFd = fd < 0 ? nullptr : AFileDescriptor_create(env_);
+        if (fd >= 0) {
+            if (javaFd == nullptr || env_->ExceptionCheck()) {
+                return ENOMEM;
+            }
+            AFileDescriptor_setFd(env_, javaFd, fd);
+        }
+        jint r = env_->CallStaticIntMethod(cls_, m, javaFd, handle);
+        int error = env_->ExceptionCheck() ? ENOSYS : -r;
+        env_->DeleteLocalRef(javaFd);
+        return error;
     }
 
     // Binding the process: the native says only whether it worked, the
@@ -151,7 +161,7 @@ int android_setsocknetwork(net_handle_t network, int fd) {
     if (!isSocket(fd)) {
         return -1;  // errno is getsockopt's: EBADF or ENOTSOCK
     }
-    return result(NetworkUtils().bindSocket(static_cast<jlong>(network)));
+    return result(NetworkUtils().bindSocket(static_cast<jlong>(network), fd));
 }
 
 int android_setprocnetwork(net_handle_t network) {

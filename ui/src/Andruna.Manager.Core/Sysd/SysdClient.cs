@@ -57,6 +57,24 @@ public interface ISysdClient
     /// <summary>Whether links in the browser open the app, and which (GetAppLinks, 0x0090, ADR 0199).</summary>
     Task<SysdResult<AppLinksInfo>> GetAppLinksAsync(string package, CancellationToken ct = default);
 
+    /// <summary>Which links of the web open the app, as their sites say (GetSiteLinks, 0x0093, ADR 0249).</summary>
+    Task<SysdResult<SiteLinksInfo>> GetSiteLinksAsync(string package, CancellationToken ct = default);
+
+    /// <summary>Whether they may (SetSiteLinks, 0x0094); the state after the change.</summary>
+    Task<SysdResult<SiteLinksInfo>> SetSiteLinksAsync(string package, bool on, CancellationToken ct = default);
+
+    /// <summary>Reads the sites again (CheckSiteLinks, 0x0095); answered while they are read.</summary>
+    Task<SysdResult<SiteLinksInfo>> CheckSiteLinksAsync(string package, CancellationToken ct = default);
+
+    /// <summary>The app's proxy and network adapter (GetAppNetwork, 0x00F0, ADR 0250).</summary>
+    Task<SysdResult<AppNetworkInfo>> GetAppNetworkAsync(string package, CancellationToken ct = default);
+
+    /// <summary>Sets its proxy (SetAppProxy, 0x00F1); a null password keeps the one there is.</summary>
+    Task<SysdResult<AppNetworkInfo>> SetAppProxyAsync(string package, AppProxy proxy, CancellationToken ct = default);
+
+    /// <summary>Sets its adapter (SetAppAdapter, 0x00F2); an empty id is the one Windows chooses.</summary>
+    Task<SysdResult<AppNetworkInfo>> SetAppAdapterAsync(string package, string id, bool fallBack, CancellationToken ct = default);
+
     /// <summary>Changes it (SetAppLinks, 0x0091); the state after the change.</summary>
     Task<SysdResult<AppLinksInfo>> SetAppLinksAsync(string package, LinkChoice choice, CancellationToken ct = default);
 
@@ -262,6 +280,36 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
     {
         var r = await RequestAsync(SysdRequest.GetAppLinks(package), ct).ConfigureAwait(false);
         return r.Value is SysdResponse.AppLinks s ? SysdResult<AppLinksInfo>.Ok(s.Value) : Unexpected<AppLinksInfo>(r);
+    }
+
+    public Task<SysdResult<SiteLinksInfo>> GetSiteLinksAsync(string package, CancellationToken ct = default) =>
+        SiteLinksAsync(SysdRequest.GetSiteLinks(package), ct);
+
+    public Task<SysdResult<SiteLinksInfo>> SetSiteLinksAsync(string package, bool on, CancellationToken ct = default) =>
+        SiteLinksAsync(SysdRequest.SetSiteLinks(package, on), ct);
+
+    public Task<SysdResult<SiteLinksInfo>> CheckSiteLinksAsync(string package, CancellationToken ct = default) =>
+        SiteLinksAsync(SysdRequest.CheckSiteLinks(package), ct);
+
+    public Task<SysdResult<AppNetworkInfo>> GetAppNetworkAsync(string package, CancellationToken ct = default) =>
+        AppNetworkAsync(SysdRequest.GetAppNetwork(package), ct);
+
+    public Task<SysdResult<AppNetworkInfo>> SetAppProxyAsync(string package, AppProxy proxy, CancellationToken ct = default) =>
+        AppNetworkAsync(SysdRequest.SetAppProxy(package, proxy), ct);
+
+    public Task<SysdResult<AppNetworkInfo>> SetAppAdapterAsync(string package, string id, bool fallBack, CancellationToken ct = default) =>
+        AppNetworkAsync(SysdRequest.SetAppAdapter(package, id, fallBack), ct);
+
+    private async Task<SysdResult<AppNetworkInfo>> AppNetworkAsync(SysdRequest request, CancellationToken ct)
+    {
+        var r = await RequestAsync(request, ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.AppNetwork s ? SysdResult<AppNetworkInfo>.Ok(s.Value) : Unexpected<AppNetworkInfo>(r);
+    }
+
+    private async Task<SysdResult<SiteLinksInfo>> SiteLinksAsync(SysdRequest request, CancellationToken ct)
+    {
+        var r = await RequestAsync(request, ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.SiteLinks s ? SysdResult<SiteLinksInfo>.Ok(s.Value) : Unexpected<SiteLinksInfo>(r);
     }
 
     public async Task<SysdResult<AppLinksInfo>> SetAppLinksAsync(string package, LinkChoice choice, CancellationToken ct = default)

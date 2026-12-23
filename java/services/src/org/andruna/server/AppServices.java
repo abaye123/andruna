@@ -5,6 +5,7 @@ import android.app.IServiceConnection;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.ServiceInfo;
 import android.content.res.CompatibilityInfo;
 import android.os.Binder;
@@ -87,6 +88,13 @@ public final class AppServices {
         boolean foreground;
         int foregroundId;
         int foregroundType;
+        /**
+         * It was started, or came to the foreground, while its app was in
+         * use: in the foreground it may use what its type says
+         * ({@link WhileInUse}). Holds until it is destroyed, as Android's
+         * mAllowWhileInUsePermissionInFgs.
+         */
+        boolean startedInUse;
         /**
          * The startForegroundService that startForeground has to answer
          * ({@link #START_FOREGROUND_MS}); 0 for none.
@@ -711,6 +719,19 @@ public final class AppServices {
         return inst != null && inst.starts.started();
     }
 
+    /**
+     * Whether the caller's service {@code token} was started while its app
+     * was in use; {@code now} says that the app is.
+     */
+    synchronized boolean startedInUse(ComponentName component, IBinder token, boolean now) {
+        Instance inst = mInstances.get(component);
+        if (inst == null || inst.token != token || !inst.runsIn(Binder.getCallingUid())) {
+            return false;
+        }
+        inst.startedInUse |= now;
+        return inst.startedInUse;
+    }
+
     /** {@code component} was started with startForegroundService. Locked. */
     private void expectForeground(Instance inst) {
         if (inst.foreground || inst.foregroundDue != 0) {
@@ -792,6 +813,11 @@ public final class AppServices {
         call(null, calls);
     }
 
+    private static int targetSdk(ServiceInfo info) {
+        return info.applicationInfo != null ? info.applicationInfo.targetSdkVersion
+                : Integer.MAX_VALUE;
+    }
+
     /** What the services say about the processes {@code facts}, by pid. */
     synchronized void addFacts(Map<Integer, ProcessRanking.Facts> facts) {
         for (Instance inst : mInstances.values()) {
@@ -802,12 +828,21 @@ public final class AppServices {
             f.service |= inst.starts.started();
             // Also while startForeground is awaited, as Android.
             f.foregroundService |= inst.foreground || inst.foregroundDue != 0;
+            if (inst.foreground && inst.startedInUse) {
+                f.serviceUses |= WhileInUse.ofService(inst.foregroundType, targetSdk(inst.info));
+            }
             for (IntentBind b : inst.binds.values()) {
                 for (Connection c : b.connections) {
                     ProcessRecord client = mProcesses.get(c.clientPackage);
                     if (client != null && client.uid == c.clientUid) {
+                        // Up to API 29 a client passes on what it may use
+                        // without asking for it.
+                        ApplicationInfo ai = mPackages.applicationInfo(c.clientPackage, 0);
                         f.clients.add(new ProcessRanking.Client(client.pid,
-                                (c.flags & Context.BIND_WAIVE_PRIORITY) != 0));
+                                (c.flags & Context.BIND_WAIVE_PRIORITY) != 0,
+                                (c.flags & Context.BIND_INCLUDE_CAPABILITIES) != 0
+                                        || (ai != null && ai.targetSdkVersion
+                                                < android.os.Build.VERSION_CODES.R)));
                     }
                 }
             }
@@ -863,10 +898,11 @@ public final class AppServices {
      * its package's running process, or pending until the process
      * attaches. The component, or null when there is no such service.
      * {@code grants} are the addresses the start's intent gives it;
-     * {@code foreground}: startForeground has to follow.
+     * {@code foreground}: startForeground has to follow; {@code inUse}: the
+     * start came from an app that is in use.
      */
     ComponentName start(ComponentName component, Intent intent, UriGrants.Needed grants,
-            boolean foreground) {
+            boolean foreground, boolean inUse) {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
         if (info == null) {
             return null;
@@ -877,6 +913,7 @@ public final class AppServices {
             Instance inst = instanceFor(component, info, mProcesses.get(
                     component.getPackageName()));
             inst.starts.start(args);
+            inst.startedInUse |= inUse;
             if (foreground) {
                 expectForeground(inst);
             }

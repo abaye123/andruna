@@ -273,6 +273,7 @@ mod tests {
             multicast: true,
             mtu: 1500,
             addresses: vec![(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 7)), 24)],
+            dns: vec![],
         }
     }
 

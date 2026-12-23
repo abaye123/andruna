@@ -117,10 +117,16 @@ private:
     bool attached_ = false;
 };
 
+// The input surface of a MediaCodec.PersistentSurface (media_codec.cpp), or
+// null when it was released.
+class InputSurface;
+std::shared_ptr<InputSurface> persistentInputSurface(JNIEnv* env, jobject surface);
+
 // Registration from JNI_OnLoad.
 int registerMediaCodec(JNIEnv* env);
 int registerMediaCodecList(JNIEnv* env);
 int registerMediaExtractor(JNIEnv* env);
+int registerMediaMuxer(JNIEnv* env);
 int registerMediaRecorder(JNIEnv* env);
 
 }  // namespace andruna_media

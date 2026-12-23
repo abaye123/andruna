@@ -19,8 +19,9 @@
 //! Windows can tell about the PC's position ([`Note`]), so the manager can
 //! offer to choose a location by hand. Precise location does not follow a
 //! grant of approximate location without a question (Android asks to
-//! upgrade), and background location is never granted to an app that asks
-//! at runtime: Andruna does not offer "Allow all the time".
+//! upgrade). The location, the microphone and the camera are for an app in
+//! use (ADR 0248); location all the time is a question and a switch of its
+//! own, asked only once the user allowed the location for good.
 //!
 //! The answers are stored in the package database (andruna-pkg's
 //! `RuntimeState`); the caller announces the package's new permission
@@ -155,6 +156,9 @@ fn holds(info: &RuntimeInfo, name: &str) -> bool {
     if name == rt::USE_FULL_SCREEN_INTENT {
         return false;
     }
+    if name == rt::BACKGROUND_LOCATION && !locates(info) {
+        return false;
+    }
     match rule(info, name) {
         Rule::Install => true,
         Rule::UntilRefused => info.state.not_refused(name),
@@ -163,10 +167,37 @@ fn holds(info: &RuntimeInfo, name: &str) -> bool {
     }
 }
 
-/// How the package comes to hold `name` ([`rt::rule`]).
+/// Whether the package holds a location permission.
+fn locates(info: &RuntimeInfo) -> bool {
+    holds(info, rt::FINE_LOCATION) || holds(info, rt::COARSE_LOCATION)
+}
+
+/// Whether the user may allow the package the location all the time: it holds
+/// the location, and not only this time.
+fn may_locate_always(info: &RuntimeInfo) -> bool {
+    [rt::FINE_LOCATION, rt::COARSE_LOCATION]
+        .iter()
+        .any(|p| holds(info, p) && !info.state.once.iter().any(|o| o == p))
+}
+
+/// Whether `package` may have the location while it is not in use (ADR
+/// 0248).
+pub fn locates_always(store: &dyn PackageStore, package: &str) -> bool {
+    match store.runtime(package) {
+        Some(info) => holds(&info, rt::BACKGROUND_LOCATION),
+        None => store
+            .get(package)
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.permissions.iter().any(|p| p == rt::BACKGROUND_LOCATION)),
+    }
+}
+
+/// How the package comes to hold `name` ([`rt::rule_for`]).
 fn rule(info: &RuntimeInfo, name: &str) -> Rule {
     let declared = info.declared.iter().any(|d| d == name);
-    rt::rule(info.target_sdk, info.own, declared, name)
+    let implied = info.local_network_implied;
+    rt::rule_for(info.target_sdk, info.own, declared, implied, name)
 }
 
 /// The group the user is asked about for the runtime permission `name`: its
@@ -202,6 +233,44 @@ pub struct Requested {
     pub results: Vec<bool>,
     /// Whether the stored state changed (announce the package again).
     pub changed: bool,
+}
+
+/// How often the user refused `package` the local network.
+pub fn local_network_refusals(store: &dyn PackageStore, package: &str) -> u32 {
+    store
+        .runtime(package)
+        .map_or(0, |i| i.state.denials(rt::LOCAL_NETWORK))
+}
+
+/// [`request`] after a wait that began when the local network had been
+/// refused `refusals` times: refused since, by the question of a connection,
+/// it is not asked for once more right after.
+pub fn request_after(
+    store: &dyn PackageStore,
+    dialogs: &Dialogs,
+    package: &str,
+    asked: &[String],
+    refusals: u32,
+    note: Note<'_>,
+    timeout: Duration,
+) -> Requested {
+    if local_network_refusals(store, package) <= refusals {
+        return request(store, dialogs, package, asked, note, timeout);
+    }
+    let rest: Vec<String> = asked
+        .iter()
+        .filter(|p| *p != rt::LOCAL_NETWORK)
+        .cloned()
+        .collect();
+    let r = request(store, dialogs, package, &rest, note, timeout);
+    let mut results = r.results.into_iter();
+    Requested {
+        results: asked
+            .iter()
+            .map(|p| p != rt::LOCAL_NETWORK && results.next().unwrap_or(false))
+            .collect(),
+        changed: r.changed,
+    }
 }
 
 /// Answers `requestPermissions` for `package` (see the module
@@ -270,7 +339,16 @@ pub fn request(
             None => groups.push((group, vec![name.clone()])),
         }
     }
+    // After the location itself.
+    groups.sort_by_key(|(g, _)| *g == rt::BACKGROUND_LOCATION_GROUP);
     for (group, names) in groups {
+        if group == rt::BACKGROUND_LOCATION_GROUP
+            && !store
+                .runtime(package)
+                .is_some_and(|i| may_locate_always(&i))
+        {
+            continue;
+        }
         let one_time = rt::RUNTIME.iter().any(|q| q.group == group && q.one_time);
         let answer = ask(
             dialogs,
@@ -385,6 +463,65 @@ pub fn may_use(
     }
 }
 
+/// The outcome of [`local_network`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalUse {
+    pub allowed: bool,
+    /// Whether the stored state changed (announce the package again).
+    pub changed: bool,
+    /// The question was closed or could not be shown.
+    pub unanswered: bool,
+}
+
+/// Whether `package` may use the local network now (ADR 0247). With `ask`,
+/// an app that must be allowed and that the user never answered for is asked
+/// for; one the user refused is not asked again here, only at its own
+/// request ([`request`]).
+pub fn local_network(
+    store: &dyn PackageStore,
+    dialogs: &Dialogs,
+    package: &str,
+    ask_user: bool,
+    timeout: Duration,
+) -> LocalUse {
+    let is = |allowed| LocalUse {
+        allowed,
+        changed: false,
+        unanswered: false,
+    };
+    let name = rt::LOCAL_NETWORK;
+    let Some(info) = store.runtime(package) else {
+        // A hand-installed record: what it lists is granted.
+        let listed = store.get(package).ok().flatten();
+        return is(listed.is_some_and(|p| p.permissions.iter().any(|p| p == name)));
+    };
+    if holds(&info, name) {
+        return is(true);
+    }
+    let due = info.requested.iter().any(|p| p == name)
+        && rule(&info, name) == Rule::Ask
+        && info.state.denials(name) == 0;
+    if !ask_user || !due {
+        return is(false);
+    }
+    let answer = ask(
+        dialogs,
+        package,
+        rt::LOCAL_NETWORK_GROUP,
+        vec![name.to_string()],
+        false,
+        &no_note,
+        timeout,
+    );
+    let changed = record(store, package, &[name.to_string()], answer);
+    LocalUse {
+        // An answer that could not be kept is not a yes.
+        allowed: answer == Answer::Allow && changed,
+        changed,
+        unanswered: answer == Answer::None,
+    }
+}
+
 /// The runtime permissions `package` should show a rationale for before
 /// asking again (`shouldShowRequestPermissionRationale`): requested, not
 /// held, denied once (not twice, which is "don't ask again").
@@ -401,6 +538,53 @@ pub fn rationale(store: &dyn PackageStore, package: &str) -> Vec<String> {
         .filter(|p| !info.state.is_granted(p) && info.state.denials(p) == 1)
         .cloned()
         .collect()
+}
+
+/// What the user let the package do with other apps' files in shared
+/// storage (bits of [`andruna_ipc::media::access`], ADR 0255), as Android's
+/// permissions say for the API level it targets. Only what the user
+/// answered counts: a permission held from install is no answer.
+pub fn shared_access(info: &RuntimeInfo) -> u32 {
+    use andruna_ipc::media::access::{AUDIO, IMAGES, OTHER, VIDEO, WRITE};
+    const MEDIA: u32 = IMAGES | VIDEO | AUDIO;
+    let all_files = rt::special(rt::MANAGE_EXTERNAL_STORAGE)
+        .is_some_and(|s| requests(info, s.permission) && info.state.op_allowed(s.op));
+    if all_files {
+        return MEDIA | OTHER | WRITE;
+    }
+    let given =
+        |name: &str| info.requested.iter().any(|p| p == name) && info.state.is_granted(name);
+    match info.target_sdk {
+        33.. => [
+            ("android.permission.READ_MEDIA_IMAGES", IMAGES),
+            ("android.permission.READ_MEDIA_VIDEO", VIDEO),
+            ("android.permission.READ_MEDIA_AUDIO", AUDIO),
+        ]
+        .into_iter()
+        .filter(|(name, _)| given(name))
+        .fold(0, |all, (_, bit)| all | bit),
+        // Scoped storage: media files, and none of them to change.
+        29..=32 if given(rt::READ_EXTERNAL_STORAGE) => MEDIA,
+        29..=32 => 0,
+        _ => {
+            let write = given(rt::WRITE_EXTERNAL_STORAGE);
+            let read = write || given(rt::READ_EXTERNAL_STORAGE);
+            (if read { MEDIA | OTHER } else { 0 }) | (if write { WRITE } else { 0 })
+        }
+    }
+}
+
+/// Whether an app that targets an API level below 23, which holds the
+/// storage permission from install, was not asked yet whether it may have
+/// other apps' files.
+pub fn storage_not_asked(info: &RuntimeInfo) -> bool {
+    !info.asks_at_runtime
+        && info
+            .requested
+            .iter()
+            .any(|p| p == rt::READ_EXTERNAL_STORAGE)
+        && !info.state.is_granted(rt::READ_EXTERNAL_STORAGE)
+        && info.state.denials(rt::READ_EXTERNAL_STORAGE) == 0
 }
 
 /// The app ops of special app accesses the user allowed for `package`
@@ -459,7 +643,8 @@ pub fn settings(info: &RuntimeInfo) -> Vec<PermissionSetting> {
             continue;
         }
         let names = members(info, group);
-        if names.is_empty() {
+        let needless = group == rt::BACKGROUND_LOCATION_GROUP && !may_locate_always(info);
+        if names.is_empty() || needless {
             continue;
         }
         let in_list = |l: &[String]| names.iter().any(|n| l.contains(n));
@@ -547,13 +732,17 @@ pub fn set(
             } else {
                 // Nothing stays open of a notification: Android does not
                 // end the process for it either.
-                let had = s.is_granted(&n) && n != rt::POST_NOTIFICATIONS;
+                let had = (s.is_granted(&n) || holds(&info, &n)) && n != rt::POST_NOTIFICATIONS;
                 if s.is_granted(&n) || s.denials(&n) == 0 {
                     s.deny(&n);
                     out.changed = true;
                 }
                 out.ends_process |= had;
             }
+        }
+        // All the time was about the location the app had.
+        if name == rt::LOCATION_GROUP && !allowed {
+            s.revoke(rt::BACKGROUND_LOCATION);
         }
         out.changed
     });
@@ -643,6 +832,7 @@ mod tests {
                     asks_at_runtime: asks,
                     target_sdk: if asks { 34 } else { 22 },
                     own: false,
+                    local_network_implied: false,
                     state: RuntimeState::default(),
                 }),
             }
@@ -721,6 +911,74 @@ mod tests {
             &no_note,
             Duration::from_secs(5),
         )
+    }
+
+    /// Which other apps' files each permission opens, by the API level the
+    /// app targets; nothing without the user's own answer.
+    #[test]
+    fn shared_storage_follows_the_users_answers() {
+        use andruna_ipc::media::access::{AUDIO, IMAGES, OTHER, VIDEO, WRITE};
+        const PICS: &str = "android.permission.READ_MEDIA_IMAGES";
+        const CLIPS: &str = "android.permission.READ_MEDIA_VIDEO";
+        const SOUND: &str = "android.permission.READ_MEDIA_AUDIO";
+        const PART: &str = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
+        let (r, w) = (rt::READ_EXTERNAL_STORAGE, rt::WRITE_EXTERNAL_STORAGE);
+        let requested = [PICS, CLIPS, SOUND, PART, r, w, rt::MANAGE_EXTERNAL_STORAGE];
+        let access = |sdk: u32, granted: &[&str]| {
+            let s = Fake::new(sdk >= 23, &requested);
+            let mut i = s.info.lock().unwrap().clone();
+            i.target_sdk = sdk;
+            granted.iter().for_each(|g| i.state.grant(g, false));
+            shared_access(&i)
+        };
+        let media = IMAGES | VIDEO | AUDIO;
+        for (sdk, granted, want) in [
+            (34, &[][..], 0),
+            (34, &[PICS], IMAGES),
+            (34, &[CLIPS, SOUND], VIDEO | AUDIO),
+            (34, &[PART], 0),
+            (34, &[r, w], 0),
+            (32, &[PICS], 0),
+            (32, &[r], media),
+            (30, &[r, w], media),
+            (29, &[w], 0),
+            (28, &[r], media | OTHER),
+            (28, &[r, w], media | OTHER | WRITE),
+            (22, &[], 0),
+            (22, &[r], media | OTHER),
+        ] {
+            assert_eq!(access(sdk, granted), want, "{sdk} {granted:?}");
+        }
+        // Only what the manifest requests, whatever is kept.
+        let s = Fake::new(true, &[NET]);
+        s.info.lock().unwrap().state.grant(PICS, false);
+        assert_eq!(shared_access(&s.runtime("a").unwrap()), 0);
+        // All files access, and taken back.
+        let s = Fake::new(true, &[rt::MANAGE_EXTERNAL_STORAGE]);
+        assert_eq!(shared_access(&s.runtime("a").unwrap()), 0);
+        assert!(
+            set(&s, "a", rt::MANAGE_EXTERNAL_STORAGE, true)
+                .unwrap()
+                .changed
+        );
+        assert_eq!(
+            shared_access(&s.runtime("a").unwrap()),
+            media | OTHER | WRITE
+        );
+        assert!(
+            set(&s, "a", rt::MANAGE_EXTERNAL_STORAGE, false)
+                .unwrap()
+                .ends_process
+        );
+        assert_eq!(shared_access(&s.runtime("a").unwrap()), 0);
+        // An old app is asked once.
+        let s = Fake::new(false, &[r]);
+        assert!(storage_not_asked(&s.runtime("a").unwrap()));
+        s.info.lock().unwrap().state.deny(r);
+        assert!(!storage_not_asked(&s.runtime("a").unwrap()));
+        assert!(!storage_not_asked(
+            &Fake::new(true, &[r]).runtime("a").unwrap()
+        ));
     }
 
     /// A dangerous permission that another package declares is asked for on
@@ -863,6 +1121,74 @@ mod tests {
         assert!(list(&s).is_empty());
         s.info.lock().unwrap().state.deny(MIC);
         assert_eq!(list(&s), [(MIC_GROUP.to_string(), off)]);
+    }
+
+    /// The local network (ADR 0247): asked once, an answer is remembered, a
+    /// closed question is no answer, and the switch on the app's page.
+    #[test]
+    fn the_local_network_is_asked_for_once() {
+        const APP: &str = "org.example.a";
+        const LAN: &str = rt::LOCAL_NETWORK;
+        const GROUP: &str = rt::LOCAL_NETWORK_GROUP;
+        let new = |target, implied| {
+            let s = Fake::new(true, &[NET, LAN]);
+            let mut i = s.info.lock().unwrap();
+            i.target_sdk = target;
+            i.local_network_implied = implied;
+            drop(i);
+            s
+        };
+        // First uses with a manager that answers `answer`: the outcomes and
+        // the number of dialogs.
+        let uses = |s: &Fake, answer, n: usize| {
+            let d = dialogs();
+            let (shown, t) = manager_for(&d, answer, GROUP, false);
+            let r: Vec<bool> = (0..n)
+                .map(|_| local_network(s, &d, APP, true, Duration::from_secs(5)).allowed)
+                .collect();
+            t.join().unwrap();
+            let shown = *shown.lock().unwrap();
+            (r, shown)
+        };
+        let page = |s: &Fake| settings(&s.runtime(APP).unwrap())[0].clone();
+
+        let s = new(37, false);
+        assert_eq!(page(&s).state, PermissionState::Off);
+        assert!(!local_network(&s, &dialogs(), APP, false, Duration::ZERO).allowed);
+        assert_eq!(uses(&s, choice::ALLOW, 2), (vec![true, true], 1));
+        assert_eq!(
+            (page(&s).name.as_str(), page(&s).state),
+            (GROUP, PermissionState::On)
+        );
+        let off = set(&s, APP, GROUP, false).unwrap();
+        assert!(off.changed && off.ends_process);
+        assert_eq!(uses(&s, choice::ALLOW, 1), (vec![false], 0));
+
+        let s = new(37, false);
+        assert_eq!(uses(&s, choice::DENY, 3), (vec![false; 3], 1));
+        assert_eq!(rationale(&s, APP), [LAN]);
+        assert!(set(&s, APP, GROUP, true).unwrap().changed);
+        assert_eq!(uses(&s, choice::DENY, 1), (vec![true], 0));
+
+        // Nobody can show the question: refused, and nothing is kept.
+        let s = new(37, false);
+        let r = local_network(&s, &dialogs(), APP, true, Duration::from_millis(50));
+        assert!(!r.allowed && !r.changed && r.unanswered);
+        assert_eq!(s.state(), RuntimeState::default());
+
+        // An app Android gives it to: held without a question, until off.
+        let s = new(36, true);
+        assert_eq!(uses(&s, choice::DENY, 1), (vec![true], 0));
+        assert_eq!(page(&s).state, PermissionState::On);
+        let off = set(&s, APP, GROUP, false).unwrap();
+        assert!(off.changed && off.ends_process);
+        assert_eq!(uses(&s, choice::ALLOW, 1), (vec![false], 0));
+        assert_eq!(page(&s).state, PermissionState::Off);
+
+        // One that does not name it from 37 on is refused unasked.
+        let s = Fake::new(true, &[NET]);
+        s.info.lock().unwrap().target_sdk = 37;
+        assert_eq!(uses(&s, choice::ALLOW, 1), (vec![false], 0));
     }
 
     /// Notifications are on for an app from before Android 13 until the
@@ -1247,7 +1573,7 @@ mod tests {
             Duration::from_secs(5),
         );
         t.join().unwrap();
-        // Background location is not asked for, and not granted.
+        // All the time is not asked for after "only this time".
         assert_eq!(r.results, vec![true, true, false]);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
@@ -1259,6 +1585,77 @@ mod tests {
         assert!(seen[0].one_time);
         assert_eq!(seen[0].windows_location, WindowsLocation::NoPosition);
         assert_eq!(s.state().once, vec![FINE.to_string(), COARSE.to_string()]);
+    }
+
+    /// Location all the time (ADR 0248): its own question, after the
+    /// location and only when that was allowed for good; its own switch,
+    /// which the location's takes along.
+    #[test]
+    fn location_all_the_time_is_a_question_of_its_own() {
+        const APP: &str = "org.example.a";
+        const ALWAYS: &str = rt::BACKGROUND_LOCATION_GROUP;
+        let ask = |s: &Fake, answer, asked: &[&str]| {
+            let d = dialogs();
+            let (seen, t) = location_manager(&d, answer);
+            let asked: Vec<String> = asked.iter().map(|a| a.to_string()).collect();
+            let r = request(s, &d, APP, &asked, &no_note, Duration::from_secs(5));
+            t.join().unwrap();
+            let groups: Vec<(String, bool)> = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|p| (p.group.clone(), p.one_time))
+                .collect();
+            (r.results, groups)
+        };
+        let switches = |s: &Fake| -> Vec<(String, PermissionState)> {
+            settings(&s.runtime(APP).unwrap())
+                .into_iter()
+                .map(|p| (p.name, p.state))
+                .collect()
+        };
+        let (on, off) = (PermissionState::On, PermissionState::Off);
+        let location = rt::LOCATION_GROUP.to_string();
+        let always = ALWAYS.to_string();
+
+        // Alone, it is refused without a question.
+        let s = Fake::new(true, &[FINE, BACKGROUND]);
+        assert_eq!(ask(&s, choice::ALLOW, &[BACKGROUND]), (vec![false], vec![]));
+        assert_eq!(switches(&s), [(location.clone(), off)]);
+        // Both at once, in any order: the location first.
+        assert_eq!(
+            ask(&s, choice::ALLOW, &[BACKGROUND, FINE]),
+            (
+                vec![true, true],
+                vec![(location.clone(), true), (always.clone(), false)]
+            )
+        );
+        assert!(locates_always(&s, APP));
+        assert_eq!(switches(&s), [(location.clone(), on), (always.clone(), on)]);
+        // The switch of the location takes it along, and giving the location
+        // back does not give this back.
+        assert!(set(&s, APP, &location, false).unwrap().ends_process);
+        assert!(!locates_always(&s, APP));
+        assert_eq!(switches(&s), [(location.clone(), off)]);
+        set(&s, APP, &location, true).unwrap();
+        assert!(!locates_always(&s, APP));
+        assert_eq!(
+            switches(&s),
+            [(location.clone(), on), (always.clone(), off)]
+        );
+        set(&s, APP, ALWAYS, true).unwrap();
+        assert!(locates_always(&s, APP));
+        assert!(set(&s, APP, ALWAYS, false).unwrap().changed);
+        assert!(!locates_always(&s, APP) && locates(&s.runtime(APP).unwrap()));
+
+        // Refused: the location stays for when the app is in use.
+        let s = Fake::new(true, &[FINE, BACKGROUND]);
+        ask(&s, choice::ALLOW, &[FINE]);
+        assert_eq!(
+            ask(&s, choice::DENY, &[BACKGROUND]),
+            (vec![false], vec![(always, false)])
+        );
+        assert!(locates(&s.runtime(APP).unwrap()) && !locates_always(&s, APP));
     }
 
     #[test]
@@ -1298,5 +1695,52 @@ mod tests {
             )
             .allowed
         );
+    }
+
+    /// An app from before runtime permissions never asks, so location all
+    /// the time is off until the user turns the switch on (ADR 0248).
+    #[test]
+    fn an_old_app_has_the_location_all_the_time_only_by_its_switch() {
+        const APP: &str = "org.example.a";
+        let s = Fake::new(false, &[FINE, BACKGROUND]);
+        let switch = || {
+            settings(&s.runtime(APP).unwrap())
+                .into_iter()
+                .find(|p| p.name == rt::BACKGROUND_LOCATION_GROUP)
+                .map(|p| p.state)
+        };
+        assert!(!locates_always(&s, APP));
+        assert_eq!(switch(), Some(PermissionState::Off));
+        set(&s, APP, rt::BACKGROUND_LOCATION_GROUP, true).unwrap();
+        assert!(locates_always(&s, APP));
+        assert_eq!(switch(), Some(PermissionState::On));
+        set(&s, APP, rt::BACKGROUND_LOCATION_GROUP, false).unwrap();
+        assert!(!locates_always(&s, APP));
+    }
+
+    /// The question of a connection was refused while a request of the app
+    /// for the same waited for it: that was the answer.
+    #[test]
+    fn a_refusal_during_the_wait_is_not_asked_again() {
+        const APP: &str = "org.example.a";
+        const NET: &str = rt::LOCAL_NETWORK;
+        let s = Fake::new(true, &[NET, MIC]);
+        let asked = [NET.to_string(), MIC.to_string()];
+        let before = local_network_refusals(&s, APP);
+        assert!(record(&s, APP, &[NET.to_string()], Answer::Deny));
+        let wait = Duration::from_secs(5);
+        let d = dialogs();
+        let (seen, t) = location_manager(&d, choice::ALLOW);
+        let r = request_after(&s, &d, APP, &asked, before, &no_note, wait);
+        t.join().unwrap();
+        assert_eq!(r.results, [false, true]);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // A request that comes later is a question of its own, as on Android.
+        let before = local_network_refusals(&s, APP);
+        let (seen, t) = location_manager(&d, choice::ALLOW);
+        let r = request_after(&s, &d, APP, &asked, before, &no_note, wait);
+        t.join().unwrap();
+        assert_eq!(r.results, [true, true]);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

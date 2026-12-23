@@ -63,6 +63,11 @@ pub fn unlinkat(dirfd: i32, path: &[u8], flags: u32) -> SysResult<()> {
     if flags & !AT_REMOVEDIR != 0 {
         return Err(Errno::EINVAL);
     }
+    if let Ok(linux) = linux_at(dirfd, path)
+        && let Some(r) = shared::unlink(&linux, flags & AT_REMOVEDIR != 0)
+    {
+        return r;
+    }
     let r = resolve_at(dirfd, path)?;
     if flags & AT_REMOVEDIR != 0 && r.linux.components.last().is_none() {
         return Err(Errno::EBUSY);

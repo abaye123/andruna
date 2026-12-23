@@ -8,6 +8,8 @@
 //! - [`proto`]: versioned, length-prefixed messages and their encoding.
 //! - [`account`]: the account manager's requests on the broker channel
 //!   (ADR 0181).
+//! - [`media`]: the shared storage of all apps, on the broker and the host
+//!   channel (ADR 0255);
 //! - [`contacts`]: the contacts provider's requests on the broker channel
 //!   (ADR 0231).
 //! - [`host`]: the channel between sysd and an app host process
@@ -27,6 +29,7 @@ pub mod broker;
 pub mod contacts;
 pub mod drive;
 pub mod host;
+pub mod media;
 pub mod passwords;
 pub mod pipe;
 pub mod proto;
@@ -42,12 +45,14 @@ pub use proto::{
     AccountsResponse, AppLink, CameraSourceDialog, ChooserDialog, ChooserTarget, CompileStatus,
     CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, FilePickerDialog,
     FrameImageDialog, InstallDialog, InstallFailedDialog, InstallOutcome, InstallProgress,
-    InstallStage, LinkApp, LinkState, LocationUses, MAX_NOTIFICATION_ACTIONS, MAX_REPLY,
-    ManualLocation, MissingFunction, Notification, NotificationAction, PROTOCOL_VERSION,
-    PackageDetails, PackageInfo, PasswordApp, PasswordOwner, PasswordsRequest, PasswordsResponse,
-    PermissionDialog, PermissionSetting, PermissionState, PickedDocument, PickerMode, Progress,
-    Request, Response, RunState, RunningApp, SavePasswordDialog, SavedSignIn, SignInOfferDialog,
-    Status, TakePictureDialog, TaskWindowState, UninstallDialog, WindowsLocation, choice,
+    InstallSetDialog, InstallStage, LinkApp, LinkState, LocationUses, MAX_NOTIFICATION_ACTIONS,
+    MAX_REPLY, ManualLocation, MediaRequestDialog, MissingFunction, Notification,
+    NotificationAction, PROTOCOL_VERSION, PackageDetails, PackageInfo, PasswordApp, PasswordOwner,
+    PasswordsRequest, PasswordsResponse, PermissionDialog, PermissionSetting, PermissionState,
+    PickedDocument, PickerMode, Progress, Request, Response, RunState, RunningApp,
+    SavePasswordDialog, SavedSignIn, SignInOfferDialog, SiteLink, SiteState, Status,
+    TakePictureDialog, TaskWindowState, UninstallDialog, WindowsLocation, choice,
     is_valid_activity_name, is_valid_package_name,
 };
+pub use proto::{AdapterInfo, AppNetworkState, ProxyMode};
 pub use sys::{Sid, process_is_app_container};

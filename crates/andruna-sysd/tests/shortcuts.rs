@@ -146,8 +146,19 @@ fn an_apps_shortcuts_are_shown_and_open() {
     );
     assert!(t.supervisor.open_shortcut(PACKAGE, "", None).is_err());
 
-    // Uninstalled, nothing is left of them.
+    // Updated: read again from the new files, they stay.
     t.stop();
+    assert_eq!(t.world.install("shortcut-app/shortcuts.apk"), PACKAGE);
+    assert!(t.supervisor.package_installed(PACKAGE));
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        t.shown(&["compose", DANA]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let log = std::fs::read_to_string(t.world.root.join("sysd.log")).unwrap();
+    assert!(!log.contains("cannot parse /data/app"));
+
+    // Uninstalled, nothing is left of them.
     t.world.store.uninstall(PACKAGE, false).expect("uninstall");
     assert!(t.list().is_empty());
     assert!(

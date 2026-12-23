@@ -344,6 +344,11 @@ impl Directory {
                 name: super::path::decode_component(&e.name),
             });
         }
+        if let Some(e) = super::shared::entry_in(&self.path)
+            && !out.iter().any(|o| o.name.eq_ignore_ascii_case(&e.name))
+        {
+            out.push(e);
+        }
         Ok(out)
     }
 }

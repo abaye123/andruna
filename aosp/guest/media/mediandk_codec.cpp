@@ -1,11 +1,10 @@
-// Andruna: the NDK's AMediaCodec on the host's decoders (ADR 0198).
+// Andruna: the NDK's AMediaCodec on the host's codecs (ADR 0198, ADR 0258).
 //
 // AOSP's NdkMediaCodec.cpp drives stagefright's MediaCodec. Here the host
-// decodes (andruna_codec.h, ADR 0150): this file keeps the codec's states,
+// decodes and encodes (andruna_codec.h, ADR 0150): this file keeps the codec's states,
 // its input and output buffers and the callback thread, with the return
 // values of AOSP's functions. What the host cannot do fails as Android
-// says: encoders are not found, input surfaces and secure buffers are
-// AMEDIA_ERROR_UNSUPPORTED.
+// says: input surfaces and secure buffers are errors.
 
 #include <errno.h>
 #include <stdlib.h>
@@ -19,12 +18,14 @@
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "input_surface.h"
 #include "mediandk_priv.h"
 
 using namespace andruna_media;
@@ -58,6 +59,12 @@ struct Slot {
 
 enum class Got { None, Buffer, Format, Error };
 
+// The surfaces of AMediaCodec_createPersistentInputSurface by their window.
+// They stay for the process's life: the NDK has no call that ends one but
+// ANativeWindow_release, which this file does not see (quality debt).
+std::mutex gPersistentMu;
+std::map<ANativeWindow*, std::shared_ptr<InputSurface>> gPersistent;
+
 int64_t monotonicNs() {
     timespec t{};
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -66,15 +73,18 @@ int64_t monotonicNs() {
 
 int64_t nowUs() { return monotonicNs() / 1000; }
 
-// Whether the decoder of this name decodes video, by the host's list.
-bool isVideo(const std::string& name) {
+// What the host's list says of the codec of this name.
+void lookUp(const std::string& name, bool& video, bool& encoder) {
     const int32_t n = andruna_codec_count ? andruna_codec_count() : 0;
     for (int32_t i = 0; i < n; ++i) {
         struct andruna_codec_info info{};
         info.size = sizeof(info);
-        if (andruna_codec_info(i, &info) == 0 && name == info.name) return info.video != 0;
+        if (andruna_codec_info(i, &info) == 0 && name == info.name) {
+            video = info.video != 0;
+            encoder = (info.flags & 1) != 0;  // MediaCodecInfo's FLAG_IS_ENCODER
+            return;
+        }
     }
-    return false;
 }
 
 size_t outputCapacityFor(const Bytes& f, bool video) {
@@ -96,6 +106,7 @@ struct State {
     uint64_t h = 0;
     std::string name;
     bool video = false;
+    bool encoder = false;
     bool configured = false;
     bool started = false;
     bool paused = false;  // flushed in callback mode: start() resumes
@@ -111,6 +122,7 @@ struct State {
     Bytes inFormat;
     Bytes outFormat;
     std::unique_ptr<VideoOut> surface;
+    std::shared_ptr<InputSurface> input;  // in place of input buffers
     bool async = false;
     AMediaCodecOnAsyncNotifyCallback callback{};
     void* userdata = nullptr;
@@ -118,7 +130,20 @@ struct State {
     void* renderedUserdata = nullptr;
     std::deque<std::pair<int64_t, int64_t>> renderedFrames;  // media us, system ns
 
+    // No picture goes to the host's codec after this.
+    void dropInput() {
+        if (input) input->detach();
+        input.reset();
+    }
+
+    // Whether an input surface can be set now.
+    bool wantsInput() const {
+        return configured && !started && encoder && video && !input &&
+                formatInt(inFormat, "color-format", 0) == kColorFormatSurface;
+    }
+
     ~State() {
+        dropInput();
         if (h) andruna_codec_close(h);
     }
 
@@ -147,6 +172,7 @@ struct State {
 
     // An input slot the app may fill, or -1.
     int takeInput() {
+        if (input) return -1;  // its window is the input
         uint32_t pending = 0;
         andruna_codec_status(h, &pending, nullptr);
         if (pending >= kMaxPending) return -1;
@@ -186,7 +212,7 @@ struct State {
         }
         if (r == ANDRUNA_CODEC_FORMAT_CHANGED) {
             readOutputFormat();
-            growOutput(outputCapacityFor(outFormat, video));
+            if (!encoder) growOutput(outputCapacityFor(outFormat, video));
             return Got::Format;
         }
         if (r == ANDRUNA_CODEC_BUFFER) {
@@ -309,7 +335,7 @@ AMediaCodec* create(const char* nameOrType, uint32_t flags) {
     c->s->codec = c;
     c->s->h = h;
     c->s->name = name;
-    c->s->video = isVideo(c->s->name);
+    lookUp(c->s->name, c->s->video, c->s->encoder);
     return c;
 }
 
@@ -349,6 +375,7 @@ media_status_t AMediaCodec_delete(AMediaCodec* c) {
         c->s->quit = true;
         c->s->started = false;
         c->s->codec = nullptr;
+        c->s->dropInput();
         c->s->releaseSlots();
         c->s->cv.notify_all();
     }
@@ -368,7 +395,10 @@ media_status_t AMediaCodec_configure(AMediaCodec* c, const AMediaFormat* format,
     if (c == nullptr || format == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
     // No AMediaCrypto is ever made (mediandk_unavailable.cpp).
     if (crypto != nullptr) return AMEDIA_ERROR_UNSUPPORTED;
-    if (flags & AMEDIACODEC_CONFIGURE_FLAG_ENCODE) return AMEDIA_ERROR_UNSUPPORTED;
+    if (((flags & AMEDIACODEC_CONFIGURE_FLAG_ENCODE) != 0) != c->s->encoder) {
+        return AMEDIA_ERROR_INVALID_PARAMETER;
+    }
+    if (c->s->encoder && window != nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
     android::sp<android::AMessage> message;
     android::AMediaFormat_getFormat(format, &message);
     const Bytes f = fromMessage(message);
@@ -382,7 +412,7 @@ media_status_t AMediaCodec_configure(AMediaCodec* c, const AMediaFormat* format,
         return statusOf(r);
     }
     if (window != nullptr && s.video) s.surface = VideoOut::fromWindow(window);
-    s.inFormat = f;
+    s.inFormat = s.format(1);
     s.readOutputFormat();
     s.inCapacity = size_t(std::max<int64_t>(formatInt(f, "max-input-size", 0), 0));
     if (s.inCapacity == 0) {
@@ -390,6 +420,15 @@ media_status_t AMediaCodec_configure(AMediaCodec* c, const AMediaFormat* format,
         s.inCapacity = s.video ? size_t(std::max<int64_t>(w * h * 3 / 4, 1 << 20)) : 64 * 1024;
     }
     s.outCapacity = outputCapacityFor(s.outFormat, s.video);
+    if (s.encoder && s.video) {
+        // Whole pictures in the layout of the input format.
+        const size_t picture = size_t(formatInt(s.inFormat, "stride", 0) *
+                                      formatInt(s.inFormat, "slice-height", 0) * 3 / 2);
+        s.inCapacity = std::max(s.inCapacity, picture);
+        s.outCapacity = std::max<size_t>(picture / 2, 256 * 1024);  // grows when a frame needs it
+    } else if (s.encoder) {
+        s.outCapacity = 16 * 1024;
+    }
     s.configured = true;
     return AMEDIA_OK;
 }
@@ -408,6 +447,7 @@ media_status_t AMediaCodec_start(AMediaCodec* c) {
         s.out.assign(kOutputSlots, Slot{});
         for (Slot& o : s.out) o.mem.resize(s.outCapacity);
         s.started = true;
+        if (s.input) s.input->run(true);
     }
     s.paused = false;
     s.generation++;
@@ -422,6 +462,7 @@ media_status_t AMediaCodec_stop(AMediaCodec* c) {
     std::lock_guard<std::mutex> g(s.mu);
     // Back to the uninitialized state: configure() comes next. The host's
     // codec is configured once, so it is made again.
+    s.dropInput();
     andruna_codec_close(s.h);
     s.h = 0;
     const int32_t r = andruna_codec_create(s.name.c_str(), ANDRUNA_CODEC_BY_NAME, &s.h);
@@ -596,26 +637,63 @@ media_status_t AMediaCodec_setOutputSurface(AMediaCodec* c, ANativeWindow* windo
 media_status_t AMediaCodec_createInputSurface(AMediaCodec* c, ANativeWindow** surface) {
     if (c == nullptr || surface == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
     *surface = nullptr;
-    return AMEDIA_ERROR_INVALID_OPERATION;  // not an encoder
+    State& s = *c->s;
+    std::lock_guard<std::mutex> g(s.mu);
+    if (!s.wantsInput()) return AMEDIA_ERROR_INVALID_OPERATION;
+    auto in = InputSurface::create(0, 0);
+    if (!in) return AMEDIA_ERROR_UNSUPPORTED;
+    in->attach(s.h, InputSurface::layoutOf(s.inFormat));
+    *surface = in->window();
+    s.input = std::move(in);
+    return AMEDIA_OK;
 }
 
 media_status_t AMediaCodec_createPersistentInputSurface(ANativeWindow** surface) {
     if (surface == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
     *surface = nullptr;
-    return AMEDIA_ERROR_UNSUPPORTED;
+    auto in = InputSurface::create(0, 0);
+    if (!in) return AMEDIA_ERROR_UNSUPPORTED;
+    *surface = in->window();
+    std::lock_guard<std::mutex> g(gPersistentMu);
+    gPersistent[*surface] = std::move(in);
+    return AMEDIA_OK;
 }
 
-media_status_t AMediaCodec_setInputSurface(AMediaCodec*, ANativeWindow*) {
-    return AMEDIA_ERROR_INVALID_PARAMETER;  // not a persistent input surface
+media_status_t AMediaCodec_setInputSurface(AMediaCodec* c, ANativeWindow* surface) {
+    if (c == nullptr || surface == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
+    std::shared_ptr<InputSurface> in;
+    {
+        std::lock_guard<std::mutex> g(gPersistentMu);
+        const auto it = gPersistent.find(surface);
+        if (it == gPersistent.end()) return AMEDIA_ERROR_INVALID_PARAMETER;
+        in = it->second;
+    }
+    State& s = *c->s;
+    std::lock_guard<std::mutex> g(s.mu);
+    if (!s.wantsInput()) return AMEDIA_ERROR_INVALID_OPERATION;
+    in->attach(s.h, InputSurface::layoutOf(s.inFormat));
+    s.input = std::move(in);
+    return AMEDIA_OK;
 }
 
 media_status_t AMediaCodec_signalEndOfInputStream(AMediaCodec* c) {
-    return c == nullptr ? AMEDIA_ERROR_INVALID_PARAMETER : AMEDIA_ERROR_INVALID_OPERATION;
+    if (c == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
+    State& s = *c->s;
+    std::lock_guard<std::mutex> g(s.mu);
+    return s.started && s.input && s.input->endOfStream() ? AMEDIA_OK
+                                                          : AMEDIA_ERROR_INVALID_OPERATION;
 }
 
 media_status_t AMediaCodec_setParameters(AMediaCodec* c, const AMediaFormat* params) {
     if (c == nullptr || params == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
-    // Hints to the codec; Android's decoders ignore those they do not know.
+    // Hints to the codec; what it does not know is ignored, as on Android.
+    android::sp<android::AMessage> message;
+    android::AMediaFormat_getFormat(params, &message);
+    const Bytes f = fromMessage(message);
+    std::lock_guard<std::mutex> g(c->s->mu);
+    if (c->s->started && andruna_codec_parameters != nullptr) {
+        andruna_codec_parameters(c->s->h, f.data(), uint32_t(f.size()));
+    }
     return AMEDIA_OK;
 }
 

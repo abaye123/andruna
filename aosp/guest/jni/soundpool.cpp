@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "andruna_audio.h"
+#include "native_held.h"
 
 namespace {
 
@@ -93,6 +94,13 @@ struct Load {
 };
 
 struct Pool {
+    ~Pool() {
+        JNIEnv* env = nullptr;
+        if (gVm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && weakThis) {
+            env->DeleteWeakGlobalRef(weakThis);
+        }
+    }
+
     std::mutex mu;
     std::condition_variable cv;
     int32_t maxStreams = 1;
@@ -115,8 +123,8 @@ struct Pool {
     uint32_t outRate = 0;
 };
 
-Pool* pool(JNIEnv* env, jobject thiz) {
-    return reinterpret_cast<Pool*>(static_cast<intptr_t>(env->GetLongField(thiz, gNativeContext)));
+andruna::Held<Pool> pool(JNIEnv* env, jobject thiz) {
+    return andruna::heldOf<Pool>(env, thiz, gNativeContext);
 }
 
 void post(JNIEnv* env, Pool* p, jint id, jint status) {
@@ -309,20 +317,20 @@ bool ensureMixer(Pool* p) {
 }
 
 jint setup(JNIEnv* env, jobject thiz, jint maxStreams, jobject, jstring) {
-    Pool* p = new Pool();
+    auto held = std::make_shared<Pool>();
+    Pool* p = held.get();
     p->maxStreams = std::max<jint>(1, maxStreams);
     p->weakThis = env->NewWeakGlobalRef(thiz);
     if (andruna_audio_available() && andruna_audio_decode && andruna_audio_pcm_free) {
         if (pthread_create(&p->loader, nullptr, loaderMain, p) == 0) p->loaderRunning = true;
     }
-    env->SetLongField(thiz, gNativeContext, static_cast<jlong>(reinterpret_cast<intptr_t>(p)));
+    andruna::setHeld(env, thiz, gNativeContext, std::move(held));
     return 0;
 }
 
 void release(JNIEnv* env, jobject thiz) {
-    Pool* p = pool(env, thiz);
+    const auto p = andruna::takeHeld<Pool>(env, thiz, gNativeContext);
     if (!p) return;
-    env->SetLongField(thiz, gNativeContext, 0);
     {
         std::lock_guard<std::mutex> g(p->mu);
         p->quit = true;
@@ -334,12 +342,10 @@ void release(JNIEnv* env, jobject thiz) {
         andruna_audio_close(p->h);
     }
     for (const Load& l : p->loads) close(l.fd);
-    env->DeleteWeakGlobalRef(p->weakThis);
-    delete p;
 }
 
 jint load(JNIEnv* env, jobject thiz, jobject fileDescriptor, jlong offset, jlong length, jint) {
-    Pool* p = pool(env, thiz);
+    const auto p = pool(env, thiz);
     if (!p) return 0;
     int32_t id;
     {
@@ -358,6 +364,10 @@ jint load(JNIEnv* env, jobject thiz, jobject fileDescriptor, jlong offset, jlong
     }
     {
         std::lock_guard<std::mutex> g(p->mu);
+        if (p->quit) {
+            close(dup);
+            return id;
+        }
         p->loads.push_back(Load{id, dup, int64_t(offset), int64_t(length)});
     }
     p->cv.notify_all();
@@ -365,7 +375,7 @@ jint load(JNIEnv* env, jobject thiz, jobject fileDescriptor, jlong offset, jlong
 }
 
 jboolean unload(JNIEnv* env, jobject thiz, jint id) {
-    Pool* p = pool(env, thiz);
+    const auto p = pool(env, thiz);
     if (!p) return JNI_FALSE;
     std::lock_guard<std::mutex> g(p->mu);
     // Streams of the sound keep their reference and play out.
@@ -374,11 +384,11 @@ jboolean unload(JNIEnv* env, jobject thiz, jint id) {
 
 jint play(JNIEnv* env, jobject thiz, jint soundId, jfloat left, jfloat right, jint priority,
           jint loop, jfloat rate, jint) {
-    Pool* p = pool(env, thiz);
+    const auto p = pool(env, thiz);
     if (!p) return 0;
     std::unique_lock<std::mutex> g(p->mu);
     auto it = p->sounds.find(soundId);
-    if (it == p->sounds.end() || !it->second->loaded) return 0;
+    if (p->quit || it == p->sounds.end() || !it->second->loaded) return 0;
     if (!p->mixerRunning && !ensureMixer(p)) return 0;
     if (int32_t(p->voices.size()) >= p->maxStreams) {
         // Steal the lowest-priority, oldest stream, if the new one may.
@@ -408,7 +418,7 @@ jint play(JNIEnv* env, jobject thiz, jint soundId, jfloat left, jfloat right, ji
 
 template <typename F>
 void withVoice(JNIEnv* env, jobject thiz, jint stream, F f) {
-    Pool* p = pool(env, thiz);
+    const auto p = pool(env, thiz);
     if (!p) return;
     {
         std::lock_guard<std::mutex> g(p->mu);
@@ -455,7 +465,7 @@ void setRate(JNIEnv* env, jobject thiz, jint s, jfloat rate) {
 }
 
 void autoPause(JNIEnv* env, jobject thiz) {
-    Pool* p = pool(env, thiz);
+    const auto p = pool(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
     for (Voice& v : p->voices) {
@@ -464,7 +474,7 @@ void autoPause(JNIEnv* env, jobject thiz) {
 }
 
 void autoResume(JNIEnv* env, jobject thiz) {
-    Pool* p = pool(env, thiz);
+    const auto p = pool(env, thiz);
     if (!p) return;
     {
         std::lock_guard<std::mutex> g(p->mu);
@@ -474,7 +484,7 @@ void autoResume(JNIEnv* env, jobject thiz) {
 }
 
 void mute(JNIEnv* env, jobject thiz, jboolean m) {
-    Pool* p = pool(env, thiz);
+    const auto p = pool(env, thiz);
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
     p->muted = m;

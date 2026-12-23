@@ -4,9 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentValues;
-import android.database.Cursor;
-import android.net.Uri;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -16,7 +15,14 @@ import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
 import android.hardware.Camera;
 import android.hardware.camera2.CameraManager;
+import android.media.CamcorderProfile;
 import android.media.ExifInterface;
+import android.media.Image;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaRecorder;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -30,6 +36,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -161,6 +168,7 @@ public class MainActivity extends Activity {
                 }
                 report(probe.toString());
                 report("back " + preview(0, true, true));
+                report("recorded " + record());
                 if (sPicture != null) {
                     report("saved " + save(sPicture));
                 }
@@ -175,9 +183,152 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    static MediaRecorder videoOf(Camera c, CamcorderProfile p, File file) throws Exception {
+        MediaRecorder r = new MediaRecorder();
+        r.setCamera(c);
+        r.setVideoSource(MediaRecorder.VideoSource.CAMERA);
+        r.setOutputFormat(p.fileFormat);
+        r.setVideoSize(p.videoFrameWidth, p.videoFrameHeight);
+        r.setVideoEncoder(p.videoCodec);
+        r.setOutputFile(file.getPath());
+        r.prepare();
+        return r;
+    }
+
+    /**
+     * Releases the camera on another thread while its recording stops, then
+     * starts a recording of the released camera, twice: what start says.
+     */
+    String recordReleased(Camera c, CamcorderProfile p) throws Exception {
+        File file = new File(getFilesDir(), "released.mp4");
+        // The callback uses the camera, which it may not after the release.
+        c.setPreviewCallback(null);
+        MediaRecorder r = videoOf(c, p, file);
+        r.start();
+        Thread.sleep(500);
+        Thread t = new Thread(c::release);
+        t.start();
+        try {
+            r.stop();
+        } catch (RuntimeException e) {
+            // No picture came before the release.
+        }
+        t.join();
+        r.release();
+        r = videoOf(c, p, file);
+        String said = "";
+        for (int i = 0; i < 2; i++) {
+            try {
+                r.start();
+                said += "started,";
+            } catch (IllegalStateException e) {
+                said += e.getMessage().replace(' ', '_') + ",";
+            }
+        }
+        r.release();
+        return said;
+    }
+
     static final int GW = 8, GH = 6;
     /** The back camera's picture. */
     static volatile byte[] sPicture;
+
+    /**
+     * Records the back camera without sound, as camera apps of the legacy
+     * API do, and reads the file back: its size, pictures and the mean
+     * luma of the last one next to the preview's.
+     */
+    String record() {
+        Camera c = null;
+        MediaRecorder r = new MediaRecorder();
+        MediaExtractor ex = new MediaExtractor();
+        MediaCodec dec = null;
+        try {
+            CamcorderProfile p = CamcorderProfile.get(0, CamcorderProfile.QUALITY_480P);
+            boolean all = CamcorderProfile.hasProfile(0, CamcorderProfile.QUALITY_HIGH)
+                    && !CamcorderProfile.hasProfile(0, CamcorderProfile.QUALITY_TIME_LAPSE_HIGH)
+                    && CamcorderProfile.getAll("0", CamcorderProfile.QUALITY_480P)
+                            .getVideoProfiles().get(0).getWidth() == p.videoFrameWidth;
+            c = Camera.open(0);
+            int[] luma = {-1};
+            c.setPreviewCallback((data, cam) -> {
+                Camera.Size s = cam.getParameters().getPreviewSize();
+                long sum = 0;
+                int n = 0;
+                for (int i = 0; i < s.width * s.height; i += 97, n++) sum += data[i] & 0xff;
+                luma[0] = (int) (sum / n);
+            });
+            c.unlock();
+            File file = new File(getFilesDir(), "video.mp4");
+            r.setCamera(c);
+            r.setVideoSource(MediaRecorder.VideoSource.CAMERA);
+            r.setOutputFormat(p.fileFormat);
+            r.setVideoSize(p.videoFrameWidth, p.videoFrameHeight);
+            r.setVideoFrameRate(p.videoFrameRate);
+            r.setVideoEncodingBitRate(p.videoBitRate);
+            r.setVideoEncoder(p.videoCodec);
+            r.setOutputFile(file.getPath());
+            r.prepare();
+            r.start();
+            Thread.sleep(3000);
+            r.stop();
+            c.lock();
+            c.stopPreview();
+            String released = recordReleased(c, p);
+
+            ex.setDataSource(file.getPath());
+            MediaFormat f = ex.getTrackFormat(0);
+            ex.selectTrack(0);
+            dec = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+            dec.configure(f, null, null, 0);
+            dec.start();
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            int frames = 0, mean = -1;
+            boolean fed = false;
+            long end = SystemClock.uptimeMillis() + 20000;
+            while (SystemClock.uptimeMillis() < end) {
+                int in = fed ? -1 : dec.dequeueInputBuffer(10000);
+                if (in >= 0) {
+                    int k = ex.readSampleData(dec.getInputBuffer(in), 0);
+                    fed = k < 0;
+                    dec.queueInputBuffer(in, 0, Math.max(k, 0), Math.max(ex.getSampleTime(), 0),
+                            fed ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                    ex.advance();
+                }
+                int out = dec.dequeueOutputBuffer(info, 10000);
+                if (out < 0) continue;
+                if (info.size > 0) {
+                    frames++;
+                    try (Image image = dec.getOutputImage(out)) {
+                        ByteBuffer y = image.getPlanes()[0].getBuffer();
+                        int stride = image.getPlanes()[0].getRowStride();
+                        long sum = 0;
+                        int n = 0;
+                        for (int v = 0; v < image.getHeight(); v += 7) {
+                            for (int u = 0; u < image.getWidth(); u += 7, n++) {
+                                sum += y.get(v * stride + u) & 0xff;
+                            }
+                        }
+                        mean = (int) (sum / n);
+                    }
+                }
+                dec.releaseOutputBuffer(out, false);
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+            }
+            return "frames=" + frames + " size=" + f.getInteger(MediaFormat.KEY_WIDTH) + "x"
+                    + f.getInteger(MediaFormat.KEY_HEIGHT) + " profile=" + p.videoFrameWidth + "x"
+                    + p.videoFrameHeight + " profiles=" + all + " luma=" + mean + " preview="
+                    + luma[0] + " released=" + released;
+        } catch (Exception e) {
+            Log.w("CameraTest", "record", e);
+            return "threw " + e;
+        } finally {
+            r.release();
+            ex.release();
+            if (dec != null) dec.release();
+            if (c != null) c.release();
+        }
+    }
 
     /** The item's row: {_data, _size, relative_path, _display_name}, or null. */
     String[] row(Uri item, Bundle args) {
@@ -219,10 +370,16 @@ public class MainActivity extends Activity {
             if (item == null) {
                 return "insert=null";
             }
-            boolean hidden = row(item, null) == null;
+            // Not in its collection, but there at its own address.
+            Uri images = MediaStore.Images.Media.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY);
             Bundle pending = new Bundle();
+            pending.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "_id=?");
+            pending.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                    new String[] {item.getLastPathSegment()});
+            boolean hidden = row(images, pending) == null && row(item, null) != null;
             pending.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
-            boolean seen = row(item, pending) != null;
+            boolean seen = row(images, pending) != null;
             try (OutputStream out = cr.openOutputStream(item)) {
                 out.write(jpeg);
             }

@@ -1,14 +1,10 @@
 // Andruna: the parts of libmediandk.so that have nothing behind them yet
-// (ADR 0198, docs/plan/quality-debt.md): DRM plugins and writing media
-// files. Their functions answer as AOSP's do on a device without a DRM
-// plugin for the scheme, and AMEDIA_ERROR_UNSUPPORTED for tracks of a
-// muxer.
-
-#include <fcntl.h>
+// (ADR 0198, docs/plan/quality-debt.md): DRM plugins. Their
+// functions answer as AOSP's do on a device without a plugin for the
+// scheme.
 
 #include <media/NdkMediaCrypto.h>
 #include <media/NdkMediaDrm.h>
-#include <media/NdkMediaMuxer.h>
 
 extern "C" {
 
@@ -63,36 +59,5 @@ NO_DRM(AMediaDrm_sign, const AMediaDrmSessionId*, const char*, uint8_t*, uint8_t
 NO_DRM(AMediaDrm_verify, const AMediaDrmSessionId*, const char*, uint8_t*, const uint8_t*, size_t,
        const uint8_t*, size_t)
 #undef NO_DRM
-
-// ---------------------------------------------------------------------
-// AMediaMuxer: an object can be made, as on Android for any writable file,
-// but it takes no track, so nothing is ever written.
-
-struct AMediaMuxer {};
-
-AMediaMuxer* AMediaMuxer_new(int fd, OutputFormat format) {
-    if (fcntl(fd, F_GETFD) < 0) return nullptr;
-    if (format < AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4 || format > AMEDIAMUXER_OUTPUT_FORMAT_OGG) {
-        return nullptr;
-    }
-    return new AMediaMuxer();
-}
-AMediaMuxer* AMediaMuxer_append(int, AppendMode) { return nullptr; }
-media_status_t AMediaMuxer_delete(AMediaMuxer* muxer) {
-    delete muxer;
-    return AMEDIA_OK;
-}
-media_status_t AMediaMuxer_setLocation(AMediaMuxer*, float, float) { return AMEDIA_OK; }
-media_status_t AMediaMuxer_setOrientationHint(AMediaMuxer*, int) { return AMEDIA_OK; }
-ssize_t AMediaMuxer_addTrack(AMediaMuxer*, const AMediaFormat*) { return AMEDIA_ERROR_UNSUPPORTED; }
-// Without a track: the wrong state, as on Android.
-media_status_t AMediaMuxer_start(AMediaMuxer*) { return AMEDIA_ERROR_INVALID_OPERATION; }
-media_status_t AMediaMuxer_stop(AMediaMuxer*) { return AMEDIA_ERROR_INVALID_OPERATION; }
-media_status_t AMediaMuxer_writeSampleData(AMediaMuxer*, size_t, const uint8_t*,
-                                           const AMediaCodecBufferInfo*) {
-    return AMEDIA_ERROR_INVALID_OPERATION;
-}
-ssize_t AMediaMuxer_getTrackCount(AMediaMuxer*) { return 0; }
-AMediaFormat* AMediaMuxer_getTrackFormat(AMediaMuxer*, size_t) { return nullptr; }
 
 }  // extern "C"

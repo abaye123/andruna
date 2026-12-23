@@ -120,7 +120,7 @@ fn open(flags: u32) -> i32 {
         Ok(h) => h,
         Err(e) => return -e.0,
     };
-    match andruna_lx::hostsock::adopt_handle(h, true, 0) {
+    match andruna_lx::hostsock::adopt_handle(h, andruna_lx::hostsock::Kind::Plain, true, 0) {
         Ok(fd) => fd,
         Err(e) => -e.0,
     }

@@ -88,11 +88,11 @@ DirGo also in ADR 0140. -->
 | Graphics | Apps that draw through `SurfaceView`, `GLSurfaceView` or `TextureView`, or with OpenGL ES from native code, show their content in the window. |
 | Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. On a precision touchpad, pinching zooms and two fingers scroll. For games that take only touch, the arrow keys can steer the game's on-screen stick (off by default, on the app's page). |
 | Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC, FLAC, Ogg Vorbis and Opus). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; media apps pause or lower their sound for each other as on a phone. |
-| Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC when its Windows extension is installed) and with Andruna's own for VP8, VP9 and AV1, on every PC, from files and from the internet; video plays in the app's window. |
+| Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC when its Windows extension is installed) and with Andruna's own for VP8, VP9 and AV1, on every PC, from files and from the internet; video plays in the app's window. Apps can also make video and sound files (H.264 and AAC in MP4), for example to shorten a video before sending it. |
 | PDF documents | Apps that show PDF documents in their own viewer (with Android's `PdfRenderer`: invoices, tickets, manuals, statements) show the pages inside the app, rendered on your PC as on a phone. |
-| Camera | Apps see your PC's cameras (front and back) after you allow the camera, through Android's older camera interface and the newer one (Camera2, CameraX): preview, analysing frames and taking pictures. Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
+| Camera | Apps see your PC's cameras (front and back) after you allow the camera, through Android's older camera interface and the newer one (Camera2, CameraX): preview, analysing frames, taking pictures and recording video. Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
 | Camera: an image from your PC | When you turn on **Allow choosing an image from the PC instead of taking a photo** (Settings, Camera; off by default), apps that take photos, for example of a cheque or a document, can get an image file you choose instead. Andruna asks when an app starts a camera ("Use the camera", "Choose an image"), and offers one more camera, "Andruna image", also on a PC without a camera. The app gets only the picture, never the file. Some apps check that a live camera is used and will still refuse. |
-| Shared storage | Each app has shared storage of its own, inside its data. An app that asks for access to all files gets it only after you allow it in Andruna's dialog. |
+| Shared storage | What apps save is in your Windows folders, in a folder per app. After you allow it, a gallery, music player or file manager also sees the files of your other Android apps; before it changes or deletes one of them, Andruna asks you. Your files outside the `Andruna` folders are not shown. |
 | Microphone | Apps can record from your PC's microphone after you allow it: Andruna asks with an Android-style dialog ("While using the app", "Only this time", "Don't allow") the first time an app asks. |
 | Location | Apps can ask for your location: Andruna asks with the same kind of dialog, where you can also allow only an approximate location. The position comes from Windows' location service. When Windows has none, you can choose a location by hand, from an offline list of cities or on a map, for one app or for all apps. Apps that ask Google Play services for the location get it from Andruna in their own name, with the same permission and chosen place. The `gps` provider exists on every PC; without a GPS receiver it gives Windows' position with its true accuracy. |
 | Contacts | Apps can read the contacts Windows keeps for you after you allow it: names, phone numbers, e-mail and postal addresses, organizations and pictures, as far as Windows has them. Many PCs have few contacts in Windows or none. Windows' contacts privacy setting applies. |
@@ -106,7 +106,7 @@ DirGo also in ADR 0140. -->
 | Native code | Apps with native libraries for x64 run them on x64 PCs. Apps whose native code is only for 64-bit ARM run on x64 PCs through Andruna's translation, which is slower than native code (see below). On ARM64 PCs, 64-bit ARM code runs directly. |
 | Notifications | An app's notifications appear as Windows notifications; clicking one opens the app. Short messages ("toasts") appear as a bubble at the bottom of the app's window. |
 | Alarms and scheduled work | Apps can set alarms and schedule work. An alarm or reminder also goes off after you closed the app and Andruna stopped, while you are signed in to Windows; less urgent ones may come up to an hour late. Scheduled work runs while Andruna runs. |
-| Internet and Wi-Fi | Apps with Android's Internet permission can reach the network, including HTTPS, using the certificates Windows trusts; certificates you or your organization added to Windows (for example a filtering service's) also count as certificates you added on the phone, and certificates Windows blocks are blocked. Apps use the proxy set in Windows, including a proxy that runs on this PC and automatic proxy configuration. Apps that ask about Wi-Fi see whether your PC is connected and its address (not the network's name). Apps can find services on your local network, such as printers and TVs, and announce their own, through Windows' discovery service. |
+| Internet and Wi-Fi | Apps with Android's Internet permission can reach the network, including HTTPS, using the certificates Windows trusts; certificates you or your organization added to Windows (for example a filtering service's) also count as certificates you added on the phone, and certificates Windows blocks are blocked. Apps use the proxy set in Windows, including a proxy that runs on this PC and automatic proxy configuration; on an app's page you can give it a proxy of its own (HTTP, with a user name and password if needed), none, or one of the PC's network adapters. Apps that ask about Wi-Fi see whether your PC is connected and its address (not the network's name). Apps can find services on your local network, such as printers and TVs, and announce their own, through Windows' discovery service. |
 | Staying awake | An app that keeps the screen or the PC awake (a wake lock) keeps Windows awake while it holds it. Battery saver in Windows is power save mode for apps. |
 | App keys | Apps can keep keys with Android's key store; Andruna protects them with your PC's TPM when it has one. |
 | Clipboard and files | Apps use the Windows clipboard, and can ask you to pick a file with the Windows file dialog. |
@@ -117,7 +117,7 @@ DirGo also in ADR 0140. -->
 | Installed from Google Play | On an app's page you can set the app as installed from Google Play, for apps that refuse to start otherwise. It cannot change checks made on Google's servers (Play Integrity, licence checks), so most banking and payment apps will still refuse. Changing it sends an anonymous report ([Terms](terms.md), [Privacy](privacy.md)). |
 | The Andruna app | Library with search, app page, Diagnostics (including how app keys are protected on this PC) and Settings, in English and Hebrew, light and dark. |
 | Isolation | Every app process runs in its own Windows AppContainer, separate from your files and from other apps. Network access follows the app's Android Internet permission; the microphone is opened by Andruna's service for apps you allowed ([Privacy](privacy.md)). |
-| Problems | A crash dialog that explains what happened, and **Report a problem** / **Suggest a feature**, which show you what will be shared and then send it for you as a public GitHub issue, or prepare one for you to file yourself ([Reporting a problem](reporting-problems.md)). |
+| Problems | A crash dialog that explains what happened, and **Report a problem**, from the window of any app or from the Andruna app, with pictures and logs, which shows you what will be shared and then sends it for you as a public GitHub issue, or prepares one for you to file yourself ([Reporting a problem](reporting-problems.md)). |
 | Background use | An app that plays music, navigates or downloads goes on after its window is closed, and Andruna shows it with a Stop button. Other closed apps are kept for up to ten minutes, four at most, so that they open faster; they are ended earlier when the PC is short of memory. Andruna's service starts with the first app and stops by itself 45 seconds after the last app and the Andruna app were closed, also when closed apps are still kept. |
 | Updating Andruna | From 0.1.0-alpha.4 on, Andruna looks for a newer version and [updates itself](install.md#update-to-a-newer-version) after asking you. From 0.1.0-alpha.3 or earlier, install the newer version over it by hand once; your apps and data stay. |
 | Removing Andruna | A clean uninstall that asks whether to keep your apps and their data. |
@@ -139,7 +139,7 @@ Wi-Fi: ADR 0124 (SSID and BSSID redacted, no scans). Power: ADR 0123.
 Keys: ADR 0091. Clipboard and file picker: ADR 0073, 0074, 0090. Clear
 data: merges 7a60ac4, 4bfa0b8. Isolation: ADR 0100, 0101, 0134.
 Problem reports: ui/README.md "Diagnostics", merge ca1182a. Idle stop:
-ADR 0132. Video and media: ADR 0150. PDF documents: ADR 0168
+ADR 0132. Video and media: ADR 0150, 0257, 0258, 0259. PDF documents: ADR 0168
 (crates/andruna-sysd/tests/pdf_app.rs). Camera: ADR 0151; media store:
 ADR 0128 amendment; Camera2: ADR 0156
 (crates/andruna-sysd/tests/camera2_app.rs). An image in place of a
@@ -148,7 +148,7 @@ App window below the title bar and its color: ADR 0163, 0166. Links: ADR
 0160. Language: ADR 0139 amendments of 2026-12-03 and 2026-12-04. Windows
 Hello: ADR 0169 (crates/andruna-sysd/tests/hello.rs). Sending a report:
 ADR 0161. Shared storage and all files access: ADR 0146 and its
-amendment. Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
+amendment, 0236, 0255, 0256 (crates/andruna-sysd/tests/shared_media_app.rs). Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
 0174. Installs by apps: ADR 0211. Touchpad: ADR 0217. Location through
 Google services and the gps provider: ADR 0209, 0210. Network service
 discovery: ADR 0212. Updates: ADR 0193. -->
@@ -158,8 +158,8 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 | Area | State in this version | Planned |
 | --- | --- | --- |
 | **Google services: gaps** | Through microG, on by default: push messages and fused location, and with a Google account Google sign-in and licence checks. Without an account microG still registers the PC with Google ([Privacy](privacy.md)). Google's own Play services and Play Store are not offered; Play Integrity, SafetyNet, Play Billing and Widevine do not work, so most banking and payment apps that rely on them refuse. | Later |
-| Camera: gaps | Video recording, choosing a point to focus on, flash and zoom are not there yet. A camera without a focus motor, like most built-in ones, has a fixed focus. | Phase 6 |
-| Links: gaps | Links from Windows open an Android app only through the app's own link scheme (for example the return from a sign-in in the browser), after the browser asks. Web addresses (https) open in the browser, not in the app. | Later |
+| Camera: gaps | Choosing a point to focus on, flash, zoom and time-lapse video are not there yet. A camera without a focus motor, like most built-in ones, has a fixed focus. | Phase 6 |
+| Links: gaps | Links from Windows open an Android app only through the app's own link scheme (for example the return from a sign-in in the browser), after the browser asks. Web addresses (https) in the browser stay in the browser; when an app opens one, the app its website names opens. | Later |
 | Downloads: gaps | A download that breaks off starts again from the beginning or fails; it is not resumed. There is no Downloads app. | Later |
 | Sharing: gaps | Windows programs cannot share to Android apps yet. | Later |
 | NFC: gaps | No NDEF tags, no card emulation, and a card does not open an app by itself. | Later |
@@ -183,8 +183,7 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 "Consequences". Sensors: ADR 0167 (only the sensors Windows reports;
 "Consequences"). Bluetooth:
 ADR 0135 "Not yet". Location: ADR 0136 "Consequences" (not done: precise
-switch, geocoder, geofences, GNSS status; background location never
-granted). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps: native-libraries.md "Not
+switch, geocoder, geofences, GNSS status). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps: native-libraries.md "Not
 done"; ADR 0121 (Vulkan designed, not built); translation speed: ADR 0118
 amendment (merge 650747d: compute 5.5x to 3.8x native),
 native-libraries.md (first frames within the run-to-run spread). Alarms: ADR 0105, 0234. GPU choice:

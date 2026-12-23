@@ -64,6 +64,8 @@ pub struct Broker {
     documents: Arc<Documents>,
     keystore: Option<Arc<KeystoreService>>,
     permissions: Option<PermissionHandler>,
+    /// Whether a package may use the local network now (ADR 0247).
+    local_network: Option<LocalNetworkCheck>,
     chooser: Option<ChooserHandler>,
     location: Option<LocationHandler>,
     location_changes: Option<LocationWatch>,
@@ -99,6 +101,9 @@ pub struct Broker {
     /// Windows' contacts for the contacts provider (ADR 0231).
     contacts: Option<ContactsHandler>,
     contacts_changes: Option<ContactsWatch>,
+    /// The shared storage of all apps (ADR 0255, ADR 0256).
+    shared_media: Option<Arc<crate::shared_media::SharedMedia>>,
+    media_changes: Option<MediaWatch>,
     /// Windows' voices for the text to speech service (ADR 0239).
     speech: Option<Arc<crate::speech::SpeechService>>,
     /// What apps share with Windows (ADR 0229).
@@ -125,6 +130,9 @@ pub type LocationHandler =
 /// every app).
 pub type LocationWatch = Box<dyn Fn(crate::location::ChangeSink) + Send + Sync>;
 
+/// Hands the channel's `MediaChanged` sender to the shared storage's index.
+pub type MediaWatch = Box<dyn Fn(Arc<dyn Fn() + Send + Sync>) + Send + Sync>;
+
 /// Answers a `Contacts` call for a caller (ADR 0231).
 pub type ContactsHandler =
     Box<dyn Fn(&Caller, &andruna_ipc::contacts::Request) -> Reply + Send + Sync>;
@@ -135,6 +143,9 @@ pub type ContactsWatch = Box<dyn Fn(crate::contacts::Changed) + Send + Sync>;
 /// Answers `requestPermissions` for a package: whether each permission is
 /// granted (ADR 0134).
 pub type PermissionHandler = Box<dyn Fn(&str, &[String]) -> Vec<bool> + Send + Sync>;
+
+/// Whether a package may use the local network; no question.
+pub type LocalNetworkCheck = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// Answers `Choose` for a package, with the title, what "Always" is about
 /// and the activities (ADR 0187): the one the user chose.
@@ -206,6 +217,7 @@ impl Broker {
             documents,
             keystore: None,
             permissions: None,
+            local_network: None,
             chooser: None,
             location: None,
             location_changes: None,
@@ -225,6 +237,8 @@ impl Broker {
             downloads: None,
             contacts: None,
             contacts_changes: None,
+            shared_media: None,
+            media_changes: None,
             speech: None,
             share: None,
             print: None,
@@ -270,6 +284,18 @@ impl Broker {
     pub fn with_contacts(mut self, h: ContactsHandler, w: ContactsWatch) -> Self {
         self.contacts = Some(h);
         self.contacts_changes = Some(w);
+        self
+    }
+
+    /// Serves the shared storage of all apps too, and tells the system
+    /// server when it changes (ADR 0255, ADR 0256).
+    pub fn with_shared_media(
+        mut self,
+        m: Arc<crate::shared_media::SharedMedia>,
+        w: MediaWatch,
+    ) -> Self {
+        self.shared_media = Some(m);
+        self.media_changes = Some(w);
         self
     }
 
@@ -357,6 +383,13 @@ impl Broker {
         self
     }
 
+    /// Finds and announces services of the local network only for packages
+    /// `h` allows. Without it, none.
+    pub fn with_local_network(mut self, h: LocalNetworkCheck) -> Self {
+        self.local_network = Some(h);
+        self
+    }
+
     /// Serves the keystore calls too (ADR 0091).
     pub fn with_keystore(mut self, keystore: Arc<KeystoreService>) -> Self {
         self.keystore = Some(keystore);
@@ -400,8 +433,11 @@ impl Broker {
             Call::Account { caller, .. }
             | Call::Passwords { caller, .. }
             | Call::Contacts { caller, .. }
+            | Call::Media { caller, .. }
             | Call::Speech { caller, .. } => caller,
             Call::InstallWrite { caller, .. }
+            | Call::InstallCopy { caller, .. }
+            | Call::InstallSync { caller, .. }
             | Call::InstallCommit { caller, .. }
             | Call::InstallAbandon { caller, .. }
             | Call::Uninstall { caller, .. }
@@ -437,11 +473,13 @@ impl Broker {
         // the NFC service (the readers, ADR 0230). It also holds the files
         // dropped on apps' windows, and opens them for the apps it granted
         // them to (ADR 0241). The text to speech service asks for the list
-        // of voices (ADR 0239).
+        // of voices (ADR 0239), and the package installer says which sessions
+        // it kept (ADR 0211).
         let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
             | Call::Nfc { caller, .. }
             | Call::DocOpen { caller, .. } | Call::DocQuery { caller, .. }
             | Call::Speech { caller, .. }
+            | Call::InstallSync { caller, .. }
             | Call::Account { caller, .. } if caller.package == "android");
         if !system && let Err(r) = package_ok(Self::caller(&call)) {
             return r;
@@ -534,6 +572,25 @@ impl Broker {
                 Ok(()) => Reply::Done,
                 Err(e) => doc_error(e),
             },
+            // Another app's file, which the shared storage decides about.
+            Call::MediaOpen { caller, path, mode } if crate::shared_media::in_tree(&path) => {
+                match &self.shared_media {
+                    Some(m) => handle(
+                        m.open_mode(&caller.package, &path, &mode)
+                            .map_err(doc_error),
+                    ),
+                    None => doc_error(DocError::NotFound),
+                }
+            }
+            Call::MediaDelete { caller, path } if crate::shared_media::in_tree(&path) => {
+                match &self.shared_media {
+                    Some(m) => match m.delete(&caller.package, &path) {
+                        Ok(()) => Reply::Done,
+                        Err(e) => doc_error(e),
+                    },
+                    None => doc_error(DocError::NotFound),
+                }
+            }
             Call::MediaOpen { caller, path, mode } => match &self.shared_storage {
                 Some(place) => handle(
                     place(&caller.package, &path)
@@ -621,6 +678,16 @@ impl Broker {
                     None => Reply::error(ErrorCode::Unsupported, "no sensor service"),
                 }
             }
+            Call::Nsd { caller, request }
+                if andruna_nsd::service::uses_network(&request)
+                    && !self
+                        .local_network
+                        .as_ref()
+                        .is_some_and(|f| f(&caller.package)) =>
+            {
+                info!("nsd_refused", package = caller.package);
+                Reply::Nsd(andruna_nsd::service::refused())
+            }
             Call::Nsd { caller: _, request } => {
                 let s = self.nsd.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 match s {
@@ -697,16 +764,32 @@ impl Broker {
                 caller,
                 session,
                 name,
+                offset,
+                length,
             } => match &self.installs {
-                Some(i) => handle(i.write(&caller, session, &name)),
+                Some(i) => handle(i.write(&caller, session, &name, offset, length)),
+                None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
+            },
+            Call::InstallCopy {
+                caller,
+                session,
+                path,
+            } => match &self.installs {
+                Some(i) => i.copy(&caller, session, &path),
+                None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
+            },
+            Call::InstallSync { caller, kept } => match &self.installs {
+                Some(i) if caller.package == "android" => i.sync(&kept),
+                Some(_) => Reply::error(ErrorCode::Denied, "only the system server keeps sessions"),
                 None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
             },
             Call::InstallCommit {
                 caller,
                 session,
                 intent,
+                parts,
             } => match &self.installs {
-                Some(i) => i.commit(&caller, session, intent),
+                Some(i) => i.commit(&caller, session, intent, &parts),
                 None => Reply::error(ErrorCode::Unsupported, "no installs in this sysd"),
             },
             Call::InstallAbandon { caller, session } => match &self.installs {
@@ -748,6 +831,16 @@ impl Broker {
             Call::DownloadDelete { caller, area, path } => match &self.downloads {
                 Some(d) => d.delete(&caller, area, &path),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
+            },
+            Call::Media { caller, request } => match &self.shared_media {
+                Some(m) => match andruna_ipc::media::Request::decode(&request) {
+                    Ok(r) => match m.answer(&caller.package, r) {
+                        Ok(r) => Reply::Media(r.encode()),
+                        Err(e) => doc_error(e),
+                    },
+                    Err(e) => Reply::error(ErrorCode::Invalid, e.to_string()),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no shared storage in this sysd"),
             },
             Call::Contacts { caller, request } => match &self.contacts {
                 Some(h) => match andruna_ipc::contacts::Request::decode(request.expose()) {
@@ -939,6 +1032,12 @@ impl Broker {
             let s9 = sender.clone();
             watch(Arc::new(move || {
                 s9.send(0, &Message::Notice(Notice::ContactsChanged));
+            }));
+        }
+        if let Some(watch) = &self.media_changes {
+            let s11 = sender.clone();
+            watch(Arc::new(move || {
+                s11.send(0, &Message::Notice(Notice::MediaChanged));
             }));
         }
         if let Some(watch) = &self.location_changes {

@@ -48,7 +48,7 @@ same broker as the microphone (ADR 0134).
   Windows Imaging Component. Focal length and view angles are typical
   webcam values, since Windows does not report the optics.
 - **Media profiles.** `CamcorderProfile` lists no profile (no camera
-  records video yet); `CameraProfile` has AOSP's default JPEG quality
+  records video yet; since ADR 0259 it does); `CameraProfile` has AOSP's default JPEG quality
   levels (70, 80, 90) for each legacy camera.
 - **Camera2 is not offered yet.** `CameraManager` still lists no camera:
   `CameraMetadataNative`, a camera device and YUV and JPEG `ImageReader`

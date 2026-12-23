@@ -3,6 +3,7 @@ package org.andruna.server;
 import android.Manifest;
 import android.app.AppOpsManager;
 import android.app.SyncNotedAppOp;
+import android.companion.virtual.VirtualDeviceManager;
 import android.content.AttributionSource;
 import android.content.AttributionSourceState;
 import android.content.Context;
@@ -16,13 +17,17 @@ import android.os.RemoteException;
 import android.os.UserHandle;
 import android.util.Slog;
 
+import com.android.internal.app.IAppOpsCallback;
 import com.android.internal.app.IAppOpsService;
 
 import org.andruna.server.gen.UnsupportedIAppOpsService;
 
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
@@ -33,7 +38,9 @@ import java.util.function.Consumer;
  * announces their app ops with the package, and they are
  * {@code MODE_ALLOWED}; and the ops of runtime permissions (and all that
  * give the location), which are ignored for an app that does not hold the
- * permission. Other per-app modes are not stored yet.
+ * permission; those of the camera, the microphone and the location are
+ * {@code MODE_FOREGROUND}, allowed while the app is in use (ADR 0248).
+ * Other per-app modes are not stored yet.
  *
  * <p>Started ops are kept as on Android ({@link StartedOps}): the client's
  * token, op, uid, package, attribution tag and number of starts, until they
@@ -50,8 +57,9 @@ import java.util.function.Consumer;
  *
  * <p>Not recorded: notes, refused ops, and when an op ran and how long;
  * so there is no usage history ({@code getOpsForPackage},
- * {@code getPackagesForOps}, {@code getHistoricalOps} tell nothing). Not
- * told: the watchers of active, started and noted ops and of modes, and the
+ * {@code getPackagesForOps}, {@code getHistoricalOps} tell nothing). The
+ * watchers of modes are told ({@link ModeWatchers}), an app of its own uid
+ * only. Not told: the watchers of active, started and noted ops, and the
  * {@code OnOpNotedCallback} of an app another process noted an op for.
  * Attribution tags are not checked against the manifests. There are no
  * virtual devices (ops on one are ignored) and no attribution sources
@@ -63,7 +71,8 @@ import java.util.function.Consumer;
  * startOperation, startOperationForDevice, startProxyOperation,
  * startProxyOperationWithState, finishOperation, finishOperationForDevice,
  * finishProxyOperation, finishProxyOperationWithState, isOperationActive,
- * isProxying, permissionToOpCode, checkPackage. Every check must be
+ * isProxying, permissionToOpCode, checkPackage, startWatchingMode,
+ * startWatchingModeWithFlags, stopWatchingMode. Every check must be
  * implemented: an unsupported int method answers 0, which is MODE_ALLOWED
  * (and the op COARSE_LOCATION). So must every note and start: their callers
  * read the mode of the answer without looking for null. Other methods:
@@ -83,6 +92,12 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
     private final Map<IBinder, IBinder.DeathRecipient> mClients = new IdentityHashMap<>();
     /** Set while this thread answers a call of another process. */
     private final ThreadLocal<Boolean> mRemote = new ThreadLocal<>();
+    /** Whether the app of a uid may use what {@link WhileInUse} says now; until set, none may. */
+    interface InUse {
+        boolean mayUse(int uid, int uses);
+    }
+
+    private volatile InUse mInUse = (uid, uses) -> false;
     /** The apps another app gets the location for. */
     private final ServedApps mLocated;
 
@@ -185,7 +200,53 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
                 && PermissionManagerService.heldBySplit(permission, uid, ai.targetSdkVersion);
     }
 
+    void setInUse(InUse inUse) {
+        mInUse = inUse;
+    }
+
+    /**
+     * What an app has to be in use for to use the op {@code code}
+     * ({@link WhileInUse}), or 0: the camera, the microphone and the
+     * location, unless the user allowed the location all the time.
+     */
+    private static int whileInUse(int code, int uid) {
+        if (!UserHandle.isApp(uid)) {
+            return 0;
+        }
+        if (location(code)) {
+            return holds(Manifest.permission.ACCESS_BACKGROUND_LOCATION, uid) ? 0
+                    : WhileInUse.LOCATION;
+        }
+        return switch (code) {
+            case AppOpsManager.OP_CAMERA -> WhileInUse.CAMERA;
+            case AppOpsManager.OP_RECORD_AUDIO -> WhileInUse.MICROPHONE;
+            default -> 0;
+        };
+    }
+
+    /**
+     * The mode of the op now: {@code MODE_FOREGROUND} is allowed while the
+     * app is in use and ignored else, as Android's AppOpsUidStateTracker
+     * decides it.
+     */
     private int mode(int code, int uid, String packageName) {
+        int mode = rawMode(code, uid, packageName);
+        if (mode != AppOpsManager.MODE_FOREGROUND) {
+            return mode;
+        }
+        int uses = whileInUse(code, uid);
+        return uses == 0 || mInUse.mayUse(uid, uses) ? AppOpsManager.MODE_ALLOWED
+                : AppOpsManager.MODE_IGNORED;
+    }
+
+    /** The mode that is set, which may be {@code MODE_FOREGROUND}. */
+    private int rawMode(int code, int uid, String packageName) {
+        int mode = setMode(code, uid, packageName);
+        return mode == AppOpsManager.MODE_ALLOWED && whileInUse(code, uid) != 0
+                ? AppOpsManager.MODE_FOREGROUND : mode;
+    }
+
+    private int setMode(int code, int uid, String packageName) {
         if (packageName != null && mPackages.uid(packageName) != uid) {
             return AppOpsManager.MODE_ERRORED;
         }
@@ -233,13 +294,13 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
 
     @Override
     public int checkOperationRaw(int code, int uid, String packageName, String attributionTag) {
-        return mode(code, uid, packageName);
+        return rawMode(code, uid, packageName);
     }
 
     @Override
     public int checkOperationRawForDevice(int code, int uid, String packageName,
             String attributionTag, int virtualDeviceId) {
-        return mode(code, uid, packageName);
+        return rawMode(code, uid, packageName);
     }
 
     /** No audio restrictions are set: the operation's own mode. */
@@ -259,6 +320,113 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
     public int checkPackage(int uid, String packageName) {
         return mPackages.uid(packageName) == uid ? AppOpsManager.MODE_ALLOWED
                 : AppOpsManager.MODE_ERRORED;
+    }
+
+    // --- watchers of modes -----------------------------------------------------
+
+    private final ModeWatchers<IBinder> mWatchers = new ModeWatchers<>(AppOpsManager._NUM_OP,
+            AppOpsManager::opToSwitch, new ModeWatchers.Modes() {
+                @Override
+                public int uid(String packageName) {
+                    return mPackages.uid(packageName);
+                }
+
+                @Override
+                public int set(int op, String packageName) {
+                    return rawMode(op, uid(packageName), packageName);
+                }
+
+                @Override
+                public int now(int op, String packageName) {
+                    return mode(op, uid(packageName), packageName);
+                }
+            });
+    /** The death links of the watchers; also guards their coming and going. */
+    private final Map<IBinder, IBinder.DeathRecipient> mWatcherLinks = new HashMap<>();
+    /** Compares the modes: whoever changes them holds locks that asking for a mode takes. */
+    private final ExecutorService mTeller = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "appops-modes");
+        t.setDaemon(true);
+        return t;
+    });
+
+    @Override
+    public void startWatchingMode(int op, String packageName, IAppOpsCallback callback) {
+        startWatchingModeWithFlags(op, packageName, 0, callback);
+    }
+
+    /** As documented: without {@code WATCH_APPOPS} only changes of the caller's own uid. */
+    @Override
+    public void startWatchingModeWithFlags(int op, String packageName, int flags,
+            IAppOpsCallback callback) {
+        if (op < AppOpsManager.OP_NONE || op >= AppOpsManager._NUM_OP) {
+            throw new IllegalArgumentException("Invalid op code: " + op);
+        }
+        if (callback == null) {
+            return;
+        }
+        int uid = callingUid();
+        boolean others = holds(Manifest.permission.WATCH_APPOPS, uid);
+        IBinder who = callback.asBinder();
+        synchronized (mWatcherLinks) {
+            if (!mWatchers.add(who, uid, others, op, packageName, flags,
+                    others ? mPackages.names() : mPackages.namesOf(uid))) {
+                return;
+            }
+            IBinder.DeathRecipient d = () -> stopWatching(who);
+            try {
+                who.linkToDeath(d, 0);
+                mWatcherLinks.put(who, d);
+            } catch (RemoteException e) {
+                mWatchers.remove(who);
+            }
+        }
+    }
+
+    @Override
+    public void stopWatchingMode(IAppOpsCallback callback) {
+        if (callback != null) {
+            stopWatching(callback.asBinder());
+        }
+    }
+
+    private void stopWatching(IBinder who) {
+        synchronized (mWatcherLinks) {
+            mWatchers.remove(who);
+            IBinder.DeathRecipient d = mWatcherLinks.remove(who);
+            if (d != null) {
+                who.unlinkToDeath(d, 0);
+            }
+        }
+    }
+
+    /**
+     * The permissions, the special accesses or the use of the package
+     * changed: the watchers are told which modes did, a moment later.
+     */
+    void modesMayHaveChanged(String packageName) {
+        mTeller.execute(() -> {
+            try {
+                mWatchers.changed(packageName).forEach(AppOpsService::tell);
+            } catch (RuntimeException e) {
+                Slog.e(TAG, "the watchers of modes were not told", e);
+            }
+        });
+    }
+
+    private static void tell(ModeWatchers.Call<IBinder> c) {
+        if (AppOpsManager.opRestrictsRead(c.op)
+                && !holds(Manifest.permission.MANAGE_APPOPS, c.watcher)
+                && !holds(Manifest.permission.GET_APP_OPS_STATS, c.watcher)
+                && !holds(Manifest.permission.MANAGE_APP_OPS_MODES, c.watcher)) {
+            return;
+        }
+        try {
+            IAppOpsCallback.Stub.asInterface(c.to).opChanged(c.op, c.uid, c.packageName,
+                    VirtualDeviceManager.PERSISTENT_DEVICE_ID_DEFAULT);
+        } catch (RemoteException e) {
+            // Its death ends the watching.
+        }
     }
 
     // --- notes -----------------------------------------------------------------

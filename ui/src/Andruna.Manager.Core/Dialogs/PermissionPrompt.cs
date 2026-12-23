@@ -79,6 +79,8 @@ public sealed record PermissionPrompt(
             "CAMERA" => strings.Format("PermissionAskCamera", label),
             "CONTACTS" => strings.Format("PermissionAskContacts", label),
             "LOCATION" => strings.Format("PermissionAskLocation", label),
+            "BACKGROUND_LOCATION" => strings.Format("PermissionAskBackgroundLocation", label),
+            "LOCAL_NETWORK" => strings.Format("PermissionAskLocalNetwork", label),
             "MICROPHONE" => strings.Format("PermissionAskMicrophone", label),
             "NEARBY_DEVICES" => strings.Format("PermissionAskNearbyDevices", label),
             "NOTIFICATIONS" => strings.Format("PermissionAskNotifications", label),
@@ -106,6 +108,8 @@ public sealed record PermissionPrompt(
             WriteSettings => [strings.Get("PermissionWriteSettingsDetail")],
             InstallApps => [strings.Get("PermissionInstallAppsDetail")],
             FullScreen => [strings.Get("PermissionFullScreenDetail")],
+            "BACKGROUND_LOCATION" => [strings.Get("PermissionBackgroundLocationDetail")],
+            "LOCAL_NETWORK" => [strings.Get("PermissionLocalNetworkDetail")],
             _ when IsDeclaredByApp(p) => [Isolate(p.Group)],
             _ when question is null => Permissions.Describe(p.Permissions, strings).Select(i => i.Description).Distinct(StringComparer.Ordinal).ToList(),
             _ => [],
@@ -121,7 +125,7 @@ public sealed record PermissionPrompt(
             ]
             :
             [
-                new(strings.Get("PermissionAllow"), DialogChoice.Allow),
+                new(strings.Get(group == "BACKGROUND_LOCATION" ? "PermissionAllTheTime" : "PermissionAllow"), DialogChoice.Allow),
                 new(strings.Get("PermissionDeny"), DialogChoice.Deny),
             ];
 

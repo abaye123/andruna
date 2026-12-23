@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A split without code that a partial session adds to the target. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.installtarget"
+    split="extra">
+    <application android:hasCode="false" />
+</manifest>

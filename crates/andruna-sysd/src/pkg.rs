@@ -1,5 +1,6 @@
 //! The package manager requests, served by andruna-pkg's store.
 
+use andruna_pkg::held::HeldDir;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use andruna_pkg::Code;
 use andruna_pkg::compile::Outcome;
 use andruna_pkg::desktop::app_user_model_id;
 use andruna_pkg::progress::{InstallObserver, NoObserver};
-use andruna_pkg::store::Store;
+use andruna_pkg::store::{InstallPart, InstallReport, Store};
 
 use crate::exits::StopCause;
 use crate::server::Context;
@@ -181,54 +182,75 @@ pub fn install_observed(
 ) -> Response {
     info!("install_started", apks = paths.len());
     match store.install_observed(paths, running, observer) {
-        Ok(r) => {
-            for w in &r.warnings {
-                warn!("install_warning", package = r.record.package, detail = w);
-            }
-            info!(
-                "installed",
-                package = r.record.package,
-                version_code = r.record.version_code,
-                updated = r.updated,
-                abi = r.record.abi.as_deref().unwrap_or("none"),
-                splits = r.record.splits.join(","),
-                compile = r.compile.as_str(),
-                compile_detail = r.compile.message(),
-                shortcuts = r.shortcuts,
-                obbs = r.obbs,
-                total_ms = format!("{:.1}", r.timings.total().as_secs_f64() * 1000.0),
-                steps_ms = r.timings.summary()
-            );
-            Response::Installed(InstallOutcome {
-                package: r.record.package.clone(),
-                version_code: r.record.version_code,
-                version_name: r.record.version_name.clone(),
-                updated: r.updated,
-                compile: match r.compile {
-                    Outcome::Compiled => CompileStatus::Compiled,
-                    Outcome::NoCode => CompileStatus::NoCode,
-                    Outcome::Unavailable(_) => CompileStatus::Unavailable,
-                    Outcome::Failed(_) => CompileStatus::Failed,
-                },
-                compile_message: r.compile.message().to_string(),
-                shortcuts: r.shortcuts as u32,
-            })
-        }
-        Err(e) => {
-            info!(
-                "install_refused",
-                code = e.code.as_str(),
-                reason = e.message
-            );
-            if e.code == Code::Io
-                && (e.message.contains("is the app running")
-                    || e.message.contains(andruna_pkg::store::HELD_FILES))
-            {
-                return Response::error(ErrorCode::Busy, e.to_string());
-            }
-            refuse(e)
-        }
+        Ok(r) => Response::Installed(installed(&r)),
+        Err(e) => refused(e),
     }
+}
+
+/// Installs the packages of `parts` for the app `installer`, all or none
+/// ([`Store::install_parts`]); an error is an `Error` response.
+pub fn install_parts(
+    store: &Store,
+    parts: &[InstallPart],
+    running: &dyn Fn(&str) -> bool,
+    installer: &str,
+) -> Result<Vec<InstallOutcome>, Box<Response>> {
+    info!("install_started", packages = parts.len());
+    match store.install_parts(parts, running, Some(installer)) {
+        Ok(all) => Ok(all.iter().map(installed).collect()),
+        Err(e) => Err(Box::new(refused(e))),
+    }
+}
+
+/// Logs an install that ended and gives its outcome.
+fn installed(r: &InstallReport) -> InstallOutcome {
+    for w in &r.warnings {
+        warn!("install_warning", package = r.record.package, detail = w);
+    }
+    info!(
+        "installed",
+        package = r.record.package,
+        version_code = r.record.version_code,
+        updated = r.updated,
+        abi = r.record.abi.as_deref().unwrap_or("none"),
+        splits = r.record.splits.join(","),
+        compile = r.compile.as_str(),
+        compile_detail = r.compile.message(),
+        shortcuts = r.shortcuts,
+        obbs = r.obbs,
+        total_ms = format!("{:.1}", r.timings.total().as_secs_f64() * 1000.0),
+        steps_ms = r.timings.summary()
+    );
+    InstallOutcome {
+        package: r.record.package.clone(),
+        version_code: r.record.version_code,
+        version_name: r.record.version_name.clone(),
+        updated: r.updated,
+        compile: match r.compile {
+            Outcome::Compiled => CompileStatus::Compiled,
+            Outcome::NoCode => CompileStatus::NoCode,
+            Outcome::Unavailable(_) => CompileStatus::Unavailable,
+            Outcome::Failed(_) => CompileStatus::Failed,
+        },
+        compile_message: r.compile.message().to_string(),
+        shortcuts: r.shortcuts as u32,
+    }
+}
+
+/// Logs an install the store refused and gives the answer.
+fn refused(e: andruna_pkg::Error) -> Response {
+    info!(
+        "install_refused",
+        code = e.code.as_str(),
+        reason = e.message
+    );
+    if e.code == Code::Io
+        && (e.message.contains("is the app running")
+            || e.message.contains(andruna_pkg::store::HELD_FILES))
+    {
+        return Response::error(ErrorCode::Busy, e.to_string());
+    }
+    refuse(e)
 }
 
 pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
@@ -334,6 +356,13 @@ pub fn uninstall_with(
             if let Some(l) = supervisor.app_links() {
                 l.forget(package);
             }
+            // And what the sites said about it (ADR 0249).
+            if let Some(l) = supervisor.site_links() {
+                l.forget(package);
+            }
+            // And the proxy and the adapter it had (ADR 0250).
+            supervisor.app_networks().forget(package);
+            supervisor.app_network_changed(package);
             // Nothing opens with it by itself any more (ADR 0187).
             if let Err(e) = supervisor.defaults().forget(package) {
                 warn!(
@@ -451,18 +480,53 @@ pub struct Emptied {
     pub first_error: Option<String>,
 }
 
-/// Deletes the contents of `dir`, not `dir` itself (it keeps its security
-/// descriptor; what is created in it later inherits it). Links are deleted,
-/// never followed. A missing `dir` is empty.
-pub fn empty_dir(dir: &Path) -> Emptied {
+/// Deletes the contents of `dir`, which is an app's `data` directory or in
+/// it, not `dir` itself (it keeps its security descriptor; what is created
+/// in it later inherits it). Links are deleted, never followed, and when
+/// `dir` or a directory above it is one, nothing is deleted ([`HeldDir`]).
+/// A missing `dir` is empty.
+pub fn empty_dir(data: &Path, dir: &Path) -> Emptied {
     let mut r = Emptied::default();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return r;
+    let held = match HeldDir::open(data, dir) {
+        Ok(Some(h)) => h,
+        Ok(None) => return r,
+        Err(e) => {
+            r.failed = 1;
+            r.first_error = Some(format!("{}: {e}", dir.display()));
+            return r;
+        }
     };
-    for e in entries.flatten() {
-        let p = e.path();
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+    let fail = |r: &mut Emptied, at: &Path, e: std::io::Error| {
+        r.failed += 1;
+        r.first_error
+            .get_or_insert_with(|| format!("{}: {e}", at.display()));
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            fail(&mut r, dir, e);
+            return r;
+        }
+    };
+    for e in entries {
+        let e = match e {
+            Ok(e) => e,
+            Err(e) => {
+                fail(&mut r, dir, e);
+                break;
+            }
+        };
+        if e.file_name() == held.name() {
             continue;
+        }
+        let p = e.path();
+        let meta = match std::fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                fail(&mut r, &p, e);
+                continue;
+            }
         };
         let size = if meta.is_dir() && !meta.is_symlink() {
             tree_size(&p)
@@ -471,7 +535,7 @@ pub fn empty_dir(dir: &Path) -> Emptied {
         };
         let res = if meta.is_dir() && !meta.is_symlink() {
             std::fs::remove_dir_all(&p)
-        } else if meta.is_dir() {
+        } else if std::os::windows::fs::FileTypeExt::is_symlink_dir(&meta.file_type()) {
             // A directory link: remove the link only.
             std::fs::remove_dir(&p)
         } else {
@@ -479,12 +543,7 @@ pub fn empty_dir(dir: &Path) -> Emptied {
         };
         match res {
             Ok(()) => r.freed += size,
-            Err(err) => {
-                r.failed += 1;
-                if r.first_error.is_none() {
-                    r.first_error = Some(format!("{}: {err}", p.display()));
-                }
-            }
+            Err(e) => fail(&mut r, &p, e),
         }
     }
     r
@@ -526,7 +585,7 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
     let result = if cache_only {
         let mut all = Emptied::default();
         for d in cache_dirs(&data, package) {
-            let r = empty_dir(&d);
+            let r = empty_dir(&data, &d);
             all.freed += r.freed;
             all.failed += r.failed;
             all.first_error = all.first_error.or(r.first_error);
@@ -536,7 +595,7 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
         if let Some(r) = stop_and_wait(ctx, package, "cleared", StopCause::DataCleared) {
             return r;
         }
-        let r = empty_dir(&data);
+        let r = empty_dir(&data, &data);
         ctx.supervisor.documents().forget_package(package);
         ctx.supervisor.reset_package_in_framework(package, false);
         let ks = ctx.supervisor.keystore().clone();
@@ -647,5 +706,117 @@ impl andruna_pkg::hooks::InstallHooks for AppContainerHooks {
 pub fn list_names(store: &Store) -> Response {
     Response::Packages {
         packages: store.list().into_iter().map(|r| r.package).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let d =
+                std::env::temp_dir().join(format!("andruna-clear-{name}-{}", std::process::id()));
+            fs::create_dir_all(d.join("data/a.b/data/user/0/a.b/cache/sub")).unwrap();
+            fs::create_dir_all(d.join("other/a.b/cache")).unwrap();
+            fs::write(d.join("other/keep.txt"), b"keep").unwrap();
+            fs::write(d.join("other/a.b/cache/keep.txt"), b"keep").unwrap();
+            Self(d)
+        }
+
+        fn data(&self) -> PathBuf {
+            self.0.join("data").join("a.b")
+        }
+
+        fn cache(&self) -> PathBuf {
+            cache_dirs(&self.data(), "a.b").remove(0)
+        }
+
+        /// A junction needs no privilege, so an app could have made it.
+        fn link(&self, at: &Path, to: &str) {
+            let o = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(at.to_str().unwrap().replace('/', "\\"))
+                .arg(self.0.join(to).to_str().unwrap().replace('/', "\\"))
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{o:?}");
+        }
+
+        fn others_are_there(&self) {
+            assert!(self.0.join("other/keep.txt").exists());
+            assert!(self.0.join("other/a.b/cache/keep.txt").exists());
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_directory_is_emptied_and_stays() {
+        let t = Tree::new("empty");
+        let c = t.cache();
+        assert_eq!(empty_dir(&t.data(), &c.join("none")), Emptied::default());
+        fs::write(c.join("a"), [0; 10]).unwrap();
+        fs::write(c.join("sub/b"), [0; 5]).unwrap();
+        // A link in it goes, not what it leads to.
+        t.link(&c.join("link"), "other");
+        let r = empty_dir(&t.data(), &c);
+        assert_eq!((r.failed, r.first_error), (0, None));
+        assert!(r.freed >= 15);
+        assert_eq!(fs::read_dir(&c).unwrap().count(), 0);
+        // Again, with nothing in it; then all of the data.
+        assert_eq!(empty_dir(&t.data(), &c), Emptied::default());
+        assert_eq!(empty_dir(&t.data(), &t.data()).failed, 0);
+        assert_eq!(fs::read_dir(t.data()).unwrap().count(), 0);
+        t.others_are_there();
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_a_directory_is_not_followed() {
+        // The cache itself, the app's directory above it, the data.
+        let t = Tree::new("links");
+        let cache = t.cache();
+        let app = cache.parent().unwrap().to_path_buf();
+        for (at, to) in [
+            (cache.clone(), "other"),
+            (app.parent().unwrap().to_path_buf(), "other"),
+            (t.data(), "other"),
+        ] {
+            fs::remove_dir_all(&at).unwrap();
+            t.link(&at, to);
+            let dir = if at == t.data() {
+                t.data()
+            } else {
+                cache.clone()
+            };
+            let r = empty_dir(&t.data(), &dir);
+            assert_eq!((r.freed, r.failed), (0, 1), "{at:?}: {r:?}");
+            t.others_are_there();
+            assert_eq!(fs::read_dir(t.0.join("other")).unwrap().count(), 2);
+            fs::remove_dir(&at).unwrap();
+            fs::create_dir_all(&cache).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_directory_being_emptied_cannot_be_replaced() {
+        let t = Tree::new("held");
+        let c = t.cache();
+        fs::remove_dir(c.join("sub")).unwrap();
+        let held = HeldDir::open(&t.data(), &c).unwrap().unwrap();
+        let app = c.parent().unwrap();
+        assert!(fs::rename(&c, app.join("moved")).is_err());
+        assert!(fs::rename(app, app.with_file_name("moved")).is_err());
+        assert!(fs::remove_dir(&c).is_err());
+        assert!(fs::remove_file(c.join(held.name())).is_err());
+        drop(held);
+        assert_eq!(fs::read_dir(&c).unwrap().count(), 0);
     }
 }

@@ -336,18 +336,72 @@ static void check_codec_info(void) {
   AMediaCodec_delete(c);
 }
 
+// The clip's tracks copied with AMediaMuxer into a file, which is read back.
+static void check_muxer(const Clip* clip) {
+  enum { kSamples = 256 * 1024 };
+  uint8_t* data = malloc(kSamples);
+  const int fd = memfd_create("muxed", 0);
+  AMediaMuxer* m = AMediaMuxer_new(fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
+  if (data == NULL || m == NULL) {
+    report("ndk muxer none");
+    return;
+  }
+  AMediaExtractor* x = AMediaExtractor_new();
+  AMediaExtractor_setDataSourceFd(x, clip->fd, clip->offset, clip->length);
+  const size_t tracks = AMediaExtractor_getTrackCount(x);
+  media_status_t s = AMediaMuxer_setOrientationHint(m, 90);
+  for (size_t i = 0; i < tracks; i++) {
+    AMediaFormat* f = AMediaExtractor_getTrackFormat(x, i);
+    if (AMediaMuxer_addTrack(m, f) != (ssize_t)i) s = AMEDIA_ERROR_UNKNOWN;
+    AMediaFormat_delete(f);
+    AMediaExtractor_selectTrack(x, i);
+  }
+  if (s == AMEDIA_OK) s = AMediaMuxer_start(m);
+  int wrote = 0;
+  for (ssize_t n; s == AMEDIA_OK && (n = AMediaExtractor_readSampleData(x, data, kSamples)) >= 0;) {
+    const AMediaCodecBufferInfo info = {0, (int32_t)n, AMediaExtractor_getSampleTime(x),
+                                        AMediaExtractor_getSampleFlags(x)};
+    s = AMediaMuxer_writeSampleData(m, (size_t)AMediaExtractor_getSampleTrackIndex(x), data, &info);
+    wrote++;
+    AMediaExtractor_advance(x);
+  }
+  if (s == AMEDIA_OK) s = AMediaMuxer_stop(m);
+  AMediaMuxer_delete(m);
+
+  // The same samples come back.
+  AMediaExtractor* back = AMediaExtractor_new();
+  const media_status_t opened =
+      AMediaExtractor_setDataSourceFd(back, fd, 0, lseek(fd, 0, SEEK_END));
+  const size_t tracks_back = AMediaExtractor_getTrackCount(back);
+  for (size_t i = 0; i < tracks_back; i++) AMediaExtractor_selectTrack(back, i);
+  int read = 0;
+  while (AMediaExtractor_readSampleData(back, data, kSamples) >= 0) {
+    read++;
+    AMediaExtractor_advance(back);
+  }
+  AMediaExtractor_delete(back);
+  AMediaExtractor_delete(x);
+  close(fd);
+  free(data);
+  report("ndk muxer %d tracks %zu of %zu opened %d samples %s", s, tracks_back, tracks, opened,
+         wrote > 30 && wrote == read ? "ok" : "wrong");
+}
+
 // What is not there fails as Android says.
 static void check_unavailable(const Clip* clip) {
   static const uint8_t kScheme[16] = {0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce,
                                       0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed};
   AMediaMuxer* m = AMediaMuxer_new(clip->fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
   AMediaFormat* f = AMediaFormat_new();
+  AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "video/x-vnd.on2.vp9");
   ssize_t added = m != NULL ? AMediaMuxer_addTrack(m, f) : 0;
   AMediaFormat_delete(f);
   if (m != NULL) AMediaMuxer_delete(m);
+  AMediaCodec* encoder = AMediaCodec_createEncoderByType("video/x-vnd.on2.vp9");
+  if (encoder != NULL) AMediaCodec_delete(encoder);
   AMediaDrmSessionId session;
   report("ndk unavailable muxer %d encoder %d drm %d session %d crypto %d",
-         added == AMEDIA_ERROR_UNSUPPORTED, AMediaCodec_createEncoderByType("video/avc") != NULL,
+         added == AMEDIA_ERROR_UNSUPPORTED, encoder != NULL,
          AMediaDrm_isCryptoSchemeSupported(kScheme, NULL),
          AMediaDrm_openSession(AMediaDrm_createByUUID(kScheme), &session) ==
              AMEDIA_ERROR_INVALID_OBJECT,
@@ -508,6 +562,7 @@ JNIEXPORT jstring JNICALL Java_org_andruna_nativeapp_Native_ndk(JNIEnv* env, jcl
   check_video(&clip, true);
   check_audio(&clip);
   check_codec_info();
+  check_muxer(&clip);
   check_unavailable(&clip);
   check_shared_memory(env);
   check_services(env, &clip);

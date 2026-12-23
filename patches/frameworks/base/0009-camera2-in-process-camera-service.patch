@@ -29,7 +29,7 @@ without a camera service. The new classes are hidden.
                  return;
 --- /dev/null
 +++ b/core/java/android/hardware/camera2/impl/AndrunaCameraDevice.java
-@@ -0,0 +1,881 @@
+@@ -0,0 +1,884 @@
 +package android.hardware.camera2.impl;
 +
 +import android.hardware.ICameraService;
@@ -203,6 +203,9 @@ without a camera service. The new classes are hidden.
 +            case AndrunaCameraNative.EACCES:
 +                return new ServiceSpecificException(ICameraService.ERROR_PERMISSION_DENIED,
 +                        "No permission to open camera " + cameraId);
++            case AndrunaCameraNative.EPERM:
++                return new ServiceSpecificException(ICameraService.ERROR_DISABLED,
++                        "Camera " + cameraId + " is not for an app that is not in use");
 +            case AndrunaCameraNative.EBUSY:
 +                return new ServiceSpecificException(ICameraService.ERROR_CAMERA_IN_USE,
 +                        "Camera " + cameraId + " is in use");
@@ -913,7 +916,7 @@ without a camera service. The new classes are hidden.
 +}
 --- /dev/null
 +++ b/core/java/android/hardware/camera2/impl/AndrunaCameraNative.java
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,91 @@
 +package android.hardware.camera2.impl;
 +
 +import android.view.Surface;
@@ -936,6 +939,7 @@ without a camera service. The new classes are hidden.
 +    static final int KIND_JPEG = 2;
 +
 +    /** Linux errno values the natives return negated. */
++    static final int EPERM = 1;
 +    static final int EACCES = 13;
 +    static final int EBUSY = 16;
 +    static final int ENODEV = 19;

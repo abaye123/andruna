@@ -27,8 +27,20 @@ Android apps declare the permissions they want. Andruna shows them in the
 install dialog and on the app's page.
 
 - **Internet.** An app that declares the Internet permission may use the
-  internet and your local network, as on a phone. An app without it has
-  no network access at all. Details: [Privacy](privacy.md#what-network-access-apps-get).
+  internet. An app without it has no network access at all. Details:
+  [Privacy](privacy.md#what-network-access-apps-get).
+- **Home network.** Printers, TVs, speakers and other computers near you.
+  Apps made for Android 17 or later ask you the first time; older apps may
+  use it, as on a phone. The app's page has a switch for both. When you turn
+  it off, a running app is closed.
+- **Proxy and network adapter.** The app's page lets you choose both for one
+  app. An app follows a proxy only where it uses Android's own web
+  functions: games, calls and other connections it opens by itself can pass
+  it by, as on a phone. The adapter applies to new connections. Neither is a
+  lock against an app that wants to get around it. When the adapter you chose
+  is not connected, the app has no network, unless you allowed it to use
+  another. A proxy password is stored encrypted for your Windows user, and
+  the app does not get it.
 - **Microphone.** Andruna asks you in a dialog the first time an app
   wants it, and Windows' own privacy settings for Andruna apply as well:
   both must allow it. Andruna's service opens the microphone for the app.
@@ -38,13 +50,19 @@ install dialog and on the app's page.
   location (within about 2 km). Andruna's service asks Windows for the
   position, so Windows' location setting applies too. When Windows has
   no position, you can choose one by hand; apps can see that a chosen
-  location was set by hand. Apps never get your location in the
-  background ("Allow all the time" is not offered).
+  location was set by hand. An app that wants your location also when you
+  are not using it asks separately ("Allow all the time"), and has a switch
+  of its own on its page.
 - **Nearby devices (Bluetooth).** Asked for the same way. Andruna's
   service uses the PC's Bluetooth for the app; apps cannot switch it on
   or off.
 - **Camera.** Asked for the same way. Andruna's service opens the camera
   for the app, so Windows' camera privacy setting applies too.
+- **Only while you use the app.** An app gets the camera, the microphone and
+  your location while its window is open. When you close it, it hears
+  silence, loses the camera and gets no location. A call or a recording goes
+  on when the app started it while you were using it and shows a notification
+  for it.
 - **Contacts.** Asked for with "Allow" and "Don't allow". An app you
   allow reads the contacts Windows keeps for you (those that apps on your
   PC added to Windows' contacts; many PCs have few or none). It cannot
@@ -102,7 +120,8 @@ package", "Honest limits, stated to users" (the first preview ships with
 isolation on); crates/andruna-sysd/src/appcontainer/mod.rs (data directory
 DACL, APK directory read-only, andrunaRuntime capability, "nothing falls back
 to running outside the container", capabilities_for: INTERNET to
-internetClient and privateNetworkClientServer, ADR 0100);
+internetClient, with ACCESS_LOCAL_NETWORK also privateNetworkClientServer,
+ADR 0100, 0247);
 docs/plan/phase2/app-lifecycle.md (token SID checked); docs/plan/phase4/e2e.md
 step 5; spike S7 docs/plan/spike-results/S7.md. File dialog:
 docs/plan/phase4/clipboard-and-files.md. Permission dialog: ui/README.md

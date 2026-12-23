@@ -549,7 +549,10 @@ impl LocationService {
 
     /// The answer to a `Call::Location` for `package` (see the module
     /// documentation). `access` is what the app holds; with
-    /// [`Access::None`] only the status is answered.
+    /// [`Access::None`] only the status is answered. A position can take a
+    /// minute: `still` says what the app holds once it is there, and no more
+    /// than both is answered.
+    #[allow(clippy::too_many_arguments)]
     pub fn answer(
         &self,
         package: &str,
@@ -558,6 +561,7 @@ impl LocationService {
         satellite: bool,
         max_age: Duration,
         timeout: Duration,
+        still: &dyn Fn() -> Access,
     ) -> LocationAnswer {
         let (windows_on, gnss) = self.status();
         // A chosen location reaches every provider, `gps` on a PC with a
@@ -593,7 +597,11 @@ impl LocationService {
             };
             p.filter(|p| !satellite || p.source == fix_source::SATELLITE)
         };
-        a.fix = position.map(|p| self.view(&p, access));
+        a.fix = position.and_then(|p| match (access, still()) {
+            (Access::None, _) | (_, Access::None) => None,
+            (Access::Fine, Access::Fine) => Some(self.view(&p, Access::Fine)),
+            _ => Some(self.view(&p, Access::Coarse)),
+        });
         a
     }
 
@@ -852,6 +860,7 @@ mod tests {
             false,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         assert!(a.enabled && !a.gnss && !a.manual);
         assert!(a.fix.is_none(), "no position was taken yet");
@@ -863,6 +872,7 @@ mod tests {
             false,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         let f = a.fix.unwrap();
         assert_eq!(f.latitude_e9, 32_794_046_000);
@@ -879,6 +889,7 @@ mod tests {
             false,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         assert!(a.fix.is_some());
         let _ = s.answer(
@@ -888,6 +899,7 @@ mod tests {
             false,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         // No access: the status only.
@@ -898,6 +910,7 @@ mod tests {
             false,
             FOREVER,
             FOREVER,
+            &|| Access::None,
         );
         assert!(a.enabled && a.fix.is_none());
     }
@@ -915,6 +928,7 @@ mod tests {
                 false,
                 FOREVER,
                 FOREVER,
+                &|| Access::Coarse,
             );
             let f = a.fix.unwrap();
             assert!(f.coarse);
@@ -954,6 +968,7 @@ mod tests {
             false,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         assert!(!a.enabled && a.fix.is_none());
         assert_eq!(s.windows_location(PROBE_TIMEOUT), WindowsLocation::Off);
@@ -966,6 +981,7 @@ mod tests {
             false,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         assert!(a.enabled && a.manual);
         let f = a.fix.unwrap();
@@ -982,6 +998,7 @@ mod tests {
                 false,
                 FOREVER,
                 FOREVER,
+                &|| Access::Coarse,
             )
             .fix
             .unwrap();
@@ -995,6 +1012,7 @@ mod tests {
             true,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         assert!(a.enabled && a.manual);
         assert_eq!(a.fix.unwrap().source, fix_source::MANUAL);
@@ -1096,6 +1114,7 @@ mod tests {
             true,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         assert!(a.gnss && a.fix.is_none());
         let (s, _) = service(Some(haifa(fix_source::SATELLITE)), true, true);
@@ -1106,6 +1125,7 @@ mod tests {
             true,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         assert_eq!(a.fix.unwrap().source, fix_source::SATELLITE);
         let (s, calls) = service(Some(haifa(fix_source::SATELLITE)), true, false);
@@ -1116,6 +1136,7 @@ mod tests {
             true,
             FOREVER,
             FOREVER,
+            &|| Access::Fine,
         );
         assert!(a.fix.is_none());
         assert_eq!(
@@ -1140,6 +1161,7 @@ mod tests {
                 true,
                 FOREVER,
                 FOREVER,
+                &|| Access::Fine,
             )
         };
         let a = gps("a.b");
@@ -1162,6 +1184,7 @@ mod tests {
                 true,
                 FOREVER,
                 FOREVER,
+                &|| Access::Coarse,
             )
             .fix
             .unwrap();
@@ -1228,6 +1251,7 @@ mod tests {
                 false,
                 FOREVER,
                 FOREVER,
+                &|| Access::Fine,
             );
             let f = a.fix.unwrap();
             eprintln!(
@@ -1237,5 +1261,33 @@ mod tests {
                 (now_ms() - f.time_ms) / 1000
             );
         }
+    }
+
+    /// The user leaves the app, or takes the permission back, while Windows
+    /// looks for the position.
+    #[test]
+    fn what_ended_while_windows_searched_gets_no_position() {
+        let of = |before, after| {
+            let (s, calls) = service(Some(haifa(fix_source::WIFI)), true, false);
+            let still = || {
+                assert_eq!(calls.load(Ordering::SeqCst), 1, "asked before the wait");
+                after
+            };
+            let a = s.answer(
+                "a.b",
+                before,
+                LocationMode::Current,
+                false,
+                Duration::ZERO,
+                FOREVER,
+                &still,
+            );
+            a.fix.map(|f| f.coarse)
+        };
+        assert_eq!(of(Access::Fine, Access::Fine), Some(false));
+        assert_eq!(of(Access::Fine, Access::None), None);
+        assert_eq!(of(Access::Coarse, Access::None), None);
+        assert_eq!(of(Access::Fine, Access::Coarse), Some(true));
+        assert_eq!(of(Access::Coarse, Access::Fine), Some(true));
     }
 }

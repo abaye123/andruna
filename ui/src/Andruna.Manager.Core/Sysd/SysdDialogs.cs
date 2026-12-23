@@ -1,5 +1,16 @@
 namespace Andruna.Manager.Core.Sysd;
 
+/// <summary>What an app asks to do with other apps' files (ADR 0255).</summary>
+public enum MediaAction : byte
+{
+    Write = 0,
+    Trash = 1,
+    Untrash = 2,
+    Favorite = 3,
+    Unfavorite = 4,
+    Delete = 5,
+}
+
 /// <summary>
 /// The user's choice in a system dialog (FinishDialog, 0x0022), by dialog
 /// type; 0 is always "closed without a choice" (crates/andruna-ipc,
@@ -203,6 +214,23 @@ public abstract record DialogBody
     }
 
     /// <summary>
+    /// Whether the dialog's app may do <paramref name="Action"/> (<see
+    /// cref="MediaAction"/>) with <paramref name="Count"/> files of other
+    /// apps, the first of which are <paramref name="Names"/> (type 15, ADR
+    /// 0255). Answered with <see cref="DialogChoice.Allow"/> or <see
+    /// cref="DialogChoice.Deny"/>.
+    /// </summary>
+    public sealed record MediaRequest(MediaAction Action, uint Count, IReadOnlyList<string> Names) : DialogBody
+    {
+        public bool Equals(MediaRequest? other) => other is not null && Action == other.Action && Count == other.Count && Names.SequenceEqual(other.Names);
+
+        public override int GetHashCode() => HashCode.Combine(Action, Count);
+
+        // The files' names are in no log.
+        public override string ToString() => $"MediaRequest {{ {Action}, {Count} }}";
+    }
+
+    /// <summary>
     /// Takes a picture for an app that asked the camera app for one (type
     /// 12, ADR 0240), written into <paramref name="Folder"/>;
     /// <paramref name="Image"/>: an image file may be chosen instead.
@@ -254,6 +282,17 @@ public abstract record DialogBody
             Permissions.SequenceEqual(other.Permissions) && NewPermissions.SequenceEqual(other.NewPermissions);
 
         public override int GetHashCode() => Package.GetHashCode(StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whether the dialog's app may install or update several apps together,
+    /// all or none (type 16, ADR 0211). Answered as <see cref="Install"/>.
+    /// </summary>
+    public sealed record InstallSet(IReadOnlyList<Install> Apps) : DialogBody
+    {
+        public bool Equals(InstallSet? other) => other is not null && Apps.SequenceEqual(other.Apps);
+
+        public override int GetHashCode() => Apps.Count;
     }
 
     /// <summary>

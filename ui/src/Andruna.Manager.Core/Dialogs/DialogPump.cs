@@ -274,6 +274,11 @@ public sealed class DialogPump(
                 Track(session);
                 presenter.ShowPermission(session, AccountPrompt.ForAccess(d, strings));
                 break;
+            case DialogBody.MediaRequest:
+                // The same window as a permission request (ADR 0255).
+                Track(session);
+                presenter.ShowPermission(session, MediaRequestPrompt.For(d, strings));
+                break;
             case DialogBody.TakePicture:
                 Track(session);
                 presenter.ShowTakePicture(session, TakePicturePrompt.For(d, strings));
@@ -290,7 +295,7 @@ public sealed class DialogPump(
                 Track(session);
                 presenter.ShowSavePassword(session, SavePasswordPrompt.For(d, strings));
                 break;
-            case DialogBody.Install or DialogBody.Uninstall or DialogBody.InstallFailed:
+            case DialogBody.Install or DialogBody.InstallSet or DialogBody.Uninstall or DialogBody.InstallFailed:
                 Track(session);
                 presenter.ShowInstallRequest(session, InstallRequestPrompt.For(d, strings));
                 break;

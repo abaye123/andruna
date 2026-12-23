@@ -18,9 +18,10 @@
 //!   measurements ([`analysis`]);
 //! - compressed sounds decoded to PCM with Media Foundation ([`decode`]),
 //!   for SoundPool and OpenSL ES file players;
-//! - MediaExtractor ([`extractor`]), MediaCodec's decoders ([`codec`]) and
+//! - MediaExtractor ([`extractor`]), MediaCodec ([`codec`]) and
 //!   MediaCodecList ([`codecs`]) on Media Foundation (ADR 0150), whose host
-//!   functions are in [`host_codec`];
+//!   functions are in [`host_codec`]; MediaCodec's encoders ([`encoder`])
+//!   and MediaMuxer ([`mux`], [`host_mux`], ADR 0258);
 //! - MediaRecorder's audio ([`recorder`], ADR 0176): the brokered capture
 //!   encoded by Media Foundation's sink writer, host functions in
 //!   [`host_recorder`].
@@ -72,9 +73,12 @@ pub mod extractor;
 pub mod format;
 pub mod host;
 pub mod host_codec;
+pub mod host_mux;
 pub mod host_recorder;
 pub mod mformat;
+pub mod movie;
 pub mod mtype;
+pub mod mux;
 pub mod oggdec;
 pub mod privacy;
 pub mod pump;
@@ -96,7 +100,9 @@ pub use format::Encoding;
 pub use stream::{Config, Direction, Info, State, Status, Stream};
 
 /// Errors are negative Linux errno values, as the guest side reports them.
+pub mod encoder;
 pub mod errno {
+    pub const EPERM: i32 = -1;
     pub const EIO: i32 = -5;
     pub const EAGAIN: i32 = -11;
     pub const ENOMEM: i32 = -12;
@@ -137,6 +143,7 @@ pub fn register() {
         s.extend(host_codec::symbols());
         s.extend(camera_host::symbols());
         s.extend(host_recorder::symbols());
+        s.extend(host_mux::symbols());
         andruna_linker::host::register(&s);
     });
 }

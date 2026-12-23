@@ -158,6 +158,7 @@ fn main() {
     configure(Config {
         user_data: args[1].clone().into(),
         parent,
+        proxy: Default::default(),
     });
     let host = Host::get();
     host.send(

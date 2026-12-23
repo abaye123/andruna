@@ -83,9 +83,14 @@ pub fn remove(hwnd: Hwnd) {
 
 /// The button with a [`Button::index`].
 pub fn button_of_index(i: usize) -> Option<Button> {
-    [Button::CaptionBack, Button::BarBack, Button::Location]
-        .into_iter()
-        .find(|b| b.index() as usize == i)
+    [
+        Button::CaptionBack,
+        Button::BarBack,
+        Button::Location,
+        Button::Report,
+    ]
+    .into_iter()
+    .find(|b| b.index() as usize == i)
 }
 
 /// Answers `WM_GETOBJECT` for UI Automation's root object.

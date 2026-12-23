@@ -461,6 +461,12 @@ impl Context {
             Request::SetDesktopShortcut { package, on } => {
                 crate::pkg::desktop_shortcut(&self.store, &package, Some(on))
             }
+            Request::GetAppNetwork { .. }
+            | Request::SetAppProxy { .. }
+            | Request::SetAppAdapter { .. } => crate::app_network::handle(self, req, peer_pid),
+            Request::GetSiteLinks { .. }
+            | Request::SetSiteLinks { .. }
+            | Request::CheckSiteLinks { .. } => crate::site_links::handle(self, req, peer_pid),
             Request::GetAppLinks { .. }
             | Request::SetAppLinks { .. }
             | Request::OpenLink { .. } => crate::links::handle(self, req, peer_pid),
@@ -884,12 +890,14 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::SignInOffer(_) => "sign_in_offer",
         andruna_ipc::DialogBody::SavePassword(_) => "save_password",
         andruna_ipc::DialogBody::Install(_) => "install",
+        andruna_ipc::DialogBody::InstallSet(_) => "install_set",
         andruna_ipc::DialogBody::Uninstall(_) => "uninstall",
         andruna_ipc::DialogBody::InstallFailed(_) => "install_failed",
         andruna_ipc::DialogBody::Accounts(_) => "accounts",
         andruna_ipc::DialogBody::TakePicture(_) => "take_picture",
         andruna_ipc::DialogBody::AccountAccess(_) => "account_access",
         andruna_ipc::DialogBody::FrameImage(_) => "frame_image",
+        andruna_ipc::DialogBody::MediaRequest(_) => "media_request",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

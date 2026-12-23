@@ -202,5 +202,49 @@ fn a_start_repairs_files_that_an_earlier_update_left_unreadable() {
             .any(|l| l.sid.to_string_sid() == "S-1-16-4096"),
         "{e:?}"
     );
+
+    // A link the app made is not followed: in the directory of the
+    // expansion files, in its place, and in that of all the data.
+    let other = top.0.join("other");
+    std::fs::create_dir_all(other.join("sub")).unwrap();
+    for f in ["a.txt", "sub/b.txt"] {
+        std::fs::write(other.join(f), b"x").unwrap();
+        appcontainer::set_descriptor(&other.join(f), &own).unwrap();
+    }
+    let state = || {
+        ["", "a.txt", "sub", "sub/b.txt"].map(|f| {
+            appcontainer::entry_security(&other.join(f))
+                .unwrap()
+                .unwrap()
+                .allowed
+        })
+    };
+    let before = state();
+    let junction = |at: &Path| {
+        let o = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(at)
+            .arg(&other)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+    };
+    junction(&obb.join("link"));
+    appcontainer::prepare_for_start(&layout, &sb, &[]).unwrap();
+    appcontainer::install(&layout, &package, &salt).unwrap();
+    assert_eq!(state(), before);
+    std::fs::remove_dir(obb.join("link")).unwrap();
+    std::fs::remove_dir_all(&obb).unwrap();
+    junction(&obb);
+    appcontainer::prepare_for_start(&layout, &sb, &[]).unwrap();
+    appcontainer::install(&layout, &package, &salt).unwrap();
+    assert_eq!(state(), before);
+    std::fs::remove_dir(&obb).unwrap();
+    std::fs::remove_dir_all(&data).unwrap();
+    junction(&data);
+    assert!(appcontainer::prepare_for_start(&layout, &sb, &[]).is_err());
+    assert!(appcontainer::install(&layout, &package, &salt).is_err());
+    assert_eq!(state(), before);
+    std::fs::remove_dir(&data).unwrap();
     appcontainer::uninstall(&layout, &package, &salt).unwrap();
 }

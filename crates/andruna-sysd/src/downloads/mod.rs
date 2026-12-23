@@ -49,6 +49,8 @@ use andruna_ipc::broker::{
 };
 use andruna_ipc::{Notification, Progress};
 
+use andruna_lx::inet::local;
+
 use crate::documents::shared::Place;
 use crate::documents::{self, DocError};
 use crate::l10n::{Lang, text};
@@ -523,12 +525,64 @@ pub struct Downloads {
     shared: SharedStorage,
     cache: PathBuf,
     notify: Notify,
+    local_network: LocalNetwork,
+    way: DownloadWay,
     sink: Mutex<Option<Sink>>,
     state: Mutex<State>,
     slots: Condvar,
     /// The files attempts write now, with the download's id. Held while a
     /// file is made, opened or deleted, after a job's `file`.
     names: Mutex<HashMap<Name, u64>>,
+}
+
+/// Whether a package may use the local network, after asking the user when
+/// that is due.
+pub type LocalNetwork = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Whether `url` names a device of the local network now: then the user is
+/// asked. Only for the question; what is connected to is checked again
+/// ([`Via::checked`]), so a name that does not resolve, or does so
+/// otherwise a moment later, reaches no device.
+fn is_local_host(url: &Url) -> bool {
+    let host = url.host.trim_start_matches('[').trim_end_matches(']');
+    crate::app_proxy::addresses(host, url.port).is_ok_and(|l| l.iter().any(local::is_local))
+}
+
+/// How a download leaves the PC (ADR 0250).
+pub enum Via {
+    /// Through Windows' proxy, when it has one.
+    Windows,
+    Direct,
+    /// As the app's own connections do.
+    Way(crate::app_proxy::Way),
+}
+
+/// The way of a package's downloads now, or the Linux errno of the refusal.
+pub type DownloadWay = Box<dyn Fn(&str) -> Result<Via, i32> + Send + Sync>;
+
+impl Via {
+    /// The way of an app that may not use the local network, or was not
+    /// asked: sysd looks a name up once and connects only to an address it
+    /// checked, or to the proxy. `None` for one that needs no check.
+    fn checked(&self, local_network: bool) -> Option<crate::app_proxy::Way> {
+        use crate::app_proxy::{Upstream, Way};
+        let direct = |windows_proxy| Way {
+            upstream: Upstream::Direct { windows_proxy },
+            route: crate::app_network::Route::Auto,
+            local_network: false,
+            this_pc: true,
+            open: Default::default(),
+        };
+        match self {
+            // It looks at the address itself.
+            Self::Way(w) => Some(w.clone()),
+            _ if local_network => None,
+            // Whatever Windows' settings are: whether a proxy is used is
+            // decided for this address, by the one that connects.
+            Self::Windows => Some(direct(true)),
+            Self::Direct => Some(direct(false)),
+        }
+    }
 }
 
 /// A file's package, area and path, as Windows compares names.
@@ -592,12 +646,21 @@ impl End {
 
 impl Downloads {
     /// Downloads into the packages' shared storage (`shared`) and the
-    /// provider's cache below `cache`; `notify` shows the notifications.
-    pub fn new(shared: SharedStorage, cache: PathBuf, notify: Notify) -> Arc<Self> {
+    /// provider's cache below `cache`; `notify` shows the notifications;
+    /// `local_network` says what may come from there.
+    pub fn new(
+        shared: SharedStorage,
+        cache: PathBuf,
+        notify: Notify,
+        local_network: LocalNetwork,
+        way: DownloadWay,
+    ) -> Arc<Self> {
         Arc::new(Self {
             shared,
             cache,
             notify,
+            local_network,
+            way,
             sink: Mutex::new(None),
             state: Mutex::new(State::default()),
             slots: Condvar::new(),
@@ -1103,13 +1166,42 @@ impl Downloads {
             if job.stopped() {
                 return Err(Ended::Stopped);
             }
-            let r = match http::get(&url, &job.request.headers, resume) {
+            // As a connection Android drops: the app may not reach the
+            // local network (ADR 0247), also where a redirect leads there.
+            let refused = |why: &str| {
+                warn!("download_refused", id = job.request.id, reason = why);
+                Err(Ended::Failed(status::HTTP_DATA_ERROR))
+            };
+            let local = is_local_host(&url);
+            if local && !(self.local_network)(&job.caller.package) {
+                return refused("the local network");
+            }
+            let via = match (self.way)(&job.caller.package) {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!("download_no_way", id = job.request.id, errno = e);
+                    return Err(Ended::Failed(status::HTTP_DATA_ERROR));
+                }
+            };
+            let get = |proxy| http::get(&url, &job.request.headers, resume, proxy);
+            let sent = match (via.checked(local), &via) {
+                (Some(w), _) => crate::app_proxy::bridge(w)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| get(http::Proxy::At(b.at))),
+                (None, Via::Direct) => get(http::Proxy::None),
+                (None, _) => get(http::Proxy::Windows),
+            };
+            let r = match sent {
                 Ok(r) => r,
                 Err(e) => {
                     warn!("download_failed", id = job.request.id, error = e);
                     return Err(Ended::Failed(status::HTTP_DATA_ERROR));
                 }
             };
+            // WinHTTP connects to this PC itself; everywhere else sysd did.
+            if !local && !r.remote().is_some_and(|a| local::is_own(a.ip())) {
+                return refused("a connection past the check");
+            }
             if !is_redirect(r.status) {
                 return Ok((url, r));
             }

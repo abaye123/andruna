@@ -1,4 +1,4 @@
-// Andruna: the host's media extractor, decoders and codec list for guest
+// Andruna: the host's media extractor, codecs and codec list for guest
 // code (ADR 0150), on Windows Media Foundation and the decoders in the
 // process.
 //
@@ -104,7 +104,18 @@ struct andruna_nv12 {
     uint32_t flags;
 };
 
+// A picture of a graphic buffer.
+struct andruna_rgb {
+    uint32_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;     // bytes of a row
+    uint32_t format;     // HAL_PIXEL_FORMAT_*
+    uint32_t transform;  // NATIVE_WINDOW_TRANSFORM_*
+};
+
 #if defined(__cplusplus) && __cplusplus >= 201103L
+static_assert(sizeof(struct andruna_rgb) == 24, "andruna_rgb");
 static_assert(sizeof(struct andruna_media_io) == 16, "andruna_media_io");
 static_assert(sizeof(struct andruna_media_sample) == 32, "andruna_media_sample");
 static_assert(__builtin_offsetof(struct andruna_media_sample, bytes) == 24, "bytes");
@@ -137,7 +148,7 @@ ANDRUNA_CODEC_WEAK int32_t andruna_extractor_sample(uint64_t handle,
 ANDRUNA_CODEC_WEAK int64_t andruna_extractor_sample_data(uint64_t handle, void* dst, uint64_t cap);
 ANDRUNA_CODEC_WEAK int32_t andruna_extractor_close(uint64_t handle);
 
-// The decoders of this PC (MediaCodecList).
+// The decoders and encoders of this PC (MediaCodecList).
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_count(void);
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_info(int32_t index, struct andruna_codec_info* out);
 // Capability details (string values) as a format.
@@ -162,14 +173,19 @@ ANDRUNA_CODEC_WEAK int32_t andruna_codec_queue(uint64_t handle, const void* data
 // ANDRUNA_CODEC_BUFFER (copied to `dst`), ANDRUNA_CODEC_FORMAT_CHANGED,
 // ANDRUNA_CODEC_NONE after `timeout_us`, -ENOSPC when it does not fit
 // (`b->bytes` says how much it needs), another negative errno on an error.
-// Video buffers are NV12 (layout in the output format), audio buffers
-// interleaved 16-bit PCM.
+// A decoder's video buffers are NV12 (layout in the output format), its
+// audio buffers interleaved 16-bit PCM; an encoder takes those (video as
+// its input format says).
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_dequeue(uint64_t handle, void* dst, uint32_t cap,
                                                  int64_t timeout_us,
                                                  struct andruna_codec_buffer* b);
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_status(uint64_t handle, uint32_t* pending,
                                                 uint32_t* ready);
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_flush(uint64_t handle);
+// MediaCodec.setParameters (request-sync, video-bitrate), after the inputs
+// already queued.
+ANDRUNA_CODEC_WEAK int32_t andruna_codec_parameters(uint64_t handle, const uint8_t* format,
+                                                    uint32_t bytes);
 ANDRUNA_CODEC_WEAK int32_t andruna_codec_close(uint64_t handle);
 
 // The rectangle (x, y, w, h) of an NV12 frame as RGBA rows of
@@ -179,6 +195,11 @@ ANDRUNA_CODEC_WEAK int32_t andruna_media_nv12_to_rgba(const void* src, uint64_t 
                                                       uint32_t x, uint32_t y, uint32_t w,
                                                       uint32_t h, void* dst,
                                                       uint32_t dst_stride);
+// The other way, for an encoder: scaled to `out` when the sizes differ.
+// -EOPNOTSUPP for a format it does not read.
+ANDRUNA_CODEC_WEAK int32_t andruna_media_rgb_to_nv12(const void* src, const struct andruna_rgb* in,
+                                                     void* dst, uint64_t bytes,
+                                                     const struct andruna_nv12* out);
 
 static inline int andruna_codec_available(void) {
     return andruna_codec_create != 0 && andruna_extractor_create != 0;

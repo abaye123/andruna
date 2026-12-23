@@ -42,6 +42,7 @@
 pub mod ledger;
 mod win;
 
+use andruna_pkg::held::HeldDir;
 use std::fmt;
 use std::io;
 use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
@@ -617,6 +618,8 @@ pub fn prepare_for_start(
                 Some(e) if e.reparse_point => continue 'dirs,
                 Some(e) if want.holds(&e) => {}
                 Some(_) => {
+                    let above = path.parent().unwrap_or(&data);
+                    let _held = HeldDir::open(&data, above).map_err(access(above))?;
                     win::inherit_from_parent(&path, Some(LOW_LABEL_SDDL)).map_err(access(&path))?;
                     done.repaired.push(rel.clone());
                 }
@@ -625,7 +628,7 @@ pub fn prepare_for_start(
     }
     // Expansion files an update by an earlier version left there.
     let obb = andruna_pkg::store::obb_dir(&data, &sb.package);
-    let files = inherit_below(&obb, Some(LOW_LABEL_SDDL))?;
+    let files = inherit_below(&obb, Some(&data))?;
     if files > 0 {
         crate::info!("obb_access_repaired", package = sb.package, entries = files);
     }
@@ -646,10 +649,21 @@ pub fn prepare_for_start(
 pub fn prepare_dirs(layout: &Layout, sb: &Sandbox) -> Result<(), SandboxError> {
     let user = win::current_user_sid().map_err(SandboxError::Identity)?;
     let data = data_dir(layout, &sb.package);
+    let is = win::entry_security(&data).map_err(|source| SandboxError::Access {
+        path: data.clone(),
+        source,
+    })?;
+    if is.is_some_and(|e| e.reparse_point) {
+        // The app would get the access to what the link leads to.
+        return Err(SandboxError::Access {
+            path: data,
+            source: io::Error::other("the data directory is a reparse point"),
+        });
+    }
     ensure_dir(&data, &data_dir_sddl(&user, &sb.sid))?;
     // An install moves the expansion files there.
     let obb = andruna_pkg::store::obb_dir(&data, &sb.package);
-    inherit_below(&obb, Some(LOW_LABEL_SDDL))?;
+    inherit_below(&obb, Some(&data))?;
     let app = app_dir(layout, &sb.package);
     ensure_dir(&app, &app_dir_sddl(&user, &sb.sid))?;
     inherit_below(&app, None)?;
@@ -657,9 +671,12 @@ pub fn prepare_dirs(layout: &Layout, sb: &Sandbox) -> Result<(), SandboxError> {
 }
 
 /// Makes every file and directory below `dir` that does not inherit its
-/// access inherit it (with the label in `label`, if any), and returns how
-/// many did not. A missing `dir` has none; a reparse point is neither
-/// followed nor changed.
+/// access inherit it, and returns how many did not. A missing `dir` has
+/// none; a reparse point is neither followed nor changed.
+///
+/// `data`: the app's data directory when `dir` is in it. What is there gets
+/// the low label too, and each directory is held ([`HeldDir`]) while it is
+/// worked in, so that the app cannot put a link in its place.
 ///
 /// A file keeps its access when it is moved, and an install moves the new
 /// files into the package's directory. Setting the directory's access then
@@ -669,10 +686,19 @@ pub fn prepare_dirs(layout: &Layout, sb: &Sandbox) -> Result<(), SandboxError> {
 /// volume and many user profiles are), it makes that access the file's own
 /// and protects it: neither the app nor the system server could read an
 /// updated app, and whoever the volume's root names could.
-fn inherit_below(dir: &Path, label: Option<&str>) -> Result<usize, SandboxError> {
+fn inherit_below(dir: &Path, data: Option<&Path>) -> Result<usize, SandboxError> {
     let access = |path: &Path| {
         let path = path.to_path_buf();
         move |e| SandboxError::Access { path, source: e }
+    };
+    let held = match data.map(|data| HeldDir::open(data, dir)).transpose() {
+        Ok(Some(None)) => return Ok(0),
+        Ok(held) => held.flatten(),
+        Err(e) if andruna_pkg::held::leads_out(&e) => {
+            crate::warn!("access_not_inherited", path = dir.display(), error = e);
+            return Ok(0);
+        }
+        Err(e) => return Err(access(dir)(e)),
     };
     let entries = match std::fs::read_dir(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -681,6 +707,9 @@ fn inherit_below(dir: &Path, label: Option<&str>) -> Result<usize, SandboxError>
     let mut changed = 0;
     for entry in entries {
         let entry = entry.map_err(access(dir))?;
+        if held.as_ref().is_some_and(|h| entry.file_name() == h.name()) {
+            continue;
+        }
         let path = entry.path();
         let Some(e) = win::entry_security(&path).map_err(access(&path))? else {
             continue; // Gone meanwhile.
@@ -690,7 +719,7 @@ fn inherit_below(dir: &Path, label: Option<&str>) -> Result<usize, SandboxError>
         }
         let inherits = e.allowed.iter().any(|a| a.flags & INHERITED != 0);
         if e.protected || !inherits {
-            match win::inherit_from_parent(&path, label) {
+            match win::inherit_from_parent(&path, data.map(|_| LOW_LABEL_SDDL)) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 r => r.map_err(access(&path))?,
             }
@@ -698,7 +727,7 @@ fn inherit_below(dir: &Path, label: Option<&str>) -> Result<usize, SandboxError>
         }
         // After its parent: it inherits what that has now.
         if entry.file_type().map_err(access(&path))?.is_dir() {
-            changed += inherit_below(&path, label)?;
+            changed += inherit_below(&path, data)?;
         }
     }
     Ok(changed)
@@ -800,19 +829,16 @@ impl Capability {
 /// Camera, microphone, location and storage are brokered by sysd and add
 /// no capability.
 ///
-/// `INTERNET` gives the internet and the local network: Android's
-/// separate local network permission (`ACCESS_LOCAL_NETWORK`) is behind
-/// an aconfig flag that is disabled in Andruna's build, so on Android
-/// `INTERNET` alone reaches the local network, and
-/// `ACCESS_LOCAL_NETWORK` alone gives no network access at all.
+/// `INTERNET` gives the internet, and with `ACCESS_LOCAL_NETWORK` also the
+/// local network (ADR 0247); that one alone gives no network access at all.
 pub fn capabilities_for<S: AsRef<str>>(granted: &[S]) -> Vec<Capability> {
     let mut caps = vec![Capability::Runtime];
-    if granted
-        .iter()
-        .any(|p| p.as_ref() == "android.permission.INTERNET")
-    {
+    let has = |name: &str| granted.iter().any(|p| p.as_ref() == name);
+    if has(andruna_pkg::permissions::INTERNET) {
         caps.push(Capability::InternetClient);
-        caps.push(Capability::PrivateNetworkClientServer);
+        if has(andruna_pkg::permissions::LOCAL_NETWORK) {
+            caps.push(Capability::PrivateNetworkClientServer);
+        }
     }
     caps
 }
@@ -1116,8 +1142,8 @@ mod tests {
             ]),
             net
         );
-        // INTERNET alone reaches the local network too (ADR 0100).
-        assert_eq!(capabilities_for(&["android.permission.INTERNET"]), net);
+        // INTERNET alone does not reach the local network (ADR 0247).
+        assert_eq!(capabilities_for(&["android.permission.INTERNET"]), net[..2]);
         // The local network permission without INTERNET gives no network.
         assert_eq!(
             capabilities_for(&[

@@ -31,15 +31,21 @@ public sealed record InstallRequestPrompt(
     IReadOnlyList<PromptButton> Buttons,
     bool IsUninstall)
 {
+    /// <summary>
+    /// The apps of a request for several at once, each as its own request
+    /// shows it (then <see cref="AppLabel"/> and the permissions here are empty).
+    /// </summary>
+    public IReadOnlyList<InstallRequestPrompt> Apps { get; init; } = [];
+
     public bool Equals(InstallRequestPrompt? other) => other is not null &&
         (WindowTitle, Question, RequesterLabel, RequesterIconPngPath, AppLabel, AppIconPngPath, VersionLine, PermissionsHeader, NewMark, Note, IsUninstall) ==
         (other.WindowTitle, other.Question, other.RequesterLabel, other.RequesterIconPngPath, other.AppLabel, other.AppIconPngPath, other.VersionLine,
             other.PermissionsHeader, other.NewMark, other.Note, other.IsUninstall) &&
-        Permissions.SequenceEqual(other.Permissions) && Buttons.SequenceEqual(other.Buttons);
+        Permissions.SequenceEqual(other.Permissions) && Buttons.SequenceEqual(other.Buttons) && Apps.SequenceEqual(other.Apps);
 
     public override int GetHashCode() => Question.GetHashCode(StringComparison.Ordinal);
 
-    /// <summary>The prompt for an install, uninstall or failed install dialog (types 8, 9 and 10).</summary>
+    /// <summary>The prompt for an install, uninstall or failed install dialog (types 8, 9, 10 and 16).</summary>
     public static InstallRequestPrompt For(SysdDialog dialog, IStrings strings)
     {
         var requester = string.IsNullOrWhiteSpace(dialog.Label) ? dialog.Package : dialog.Label;
@@ -47,6 +53,27 @@ public sealed record InstallRequestPrompt(
         {
             case DialogBody.Install i:
                 return ForInstall(dialog, requester, i, strings);
+            case DialogBody.InstallSet set:
+                return new InstallRequestPrompt(
+                    strings.Get("InstallRequestSetWindowTitle"),
+                    strings.Format("InstallRequestAskSet", requester),
+                    requester,
+                    dialog.IconPngPath,
+                    string.Empty,
+                    string.Empty,
+                    string.Empty,
+                    string.Empty,
+                    [],
+                    string.Empty,
+                    strings.Get("InstallRequestSetNote"),
+                    [
+                        new(strings.Get("InstallRequestInstall"), DialogChoice.Install),
+                        new(strings.Get("InstallRequestCancel"), DialogChoice.Dismissed),
+                    ],
+                    false)
+                {
+                    Apps = [.. set.Apps.Select(a => ForInstall(dialog, requester, a, strings))],
+                };
             case DialogBody.Uninstall u:
                 var app = string.IsNullOrWhiteSpace(u.Label) ? u.Package : u.Label;
                 return new InstallRequestPrompt(

@@ -47,9 +47,10 @@ only gets positions coarsened as Android's location fudger does: a random
 offset (standard deviation 500 m, drifting 3% an hour), then the nearest
 point of a 2 km grid, accuracy at least 2 km, no altitude, speed or
 bearing. Precise location is asked for again after approximate location
-was granted (Android's upgrade). `ACCESS_BACKGROUND_LOCATION` is never
-granted to an app that asks at runtime: Andruna offers no "Allow all the
-time".
+was granted (Android's upgrade). `ACCESS_BACKGROUND_LOCATION` was never
+granted to an app that asks at runtime; since
+[ADR 0248](0248-permissions-for-an-app-in-use.md) it is a question of its
+own.
 
 **A location chosen by hand.** When Windows has no position, only a rough
 one (worse than 5 km), or location is off, the location dialog says so
@@ -84,7 +85,7 @@ it, `gps` included (ADR 0210, amended 2026-12-13).
   OpenStreetMap then. The city search never uses the network.
 - Not done: the "Precise" switch of Android 12's dialog, location
   indicators and the `PROVIDERS_CHANGED` broadcast, geofences, GNSS status
-  and measurements, the geocoder (`isGeocodeAvailable` is false), and
-  enforcing "while using the app" (an app's background services also
-  receive positions). Recorded in docs/plan/quality-debt.md.
+  and measurements and the geocoder (`isGeocodeAvailable` is false).
+  Recorded in docs/plan/quality-debt.md. "While using the app" is enforced
+  since [ADR 0248](0248-permissions-for-an-app-in-use.md).
 - Verified on the production path by `crates/andruna-sysd/tests/location_app.rs`.

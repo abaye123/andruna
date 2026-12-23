@@ -770,8 +770,9 @@ pub fn kill_timer(h: Hwnd, id: usize) {
 
 /// Puts the item `id` (a `WM_SYSCOMMAND` id) with `text` at the end of
 /// the window menu, after a separator, or takes it out (`None`). Used for
-/// the joystick's "Set stick position" (ADR 0228).
-pub fn set_stick_menu(h: Hwnd, id: usize, text: Option<&str>) {
+/// the joystick's "Set stick position" (ADR 0228) and "Report a problem"
+/// (ADR 0261).
+pub fn set_menu_item(h: Hwnd, id: usize, text: Option<&str>) {
     // SAFETY: the menu handle is the window's own (or none); the text is a
     // NUL-terminated wide string that lives across the call.
     unsafe {
@@ -787,6 +788,29 @@ pub fn set_stick_menu(h: Hwnd, id: usize, text: Option<&str>) {
             let _ = AppendMenuW(menu, MF_SEPARATOR, id + 1, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(t.as_ptr()));
         }
+    }
+}
+
+/// The id of the window menu's item with `text` (tests).
+pub fn menu_item(h: Hwnd, text: &str) -> Option<usize> {
+    // SAFETY: the menu handle is the window's own (or none); each text is
+    // copied into a buffer whose length the slice gives.
+    unsafe {
+        let menu = GetSystemMenu(h.raw(), false);
+        (0..GetMenuItemCount(Some(menu)).max(0)).find_map(|i| {
+            let mut buf = [0u16; 128];
+            let n = GetMenuStringW(menu, i as u32, Some(&mut buf), MF_BYPOSITION);
+            (String::from_utf16_lossy(&buf[..n.max(0) as usize]) == text)
+                .then(|| GetMenuItemID(menu, i) as usize)
+        })
+    }
+}
+
+/// Posts the choice of the window menu's item `id` (tests).
+pub fn post_syscommand(h: Hwnd, id: usize) {
+    // SAFETY: no pointers.
+    unsafe {
+        let _ = PostMessageW(Some(h.raw()), WM_SYSCOMMAND, WPARAM(id), LPARAM(0));
     }
 }
 

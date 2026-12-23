@@ -35,6 +35,10 @@ public class CheckService extends Service {
                 return Reach.read(this, uri);
             case "write":
                 return Reach.write(this, uri);
+            case "part":
+                return Reach.part(this, uri, arg);
+            case "reliable":
+                return Reach.reliable(this, uri);
             case "check":
                 return "" + checkUriPermission(uri, Process.myPid(), Process.myUid(), arg);
             case "grant":

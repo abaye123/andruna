@@ -170,6 +170,37 @@ fn run_context_manager() {
                     andruna_lx::fs::close(fd).unwrap();
                     got
                 }
+                5 => {
+                    // A pipe's read end and a socket: what the pipe gives
+                    // until its end goes back over the socket, after the
+                    // call has returned.
+                    // SAFETY: offsets inside the delivered buffer.
+                    let offs =
+                        unsafe { std::slice::from_raw_parts(tr.offsets as *const u64, 2) }.to_vec();
+                    let fd = |i: usize| {
+                        let obj: flat_binder_object = read_at(&data, offs[i] as usize).unwrap();
+                        obj.binder as u32 as i32
+                    };
+                    let (pipe, sock) = (fd(0), fd(1));
+                    std::thread::spawn(move || {
+                        let mut sum = (0u64, 0u64);
+                        let mut buf = vec![0u8; 8192];
+                        loop {
+                            let n =
+                                andruna_lx::fs::read(pipe, UserBuf::from_mut(&mut buf)).unwrap();
+                            if n == 0 {
+                                break;
+                            }
+                            sum.0 += n as u64;
+                            sum.1 += buf[..n].iter().map(|&b| u64::from(b)).sum::<u64>();
+                        }
+                        let m = [sum.0.to_ne_bytes(), sum.1.to_ne_bytes()].concat();
+                        andruna_lx::fs::write(sock, UserBuf::from_ref(&m)).unwrap();
+                        andruna_lx::fs::close(sock).unwrap();
+                        andruna_lx::fs::close(pipe).unwrap();
+                    });
+                    Vec::new()
+                }
                 3 => {
                     let mut v = tr.sender_pid.to_ne_bytes().to_vec();
                     v.extend_from_slice(&tr.sender_euid.to_ne_bytes());
@@ -394,6 +425,47 @@ fn run_client() {
     }
     println!("SHARED_MEMORY ok");
 
+    // A pipe and one end of a socket pair: the server reads what is
+    // written here before and after the call, and answers on the socket.
+    let [r, w] = andruna_lx::pipe::pipe2(O_CLOEXEC).unwrap();
+    let [mine, theirs] = andruna_lx::socket::socketpair(
+        andruna_lx::socket::AF_UNIX,
+        andruna_lx::socket::SOCK_SEQPACKET,
+        0,
+    )
+    .unwrap();
+    let part: Vec<u8> = (0..60_000u32).map(|i| (i % 251) as u8).collect();
+    andruna_lx::fs::write(w, UserBuf::from_ref(&part)).unwrap();
+    let mut data = Vec::new();
+    for fd in [r, theirs] {
+        let obj = flat_binder_object {
+            hdr_type: BINDER_TYPE_FD,
+            flags: 0,
+            binder: u64::from(fd as u32),
+            cookie: 0,
+        };
+        push(&mut data, &obj);
+    }
+    let second = (data.len() / 2) as u64;
+    call(&d, 5, TF_ACCEPT_FDS, &data, &[0, second]);
+    andruna_lx::fs::close(r).unwrap();
+    andruna_lx::fs::close(theirs).unwrap();
+    for _ in 0..9 {
+        andruna_lx::fs::write(w, UserBuf::from_ref(&part)).unwrap();
+    }
+    andruna_lx::fs::close(w).unwrap();
+    let mut b = [0u8; 32];
+    assert_eq!(
+        andruna_lx::fs::read(mine, UserBuf::from_mut(&mut b)),
+        Ok(16)
+    );
+    let sum: u64 = part.iter().map(|&b| u64::from(b)).sum();
+    assert_eq!(b[..8], 600_000u64.to_ne_bytes());
+    assert_eq!(b[8..16], (sum * 10).to_ne_bytes());
+    assert_eq!(andruna_lx::fs::read(mine, UserBuf::from_mut(&mut b)), Ok(0));
+    andruna_lx::fs::close(mine).unwrap();
+    println!("PIPE_PASSING ok");
+
     // Death notification of the context manager.
     let mut w = Vec::new();
     cmd(&mut w, BC_ACQUIRE);
@@ -498,6 +570,7 @@ fn two_processes_through_the_broker() {
     assert!(client.wait().unwrap().success(), "client failed");
     assert!(text.contains("FD_PASSING ok"));
     assert!(text.contains("SHARED_MEMORY ok"));
+    assert!(text.contains("PIPE_PASSING ok"));
     assert!(text.contains("DEATH ok"));
     assert!(text.contains("POLL ok"));
     let sm_out = sm.wait_with_output().unwrap();

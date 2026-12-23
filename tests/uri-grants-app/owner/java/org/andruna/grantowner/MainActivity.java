@@ -21,6 +21,7 @@ import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Shares files of this app with org.andruna.grantclient, another app with
@@ -153,6 +154,26 @@ public class MainActivity extends Activity {
         check("taken", ask("take", KEPT, READ), "1");
     }
 
+    /** Data that is no file: pipes between the two apps (ADR 0260). */
+    private void pipes() throws Exception {
+        for (int n : new int[] {0, 1, 300_000}) {
+            Uri u = Uri.parse(FILES + "stream/" + n);
+            mApp.grantUriPermission(CLIENT, u, READ | WRITE);
+            check("streamed " + n, ask("read", u, 0).equals(n + ":" + FilesProvider.text(n)),
+                    true);
+            check("written into a pipe", ask("write", u, 0), "written");
+            check("and received", FilesProvider.sReceived.poll(10, TimeUnit.SECONDS),
+                    "from the client");
+        }
+        // A reader that closes early ends the writer.
+        check("a part of a stream", ask("part", Uri.parse(FILES + "stream/300000"), 5), "abcde");
+        String end = FilesProvider.sReceived.poll(10, TimeUnit.SECONDS);
+        check("the writer is told", end != null && end.contains("EPIPE"), true);
+        Uri broken = Uri.parse(FILES + "broken/10");
+        mApp.grantUriPermission(CLIENT, broken, READ);
+        check("a source that breaks", ask("reliable", broken, 0), "10 Remote error: the source broke");
+    }
+
     private void services() throws Exception {
         // A file shared: ACTION_SEND's clip data.
         Intent send = service("SEND").setType("image/jpeg").addFlags(READ);
@@ -208,6 +229,7 @@ public class MainActivity extends Activity {
             PendingIntent.getActivity(mApp, 1, view, PendingIntent.FLAG_IMMUTABLE).send();
             // Before the activity is launched: it must not get this one.
             mApp.revokeUriPermission(OTHER, READ);
+            pipes();
             Log.w("GrantOwner", "grant-owner: done");
         } catch (Exception e) {
             Log.w("GrantOwner", "grant-owner: FAILED " + e, e);

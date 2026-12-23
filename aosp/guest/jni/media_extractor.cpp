@@ -13,11 +13,13 @@
 
 #include <android/log.h>
 
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #include "media_common.h"
+#include "native_held.h"
 
 namespace andruna_media {
 namespace {
@@ -30,18 +32,18 @@ jmethodID gLimit;
 jmethodID gPosition;
 
 struct Extractor {
+    ~Extractor() {
+        if (h) andruna_extractor_close(h);
+    }
+
     std::mutex mu;
     uint64_t h = 0;
     std::unique_ptr<Source> src;
 };
 
-Extractor* get(JNIEnv* env, jobject thiz) {
-    return reinterpret_cast<Extractor*>(static_cast<intptr_t>(env->GetLongField(thiz, gContext)));
-}
-
-Extractor* need(JNIEnv* env, jobject thiz) {
-    Extractor* x = get(env, thiz);
-    if (x == nullptr) throwIt(env, "java/lang/IllegalStateException", "released");
+andruna::Held<Extractor> need(JNIEnv* env, jobject thiz) {
+    auto x = andruna::heldOf<Extractor>(env, thiz, gContext);
+    if (!x) throwIt(env, "java/lang/IllegalStateException", "released");
     return x;
 }
 
@@ -82,18 +84,14 @@ void open(JNIEnv* env, Extractor* x, std::unique_ptr<Source> src) {
 void init(JNIEnv*, jclass) {}
 
 void setup(JNIEnv* env, jobject thiz) {
-    env->SetLongField(thiz, gContext, static_cast<jlong>(reinterpret_cast<intptr_t>(new Extractor())));
+    andruna::setHeld(env, thiz, gContext, std::make_shared<Extractor>());
 }
 
 void release(JNIEnv* env, jobject thiz) {
-    Extractor* x = get(env, thiz);
+    const auto x = andruna::takeHeld<Extractor>(env, thiz, gContext);
     if (!x) return;
-    env->SetLongField(thiz, gContext, 0);
-    {
-        std::lock_guard<std::mutex> g(x->mu);
-        close(x);
-    }
-    delete x;
+    std::lock_guard<std::mutex> g(x->mu);
+    close(x);
 }
 
 std::vector<std::pair<std::string, std::string>> headers(JNIEnv* env, jobjectArray keys,
@@ -120,7 +118,7 @@ std::vector<std::pair<std::string, std::string>> headers(JNIEnv* env, jobjectArr
 
 void dataSourceUrl(JNIEnv* env, jobject thiz, jobject, jstring path, jobjectArray keys,
                    jobjectArray values) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return;
     if (!path) {
         throwIt(env, "java/lang/IllegalArgumentException", nullptr);
@@ -133,7 +131,7 @@ void dataSourceUrl(JNIEnv* env, jobject thiz, jobject, jstring path, jobjectArra
 }
 
 void dataSourceFd(JNIEnv* env, jobject thiz, jobject fileDescriptor, jlong offset, jlong length) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return;
     int fd = fileDescriptor ? env->GetIntField(fileDescriptor, gDescriptor) : -1;
     if (fd < 0) {
@@ -146,7 +144,7 @@ void dataSourceFd(JNIEnv* env, jobject thiz, jobject fileDescriptor, jlong offse
 }
 
 void dataSourceCallback(JNIEnv* env, jobject thiz, jobject ds) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return;
     open(env, x, callbackSource(env, ds));
 }
@@ -171,7 +169,7 @@ bool run(JNIEnv* env, Extractor* x, uint32_t op, int64_t arg, const char* fail) 
 }
 
 jint trackCount(JNIEnv* env, jobject thiz) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return 0;
     std::lock_guard<std::mutex> g(x->mu);
     return x->h ? andruna_extractor_track_count(x->h) : 0;
@@ -189,7 +187,7 @@ jobject formatOf(JNIEnv* env, Extractor* x, int32_t track) {
 }
 
 jobject trackFormat(JNIEnv* env, jobject thiz, jint index) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return nullptr;
     std::lock_guard<std::mutex> g(x->mu);
     if (!x->h || index < 0 || index >= andruna_extractor_track_count(x->h)) {
@@ -200,7 +198,7 @@ jobject trackFormat(JNIEnv* env, jobject thiz, jint index) {
 }
 
 jobject fileFormat(JNIEnv* env, jobject thiz) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return nullptr;
     std::lock_guard<std::mutex> g(x->mu);
     if (!x->h) {
@@ -211,21 +209,21 @@ jobject fileFormat(JNIEnv* env, jobject thiz) {
 }
 
 void select(JNIEnv* env, jobject thiz, jint index) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return;
     std::lock_guard<std::mutex> g(x->mu);
     run(env, x, ANDRUNA_EXTRACTOR_SELECT, index, "java/lang/IllegalArgumentException");
 }
 
 void unselect(JNIEnv* env, jobject thiz, jint index) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return;
     std::lock_guard<std::mutex> g(x->mu);
     run(env, x, ANDRUNA_EXTRACTOR_UNSELECT, index, "java/lang/IllegalArgumentException");
 }
 
 void seekTo(JNIEnv* env, jobject thiz, jlong timeUs, jint) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return;
     std::lock_guard<std::mutex> g(x->mu);
     // Every mode goes to the sync sample at or before the time (quality
@@ -244,7 +242,7 @@ bool current(Extractor* x, andruna_media_sample& s) {
 }
 
 jboolean advance(JNIEnv* env, jobject thiz) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return JNI_FALSE;
     std::lock_guard<std::mutex> g(x->mu);
     if (!x->h) return JNI_FALSE;
@@ -255,7 +253,7 @@ jboolean advance(JNIEnv* env, jobject thiz) {
 }
 
 jint readSampleData(JNIEnv* env, jobject thiz, jobject buf, jint offset) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return -1;
     std::lock_guard<std::mutex> g(x->mu);
     andruna_media_sample s{};
@@ -302,7 +300,7 @@ jint readSampleData(JNIEnv* env, jobject thiz, jobject buf, jint offset) {
 }
 
 jint sampleTrackIndex(JNIEnv* env, jobject thiz) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return -1;
     std::lock_guard<std::mutex> g(x->mu);
     andruna_media_sample s{};
@@ -310,7 +308,7 @@ jint sampleTrackIndex(JNIEnv* env, jobject thiz) {
 }
 
 jlong sampleTime(JNIEnv* env, jobject thiz) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return -1;
     std::lock_guard<std::mutex> g(x->mu);
     andruna_media_sample s{};
@@ -318,7 +316,7 @@ jlong sampleTime(JNIEnv* env, jobject thiz) {
 }
 
 jlong sampleSize(JNIEnv* env, jobject thiz) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return -1;
     std::lock_guard<std::mutex> g(x->mu);
     andruna_media_sample s{};
@@ -326,7 +324,7 @@ jlong sampleSize(JNIEnv* env, jobject thiz) {
 }
 
 jint sampleFlags(JNIEnv* env, jobject thiz) {
-    Extractor* x = need(env, thiz);
+    const auto x = need(env, thiz);
     if (!x) return -1;
     std::lock_guard<std::mutex> g(x->mu);
     andruna_media_sample s{};

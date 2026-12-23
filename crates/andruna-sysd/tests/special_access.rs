@@ -116,6 +116,13 @@ fn the_user_allows_and_takes_back_what_an_app_may_do() {
         );
     }
     wait_for(&world, 0, "changed true 60000");
+    wait_for(
+        &world,
+        0,
+        "told android:system_alert_window org.andruna.access",
+    );
+    let once = "told once android:write_settings org.andruna.access";
+    wait_for(&world, 0, once);
 
     // The manager's page of the app: what needs no new process.
     let pid = supervisor.host_pid(PACKAGE).expect("it runs");
@@ -134,6 +141,9 @@ fn the_user_allows_and_takes_back_what_an_app_may_do() {
         "now overlay=true write=false files=true mic=true",
     );
     assert_eq!(supervisor.host_pid(PACKAGE), Some(pid));
+    // It stopped watching that op before the second change.
+    let said = world.reports(PACKAGE, "access");
+    assert_eq!(said.iter().filter(|l| *l == once).count(), 1, "{said:#?}");
 
     // Taking the microphone back ends the process, as on Android.
     let from = world.reports(PACKAGE, "access").len();

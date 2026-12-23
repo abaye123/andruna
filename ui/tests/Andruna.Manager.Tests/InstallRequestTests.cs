@@ -64,6 +64,22 @@ public sealed class InstallRequestTests
     }
 
     [Fact]
+    public void SeveralApps_AreEachNamed_WithTheirVersionsAndPermissions()
+    {
+        var extra = Install() with { Package = "org.example.b", Label = "Extra", VersionName = "1", Permissions = [] };
+        var p = InstallRequestPrompt.For(Dialog(new DialogBody.InstallSet([Install("2.0", 20, [Camera]), extra])), Strings);
+        Assert.Equal("InstallRequestSetWindowTitle", p.WindowTitle);
+        Assert.Equal("InstallRequestAskSet:Store", p.Question);
+        Assert.Equal("InstallRequestSetNote", p.Note);
+        Assert.Equal(string.Empty, p.AppLabel);
+        Assert.Equal(["Notes", "Extra"], p.Apps.Select(a => a.AppLabel));
+        Assert.Equal(["InstallRequestVersionUpdate:2.0|2.1", "InstallRequestVersion:1"], p.Apps.Select(a => a.VersionLine));
+        Assert.Equal((Camera, true), (p.Apps[0].Permissions[0].Name, p.Apps[0].Permissions[0].IsNew));
+        Assert.Empty(p.Apps[1].Permissions);
+        Assert.Equal([DialogChoice.Install, DialogChoice.Dismissed], p.Buttons.Select(b => b.Choice));
+    }
+
+    [Fact]
     public void AnAppWithoutPermissions_SaysSo()
     {
         var p = InstallRequestPrompt.For(Dialog(Install() with { Permissions = [] }), Strings);

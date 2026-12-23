@@ -96,3 +96,9 @@ offered on the review screen, and again when sending fails. It saves the
 redacted `.zip` under `diagnostics\reports` and shows it in File Explorer;
 the full `.zip` (missing function counts, all logs) remains available
 that way.
+
+## Amendment, 2026-12-23
+
+[ADR 0261](0261-one-report-flow-with-screenshots.md) makes one flow of the
+ways to report, adds public screenshots and splits the log into the app's
+and the system's. It also says what of this is built.

@@ -67,10 +67,14 @@
     loads the map's pictures from OpenStreetMap while you look at it, so
     OpenStreetMap sees your internet address and the area you look at.
     The list of cities works without the internet.
-  - When you choose **Send report** and then **Send**, the Andruna app
+  - When you report a problem and choose **Send**, the Andruna app
     sends that one report to Andruna's report service, which publishes it
-    as a **public** issue on GitHub. Before that, Andruna shows you
-    exactly what will be sent, and you can leave the log out. The report
+    as a **public** issue on GitHub, with its pictures. Before that,
+    Andruna shows you exactly what will be sent, and you can leave out the
+    logs and every picture. Andruna takes a picture only when you choose
+    **Report a problem** in an app's window, only of that window, and
+    keeps it on your PC until you send. The report service deletes the
+    pictures after 180 days. The report
     service sees your internet address (it uses it only to limit how many
     reports one network sends, for an hour). See
     [Reporting a problem](reporting-problems.md).
@@ -93,6 +97,13 @@
     kept in memory for an hour, never written to disk. Nothing else of the
     passkey (its keys, the challenge, your choices) leaves your PC through
     Andruna.
+  - When you install or update an app that opens **links to its own
+    websites**, the Andruna service reads from each website the app names
+    (at most 200) the file that says whether the app is really theirs:
+    `https://<the website>/.well-known/assetlinks.json`, as Android does on
+    a phone. It does so again only when you choose **Check again** on the
+    app's page. The request carries nothing about you, your PC or the app;
+    the website sees your internet address.
 - **Saved passwords stay on this PC.** When you agree to save what you
   sign in with, Andruna keeps the app, the user name and the password in
   one file, encrypted by Windows with your Windows sign-in (DPAPI). They
@@ -131,14 +142,18 @@ exactly what is sent.
 ## What network access apps get
 
 Andruna gives each app the network access its Android permissions give
-on a phone, and Windows enforces it:
+on a phone:
 
-- **Apps with Android's Internet permission** can reach the internet and
-  devices on your local network (a printer, a TV, a home server), as on a
-  phone. What counts as your local network is up to Windows: on a network
-  you marked as **Private** in Windows, the devices on it are your local
-  network; on a **Public** network (a café, an airport) apps can still
-  connect out, but other devices there cannot connect to an app.
+- **Apps with Android's Internet permission** can reach the internet.
+  Windows enforces it.
+- **Devices on your home network** (a printer, a TV, a home server) are a
+  permission of their own: apps made for Android 17 or later ask you, older
+  ones have it, and the app's page has a switch. On a network you marked as
+  **Private** in Windows, Windows itself blocks an app that may not use it.
+  On a **Public** network Windows does not tell those devices from the
+  internet, and only Andruna's own checks stop the app; an app written to get
+  around Andruna could pass them there. Devices of a Public network cannot
+  connect to an app.
 - **Apps without the Internet permission** have no network at all: they
   cannot connect anywhere or look up any address, exactly as on a phone.
 - **Apps cannot reach programs on your PC through the network**, such as
@@ -205,7 +220,7 @@ crates/andruna-sysd/src/protection.rs.
 Saved passwords: ADR 0208, crates/andruna-sysd/src/passwords (the store and
 who gets one), crates/andruna-sysd/tests/passwords.rs (no password in any file).
 Network access: docs/spec/04-security.md "Network access", ADR 0100
-(INTERNET gives internetClient and privateNetworkClientServer; without it
+(INTERNET gives internetClient) and ADR 0247 (the home network; without INTERNET
 EACCES / UnknownHostException), ADR 0101 (loopback within the package, no
 exemption, no firewall prompt); verified by
 crates/andruna-sysd/tests/appcontainer_network.rs. -->

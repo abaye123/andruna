@@ -41,7 +41,7 @@ sp<MediaCodecInfo> describe(int32_t index) {
     AString(host.name).writeToParcel(&p);
     AString(host.name).writeToParcel(&p);  // the HAL's name
     AString("default").writeToParcel(&p);  // the owner
-    p.writeInt32(int32_t(host.flags));     // decoders only: never an encoder
+    p.writeInt32(int32_t(host.flags));     // MediaCodecInfo's: encoder, software
     p.writeUint32(0x100);                  // the rank of a codec without one
     p.writeInt32(0);                       // aliases
     p.writeInt32(1);                       // media types
@@ -54,7 +54,8 @@ sp<MediaCodecInfo> describe(int32_t index) {
     }
     const std::vector<int32_t> colors =
             host.video ? std::vector<int32_t>{COLOR_FormatYUV420Flexible,
-                                              COLOR_FormatYUV420SemiPlanar, COLOR_FormatSurface}
+                                              COLOR_FormatYUV420SemiPlanar,
+                                              COLOR_FormatSurface}
                        : std::vector<int32_t>{};
     p.writeInt32(int32_t(colors.size()));
     for (int32_t c : colors) p.writeInt32(c);

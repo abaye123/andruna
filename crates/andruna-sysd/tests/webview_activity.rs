@@ -921,10 +921,13 @@ fn a_webview_at_the_top_of_an_immersive_activity_leaves_the_title_bar() {
     // The caption moves the window; the buttons are Windows' own.
     // (On a small screen the buttons reach to the middle of the window.)
     let b = win::client_to_screen(h, win::caption_button_bounds(h).expect("caption buttons"));
+    // Between them and the free part is "Report a problem" (ADR 0261).
+    let report =
+        andruna_compositor::config::dip_to_px(andruna_compositor::chrome::REPORT_WIDTH_DIP, dpi);
     let beside = if win::caption_mirrored(h) {
-        b.right + 8
+        b.right + report + 8
     } else {
-        b.left - 8
+        b.left - report - 8
     };
     assert_eq!(
         win::nc_hit_test(h, beside, client.top + caption / 2),

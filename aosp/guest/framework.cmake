@@ -281,10 +281,12 @@ foreach(t soundpool media_jni)
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_codec.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_extractor.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_descrambler.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_muxer.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/media/input_surface.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_recorder.cpp")
   endif()
   add_library(${t}_none SHARED ${_src})
-  target_link_libraries(${t}_none PRIVATE aosp_android art_root_log art_root_nativehelper)
+  target_link_libraries(${t}_none PRIVATE aosp_android art_root_log art_root_nativehelper -ldl)
   target_include_directories(${t}_none PRIVATE
     "${AOSP}/libnativehelper/include_jni" "${AOSP}/libnativehelper/include"
     "${AOSP}/libnativehelper/include_platform_header_only"

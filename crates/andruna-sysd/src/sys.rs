@@ -410,6 +410,25 @@ pub fn foreground_window() -> Option<(isize, u32)> {
     Some((h.0 as isize, pid))
 }
 
+/// How long ago the user last used the keyboard, the mouse or touch in
+/// this session.
+pub fn since_user_input() -> std::time::Duration {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut i = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: a valid out structure with its size set.
+    if !unsafe { GetLastInputInfo(&mut i) }.as_bool() {
+        return std::time::Duration::MAX;
+    }
+    // SAFETY: no arguments. Both count milliseconds since the start and
+    // wrap together.
+    let now = unsafe { GetTickCount() };
+    std::time::Duration::from_millis(now.wrapping_sub(i.dwTime).into())
+}
+
 /// The foreground window, or the window that owns it when it is a dialog
 /// (through every owner); `None` when there is none.
 pub fn foreground_root_owner() -> Option<isize> {

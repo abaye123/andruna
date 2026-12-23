@@ -25,6 +25,7 @@ andruna-compositor = { path = "../andruna-compositor" }
 andruna-pkg = { path = "../andruna-pkg" }
 # Reading the curated installer list (ADR 0174); already in the tree
 # through andruna-pkg.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The keystore service (ADR 0091).
 andruna-keystore = { path = "../andruna-keystore" }
@@ -43,6 +44,11 @@ andruna-nsd = { path = "../andruna-nsd" }
 # Contactless cards on a PC/SC reader for the NFC service (ADR 0230).
 andruna-nfc = { path = "../andruna-nfc" }
 
+# The picture of an app's window for a problem report (ADR 0261), and the
+# reference pictures of tests/window_activity.rs (MIT/Apache-2.0, already in
+# the tree through tiny-skia).
+png = "0.17"
+
 # `#[implement]` (the drop target of ADR 0241) names windows_core; part of
 # the windows crate family already in the tree.
 windows-core = "0.62"
@@ -52,9 +58,6 @@ andruna-pkg = { path = "../andruna-pkg", features = ["testkit"] }
 # tests/input_services.rs: the compositor's devices, key character map
 # and IME messages, and the IME channel (ADR 0053, 0054).
 andruna-compositor = { path = "../andruna-compositor" }
-# tests/window_activity.rs: the screenshot and its reference (MIT/Apache-2.0,
-# already in the tree through tiny-skia).
-png = "0.17"
 # tests/media_controls.rs: Windows' own media session list (the media
 # overlay's), to check what it shows and press its buttons (ADR 0133).
 windows = { version = "0.62", features = [
@@ -129,6 +132,8 @@ features = [
     # The task that starts sysd for an app's alarm (ADR 0234).
     "Win32_System_TaskScheduler",
     "Win32_System_Threading",
+    # The time zone, for the dates in photos (ADR 0256).
+    "Win32_System_Time",
     "Win32_System_Variant",
     "Win32_System_WinRT",
     # src/hardening: out-of-context window event hooks.

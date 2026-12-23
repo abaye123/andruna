@@ -155,8 +155,13 @@ fn cmd_run(args: &[String]) -> Result<i32, String> {
         let owned = unsafe {
             std::os::windows::io::FromRawHandle::from_raw_handle(h as *mut core::ffi::c_void)
         };
-        let fd = andruna_lx::hostsock::adopt_handle(owned, false, n as usize)
-            .map_err(|e| format!("--host-fd {n}: errno {}", e.0))?;
+        let fd = andruna_lx::hostsock::adopt_handle(
+            owned,
+            andruna_lx::hostsock::Kind::Plain,
+            false,
+            n as usize,
+        )
+        .map_err(|e| format!("--host-fd {n}: errno {}", e.0))?;
         if fd != n {
             return Err(format!("--host-fd {n}: descriptor in use"));
         }

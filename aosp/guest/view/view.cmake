@@ -20,7 +20,8 @@
 # andruna_view_surface_window and andruna_view_surface_object.
 
 add_library(andruna_view_so SHARED "${CMAKE_CURRENT_LIST_DIR}/andruna_view.cpp"
-  "${CMAKE_CURRENT_LIST_DIR}/opengl_register.cpp" "${CMAKE_CURRENT_LIST_DIR}/opengl_es1.cpp")
+  "${CMAKE_CURRENT_LIST_DIR}/opengl_register.cpp" "${CMAKE_CURRENT_LIST_DIR}/opengl_es1.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/input_surface.cpp")
 aosp_sources(andruna_view_so "${AOSP}/frameworks/base/core/jni"
   android_opengl_EGL14.cpp android_opengl_EGL15.cpp android_opengl_EGLExt.cpp
   android_opengl_GLES10.cpp android_opengl_GLES10Ext.cpp android_opengl_GLES11.cpp

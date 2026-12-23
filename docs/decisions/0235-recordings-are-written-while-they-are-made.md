@@ -1,6 +1,6 @@
 # 0235 - Recordings are written while they are made
 
-**Status:** proposed, 2026-12-23
+**Status:** accepted, 2026-12-23
 
 ## Context
 MediaRecorder (ADR 0176) built the whole file in host memory and wrote it

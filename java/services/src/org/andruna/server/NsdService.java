@@ -223,6 +223,12 @@ public final class NsdService extends UnsupportedINsdManager {
         return s;
     }
 
+    /** NsdManager's failure for a status of sysd. */
+    private static int failure(int status) {
+        return status == -NsdWire.EPERM ? NsdManager.FAILURE_PERMISSION_DENIED
+                : NsdManager.FAILURE_INTERNAL_ERROR;
+    }
+
     /** The type without a subtype or dots around it, as sysd reports it back. */
     static String baseType(String type) {
         String t = type == null ? "" : type.trim();
@@ -400,7 +406,7 @@ public final class NsdService extends UnsupportedINsdManager {
             if (status != 0) {
                 take(key);
                 Slog.i(TAG, caller.packageName + ": discovery of " + asked + " failed: " + status);
-                call(() -> cb.onDiscoverServicesFailed(key, NsdManager.FAILURE_INTERNAL_ERROR));
+                call(() -> cb.onDiscoverServicesFailed(key, failure(status)));
                 return;
             }
             Slog.i(TAG, caller.packageName + ": discovering " + asked);
@@ -449,7 +455,7 @@ public final class NsdService extends UnsupportedINsdManager {
                 } else {
                     call(() -> cb.onResolveServiceFailed(key,
                             resp.status == -NsdWire.EINVAL ? NsdManager.FAILURE_BAD_PARAMETERS
-                                    : NsdManager.FAILURE_INTERNAL_ERROR));
+                                    : failure(resp.status)));
                 }
             });
         }
@@ -532,7 +538,7 @@ public final class NsdService extends UnsupportedINsdManager {
                 take(key);
                 call(() -> cb.onServiceInfoCallbackRegistrationFailed(key,
                         status == -NsdWire.EINVAL ? NsdManager.FAILURE_BAD_PARAMETERS
-                                : NsdManager.FAILURE_INTERNAL_ERROR));
+                                : failure(status)));
             }
         }
 
@@ -584,8 +590,7 @@ public final class NsdService extends UnsupportedINsdManager {
                     take(key);
                     Slog.i(TAG, caller.packageName + ": registration of "
                             + info.getServiceType() + " failed: " + r.status);
-                    call(() -> cb.onRegisterServiceFailed(key,
-                            NsdManager.FAILURE_INTERNAL_ERROR));
+                    call(() -> cb.onRegisterServiceFailed(key, failure(r.status)));
                     return;
                 }
                 NsdServiceInfo s = new NsdServiceInfo(info);

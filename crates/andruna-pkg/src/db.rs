@@ -98,6 +98,11 @@ pub struct PackageRecord {
     /// ([`crate::store::Store::write_missing_links`]).
     #[serde(default)]
     pub links: Option<Vec<crate::links::LinkActivity>>,
+    /// The hosts whose sites decide whether their links open the app (ADR
+    /// 0249, [`crate::links::verify_hosts`]); `None` for a package installed
+    /// before they were recorded.
+    #[serde(default)]
+    pub verify_hosts: Option<Vec<String>>,
     /// The app that asked for this version to be installed, its installer
     /// of record (ADR 0211); `None` when the user installed it with the
     /// manager. Each install writes it again.
@@ -117,6 +122,10 @@ pub struct PackageRecord {
     /// ([`crate::permissions::adopt`]).
     #[serde(default)]
     pub rules: u32,
+    /// Android adds the local network to what the package requests, which
+    /// does not mention it ([`crate::permissions::imply_local_network`]).
+    #[serde(default)]
+    pub local_network_implied: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -124,6 +133,9 @@ struct Document {
     version: u32,
     next_uid: u32,
     packages: BTreeMap<String, PackageRecord>,
+    /// The id of the last install recorded ([`crate::transaction`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transaction: Option<String>,
 }
 
 /// Drops the user's answers for the permissions that `gone` declared and no
@@ -146,6 +158,32 @@ fn forget_undeclared(doc: &mut Document, gone: &PackageRecord) {
     for r in doc.packages.values_mut() {
         r.runtime.forget(&lost);
     }
+}
+
+/// See [`Database::put`].
+fn insert(doc: &mut Document, mut rec: PackageRecord) -> PackageRecord {
+    if let Some(now) = doc.packages.get(&rec.package) {
+        rec.runtime = crate::permissions::after_update(now, &rec);
+        rec.desktop_shortcut = now.desktop_shortcut.clone();
+    }
+    // Who declared an account type first is in the order of the
+    // installs, whatever the PC's clock said.
+    let last = doc.packages.values().flat_map(|r| &r.accounts);
+    let last = last.map(crate::accounts::Offers::last_since).max();
+    if let Some(a) = &mut rec.accounts {
+        let old = doc.packages.get(&rec.package);
+        a.keep_since(
+            old.and_then(|o| o.accounts.as_ref()),
+            rec.updated_ms.max(last.unwrap_or(0) + 1),
+        );
+    }
+    doc.next_uid = doc.next_uid.max(rec.uid + 1);
+    let old = doc.packages.insert(rec.package.clone(), rec.clone());
+    if let Some(old) = old {
+        forget_undeclared(doc, &old);
+        rec = doc.packages[&rec.package].clone();
+    }
+    rec
 }
 
 /// The installed packages at one moment.
@@ -191,6 +229,11 @@ impl Packages {
             .map(|r| r.uid)
             .unwrap_or(self.doc.next_uid)
     }
+
+    /// The id of the last install recorded ([`crate::transaction`]).
+    pub(crate) fn transaction(&self) -> Option<&str> {
+        self.doc.transaction.as_deref()
+    }
 }
 
 /// The database in memory, tied to its file.
@@ -233,6 +276,7 @@ impl Database {
                 version: DB_VERSION,
                 next_uid: FIRST_APP_UID,
                 packages: BTreeMap::new(),
+                transaction: None,
             },
             Err(e) => return Err(Error::new(Code::Io, format!("{}: {e}", path.display()))),
         };
@@ -273,30 +317,23 @@ impl Database {
     /// Inserts the record of an installed or updated package and returns
     /// it: the user's answers given since the install began are kept, and
     /// so is the shortcut on the desktop.
-    pub fn put(&self, mut rec: PackageRecord) -> Result<PackageRecord> {
+    pub fn put(&self, rec: PackageRecord) -> Result<PackageRecord> {
+        self.change(|doc| (insert(doc, rec), true))
+    }
+
+    /// [`Database::put`] of the packages of one install in one write, with
+    /// the install's id: all of them are recorded or none.
+    pub(crate) fn put_all(
+        &self,
+        recs: Vec<PackageRecord>,
+        transaction: &str,
+    ) -> Result<Vec<PackageRecord>> {
         self.change(|doc| {
-            if let Some(now) = doc.packages.get(&rec.package) {
-                rec.runtime = crate::permissions::after_update(now, &rec);
-                rec.desktop_shortcut = now.desktop_shortcut.clone();
-            }
-            // Who declared an account type first is in the order of the
-            // installs, whatever the PC's clock said.
-            let last = doc.packages.values().flat_map(|r| &r.accounts);
-            let last = last.map(crate::accounts::Offers::last_since).max();
-            if let Some(a) = &mut rec.accounts {
-                let old = doc.packages.get(&rec.package);
-                a.keep_since(
-                    old.and_then(|o| o.accounts.as_ref()),
-                    rec.updated_ms.max(last.unwrap_or(0) + 1),
-                );
-            }
-            doc.next_uid = doc.next_uid.max(rec.uid + 1);
-            let old = doc.packages.insert(rec.package.clone(), rec.clone());
-            if let Some(old) = old {
-                forget_undeclared(doc, &old);
-                rec = doc.packages[&rec.package].clone();
-            }
-            (rec, true)
+            doc.transaction = Some(transaction.to_string());
+            let names: Vec<String> = recs.into_iter().map(|r| insert(doc, r).package).collect();
+            // As they are now: one can take an answer from another.
+            let put = names.iter().map(|n| doc.packages[n].clone()).collect();
+            (put, true)
         })
     }
 
@@ -400,10 +437,12 @@ pub(crate) mod tests {
             runtime: Default::default(),
             system: false,
             links: None,
+            verify_hosts: None,
             installer: None,
             rings: None,
             accounts: None,
             rules: crate::permissions::RULES,
+            local_network_implied: false,
         }
     }
 

@@ -439,6 +439,38 @@ internal static class TestWire
                 body.Add(shortcut.Available ? (byte)1 : (byte)0);
                 body.Add(shortcut.Present ? (byte)1 : (byte)0);
                 break;
+            case SysdResponse.AppNetwork { Value: var net }:
+                kind = SysdWire.Kind.AppNetwork;
+                body.Add((byte)net.Mode);
+                Str(net.Host);
+                body.Add((byte)net.Port);
+                body.Add((byte)(net.Port >> 8));
+                Str(net.User);
+                body.Add(net.HasPassword ? (byte)1 : (byte)0);
+                Str(net.Adapter);
+                Str(net.AdapterName);
+                body.Add(net.FallBack ? (byte)1 : (byte)0);
+                body.Add(net.Connected ? (byte)1 : (byte)0);
+                U32((uint)net.Adapters.Count);
+                foreach (var a in net.Adapters)
+                {
+                    Str(a.Id);
+                    Str(a.Name);
+                }
+
+                break;
+            case SysdResponse.SiteLinks { Value: var sites }:
+                kind = SysdWire.Kind.SiteLinks;
+                body.Add(sites.On ? (byte)1 : (byte)0);
+                body.Add(sites.Checking ? (byte)1 : (byte)0);
+                U32((uint)sites.Links.Count);
+                foreach (var l in sites.Links)
+                {
+                    Str(l.Host);
+                    body.Add((byte)l.State);
+                }
+
+                break;
             case SysdResponse.AppLinks { Value: var links }:
                 kind = SysdWire.Kind.AppLinks;
                 body.Add((byte)links.Choice);
@@ -574,6 +606,25 @@ internal static class TestWire
             b.AddRange(bytes);
         }
 
+        void Install(DialogBody.Install i)
+        {
+            Str(i.Package);
+            Str(i.Label);
+            Str(i.IconPngPath);
+            Str(i.VersionName);
+            b.AddRange(BitConverter.GetBytes(i.VersionCode));
+            Str(i.InstalledVersionName);
+            b.AddRange(BitConverter.GetBytes(i.InstalledVersionCode));
+            foreach (var list in new[] { i.Permissions, i.NewPermissions })
+            {
+                b.AddRange(BitConverter.GetBytes((uint)list.Count));
+                foreach (var s in list)
+                {
+                    Str(s);
+                }
+            }
+        }
+
         ushort type;
         switch (dialog)
         {
@@ -661,6 +712,17 @@ internal static class TestWire
                 Str(a.Account);
                 Str(a.App);
                 break;
+            case DialogBody.MediaRequest m:
+                type = SysdWire.DialogType.MediaRequest;
+                b.Add((byte)m.Action);
+                b.AddRange(BitConverter.GetBytes(m.Count));
+                b.AddRange(BitConverter.GetBytes((uint)m.Names.Count));
+                foreach (var s in m.Names)
+                {
+                    Str(s);
+                }
+
+                break;
             case DialogBody.TakePicture t:
                 type = SysdWire.DialogType.TakePicture;
                 Str(t.Folder);
@@ -693,20 +755,14 @@ internal static class TestWire
                 break;
             case DialogBody.Install i:
                 type = SysdWire.DialogType.Install;
-                Str(i.Package);
-                Str(i.Label);
-                Str(i.IconPngPath);
-                Str(i.VersionName);
-                b.AddRange(BitConverter.GetBytes(i.VersionCode));
-                Str(i.InstalledVersionName);
-                b.AddRange(BitConverter.GetBytes(i.InstalledVersionCode));
-                foreach (var list in new[] { i.Permissions, i.NewPermissions })
+                Install(i);
+                break;
+            case DialogBody.InstallSet set:
+                type = SysdWire.DialogType.InstallSet;
+                b.AddRange(BitConverter.GetBytes((uint)set.Apps.Count));
+                foreach (var app in set.Apps)
                 {
-                    b.AddRange(BitConverter.GetBytes((uint)list.Count));
-                    foreach (var s in list)
-                    {
-                        Str(s);
-                    }
+                    Install(app);
                 }
 
                 break;
@@ -796,6 +852,7 @@ internal static class TestWire
                 SysdWire.DialogType.Chooser => Chooser(),
                 SysdWire.DialogType.Accounts => new DialogBody.Accounts(Strs(), Strs()),
                 SysdWire.DialogType.AccountAccess => new DialogBody.AccountAccess(Str(), Str()),
+                SysdWire.DialogType.MediaRequest => new DialogBody.MediaRequest((MediaAction)payload[at++], U32(), Strs()),
                 SysdWire.DialogType.TakePicture => new DialogBody.TakePicture(Str(), payload[at++] == 1),
                 SysdWire.DialogType.FrameImage => new DialogBody.FrameImage(Str(), U32(), U32()),
                 _ => new DialogBody.Unknown(type),
@@ -863,7 +920,14 @@ internal static class TestWire
             SysdWire.Kind.AllowSavingPasswords => new SysdRequest(kind) { Passwords = new() { Ids = [U64()] } },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
-            SysdWire.Kind.SetDesktopShortcut => new SysdRequest(kind, Str()) { Allowed = payload[at++] == 1 },
+            SysdWire.Kind.GetAppNetwork => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetAppProxy => new SysdRequest(kind, Str())
+            {
+                Proxy = new((ProxyMode)payload[at++], Str(), (ushort)(payload[at++] | (payload[at++] << 8)), Str(), payload[at++] == 1 ? Str() : null),
+            },
+            SysdWire.Kind.SetAppAdapter => new SysdRequest(kind, Str()) { Adapter = Str(), Allowed = payload[at++] == 1 },
+            SysdWire.Kind.GetSiteLinks or SysdWire.Kind.CheckSiteLinks => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetDesktopShortcut or SysdWire.Kind.SetSiteLinks => new SysdRequest(kind, Str()) { Allowed = payload[at++] == 1 },
             SysdWire.Kind.GetDesktopShortcut or SysdWire.Kind.GetAppLinks or SysdWire.Kind.StopApp => new SysdRequest(kind, Str()),
             SysdWire.Kind.GetPermissions => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetPermission => new SysdRequest(kind, Str()) { Permission = Str(), Allowed = payload[at++] == 1 },

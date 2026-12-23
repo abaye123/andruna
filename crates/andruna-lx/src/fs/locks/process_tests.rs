@@ -249,3 +249,73 @@ fn segments_of_mixed_locks() {
     let w = windows_ranges(Space::Record, &[l(Owner::Process, false, 0, u64::MAX)]);
     assert_eq!(w, vec![(SHADOW, SHADOW, false)]);
 }
+
+/// Two processes' tables of one file: each has its own shadow handle, as
+/// [`sync_windows`] sees it.
+fn two_processes(name: &str) -> (Entry, Entry, std::path::PathBuf) {
+    use std::os::windows::io::AsRawHandle;
+    let path = std::env::temp_dir().join(format!("lx-locks-{name}-{}", std::process::id()));
+    let f = std::fs::File::create(&path).unwrap();
+    let one = || Entry {
+        shadow: Some(open_shadow(HANDLE(f.as_raw_handle())).unwrap()),
+        ..Entry::default()
+    };
+    (one(), one(), path)
+}
+
+fn put(e: &mut Entry, locks: &[(u64, u64, bool)]) -> bool {
+    let new = locks
+        .iter()
+        .map(|&(start, end, write)| Lock {
+            owner: Owner::Process,
+            write,
+            start,
+            end,
+        })
+        .collect();
+    let before = std::mem::replace(&mut e.record, new);
+    let ok = sync_windows(e, Space::Record);
+    if !ok {
+        e.record = before;
+    }
+    ok
+}
+
+/// SQLite's RESERVED byte stays locked while PENDING, next to it, comes and
+/// goes; and a read lock survives a write lock that fails.
+#[test]
+fn another_process_never_gets_a_lock_that_is_held() {
+    use std::sync::atomic::AtomicBool;
+    let (mut a, mut b, path) = two_processes("held");
+    assert!(put(&mut a, &[(101, 102, true), (200, 300, false)]));
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let stop = done.clone();
+    let t = std::thread::spawn(move || {
+        let mut taken = 0;
+        while !stop.load(Ordering::SeqCst) {
+            for l in [(101, 102, true), (200, 300, true)] {
+                if put(&mut b, &[l]) {
+                    taken += 1;
+                }
+                put(&mut b, &[]);
+            }
+        }
+        // A reader of its own: the other's write lock fails.
+        assert!(put(&mut b, &[(250, 251, false)]));
+        (taken, b)
+    });
+    let mut refused = 0;
+    for _ in 0..3000 {
+        for start in [100, 101] {
+            refused += usize::from(!put(&mut a, &[(start, 102, true), (200, 300, false)]));
+        }
+    }
+    done.store(true, Ordering::SeqCst);
+    let (taken, mut b) = t.join().unwrap();
+    assert_eq!(taken, 0, "locks taken from under their holder");
+    assert_eq!(refused, 0, "free bytes refused");
+    assert!(!put(&mut a, &[(200, 300, true)]));
+    assert!(!put(&mut b, &[(200, 201, true)]), "the read lock is back");
+    drop((a, b));
+    std::fs::remove_file(path).unwrap();
+}

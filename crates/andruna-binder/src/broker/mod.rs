@@ -1960,7 +1960,8 @@ fn translate(
             Some(flat_binder_object {
                 hdr_type: BINDER_TYPE_FD,
                 flags: obj.flags,
-                binder: u64::from(h),
+                // With what the sender says it is (`pack::pack`).
+                binder: u64::from(h) | obj.binder >> 32 << 32,
                 cookie: obj.cookie,
             })
         }

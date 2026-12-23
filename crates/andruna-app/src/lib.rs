@@ -43,6 +43,7 @@ pub mod host;
 pub mod layout;
 pub mod memory_maps;
 pub mod surfaces;
+pub mod web_way;
 pub mod window_host;
 pub mod window_input;
 pub mod window_surface;
@@ -1018,10 +1019,11 @@ pub(crate) fn withdraw_webviews() {
 /// created in it when this process owns the window (`window_owner =
 /// "app"`, ADR 0172), adopted into it through the compositor connection
 /// when sysd does, hidden while there is none.
-pub fn configure_webview(data_dir: &Path, profile: &str) {
+pub fn configure_webview(data_dir: &Path, profile: &str, proxy: andruna_webview::Proxy) {
     andruna_webview::configure(andruna_webview::Config {
         user_data: data_dir.join(profile),
         parent: current_webview_parent(),
+        proxy,
     });
 }
 

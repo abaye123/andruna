@@ -10,8 +10,10 @@ Plain JavaScript (an ES module), no framework, no dependencies.
 | `src/worker.js` | The request handler: key check, body size cap, rate limits, GitHub calls |
 | `src/report.js` | Pure functions: validation, sanitizing, the deduplication marker, the issue text |
 | `src/installer.js` | Pure functions of the installer report (ADR 0174): validation, marker, counters, issue text |
+| `src/pictures.js` | Pure functions of a report's pictures (ADR 0261): what a picture may be, its name, the issue text |
 | `test/report.test.js` | Unit tests of `src/report.js` |
 | `test/installer.test.js` | Unit tests of `src/installer.js`, and of the `/installer` handler against a fake GitHub, cache and KV |
+| `test/pictures.test.js` | Unit tests of `src/pictures.js`, and of uploading and serving pictures against a fake GitHub, cache and KV |
 | `wrangler.toml` | Example configuration, without secrets |
 
 ## Endpoints
@@ -28,6 +30,7 @@ with the header `X-Report-Key` and a JSON body:
 | `description` | Up to 2,000 characters; at least 10 for problems and suggestions |
 | `crash` | The crash (exit code, exception); required for crashes, at most 4,000 characters kept |
 | `log` | The redacted log; the newest 50,000 characters are kept. Ignored for suggestions |
+| `pictures` | Optional: how many pictures (0 to 4) the app will upload after this |
 
 The answer is always JSON: `{ "ok", "issue", "url", "duplicate", "error" }`.
 
@@ -42,6 +45,57 @@ The answer is always JSON: `{ "ok", "issue", "url", "duplicate", "error" }`.
 | 429 | `too_many` | A rate limit was reached |
 | 502 | `github_error` | GitHub refused the request (see the worker's logs) |
 | 503 | `not_configured` | A secret is missing |
+
+## Pictures
+
+([ADR 0261](../../docs/decisions/0261-one-report-flow-with-screenshots.md))
+A report is filed first and its pictures follow, so a picture that cannot
+be stored never loses the report.
+
+1. The report says how many pictures come (`pictures`). The answer then
+   also has `"pictures": { "upload": "<ticket>", "error": null }`, or
+   `upload: null` with `not_configured` (no KV namespace) or
+   `storage_failed`. An answer without `pictures` comes from a worker older
+   than this. A report without the field gets the answer it always got.
+2. `POST /pictures?ticket=<ticket>` within 10 minutes, with `X-Report-Key`,
+   as `multipart/form-data`: exactly the announced number of files, all
+   named `picture`. The worker stores them and adds a "Pictures" part to
+   the issue, or to the comment when the crash was already reported.
+   Repeating the request changes nothing.
+
+| Status | `error` | When |
+| --- | --- | --- |
+| 200 | | The pictures are in the issue |
+| 400 | `invalid_ticket`, `bad_form`, `invalid_pictures` | Malformed, or another number of files than announced |
+| 400 | `invalid_picture`, `invalid_picture_size`, `picture_too_large` | A file is no plain PNG or JPEG, is over 4,096 pixels a side, or over 1 MiB |
+| 404 | `unknown_ticket` | The ticket is unknown or expired |
+| 413 | `too_large` | The upload is over 4 MiB and 16 KiB |
+| 429 | `too_many` | More than 10 uploads an hour from the address |
+| 502, 503 | `github_error`; `not_configured`, `storage_failed` | GitHub or KV failed; nothing stays stored |
+
+A file must be one whole PNG or JPEG from its signature to its end, with
+no text, EXIF, XMP, ICC, animation or trailing data.
+`GET /picture/<32 hex digits>.png` (or `.jpg`) serves it without a key, as
+an image only (fixed `Content-Type`, `nosniff`, a CSP that allows nothing).
+The name is 128 random bits, but the issue shows it, so a picture is public.
+KV deletes pictures after 180 days (`PICTURE_SECONDS` in `src/worker.js`).
+
+**Deleting a picture.** Its address in the issue ends with
+`/picture/<id>.png`:
+
+```sh
+wrangler kv key delete "picture:<id>" --binding REPORT_PICTURES --remote
+```
+
+Also take the image out of the issue. The worker lets caches keep a picture
+for an hour, KV can take a minute to forget it everywhere, and GitHub shows
+images through its own cache: open the issue, copy the image's
+`camo.githubusercontent.com` address, and `curl -X PURGE <that address>`.
+
+**Limits.** On Cloudflare's free plan KV holds 1 GB and takes 1,000 writes a
+day per account (`INSTALLER_ISSUES` included); a report with 4 pictures
+takes 5 writes and at most 4 MiB. When they run out, reports are still filed
+without pictures.
 
 ## `POST /installer`
 
@@ -154,7 +208,13 @@ Node.js 20 or newer; no packages to install.
    `wrangler kv namespace create INSTALLER_ISSUES`, put the printed id in
    the commented `[[kv_namespaces]]` block of `wrangler.toml`, and
    `wrangler deploy` again. Without it the worker scans the issues.
-7. **The app.** Put the address and the key in
+7. **KV (needed for pictures).**
+   `wrangler kv namespace create REPORT_PICTURES`, put the printed id in its
+   commented `[[kv_namespaces]]` block of `wrangler.toml` (keep the block of
+   `INSTALLER_ISSUES` if it is in use), and `wrangler deploy`. The token
+   needs no new permission. Deploy this before the app version that sends
+   pictures; older apps keep working with the new worker.
+8. **The app.** Put the address and the key in
    `ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs`
    (`ReportEndpoint.Url` and `ReportEndpoint.Key`) and build. Until then
    the Send report buttons stay hidden. A Debug build can point at another

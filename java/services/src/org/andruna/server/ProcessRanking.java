@@ -62,10 +62,17 @@ final class ProcessRanking {
         final int pid;
         /** BIND_WAIVE_PRIORITY: the binding does not raise the service's process. */
         final boolean waivesPriority;
+        /** BIND_INCLUDE_CAPABILITIES: what the client may use, the service may ({@link WhileInUse}). */
+        final boolean passesUses;
 
         Client(int pid, boolean waivesPriority) {
+            this(pid, waivesPriority, false);
+        }
+
+        Client(int pid, boolean waivesPriority, boolean passesUses) {
             this.pid = pid;
             this.waivesPriority = waivesPriority;
+            this.passesUses = passesUses;
         }
     }
 
@@ -76,6 +83,8 @@ final class ProcessRanking {
         /** It has a task window, if only a minimized one. */
         boolean window;
         boolean foregroundService;
+        /** What its foreground services may use ({@link WhileInUse}). */
+        int serviceUses;
         /** The user hears it. */
         boolean audible;
         /** A receiver or a job runs, or a start waits for it. */

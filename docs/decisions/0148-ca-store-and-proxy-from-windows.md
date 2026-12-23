@@ -145,3 +145,9 @@ cannot be shipped under the license rule of AGENTS.md.
   port reachable, another loopback port not).
 - Amends ADR 0095 (the proxy is passed), ADR 0101 (one exemption) and
   ADR 0127 (the CA store's sources).
+
+## Amendment of 2026-12-23
+
+An app can have a proxy of its own instead of Windows'
+([ADR 0250](0250-an-app-s-own-proxy-and-adapter.md)). sysd connects to a
+proxy on this PC only for apps that have the internet permission.
