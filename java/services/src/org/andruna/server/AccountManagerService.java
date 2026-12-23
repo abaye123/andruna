@@ -68,7 +68,7 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
     private static final int MAX_LISTENERS = 100;
 
     private final Control mControl;
-    private static final BrokerCodec.Caller SYSTEM =
+    static final BrokerCodec.Caller SYSTEM =
             new BrokerCodec.Caller(Process.SYSTEM_UID, Packages.FRAMEWORK);
 
     /** Whether the user works with the app of a uid now. */

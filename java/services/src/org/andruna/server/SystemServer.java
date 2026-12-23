@@ -186,6 +186,7 @@ public final class SystemServer {
         control.setPackageFilesListener(pkg -> {
             packages.forget(pkg);
             am.broadcasts().packageFilesChanged(pkg);
+            content.packagesChanged();
         });
         // Why app processes ended, kept across runs in the system server's
         // data, forgotten when the package is uninstalled (ADR 0187).
@@ -255,6 +256,15 @@ public final class SystemServer {
         AccountManagerService accounts = new AccountManagerService(control, packages, bindings,
                 atm::userSees, am::sendSystemBroadcast);
         s.put(AccountManagerService.NAME, accounts);
+        // Background sync of the accounts (ADR 0246), in "content".
+        SyncService sync = new SyncService(control, accounts, bindings,
+                am::sendSystemBroadcast);
+        content.setSync(sync);
+        whenRegistered.add(sync::start);
+        control.addRemovalListener(pkg -> {
+            content.packagesChanged();
+            return java.util.Map.of();
+        });
         // Persisted jobs are kept across runs in the system server's data.
         JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
                 new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
