@@ -177,6 +177,7 @@ Each event: `u64` seq, `u64` time (ms since the Unix epoch), `u16` type,
 | 2 | NotificationRemoved | `str` package, `i32` id, `str` tag |
 | 3 | AppCrashed | `str` package, `u32` pid, `u32` exit code, `str` reason |
 | 4 | MicrophoneInUse | `str` package, `u8` active (1: the app's first capture started, 0: its last one stopped) |
+| 5 | MicrophoneBlocked | `str` package (its own code opened the microphone past sysd, which ended it) |
 
 sysd publishes AppCrashed when a host process ends on its own with a
 non-zero exit code. Nothing posts notifications yet: the notification

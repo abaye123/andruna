@@ -233,3 +233,5 @@ through its execution alias, on Windows 11 build 26300:
   self-signed, and packages for apps would have to be signed on the user's PC
   or ahead of time as a pool. That is a decision about the certificate and
   the installer's rights, which the maintainer makes.
+- **Decided 2026-12-23:** not now. sysd ends an app that opens the microphone
+  itself (ADR 0254).

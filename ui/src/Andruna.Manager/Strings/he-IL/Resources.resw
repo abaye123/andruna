@@ -1290,6 +1290,12 @@
   <data name="DiagRefresh" xml:space="preserve">
     <value>רענון</value>
   </data>
+  <data name="MicrophoneBlockedTitle" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; סגרה את &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="MicrophoneBlockedText" xml:space="preserve">
+    <value>האפליקציה פתחה את המיקרופון בלי לבקש רשות דרך &#x2066;Andruna&#x2069;. אם צריך שהאפליקציה הזו תקליט, שלחו לנו דיווח.</value>
+  </data>
   <data name="MicrophoneInUseTitle" xml:space="preserve">
     <value>&#x200F;&#x2068;{0}&#x2069; משתמשת במיקרופון</value>
   </data>

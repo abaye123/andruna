@@ -375,6 +375,10 @@ public final class ExitRecords {
                 // As PermissionManagerService ends it.
                 r.set(REASON_PERMISSION_CHANGE, SUBREASON_UNKNOWN, 0, "permissions revoked");
                 break;
+            case "microphone-blocked":
+                // Its own code opened the PC's microphone past sysd.
+                r.set(REASON_OTHER, SUBREASON_UNKNOWN, 0, "microphone opened without asking");
+                break;
             case "stopped":
                 r.set(REASON_USER_REQUESTED, SUBREASON_FORCE_STOP, 0, "stop " + p.packageName);
                 break;
