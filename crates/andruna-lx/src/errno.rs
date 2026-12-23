@@ -126,7 +126,8 @@ impl Errno {
             wf::ERROR_FILENAME_EXCED_RANGE | wf::ERROR_BUFFER_OVERFLOW => ENAMETOOLONG,
             wf::ERROR_NEGATIVE_SEEK | wf::ERROR_INVALID_PARAMETER => EINVAL,
             wf::ERROR_NOT_SAME_DEVICE => EXDEV,
-            wf::ERROR_CANT_RESOLVE_FILENAME => ELOOP,
+            // Windows ends at a link that lx follows (crate::fs::links).
+            wf::ERROR_CANT_RESOLVE_FILENAME | wf::ERROR_CANT_ACCESS_FILE => ELOOP,
             wf::ERROR_NOACCESS | wf::ERROR_INVALID_USER_BUFFER => EFAULT,
             // A buffer in the armed guard of a stack (ADR 0232): the status
             // has no Win32 code and comes through as it is.

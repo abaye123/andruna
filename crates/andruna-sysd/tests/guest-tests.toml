@@ -58,6 +58,7 @@ services = [
     "input_services",
     "java_network",
     "keystore_app",
+    "links_app",
     "live_connectivity",
     "live_locales",
     "location_app",

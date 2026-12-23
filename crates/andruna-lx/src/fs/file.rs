@@ -192,7 +192,7 @@ impl FileOps for RegularFile {
     }
 
     fn stat(&self) -> SysResult<StatData> {
-        stat_of(&self.handle)
+        stat_of(&self.handle, &os::info(self.handle.raw())?)
     }
 
     /// `FIONREAD`: the bytes from the offset to the end of the file, as
@@ -395,7 +395,7 @@ impl FileOps for Directory {
     }
 
     fn stat(&self) -> SysResult<StatData> {
-        stat_of(&self.handle)
+        stat_of(&self.handle, &os::info(self.handle.raw())?)
     }
 
     fn dir_path(&self) -> Option<&[u8]> {
@@ -492,8 +492,14 @@ pub fn stat_from_info(info: &os::Info) -> StatData {
     }
 }
 
-fn stat_of(h: &OwnedHandle) -> SysResult<StatData> {
-    Ok(stat_from_info(&os::info(h.raw())?))
+/// [`stat_from_info`] for the open file `h`: a symbolic link's size is its
+/// target's length.
+pub(super) fn stat_of(h: &OwnedHandle, info: &os::Info) -> SysResult<StatData> {
+    let mut st = stat_from_info(info);
+    if is_symlink_tag(info.reparse_tag) {
+        st.size = super::links::target_of(h)?.len() as i64;
+    }
+    Ok(st)
 }
 
 #[cfg(test)]

@@ -381,13 +381,9 @@ fn sigprocmask(how: i32, set: Option<SigSet>, size: usize) -> SysResult<SigSet> 
 }
 
 fn chdir_to(abs: Vec<u8>) -> SysResult<i64> {
-    let st = crate::fs::fstatat(AT_FDCWD, &abs, 0)?;
-    if st.mode & crate::linux::stat::S_IFMT != crate::linux::stat::S_IFDIR {
-        return Err(Errno::ENOTDIR);
-    }
-    let norm = crate::fs::path::normalize(b"/", &abs)?.to_bytes();
+    let dir = crate::fs::directory(&abs)?;
     with(|b| {
-        b.cwd = norm;
+        b.cwd = dir;
         Ok(0)
     })
 }

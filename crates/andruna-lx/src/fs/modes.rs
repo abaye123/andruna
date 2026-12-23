@@ -21,6 +21,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use super::links::following;
 use super::*;
 use crate::linux::stat::{S_IFMT, S_IFREG, S_IFSOCK};
 use crate::sys::ea;
@@ -88,11 +89,15 @@ pub fn fchmodat(dirfd: i32, path: &[u8], mode: u32, flags: u32) -> SysResult<()>
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
         return fchmod(dirfd, mode);
     }
-    if proc_lookup(dirfd, path, flags & AT_SYMLINK_NOFOLLOW != 0)?.is_some() {
+    let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
+    following(dirfd, path, !nofollow, |d, p| chmod(d, p, mode, nofollow))
+}
+
+fn chmod(dirfd: i32, path: &[u8], mode: u32, nofollow: bool) -> SysResult<()> {
+    if proc_lookup(dirfd, path, nofollow)?.is_some() {
         return Err(Errno::EPERM);
     }
     let r = resolve_at(dirfd, path)?;
-    let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
     let (h, info) = open_handle(
         &r,
         FILE_READ_ATTRIBUTES.0 | FILE_WRITE_EA.0,
@@ -158,25 +163,28 @@ pub fn fchownat(dirfd: i32, path: &[u8], uid: u32, gid: u32, flags: u32) -> SysR
     if gid == u32::MAX || gid == st.gid || proc_lookup(dirfd, path, nofollow)?.is_some() {
         return Ok(());
     }
-    let (h, _) = open_handle(
-        &resolve_at(dirfd, path)?,
-        FILE_READ_ATTRIBUTES.0 | FILE_WRITE_EA.0,
-        OPEN_EXISTING,
-        FILE_FLAGS_AND_ATTRIBUTES(0),
-        nofollow,
-    )?;
-    ea::write_group(h.raw(), gid)
+    following(dirfd, path, !nofollow, |d, p| {
+        let (h, _) = open_handle(
+            &resolve_at(d, p)?,
+            FILE_READ_ATTRIBUTES.0 | FILE_WRITE_EA.0,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            nofollow,
+        )?;
+        ea::write_group(h.raw(), gid)
+    })
 }
 
 /// Marks the file at `path` (just created by `bind`) as a socket.
 pub(crate) fn mark_socket(path: &[u8]) -> SysResult<()> {
-    let r = resolve_at(AT_FDCWD, path)?;
-    let (h, _) = open_handle(
-        &r,
-        FILE_READ_ATTRIBUTES.0 | FILE_WRITE_EA.0,
-        OPEN_EXISTING,
-        FILE_FLAGS_AND_ATTRIBUTES(0),
-        true,
-    )?;
-    ea::write_mode(h.raw(), creation_mode(S_IFSOCK, 0o777))
+    following(AT_FDCWD, path, false, |d, p| {
+        let (h, _) = open_handle(
+            &resolve_at(d, p)?,
+            FILE_READ_ATTRIBUTES.0 | FILE_WRITE_EA.0,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            true,
+        )?;
+        ea::write_mode(h.raw(), creation_mode(S_IFSOCK, 0o777))
+    })
 }
