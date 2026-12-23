@@ -44,7 +44,7 @@ pub use events::{
 };
 pub use google::{GoogleAccountState, SignInOutcome, SignInState};
 pub use install::{InstallProgress, InstallStage};
-pub use links::{AppLink, LinkApp, LinkState};
+pub use links::{AppLink, LinkApp, LinkState, SiteLink, SiteState};
 pub use location::{
     LocationUses, MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation,
 };
@@ -139,6 +139,9 @@ mod kind {
     pub const GET_APP_LINKS: u16 = 0x0090;
     pub const SET_APP_LINKS: u16 = 0x0091;
     pub const OPEN_LINK: u16 = 0x0092;
+    pub const GET_SITE_LINKS: u16 = 0x0093;
+    pub const SET_SITE_LINKS: u16 = 0x0094;
+    pub const CHECK_SITE_LINKS: u16 = 0x0095;
 
     // 0x00A0..=0x00AF (responses 0x80A0..=0x80AF): what the user clicked
     // in the shell (ADR 0187).
@@ -189,6 +192,7 @@ mod kind {
     pub const GOOGLE_ACCOUNT: u16 = 0x8080;
     pub const APP_LINKS: u16 = 0x8090;
     pub const LINK_OPENED: u16 = 0x8092;
+    pub const SITE_LINKS: u16 = 0x8093;
     pub const PERMISSIONS: u16 = 0x80B0;
     pub const RUNNING_APPS: u16 = 0x80C0;
     pub const ERROR: u16 = 0x80FF;
@@ -514,6 +518,15 @@ pub enum Request {
     /// [`links::LINKS_OFF`]; answered with [`Response::AppLinks`]. Not from
     /// an app process.
     SetAppLinks { package: String, choice: u8 },
+    /// Which links of the web open the package (ADR 0249); answered with
+    /// [`Response::SiteLinks`].
+    GetSiteLinks { package: String },
+    /// Whether they may; answered with [`Response::SiteLinks`]. Not from an
+    /// app process.
+    SetSiteLinks { package: String, on: bool },
+    /// Reads the sites again; answered at once with
+    /// [`Response::SiteLinks`]. Not from an app process.
+    CheckSiteLinks { package: String },
     /// What the user allowed the package (ADR 0203); answered with
     /// [`Response::Permissions`].
     GetPermissions { package: String },
@@ -726,6 +739,14 @@ pub enum Response {
     AppLinks {
         choice: u8,
         links: Vec<AppLink>,
+    },
+    /// The answer to [`Request::GetSiteLinks`], [`Request::SetSiteLinks`]
+    /// and [`Request::CheckSiteLinks`]; `checking`: the sites are being
+    /// read.
+    SiteLinks {
+        on: bool,
+        checking: bool,
+        links: Vec<SiteLink>,
     },
     /// The answer to [`Request::GetPermissions`] and
     /// [`Request::SetPermission`].
@@ -1360,6 +1381,22 @@ impl Request {
                 w.u8(*choice);
                 w
             }
+            Self::GetSiteLinks { package } => {
+                let mut w = Writer::new(kind::GET_SITE_LINKS, id);
+                w.str(package);
+                w
+            }
+            Self::SetSiteLinks { package, on } => {
+                let mut w = Writer::new(kind::SET_SITE_LINKS, id);
+                w.str(package);
+                w.u8(u8::from(*on));
+                w
+            }
+            Self::CheckSiteLinks { package } => {
+                let mut w = Writer::new(kind::CHECK_SITE_LINKS, id);
+                w.str(package);
+                w
+            }
             Self::GetPermissions { package } => {
                 let mut w = Writer::new(kind::GET_PERMISSIONS, id);
                 w.str(package);
@@ -1518,6 +1555,12 @@ impl Request {
                 package: r.str()?,
                 choice: r.u8()?,
             },
+            kind::GET_SITE_LINKS => Self::GetSiteLinks { package: r.str()? },
+            kind::SET_SITE_LINKS => Self::SetSiteLinks {
+                package: r.str()?,
+                on: r.bool()?,
+            },
+            kind::CHECK_SITE_LINKS => Self::CheckSiteLinks { package: r.str()? },
             kind::GET_PERMISSIONS => Self::GetPermissions { package: r.str()? },
             kind::SET_PERMISSION => Self::SetPermission {
                 package: r.str()?,
@@ -1764,6 +1807,17 @@ impl Response {
                 links::write_links(&mut w, links);
                 w
             }
+            Self::SiteLinks {
+                on,
+                checking,
+                links,
+            } => {
+                let mut w = Writer::new(kind::SITE_LINKS, id);
+                w.u8(u8::from(*on));
+                w.u8(u8::from(*checking));
+                links::write_sites(&mut w, links);
+                w
+            }
             Self::Permissions { settings } => {
                 let mut w = Writer::new(kind::PERMISSIONS, id);
                 permissions::write(&mut w, settings);
@@ -1942,6 +1996,11 @@ impl Response {
             kind::APP_LINKS => Self::AppLinks {
                 choice: r.u8()?,
                 links: links::read_links(&mut r)?,
+            },
+            kind::SITE_LINKS => Self::SiteLinks {
+                on: r.bool()?,
+                checking: r.bool()?,
+                links: links::read_sites(&mut r)?,
             },
             kind::PERMISSIONS => Self::Permissions {
                 settings: permissions::read(&mut r)?,

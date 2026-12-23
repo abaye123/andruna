@@ -75,6 +75,34 @@ public enum LinkState : byte
 /// <summary>One URI scheme of an app's links.</summary>
 public sealed record AppLink(string Scheme, LinkState State);
 
+/// <summary>What a website said about the app (ADR 0249).</summary>
+public enum SiteState : byte
+{
+    /// <summary>It was not read yet.</summary>
+    Unchecked = 0,
+
+    /// <summary>It names the app: its links open the app.</summary>
+    Verified = 1,
+
+    /// <summary>It does not name the app.</summary>
+    Refused = 2,
+
+    /// <summary>It could not be read.</summary>
+    Unread = 3,
+}
+
+/// <summary>A host whose links an app wants; "*." in front: also those below it.</summary>
+public sealed record SiteLink(string Host, SiteState State);
+
+/// <summary>Body of the SiteLinks response (0x8093): the switch, whether the sites are being read, and what they said.</summary>
+public sealed record SiteLinksInfo(bool On, bool Checking, IReadOnlyList<SiteLink> Links)
+{
+    public bool Equals(SiteLinksInfo? other) =>
+        other is not null && On == other.On && Checking == other.Checking && Links.SequenceEqual(other.Links);
+
+    public override int GetHashCode() => Links.Count;
+}
+
 /// <summary>Body of the AppLinks response (0x8090): the user's choice and the app's schemes.</summary>
 public sealed record AppLinksInfo(LinkChoice Choice, IReadOnlyList<AppLink> Links)
 {

@@ -1715,6 +1715,30 @@
   <data name="AppStopFailedTitle" xml:space="preserve">
     <value>The app was not stopped</value>
   </data>
+  <data name="AppSectionSites" xml:space="preserve">
+    <value>Websites</value>
+  </data>
+  <data name="AppSitesOpen" xml:space="preserve">
+    <value>Links to its websites open this app</value>
+  </data>
+  <data name="AppSitesDescription" xml:space="preserve">
+    <value>Only in links that apps open, and only for websites that say this app is theirs. They are asked when the app is installed or updated. Links in the browser stay in the browser.</value>
+  </data>
+  <data name="AppSitesVerified" xml:space="preserve">
+    <value>Confirmed: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesRefused" xml:space="preserve">
+    <value>Do not name this app, open in the browser: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesUnread" xml:space="preserve">
+    <value>Could not be checked, open in the browser: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesChecking" xml:space="preserve">
+    <value>Checking the websites...</value>
+  </data>
+  <data name="AppSitesCheck" xml:space="preserve">
+    <value>Check again</value>
+  </data>
   <data name="AppSectionLinks" xml:space="preserve">
     <value>Links</value>
   </data>

@@ -109,3 +109,9 @@ scheme beside the `https` link work.
   hostile app could be chosen by mistake, as on Android.
 - `PackageDetails` in sysd's protocol has the schemes; messages 0x0090 to
   0x0092 are new.
+
+## Amendment of 2026-12-23
+
+A web link that an *app* opens goes to the app its site named
+([ADR 0249](0249-verified-site-links.md)). Links in a Windows browser stay
+there, as decided above.

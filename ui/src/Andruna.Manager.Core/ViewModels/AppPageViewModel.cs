@@ -44,6 +44,8 @@ public sealed class AppPageViewModel : ObservableObject
     private bool _changingDesktop;
     private AppLinksInfo? _links;
     private bool _changingLinks;
+    private SiteLinksInfo? _sites;
+    private bool _changingSites;
     private bool _runsInBackground;
     private bool _stopping;
     private IReadOnlyList<PermissionToggle> _toggles = [];
@@ -197,6 +199,7 @@ public sealed class AppPageViewModel : ObservableObject
             await LoadDesktopShortcutAsync();
             await LoadInstallerSourceAsync();
             await LoadLinksAsync();
+            await LoadSitesAsync();
             await LoadPermissionsAsync();
         }
         finally
@@ -773,6 +776,113 @@ public sealed class AppPageViewModel : ObservableObject
     private void RaiseLinks()
     {
         foreach (var name in new[] { nameof(ShowsLinks), nameof(OpensLinks), nameof(CanChangeLinks), nameof(LinksText), nameof(LinksTakenText) })
+        {
+            OnPropertyChanged(name);
+        }
+    }
+
+    /// <summary>The card about links to websites (ADR 0249): shown for an app that wants any.</summary>
+    public bool ShowsSites => _sites is { Links.Count: > 0 };
+
+    /// <summary>Whether links to the websites that confirmed the app may open it.</summary>
+    public bool OpensSites => _sites?.On == true;
+
+    public bool CanChangeSites => ShowsSites && !_changingSites && IsInstalled;
+
+    public bool CanCheckSites => CanChangeSites && !IsCheckingSites;
+
+    public bool IsCheckingSites => _sites?.Checking == true;
+
+    /// <summary>The websites that confirmed the app, or an empty string.</summary>
+    public string SitesVerifiedText => SitesText("AppSitesVerified", SiteState.Verified);
+
+    /// <summary>Those that do not name it.</summary>
+    public string SitesRefusedText => SitesText("AppSitesRefused", SiteState.Refused);
+
+    /// <summary>Those that were not read, while none is being read.</summary>
+    public string SitesUnreadText => IsCheckingSites
+        ? _strings.Get("AppSitesChecking")
+        : SitesText("AppSitesUnread", SiteState.Unread, SiteState.Unchecked);
+
+    private string SitesText(string key, params SiteState[] states) =>
+        _sites?.Links.Where(x => states.Contains(x.State)).Select(x => x.Host).ToList() is { Count: > 0 } hosts
+            ? _strings.Format(key, InstallViewModel.FormatSchemes(hosts))
+            : string.Empty;
+
+    /// <summary>Reads what the websites said from sysd; an older sysd has nothing.</summary>
+    public async Task LoadSitesAsync()
+    {
+        var r = await _service.Client.GetSiteLinksAsync(PackageName);
+        _sites = r.IsOk ? r.Value : null;
+        RaiseSites();
+    }
+
+    /// <summary>Lets links to confirmed websites open the app, or not.</summary>
+    public Task SetOpensSitesAsync(bool on)
+    {
+        if (OpensSites == on)
+        {
+            RaiseSites();
+            return Task.CompletedTask;
+        }
+
+        return ChangeSitesAsync(() => _service.Client.SetSiteLinksAsync(PackageName, on));
+    }
+
+    /// <summary>Has the websites read again and follows it to the end.</summary>
+    public async Task CheckSitesAsync()
+    {
+        await ChangeSitesAsync(() => _service.Client.CheckSiteLinksAsync(PackageName));
+        for (var i = 0; i < SitePolls && IsCheckingSites; i++)
+        {
+            await Task.Delay(SitePoll);
+            await LoadSitesAsync();
+        }
+    }
+
+    /// <summary>How often a running check is looked at, and how many times.</summary>
+    internal TimeSpan SitePoll { get; init; } = TimeSpan.FromSeconds(1);
+
+    private const int SitePolls = 300;
+
+    private async Task ChangeSitesAsync(Func<Task<SysdResult<SiteLinksInfo>>> change)
+    {
+        if (_sites is null || _changingSites)
+        {
+            RaiseSites();
+            return;
+        }
+
+        _changingSites = true;
+        RaiseSites();
+        try
+        {
+            var r = await change();
+            if (r.IsOk)
+            {
+                _sites = r.Value;
+            }
+            else
+            {
+                Notice = new UserMessage(
+                    _strings.Get("AppInstallerFailedTitle"),
+                    r.ErrorCode is { } code ? ServiceMessages.ForError(code, _strings) : ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message);
+            }
+        }
+        finally
+        {
+            _changingSites = false;
+            RaiseSites();
+        }
+    }
+
+    private void RaiseSites()
+    {
+        foreach (var name in new[]
+        {
+            nameof(ShowsSites), nameof(OpensSites), nameof(CanChangeSites), nameof(CanCheckSites), nameof(IsCheckingSites),
+            nameof(SitesVerifiedText), nameof(SitesRefusedText), nameof(SitesUnreadText),
+        })
         {
             OnPropertyChanged(name);
         }

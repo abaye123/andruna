@@ -26,8 +26,9 @@ import java.util.function.Consumer;
  * either: sysd asks with a dialog of the manager ({@code CHOOSE}) and keeps
  * what the user always wants.
  *
- * <p>Web links and settings pages are not for other apps ({@link
- * UriHandoff}): they go to the caller's own activity or to Windows.
+ * <p>Settings pages are not for other apps ({@link UriHandoff}): they go to
+ * the caller's own activity or to Windows. So do web links, except to an
+ * app the link's site named ({@link DomainRules}).
  * Windows' handler of a URI is offered beside several apps, and alone when
  * there is none; so is Windows' share sheet ({@link WindowsShare}) for what
  * an app shares, and in a chooser beside a single app too. A chooser that
@@ -184,6 +185,12 @@ final class Chooser {
             if (out.isEmpty() && own != null) {
                 out.add(new Target(intent, own, null, null));
             }
+            if (out.isEmpty() && uri != null && UriHandoff.web(uri)) {
+                ActivityInfo verified = verified(packages, uid, intent, type, defaultOnly);
+                if (verified != null) {
+                    out.add(new Target(intent, verified, null, null));
+                }
+            }
         }
         if (uri != null && (all || out.size() != 1)) {
             String handler = UriHandoff.handler(uri, packageName, uid);
@@ -195,6 +202,24 @@ final class Chooser {
             out.add(new Target(intent, null, null, null));
         }
         return out;
+    }
+
+    /**
+     * The activity of the app that the site of the web link {@code intent}
+     * named (ADR 0249), or null: the link is the browser's.
+     */
+    private static ActivityInfo verified(Packages packages, int uid, Intent intent, String type,
+            boolean defaultOnly) {
+        List<DomainRules.Match<ActivityInfo>> matches = new ArrayList<>();
+        for (ResolveInfo ri : packages.query(intent, type, 0, false, defaultOnly)) {
+            ActivityInfo a = ri.activityInfo;
+            if (a != null && a.exported && (a.permission == null
+                    || Permissions.check(a.permission, uid)
+                            == PackageManager.PERMISSION_GRANTED)) {
+                matches.add(new DomainRules.Match<>(a, a.packageName));
+            }
+        }
+        return DomainRules.choose(matches, intent.getData().getHost(), packages::links);
     }
 
     /** Whether {@code cn} is Windows' handler, its share sheet, the camera or the file dialog. */

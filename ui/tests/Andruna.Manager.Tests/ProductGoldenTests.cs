@@ -40,6 +40,9 @@ public class ProductGoldenTests
         { "request.get_desktop_shortcut", SysdRequest.GetDesktopShortcut("com.example.app") },
         { "request.set_desktop_shortcut", SysdRequest.SetDesktopShortcut("com.example.app", true) },
         { "request.get_app_links", SysdRequest.GetAppLinks("com.example.app") },
+        { "request.get_site_links", SysdRequest.GetSiteLinks("com.example.app") },
+        { "request.set_site_links", SysdRequest.SetSiteLinks("com.example.app", false) },
+        { "request.check_site_links", SysdRequest.CheckSiteLinks("com.example.app") },
         { "request.set_app_links", SysdRequest.SetAppLinks("com.example.app", LinkChoice.On) },
         { "request.list_running_apps", SysdRequest.ListRunningApps() },
         { "request.stop_app", SysdRequest.StopApp("com.example.app") },
@@ -68,6 +71,11 @@ public class ProductGoldenTests
         { "response.install_cancel_noted", new SysdResponse.InstallCancelNoted(true) },
         { "response.installer_source", new SysdResponse.InstallerSource(new InstallerSourceInfo(InstallerChoice.On, false, 4012, string.Concat(Enumerable.Repeat("ab", 32)))) },
         { "response.desktop_shortcut", new SysdResponse.DesktopShortcut(new DesktopShortcutInfo(true, false)) },
+        {
+            "response.site_links", new SysdResponse.SiteLinks(new SiteLinksInfo(true, true, [
+                new("example.com", SiteState.Verified), new("*.example.org", SiteState.Refused),
+                new("example.net", SiteState.Unread), new("new.example", SiteState.Unchecked)]))
+        },
         {
             "response.app_links", new SysdResponse.AppLinks(new AppLinksInfo(LinkChoice.On, [
                 new("com.example.app", LinkState.Registered), new("example", LinkState.Taken), new("fb123", LinkState.Off)]))

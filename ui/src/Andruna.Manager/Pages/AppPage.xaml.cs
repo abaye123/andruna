@@ -71,6 +71,18 @@ public sealed partial class AppPage : Page
         }
     }
 
+    private async void OnCheckSites(object sender, RoutedEventArgs e) => await Vm.CheckSitesAsync();
+
+    private async void OnSitesToggled(object sender, RoutedEventArgs e)
+    {
+        // Only the user's flip differs from the state it is bound to.
+        if (sender is ToggleSwitch t && t.IsOn != Vm.OpensSites)
+        {
+            await Vm.SetOpensSitesAsync(t.IsOn);
+            t.IsOn = Vm.OpensSites;
+        }
+    }
+
     private async void OnLinksToggled(object sender, RoutedEventArgs e)
     {
         // As above: the binding sets IsOn too.

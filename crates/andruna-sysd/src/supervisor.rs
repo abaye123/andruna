@@ -140,6 +140,7 @@ pub struct Supervisor {
     uri_handoff: Arc<crate::uri::UriHandoff>,
     /// The links Windows hands to apps (ADR 0199), set by sysd's start.
     app_links: std::sync::OnceLock<Arc<crate::links::AppLinks>>,
+    site_links: std::sync::OnceLock<Arc<crate::site_links::SiteLinks>>,
     /// The apps' folders in the user's folders (ADR 0236).
     user_folders: std::sync::OnceLock<crate::user_folders::UserFolders>,
     /// Apps' alarms while Andruna is stopped (ADR 0234).
@@ -397,6 +398,7 @@ impl Supervisor {
                     .with_events(layout_root.join("cache").join("events")),
             ),
             app_links: std::sync::OnceLock::new(),
+            site_links: std::sync::OnceLock::new(),
             user_folders: std::sync::OnceLock::new(),
             alarms: std::sync::OnceLock::new(),
             app_installs: std::sync::OnceLock::new(),
@@ -956,6 +958,10 @@ impl Supervisor {
             }
         })));
         *fw.server.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
+        // From here on a change reaches it; one before is in these lines.
+        for name in self.store.names() {
+            self.announce_links(&server, &name);
+        }
         // Network changes reach it from here on; one since its first lines
         // is in this one (the same networks again change nothing).
         let _ = self.network().with_current(|w, n| server.network_now(w, n));
@@ -1750,6 +1756,50 @@ impl Supervisor {
             .map_err(|e| DocError::Io(std::io::Error::other(e.to_string())))?
     }
 
+    pub fn site_links(&self) -> Option<Arc<crate::site_links::SiteLinks>> {
+        self.site_links.get().cloned()
+    }
+
+    /// Verifies which links of the web open the apps (ADR 0249), and keeps
+    /// the result at `path`.
+    pub fn set_up_site_links(
+        self: &Arc<Self>,
+        path: std::path::PathBuf,
+        store: Arc<andruna_pkg::store::Store>,
+        sites: Arc<dyn crate::site_links::Sites>,
+    ) -> Arc<crate::site_links::SiteLinks> {
+        let me = Arc::downgrade(self);
+        let links = crate::site_links::SiteLinks::new(
+            path,
+            Box::new(move || {
+                store
+                    .list()
+                    .iter()
+                    .map(crate::site_links::App::of)
+                    .collect()
+            }),
+            sites,
+            Box::new(move |package| {
+                if let Some(s) = me.upgrade()
+                    && let Some(server) = s.system_server()
+                {
+                    s.announce_links(&server, package);
+                }
+            }),
+        );
+        let _ = self.site_links.set(links.clone());
+        links
+    }
+
+    /// Tells `server` which links of the web open `package`.
+    fn announce_links(&self, server: &SystemServer, package: &str) {
+        if let Some(v) = self.site_links().and_then(|l| l.verified(package))
+            && let Err(e) = server.announce_links(package, &v)
+        {
+            warn!("links_not_announced", package = package, error = e);
+        }
+    }
+
     pub fn app_links(&self) -> Option<Arc<crate::links::AppLinks>> {
         self.app_links.get().cloned()
     }
@@ -1969,6 +2019,9 @@ impl Supervisor {
         if let Some(l) = self.app_links() {
             l.reconcile();
         }
+        if let Some(l) = self.site_links() {
+            l.sync();
+        }
         let Some(server) = self.system_server() else {
             return false;
         };
@@ -2006,6 +2059,7 @@ impl Supervisor {
         )?;
         server.announce_signers(&p.name, &self.store.signers(&p.name))?;
         server.announce_installer(&p.name, self.store.installer(&p.name).as_deref())?;
+        self.announce_links(server, &p.name);
         Ok(true)
     }
 

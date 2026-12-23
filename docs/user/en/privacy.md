@@ -93,6 +93,13 @@
     kept in memory for an hour, never written to disk. Nothing else of the
     passkey (its keys, the challenge, your choices) leaves your PC through
     Andruna.
+  - When you install or update an app that opens **links to its own
+    websites**, the Andruna service reads from each website the app names
+    (at most 200) the file that says whether the app is really theirs:
+    `https://<the website>/.well-known/assetlinks.json`, as Android does on
+    a phone. It does so again only when you choose **Check again** on the
+    app's page. The request carries nothing about you, your PC or the app;
+    the website sees your internet address.
 - **Saved passwords stay on this PC.** When you agree to save what you
   sign in with, Andruna keeps the app, the user name and the password in
   one file, encrypted by Windows with your Windows sign-in (DPAPI). They

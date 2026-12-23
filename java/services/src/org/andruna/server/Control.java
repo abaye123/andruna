@@ -474,6 +474,7 @@ public final class Control {
         Map<String, Integer> dropped = forget(packageName, removed);
         dropped.putAll(installer);
         if (removed) {
+            mSiteLinks.remove(packageName);
             synchronized (this) {
                 mPackages.remove(packageName);
             }
@@ -805,12 +806,44 @@ public final class Control {
         }
     }
 
+    /** What sysd found about the packages' web links (ADR 0249). */
+    private final Map<String, DomainRules.Links> mSiteLinks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The verified web links of a package, or null: none. */
+    DomainRules.Links links(String packageName) {
+        return mSiteLinks.get(packageName);
+    }
+
+    /**
+     * {@code package-links <package> <on|off> <installed, ms> <host,...|->}:
+     * whether its links may open the app, and the hosts whose sites
+     * confirmed it. Replaces what was said before.
+     */
+    private boolean applyLinks(String[] w) {
+        if (w.length != 5 || !(w[2].equals("on") || w[2].equals("off"))) {
+            return false;
+        }
+        long installed;
+        try {
+            installed = Long.parseLong(w[3]);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+        mSiteLinks.put(w[1], new DomainRules.Links(w[2].equals("on"), installed,
+                w[4].equals("-") ? List.of() : List.of(w[4].split(","))));
+        return true;
+    }
+
     /** Applies one control line; false for a line it does not accept. */
     public boolean apply(String line) {
         String[] w = line.trim().split(" ");
         if (w.length > 0 && (w[0].equals("installer-list") || w[0].equals("package-signers")
                 || w[0].equals("installer-source") || w[0].equals("package-installer"))) {
             return applyInstaller(w);
+        }
+        if (w.length > 0 && w[0].equals("package-links")) {
+            return applyLinks(w);
         }
         // Listeners run outside the lock (they call into the app).
         if (w.length > 0 && w[0].equals("task-display")) {

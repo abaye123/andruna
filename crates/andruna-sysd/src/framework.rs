@@ -23,6 +23,8 @@
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! installer-list <hex of installer-allowlist.json|->  Andruna's curated installer list (ADR 0174)
 //! package-signers <name> <sha256,...|->               a package's signing certificate digests
+//! package-links <name> <on|off> <installed, ms> <host,...|->
+//!                                                     the hosts whose sites confirmed the package (ADR 0249)
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
 //! window <package> <pid> <surface> <left> <top> <width> <height> <density>
@@ -1029,6 +1031,20 @@ pub fn package_signers_line(package: &str, signers: &[String]) -> String {
 /// app that installed it, `-` for an install by the user.
 pub fn package_installer_line(package: &str, installer: Option<&str>) -> String {
     format!("package-installer {package} {}\n", installer.unwrap_or("-"))
+}
+
+/// The `package-links` line: which links of the web open `package`.
+pub fn package_links_line(package: &str, links: &crate::site_links::Verified) -> String {
+    let hosts = if links.hosts.is_empty() {
+        "-".to_string()
+    } else {
+        links.hosts.join(",")
+    };
+    let on = if links.on { "on" } else { "off" };
+    format!(
+        "package-links {package} {on} {} {hosts}\n",
+        links.installed_ms
+    )
 }
 
 /// Why the system server may start a process without a window
@@ -2194,6 +2210,15 @@ impl SystemServer {
         self.send(&package_installer_line(package, installer))
     }
 
+    /// Tells the system server which links of the web open `package`.
+    pub fn announce_links(
+        &self,
+        package: &str,
+        links: &crate::site_links::Verified,
+    ) -> io::Result<()> {
+        self.send(&package_links_line(package, links))
+    }
+
     /// Tells the services to forget `package`: its data was cleared, or it
     /// was removed (`removed`).
     pub fn reset_package(&self, package: &str, removed: bool) -> io::Result<()> {
@@ -2901,6 +2926,21 @@ mod tests {
         assert_eq!(
             package_installer_line("a.b", None),
             "package-installer a.b -\n"
+        );
+        let mut links = crate::site_links::Verified {
+            on: true,
+            installed_ms: 5,
+            hosts: vec!["a.example".into(), "*.b.example".into()],
+        };
+        assert_eq!(
+            package_links_line("a.b", &links),
+            "package-links a.b on 5 a.example,*.b.example\n"
+        );
+        links.hosts.clear();
+        links.on = false;
+        assert_eq!(
+            package_links_line("a.b", &links),
+            "package-links a.b off 5 -\n"
         );
         assert_eq!(bluetooth_line(None), "bluetooth absent - -\n");
         let a = andruna_bluetooth::Adapter {

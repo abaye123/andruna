@@ -27,6 +27,7 @@ pub mod attr {
     pub const ROUND_ICON: u32 = 0x0101_052c;
     pub const VERSION_CODE_MAJOR: u32 = 0x0101_0576;
     pub const THEME: u32 = 0x0101_0000;
+    pub const AUTO_VERIFY: u32 = 0x0101_04ee;
     pub const PROTECTION_LEVEL: u32 = 0x0101_0009;
     pub const KNOWN_CERTS: u32 = 0x0101_062a;
     pub const VALUE: u32 = 0x0101_0024;
@@ -64,6 +65,15 @@ pub struct IntentFilter {
     /// `android:scheme` values that are string resources.
     #[serde(default)]
     pub scheme_refs: Vec<u32>,
+    /// The literal `android:host` values, and those that are string
+    /// resources.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub host_refs: Vec<u32>,
+    /// `android:autoVerify` ([`crate::links::verify_hosts`]).
+    #[serde(default)]
+    pub auto_verify: bool,
     /// MIME types, kept for later file association (D-17).
     pub mime_types: Vec<String>,
 }
@@ -269,7 +279,10 @@ fn sdk_attr(e: &Element, id: u32, name: &str) -> Option<u32> {
 }
 
 fn filter(f: &Element) -> IntentFilter {
-    let mut out = IntentFilter::default();
+    let mut out = IntentFilter {
+        auto_verify: bool_attr(f, attr::AUTO_VERIFY, "autoVerify").unwrap_or(false),
+        ..Default::default()
+    };
     for c in &f.children {
         let name = str_attr(c, attr::NAME, "name");
         match (c.name.as_str(), name) {
@@ -284,6 +297,11 @@ fn filter(f: &Element) -> IntentFilter {
                 {
                     Some(Value::String(s)) => out.schemes.push(s.to_string()),
                     Some(Value::Reference(r)) => out.scheme_refs.push(*r),
+                    _ => {}
+                }
+                match c.attrs.iter().find(|a| a.name == "host").map(|a| &a.value) {
+                    Some(Value::String(s)) => out.hosts.push(s.to_string()),
+                    Some(Value::Reference(r)) => out.host_refs.push(*r),
                     _ => {}
                 }
                 if let Some(m) = c

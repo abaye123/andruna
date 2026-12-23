@@ -1313,12 +1313,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   consent; a watch on the registry keys of taken schemes; for `https`
   nothing is known that does not see all of the user's browsing.
   (crates/andruna-sysd/src/links.rs)
-- **Handoff details** (ADR 0160, part A) - other apps' `https` filters
-  never win, as there is no domain verification (assetlinks.json); the
-  denylist is a fixed list. Proper: domain verification through sysd, and
-  a denylist kept with Windows' own list of
-  dangerous protocols. (java/services UriHandoff.java,
-  crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
+- **Handoff details** (ADR 0160, part A) - the denylist is a fixed list.
+  Proper: one kept with Windows' own list of dangerous protocols.
+  (crates/andruna-sysd/src/uri.rs)
+- **Verified site links: what is not read** (ADR 0249) - `include`
+  statements of an assetlinks.json (a site that uses only them does not
+  confirm its app), and `relation_extensions` (rules by path and query,
+  API 35): the filters of the manifest alone decide. The user cannot choose
+  an unverified host for an app. The file is fetched also from a host that
+  resolves to a private address; the app learns only whether it was
+  confirmed. Proper: follow `include` with a limit on the files, apply
+  UriRelativeFilterGroups in the system server, a list of the hosts with
+  their own switches on the app's page, and the check of the connected
+  address that downloads have. (crates/andruna-sysd/src/site_links.rs,
+  java/services DomainRules)
 
 - **Vsync of a process without a window** - an app process started for
   background work serves its Choreographer from a timer at the primary

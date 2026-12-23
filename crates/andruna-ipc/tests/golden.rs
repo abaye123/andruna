@@ -494,6 +494,28 @@ fn link_requests() -> Vec<(&'static str, u32, Request)> {
             },
         ),
         (
+            "request.get_site_links",
+            44,
+            Request::GetSiteLinks {
+                package: "com.example.app".into(),
+            },
+        ),
+        (
+            "request.set_site_links",
+            45,
+            Request::SetSiteLinks {
+                package: "com.example.app".into(),
+                on: false,
+            },
+        ),
+        (
+            "request.check_site_links",
+            46,
+            Request::CheckSiteLinks {
+                package: "com.example.app".into(),
+            },
+        ),
+        (
             "request.open_link",
             42,
             Request::OpenLink {
@@ -525,6 +547,26 @@ fn link_responses() -> Vec<(&'static str, u32, Response)> {
                     link("example", LinkState::Taken),
                     link("fb123", LinkState::Off),
                 ],
+            },
+        ),
+        (
+            "response.site_links",
+            44,
+            Response::SiteLinks {
+                on: true,
+                checking: true,
+                links: [
+                    ("example.com", andruna_ipc::SiteState::Verified),
+                    ("*.example.org", andruna_ipc::SiteState::Refused),
+                    ("example.net", andruna_ipc::SiteState::Unread),
+                    ("new.example", andruna_ipc::SiteState::Unchecked),
+                ]
+                .into_iter()
+                .map(|(host, state)| andruna_ipc::SiteLink {
+                    host: host.into(),
+                    state,
+                })
+                .collect(),
             },
         ),
         (

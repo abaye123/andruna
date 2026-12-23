@@ -25,6 +25,7 @@ andruna-compositor = { path = "../andruna-compositor" }
 andruna-pkg = { path = "../andruna-pkg" }
 # Reading the curated installer list (ADR 0174); already in the tree
 # through andruna-pkg.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The keystore service (ADR 0091).
 andruna-keystore = { path = "../andruna-keystore" }

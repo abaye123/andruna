@@ -53,6 +53,7 @@ public final class SystemServer {
         Map<String, Binder> s = new LinkedHashMap<>();
         PackageManagerService pm = new PackageManagerService(packages, control);
         s.put(PackageManagerService.NAME, pm);
+        s.put(DomainVerificationService.NAME, new DomainVerificationService(control, packages));
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
         AppOpsService ops = new AppOpsService(packages,
                 pkg -> LocationManagerService.servedByOther(packages.uid(pkg), pkg));

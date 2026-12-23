@@ -159,7 +159,7 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 | --- | --- | --- |
 | **Google services: gaps** | Through microG, on by default: push messages and fused location, and with a Google account Google sign-in and licence checks. Without an account microG still registers the PC with Google ([Privacy](privacy.md)). Google's own Play services and Play Store are not offered; Play Integrity, SafetyNet, Play Billing and Widevine do not work, so most banking and payment apps that rely on them refuse. | Later |
 | Camera: gaps | Video recording, autofocus control, flash and zoom are not there yet; pictures carry no orientation information. | Phase 6 |
-| Links: gaps | Links from Windows open an Android app only through the app's own link scheme (for example the return from a sign-in in the browser), after the browser asks. Web addresses (https) open in the browser, not in the app. | Later |
+| Links: gaps | Links from Windows open an Android app only through the app's own link scheme (for example the return from a sign-in in the browser), after the browser asks. Web addresses (https) in the browser stay in the browser; when an app opens one, the app its website names opens. | Later |
 | Downloads: gaps | A download that breaks off starts again from the beginning or fails; it is not resumed. There is no Downloads app. | Later |
 | Sharing: gaps | Windows programs cannot share to Android apps yet. | Later |
 | NFC: gaps | No NDEF tags, no card emulation, and a card does not open an app by itself. | Later |

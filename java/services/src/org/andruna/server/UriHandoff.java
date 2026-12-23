@@ -56,10 +56,9 @@ import java.util.Set;
  * startActivity will do. Android first ({@link Chooser}): the caller's own
  * activities, and for schemes other than {@code http} and {@code https} the
  * exported activities of other installed apps, win over Windows; when there
- * are several the user chooses, also Windows' handler. Web links of
- * other apps would need Android's domain verification, which Andruna does
- * not do yet; as on Android 12 and later for unverified links, they go to
- * the browser.
+ * are several the user chooses, also Windows' handler. A web link opens
+ * in another app only when the link's site named that app (ADR 0249); else
+ * it goes to the browser, as on Android 12 and later.
  */
 final class UriHandoff {
     private static final String TAG = "AndrunaUriHandoff";

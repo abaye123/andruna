@@ -104,7 +104,8 @@ Windows' registered handler for its URI's scheme.
 - An Andruna app can open any non-denied Windows handler the user has.
   The denylist is the boundary; handlers that misuse their arguments are
   the user's installed programs, as on Windows itself.
-- No domain verification: another app's `https` filter never wins.
+- No domain verification: another app's `https` filter never wins
+  (since ADR 0249 it does when the site names the app).
 
 ## Amendment of 2026-12-23: events for the calendar
 

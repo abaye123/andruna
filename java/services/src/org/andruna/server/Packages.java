@@ -241,6 +241,11 @@ public final class Packages {
         return found.isEmpty() ? null : found;
     }
 
+    /** What sysd found about {@code name}'s web links (ADR 0249), or null. */
+    DomainRules.Links links(String name) {
+        return mControl.links(name);
+    }
+
     /** The parsed package, or null when it is not known or not parsable. */
     public synchronized PackageParser.Package get(String name) {
         PackageParser.Package p = mParsed.get(name);

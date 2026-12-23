@@ -114,6 +114,8 @@ INTERFACES = [
     # Network service discovery (ADR 0212).
     "android.net.nsd.INsdManager",
     "android.net.nsd.INsdServiceConnector",
+    # Verified site links (ADR 0249).
+    "android.content.pm.verify.domain.IDomainVerificationManager",
     # Contactless cards on a PC/SC reader (ADR 0230).
     "android.nfc.INfcAdapter",
     "android.nfc.INfcTag",
@@ -250,6 +252,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.WhileInUseTest",
                ["org/andruna/server/WhileInUse.java",
                 "org/andruna/server/ProcessRanking.java"], None),
+              ("org.andruna.server.DomainRulesTest", ["org/andruna/server/DomainRules.java"],
+               None),
               ("org.andruna.server.BroadcastQueuesTest",
                ["org/andruna/server/BroadcastQueues.java"], None),
               ("org.andruna.server.ReceiverIndexTest",

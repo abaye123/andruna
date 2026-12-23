@@ -35,6 +35,7 @@ apps = [
     "local_network",
     "tasks",
     "while_in_use",
+    "site_links",
 ]
 # What apps ask of the system: services, devices, media, input, graphics.
 services = [

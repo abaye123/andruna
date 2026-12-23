@@ -334,6 +334,10 @@ pub fn uninstall_with(
             if let Some(l) = supervisor.app_links() {
                 l.forget(package);
             }
+            // And what the sites said about it (ADR 0249).
+            if let Some(l) = supervisor.site_links() {
+                l.forget(package);
+            }
             // Nothing opens with it by itself any more (ADR 0187).
             if let Err(e) = supervisor.defaults().forget(package) {
                 warn!(

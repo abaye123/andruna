@@ -1701,6 +1701,30 @@
   <data name="AppStopFailedTitle" xml:space="preserve">
     <value>האפליקציה לא נעצרה</value>
   </data>
+  <data name="AppSectionSites" xml:space="preserve">
+    <value>אתרים</value>
+  </data>
+  <data name="AppSitesOpen" xml:space="preserve">
+    <value>קישורים לאתרים של האפליקציה נפתחים בה</value>
+  </data>
+  <data name="AppSitesDescription" xml:space="preserve">
+    <value>רק בקישורים שאפליקציות פותחות, ורק לאתרים שמצהירים שהאפליקציה שלהם. האתרים נשאלים כשהאפליקציה מותקנת או מתעדכנת. קישורים בדפדפן נשארים בדפדפן.</value>
+  </data>
+  <data name="AppSitesVerified" xml:space="preserve">
+    <value>אושרו: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesRefused" xml:space="preserve">
+    <value>לא מצהירים על האפליקציה, נפתחים בדפדפן: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesUnread" xml:space="preserve">
+    <value>לא היה אפשר לבדוק, נפתחים בדפדפן: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesChecking" xml:space="preserve">
+    <value>האתרים נבדקים...</value>
+  </data>
+  <data name="AppSitesCheck" xml:space="preserve">
+    <value>בדיקה חוזרת</value>
+  </data>
   <data name="AppSectionLinks" xml:space="preserve">
     <value>קישורים</value>
   </data>
