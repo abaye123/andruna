@@ -151,6 +151,8 @@ fn spec(package: &str) -> w::Spec {
             back_tip: "Back".into(),
             location: "Location".into(),
             location_tip: "Location".into(),
+            report: "Report".into(),
+            report_tip: "Report".into(),
             rtl: false,
         },
         settings: w::Settings {

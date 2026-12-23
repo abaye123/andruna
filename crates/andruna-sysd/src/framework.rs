@@ -88,6 +88,8 @@
 //! @andruna failed <package> <reason...>               a launch could not be done
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
 //! @andruna drawn <package>                            a window of the package finished drawing
+//! @andruna secure <package> <0|1>                     whether a window of the package has FLAG_SECURE
+//!                                                     (ADR 0261): with its first window, then changes
 //! @andruna awake <none|system|display>              the strongest wake lock apps hold (ADR 0123)
 //! @andruna alarms <ms|-> <ms|->                       when the first alarms that start Andruna are due
 //!                                                     (ADR 0234)
@@ -477,6 +479,8 @@ pub enum Request {
     /// The title bar color of `package`'s resumed activity, 0xRRGGBB, or
     /// none (ADR 0166); the system server coalesces these.
     Caption { package: String, color: Option<u32> },
+    /// Whether a window of `package` has `FLAG_SECURE` (ADR 0261).
+    Secure { package: String, secure: bool },
     /// An activity was started in `package`, whose window is open: it comes
     /// forward (ADR 0187).
     Focus { package: String },
@@ -690,6 +694,14 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             };
             Reply::Window(Request::Caption { package, color })
         }
+        "secure" => Reply::Window(Request::Secure {
+            package: w.next()?.to_string(),
+            secure: match w.next()? {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            },
+        }),
         "surface-dim" => Reply::Window(Request::SurfaceDim {
             package: w.next()?.to_string(),
             surface: w.next()?.parse().ok()?,
@@ -2918,6 +2930,17 @@ mod tests {
             }))
         );
         assert_eq!(parse_reply("@andruna caption com.example.app red"), None);
+        for (flag, secure) in [("0", false), ("1", true)] {
+            assert_eq!(
+                parse_reply(&format!("@andruna secure com.example.app {flag}")),
+                Some(Reply::Window(Request::Secure {
+                    package: "com.example.app".into(),
+                    secure
+                }))
+            );
+        }
+        assert_eq!(parse_reply("@andruna secure com.example.app no"), None);
+        assert_eq!(parse_reply("@andruna secure com.example.app"), None);
         assert_eq!(
             parse_reply("@andruna drawn com.example.app"),
             Some(Reply::Drawn {

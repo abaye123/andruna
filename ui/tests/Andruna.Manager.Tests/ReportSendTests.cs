@@ -32,7 +32,9 @@ public class ReportSendTests
 
     private static ReportPayload Payload(SendKind kind = SendKind.Crash, string log = "line", bool includeLog = true, string description = "") =>
         ReportPayloadBuilder.Build(kind, kind == SendKind.Suggestion ? null : "com.example.notes", "0.1.0-alpha.2", "10.0.26100.0", "X64", "he-IL",
-            description, "java.lang.IllegalStateException: no cache", 1, "java.lang.IllegalStateException: no cache", log, includeLog, Pc);
+            description, "java.lang.IllegalStateException: no cache", 1, "java.lang.IllegalStateException: no cache", includeLog ? Log(log) : null, Pc);
+
+    private static LogPart[] Log(string text) => [new(string.Empty, text, ReportPayloadBuilder.MaxLog)];
 
     [Fact]
     public void Payload_IsRedacted_Everywhere()
@@ -40,8 +42,7 @@ public class ReportSendTests
         var p = ReportPayloadBuilder.Build(SendKind.Crash, "com.example.notes", "0.1.0", "10.0.26100.0", "X64", "en-US",
             @"It broke while dana was in C:\Users\dana\Documents, mail me at dana@example.com",
             @"crash in C:\Users\dana\AppData\x on DESKTOP-7Q2", 0xC0000005, string.Empty,
-            "ts=1 level=info addr=192.168.1.20 v6=fe80::1c2b:3a4d:5e6f:7081%12 mac=3c:a9:f4:12:34:56 ssid=\"Cohen Home\" user=dana\nts=2 loopback=127.0.0.1 version=10.0.26100.0 time=14:02:11",
-            includeLog: true, Pc);
+            Log("ts=1 level=info addr=192.168.1.20 v6=fe80::1c2b:3a4d:5e6f:7081%12 mac=3c:a9:f4:12:34:56 ssid=\"Cohen Home\" user=dana\nts=2 loopback=127.0.0.1 version=10.0.26100.0 time=14:02:11"), Pc);
 
         var all = p.ToJson();
         foreach (var secret in new[] { "dana", "DESKTOP-7Q2", "example.com", "192.168.1.20", "fe80::1c2b", "3c:a9:f4", "Cohen Home" })
@@ -78,7 +79,7 @@ public class ReportSendTests
         var log = string.Join("\n", Enumerable.Range(0, 5000).Select(i => $"ts={i} level=info event=tick n={i}"));
 
         ReportPayload Build(bool includeLog) => ReportPayloadBuilder.Build(SendKind.Crash, "com.example.notes", "0.1.0", "10.0.26100.0", "X64", "en-US",
-            string.Empty, "Exit code: 0xE0A00086\nfdsan", 0xE0A00086, "fdsan", log, includeLog, Pc, details: details);
+            string.Empty, "Exit code: 0xE0A00086\nfdsan", 0xE0A00086, "fdsan", includeLog ? Log(log) : null, Pc, details: details);
 
         var p = Build(true);
         Assert.StartsWith("Version: 2.5 (41)\nABI: arm64-v8a\nSplits: config.he\n", p.Log, StringComparison.Ordinal);
@@ -104,7 +105,7 @@ public class ReportSendTests
     {
         var details = "first\n" + string.Join("\n", Enumerable.Range(0, 9000).Select(i => $"frame {i}"));
         var p = ReportPayloadBuilder.Build(SendKind.Crash, "a.b", "0.1.0", "10", "X64", "en-US",
-            string.Empty, details, 1, "x", "the last line", includeLog: true, Pc, details: details);
+            string.Empty, details, 1, "x", Log("the last line"), Pc, details: details);
         Assert.StartsWith("first\n", p.Log, StringComparison.Ordinal);
         Assert.Contains("... cut", p.Log, StringComparison.Ordinal);
         Assert.EndsWith("the last line", p.Log, StringComparison.Ordinal);
@@ -263,7 +264,7 @@ public class ReportSendTests
     [Fact]
     public void LaunchRequest_CarriesTheCrashForSending()
     {
-        var r = new LaunchRequest("diagnostics", "com.example.notes") { CrashSummary = "Notes stopped", CrashExitCode = 0xC0000005, CrashReason = string.Empty };
+        var r = new LaunchRequest("report", "com.example.notes") { CrashSummary = "Notes stopped", CrashExitCode = 0xC0000005, CrashReason = string.Empty };
         Assert.True(r is { CrashSummary: "Notes stopped", CrashExitCode: 0xC0000005 });
     }
 }

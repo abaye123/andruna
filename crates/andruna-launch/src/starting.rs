@@ -119,6 +119,9 @@ pub fn show(root: &Path, package: &str, languages: &[String], lang: Lang) -> Opt
                 back_tip: text("chrome_back_tip"),
                 location: text("chrome_location"),
                 location_tip: text("chrome_location_tip"),
+                // Nothing to report yet: the app's window brings the button.
+                report: String::new(),
+                report_tip: String::new(),
                 rtl: lang.is_rtl(),
             },
             splash: Some(Splash::load(

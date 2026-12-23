@@ -163,6 +163,9 @@ public sealed partial class AppPage : Page
 
     private async void OnRemoveAllLocationClick(object sender, RoutedEventArgs e) => await Vm.SetLocationAsync(true, null);
 
+    private void OnReportClick(object sender, RoutedEventArgs e) =>
+        App.MainWindow?.Open(new LaunchRequest("report", Vm.PackageName));
+
     private void OnDiagnosticsClick(object sender, RoutedEventArgs e) =>
         App.MainWindow?.Open(new LaunchRequest("diagnostics", Vm.PackageName));
 

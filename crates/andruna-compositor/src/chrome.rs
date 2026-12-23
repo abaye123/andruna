@@ -4,7 +4,8 @@
 //! Pure functions; [`crate::compositor`] draws and hit-tests with them and
 //! [`crate::sys::uia`] reports the buttons to UI Automation.
 //!
-//! - The title bar has a back button at its left.
+//! - The title bar has a back button at its left, and "Report a problem"
+//!   (ADR 0261) beside Windows' caption buttons.
 //! - The bottom bar (on unless the user turned it off) is a slim strip below
 //!   the app's window, inside the Windows window, with a back button at its
 //!   leading edge (left, or right when the UI language is written right to
@@ -28,6 +29,9 @@ pub const BACK_WIDTH_DIP: i32 = 44;
 
 /// The width of the location indicator, in Windows effective pixels.
 pub const INDICATOR_WIDTH_DIP: i32 = 40;
+
+/// The width of the report button, in Windows effective pixels.
+pub const REPORT_WIDTH_DIP: i32 = 40;
 
 /// How long the indicator stays after the last sign of location use: a
 /// request for a position, or a registered listener's status check (the
@@ -53,6 +57,8 @@ pub enum Button {
     BarBack,
     /// The location indicator.
     Location,
+    /// The title bar's "Report a problem" (ADR 0261).
+    Report,
 }
 
 impl Button {
@@ -62,6 +68,7 @@ impl Button {
             Button::CaptionBack => "AndrunaCaptionBack",
             Button::BarBack => "AndrunaBottomBarBack",
             Button::Location => "AndrunaLocationIndicator",
+            Button::Report => "AndrunaReportProblem",
         }
     }
 
@@ -71,6 +78,7 @@ impl Button {
             Button::CaptionBack => 1,
             Button::BarBack => 2,
             Button::Location => 3,
+            Button::Report => 4,
         }
     }
 
@@ -91,6 +99,11 @@ pub struct ChromeText {
     pub location: String,
     /// The location indicator's tooltip.
     pub location_tip: String,
+    /// The report button's accessible name, and the window menu's item;
+    /// empty: the window has neither (a launcher's starting window).
+    pub report: String,
+    /// The report button's tooltip.
+    pub report_tip: String,
     /// The UI language is written right to left: the title bar and the
     /// bottom bar are mirrored.
     pub rtl: bool,
@@ -104,6 +117,8 @@ impl Default for ChromeText {
             location: "Location in use".into(),
             location_tip: "This app is using your location. Click to choose a location by hand."
                 .into(),
+            report: "Report a problem".into(),
+            report_tip: "Report a problem with this app".into(),
             rtl: false,
         }
     }
@@ -111,18 +126,18 @@ impl Default for ChromeText {
 
 impl ChromeText {
     pub fn name(&self, b: Button) -> &str {
-        if b.is_back() {
-            &self.back
-        } else {
-            &self.location
+        match b {
+            Button::CaptionBack | Button::BarBack => &self.back,
+            Button::Location => &self.location,
+            Button::Report => &self.report,
         }
     }
 
     pub fn tip(&self, b: Button) -> &str {
-        if b.is_back() {
-            &self.back_tip
-        } else {
-            &self.location_tip
+        match b {
+            Button::CaptionBack | Button::BarBack => &self.back_tip,
+            Button::Location => &self.location_tip,
+            Button::Report => &self.report_tip,
         }
     }
 }
@@ -148,6 +163,12 @@ impl ChromeLayout {
             .map(|(b, _)| *b)
     }
 
+    /// The same chrome without button `b`.
+    pub fn without(mut self, b: Button) -> Self {
+        self.buttons.retain(|(c, _)| *c != b);
+        self
+    }
+
     pub fn rect(&self, b: Button) -> Option<Rect> {
         self.buttons.iter().find(|(c, _)| *c == b).map(|(_, r)| *r)
     }
@@ -170,7 +191,8 @@ pub fn bar_height(bottom_bar: bool, dpi: u32) -> i32 {
 /// Lays out the chrome of a client area of `client` at `dpi`. `caption_px`
 /// is the title bar's height, `buttons` where Windows' caption buttons
 /// start and end (at the left with `rtl`), `location` whether the location
-/// indicator shows.
+/// indicator shows. The report button is always laid out where it fits; a
+/// window without one takes it out ([`ChromeLayout::without`]).
 pub fn layout(
     client: Size,
     dpi: u32,
@@ -229,6 +251,26 @@ pub fn layout(
                 ));
             }
         }
+    }
+    // Beside Windows' buttons, or beside the indicator when that is there;
+    // left out where it would reach the back button.
+    let report_w = dip_to_px(REPORT_WIDTH_DIP, dpi);
+    let taken = buttons
+        .iter()
+        .find(|(b, r)| *b == Button::Location && r.top == 0)
+        .map(|(_, r)| *r);
+    let (left, fits) = if rtl {
+        let left = taken.map_or(system.1.max(0), |r| r.right);
+        (left, left + report_w <= back_left)
+    } else {
+        let left = taken.map_or(system.0.min(client.width), |r| r.left) - report_w;
+        (left, left >= back_w)
+    };
+    if fits {
+        buttons.push((
+            Button::Report,
+            Rect::new(left, 0, left + report_w, caption.bottom),
+        ));
     }
     ChromeLayout {
         caption,
@@ -391,6 +433,46 @@ mod tests {
     }
 
     #[test]
+    fn the_report_button_is_beside_windows_buttons() {
+        let size = Size::new(600, 900);
+        let l = layout(size, 96, 32, (462, 600), true, false, true);
+        let r = Rect::new(422, 0, 462, 32);
+        assert_eq!(l.rect(Button::Report), Some(r));
+        assert_eq!(l.hit(430, 10), Some(Button::Report));
+        assert_eq!(l.hit(421, 10), None);
+        assert_eq!(l.without(Button::Report).hit(430, 10), None);
+        // Mirrored, and at another DPI.
+        let l = layout(size, 96, 32, (0, 138), true, true, false);
+        assert_eq!(l.rect(Button::Report), Some(Rect::new(138, 0, 178, 32)));
+        let l = layout(
+            Size::new(1200, 900),
+            192,
+            64,
+            (924, 1200),
+            true,
+            false,
+            false,
+        );
+        assert_eq!(l.rect(Button::Report), Some(Rect::new(844, 0, 924, 64)));
+        // The location indicator in the title bar keeps its place.
+        for (rtl, buttons, location, report) in
+            [(false, (462, 600), 422, 382), (true, (0, 138), 138, 178)]
+        {
+            let l = layout(size, 96, 32, buttons, false, rtl, true);
+            assert_eq!(l.rect(Button::Location).unwrap().left, location);
+            assert_eq!(l.rect(Button::Report).unwrap().left, report);
+        }
+        // Left out rather than over the back button.
+        for (width, shown) in [(222, true), (221, false), (100, false)] {
+            let s = Size::new(width, 900);
+            let l = layout(s, 96, 32, (width - 138, width), true, false, false);
+            assert_eq!(l.rect(Button::Report).is_some(), shown, "{width}");
+            let l = layout(s, 96, 32, (0, 138), true, true, false);
+            assert_eq!(l.rect(Button::Report).is_some(), shown, "{width} mirrored");
+        }
+    }
+
+    #[test]
     fn location_light_follows_use() {
         let t0 = Instant::now();
         let mut l = LocationLight::default();
@@ -513,6 +595,7 @@ mod tests {
         assert_eq!(t.name(Button::BarBack), "Back");
         assert_eq!(t.name(Button::Location), "Location in use");
         assert!(t.tip(Button::CaptionBack).contains("Alt+Left"));
+        assert_eq!(t.name(Button::Report), "Report a problem");
         assert_ne!(
             Button::BarBack.automation_id(),
             Button::CaptionBack.automation_id()

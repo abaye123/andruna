@@ -46,7 +46,7 @@
 //!    [`ToApp::PassForeground`], [`ToApp::ImeCommitted`], [`ToApp::Activity`],
 //!    [`ToApp::Joystick`]; the app reports [`FromApp::Placement`],
 //!    [`FromApp::CloseRequested`], [`FromApp::LocationIndicator`],
-//!    [`FromApp::JoystickAnchor`], IME events and keyboard layout changes.
+//!    [`FromApp::ReportProblem`], [`FromApp::JoystickAnchor`], IME events and keyboard layout changes.
 //! 5. Requests with an id that the app answers with the same id:
 //!    [`ToApp::Drive`] with [`FromApp::Driven`], [`ToApp::InputIdle`] with
 //!    [`FromApp::Idle`], [`ToApp::CaptureMinimized`] with
@@ -68,8 +68,9 @@ use std::io::{self, Read, Write};
 
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
-/// Version of the window channel protocol.
-pub const WINDOW_PROTOCOL_VERSION: u16 = 1;
+/// Version of the window channel protocol. 2: the report button's names in
+/// [`ChromeText`] (ADR 0261).
+pub const WINDOW_PROTOCOL_VERSION: u16 = 2;
 
 /// Largest icon (`.ico` file bytes) in [`Spec::icon`].
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
@@ -149,6 +150,7 @@ mod kind {
     pub const CHILD_INPUT_CREATED: u16 = 0x0290;
     pub const SURFACE_ADDED: u16 = 0x0291;
     pub const JOYSTICK_ANCHOR: u16 = 0x0292;
+    pub const REPORT_PROBLEM: u16 = 0x0293;
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +242,9 @@ pub struct ChromeText {
     pub back_tip: String,
     pub location: String,
     pub location_tip: String,
+    /// "Report a problem", in the title bar and the window menu (ADR 0261).
+    pub report: String,
+    pub report_tip: String,
     /// The UI language is written right to left.
     pub rtl: bool,
 }
@@ -568,6 +573,10 @@ pub enum FromApp {
     CloseRequested,
     /// The user clicked the location indicator.
     LocationIndicator,
+    /// The user chose "Report a problem" in the title bar or the window
+    /// menu (ADR 0261). It carries nothing: sysd knows the app, takes the
+    /// picture of its window itself and asks whether the user is there.
+    ReportProblem,
     /// The user chose the joystick's center in the window (ADR 0228):
     /// fractions (0 to 1) of the app window's width and height.
     JoystickAnchor {
@@ -1018,6 +1027,8 @@ impl ToApp {
                 w.str(&t.back_tip);
                 w.str(&t.location);
                 w.str(&t.location_tip);
+                w.str(&t.report);
+                w.str(&t.report_tip);
                 w.bool(t.rtl);
                 w.bool(s.settings.app_title_bar);
                 w.0
@@ -1205,6 +1216,8 @@ impl ToApp {
                     back_tip: r.str()?,
                     location: r.str()?,
                     location_tip: r.str()?,
+                    report: r.str()?,
+                    report_tip: r.str()?,
                     rtl: r.bool()?,
                 };
                 let settings = Settings {
@@ -1347,6 +1360,7 @@ impl FromApp {
             }
             Self::CloseRequested => W::new(kind::CLOSE_REQUESTED).0,
             Self::LocationIndicator => W::new(kind::LOCATION_INDICATOR).0,
+            Self::ReportProblem => W::new(kind::REPORT_PROBLEM).0,
             Self::JoystickAnchor { x, y } => {
                 let mut w = W::new(kind::JOYSTICK_ANCHOR);
                 w.f32(*x);
@@ -1507,6 +1521,7 @@ impl FromApp {
             }),
             kind::CLOSE_REQUESTED => Self::CloseRequested,
             kind::LOCATION_INDICATOR => Self::LocationIndicator,
+            kind::REPORT_PROBLEM => Self::ReportProblem,
             kind::JOYSTICK_ANCHOR => Self::JoystickAnchor {
                 x: r.f32()?,
                 y: r.f32()?,
@@ -1602,9 +1617,11 @@ impl FromApp {
                 Ok(())
             }
             Self::Placement(p) => check_placement(p),
-            Self::CloseRequested | Self::LocationIndicator | Self::Shown | Self::Destroyed => {
-                Ok(())
-            }
+            Self::CloseRequested
+            | Self::LocationIndicator
+            | Self::ReportProblem
+            | Self::Shown
+            | Self::Destroyed => Ok(()),
             Self::JoystickAnchor { x, y } => {
                 let unit = |v: f32| v.is_finite() && (0.0..=1.0).contains(&v);
                 if !unit(*x) {

@@ -219,17 +219,36 @@ public class Screenshots
                     Volatile.Write(ref statusFaultedFirst, false);
                 }
 
-                // Send report (ADR 0161): the review screen of a crash of Notes, against a
-                // report worker that is configured but never contacted (only the review is shown).
-                Run(["--diagnostics", "com.example.notes"], settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"send-review-{suffix}.png"), new Dictionary<string, string>
+                // The report page (ADR 0261), against a report worker that is configured but never
+                // contacted: empty, from an app's window with its picture, and the parts of it.
+                var capture = new string('c', 32);
+                var folder = Path.Combine(root, "diagnostics", "report-capture");
+                foreach (var (name, show, args, width, height) in new (string, string, string[], int, int)[]
+                         {
+                             ("report-empty", string.Empty, ["--page", "report"], 1080, 720),
+                             ("report-window", string.Empty, ["--report", "com.example.notes", "--capture", capture], 1080, 1200),
+                             ("report-preview", "preview", ["--report", "com.example.notes", "--capture", capture], 1080, 900),
+                             ("report-hide", "hide", ["--report", "com.example.notes", "--capture", capture], 1080, 900),
+                             ("report-protected", string.Empty, ["--report", "com.example.bank", "--capture", "protected"], 1080, 1000),
+                             ("report-sent", "sent-without-pictures", ["--report", "com.example.notes", "--capture", capture], 1080, 720),
+                             ("report-narrow", "end", ["--report", "com.example.notes", "--capture", capture], 640, 720),
+                         })
                 {
-                    ["ANDRUNA_REPORT_ENDPOINT"] = "https://reports.invalid/",
-                    ["ANDRUNA_REPORT_KEY"] = "screenshots",
-                    ["ANDRUNA_MANAGER_DEBUG_SEND_REVIEW"] = language == "hebrew"
-                        ? "פתחתי פתק חדש והאפליקציה נסגרה מיד."
-                        : "I opened a new note and the app closed at once.",
-                    ["ANDRUNA_MANAGER_DEBUG_SEND_CRASH"] = "C0000005|",
-                });
+                    Directory.CreateDirectory(folder);
+                    var file = Path.Combine(folder, capture + ".png");
+                    File.Copy(WriteIcon(Path.Combine(work, "window.png"), 0x2E7D32, 420), file, overwrite: true);
+                    Run(args, settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"{name}-{suffix}.png"), new Dictionary<string, string>
+                    {
+                        ["ANDRUNA_REPORT_ENDPOINT"] = "https://reports.invalid/",
+                        ["ANDRUNA_REPORT_KEY"] = "screenshots",
+                        ["ANDRUNA_MANAGER_DEBUG_WIDTH"] = $"{width}",
+                        ["ANDRUNA_MANAGER_DEBUG_HEIGHT"] = $"{height}",
+                        ["ANDRUNA_MANAGER_DEBUG_REPORT_SHOW"] = show,
+                        ["ANDRUNA_MANAGER_DEBUG_REPORT_TEXT"] = name == "report-empty" ? string.Empty : language == "hebrew"
+                            ? "פתחתי פתק חדש, כתבתי בו, והטקסט לא נשמר."
+                            : "I opened a new note and wrote in it, and the text was not saved.",
+                    });
+                }
 
                 // The narrowest window: page titles keep their line, the commands wrap below them.
                 foreach (var (name, args) in new (string, string[])[]
@@ -368,25 +387,24 @@ public class Screenshots
         Assert.True(File.Exists(png), png);
     }
 
-    /// <summary>A 96 x 96 rounded square in one color with a lighter circle: a stand-in app icon.</summary>
-    private static string WriteIcon(string path, uint rgb)
+    /// <summary>A rounded square in one color with a lighter circle: a stand-in app icon.</summary>
+    private static string WriteIcon(string path, uint rgb, int size = 96)
     {
         if (File.Exists(path))
         {
             return path;
         }
 
-        const int size = 96;
         var raw = new byte[size * ((size * 4) + 1)];
         for (var y = 0; y < size; y++)
         {
             var row = y * ((size * 4) + 1);
             for (var x = 0; x < size; x++)
             {
-                var dx = Math.Max(Math.Abs(x - 47.5) - 27.5, 0);
-                var dy = Math.Max(Math.Abs(y - 47.5) - 27.5, 0);
+                var dx = Math.Max(Math.Abs(x - ((size - 1) / 2.0)) - ((size / 2) - 20.5), 0);
+                var dy = Math.Max(Math.Abs(y - ((size - 1) / 2.0)) - ((size / 2) - 20.5), 0);
                 var corner = (dx * dx) + (dy * dy) > 400;
-                var circle = ((x - 48) * (x - 48)) + ((y - 48) * (y - 48)) < 22 * 22;
+                var circle = ((x - (size / 2)) * (x - (size / 2))) + ((y - (size / 2)) * (y - (size / 2))) < 22 * 22;
                 var (r, g, b) = ((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
                 if (circle)
                 {

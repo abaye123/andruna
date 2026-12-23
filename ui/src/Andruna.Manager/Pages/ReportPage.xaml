@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Andruna.Manager.Pages.ReportPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:l="using:Andruna.Manager.Localization"
+    xmlns:local="using:Andruna.Manager.Pages">
+
+    <ScrollViewer x:Name="Scroller">
+        <Grid>
+        <StackPanel Padding="36,20,36,36" MaxWidth="800" HorizontalAlignment="Stretch" Spacing="20">
+            <TextBlock Text="{l:Str Key=ReportTitle}" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="WrapWholeWords" />
+
+            <InfoBar x:Name="ResultBar" IsClosable="True" AutomationProperties.AutomationId="ReportResult" />
+
+            <StackPanel x:Name="Form" Spacing="20">
+                <!-- What it is about. A crash comes with its app; else both are the user's choice. -->
+                <InfoBar x:Name="CrashBar" IsClosable="False" Severity="Informational" Visibility="Collapsed" />
+                <StackPanel x:Name="Subject" Spacing="12">
+                    <RadioButtons x:Name="Kinds" MaxColumns="2" SelectedIndex="0" SelectionChanged="OnKindChanged"
+                                  AutomationProperties.Name="{l:Str Key=SendKindHeader}">
+                        <RadioButton Content="{l:Str Key=SendKindProblem}" />
+                        <RadioButton Content="{l:Str Key=SendKindSuggestion}" />
+                    </RadioButtons>
+                    <ComboBox x:Name="AppChoice" Header="{l:Str Key=SendAppHeader}" MinWidth="320" SelectionChanged="OnAppChanged"
+                              AutomationProperties.AutomationId="ReportApp" />
+                </StackPanel>
+
+                <StackPanel Spacing="6">
+                    <!-- AcceptsReturn before Text: without it a TextBox keeps only the first line. -->
+                    <TextBox x:Name="Description" Header="{l:Str Key=SendDescriptionHeader}" AcceptsReturn="True" TextWrapping="Wrap" Height="130"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto" TextReadingOrder="UseFlowDirection"
+                             TextChanged="OnDescriptionChanged" Paste="OnDescriptionPaste"
+                             AutomationProperties.AutomationId="SendDescription" />
+                    <TextBlock x:Name="DescriptionHint" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+
+                <StackPanel Spacing="8">
+                    <TextBlock Text="{l:Str Key=ReportPicturesHeader}" />
+                    <TextBlock x:Name="PicturesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Visibility="Collapsed"
+                               AutomationProperties.AutomationId="ReportPicturesNote" />
+                    <GridView x:Name="PictureList" SelectionMode="None" ItemsSource="{x:Bind Pictures}" Margin="-4,0,0,0"
+                              ScrollViewer.VerticalScrollMode="Disabled" AutomationProperties.Name="{l:Str Key=ReportPicturesHeader}">
+                        <GridView.ItemTemplate>
+                            <DataTemplate x:DataType="local:ReportPictureItem">
+                                <Border Style="{StaticResource CardStyle}" Padding="8" Width="196">
+                                    <StackPanel Spacing="8">
+                                        <Image Source="{x:Bind Shown, Mode=OneWay}" Height="150" Stretch="Uniform" FlowDirection="LeftToRight"
+                                               AutomationProperties.Name="{x:Bind}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center">
+                                            <Button Click="{x:Bind OnHide}" Content="{l:Str Key=ReportPictureHide}" />
+                                            <Button Click="{x:Bind OnRemove}" ToolTipService.ToolTip="{l:Str Key=ReportPictureRemove}"
+                                                    AutomationProperties.Name="{l:Str Key=ReportPictureRemove}">
+                                                <FontIcon Glyph="&#xE74D;" FontSize="16" />
+                                            </Button>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </GridView.ItemTemplate>
+                    </GridView>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="AddPicture" Click="OnAddPictureClick" Content="{l:Str Key=ReportPictureAdd}" AutomationProperties.AutomationId="ReportAddPicture" />
+                        <Button x:Name="PastePicture" Click="OnPastePictureClick" Content="{l:Str Key=ReportPicturePaste}" AutomationProperties.AutomationId="ReportPastePicture" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="Logs" Spacing="0">
+                    <CheckBox x:Name="AppLog" IsChecked="True" Click="OnLogsClick" AutomationProperties.AutomationId="ReportAppLog">
+                        <TextBlock Text="{l:Str Key=ReportAppLog}" TextWrapping="Wrap" />
+                    </CheckBox>
+                    <CheckBox x:Name="SystemLog" IsChecked="True" Click="OnLogsClick" AutomationProperties.AutomationId="ReportSystemLog">
+                        <TextBlock Text="{l:Str Key=ReportSystemLog}" TextWrapping="Wrap" />
+                    </CheckBox>
+                </StackPanel>
+
+                <Expander x:Name="PreviewExpander" Header="{l:Str Key=ReportPreviewHeader}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                          Expanding="OnPreviewExpanding" AutomationProperties.AutomationId="ReportPreviewExpander">
+                    <StackPanel Spacing="12">
+                        <TextBox x:Name="Preview" AcceptsReturn="True" IsReadOnly="True" TextWrapping="NoWrap" FontFamily="Consolas" FontSize="12" Height="280"
+                                 FlowDirection="LeftToRight" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                 AutomationProperties.Name="{l:Str Key=ReportPreviewHeader}" AutomationProperties.AutomationId="SendPreview" />
+                        <TextBlock Text="{l:Str Key=SendRedactionNote}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Expander>
+
+                <InfoBar x:Name="PublicBar" IsOpen="True" IsClosable="False" Severity="Warning" Title="{l:Str Key=SendPublicTitle}"
+                         AutomationProperties.AutomationId="ReportPublic" />
+
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="Send" Click="OnSendClick" Style="{StaticResource AccentButtonStyle}" Content="{l:Str Key=SendButton}" MinWidth="120"
+                            AutomationProperties.AutomationId="ReportSend" />
+                    <Button x:Name="Clear" Click="OnClearClick" Content="{l:Str Key=ReportClear}" AutomationProperties.AutomationId="ReportClear" />
+                </StackPanel>
+                <HyperlinkButton x:Name="SaveToFile" Click="OnSaveClick" Content="{l:Str Key=SendFallbackButton}" Padding="0" AutomationProperties.AutomationId="SaveReportToFile" />
+            </StackPanel>
+            <ProgressBar x:Name="Sending" IsIndeterminate="True" Visibility="Collapsed" AutomationProperties.Name="{l:Str Key=SendSendingTitle}" />
+        </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Page>

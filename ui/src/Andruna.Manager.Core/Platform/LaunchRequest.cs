@@ -4,10 +4,11 @@ namespace Andruna.Manager.Core.Platform;
 /// What the manager was started (or activated again) for, from its command
 /// line:
 /// <list type="bullet">
-/// <item><c>--page library|google|passwords|settings|updates|notices|diagnostics</c>: open that page (default: library).</item>
+/// <item><c>--page library|google|passwords|settings|updates|notices|diagnostics|report</c>: open that page (default: library).</item>
 /// <item><c>--app &lt;package&gt;</c>: the page of one installed app.</item>
 /// <item><c>--install &lt;file&gt;</c>, or a package file as the only argument (the file association): the install dialog.</item>
 /// <item><c>--diagnostics &lt;package&gt;</c>: the diagnostics page for one app (from the crash dialog).</item>
+/// <item><c>--report &lt;package&gt; [--capture &lt;id&gt;|protected|none]</c>: the report page for one app (sysd starts this when the user chooses "Report a problem" on an app's window, ADR 0261).</item>
 /// <item><c>--background</c>: no window; only the notification bridge (andruna-launch starts this).</item>
 /// <item><c>--choose-location &lt;package&gt; [--label &lt;label&gt;]</c>: only the manual location choice for one app (sysd starts this when the user clicks a window's location indicator, ADR 0145).</item>
 /// </list>
@@ -16,7 +17,7 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
 {
     /// <summary>
     /// From the crash dialog's "Send report" (ADR 0161): the crash to report;
-    /// the diagnostics page then opens the sending flow for <see cref="Package"/>.
+    /// the report page opens with it, for <see cref="Package"/>.
     /// </summary>
     public string? CrashSummary { get; init; }
 
@@ -31,6 +32,12 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
 
     /// <summary>What sysd knows about the crash beside its reason, for the report.</summary>
     public string? CrashDetails { get; init; }
+
+    /// <summary>The picture sysd took of the app's window for a report (<see cref="Diagnostics.ReportCapture"/>), or null when none was asked for.</summary>
+    public string? Capture { get; init; }
+
+    /// <summary>The report page starts with an idea instead of a problem.</summary>
+    public bool Suggestion { get; init; }
 
     /// <summary>The app whose location to choose by hand, from a window's location indicator.</summary>
     public string? ChooseLocation { get; init; }
@@ -75,6 +82,14 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
                     break;
                 case "--diagnostics" when next is not null:
                     request = request with { Page = "diagnostics", Package = next };
+                    i++;
+                    break;
+                case "--report" when next is not null:
+                    request = request with { Page = "report", Package = next };
+                    i++;
+                    break;
+                case "--capture" when next is not null:
+                    request = request with { Capture = next };
                     i++;
                     break;
                 case "--choose-location" when next is not null:

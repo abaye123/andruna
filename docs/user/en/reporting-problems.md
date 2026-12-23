@@ -9,24 +9,46 @@ some things are expected not to work in this version.
 
 You do not need a GitHub account.
 
-1. On the **Diagnostics** page choose **Report a problem** (or **Suggest
-   a feature**). In a crash dialog, **Send report** starts the same report
-   about the app that stopped.
-2. Choose whether it is a problem or a suggestion, and the app if it is
+An app does not have to crash: report anything that does not work as it
+should. All of these open the same page:
+
+- the bug icon in the title bar of the app's window, or **Report a
+  problem** in the window's menu (Alt+Space, or a right click on the title
+  bar). Andruna adds a picture of that window;
+- **Report a problem** on the app's page, or in the menu you get by right
+  clicking the app in the library;
+- **Report a problem** at the side of the Andruna app, also for Andruna
+  itself and for suggestions;
+- **Send report** in a crash dialog.
+
+On the page:
+
+1. Choose whether it is a problem or a suggestion, and the app if it is
    about one, and describe what happened. For a crash the description is
    optional; a problem or a suggestion needs at least 10 characters.
-3. Andruna shows exactly what will be sent, field by field: the versions
-   of Andruna and Windows, the processor, the app's language, the app,
-   your description, the crash when there is one, and the end of
-   Andruna's logs. Your user name, your PC's name, e-mail addresses, the
-   folders of your user profile, account IDs, IP and MAC addresses,
-   Wi-Fi network names, and passwords and sign-in codes it recognizes are
-   already replaced. You can untick **Include the log**.
-4. Choose **Send**. The report is published on GitHub as a **public**
+2. Look at the pictures. You can add up to 4, from a file or with
+   **Paste**, remove any of them, and black out a part of one: what you
+   cover is erased from the picture that is sent. **Everyone can see the
+   pictures**, and Andruna does not recognize personal details in them.
+   When an app does not allow pictures of its window, such as many banking
+   apps, Andruna takes none.
+3. Choose whether to include the app's log and the system's log. Both are
+   ticked at first.
+4. Open **See exactly what is sent** to read all of it: the versions of
+   Andruna and Windows, the processor, the app's language, the app, your
+   description, the crash when there is one, and the logs. Your user name,
+   your PC's name, e-mail addresses, the folders of your user profile,
+   account IDs, IP and MAC addresses, Wi-Fi network names, and passwords
+   and sign-in codes it recognizes are already replaced.
+5. Choose **Send**. The report is published on GitHub as a **public**
    issue, and Andruna shows you its number with a link. If the same crash
    was already reported, your report is added to that issue.
 
-On the same screen, **Save report to file** saves the problem report
+The pictures are kept by Andruna's report service and are deleted after
+180 days. If the report is sent but its pictures are not, Andruna says so
+and lets you save them.
+
+On the same page, **Save report to file** saves the problem report
 (below) and shows it in File Explorer, whether you send or not. If
 sending fails (no connection, too many reports from your network in the
 last hour, or your network's filter blocks the report service), Andruna
@@ -41,9 +63,11 @@ folder of Andruna's data (`%LOCALAPPDATA%\Andruna`). It contains:
   processor architecture, the state of the service, the recent app crashes
   and, for each app, the missing functions it called most;
 - the `logs` folder: Andruna's logs (`sysd.log`, `host.log` and their older
-  copies).
+  copies);
+- `description.txt` and the `pictures` folder: what you wrote and added on
+  the report page, if anything.
 
-Personal data is replaced in both, as above. It contains **no app data**:
+Personal data is replaced in the texts, as above, but not in pictures. It contains **no app data**:
 no files, settings or sign-ins of your apps. The logs do contain the names
 of your installed apps and the text apps write to their log, which can
 include anything an app chose to print. Open the `.zip` and look before
@@ -72,14 +96,14 @@ do not need to download or install anything for this.
 
 <!-- Sources: sending from the app: ADR 0161,
 ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs,
-ui/src/Andruna.Manager/Pages/DiagnosticsPage.Send.cs, services/report-worker
+ui/src/Andruna.Manager/Pages/ReportPage.xaml.cs, ADR 0261, services/report-worker
 (deduplication, rate limits, labels);
 ui/README.md "Diagnostics" and "Crash dialog";
 ui/src/Andruna.Manager.Core/Diagnostics/IssueReport.cs (Redactor: profile
 paths, e-mail addresses, SIDs, user and machine names, secrets);
 ui/src/Andruna.Manager.Core/ViewModels/DiagnosticsViewModel.cs
 SaveReportAsync (logs redacted line by line);
-ui/src/Andruna.Manager/Pages/DiagnosticsPage.xaml.cs SaveReportFileAsync
+ui/src/Andruna.Manager/Pages/ReportPage.xaml.cs SaveReportFileAsync
 (report saved under %LOCALAPPDATA%\Andruna\diagnostics\reports and shown
 in Explorer). Issue forms:
 .github/ISSUE_TEMPLATE. Symbol archive: installer/README.md "Symbol

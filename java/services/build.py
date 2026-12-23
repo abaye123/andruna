@@ -247,6 +247,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                None),
               ("org.andruna.server.CaptionColorsTest", ["org/andruna/server/CaptionColors.java"],
                None),
+              ("org.andruna.server.SecureWindowsTest", ["org/andruna/server/SecureWindows.java"],
+               None),
               ("org.andruna.server.BroadcastRulesTest", ["org/andruna/server/BroadcastRules.java"],
                None),
               ("org.andruna.server.ProcessRankingTest",

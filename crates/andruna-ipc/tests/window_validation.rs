@@ -1,7 +1,7 @@
 //! Validation of the window channel's app messages (ADR 0172) and a
 //! mutation fuzz test of both decoders.
 //!
-//! The fuzz test takes the golden payloads (`tests/golden/window-v1.txt`)
+//! The fuzz test takes the golden payloads (`tests/golden/window-v2.txt`)
 //! as seeds and decodes many mutated copies of them (bit flips, byte
 //! changes, truncation, insertion, length fields set to extremes). It
 //! checks that the decoders never panic, and that whatever an untrusted
@@ -473,7 +473,7 @@ fn malformed_bytes_are_refused() {
     assert!(FromApp::decode_untrusted(&good).is_ok());
     // Another version.
     let mut b = good.clone();
-    b[0] = 2;
+    b[0] += 1;
     assert!(FromApp::decode_untrusted(&b).is_err());
     // A non-zero id in the header.
     let mut b = good.clone();
@@ -586,7 +586,7 @@ impl Rng {
 }
 
 fn seeds() -> Vec<Vec<u8>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window-v1.txt");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window-v2.txt");
     let text = std::fs::read_to_string(path).unwrap();
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())

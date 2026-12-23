@@ -44,6 +44,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use andruna_compositor::chrome::ChromeText;
 use andruna_compositor::compositor::{Splash, StartingWindow, WindowId, WindowSpec};
 use andruna_compositor::sys::{shell, win};
 
@@ -104,7 +105,11 @@ impl WindowManager {
             let window = c.create_window(WindowSpec {
                 title: spec.title.clone(),
                 bottom_bar: true,
-                chrome_text: Self::chrome_text(label),
+                // The app's window brings the report button.
+                chrome_text: ChromeText {
+                    report: String::new(),
+                    ..Self::chrome_text(label)
+                },
                 splash: Some(splash),
                 client_size: spec.client_size,
                 size_preset: opening.preset,

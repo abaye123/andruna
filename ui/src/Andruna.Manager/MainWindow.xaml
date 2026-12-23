@@ -73,6 +73,11 @@
                         <FontIcon Glyph="&#xE734;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem x:Name="ReportItem" Tag="report" Content="{l:Str Key=ReportProblemButton}" AutomationProperties.AutomationId="NavReport">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xEBE8;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem x:Name="DiagnosticsItem" Tag="diagnostics" Content="{l:Str Key=NavDiagnostics}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE9D9;" />

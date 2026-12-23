@@ -210,6 +210,25 @@ fn chrome_buttons_are_named_and_invoked() {
     assert!(uia::invoke(h, Button::BarBack.automation_id()));
     assert!(back_keys(&rx, w), "no KEYCODE_BACK from the bottom bar");
 
+    // "Report a problem", left of Windows' buttons, and in the window menu.
+    let report = uia::find(h, Button::Report.automation_id()).expect("the report button");
+    assert_eq!(report.name, "Report a problem");
+    assert_eq!(report.help, "Report a problem with this app");
+    assert_eq!(report.rect.top, origin.top);
+    let system = win::caption_button_bounds(h).expect("Windows' buttons");
+    assert_eq!(report.rect.right, origin.left + system.left);
+    let reported = || {
+        wait_for(&rx, Duration::from_secs(5), |e| {
+            matches!(e, Event::ReportProblem { window } if *window == w).then_some(())
+        })
+        .is_some()
+    };
+    assert!(uia::invoke(h, Button::Report.automation_id()));
+    assert!(reported(), "the button did not ask for a report");
+    let id = win::menu_item(h, "Report a problem").expect("the window menu's item");
+    win::post_syscommand(h, id);
+    assert!(reported(), "the menu did not ask for a report");
+
     // No location indicator until the app uses the location.
     assert!(uia::find(h, Button::Location.automation_id()).is_none());
     c.location_used(w, LocationUse::Status).unwrap();

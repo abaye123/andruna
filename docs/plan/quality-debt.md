@@ -2258,3 +2258,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **A process that does not read** - a test for a process that stops reading
   sysd's channel (it must not hold up other apps) needs a process of its own.
   (crates/andruna-sysd/src/apps/mod.rs `post`)
+
+- **A report's picture does not know secure surfaces** - `FLAG_SECURE` of a
+  window stops the picture of a report (ADR 0261), `SurfaceView.setSecure`
+  on a surface inside an unprotected window does not. Proper: carry the
+  surface's secure flag to sysd as well. (java/services SecureWindows.java,
+  crates/andruna-sysd/src/wm/report.rs)
+- **Blacking out needs a pointer** - the tool that hides a part of a report's
+  picture is drawn with the mouse, a pen or touch; with the keyboard a picture
+  can only be removed. Proper: a rectangle moved and sized with the arrow
+  keys. (ui/src/Andruna.Manager/Pages/PictureEditor.cs)
