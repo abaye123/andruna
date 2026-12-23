@@ -62,9 +62,14 @@ public final class Pickers {
             "com.android.providers.media.module", "com.google.android.providers.media.module",
             "com.google.android.photopicker");
 
+    /** What {@link #info} reports; as sysd's {@code chooser::FILES}, it names the target. */
+    static ComponentName component() {
+        return new ComponentName(Packages.FRAMEWORK, ACTIVITY);
+    }
+
     /** Whether {@code cn} is what {@link #info} reported. */
     private static boolean ours(ComponentName cn) {
-        return Packages.FRAMEWORK.equals(cn.getPackageName()) && ACTIVITY.equals(cn.getClassName());
+        return component().equals(cn);
     }
 
     /** What the package manager reports for a picker's intent. */
@@ -248,7 +253,6 @@ public final class Pickers {
      */
     int start(String callingPackage, Intent intent, String resolvedType, IBinder resultTo,
             String resultWho, int requestCode) {
-        int action = action(intent);
         BrokerCodec.Caller caller = Broker.caller(mControl, callingPackage);
         ActivityTaskManagerService.ActivityRecord r = resultTo != null ? mAtm.record(resultTo)
                 : null;
@@ -258,6 +262,13 @@ public final class Pickers {
             Slog.w(TAG, "picker without a calling activity of uid " + Binder.getCallingUid());
             return ActivityManager.START_CLASS_NOT_FOUND;
         }
+        return start(caller, intent, resolvedType, r, resultWho, requestCode);
+    }
+
+    /** {@link #start} for the activity {@code r} of {@code caller}. */
+    int start(BrokerCodec.Caller caller, Intent intent, String resolvedType,
+            ActivityTaskManagerService.ActivityRecord r, String resultWho, int requestCode) {
+        int action = action(intent);
         BrokerCodec.Message call;
         int max;
         try {

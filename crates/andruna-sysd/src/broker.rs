@@ -101,6 +101,8 @@ pub struct Broker {
     contacts_changes: Option<ContactsWatch>,
     /// What apps share with Windows (ADR 0229).
     share: Option<Arc<crate::share::Share>>,
+    /// Pictures taken for apps (ADR 0240).
+    pictures: Option<Arc<crate::pictures::Pictures>>,
     /// The channel served now: the last one opened.
     current: Mutex<Option<Arc<SeqPacket>>>,
 }
@@ -217,6 +219,7 @@ impl Broker {
             contacts: None,
             contacts_changes: None,
             share: None,
+            pictures: None,
             current: Mutex::new(None),
         }
     }
@@ -287,6 +290,12 @@ impl Broker {
     /// Serves the URI handoff to Windows' handlers too (ADR 0160).
     pub fn with_uri_handoff(mut self, uri: Arc<crate::uri::UriHandoff>) -> Self {
         self.uri = Some(uri);
+        self
+    }
+
+    /// Serves the camera window too (ADR 0240).
+    pub fn with_pictures(mut self, p: Arc<crate::pictures::Pictures>) -> Self {
+        self.pictures = Some(p);
         self
     }
 
@@ -374,7 +383,8 @@ impl Broker {
             | Call::DownloadDelete { caller, .. } => caller,
             Call::ShareWrite { caller, .. }
             | Call::Share { caller, .. }
-            | Call::ShareAbandon { caller, .. } => caller,
+            | Call::ShareAbandon { caller, .. }
+            | Call::TakePicture { caller } => caller,
         }
     }
 
@@ -723,6 +733,14 @@ impl Broker {
             Call::ShareAbandon { caller, share } => match &self.share {
                 Some(s) => s.abandon(&caller, share),
                 None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
+            },
+            Call::TakePicture { caller } => match &self.pictures {
+                Some(p) => match p.take(&caller.package) {
+                    Ok(Some(picture)) => handle(Ok(picture)),
+                    Ok(None) => Reply::Done,
+                    Err(e) => Reply::error(e.code(), e.to_string()),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no camera window in this sysd"),
             },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),

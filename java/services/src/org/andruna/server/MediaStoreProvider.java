@@ -1068,8 +1068,13 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
             ICancellationSignal signal) throws FileNotFoundException {
         String m = mode == null || mode.isEmpty() ? "r" : mode;
         int flags = UriGrants.modeFlags(m);
-        Row r = row(uri, flags);
-        ParcelFileDescriptor pfd = open(mGrants.via(caller(as), uri, flags), r.path(), m);
+        return open(mGrants.via(caller(as), uri, flags), row(uri, flags), m);
+    }
+
+    /** Opens the file of {@code r} in mode {@code m}; one opened to be written has changed. */
+    private ParcelFileDescriptor open(BrokerCodec.Caller c, Row r, String m)
+            throws FileNotFoundException {
+        ParcelFileDescriptor pfd = open(c, r.path(), m);
         if (!m.equals("r")) {
             synchronized (mRows) {
                 r.dirty = true;
@@ -1080,14 +1085,14 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     }
 
     @Override
-    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri)
+    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri, String mode)
             throws FileNotFoundException {
         Target t = parse(uri);
         if (t == null || t.id < 0) {
             throw new FileNotFoundException("no media item " + uri);
         }
-        BrokerCodec.Caller c = mGrants.via(caller, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        return open(c, row(uri, t, c.uid).path(), "r");
+        BrokerCodec.Caller c = mGrants.via(caller, uri, UriGrants.modeFlags(mode));
+        return open(c, row(uri, t, c.uid), mode);
     }
 
     @Override

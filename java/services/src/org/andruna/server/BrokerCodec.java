@@ -209,6 +209,11 @@ public final class BrokerCodec {
     /** Deletes the files of share {@link Message#request}: DONE. */
     public static final int SHARE_ABANDON = 0x033D;
     /**
+     * Has the user take a picture for the caller (ADR 0240): HANDLE of a
+     * JPEG, open for reading, or DONE when none was taken.
+     */
+    public static final int TAKE_PICTURE = 0x033E;
+    /**
      * How a share ended: {@link Message#flag} shared (false: closed),
      * {@link Message#name} the target's name or "".
      */
@@ -623,6 +628,7 @@ public final class BrokerCodec {
             case INSTALL_WRITE -> w.caller(m.caller).u32(m.request).str(m.name);
             case INSTALL_COMMIT -> w.caller(m.caller).u32(m.request).bool(m.flag);
             case INSTALL_ABANDON, SHARE_ABANDON -> w.caller(m.caller).u32(m.request);
+            case TAKE_PICTURE -> w.caller(m.caller);
             case SHARE_WRITE -> w.caller(m.caller).u32(m.request).str(m.name).str(m.mimeType);
             case SHARE -> w.caller(m.caller).u32(m.request).str(m.title).str(m.message);
             case SHARE_RESULT -> w.bool(m.flag).str(m.name);
@@ -968,6 +974,7 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.request = r.u32();
             }
+            case TAKE_PICTURE -> m.caller = r.caller();
             case UNINSTALL -> {
                 m.caller = r.caller();
                 m.name = r.str();

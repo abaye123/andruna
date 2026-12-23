@@ -745,12 +745,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the system server starts, so turning the setting on gives a PC without
   a camera `android.hardware.camera` only after Andruna restarts (the
   camera list follows the setting at each app start). Proper: the system
-  server re-reads the features when the setting changes. Apps that start
-  `ACTION_IMAGE_CAPTURE` still get no camera app (none is installed).
-  Proper: a capture activity that offers the same choice.
+  server re-reads the features when the setting changes.
   (`crates/andruna-media/src/camera_remote.rs`,
   `crates/andruna-sysd/src/camera_source.rs`,
   `crates/andruna-sysd/src/features.rs`)
+- **The camera window takes pictures only** - `ACTION_VIDEO_CAPTURE`
+  resolves to nothing, and a picture for a `file://` address (apps for
+  Android 6 and older) is refused before the window opens. The hint for the
+  front camera that some apps add is not read. Proper: record in the same
+  window, and write the file with the app's own access.
+  (`java/services/src/org/andruna/server/PictureCapture.java`,
+  `ui/src/Andruna.Manager/Notifications/TakePictureWindow.cs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
   classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing

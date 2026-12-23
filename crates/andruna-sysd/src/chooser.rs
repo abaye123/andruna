@@ -27,6 +27,23 @@ pub const MAX_TARGETS: usize = 200;
 
 const DIR: &str = "open-by-default";
 
+/// The activity the system server offers for the camera window (ADR 0240;
+/// java/services `PictureCapture.ACTIVITY`).
+pub const CAMERA: &str = "com.android.camera.CameraActivity";
+/// The one for Windows' file dialog (`Pickers.ACTIVITY`).
+pub const FILES: &str = "com.android.documentsui.picker.PickActivity";
+
+/// The name (`l10n`) of a target that is no app's; `None` for one that has
+/// its own (Windows' handler of a URI).
+fn own_name(activity: &str) -> Option<&'static str> {
+    match activity {
+        crate::share::ACTIVITY => Some("share_with_windows"),
+        CAMERA => Some("chooser_camera"),
+        FILES => Some("chooser_files"),
+        _ => None,
+    }
+}
+
 /// The kept answers.
 pub struct Defaults {
     dir: PathBuf,
@@ -185,18 +202,20 @@ pub fn choose(
 
 /// Fills in what the dialog shows of each app, in the manager's locale:
 /// `app` gives a package's label and icon, `activity` an activity's own
-/// label (asked only where an app is offered more than once), and
-/// `windows_share` is what Windows' share sheet is called.
+/// label (asked only where an app is offered more than once), and `text`
+/// is a text of `l10n`, for what is no app.
 pub fn describe(
     dialog: &mut ChooserDialog,
-    windows_share: &str,
+    text: impl Fn(&str) -> String,
     app: impl Fn(&str) -> (String, String),
     activity: impl Fn(&str, &str) -> Option<String>,
 ) {
     let packages: Vec<String> = dialog.targets.iter().map(|t| t.package.clone()).collect();
     for t in &mut dialog.targets {
-        if t.package.is_empty() && t.activity == crate::share::ACTIVITY {
-            t.label = windows_share.to_string();
+        if t.package.is_empty()
+            && let Some(name) = own_name(&t.activity)
+        {
+            t.label = text(name);
         }
     }
     for t in dialog.targets.iter_mut().filter(|t| !t.package.is_empty()) {
@@ -285,12 +304,14 @@ mod tests {
                 t("com.example.mail", "Compose", ""),
                 t("", "WindowsHandler", "Outlook"),
                 t("", crate::share::ACTIVITY, ""),
+                t("", CAMERA, ""),
+                t("", FILES, ""),
             ],
             offer_always: false,
         };
         describe(
             &mut d,
-            "Share with Windows",
+            |name| format!("text {name}"),
             |p| (format!("label of {p}"), format!("{p}.png")),
             |_, a| Some(a.to_string()),
         );
@@ -314,7 +335,9 @@ mod tests {
                 ),
                 ("label of com.example.mail", "", "com.example.mail.png"),
                 ("Outlook", "", ""),
-                ("Share with Windows", "", ""),
+                ("text share_with_windows", "", ""),
+                ("text chooser_camera", "", ""),
+                ("text chooser_files", "", ""),
             ]
         );
     }

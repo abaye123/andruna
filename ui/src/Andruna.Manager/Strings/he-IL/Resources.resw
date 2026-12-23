@@ -378,6 +378,39 @@
   <data name="CameraSourceCancel" xml:space="preserve">
     <value>ביטול</value>
   </data>
+  <data name="TakePictureWindowTitle" xml:space="preserve">
+    <value>צילום תמונה</value>
+  </data>
+  <data name="TakePictureHeading" xml:space="preserve">
+    <value>תמונה עבור &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="TakePictureStarting" xml:space="preserve">
+    <value>המצלמה נפתחת...</value>
+  </data>
+  <data name="TakePictureNoCamera" xml:space="preserve">
+    <value>לא נמצאה מצלמה במחשב.</value>
+  </data>
+  <data name="TakePictureNotAllowed" xml:space="preserve">
+    <value>&#x200F;&#x2068;Windows&#x2069; לא מאפשר ל-&#x2068;Andruna&#x2069; להשתמש במצלמה. בהגדרות של &#x2068;Windows&#x2069; צריך להפעיל גישה למצלמה עבור אפליקציות שולחן עבודה.</value>
+  </data>
+  <data name="TakePictureFailed" xml:space="preserve">
+    <value>אי אפשר להשתמש במצלמה. ייתכן שתוכנה אחרת משתמשת בה.</value>
+  </data>
+  <data name="TakePictureSettings" xml:space="preserve">
+    <value>פתיחת הגדרות המצלמה</value>
+  </data>
+  <data name="TakePictureTake" xml:space="preserve">
+    <value>צלם</value>
+  </data>
+  <data name="TakePictureUse" xml:space="preserve">
+    <value>השתמש בתמונה</value>
+  </data>
+  <data name="TakePictureAgain" xml:space="preserve">
+    <value>צלם שוב</value>
+  </data>
+  <data name="TakePictureSwitch" xml:space="preserve">
+    <value>החלף מצלמה</value>
+  </data>
   <data name="AccountWindowTitle" xml:space="preserve">
     <value>בחירת חשבון</value>
   </data>

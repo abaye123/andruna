@@ -264,6 +264,11 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             }),
         ),
         (
+            "call.take_picture",
+            151,
+            Message::Call(Call::TakePicture { caller: c.clone() }),
+        ),
+        (
             "reply.share_result",
             103,
             Message::Reply(Reply::ShareResult {

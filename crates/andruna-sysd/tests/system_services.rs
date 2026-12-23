@@ -616,8 +616,20 @@ fn with_inputd(r: &[String]) {
         .unwrap_or_else(|| panic!("no camera line in {r:?}"));
     if andruna_media::camera::panels().is_empty() {
         assert_eq!(cameras, 0, "{r:?}");
+        assert!(
+            r.iter().any(|l| l
+                == "image_capture resolve=null start=android.content.ActivityNotFoundException"),
+            "{r:?}"
+        );
     } else {
         assert!(cameras >= 2, "{r:?}");
+        // The camera app, which refuses an app that declares the camera
+        // permission and does not have it.
+        assert!(
+            r.iter()
+                .any(|l| l == "image_capture resolve=android start=java.lang.SecurityException"),
+            "{r:?}"
+        );
     }
     // The system server calls apps make that used to take the unsupported
     // path (java/services, ADR 0142).

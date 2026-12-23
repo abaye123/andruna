@@ -29,13 +29,14 @@ public interface SystemProvider {
     boolean holds(Uri uri, int uid, int modeFlags);
 
     /**
-     * Opens {@code uri} for reading for the app {@code caller}, with the
+     * Opens {@code uri} for the app {@code caller} in {@code mode} ("r",
+     * or "w" for a picture taken for the app, ADR 0240), with the
      * access the app has itself (its own items, or what was granted to it),
      * as the app's own call would: the package installer reads the APK of
      * an install intent this way (ADR 0211). The caller's access to the
      * address was checked before.
      */
-    default ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri)
+    default ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri, String mode)
             throws FileNotFoundException {
         throw new FileNotFoundException(authority() + " has no file for " + uri);
     }

@@ -335,6 +335,11 @@ public final class SystemServer {
         atm.setWindowsShare(new WindowsShare(uriGrants,
                 authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
                         Packages.USER, true)));
+        // The camera window for apps that ask the camera app for a picture
+        // (ADR 0240), which goes to an address of the app's.
+        atm.setPictureCapture(new PictureCapture(packages, uriGrants,
+                authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
+                        Packages.USER, true)));
         control.addRemovalListener(installs::forgetPackage);
         control.addRemovalListener(pm.installer()::forgetPackage);
         // A click on a notification sends its content intent.

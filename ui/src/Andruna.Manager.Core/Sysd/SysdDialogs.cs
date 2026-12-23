@@ -33,6 +33,9 @@ public static class DialogChoice
     /// <summary>Camera source: "Choose an image" (sysd then queues a file picker).</summary>
     public const ushort CameraChooseImage = 2;
 
+    /// <summary>Camera window (ADR 0240): "Choose an image". A picture is reported with its path (FinishPicker).</summary>
+    public const ushort PictureChooseImage = 2;
+
     /// <summary>Save a password (ADR 0208): save it, or update the saved one.</summary>
     public const ushort PasswordSave = 1;
 
@@ -185,6 +188,13 @@ public abstract record DialogBody
         // Addresses are in no log.
         public override string ToString() => $"Accounts {{ {Names.Count} }}";
     }
+
+    /// <summary>
+    /// Takes a picture for an app that asked the camera app for one (type
+    /// 12, ADR 0240), written into <paramref name="Folder"/>;
+    /// <paramref name="Image"/>: an image file may be chosen instead.
+    /// </summary>
+    public sealed record TakePicture(string Folder, bool Image) : DialogBody;
 
     /// <summary>
     /// Whether to save what the user signed in with (type 7, ADR 0208), or,

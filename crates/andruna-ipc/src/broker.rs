@@ -100,6 +100,7 @@ mod kind {
     pub const SHARE_WRITE: u16 = 0x033B;
     pub const SHARE: u16 = 0x033C;
     pub const SHARE_ABANDON: u16 = 0x033D;
+    pub const TAKE_PICTURE: u16 = 0x033E;
     pub const LOCATION: u16 = 0x0350;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
@@ -826,6 +827,10 @@ pub enum Call {
     /// Deletes what was written to `share`, which is not shown:
     /// [`Reply::Done`], also when there was nothing.
     ShareAbandon { caller: Caller, share: u32 },
+    /// Takes a picture for an app that asked the camera app for one (ADR
+    /// 0240): [`Reply::Handle`] of a JPEG, open for reading, or
+    /// [`Reply::Done`] when the user took none.
+    TakePicture { caller: Caller },
 }
 
 /// Error codes of [`Reply::Error`], with the exception the system server
@@ -1565,6 +1570,10 @@ impl Message {
                     w.u32(*share);
                     kind::SHARE_ABANDON
                 }
+                Call::TakePicture { caller } => {
+                    w.caller(caller);
+                    kind::TAKE_PICTURE
+                }
                 Call::InstallAbandon { caller, session } => {
                     w.caller(caller);
                     w.u32(*session);
@@ -2042,6 +2051,9 @@ impl Message {
             kind::SHARE_ABANDON => Message::Call(Call::ShareAbandon {
                 caller: r.caller()?,
                 share: r.u32()?,
+            }),
+            kind::TAKE_PICTURE => Message::Call(Call::TakePicture {
+                caller: r.caller()?,
             }),
             kind::SHARE_RESULT => Message::Reply(Reply::ShareResult {
                 shared: r.bool()?,

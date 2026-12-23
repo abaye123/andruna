@@ -65,6 +65,7 @@ mod dialog_type {
     pub const UNINSTALL: u16 = 9;
     pub const INSTALL_FAILED: u16 = 10;
     pub const ACCOUNTS: u16 = 11;
+    pub const TAKE_PICTURE: u16 = 12;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -94,6 +95,11 @@ pub mod choice {
     pub const CAMERA_USE: u16 = 1;
     /// Camera source: "Choose an image"; sysd then shows a file picker.
     pub const CAMERA_CHOOSE_IMAGE: u16 = 2;
+    /// Take a picture (ADR 0240): the picture was written; only through
+    /// `FinishPicker`, with its path.
+    pub const PICTURE_TAKEN: u16 = 1;
+    /// Take a picture: "Choose an image"; sysd then shows a file picker.
+    pub const PICTURE_CHOOSE_IMAGE: u16 = 2;
     /// Chooser: added to the target's number for "Always".
     pub const CHOOSER_ALWAYS: u16 = 0x8000;
 
@@ -400,6 +406,17 @@ impl fmt::Debug for AccountsDialog {
     }
 }
 
+/// Takes a picture for an app that asked the camera app for one (type 12,
+/// ADR 0240). Answered with the picture's path (`FinishPicker`),
+/// [`choice::PICTURE_CHOOSE_IMAGE`] or [`choice::DISMISSED`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakePictureDialog {
+    /// The folder the picture is written to, made for this dialog.
+    pub folder: String,
+    /// Whether the user may choose an image file instead (ADR 0175).
+    pub image: bool,
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -425,6 +442,8 @@ pub enum DialogBody {
     InstallFailed(InstallFailedDialog),
     /// Type 11.
     Accounts(AccountsDialog),
+    /// Type 12.
+    TakePicture(TakePictureDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -454,6 +473,10 @@ impl DialogBody {
             Self::Uninstall(_) => matches!(c, choice::DISMISSED | choice::UNINSTALL),
             Self::InstallFailed(_) => c == choice::DISMISSED,
             Self::Accounts(d) => usize::from(c) <= d.names.len(),
+            // PICTURE_TAKEN comes with a path (`FinishPicker`).
+            Self::TakePicture(d) => {
+                c == choice::DISMISSED || (c == choice::PICTURE_CHOOSE_IMAGE && d.image)
+            }
             Self::Unknown(_) => c == choice::DISMISSED,
         }
     }
@@ -565,6 +588,11 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.strs(&d.names);
             dialog_type::ACCOUNTS
         }
+        DialogBody::TakePicture(d) => {
+            body.str(&d.folder);
+            body.u8(u8::from(d.image));
+            dialog_type::TAKE_PICTURE
+        }
         // Never produced by a server; written with an empty body.
         DialogBody::Unknown(t) => *t,
     };
@@ -628,6 +656,10 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             })
         }
         dialog_type::ACCOUNTS => DialogBody::Accounts(AccountsDialog { names: b.strs()? }),
+        dialog_type::TAKE_PICTURE => DialogBody::TakePicture(TakePictureDialog {
+            folder: b.str()?,
+            image: b.bool()?,
+        }),
         dialog_type::SIGN_IN_OFFER => DialogBody::SignInOffer(SignInOfferDialog {
             left: b.i32()?,
             top: b.i32()?,

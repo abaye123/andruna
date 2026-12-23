@@ -34,3 +34,5 @@ download_failed = ההורדה נכשלה
 # Windows' share sheet, among the apps that take what an app shares
 # (ADR 0229).
 share_with_windows = שיתוף דרך Windows...
+chooser_camera = מצלמה
+chooser_files = קבצים

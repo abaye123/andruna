@@ -913,8 +913,11 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
 
     /** The download's file for the package installer; the caller's access was checked. */
     @Override
-    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri)
+    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri, String mode)
             throws FileNotFoundException {
+        if (!mode.equals("r")) {
+            throw new FileNotFoundException("downloads are only read: " + uri);
+        }
         DownloadRows.Row r = mRows.get(idOf(uri));
         if (r == null) {
             throw new FileNotFoundException("no download " + uri);

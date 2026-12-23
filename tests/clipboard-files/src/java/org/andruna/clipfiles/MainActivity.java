@@ -6,7 +6,11 @@ import android.app.role.RoleManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.ContentValues;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.ContactsContract;
@@ -42,6 +46,15 @@ public class MainActivity extends Activity {
     private static final int PHOTOS = 12;
     private static final int GALLERY = 13;
     private static final int TOO_MANY = 14;
+    private static final int PICTURE_SMALL = 15;
+    private static final int PICTURE_CLOSED = 16;
+    private static final int PICTURE_FILE = 17;
+    private static final int PICTURE_MEDIA = 18;
+    private static final int PICTURE_CHOSEN = 19;
+    private static final int FILE_CHOSEN = 20;
+
+    /** The media store's item a picture goes to. */
+    private Uri mItem;
 
     private static void say(String s) {
         System.out.println("clipfiles: " + s);
@@ -141,10 +154,91 @@ public class MainActivity extends Activity {
             next(ADMIN, new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
                     .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN,
                             new ComponentName(this, MainActivity.class)));
-        } else {
+        } else if (requestCode == ADMIN) {
             say("admin result " + resultCode);
+            Intent camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            say("camera resolves " + (camera.resolveActivity(getPackageManager()) != null) + " "
+                    + getPackageManager().queryIntentActivities(camera, 0).size());
+            try {
+                // An address the app may not write.
+                startActivityForResult(camera(Uri.parse("content://settings/system/andruna")),
+                        PICTURE_SMALL);
+                say("camera foreign started");
+            } catch (SecurityException e) {
+                say("camera foreign refused");
+            }
+            next(PICTURE_SMALL, camera);
+        } else if (requestCode == PICTURE_SMALL) {
+            Bitmap b = data != null ? data.getParcelableExtra("data") : null;
+            say("camera small " + resultCode + " " + shown(b));
+            next(PICTURE_CLOSED, camera(PictureProvider.URI));
+        } else if (requestCode == PICTURE_CLOSED) {
+            say("camera closed " + resultCode + " "
+                    + PictureProvider.file(this).exists());
+            // A longer file: nothing of it is left behind the picture.
+            try (java.io.FileOutputStream out =
+                    new java.io.FileOutputStream(PictureProvider.file(this))) {
+                out.write(new byte[1 << 20]);
+            } catch (java.io.IOException e) {
+                say("camera file failed " + e);
+            }
+            next(PICTURE_FILE, camera(PictureProvider.URI));
+        } else if (requestCode == PICTURE_FILE) {
+            say("camera file " + resultCode + " " + (data != null) + " "
+                    + written(PictureProvider.URI));
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, "andruna-capture.jpg");
+            v.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+            mItem = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            next(PICTURE_MEDIA, camera(mItem));
+        } else if (requestCode == PICTURE_MEDIA) {
+            say("camera media " + resultCode + " " + written(mItem));
+            getContentResolver().delete(mItem, null, null);
+            // What a web page's upload asks: a picture or a file.
+            next(PICTURE_CHOSEN, cameraOrFile());
+        } else if (requestCode == PICTURE_CHOSEN) {
+            say("camera chosen " + resultCode + " " + (data != null) + " "
+                    + written(PictureProvider.URI));
+            next(FILE_CHOSEN, cameraOrFile());
+        } else {
+            say("file chosen " + resultCode + " "
+                    + (data != null && data.getData() != null ? read(data.getData()) : "none"));
             finish();
         }
+    }
+
+    private static Intent camera(Uri output) {
+        return new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                .putExtra(MediaStore.EXTRA_OUTPUT, output);
+    }
+
+    private Intent cameraOrFile() {
+        PictureProvider.file(this).delete();
+        return Intent.createChooser(new Intent(Intent.ACTION_GET_CONTENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), "Upload")
+                .putExtra(Intent.EXTRA_INITIAL_INTENTS,
+                        new Intent[] {camera(PictureProvider.URI)});
+    }
+
+    /** The length of the file {@code uri} and the picture in it. */
+    private String written(Uri uri) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            byte[] all = in.readAllBytes();
+            return all.length + " " + shown(BitmapFactory.decodeByteArray(all, 0, all.length));
+        } catch (Exception e) {
+            return "failed " + e;
+        }
+    }
+
+    /** The size of {@code b} and which color its middle has most of. */
+    private static String shown(Bitmap b) {
+        if (b == null) {
+            return "none";
+        }
+        int p = b.getPixel(b.getWidth() / 2, b.getHeight() / 2);
+        return b.getWidth() + "x" + b.getHeight() + " "
+                + (Color.red(p) > 150 && Color.green(p) < 100 && Color.blue(p) < 100
+                        ? "red" : Integer.toHexString(p));
     }
 
     private void next(int request, Intent intent) {

@@ -487,6 +487,34 @@ public final class UriGrants {
     }
 
     /**
+     * Whether {@code uid} may have something without any access of its own
+     * write {@code uri} (the camera window, ADR 0240): {@link #mayShare}
+     * for writing.
+     */
+    boolean mayWrite(Uri uri, int uid) {
+        if (!checkFull(uri, uid, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+            return false;
+        }
+        ProviderInfo pi = provider(uri.getAuthority());
+        if (pi == null) {
+            return false;
+        }
+        if (allowsGrants(pi, uri)) {
+            return true;
+        }
+        if (!pi.exported || pi.writePermission != null) {
+            return false;
+        }
+        for (PathPermission p : pi.pathPermissions != null ? pi.pathPermissions
+                : new PathPermission[0]) {
+            if (p.getWritePermission() != null && p.match(uri.getPath())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Why {@code uid} may not open the provider {@code pi} at all, or null
      * (checkContentProviderPermission): it needs the provider to be
      * exported and one of its permissions, or a grant of any of its

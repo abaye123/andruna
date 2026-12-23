@@ -378,6 +378,39 @@
   <data name="CameraSourceCancel" xml:space="preserve">
     <value>Cancel</value>
   </data>
+  <data name="TakePictureWindowTitle" xml:space="preserve">
+    <value>Take a picture</value>
+  </data>
+  <data name="TakePictureHeading" xml:space="preserve">
+    <value>A picture for &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="TakePictureStarting" xml:space="preserve">
+    <value>Starting the camera...</value>
+  </data>
+  <data name="TakePictureNoCamera" xml:space="preserve">
+    <value>No camera was found on this PC.</value>
+  </data>
+  <data name="TakePictureNotAllowed" xml:space="preserve">
+    <value>Windows does not let Andruna use the camera. In Windows' settings, turn on camera access for desktop apps.</value>
+  </data>
+  <data name="TakePictureFailed" xml:space="preserve">
+    <value>The camera could not be used. Another program may be using it.</value>
+  </data>
+  <data name="TakePictureSettings" xml:space="preserve">
+    <value>Open camera settings</value>
+  </data>
+  <data name="TakePictureTake" xml:space="preserve">
+    <value>Take picture</value>
+  </data>
+  <data name="TakePictureUse" xml:space="preserve">
+    <value>Use this picture</value>
+  </data>
+  <data name="TakePictureAgain" xml:space="preserve">
+    <value>Take again</value>
+  </data>
+  <data name="TakePictureSwitch" xml:space="preserve">
+    <value>Switch camera</value>
+  </data>
   <data name="AccountWindowTitle" xml:space="preserve">
     <value>Choose an account</value>
   </data>

@@ -399,6 +399,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mWindowsShare = share;
     }
 
+    private volatile PictureCapture mPictureCapture;
+
+    /** Takes pictures for apps that ask the camera app for one (ADR 0240). */
+    void setPictureCapture(PictureCapture capture) {
+        mPictureCapture = capture;
+    }
+
     /** Answers KeyguardManager's credential confirmation with Windows Hello (ADR 0169). */
     void setConfirmCredential(ConfirmCredential confirm) {
         mConfirmCredential = confirm;
@@ -746,6 +753,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             if (last.handler != null && last.handler.share()) {
                 return share(last);
+            }
+            if (last.handler != null && last.handler.camera()) {
+                return takePicture(last);
+            }
+            if (last.handler != null && last.handler.picker()) {
+                return pick(last);
             }
             if (last.handler != null) {
                 return handOff(last);
@@ -1241,6 +1254,63 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }, "andruna-share-" + s.packageName);
         t.setDaemon(true);
         t.start();
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
+     * The file dialog the user chose for {@code s} beside the camera. Its
+     * answer needs an activity, as {@link Pickers} says.
+     */
+    private int pick(Start s) {
+        if (mPickers == null || s.result == null) {
+            return ActivityManager.START_CLASS_NOT_FOUND;
+        }
+        return mPickers.start(new BrokerCodec.Caller(s.uid, s.packageName), s.intent, s.type,
+                s.result, s.resultWho, s.requestCode);
+    }
+
+    /**
+     * Opens the camera window for the app of {@code s} (ADR 0240), in front
+     * of its activity, which pauses meanwhile.
+     */
+    private int takePicture(Start s) {
+        PictureCapture capture = mPictureCapture;
+        if (capture == null) {
+            cancelResult(s);
+            return ActivityManager.START_INTENT_NOT_RESOLVED;
+        }
+        boolean thrown = s.origin == Origin.APP && !s.chosen;
+        try {
+            String denied = capture.denied(s.uid, s.packageName, s.intent);
+            if (denied != null) {
+                // Android answers the result and throws.
+                if (thrown) {
+                    cancelResult(s);
+                }
+                throw new SecurityException(denied);
+            }
+            capture.checkOutput(s.uid, s.intent);
+        } catch (SecurityException e) {
+            if (thrown) {
+                throw e;
+            }
+            cancelResult(s);
+            Slog.w(TAG, "picture for " + s.packageName + ": " + e.getMessage());
+            return ActivityManager.START_PERMISSION_DENIED;
+        }
+        ActivityRecord page = s.source != null && hold(s.source) ? s.source : null;
+        capture.start(new BrokerCodec.Caller(s.uid, s.packageName), s.intent, a -> {
+            try {
+                if (s.result != null) {
+                    deliverResult(s.result, s.resultWho, s.requestCode,
+                            a.taken ? Activity.RESULT_OK : Activity.RESULT_CANCELED, a.data);
+                }
+            } finally {
+                if (page != null) {
+                    release(page);
+                }
+            }
+        });
         return ActivityManager.START_SUCCESS;
     }
 

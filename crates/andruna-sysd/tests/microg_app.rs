@@ -393,7 +393,7 @@ fn the_account_is_chosen_for_the_app_that_gets_it(env: &Setup) {
             let DialogBody::Accounts(a) = &c.body else {
                 panic!("not the accounts: {:?}", c.body);
             };
-            assert_eq!(a.names, [account.name.clone()]);
+            assert_eq!(a.names, std::slice::from_ref(&account.name));
             env.supervisor.dialogs().shown(me, c.id).unwrap();
             env.supervisor
                 .dialogs()

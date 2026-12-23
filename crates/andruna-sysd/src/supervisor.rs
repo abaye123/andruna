@@ -219,6 +219,8 @@ pub struct Supervisor {
     downloads: std::sync::OnceLock<Arc<crate::downloads::Downloads>>,
     /// What apps share with Windows (ADR 0229).
     share: std::sync::OnceLock<Arc<crate::share::Share>>,
+    /// Pictures taken for apps (ADR 0240).
+    pictures: std::sync::OnceLock<Arc<crate::pictures::Pictures>>,
 }
 
 /// Where sysd's startup is ([`Supervisor::begin_startup`]).
@@ -430,6 +432,7 @@ impl Supervisor {
             passwords: std::sync::OnceLock::new(),
             downloads: std::sync::OnceLock::new(),
             share: std::sync::OnceLock::new(),
+            pictures: std::sync::OnceLock::new(),
         })
     }
 
@@ -2182,6 +2185,28 @@ impl Supervisor {
         })
     }
 
+    /// The camera window for apps that ask the camera app for a picture (ADR
+    /// 0240).
+    fn pictures(self: &Arc<Self>) -> Arc<crate::pictures::Pictures> {
+        let me = Arc::downgrade(self);
+        self.pictures
+            .get_or_init(|| {
+                Arc::new(crate::pictures::Pictures::new(
+                    self.layout.root.clone(),
+                    self.dialogs.clone(),
+                    Box::new(move |package| {
+                        me.upgrade().is_some_and(|s| {
+                            s.hosts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains_key(package)
+                        })
+                    }),
+                ))
+            })
+            .clone()
+    }
+
     /// Windows' share sheet for what apps share (ADR 0229), over the app's
     /// window.
     pub fn share(self: &Arc<Self>) -> &Arc<crate::share::Share> {
@@ -2234,6 +2259,7 @@ impl Supervisor {
                 .with_passwords(self.passwords().clone())
                 .with_downloads(self.downloads().clone())
                 .with_share(self.share().clone())
+                .with_pictures(self.pictures())
                 .with_nfc_readers(self.nfc_readers())
                 .with_nsd_ledger(
                     self.layout
