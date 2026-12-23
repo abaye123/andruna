@@ -692,7 +692,9 @@ void VideoOut::setFormat(const Bytes& f) {
     layout_.stride = uint32_t(formatInt(f, "stride", layout_.width));
     layout_.slice_height = uint32_t(formatInt(f, "slice-height", layout_.height));
     layout_.flags = 0;
-    if (formatInt(f, "color-standard", 4) == 1) layout_.flags |= ANDRUNA_NV12_BT709;
+    // 1: BT.709; 6: BT.2020, whose matrix is nearer to it than to BT.601.
+    int32_t standard = formatInt(f, "color-standard", 4);
+    if (standard == 1 || standard == 6) layout_.flags |= ANDRUNA_NV12_BT709;
     if (formatInt(f, "color-range", 2) == 1) layout_.flags |= ANDRUNA_NV12_FULL_RANGE;
     cropX_ = int32_t(formatInt(f, "crop-left", 0));
     cropY_ = int32_t(formatInt(f, "crop-top", 0));

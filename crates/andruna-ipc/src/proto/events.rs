@@ -33,6 +33,7 @@ mod event_type {
     pub const NOTIFICATION_REMOVED: u16 = 2;
     pub const APP_CRASHED: u16 = 3;
     pub const MICROPHONE_IN_USE: u16 = 4;
+    pub const MICROPHONE_BLOCKED: u16 = 5;
 }
 
 /// One entry of the missing-function counters
@@ -141,6 +142,9 @@ pub enum EventKind {
     /// `active`), or stopped (its last capture stopped or closed, or its
     /// process ended) (type 4; ADR 0176).
     MicrophoneInUse { package: String, active: bool },
+    /// An app's own code opened the microphone without asking sysd, and sysd
+    /// ended the app (type 5; ADR 0254).
+    MicrophoneBlocked { package: String },
     /// An event type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -252,6 +256,10 @@ pub(super) fn write_event(w: &mut Writer, e: &Event) {
             body.u8(u8::from(*active));
             event_type::MICROPHONE_IN_USE
         }
+        EventKind::MicrophoneBlocked { package } => {
+            body.str(package);
+            event_type::MICROPHONE_BLOCKED
+        }
         // Never produced by a server; written with an empty body.
         EventKind::Unknown(t) => *t,
     };
@@ -337,6 +345,7 @@ pub(super) fn read_events(r: &mut Reader<'_>) -> Result<Vec<Event>, DecodeError>
                 package: b.str()?,
                 active: b.bool()?,
             },
+            event_type::MICROPHONE_BLOCKED => EventKind::MicrophoneBlocked { package: b.str()? },
             t => {
                 b.0 = &[];
                 EventKind::Unknown(t)
@@ -450,6 +459,13 @@ mod tests {
                 kind: EventKind::MicrophoneInUse {
                     package: "org.example.notes".into(),
                     active: false,
+                },
+            },
+            Event {
+                seq: 6,
+                time_ms: 5,
+                kind: EventKind::MicrophoneBlocked {
+                    package: "org.example.notes".into(),
                 },
             },
         ]

@@ -643,16 +643,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
-- **Capture not guarded by the container** - capture is brokered by sysd
-  after the RECORD_AUDIO check (ADR 0134), but an app's own native code
-  can still call WASAPI in its process: neither an AppContainer nor LPAC
-  stops loopback or the microphone (measured, ADR 0114). A package
-  identity does stop the microphone (measured 2026-12-23, ADR 0114);
-  whether it stops loopback is not measured. Windows registers a package
-  only with a signature it trusts, or in developer mode. Proper: a package
-  identity per app (ADR 0114, option 2), which needs a certificate that
-  Windows trusts or an installer that adds ours with administrator rights:
-  the maintainer's decision. (ADR 0114, ADR 0134)
+- **Capture not refused by Windows** - capture is brokered by sysd after
+  the RECORD_AUDIO check (ADR 0134). An app's own native code can still call
+  WASAPI in its process; sysd ends an app that opens an input that way
+  (ADR 0254), after a moment and not before. Loopback, and a program such
+  code would start, are not noticed. Proper: a package identity per app
+  (ADR 0114, option 2), with which Windows refuses the microphone (measured
+  2026-12-23; loopback was not). It needs a certificate that Windows trusts
+  or an installer with administrator rights: the maintainer decides when
+  real apps show the need. (crates/andruna-media/src/capture_guard.rs)
 - **Microphone setting read from the consent store** - sysd reads
   Windows' microphone privacy switches from the capability access
   manager's registry values (ADR 0176), a layout Windows does not
@@ -800,6 +799,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   limits come from a fixed table per type, not from the transform.
   Proper: ask the transform (input types it takes, the D3D video
   decoder's profiles). (crates/andruna-media/src/codecs.rs, ADR 0150)
+- **VP8, VP9 and AV1 on the processor** (ADR 0257) - Windows' hardware
+  decoders are not used for them, AV1 decodes on one thread (rav1d's own
+  threads end the process on a damaged stream), pictures of more than 8 bits
+  are cut to 8 without tone mapping, and rav1d is a pinned revision and
+  writes its complaints about a stream to stderr. Proper: the PC's decoder
+  through D3D11 where it has one, P010 output, rav1d's next release with
+  its threads once their panics are errors. (crates/andruna-media/src/vdec.rs)
 - **No encoders** - MediaCodecList lists no encoders and
   `createEncoderByType` fails with IllegalArgumentException; encoders and
   input surfaces fail as on a device without them. Proper: Media

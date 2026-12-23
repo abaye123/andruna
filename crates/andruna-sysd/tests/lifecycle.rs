@@ -232,6 +232,46 @@ fn one_process_per_package_and_stop_is_not_a_crash() {
     assert_eq!(env.activity.counts(), (0, 0));
 }
 
+/// A process whose own code opened the microphone (ADR 0254; the watch is
+/// andruna-media's `capture_guard`) is ended at once, once, and told of; no
+/// other process is touched.
+#[test]
+fn a_process_that_opens_the_microphone_itself_is_ended() {
+    let Some((art, dex)) = guest() else { return };
+    let Some(mut env) = Env::new("mic", &art, true) else {
+        return;
+    };
+    let (name, other) = (pkg("mic"), pkg("micother"));
+    for n in [&name, &other] {
+        env.install(n, Some(&dex.join("faults.dex")), "Faults", &["wait"]);
+    }
+    let (pid, _) = env.sup.start(&name).unwrap();
+    let (other_pid, _) = env.sup.start(&other).unwrap();
+    // Every program that records is reported: this one is not an app's.
+    env.sup.sound_input_opened(std::process::id());
+    env.sup.sound_input_opened(pid);
+    env.sup.sound_input_opened(pid);
+    let r = env
+        .sup
+        .wait_exit(&name, pid, Duration::from_secs(30))
+        .expect("ended");
+    assert_eq!(
+        r.stop,
+        Some(andruna_sysd::exits::StopCause::MicrophoneBlocked)
+    );
+    assert!(r.crash.is_none(), "{r:?}");
+    assert_eq!(env.sup.host_pid(&other), Some(other_pid));
+    match env.sup.events().wait(0, 0, Duration::from_millis(500)) {
+        Response::Events { events, .. } => {
+            let kinds: Vec<_> = events.iter().map(|e| &e.kind).collect();
+            assert_eq!(kinds, [&EventKind::MicrophoneBlocked { package: name }]);
+        }
+        r => panic!("{r:?}"),
+    }
+    assert!(env.sup.dialogs().is_empty());
+    env.sup.stop(&other).unwrap();
+}
+
 /// A host process ended from outside sysd (`TerminateProcess` with exit
 /// code -1, as the Task Manager or `Stop-Process` do) is `killed`: not a
 /// crash, no `AppCrashed` event and no crash dialog.

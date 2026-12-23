@@ -8955,3 +8955,91 @@ Except as contained in this notice, the name of a copyright holder
 shall not be used in advertising or otherwise to promote the sale, use
 or other dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+
+andruna-media's VP8, VP9 and AV1 decoders (Rust crates, ADR 0257)
+  Linked into: andruna-app (through andruna-media)
+
+  Under MIT (some also offered under Apache-2.0 or other permissive
+  licenses; used under MIT), with the MIT text given above for the windows
+  crates and the copyright of each crate's authors:
+    vp9dec 0.2.0 (Copyright (c) 2026 vp9dec contributors,
+      https://crates.io/crates/vp9dec),
+    vp8-decoder 0.1.3 (Copyright (c) 2026 Alakazam Labs,
+      https://crates.io/crates/vp8-decoder; its port of the reference
+      decoder is under the license below),
+    the interface of rav1d taken from dav1d-rs (Copyright (c) 2018 Luca
+      Barbato),
+    and rav1d's dependencies from https://crates.io: assert_matches,
+    atomig, av-data, bitflags, byte-slice-cast, bytes, cfg-if, libc,
+    lock_api, num-bigint, num-integer, num-rational, parking_lot,
+    parking_lot_core, raw-cpuid, scopeguard, smallvec, static_assertions,
+    strum
+
+  to_method 1.1.0 (CC0-1.0, dedicated to the public domain)
+
+  zerocopy 0.7.35 (BSD-2-Clause, Apache-2.0 or MIT; used under MIT)
+  Copyright 2023 The Fuchsia Authors
+
+  vp8-decoder's port of the decoder in RFC 6386
+  License: BSD-3-Clause
+
+  Copyright (c) 2010, 2011, Google Inc.  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+
+  o  Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+
+  o  Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in
+     the documentation and/or other materials provided with the
+     distribution.
+
+  o  Neither the name of Google nor the names of its contributors may
+     be used to endorse or promote products derived from this software
+     without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT
+  HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+  INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+  OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
+  AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+  LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY
+  WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
+
+  rav1d (dav1d ported to Rust)
+  Source: https://github.com/memorysafety/rav1d, revision
+  1cdd04065421c51acf1900a5fbb03dcd4da344ed
+  License: BSD-2-Clause
+
+  Copyright (c) 2018-2019, VideoLAN and dav1d authors
+  Copyright (c) 2023-2024, VideoLAN, dav1d authors, and Internet Security Research Group
+  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+
+  1. Redistributions of source code must retain the above copyright notice, this
+     list of conditions and the following disclaimer.
+
+  2. Redistributions in binary form must reproduce the above copyright notice,
+     this list of conditions and the following disclaimer in the documentation
+     and/or other materials provided with the distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+  WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+  DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+  (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+  LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+  ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

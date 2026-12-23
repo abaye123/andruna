@@ -382,6 +382,23 @@ public class NotificationBridgeTests
     }
 
     [Fact]
+    public void Microphone_BlockedTellsThatTheAppWasClosed()
+    {
+        var (bridge, toasts, _) = Create();
+
+        bridge.OnEvent(new SysdEvent.MicrophoneInUse(1, 0, "com.example.chat", false));
+        bridge.OnEvent(new SysdEvent.MicrophoneBlocked(2, 0, "com.example.chat"));
+
+        var toast = Assert.Single(toasts.Shown);
+        Assert.Equal(NotificationBridge.MicrophoneBlockedTag, toast.Tag);
+        Assert.Equal("com.example.chat", toast.Group);
+        Assert.Equal("MicrophoneBlockedTitle:Chat", toast.Title);
+        Assert.Equal("MicrophoneBlockedText", toast.Text);
+        Assert.False(toast.Silent);
+        Assert.Equal("com.example.chat", NotificationBridge.PackageToOpen(toast.Arguments));
+    }
+
+    [Fact]
     public void Microphone_InUseShowsASilentNotice_RemovedWhenItStops()
     {
         var (bridge, toasts, _) = Create();

@@ -312,6 +312,10 @@ internal static class TestWire
                             Str(m.Package);
                             body.Add(m.Active ? (byte)1 : (byte)0);
                             break;
+                        case SysdEvent.MicrophoneBlocked m:
+                            type = SysdWire.EventType.MicrophoneBlocked;
+                            Str(m.Package);
+                            break;
                         case SysdEvent.Unknown u:
                             type = u.Type;
                             break;

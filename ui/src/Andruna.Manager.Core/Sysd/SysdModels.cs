@@ -307,6 +307,9 @@ public abstract record SysdEvent(ulong Seq, ulong TimeMs)
     public sealed record AppCrashed(ulong Seq, ulong TimeMs, string Package, uint Pid, uint ExitCode, string Reason) : SysdEvent(Seq, TimeMs);
 
     /// <summary>An app started (<paramref name="Active"/>) or stopped using the microphone (type 4, ADR 0176).</summary>
+    /// <summary>The app's own code opened the microphone past sysd, which ended the app.</summary>
+    public sealed record MicrophoneBlocked(ulong Seq, ulong TimeMs, string Package) : SysdEvent(Seq, TimeMs);
+
     public sealed record MicrophoneInUse(ulong Seq, ulong TimeMs, string Package, bool Active) : SysdEvent(Seq, TimeMs);
 
     /// <summary>An event type this version does not know.</summary>

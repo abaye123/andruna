@@ -360,6 +360,7 @@ impl Supervisor {
         store: Box<dyn PackageStore>,
         activity: Arc<Activity>,
     ) -> io::Result<Self> {
+        crate::winrt::keep();
         let layout_root = layout.root.clone();
         let dialogs = Arc::new(Dialogs::default());
         let documents = Arc::new(Documents::new(
@@ -2769,6 +2770,31 @@ impl Supervisor {
             .iter()
             .find(|(_, h)| h.pid == pid)
             .map(|(name, _)| name.clone())
+    }
+
+    /// A process opened a sound input of the PC (ADR 0254). Apps record
+    /// through sysd, so one that does it itself passes the permission by:
+    /// it is ended at once, and the user is told.
+    pub fn sound_input_opened(&self, pid: u32) {
+        let host = self
+            .hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .find(|h| h.pid == pid)
+            .cloned();
+        // sysd itself, and every other program of the user.
+        let Some(h) = host else { return };
+        // A second stream of a process that is being ended says nothing new.
+        let told = h.was_stopped();
+        h.kill(StopCause::MicrophoneBlocked);
+        if told {
+            return;
+        }
+        warn!("microphone_blocked", package = h.package, pid = pid);
+        self.events.publish(EventKind::MicrophoneBlocked {
+            package: h.package.clone(),
+        });
     }
 
     /// Starts one activity of `package`, also when the package already runs

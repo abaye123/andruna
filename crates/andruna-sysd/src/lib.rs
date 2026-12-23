@@ -1185,6 +1185,16 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         warn!("memory_not_watched", error = e);
     }
 
+    // An app's own code may open the microphone past sysd: it is ended
+    // (ADR 0254).
+    let guarded = Arc::downgrade(&supervisor);
+    let _capture_guard = andruna_media::capture_guard::watch(move |pid| {
+        if let Some(s) = guarded.upgrade() {
+            s.sound_input_opened(pid);
+        }
+    })
+    .inspect_err(|e| warn!("sound_inputs_not_watched", error = e));
+
     let idle = activity.clone();
     std::thread::Builder::new()
         .name("idle-watch".into())

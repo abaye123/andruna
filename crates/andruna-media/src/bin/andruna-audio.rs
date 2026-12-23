@@ -7,7 +7,7 @@
 //! andruna-audio latency [--rounds 10] [--rate 0] [--normal]
 //! andruna-audio volume
 //! andruna-audio record [--ms 10000]
-//! andruna-audio capture [--ms 500]
+//! andruna-audio capture [--ms 500] [--open-only]
 //! andruna-audio clip <out.mp4> [--width 160] [--height 120] [--fps 30] [--frames 30] [--hz 1000]
 //! ```
 //!
@@ -18,7 +18,8 @@
 //! the time from the write to the click in Windows' mix. `record` captures
 //! the default output by loopback and lists the sounds it heard (start,
 //! length, frequency), for checking what an app plays. `capture` opens the
-//! default microphone and prints the level it heard, or the error. `clip`
+//! default microphone and prints the level it heard, or the error; with
+//! `--open-only` it holds the stream open and never starts it. `clip`
 //! writes a test clip with Windows' encoders (ADR 0150): H.264 frames whose
 //! gray level names them and an AAC tone.
 
@@ -125,6 +126,11 @@ fn capture(args: &[String]) -> i32 {
             return 3;
         }
     };
+    if args.iter().any(|a| a == "--open-only") {
+        println!("capture: open");
+        std::thread::sleep(Duration::from_millis(ms));
+        return 0;
+    }
     s.start();
     let frames = (48 * ms) as usize;
     let mut b = vec![0u8; frames * 2];
