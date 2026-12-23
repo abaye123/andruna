@@ -99,6 +99,8 @@ pub struct Broker {
     /// Windows' contacts for the contacts provider (ADR 0231).
     contacts: Option<ContactsHandler>,
     contacts_changes: Option<ContactsWatch>,
+    /// Windows' voices for the text to speech service (ADR 0239).
+    speech: Option<Arc<crate::speech::SpeechService>>,
     /// What apps share with Windows (ADR 0229).
     share: Option<Arc<crate::share::Share>>,
     /// What apps print (ADR 0242).
@@ -220,6 +222,7 @@ impl Broker {
             downloads: None,
             contacts: None,
             contacts_changes: None,
+            speech: None,
             share: None,
             print: None,
             pictures: None,
@@ -249,6 +252,12 @@ impl Broker {
     /// Serves the downloads of the `downloads` provider too (ADR 0220).
     pub fn with_downloads(mut self, d: Arc<crate::downloads::Downloads>) -> Self {
         self.downloads = Some(d);
+        self
+    }
+
+    /// Serves text to speech too (ADR 0239).
+    pub fn with_speech(mut self, s: Arc<crate::speech::SpeechService>) -> Self {
+        self.speech = Some(s);
         self
     }
 
@@ -380,7 +389,8 @@ impl Broker {
             | Call::PasskeyCancel { caller, .. } => caller,
             Call::Account { caller, .. }
             | Call::Passwords { caller, .. }
-            | Call::Contacts { caller, .. } => caller,
+            | Call::Contacts { caller, .. }
+            | Call::Speech { caller, .. } => caller,
             Call::InstallWrite { caller, .. }
             | Call::InstallCommit { caller, .. }
             | Call::InstallAbandon { caller, .. }
@@ -413,9 +423,11 @@ impl Broker {
         // The system server asks for the radio for itself too (the
         // adapter's state, one scan for all apps): its caller is `android`.
         // So do the account manager (its own account list, ADR 0181) and
-        // the NFC service (the readers, ADR 0230).
+        // the NFC service (the readers, ADR 0230), and the text to speech
+        // service for the list of voices (ADR 0239).
         let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
             | Call::Nfc { caller, .. }
+            | Call::Speech { caller, .. }
             | Call::Account { caller, .. } if caller.package == "android");
         if !system && let Err(r) = package_ok(Self::caller(&call)) {
             return r;
@@ -729,6 +741,13 @@ impl Broker {
                     Err(e) => Reply::error(ErrorCode::Invalid, e.to_string()),
                 },
                 None => Reply::error(ErrorCode::Unsupported, "no contacts in this sysd"),
+            },
+            Call::Speech { caller, request } => match &self.speech {
+                Some(s) => match andruna_ipc::speech::Request::decode(request.expose()) {
+                    Ok(r) => s.answer(&caller, r, peer.raw()),
+                    Err(e) => Reply::error(ErrorCode::Invalid, e.to_string()),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no speech in this sysd"),
             },
             // The system server checked that the caller may read and pass on
             // what it writes here; the window is the caller's own.

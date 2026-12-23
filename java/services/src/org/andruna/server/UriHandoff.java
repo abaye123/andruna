@@ -83,6 +83,9 @@ final class UriHandoff {
     /** Andruna's Google sign-in, for "add an account" (ADR 0202). */
     private static final String ADD_ACCOUNT = settings(Settings.ACTION_ADD_ACCOUNT);
 
+    /** Windows' speech settings, by the name of Android's page (ADR 0239). */
+    private static final String SPEECH = settings(SETTINGS_ACTION + "TTS_SETTINGS");
+
     private static final Map<String, Object[]> sHandlers = new HashMap<>();
 
     private UriHandoff() {}
@@ -105,7 +108,8 @@ final class UriHandoff {
         if (cn != null && !cn.equals(component())) {
             return null;
         }
-        if (intent.getPackage() != null && !PACKAGE.equals(intent.getPackage())) {
+        boolean speech = SpeechPackage.opensSettings(intent);
+        if (intent.getPackage() != null && !PACKAGE.equals(intent.getPackage()) && !speech) {
             return null;
         }
         Set<String> categories = intent.getCategories();
@@ -115,6 +119,10 @@ final class UriHandoff {
                     return null;
                 }
             }
+        }
+        if (speech) {
+            // Windows installs its voices on its speech settings (ADR 0239).
+            return SPEECH;
         }
         if (intent.getAction().startsWith(SETTINGS_ACTION)) {
             // Data (the package of some pages) has no place in Windows' pages.

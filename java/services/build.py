@@ -117,6 +117,8 @@ INTERFACES = [
     # Contactless cards on a PC/SC reader (ADR 0230).
     "android.nfc.INfcAdapter",
     "android.nfc.INfcTag",
+    # Text to speech with Windows' voices (ADR 0239).
+    "android.speech.tts.ITextToSpeechManager",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -186,6 +188,9 @@ STATE = ["org/andruna/server/StateFile.java", "org/andruna/server/StateWriter.ja
          "org/andruna/server/StateSettler.java"]
 HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/BrokerCodec.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt"),
+              ("org.andruna.server.PendingCallsTest",
+               ["org/andruna/server/PendingCalls.java", "org/andruna/server/BrokerCodec.java",
+                "org/andruna/server/SpeechWire.java"], ""),
               ("org.andruna.server.ObserverMatchTest", ["org/andruna/server/ObserverMatch.java"], ""),
               ("org.andruna.server.KeystoreWireTest",
                ["org/andruna/server/KeystoreWire.java"],
@@ -312,6 +317,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.ContactsBookTest",
                ["org/andruna/server/ContactsWire.java", "org/andruna/server/ContactsBook.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-contacts-broker.txt"),
+              ("org.andruna.server.SpeechVoicesTest",
+               ["org/andruna/server/SpeechWire.java", "org/andruna/server/SpeechVoices.java"],
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-speech-broker.txt"),
               ("org.andruna.server.BluetoothWireTest", ["org/andruna/server/BluetoothWire.java"],
                ROOT / "crates" / "andruna-bluetooth" / "tests" / "golden" / "v1-bluetooth.txt"),
               ("org.andruna.server.NsdWireTest", ["org/andruna/server/NsdWire.java"],

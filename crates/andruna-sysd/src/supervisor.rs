@@ -197,6 +197,8 @@ pub struct Supervisor {
     location: Arc<crate::location::LocationService>,
     /// Windows' contacts (ADR 0231).
     contacts: Arc<crate::contacts::ContactsService>,
+    /// The voices installed in Windows (ADR 0239).
+    speech: Arc<crate::speech::SpeechService>,
     defaults: crate::chooser::Defaults,
     /// Overrides whether app processes start in a job of their package
     /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
@@ -425,6 +427,7 @@ impl Supervisor {
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
             contacts: Arc::new(crate::contacts::ContactsService::windows()),
+            speech: Arc::new(crate::speech::SpeechService::windows()),
             defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
@@ -2292,6 +2295,7 @@ impl Supervisor {
                 .with_pictures(self.pictures())
                 .with_print(self.print().clone())
                 .with_nfc_readers(self.nfc_readers())
+                .with_speech(self.speech.clone())
                 .with_nsd_ledger(
                     self.layout
                         .root
@@ -2366,6 +2370,11 @@ impl Supervisor {
     /// Windows' location and the manual locations (ADR 0136).
     pub fn location(&self) -> &Arc<crate::location::LocationService> {
         &self.location
+    }
+
+    /// The voices installed in Windows (ADR 0239).
+    pub fn speech(&self) -> &Arc<crate::speech::SpeechService> {
+        &self.speech
     }
 
     /// Windows' contacts (ADR 0231).

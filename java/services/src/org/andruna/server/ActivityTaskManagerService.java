@@ -264,6 +264,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Coverage mCoverage;
     private final Control mControl;
     private Pickers mPickers;
+    private volatile TextToSpeechManagerService mSpeech;
     private volatile AutofillManagerService mAutofill;
     private UriGrants mUriGrants;
     private PermissionRequests mPermissionRequests;
@@ -356,6 +357,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (autofill != null) {
             autofill.onStructure(assistToken, structure);
         }
+    }
+
+    /** What answers {@code ACTION_CHECK_TTS_DATA} (ADR 0239). */
+    void setSpeech(TextToSpeechManagerService speech) {
+        mSpeech = speech;
     }
 
     void setPickers(Pickers pickers) {
@@ -475,6 +481,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     + ": declined, RESULT_CANCELED");
             if (result != null) {
                 deliverResult(result, resultWho, requestCode, Activity.RESULT_CANCELED, null);
+            }
+            return ActivityManager.START_SUCCESS;
+        }
+        if (mSpeech != null && SpeechPackage.checksData(intent)) {
+            // An engine's activity answers this without a screen (ADR 0239).
+            if (result != null) {
+                deliverResult(result, resultWho, requestCode, mSpeech.checkResult(),
+                        mSpeech.checkData());
             }
             return ActivityManager.START_SUCCESS;
         }

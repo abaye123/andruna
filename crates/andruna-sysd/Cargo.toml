@@ -79,6 +79,9 @@ features = [
     "Foundation",
     "Foundation_Collections",
     "Media",
+    # The voices installed in Windows and their word boundaries (ADR 0239).
+    "Media_Core",
+    "Media_SpeechSynthesis",
     "Storage",
     "Storage_Streams",
     "Security_Credentials",

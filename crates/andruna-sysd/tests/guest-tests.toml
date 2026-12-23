@@ -66,6 +66,7 @@ services = [
     "pdf_app",
     "platform_services",
     "sensors_app",
+    "speech_app",
     "system_services",
     "texture_frames",
     "toast_app",
