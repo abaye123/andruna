@@ -28,11 +28,14 @@ import java.util.concurrent.TimeUnit;
 /**
  * Text to speech as apps use it (docs/decisions/0239): the engine and its
  * languages and voices, ACTION_CHECK_TTS_DATA, and when there is a voice the
- * events of utterances, queue modes, stop, silence, files, rate and pitch.
+ * events of utterances, queue modes, stop, silence, files, rate and pitch;
+ * objects shut down before they are connected, and an engine that is an
+ * Android app ({@link OwnEngine}).
  *
  * <p>The voices are the test's (crates/andruna-sysd/tests/speech_app.rs):
- * each word is 3200 frames of 16 kHz sound, "long" 160000, "fail" fails, and
- * the samples say which voice spoke and at what pitch.
+ * each word is 3200 frames of 16 kHz sound, "long" 160000, "fail" fails,
+ * "slow" takes a second to synthesize even when it was stopped, and the
+ * samples say which voice spoke and at what pitch.
  *
  * <p>Each event is logged as a warning ("speech-app: ..."), which sysd's log
  * keeps.
@@ -143,12 +146,16 @@ public class MainActivity extends Activity {
     }
 
     private TextToSpeech open(String what) throws InterruptedException {
+        return open(what, null);
+    }
+
+    private TextToSpeech open(String what, String engine) throws InterruptedException {
         CountDownLatch init = new CountDownLatch(1);
         int[] status = {Integer.MIN_VALUE};
         TextToSpeech tts = new TextToSpeech(this, s -> {
             status[0] = s;
             init.countDown();
-        });
+        }, engine);
         init.await(WAIT_S, TimeUnit.SECONDS);
         report(what + " " + status[0]);
         return tts;
@@ -184,9 +191,9 @@ public class MainActivity extends Activity {
             mTts = open("init");
             StringBuilder engines = new StringBuilder();
             for (TextToSpeech.EngineInfo e : mTts.getEngines()) {
-                engines.append(e.name).append('|').append(e.label);
+                engines.append(' ').append(e.name).append('|').append(e.label);
             }
-            report("engines " + engines + " default " + mTts.getDefaultEngine());
+            report("engines" + engines + " default " + mTts.getDefaultEngine());
             StringBuilder s = new StringBuilder("languages");
             for (String l : new String[] {"en-US", "en-AU", "en", "he-IL", "ja-JP", "sw-KE"}) {
                 s.append(' ').append(l).append('=')
@@ -209,6 +216,9 @@ public class MainActivity extends Activity {
             } else {
                 speech();
             }
+            defaultLanguage();
+            early();
+            ownEngine();
             mTts.shutdown();
             report("after shutdown " + mTts.speak("one", TextToSpeech.QUEUE_ADD, null, "late"));
         } catch (Exception e) {
@@ -216,6 +226,58 @@ public class MainActivity extends Activity {
             Log.w(TAG, e);
         }
         report("done");
+    }
+
+    /** The engine's default language is the system's, whatever the app made its own. */
+    private void defaultLanguage() throws InterruptedException {
+        Locale system = getSystemService(android.app.LocaleManager.class)
+                .getSystemLocales().get(0);
+        Locale app = Locale.getDefault();
+        Locale.setDefault(Locale.forLanguageTag("sw-KE"));
+        try {
+            TextToSpeech tts = open("third init");
+            Locale l = tts.getDefaultLanguage();
+            report("default language " + (l.getISO3Language().equals(system.getISO3Language())
+                    ? "the system's" : l + ", not " + system));
+            tts.shutdown();
+        } finally {
+            Locale.setDefault(app);
+        }
+    }
+
+    private static int threads(String name) {
+        int n = 0;
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t.getName().equals(name)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** Objects shut down before they are connected leave nothing behind. */
+    private void early() {
+        for (int i = 0; i < 10; i++) {
+            new TextToSpeech(this, s -> { }).shutdown();
+        }
+        // mTts keeps the engine; the sessions of the others end meanwhile.
+        SystemClock.sleep(3000);
+        report("shut down early leaves " + threads("SynthThread") + " synthesis and "
+                + threads("TtsEvents") + " event threads");
+    }
+
+    /** An engine that is an Android app: without a binder, then with one. */
+    private void ownEngine() throws InterruptedException {
+        OwnEngine.sNone = true;
+        open("own engine without a binder", getPackageName()).shutdown();
+        OwnEngine.sNone = false;
+        TextToSpeech tts = open("own engine", getPackageName());
+        Events events = new Events();
+        tts.setOnUtteranceProgressListener(events);
+        int r = tts.speak("one", TextToSpeech.QUEUE_ADD, null, "own");
+        report("own engine speaks " + (r == TextToSpeech.SUCCESS ? events.until("own", null)
+                : "refused " + r));
+        tts.shutdown();
     }
 
     private String silence(long ms, String id) {
@@ -260,6 +322,15 @@ public class MainActivity extends Activity {
         mEvents.until("f1", "start");
         mTts.speak("one", TextToSpeech.QUEUE_FLUSH, null, "f3");
         report("flushed " + last("f1") + ", " + last("f2") + ", " + last("f3"));
+
+        // A stopped utterance that is still synthesized keeps a place for a
+        // while; the last one waits for it and is heard.
+        for (int i = 0; i < 8; i++) {
+            mTts.speak("slow", TextToSpeech.QUEUE_FLUSH, null, "k" + i);
+            SystemClock.sleep(60);
+        }
+        mTts.speak("one", TextToSpeech.QUEUE_FLUSH, null, "typed");
+        report("typed " + mEvents.until("typed", null));
 
         // A second object of the app has the same engine and its own queue.
         TextToSpeech other = open("second init");

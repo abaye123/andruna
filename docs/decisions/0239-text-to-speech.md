@@ -47,16 +47,25 @@ shipped. Hebrew speaks only when the user installed a Hebrew voice.
   mixer; and an app that speaks for an hour holds up nobody else's speech. The
   objects of one app share the engine, as they would on a phone. The binder
   the app gets copies what a binder to another process would, and calls the
-  app's listener on a thread of its own.
+  app's listeners on one thread of the engine's own. The default language is
+  the system's, as in an engine's own process, not the app's. Only a session
+  with `org.andruna.speech` gets this class, by the name the app asked for.
+- `synthesizeToFile` reports no `onRangeStart`: Android's
+  `FileSynthesisCallback` hands the numbers on in the wrong order (the sound
+  frame as the start of the word), so the event would name wrong words.
+- An object shut down before it is connected ends its session when the
+  connection comes and never gets `onInit`; on a phone it would be connected
+  and stay so.
 - The class asks `texttospeech` in the system server for the voices and for
   an utterance. The system server asks sysd (broker call `Speech`,
   `andruna_ipc::speech`), whose answer is one end of a pipe; the system
   server passes it on to the app without reading it. A thread of sysd lets
   Windows synthesize into memory, never to a device, and sends the format,
   the word boundaries (`onRangeStart`) and the sound. Closing the pipe stops
-  it.
+  it, also while Windows still synthesizes.
 - Limits: 4000 characters (`getMaxSpeechInputLength`), four utterances of an
-  app at a time, 30 seconds for Windows. Rates are held to what Windows takes,
+  app at a time (a fifth waits for one of them to end), 30 seconds for
+  Windows. Rates are held to what Windows takes,
   0.5 to 6 times the normal one, and pitches to 0 to 2.
 - An engine installed as an Android app works too: it is listed, and an app
   that asks for it is connected to its service.

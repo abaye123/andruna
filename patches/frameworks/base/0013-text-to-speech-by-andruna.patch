@@ -7,14 +7,18 @@ Windows' voices. TextToSpeech's connection puts the new hidden class
 android.speech.tts.AndrunaSpeechService before it: a TextToSpeechService
 whose synthesis reads the sound sysd makes with Windows from a pipe, so
 the queues, playback with the app's audio attributes, events and
-synthesizeToFile are Android's code, played by the app itself. Sessions
-with any other engine are unchanged.
+synthesizeToFile are Android's code, played by the app itself. Its
+default language is the system's, not the app's, for which
+TextToSpeechService.getSettingsLocale is no longer private. A session with
+any other engine is unchanged, except that a session made after shutdown()
+is ended at once, with every engine.
 
 --- /dev/null
 +++ b/core/java/android/speech/tts/AndrunaSpeechService.java
-@@ -0,0 +1,560 @@
+@@ -0,0 +1,604 @@
 +package android.speech.tts;
 +
++import android.app.LocaleManager;
 +import android.content.Context;
 +import android.media.AudioFormat;
 +import android.net.Uri;
@@ -22,6 +26,7 @@ with any other engine are unchanged.
 +import android.os.Handler;
 +import android.os.HandlerThread;
 +import android.os.IBinder;
++import android.os.LocaleList;
 +import android.os.Parcel;
 +import android.os.ParcelFileDescriptor;
 +import android.os.RemoteException;
@@ -63,6 +68,8 @@ with any other engine are unchanged.
 + */
 +public final class AndrunaSpeechService extends TextToSpeechService {
 +    private static final String TAG = "AndrunaSpeech";
++    /** The package of the system's engine (SpeechPackage.java in java/services). */
++    static final String ENGINE = "org.andruna.speech";
 +
 +    // The system's binder (java/services/src/org/andruna/server/
 +    // TextToSpeechManagerService.java has the same numbers).
@@ -71,6 +78,8 @@ with any other engine are unchanged.
 +    private static final int DEFAULT_VOICE = IBinder.FIRST_CALL_TRANSACTION + 1;
 +    private static final int VOICES = IBinder.FIRST_CALL_TRANSACTION + 2;
 +    private static final int SYNTHESIZE = IBinder.FIRST_CALL_TRANSACTION + 3;
++    /** SYNTHESIZE's answer while the app's stopped utterances still end. */
++    private static final int BUSY = 1;
 +
 +    // The messages of the pipe (crates/andruna-ipc/src/speech.rs, Frame).
 +    private static final int FORMAT = 1;
@@ -90,16 +99,19 @@ with any other engine are unchanged.
 +    private static int sClients;
 +
 +    private final IBinder mVoices;
++    /** Where the events of all the app's TextToSpeech objects arrive, in order. */
++    private final HandlerThread mEvents = new HandlerThread("TtsEvents");
 +    private volatile String[] mLanguage = {"", "", ""};
 +
 +    private AndrunaSpeechService(Context context, IBinder voices) {
 +        mVoices = voices;
 +        attachBaseContext(context);
++        mEvents.start();
 +    }
 +
 +    /**
-+     * The engine for one connection when {@code service} is the system's
-+     * binder for Windows' voices; null for any other engine.
++     * The engine for one connection to {@link #ENGINE}; null when
++     * {@code service} is not the system's binder for Windows' voices.
 +     */
 +    static Client connect(Context context, IBinder service) {
 +        try {
@@ -120,7 +132,8 @@ with any other engine are unchanged.
 +            sClients++;
 +            return new Client(ITextToSpeechService.Stub.asInterface(sEngine.onBind(
 +                    new android.content.Intent(
-+                            TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE))));
++                            TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE))),
++                    new Handler(sEngine.mEvents.getLooper()));
 +        }
 +    }
 +
@@ -128,9 +141,22 @@ with any other engine are unchanged.
 +        synchronized (sLock) {
 +            if (--sClients == 0) {
 +                sEngine.onDestroy();
++                // After the events that wait.
++                sEngine.mEvents.quitSafely();
 +                sEngine = null;
 +            }
 +        }
++    }
++
++    /**
++     * The system's locale, as in an engine's own process: the app's default
++     * may be another (its language in the settings, Locale.setDefault).
++     */
++    @Override
++    String[] getSettingsLocale() {
++        LocaleManager m = getSystemService(LocaleManager.class);
++        LocaleList l = m != null ? m.getSystemLocales() : LocaleList.getDefault();
++        return TtsEngines.toOldLocaleStringFormat(l.isEmpty() ? Locale.getDefault() : l.get(0));
 +    }
 +
 +    // --- voices --------------------------------------------------------------
@@ -279,7 +305,31 @@ with any other engine are unchanged.
 +    private int synthesize(SynthesisRequest request, SynthesisCallback callback)
 +            throws RemoteException, IOException, ErrnoException {
 +        String text = request.getCharSequenceText().toString();
-+        ParcelFileDescriptor pipe;
++        long limit = SystemClock.uptimeMillis() + LIMIT_MS;
++        ParcelFileDescriptor[] pipe = new ParcelFileDescriptor[1];
++        int status;
++        while ((status = start(request, text, pipe)) == BUSY) {
++            if (stopped(callback)) {
++                return TextToSpeech.SUCCESS;
++            }
++            if (SystemClock.uptimeMillis() > limit) {
++                Log.w(TAG, "too much speech at once");
++                return TextToSpeech.ERROR_SERVICE;
++            }
++            SystemClock.sleep(POLL_MS);
++        }
++        if (status != TextToSpeech.SUCCESS) {
++            return status;
++        }
++        // Closing the pipe is what stops Windows.
++        try (ParcelFileDescriptor p = pipe[0]) {
++            return read(p, text.length(), callback);
++        }
++    }
++
++    /** Asks for the speech: SUCCESS and its {@code pipe}, BUSY, or an error. */
++    private int start(SynthesisRequest request, String text, ParcelFileDescriptor[] pipe)
++            throws RemoteException {
 +        Parcel data = Parcel.obtain();
 +        Parcel reply = Parcel.obtain();
 +        try {
@@ -293,17 +343,13 @@ with any other engine are unchanged.
 +            mVoices.transact(SYNTHESIZE, data, reply, 0);
 +            reply.readException();
 +            int status = reply.readInt();
-+            if (status != TextToSpeech.SUCCESS) {
-+                return status;
++            if (status == TextToSpeech.SUCCESS) {
++                pipe[0] = reply.readFileDescriptor();
 +            }
-+            pipe = reply.readFileDescriptor();
++            return status;
 +        } finally {
 +            reply.recycle();
 +            data.recycle();
-+        }
-+        // Closing the pipe is what stops Windows.
-+        try (ParcelFileDescriptor p = pipe) {
-+            return read(p, text.length(), callback);
 +        }
 +    }
 +
@@ -352,7 +398,11 @@ with any other engine are unchanged.
 +                case RANGE:
 +                    int start = message.getInt(5);
 +                    int end = message.getInt(9);
-+                    if (start >= 0 && start < end && end <= length) {
++                    // FileSynthesisCallback.rangeStart hands its numbers on in the
++                    // wrong order (the sound's frame as the start): no event is
++                    // better than a wrong one.
++                    if (start >= 0 && start < end && end <= length
++                            && !(callback instanceof FileSynthesisCallback)) {
 +                        callback.rangeStart(message.getInt(1), start, end);
 +                    }
 +                    break;
@@ -377,19 +427,17 @@ with any other engine are unchanged.
 +    /**
 +     * One TextToSpeech object's connection: the engine's binder as if it
 +     * were in another process. What the caller may change or close after the
-+     * call is copied, and events arrive later, in order, on a thread of
-+     * their own.
++     * call is copied, and events arrive later, in order, on the engine's
++     * thread for them.
 +     */
 +    static final class Client extends ITextToSpeechService.Stub {
 +        private final ITextToSpeechService mEngine;
-+        private final HandlerThread mThread = new HandlerThread("TtsEvents");
 +        private final Handler mEvents;
 +        private boolean mClosed;
 +
-+        private Client(ITextToSpeechService engine) {
++        private Client(ITextToSpeechService engine, Handler events) {
 +            mEngine = engine;
-+            mThread.start();
-+            mEvents = new Handler(mThread.getLooper());
++            mEvents = events;
 +        }
 +
 +        /** The connection ended; the engine ends with the last one. */
@@ -400,7 +448,6 @@ with any other engine are unchanged.
 +                }
 +                mClosed = true;
 +            }
-+            mThread.quitSafely();
 +            disconnected();
 +        }
 +
@@ -575,30 +622,64 @@ with any other engine are unchanged.
 +}
 --- a/core/java/android/speech/tts/TextToSpeech.java
 +++ b/core/java/android/speech/tts/TextToSpeech.java
-@@ -2438,6 +2438,9 @@
+@@ -2438,6 +2438,12 @@
          @Nullable
          private volatile ITextToSpeechSession mSession;
  
 +        /** ANDRUNA (docs/decisions/0239): Windows' voices, spoken in this process. */
 +        private volatile AndrunaSpeechService.Client mAndrunaSpeech;
 +
++        /** ANDRUNA: disconnected, perhaps before it was connected. */
++        private volatile boolean mClosed;
++
          @Override
          boolean connect(String engine) {
              IBinder binder = ServiceManager.getService(Context.TEXT_TO_SPEECH_MANAGER_SERVICE);
-@@ -2458,9 +2461,11 @@
+@@ -2457,10 +2463,31 @@
+                 manager.createSession(engine, new ITextToSpeechSessionCallback.Stub() {
                      @Override
                      public void onConnected(ITextToSpeechSession session, IBinder serviceBinder) {
-                         mSession = session;
-+                        // ANDRUNA (docs/decisions/0239)
-+                        mAndrunaSpeech = AndrunaSpeechService.connect(mContext, serviceBinder);
-                         onServiceConnected(
-                                 /* componentName= */ null,
+-                        mSession = session;
+-                        onServiceConnected(
+-                                /* componentName= */ null,
 -                                serviceBinder);
-+                                mAndrunaSpeech != null ? mAndrunaSpeech.asBinder() : serviceBinder);
++                        // ANDRUNA (docs/decisions/0239). By the name asked for: another
++                        // engine could give a binder that looks like the system's.
++                        AndrunaSpeechService.Client speech =
++                                !mClosed && AndrunaSpeechService.ENGINE.equals(engine)
++                                        ? AndrunaSpeechService.connect(mContext, serviceBinder)
++                                        : null;
++                        synchronized (mStartLock) {
++                            if (!mClosed) {
++                                mSession = session;
++                                mAndrunaSpeech = speech;
++                                onServiceConnected(
++                                        /* componentName= */ null,
++                                        speech != null ? speech.asBinder() : serviceBinder);
++                                return;
++                            }
++                        }
++                        // ANDRUNA: shutdown() came first; nobody else ends the session.
++                        if (speech != null) {
++                            speech.close();
++                        }
++                        try {
++                            session.disconnect();
++                        } catch (RemoteException ex) {
++                            Log.w(TAG, "Error disconnecting session", ex);
++                        }
                      }
  
                      @Override
-@@ -2496,6 +2501,10 @@
+@@ -2486,6 +2513,7 @@
+ 
+         @Override
+         void disconnect() {
++            mClosed = true; // ANDRUNA
+             ITextToSpeechSession session = mSession;
+ 
+             if (session != null) {
+@@ -2496,6 +2524,10 @@
                  }
  
                  clearServiceConnection();
@@ -608,4 +689,16 @@ with any other engine are unchanged.
 +                }
              }
          }
+     }
+--- a/core/java/android/speech/tts/TextToSpeechService.java
++++ b/core/java/android/speech/tts/TextToSpeechService.java
+@@ -413,7 +413,8 @@
+         return getSecureSettingInt(Settings.Secure.TTS_DEFAULT_PITCH, Engine.DEFAULT_PITCH);
+     }
+ 
+-    private String[] getSettingsLocale() {
++    // ANDRUNA (docs/decisions/0239): not private, AndrunaSpeechService has its own.
++    String[] getSettingsLocale() {
+         final Locale locale = mEngineHelper.getLocalePrefForEngine(mPackageName);
+         return TtsEngines.toOldLocaleStringFormat(locale);
      }

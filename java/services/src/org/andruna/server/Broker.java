@@ -10,9 +10,7 @@ import android.util.Slog;
 import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -33,15 +31,15 @@ public final class Broker {
     public static final String HANDLE_DIR = "/dev/andruna-handle/";
     /** How long a clipboard or document call may take. */
     public static final long CALL_TIMEOUT_MS = 15_000;
+    /** Linux's {@code O_PATH} (not in {@code OsConstants}). */
+    private static final int O_PATH = 010000000;
 
     private static final Object sLock = new Object();
     private static Broker sInstance;
 
     private final FileDescriptor mFd;
     private final Object mWriteLock = new Object();
-    private final Map<Long, BrokerCodec.Message[]> mPending = new HashMap<>();
-    private long mNextSeq = 1;
-    private boolean mClosed;
+    private final PendingCalls mPending = new PendingCalls();
     /** Notice listeners; each looks at the kinds it serves. */
     private final java.util.concurrent.CopyOnWriteArrayList<Consumer<BrokerCodec.Message>>
             mNotices = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -87,7 +85,10 @@ public final class Broker {
         }
     }
 
-    /** Opens a handle sysd duplicated into this process (ADR 0089). */
+    /**
+     * Opens a handle sysd duplicated into this process (ADR 0089). It is
+     * this call's also when it fails: the handle is closed then.
+     */
     static FileDescriptor openHandle(long handle, int flags) throws IOException {
         if (handle <= 0) {
             throw new IOException("no handle");
@@ -95,7 +96,21 @@ public final class Broker {
         try {
             return Os.open(HANDLE_DIR + handle, flags | OsConstants.O_CLOEXEC, 0);
         } catch (ErrnoException e) {
+            // ENXIO alone leaves the handle open (andruna-lx handles.rs,
+            // `adopt`); after any other error its number may be another's.
+            if (e.errno == OsConstants.ENXIO && (flags & O_PATH) == 0) {
+                closeHandle(handle);
+            }
             throw new IOException("cannot adopt handle " + handle + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** Closes a handle sysd duplicated into this process that nobody opened. */
+    private static void closeHandle(long handle) {
+        try {
+            Os.close(Os.open(HANDLE_DIR + handle, O_PATH | OsConstants.O_CLOEXEC, 0));
+        } catch (ErrnoException e) {
+            Slog.w(TAG, "cannot close handle " + handle + ": " + e.getMessage());
         }
     }
 
@@ -147,45 +162,14 @@ public final class Broker {
      * as its exception.
      */
     public BrokerCodec.Message call(BrokerCodec.Message call, long timeoutMs) throws IOException {
-        BrokerCodec.Message[] slot = new BrokerCodec.Message[1];
-        long seq;
-        synchronized (mPending) {
-            if (mClosed) {
-                throw new IOException("the broker channel is closed");
-            }
-            seq = mNextSeq++;
-            if (mNextSeq > 0xFFFFFFFFL) {
-                mNextSeq = 1;
-            }
-            mPending.put(seq, slot);
-        }
+        long seq = mPending.add();
         try {
             write(BrokerCodec.parts(call.kind, seq, BrokerCodec.body(call)));
-            long end = System.currentTimeMillis() + timeoutMs;
-            synchronized (slot) {
-                while (slot[0] == null) {
-                    long left = timeoutMs == 0 ? 0 : end - System.currentTimeMillis();
-                    if (timeoutMs != 0 && left <= 0) {
-                        throw new IOException("sysd did not answer in " + timeoutMs + " ms");
-                    }
-                    synchronized (mPending) {
-                        if (mClosed && slot[0] == null) {
-                            throw new IOException("the broker channel closed");
-                        }
-                    }
-                    try {
-                        slot.wait(timeoutMs == 0 ? 1000 : Math.min(left, 1000));
-                    } catch (InterruptedException e) {
-                        throw new IOException("interrupted");
-                    }
-                }
-            }
-        } finally {
-            synchronized (mPending) {
-                mPending.remove(seq);
-            }
+        } catch (IOException | RuntimeException e) {
+            mPending.remove(seq);
+            throw e;
         }
-        BrokerCodec.Message r = slot[0];
+        BrokerCodec.Message r = mPending.await(seq, timeoutMs);
         if (r.kind == BrokerCodec.ERROR) {
             throw exception(r);
         }
@@ -270,17 +254,12 @@ public final class Broker {
                 }
                 continue;
             }
-            BrokerCodec.Message[] slot;
-            synchronized (mPending) {
-                slot = mPending.get(m.seq);
-            }
-            if (slot == null) {
+            if (!mPending.offer(m)) {
                 Slog.w(TAG, "reply to no call (seq " + m.seq + ")");
-                continue;
-            }
-            synchronized (slot) {
-                slot[0] = m;
-                slot.notifyAll();
+                long handle = PendingCalls.handleIn(m);
+                if (handle > 0) {
+                    closeHandle(handle);
+                }
             }
         }
         Slog.i(TAG, "broker channel closed");
@@ -288,13 +267,6 @@ public final class Broker {
     }
 
     private void close() {
-        synchronized (mPending) {
-            mClosed = true;
-            for (BrokerCodec.Message[] slot : mPending.values()) {
-                synchronized (slot) {
-                    slot.notifyAll();
-                }
-            }
-        }
+        mPending.close();
     }
 }

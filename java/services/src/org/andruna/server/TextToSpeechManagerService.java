@@ -129,6 +129,7 @@ public final class TextToSpeechManagerService extends UnsupportedITextToSpeechMa
         private final ITextToSpeechSessionCallback mCallback;
         private final int mUid;
         private final Engines mEngines;
+        private boolean mConnected;
         private boolean mEnded;
 
         Session(ITextToSpeechSessionCallback callback, int uid, Engines engines) {
@@ -149,10 +150,13 @@ public final class TextToSpeechManagerService extends UnsupportedITextToSpeechMa
         @Override
         public void connected(ComponentName name, IBinder service,
                 IBinderSession binderSession, boolean dead) throws RemoteException {
+            boolean before;
             synchronized (this) {
                 if (mEnded) {
                     return;
                 }
+                before = mConnected;
+                mConnected |= service != null;
             }
             if (service != null) {
                 mCallback.onConnected(new ITextToSpeechSession.Stub() {
@@ -162,7 +166,13 @@ public final class TextToSpeechManagerService extends UnsupportedITextToSpeechMa
                     }
                 }, service);
             } else {
-                mCallback.onDisconnected();
+                if (before) {
+                    mCallback.onDisconnected();
+                } else {
+                    // Its process did not start, or it gave no binder; the
+                    // app's onInit gets ERROR.
+                    mCallback.onError("Failed creating TTS session");
+                }
                 end();
             }
         }
@@ -258,6 +268,11 @@ public final class TextToSpeechManagerService extends UnsupportedITextToSpeechMa
         private static final int DEFAULT_VOICE = FIRST_CALL_TRANSACTION + 1;
         private static final int VOICES = FIRST_CALL_TRANSACTION + 2;
         private static final int SYNTHESIZE = FIRST_CALL_TRANSACTION + 3;
+        /**
+         * SYNTHESIZE's answer when the app has as many utterances running
+         * as it may: the engine asks again. No status of TextToSpeech.
+         */
+        private static final int BUSY = 1;
 
         Voices() {
             attachInterface(null, DESCRIPTOR);
@@ -298,8 +313,8 @@ public final class TextToSpeechManagerService extends UnsupportedITextToSpeechMa
 
         /**
          * Name of the voice (empty: the language's), language, country,
-         * text, rate, pitch; answers a TextToSpeech error, or SUCCESS and
-         * the pipe the speech arrives on.
+         * text, rate, pitch; answers a TextToSpeech error or BUSY, or
+         * SUCCESS and the pipe the speech arrives on.
          */
         private void synthesize(Parcel data, Parcel reply) {
             BrokerCodec.Caller caller = Broker.caller(mControl, null);
@@ -322,6 +337,10 @@ public final class TextToSpeechManagerService extends UnsupportedITextToSpeechMa
             }
             try {
                 SpeechWire.Response r = ask(caller, SpeechWire.speak(v.id, text, rate, pitch));
+                if (r.kind == SpeechWire.BUSY) {
+                    error(reply, BUSY);
+                    return;
+                }
                 if (r.kind != SpeechWire.SPEAKING) {
                     Slog.w(TAG, "no speech for " + caller.packageName + ": " + r.kind);
                     error(reply, r.kind == SpeechWire.NO_VOICE

@@ -2034,6 +2034,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   page on 2026-12-23; a language added since is `LANG_NOT_SUPPORTED` until
   its voice is installed. Proper: ask Windows for its optional features.
   (SpeechVoices.java `OFFERED`)
+- **`ACTION_GET_SAMPLE_TEXT` has no answer** - no activity handles it, so an
+  app that asks for a sample sentence finds none. Proper: a sentence for each
+  language Windows offers. (SpeechPackage.java)
+- **Voice data is always Windows'** - `ACTION_CHECK_TTS_DATA` and
+  `ACTION_INSTALL_TTS_DATA` without a package go to Windows' voices also when
+  the user installed another engine that handles them. Proper: Android's
+  choice between the two. (PackageManagerService.java `resolveIntent`,
+  UriHandoff.java)
+- **The voices' binder is written twice** - its codes and parcels are in the
+  framework patch and in the service, and nothing but the guest test compares
+  them. Proper: an AIDL interface both are built from.
+  (patches/frameworks/base/0013, TextToSpeechManagerService.java)
+- **No event for the words of a file** - `synthesizeToFile` reports no
+  `onRangeStart`, because Android's `FileSynthesisCallback` would report wrong
+  numbers. Proper: fix the order there and send the events.
+  (patches/frameworks/base/0013 `read`)
 
 ## NFC on a PC/SC reader (ADR 0230)
 

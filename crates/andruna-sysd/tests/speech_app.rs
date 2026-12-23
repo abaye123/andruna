@@ -10,6 +10,9 @@
 //! 2. One voice, Hebrew: English stays missing.
 //! 3. Several voices.
 //!
+//! Each time also: objects shut down before they are connected, and an engine
+//! that is an Android app (the test app's own).
+//!
 //! Needs what crates/andruna-sysd/tests/audio_app.rs needs, except an audio
 //! output; skipped without it unless `ANDRUNA_REQUIRE_GUEST=1` /
 //! `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -46,7 +49,8 @@ impl Drop for KillOnDrop {
 }
 
 /// Made-up voices. Each word is 3200 sound frames at the normal rate,
-/// "long" 160000; "fail" fails. The sound is not audible: its samples are
+/// "long" 160000; "fail" fails; "slow" takes a second, and as the worst of
+/// voices does not notice that it was stopped. The sound is not audible: its samples are
 /// ten times the voice's number and twice the pitch.
 struct MadeUp(Vec<Voice>);
 
@@ -72,9 +76,17 @@ impl Synthesizer for MadeUp {
         Ok((last, self.0.clone()))
     }
 
-    fn speak(&self, u: &Utterance, out: &mut dyn FnMut(Frame) -> bool) -> Result<(), Failed> {
+    fn speak(
+        &self,
+        u: &Utterance,
+        _gone: &dyn Fn() -> bool,
+        out: &mut dyn FnMut(Frame) -> bool,
+    ) -> Result<(), Failed> {
         if u.text == "fail" {
             return Err(Failed(5));
+        }
+        if u.text == "slow" {
+            std::thread::sleep(Duration::from_secs(1));
         }
         let voice = self.0.iter().position(|v| v.id == u.voice).unwrap();
         let sample = (10 * (voice + 1)) as i16 + (u.pitch * 2.0) as i16;
@@ -161,7 +173,14 @@ fn expect(seen: &[String], want: &[&str]) {
 const ENGINE: &[&str] = &[
     "check by org.andruna.speech",
     "init 0",
-    "engines org.andruna.speech|Windows voices default org.andruna.speech",
+    "engines org.andruna.speech|Windows voices org.andruna.speechapp|Own engine default \
+     org.andruna.speech",
+    "third init 0",
+    "default language the system's",
+    "shut down early leaves 1 synthesis and 1 event threads",
+    "own engine without a binder -1",
+    "own engine 0",
+    "own engine speaks [begin 16000/2/1, start, done]",
     "after shutdown -1",
 ];
 
@@ -174,6 +193,7 @@ const SPEECH: &[&str] = &[
     "too long refused -1",
     "queue [q1, q2, q3]",
     "flushed stop true, stop false, done",
+    "typed [begin 16000/2/1, start, range 0-3@0, done]",
     "second init 0",
     "other speaking=true",
     "stop 0 stop true soon=true",

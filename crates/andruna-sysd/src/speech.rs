@@ -51,8 +51,14 @@ pub trait Synthesizer: Send + Sync {
     /// The id of the default voice (empty: none) and the voices.
     fn voices(&self) -> Result<(String, Vec<Voice>), Failed>;
     /// Synthesizes: gives `out` the format, the ranges and the sound, and
-    /// stops when it returns false.
-    fn speak(&self, u: &Utterance, out: &mut dyn FnMut(Frame) -> bool) -> Result<(), Failed>;
+    /// stops when it returns false. While there is nothing to give yet it
+    /// looks at `gone`, and ends when the app does not listen any more.
+    fn speak(
+        &self,
+        u: &Utterance,
+        gone: &dyn Fn() -> bool,
+        out: &mut dyn FnMut(Frame) -> bool,
+    ) -> Result<(), Failed>;
 }
 
 /// The running utterances of each package.
@@ -191,10 +197,16 @@ fn start(
 /// Synthesizes one utterance into its pipe.
 fn run(synth: &dyn Synthesizer, u: &Utterance, pipe: &SeqPacket, package: &str) {
     let mut open = true;
-    let r = synth.speak(u, &mut |f| {
+    // The app sends nothing: its end is open or closed.
+    let gone = || pipe.has_message().is_err();
+    let r = synth.speak(u, &gone, &mut |f| {
         open = open && pipe.send(&f.encode(), How::Block).is_ok();
         open
     });
+    if gone() {
+        // Stopped: whatever became of it is no failure.
+        return;
+    }
     let last = match r {
         Ok(()) => Frame::End,
         Err(Failed(code)) => {
@@ -320,7 +332,7 @@ mod win {
         Ok(out)
     }
 
-    fn synthesize(u: &Utterance) -> Result<SpeechSynthesisStream> {
+    fn synthesize(u: &Utterance, gone: &dyn Fn() -> bool) -> Result<SpeechSynthesisStream> {
         let s = SpeechSynthesizer::new()?;
         for v in installed()? {
             if v.Id()?.to_string_lossy() == u.voice {
@@ -341,9 +353,10 @@ mod win {
         // The next utterance follows as it does on a phone, not after
         // Windows' pause of a second.
         o.SetAppendedSilence(SpeechAppendedSilence::Min)?;
-        winrt::join_within(
+        winrt::join_unless(
             s.SynthesizeTextToStreamAsync(&HSTRING::from(u.text))?,
             LIMIT,
+            gone,
         )
     }
 
@@ -369,10 +382,11 @@ mod win {
         fn speak(
             &self,
             u: &Utterance,
+            gone: &dyn Fn() -> bool,
             out: &mut dyn FnMut(Frame) -> bool,
         ) -> std::result::Result<(), Failed> {
             winrt::apartment();
-            let stream = synthesize(u)?;
+            let stream = synthesize(u, gone)?;
             let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
             reader.SetInputStreamOptions(InputStreamOptions::Partial)?;
             let mut buf = Vec::new();
@@ -446,7 +460,8 @@ mod tests {
         }
     }
 
-    /// Speaks as much sound as the text has units; "fail" fails.
+    /// Speaks as much sound as the text has units; "fail" fails and "slow"
+    /// has nothing until nobody listens.
     struct Fake(Vec<Voice>);
 
     impl Synthesizer for Fake {
@@ -454,9 +469,18 @@ mod tests {
             let first = self.0.first().map(|v| v.id.clone()).unwrap_or_default();
             Ok((first, self.0.clone()))
         }
-        fn speak(&self, u: &Utterance, out: &mut dyn FnMut(Frame) -> bool) -> Result<(), Failed> {
+        fn speak(
+            &self,
+            u: &Utterance,
+            gone: &dyn Fn() -> bool,
+            out: &mut dyn FnMut(Frame) -> bool,
+        ) -> Result<(), Failed> {
             if u.text == "fail" {
                 return Err(Failed(5));
+            }
+            let t = Instant::now();
+            while u.text == "slow" && !gone() && t.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(5));
             }
             out(Frame::Format {
                 rate: 16_000,
@@ -592,6 +616,54 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(20), "a place is kept");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    fn wait_until_none_runs(s: &SpeechService, limit: Duration) {
+        let t = Instant::now();
+        while !s.running.lock().unwrap().is_empty() {
+            assert!(t.elapsed() < limit, "a place is kept");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// An utterance stopped while it is still being synthesized gives its
+    /// place back at once, not when the synthesis would have ended.
+    #[test]
+    fn a_stop_ends_a_synthesis_that_has_no_sound_yet() {
+        let s = SpeechService::with_synthesizer(Arc::new(Fake(voices(&["a"]))));
+        for _ in 0..3 {
+            let held: Vec<_> = (0..PER_APP)
+                .map(|_| pipe(ask(&s, "p", speak("a", "slow"))))
+                .collect();
+            assert_eq!(ask(&s, "p", speak("a", "x")), Response::Busy);
+            drop(held);
+            wait_until_none_runs(&s, Duration::from_secs(20));
+        }
+    }
+
+    /// The same with Windows, into memory: a long text costs it far more
+    /// than the time a stopped one keeps its place.
+    #[test]
+    fn a_stop_cancels_windows() {
+        let s = SpeechService::windows();
+        let Response::Voices { voices, .. } = ask(&s, "p", Request::Voices) else {
+            panic!("no list");
+        };
+        let Some(v) = voices.first() else {
+            println!("no voice");
+            return;
+        };
+        let long = "one two ".repeat(MAX_TEXT / 8);
+        let t = Instant::now();
+        let p = pipe(ask(&s, "p", speak(&v.id, &long)));
+        p.recv(Some(Duration::from_secs(60))).unwrap();
+        let whole = t.elapsed();
+        drop(p);
+        wait_until_none_runs(&s, Duration::from_secs(20));
+        let t = Instant::now();
+        drop(pipe(ask(&s, "p", speak(&v.id, &long))));
+        wait_until_none_runs(&s, Duration::from_secs(20));
+        println!("whole {whole:?}, stopped {:?}", t.elapsed());
     }
 
     fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
