@@ -213,3 +213,23 @@ So option 3 does not hold for capture, and option 1 is in place (ADR
 0134). LPAC stays a launch option, off by default
 (`DEFAULT_LESS_PRIVILEGED`); turning it on as general hardening (less of
 the system is reachable from an app) is a separate decision.
+
+## Package identity, measured (2026-12-23)
+
+`andruna-audio.exe` was registered as a package of its own (a loose manifest,
+developer mode on, `TrustLevel="appContainer"`,
+`RuntimeBehavior="packagedClassicApp"`, no `microphone` capability) and run
+through its execution alias, on Windows 11 build 26300:
+
+- **The microphone is refused.** `IAudioClient` for the default input fails
+  with `E_ACCESSDENIED` (`0x80070005`). The same program without an identity
+  recorded 19200 frames in 400 ms a moment before. So the audio service checks
+  the capability of a process with a package identity, as assumed above.
+- **Not measured:** loopback capture, output, and the microphone with the
+  capability and the user's consent. The PC was locked and its sound device
+  asleep: output did not advance without an identity either.
+- **What it needs in the product.** Windows registers a package only when it
+  trusts its signature, or in developer mode. Andruna's certificate is
+  self-signed, and packages for apps would have to be signed on the user's PC
+  or ahead of time as a pool. That is a decision about the certificate and
+  the installer's rights, which the maintainer makes.
