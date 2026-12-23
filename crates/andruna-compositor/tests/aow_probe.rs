@@ -35,8 +35,23 @@ fn run(name: &str, extra: &[&str]) -> (bool, String) {
     (status.success(), results)
 }
 
+/// Whether a test may replace the text the user copied: on GitHub, or when
+/// asked for with `ANDRUNA_TEST_CLIPBOARD=1`. Putting it back afterwards is
+/// not enough: a test that fails loses it, and so do images and long texts.
+fn may_use_the_clipboard() -> bool {
+    let may = std::env::var_os("GITHUB_ACTIONS").is_some()
+        || std::env::var_os("ANDRUNA_TEST_CLIPBOARD").is_some_and(|v| v == "1");
+    if !may {
+        eprintln!("skipped: replaces the user's clipboard (ANDRUNA_TEST_CLIPBOARD=1 runs it)");
+    }
+    may
+}
+
 #[test]
 fn the_probe_answers_for_every_item_inside_an_app_container() {
+    if !may_use_the_clipboard() {
+        return;
+    }
     let (ok, results) = run("appcontainer", &[]);
     assert!(ok, "the probe did not finish:\n{results}");
     for item in 1..=11 {
