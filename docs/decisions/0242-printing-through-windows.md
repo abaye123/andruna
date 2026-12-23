@@ -37,7 +37,13 @@ are Rust with fuzzing ([security](../spec/04-security.md)). pdfium is not.
 - **`android.software.print` is declared.** There are still no print
   services: an app that brings one cannot add a printer, and Windows'
   printers are not listed to apps.
-- An app may have 4 jobs open; one that does nothing for 15 minutes ends.
+- **An app that does not answer** has its activity back 20 seconds after the
+  dialog; it may still write the document. An app may have 4 jobs open; one
+  that does nothing for 15 minutes ends, and the app's adapter is told to
+  stop. No thread that serves other apps waits for a printer: each job
+  prints on its own.
+- **All pages or none.** When the app writes fewer pages than were chosen,
+  or a page does not get to the printer, the job fails and the user is told.
   The app never learns the user's printers, only the paper chosen.
 
 ## Consequences

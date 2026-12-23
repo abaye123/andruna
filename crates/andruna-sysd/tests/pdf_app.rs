@@ -242,7 +242,7 @@ fn an_app_renders_pdf_pages() {
             .iter()
             .map(|r| (r.title.as_str(), r.width, r.height, r.mono))
             .collect::<Vec<_>>(),
-        ["printed", "closed", "broken"].map(|t| (t, 11_690, 8270, false)),
+        ["printed", "closed", "broken", "missing", "silent"].map(|t| (t, 11_690, 8270, false)),
     );
     assert_eq!(
         find("printed c"),
@@ -285,7 +285,22 @@ fn an_app_renders_pdf_pages() {
         find("broken asked"),
         format!("broken asked start {layout} finish")
     );
-    assert_eq!(p.ended, [true, false]);
+    // It writes one of the two pages chosen: not the document asked for.
+    assert_eq!(
+        find("missing c"),
+        "missing completed=false canceled=false failed=true jobs=4"
+    );
+    // It never answers: its activity goes on without the document.
+    assert_eq!(
+        find("silent c"),
+        "silent completed=false canceled=false failed=false jobs=5"
+    );
+    assert_eq!(
+        find("silent asked"),
+        format!("silent asked start {layout} write 0-0 2-2")
+    );
+    assert_eq!(find("silent activity"), "silent activity paused resumed");
+    assert_eq!(p.ended, [true, false, false]);
     drop(p);
 
     supervisor.shutdown();

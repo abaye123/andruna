@@ -1361,7 +1361,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         PrintManagerService printing = mPrinting;
         PrintManagerService.Job job = printing != null ? printing.claim(s.intent, s.asker) : null;
         // The print manager takes only an activity's request.
-        if (job == null || s.source == null || !hold(s.source)) {
+        // Windows' dialog comes to the front: only for an app the user sees.
+        if (job == null || s.source == null || !seen(s.asker) || !hold(s.source)) {
+            if (job != null) {
+                printing.notStarted(job);
+            }
             cancelResult(s);
             return ActivityManager.START_CANCELED;
         }

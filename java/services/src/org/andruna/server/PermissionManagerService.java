@@ -206,6 +206,22 @@ public final class PermissionManagerService extends UnsupportedIPermissionManage
         return PermissionRules.owners(all);
     }
 
+    /**
+     * Whether {@code uid} holds a permission of which {@code permission} was
+     * split for apps that target an API level above {@code targetSdk}:
+     * Android gives it such an app with the old one.
+     */
+    static boolean heldBySplit(String permission, int uid, int targetSdk) {
+        for (Object[] s : SPLITS) {
+            if (s[1].equals(permission) && s[3] == null && targetSdk < (Integer) s[2]
+                    && Permissions.check((String) s[0], uid)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** A split-permission entry without targetSdk applies to every app. */
     private static final int ALL = Build.VERSION_CODES.CUR_DEVELOPMENT + 1;
 

@@ -531,6 +531,13 @@ impl RuntimeState {
         list.push(name.to_string());
     }
 
+    /// Drops every answer for the permissions `names`.
+    pub fn forget(&mut self, names: &[String]) {
+        self.granted.retain(|p| !names.contains(p));
+        self.once.retain(|p| !names.contains(p));
+        self.denials.retain(|(p, _)| !names.contains(p));
+    }
+
     /// Removes a grant (both kinds); denials stay.
     pub fn revoke(&mut self, name: &str) {
         self.granted.retain(|p| p != name);
@@ -660,6 +667,26 @@ fn add_implied(target_sdk: u32, permissions: &mut Vec<String>) {
     }
 }
 
+/// Gives the installed `rec` the `permissions` its APK turned out to
+/// request. The user who allowed it to write files allowed reading them,
+/// whatever it was called then, unless they answered that apart.
+pub fn set_requested(rec: &mut PackageRecord, permissions: Vec<String>) {
+    rec.permissions = permissions;
+    let has = |name: &str| rec.permissions.iter().any(|p| p == name);
+    if has(WRITE_EXTERNAL_STORAGE)
+        && has(READ_EXTERNAL_STORAGE)
+        && !rec.runtime.is_granted(READ_EXTERNAL_STORAGE)
+        && rec.runtime.denials(READ_EXTERNAL_STORAGE) == 0
+        && rec
+            .runtime
+            .granted
+            .iter()
+            .any(|p| p == WRITE_EXTERNAL_STORAGE)
+    {
+        rec.runtime.grant(READ_EXTERNAL_STORAGE, false);
+    }
+}
+
 /// Brings the record of a package installed before notifications were asked
 /// for to the first [`RULES`]; whether it changed. Its notifications stay on, as
 /// Android 13 kept those of the apps a phone already had. The other groups
@@ -668,7 +695,9 @@ pub fn adopt(rec: &mut PackageRecord) -> bool {
     if rec.rules >= 1 {
         return false;
     }
-    add_implied(rec.target_sdk, &mut rec.permissions);
+    let mut permissions = std::mem::take(&mut rec.permissions);
+    add_implied(rec.target_sdk, &mut permissions);
+    set_requested(rec, permissions);
     if rec.target_sdk >= TIRAMISU
         && rec.permissions.iter().any(|p| p == POST_NOTIFICATIONS)
         && rec.runtime.not_refused(POST_NOTIFICATIONS)
@@ -724,14 +753,14 @@ const MEDIA: [&str; 3] = [
     "android.permission.READ_MEDIA_AUDIO",
 ];
 
-/// Whether the user allowed the app to read files, not only this time.
+/// Whether the user allowed the app to read files, or to write them, which
+/// includes it; not only this time.
 fn holds_storage(rec: &PackageRecord) -> bool {
-    rec.permissions.iter().any(|p| p == READ_EXTERNAL_STORAGE)
-        && rec
-            .runtime
-            .granted
-            .iter()
-            .any(|p| p == READ_EXTERNAL_STORAGE)
+    [READ_EXTERNAL_STORAGE, WRITE_EXTERNAL_STORAGE]
+        .iter()
+        .any(|s| {
+            rec.permissions.iter().any(|p| p == s) && rec.runtime.granted.iter().any(|p| p == s)
+        })
 }
 
 /// The permissions the package holds (see [`holds`]), in request order.
@@ -1038,6 +1067,32 @@ mod tests {
         let mut later = rec(33, &[READ_EXTERNAL_STORAGE]);
         later.runtime.grant(READ_EXTERNAL_STORAGE, false);
         assert!(!after_update(&later, &new).is_granted(MEDIA[0]));
+    }
+
+    #[test]
+    fn who_may_write_files_may_read_them() {
+        // From an earlier release: only the grant to write.
+        let mut old = rec(30, &[WRITE_EXTERNAL_STORAGE]);
+        old.runtime.grant(WRITE_EXTERNAL_STORAGE, false);
+        old.rules = 0;
+        let mut now = old.clone();
+        assert!(adopt(&mut now));
+        assert!(holds(&now, READ_EXTERNAL_STORAGE));
+        // An update to API 33 keeps it for the media permissions, also from
+        // a record without the grant to read.
+        let new = rec(33, &[MEDIA[0]]);
+        for r in [&now, &old] {
+            assert!(after_update(r, &new).is_granted(MEDIA[0]));
+        }
+        // Not when the user refused reading, or never allowed writing.
+        let mut refused = old.clone();
+        refused.runtime.deny(READ_EXTERNAL_STORAGE);
+        adopt(&mut refused);
+        assert!(!holds(&refused, READ_EXTERNAL_STORAGE));
+        let mut unasked = rec(30, &[WRITE_EXTERNAL_STORAGE]);
+        unasked.rules = 0;
+        adopt(&mut unasked);
+        assert!(!holds(&unasked, READ_EXTERNAL_STORAGE));
     }
 
     #[test]

@@ -142,6 +142,37 @@ fn a_dangerous_permission_of_another_package_waits_for_the_user() {
     env.store.uninstall("org.example.owner", false).unwrap();
     assert!(!env.held("org.example.app"));
     assert!(env.store.declared_dangerous("org.example.app").is_empty());
+
+    // Another package that declares the name later is another permission:
+    // the user is asked again.
+    env.install(&declarer("org.example.taker", 1, &[]), other_key());
+    assert_eq!(env.store.declared_dangerous("org.example.app"), [PRIVATE]);
+    assert!(!env.held("org.example.app"));
+}
+
+/// The answer stays while a package still declares the permission, and goes
+/// with an update that does not declare it any more.
+#[test]
+fn an_answer_goes_with_the_last_declaration() {
+    let env = Env::new("undeclared");
+    env.install(&declarer("org.example.owner", 1, &[]), key());
+    env.install(&declarer("org.example.second", 1, &[]), key());
+    env.install(&requester("org.example.app"), other_key());
+    env.store
+        .update_runtime("org.example.app", |s| {
+            s.grant(PRIVATE, false);
+            s.grant(MIC, false);
+            true
+        })
+        .unwrap();
+    env.store.uninstall("org.example.owner", false).unwrap();
+    assert!(env.held("org.example.app"));
+    let mut second = ApkSpec::new("org.example.second");
+    second.version_code = 2;
+    env.install(&second, key());
+    let state = env.store.get("org.example.app").unwrap().runtime;
+    assert!(!state.is_granted(PRIVATE));
+    assert!(state.is_granted(MIC), "a platform permission stays");
 }
 
 /// Another signer's declaration of an installed package's permission is

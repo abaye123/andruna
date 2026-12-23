@@ -980,10 +980,15 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     )));
     {
         let store = store.clone();
+        let sup = supervisor.clone();
         let _ = std::thread::Builder::new()
             .name("app-links".into())
             .spawn(move || {
-                store.write_missing_links();
+                if store.write_missing_links() > 0 {
+                    // A system server that started meanwhile learns what an
+                    // app no longer holds.
+                    sup.announce_changed_grants();
+                }
                 app_links.reconcile();
             });
     }

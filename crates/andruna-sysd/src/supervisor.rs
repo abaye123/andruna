@@ -618,7 +618,7 @@ impl Supervisor {
     /// permissions changed with another package: one that declares a
     /// permission they request was installed, updated or removed (ADR
     /// 0196).
-    fn announce_changed_grants(&self) {
+    pub fn announce_changed_grants(&self) {
         let Some(server) = self.system_server() else {
             return;
         };

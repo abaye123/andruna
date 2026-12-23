@@ -87,6 +87,8 @@ struct Job {
     /// The page being written.
     page: Option<PathBuf>,
     drawn: u32,
+    /// A page of it did not get to the printer.
+    failed: bool,
 }
 
 /// A job, and since when nothing was asked of it. `None` in it: its dialog
@@ -179,6 +181,20 @@ impl Print {
         }
     }
 
+    /// Gives up every job: the system server they came from is gone, and the
+    /// next one counts its jobs from the start. A dialog that is open stays
+    /// until the user closes it; nothing is printed then.
+    pub fn reset(&self) {
+        let all: Vec<Entry> = locked(&self.jobs).drain().map(|(_, e)| e).collect();
+        for e in all {
+            if let Ok(mut slot) = e.job.try_lock()
+                && let Some(job) = slot.take()
+            {
+                let _ = close(job, false);
+            }
+        }
+    }
+
     /// `PrintOpen`: Windows' print dialog over the caller's window.
     pub fn open(&self, caller: &Caller, id: u32, request: Request) -> Reply {
         self.sweep();
@@ -230,6 +246,7 @@ impl Print {
                     sheets,
                     page: None,
                     drawn: 0,
+                    failed: false,
                 });
                 if let Some(e) = locked(&self.jobs).get_mut(&key) {
                     e.used = Instant::now();
@@ -305,8 +322,12 @@ impl Print {
                 job.drawn += 1;
                 Reply::PrintDrawn { drawn: true }
             }
-            Ok(Drawn::Canceled) => Reply::PrintDrawn { drawn: false },
+            Ok(Drawn::Canceled) => {
+                job.failed = true;
+                Reply::PrintDrawn { drawn: false }
+            }
             Err(e) => {
+                job.failed = true;
                 warn!("print_page_failed", package = caller.package, error = e);
                 Reply::error(ErrorCode::Io, e)
             }
@@ -321,7 +342,14 @@ impl Print {
             return Reply::Done;
         };
         let pages = job.drawn;
-        let ended = close(job, outcome == PrintOutcome::Finished && pages > 0);
+        // Pages of a document without the others are not that document.
+        let whole = pages > 0 && !job.failed;
+        let ended = close(job, outcome == PrintOutcome::Finished && whole).and_then(|()| {
+            if outcome == PrintOutcome::Finished && !whole {
+                return Err("not all pages were printed".into());
+            }
+            Ok(())
+        });
         info!(
             "print_ended",
             package = caller.package,

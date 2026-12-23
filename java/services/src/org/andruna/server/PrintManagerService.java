@@ -14,6 +14,7 @@ import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.print.AndrunaPrinting;
 import android.print.IPrintDocumentAdapter;
@@ -40,7 +41,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 
 /**
  * {@code print} (ADR 0139, ADR 0242): Android's print manager with Windows'
@@ -66,6 +66,10 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
     private static final String ACTIVITY = "com.android.printspooler.ui.PrintActivity";
     /** The most jobs remembered for an app while it runs. */
     private static final int MAX_JOBS = 50;
+    /** How long the app's activity stays paused for a document that is being written. */
+    private static final long HOLD_MS = 20_000;
+    /** How long a job waits for the app's next page before it is given up, as sysd's. */
+    private static final long IDLE_MS = 15 * 60_000;
 
     private final Coverage mCoverage;
     private final Packages mPackages;
@@ -89,7 +93,14 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
         volatile boolean canceled;
         /** {@link BrokerCodec#PRINT_FINISHED} and the like, once it is known. */
         private int mOutcome = -1;
-        private final CountDownLatch mOver = new CountDownLatch(1);
+        /** When the app last asked for something. */
+        private long mAsked;
+        /** The app is given a file for a page, or a page is being printed. */
+        private boolean mBusy;
+        /** Who waits for the page to be printed; null when none is asked for. */
+        private IBinder mDraw;
+        /** The app's binder that hears that the job is over. */
+        private IBinder mWatch;
 
         Job(int uid, String packageName, int number, IBinder adapter, PrintJobInfo info) {
             this.uid = uid;
@@ -109,15 +120,111 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
                 if (mOutcome < 0) {
                     mOutcome = outcome;
                 }
+                notifyAll();
             }
-            mOver.countDown();
         }
 
-        int await() throws InterruptedException {
-            mOver.await();
+        /** {@code watch} hears when the job is over, or at once when it is. */
+        void begin(IBinder watch) {
             synchronized (this) {
-                return mOutcome;
+                if (mOutcome < 0) {
+                    mWatch = watch;
+                    return;
+                }
             }
+            tell(watch, AndrunaPrinting.OVER, false);
+        }
+
+        synchronized boolean isOver() {
+            return mOutcome >= 0;
+        }
+
+        /**
+         * The app asks for something: one thing at a time, so that it holds
+         * no more than one thread of the system's. False when it may not.
+         */
+        synchronized boolean ask() {
+            if (mOutcome >= 0 || mBusy) {
+                return false;
+            }
+            mBusy = true;
+            return true;
+        }
+
+        synchronized void answered() {
+            mBusy = false;
+            mAsked = SystemClock.uptimeMillis();
+        }
+
+        /** Has the job's own thread print the page; {@code tell} hears how it went. */
+        void draw(IBinder tell) {
+            synchronized (this) {
+                if (mOutcome < 0) {
+                    mDraw = tell;
+                    notifyAll();
+                    return;
+                }
+            }
+            tell(tell, AndrunaPrinting.DRAWN, false);
+        }
+
+        /**
+         * Prints the pages the app asks to print, until the job is over;
+         * the outcome. An app that asks for nothing does not keep its
+         * activity paused ({@code release}), nor the job open, for good.
+         */
+        int serve(Runnable release) throws InterruptedException {
+            long began = SystemClock.uptimeMillis();
+            boolean held = true;
+            synchronized (this) {
+                mAsked = began;
+            }
+            IBinder draw;
+            while (true) {
+                synchronized (this) {
+                    while (mDraw == null && mOutcome < 0) {
+                        long now = SystemClock.uptimeMillis();
+                        if (now - mAsked >= IDLE_MS) {
+                            Slog.w(TAG, packageName + " does not go on with print job " + number);
+                            mOutcome = BrokerCodec.PRINT_FAILED;
+                            break;
+                        }
+                        if (held && now - began >= HOLD_MS) {
+                            break;
+                        }
+                        long left = mAsked + IDLE_MS - now;
+                        wait(held ? Math.min(left, began + HOLD_MS - now) : left);
+                    }
+                    draw = mDraw;
+                    mDraw = null;
+                    if (mOutcome >= 0) {
+                        break;
+                    }
+                }
+                if (held && (draw != null
+                        || SystemClock.uptimeMillis() - began >= HOLD_MS)) {
+                    held = false;
+                    release.run();
+                }
+                if (draw != null) {
+                    boolean drawn = drawPage(this);
+                    answered();
+                    tell(draw, AndrunaPrinting.DRAWN, drawn);
+                }
+            }
+            if (draw != null) {
+                tell(draw, AndrunaPrinting.DRAWN, false);
+            }
+            IBinder watch;
+            int outcome;
+            synchronized (this) {
+                watch = mWatch;
+                outcome = mOutcome;
+            }
+            if (watch != null) {
+                tell(watch, AndrunaPrinting.OVER, false);
+            }
+            return outcome;
         }
 
         /** The app's process ended: Android forgets its jobs too. */
@@ -276,21 +383,26 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
         return j != null ? info(j) : null;
     }
 
-    /** Before its next page; what the printer has already stays with Windows. */
+    /** The document is given up, also while the app is still writing it. */
     @Override
     public void cancelPrintJob(PrintJobId printJobId, int appId, int userId) {
         Job j = printJobId != null ? find(printJobId, Binder.getCallingUid(), appId) : null;
         if (j == null) {
             return;
         }
-        boolean failed;
+        boolean atOnce;
         synchronized (this) {
+            // One whose dialog has not opened ends here.
+            atOnce = !j.started;
+            j.started = true;
             j.canceled = true;
             j.info.setCancelling(true);
-            failed = j.info.getState() == PrintJobInfo.STATE_FAILED;
+            atOnce |= j.info.getState() == PrintJobInfo.STATE_FAILED;
         }
-        if (failed) {
+        if (atOnce) {
             state(j, PrintJobInfo.STATE_CANCELED);
+        } else {
+            j.over(BrokerCodec.PRINT_CANCELED);
         }
     }
 
@@ -298,7 +410,10 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
         List<IPrintJobStateChangeListener> tell = new ArrayList<>();
         PrintJobId id;
         synchronized (this) {
-            if (job.info.getState() == state) {
+            int now = job.info.getState();
+            // The end is the end; Android lets an app cancel what failed.
+            if (now == state || old(job) && !(now == PrintJobInfo.STATE_FAILED
+                    && state == PrintJobInfo.STATE_CANCELED)) {
                 return;
             }
             job.info.setState(state);
@@ -369,6 +484,11 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
         return null;
     }
 
+    /** The dialog of the claimed {@code job} could not open. */
+    void notStarted(Job job) {
+        state(job, PrintJobInfo.STATE_CANCELED);
+    }
+
     static boolean asks(Intent intent) {
         return intent != null && PrintManager.ACTION_PRINT_DIALOG.equals(intent.getAction())
                 && intent.getComponent() != null
@@ -431,7 +551,7 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
         BrokerCodec.Message r;
         try {
             r = broker().call(open, 0);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             unused(job);
             throw e;
         }
@@ -445,8 +565,14 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
             BrokerCodec.PrintSetup setup = r.print;
             PrintAttributes attributes = attributes(setup);
             synchronized (this) {
+                // Not the printer's name: the app never learns it.
                 job.info.setAttributes(attributes);
-                job.info.setPrinterName(setup.printer);
+            }
+            if (job.isOver()) {
+                // Cancelled, or its process ended, while the dialog was open.
+                unused(job);
+                outcome = job.serve(release);
+                return;
             }
             Parcel data = Parcel.obtain();
             try {
@@ -463,17 +589,51 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
             } finally {
                 data.recycle();
             }
-            outcome = job.await();
+            outcome = job.serve(release);
         } finally {
             BrokerCodec.Message end = BrokerCodec.call(BrokerCodec.PRINT_END, job.caller());
             end.request = job.number;
             end.outcome = outcome;
             // The spooler takes what it needs to take over the document.
             broker().call(end, 0);
+            state(job, outcome == BrokerCodec.PRINT_FINISHED ? PrintJobInfo.STATE_COMPLETED
+                    : outcome == BrokerCodec.PRINT_CANCELED ? PrintJobInfo.STATE_CANCELED
+                    : PrintJobInfo.STATE_FAILED);
         }
-        state(job, outcome == BrokerCodec.PRINT_FINISHED ? PrintJobInfo.STATE_COMPLETED
-                : outcome == BrokerCodec.PRINT_CANCELED ? PrintJobInfo.STATE_CANCELED
-                : PrintJobInfo.STATE_FAILED);
+    }
+
+    /** Has sysd print the page the app wrote last, on the job's own thread. */
+    private boolean drawPage(Job job) {
+        state(job, PrintJobInfo.STATE_STARTED);
+        BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.PRINT_DRAW, job.caller());
+        m.request = job.number;
+        try {
+            // No time limit: the printer may ask the user for a file.
+            BrokerCodec.Message r = broker().call(m, 0);
+            boolean drawn = r.kind == BrokerCodec.PRINT_DRAWN && r.flag;
+            if (!drawn) {
+                job.over(r.kind == BrokerCodec.PRINT_DRAWN ? BrokerCodec.PRINT_CANCELED
+                        : BrokerCodec.PRINT_FAILED);
+            }
+            return drawn;
+        } catch (IOException | RuntimeException e) {
+            Slog.w(TAG, "a page of " + job.packageName + ": " + e.getMessage());
+            job.over(BrokerCodec.PRINT_FAILED);
+            return false;
+        }
+    }
+
+    private static void tell(IBinder waiting, int what, boolean drawn) {
+        Parcel data = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(AndrunaPrinting.DESCRIPTOR);
+            data.writeInt(drawn ? 1 : 0);
+            waiting.transact(what, data, null, IBinder.FLAG_ONEWAY);
+        } catch (RemoteException e) {
+            // Its process ended.
+        } finally {
+            data.recycle();
+        }
     }
 
     /** Nothing is printed: the app hears that it began and ended, as on Android. */
@@ -541,11 +701,23 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
                 return false;
             }
             switch (code) {
+                case AndrunaPrinting.BEGIN -> {
+                    data.enforceInterface(AndrunaPrinting.DESCRIPTOR);
+                    IBinder watch = data.readStrongBinder();
+                    if (watch != null) {
+                        mJob.begin(watch);
+                    }
+                }
                 case AndrunaPrinting.WRITTEN -> {
                     data.enforceInterface(AndrunaPrinting.DESCRIPTOR);
                     PrintDocumentInfo info = data.readInt() != 0
                             ? PrintDocumentInfo.CREATOR.createFromParcel(data) : null;
                     PageRange[] pages = data.createTypedArray(PageRange.CREATOR);
+                    if (!mJob.ask()) {
+                        reply.writeNoException();
+                        return true;
+                    }
+                    mJob.answered();
                     synchronized (PrintManagerService.this) {
                         mJob.info.setDocumentInfo(info);
                         mJob.info.setPages(pages);
@@ -557,11 +729,15 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
                 case AndrunaPrinting.PAGE -> {
                     data.enforceInterface(AndrunaPrinting.DESCRIPTOR);
                     ParcelFileDescriptor page = null;
-                    try {
-                        page = page();
-                    } catch (IOException e) {
-                        Slog.w(TAG, "a page of " + mJob.packageName + ": " + e.getMessage());
-                        mJob.over(BrokerCodec.PRINT_FAILED);
+                    if (mJob.ask()) {
+                        try {
+                            page = page();
+                        } catch (IOException | RuntimeException e) {
+                            Slog.w(TAG, "a page of " + mJob.packageName + ": " + e.getMessage());
+                            mJob.over(BrokerCodec.PRINT_FAILED);
+                        } finally {
+                            mJob.answered();
+                        }
                     }
                     reply.writeNoException();
                     if (page == null) {
@@ -574,9 +750,15 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
                 }
                 case AndrunaPrinting.DRAW -> {
                     data.enforceInterface(AndrunaPrinting.DESCRIPTOR);
-                    boolean drawn = draw();
-                    reply.writeNoException();
-                    reply.writeInt(drawn ? 1 : 0);
+                    IBinder tell = data.readStrongBinder();
+                    if (tell == null) {
+                        return true;
+                    }
+                    if (mJob.ask()) {
+                        mJob.draw(tell);
+                    } else {
+                        tell(tell, AndrunaPrinting.DRAWN, false);
+                    }
                 }
                 case AndrunaPrinting.END -> {
                     data.enforceInterface(AndrunaPrinting.DESCRIPTOR);
@@ -593,12 +775,8 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
             return true;
         }
 
-        /** The file for the next page, or null when the job was cancelled. */
+        /** The file for the next page. */
         private ParcelFileDescriptor page() throws IOException {
-            if (mJob.canceled) {
-                mJob.over(BrokerCodec.PRINT_CANCELED);
-                return null;
-            }
             BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.PRINT_PAGE, mJob.caller());
             m.request = mJob.number;
             BrokerCodec.Message r = broker().call(m, Broker.CALL_TIMEOUT_MS);
@@ -606,24 +784,6 @@ public final class PrintManagerService extends UnsupportedIPrintManager {
                 throw new IOException("sysd answered " + r.kind + " to a page");
             }
             return Broker.adopt(r, "w");
-        }
-
-        private boolean draw() {
-            state(mJob, PrintJobInfo.STATE_STARTED);
-            BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.PRINT_DRAW, mJob.caller());
-            m.request = mJob.number;
-            try {
-                // No time limit: the printer may ask the user for a file.
-                BrokerCodec.Message r = broker().call(m, 0);
-                if (r.kind == BrokerCodec.PRINT_DRAWN && !r.flag) {
-                    mJob.over(BrokerCodec.PRINT_CANCELED);
-                }
-                return r.kind == BrokerCodec.PRINT_DRAWN && r.flag;
-            } catch (IOException e) {
-                Slog.w(TAG, "a page of " + mJob.packageName + ": " + e.getMessage());
-                mJob.over(BrokerCodec.PRINT_FAILED);
-                return false;
-            }
         }
     }
 

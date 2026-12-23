@@ -809,6 +809,9 @@ impl Broker {
         if let Some(s) = take(&self.nfc) {
             s.reset();
         }
+        if let Some(p) = &self.print {
+            p.reset();
+        }
         // The next system server starts again what did not end.
         if let Some(d) = &self.downloads {
             d.set_sink(None);

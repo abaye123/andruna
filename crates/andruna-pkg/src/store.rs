@@ -957,7 +957,7 @@ impl Store {
                     n.links = Some(links);
                     n.rings = Some(rings);
                     // Answers for one it no longer has wait for an update.
-                    n.permissions = permissions;
+                    crate::permissions::set_requested(n, permissions);
                     n.rules = crate::permissions::RULES;
                 }
                 same

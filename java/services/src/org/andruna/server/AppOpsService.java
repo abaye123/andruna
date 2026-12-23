@@ -6,6 +6,7 @@ import android.app.SyncNotedAppOp;
 import android.content.AttributionSource;
 import android.content.AttributionSourceState;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.IBinder;
@@ -177,6 +178,13 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
                 && holds(Manifest.permission.ACCESS_COARSE_LOCATION, uid));
     }
 
+    private boolean heldBySplit(String permission, int uid, String packageName) {
+        ApplicationInfo ai = packageName != null ? mPackages.applicationInfo(packageName, 0)
+                : null;
+        return ai != null
+                && PermissionManagerService.heldBySplit(permission, uid, ai.targetSdkVersion);
+    }
+
     private int mode(int code, int uid, String packageName) {
         if (packageName != null && mPackages.uid(packageName) != uid) {
             return AppOpsManager.MODE_ERRORED;
@@ -191,7 +199,8 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
         // PermissionPolicyService).
         String permission = AppOpsManager.opToPermission(code);
         if (permission != null && UserHandle.isApp(uid)
-                && AppOpsManager.opIsRuntimePermission(code) && !holds(permission, uid)) {
+                && AppOpsManager.opIsRuntimePermission(code) && !holds(permission, uid)
+                && !heldBySplit(permission, uid, packageName)) {
             return AppOpsManager.MODE_IGNORED;
         }
         if (code == AppOpsManager.OP_USE_FULL_SCREEN_INTENT) {

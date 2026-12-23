@@ -121,6 +121,28 @@ struct Document {
     packages: BTreeMap<String, PackageRecord>,
 }
 
+/// Drops the user's answers for the permissions that `gone` declared and no
+/// package declares any more, as Android does: another package that declares
+/// the name later has a permission nobody was asked about.
+fn forget_undeclared(doc: &mut Document, gone: &PackageRecord) {
+    let names = gone.declared.iter().flatten().map(|p| &p.name);
+    let lost: Vec<String> = names
+        // The platform's own names are not a package's.
+        .filter(|n| crate::permissions::runtime(n).is_none())
+        .filter(|n| {
+            let declares = |r: &PackageRecord| r.declared.iter().flatten().any(|p| p.name == **n);
+            !doc.packages.values().any(declares)
+        })
+        .cloned()
+        .collect();
+    if lost.is_empty() {
+        return;
+    }
+    for r in doc.packages.values_mut() {
+        r.runtime.forget(&lost);
+    }
+}
+
 /// The installed packages at one moment.
 #[derive(Debug)]
 pub struct Packages {
@@ -246,7 +268,11 @@ impl Database {
                 rec.desktop_shortcut = now.desktop_shortcut.clone();
             }
             doc.next_uid = doc.next_uid.max(rec.uid + 1);
-            doc.packages.insert(rec.package.clone(), rec.clone());
+            let old = doc.packages.insert(rec.package.clone(), rec.clone());
+            if let Some(old) = old {
+                forget_undeclared(doc, &old);
+                rec = doc.packages[&rec.package].clone();
+            }
             (rec, true)
         })
     }
@@ -284,6 +310,9 @@ impl Database {
         self.change(|doc| {
             let old = doc.packages.remove(package);
             let removed = old.is_some();
+            if let Some(old) = &old {
+                forget_undeclared(doc, old);
+            }
             (old, removed)
         })
     }

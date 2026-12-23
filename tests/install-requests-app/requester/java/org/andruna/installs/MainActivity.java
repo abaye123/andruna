@@ -1,6 +1,7 @@
 package org.andruna.installs;
 
 import android.app.Activity;
+import android.app.AppOpsManager;
 import android.app.DownloadManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -83,6 +84,12 @@ public class MainActivity extends Activity {
         registerReceiver(mStatus, new IntentFilter(STATUS), Context.RECEIVER_EXPORTED);
         PackageManager pm = getPackageManager();
         say("start can=" + pm.canRequestPackageInstalls() + " " + version());
+        // BLUETOOTH_SCAN was split from BLUETOOTH, which the old app requests.
+        AppOpsManager ops = getSystemService(AppOpsManager.class);
+        say("ops scan=" + ops.unsafeCheckOpNoThrow("android:bluetooth_scan",
+                android.os.Process.myUid(), getPackageName())
+                + " camera=" + ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_CAMERA,
+                android.os.Process.myUid(), getPackageName()));
         Intent install = installIntent("target-2.apk");
         say("resolves " + (install.resolveActivity(pm) != null));
         next();

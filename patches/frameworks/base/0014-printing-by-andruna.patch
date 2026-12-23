@@ -10,18 +10,20 @@ the adapter changes.
 
 --- /dev/null
 +++ b/core/java/android/print/AndrunaPrinting.java
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,565 @@
 +package android.print;
 +
 +import android.graphics.Bitmap;
 +import android.graphics.Color;
 +import android.graphics.Matrix;
 +import android.graphics.pdf.PdfRenderer;
++import android.os.Binder;
 +import android.os.Bundle;
 +import android.os.IBinder;
 +import android.os.ICancellationSignal;
 +import android.os.Parcel;
 +import android.os.ParcelFileDescriptor;
++import android.os.Process;
 +import android.os.RemoteException;
 +import android.util.Log;
 +
@@ -63,10 +65,16 @@ the adapter changes.
 +    public static final int WRITTEN = IBinder.FIRST_CALL_TRANSACTION;
 +    /** The file for the next page, or none when the job is over. */
 +    public static final int PAGE = IBinder.FIRST_CALL_TRANSACTION + 1;
-+    /** Prints the page written last: whether to go on. */
++    /** Prints the page written last and tells the binder given ({@link #DRAWN}). One way. */
 +    public static final int DRAW = IBinder.FIRST_CALL_TRANSACTION + 2;
 +    /** The job is over: one of the outcomes below. One way. */
 +    public static final int END = IBinder.FIRST_CALL_TRANSACTION + 3;
++    /** To the binder of {@link #DRAW}: whether the page is printed. One way. */
++    public static final int DRAWN = IBinder.FIRST_CALL_TRANSACTION + 4;
++    /** To the session, first: the binder that hears of {@link #OVER}. One way. */
++    public static final int BEGIN = IBinder.FIRST_CALL_TRANSACTION + 5;
++    /** To the binder of {@link #BEGIN}: nothing more is printed. One way. */
++    public static final int OVER = IBinder.FIRST_CALL_TRANSACTION + 6;
 +
 +    public static final int FINISHED = 0;
 +    public static final int CANCELED = 1;
@@ -83,6 +91,8 @@ the adapter changes.
 +    private final int mHeight;
 +    private final int[] mRanges;
 +    private boolean mGone;
++    private boolean mOver;
++    private ICancellationSignal mCancellation;
 +    private boolean mAnswered;
 +    private boolean mCanceled;
 +    private CharSequence mError;
@@ -110,6 +120,7 @@ the adapter changes.
 +        int outcome = FAILED;
 +        File file = null;
 +        try {
++            begin();
 +            file = File.createTempFile("print", ".pdf", mCacheDir);
 +            try (ParcelFileDescriptor pdf = ParcelFileDescriptor.open(file,
 +                    ParcelFileDescriptor.MODE_READ_WRITE)) {
@@ -159,7 +170,9 @@ the adapter changes.
 +        mAdapter.layout(new PrintAttributes.Builder().build(), mAttributes,
 +                new ILayoutResultCallback.Stub() {
 +                    @Override
-+                    public void onLayoutStarted(ICancellationSignal cancellation, int sequence) {}
++                    public void onLayoutStarted(ICancellationSignal cancellation, int sequence) {
++                        started(cancellation);
++                    }
 +
 +                    @Override
 +                    public void onLayoutFinished(PrintDocumentInfo info, boolean changed,
@@ -195,7 +208,9 @@ the adapter changes.
 +        }
 +        mAdapter.write(pages, out, new IWriteResultCallback.Stub() {
 +            @Override
-+            public void onWriteStarted(ICancellationSignal cancellation, int sequence) {}
++            public void onWriteStarted(ICancellationSignal cancellation, int sequence) {
++                started(cancellation);
++            }
 +
 +            @Override
 +            public void onWriteFinished(PageRange[] written, int sequence) {
@@ -219,6 +234,38 @@ the adapter changes.
 +        return true;
 +    }
 +
++    /** The app began to lay out or to write; it may be asked to stop. */
++    private void started(ICancellationSignal cancellation) {
++        synchronized (this) {
++            mCancellation = cancellation;
++            if (!mOver) {
++                return;
++            }
++        }
++        cancel(cancellation);
++    }
++
++    private static void cancel(ICancellationSignal cancellation) {
++        if (cancellation != null) {
++            try {
++                cancellation.cancel();
++            } catch (RemoteException e) {
++                // It is in this process.
++            }
++        }
++    }
++
++    /** The job was cancelled or given up. */
++    private void over() {
++        ICancellationSignal cancellation;
++        synchronized (this) {
++            mOver = true;
++            cancellation = mCancellation;
++            notifyAll();
++        }
++        cancel(cancellation);
++    }
++
 +    private synchronized void answered(PrintDocumentInfo info, PageRange[] written,
 +            CharSequence error, boolean canceled) {
 +        if (info != null) {
@@ -231,10 +278,15 @@ the adapter changes.
 +        notifyAll();
 +    }
 +
-+    /** Waits for the app, as long as its activity is there. */
++    /** Waits for the app, as long as its activity and the job are there. */
 +    private synchronized boolean await(String what) throws InterruptedException {
-+        while (!mAnswered && !mGone) {
++        while (!mAnswered && !mGone && !mOver) {
 +            wait();
++        }
++        mCancellation = null;
++        if (mOver) {
++            mCanceled = true;
++            return false;
 +        }
 +        if (!mAnswered) {
 +            Log.w(TAG, "The activity is gone before " + what + " was done");
@@ -269,6 +321,32 @@ the adapter changes.
 +    // --- the pages --------------------------------------------------------------
 +
 +    /**
++     * Whether the pages {@code written} have all of {@code wanted} that a
++     * document of {@code count} pages has; {@code count} may be unknown.
++     */
++    static boolean covers(PageRange[] written, PageRange[] wanted, int count) {
++        PageRange[] in = written.clone();
++        Arrays.sort(in, (a, b) -> Integer.compare(a.getStart(), b.getStart()));
++        for (PageRange w : wanted) {
++            if (count <= 0 && w.equals(PageRange.ALL_PAGES)) {
++                // Whatever the app wrote is all there is.
++                continue;
++            }
++            long next = w.getStart();
++            long end = count > 0 ? Math.min(w.getEnd(), count - 1) : w.getEnd();
++            for (PageRange r : in) {
++                if (r.getStart() <= next && r.getEnd() >= next) {
++                    next = r.getEnd() + 1L;
++                }
++            }
++            if (next <= end) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    /**
 +     * Which pages of the PDF to print: it has the pages {@code written}
 +     * of the document, in order, of which {@code wanted} were asked for.
 +     */
@@ -298,7 +376,8 @@ the adapter changes.
 +        return Arrays.copyOf(out, n);
 +    }
 +
-+    private int pages(ParcelFileDescriptor pdf) throws IOException, RemoteException {
++    private int pages(ParcelFileDescriptor pdf)
++            throws IOException, RemoteException, InterruptedException {
 +        PageRange[] written;
 +        synchronized (this) {
 +            written = mWritten;
@@ -307,10 +386,15 @@ the adapter changes.
 +            Log.w(TAG, "The app wrote no pages");
 +            return FAILED;
 +        }
++        PageRange[] wanted = wanted(mRanges, mInfo.getPageCount());
++        if (!covers(written, wanted, mInfo.getPageCount())) {
++            Log.w(TAG, "The app wrote " + Arrays.toString(written) + " of "
++                    + Arrays.toString(wanted));
++            return FAILED;
++        }
 +        // The renderer closes the file it is given.
 +        try (PdfRenderer renderer = new PdfRenderer(pdf.dup())) {
-+            int[] pages = pagesOf(written, wanted(mRanges, mInfo.getPageCount()),
-+                    renderer.getPageCount());
++            int[] pages = pagesOf(written, wanted, renderer.getPageCount());
 +            if (pages.length == 0) {
 +                Log.w(TAG, "The document has none of the pages chosen");
 +                return FAILED;
@@ -375,6 +459,28 @@ the adapter changes.
 +
 +    // --- the session ------------------------------------------------------------
 +
++    private void begin() throws RemoteException {
++        Parcel data = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            data.writeStrongBinder(new Binder() {
++                @Override
++                protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
++                        throws RemoteException {
++                    if (code != OVER || Binder.getCallingUid() != Process.SYSTEM_UID) {
++                        return super.onTransact(code, data, reply, flags);
++                    }
++                    data.enforceInterface(DESCRIPTOR);
++                    over();
++                    return true;
++                }
++            });
++            mSession.transact(BEGIN, data, null, IBinder.FLAG_ONEWAY);
++        } finally {
++            data.recycle();
++        }
++    }
++
 +    private void written(PageRange[] pages) throws RemoteException {
 +        Parcel data = Parcel.obtain();
 +        Parcel reply = Parcel.obtain();
@@ -406,17 +512,54 @@ the adapter changes.
 +        }
 +    }
 +
-+    private boolean draw() throws RemoteException {
++    /** Hears how a page went, once. */
++    private static final class Drawn extends Binder implements IBinder.DeathRecipient {
++        private Boolean mDrawn;
++
++        @Override
++        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
++                throws RemoteException {
++            if (code != DRAWN || Binder.getCallingUid() != Process.SYSTEM_UID) {
++                return super.onTransact(code, data, reply, flags);
++            }
++            data.enforceInterface(DESCRIPTOR);
++            set(data.readInt() != 0);
++            return true;
++        }
++
++        @Override
++        public void binderDied() {
++            set(false);
++        }
++
++        private synchronized void set(boolean drawn) {
++            if (mDrawn == null) {
++                mDrawn = drawn;
++            }
++            notifyAll();
++        }
++
++        synchronized boolean await() throws InterruptedException {
++            while (mDrawn == null) {
++                wait();
++            }
++            return mDrawn;
++        }
++    }
++
++    /** The printer may ask the user something first: no thread of the system waits for it. */
++    private boolean draw() throws RemoteException, InterruptedException {
++        Drawn drawn = new Drawn();
++        mSession.linkToDeath(drawn, 0);
 +        Parcel data = Parcel.obtain();
-+        Parcel reply = Parcel.obtain();
 +        try {
 +            data.writeInterfaceToken(DESCRIPTOR);
-+            mSession.transact(DRAW, data, reply, 0);
-+            reply.readException();
-+            return reply.readInt() != 0;
++            data.writeStrongBinder(drawn);
++            mSession.transact(DRAW, data, null, IBinder.FLAG_ONEWAY);
++            return drawn.await();
 +        } finally {
-+            reply.recycle();
 +            data.recycle();
++            mSession.unlinkToDeath(drawn, 0);
 +        }
 +    }
 +

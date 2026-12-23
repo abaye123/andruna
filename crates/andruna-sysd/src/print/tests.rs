@@ -181,8 +181,36 @@ fn pages_go_to_the_printer_in_order() {
 fn a_job_without_a_page_is_given_up() {
     let r = rig("empty", Way::Prints);
     r.open(APP, 1);
-    assert_eq!(r.end(APP, 1, PrintOutcome::Finished), Reply::Done);
+    assert!(is(&r.end(APP, 1, PrintOutcome::Finished), ErrorCode::Io));
     assert_eq!(locked(&r.paper).ended, [false]);
+    assert_eq!(r.told.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_document_that_lacks_a_page_is_given_up() {
+    let r = rig("lacks", Way::Prints);
+    r.open(APP, 1);
+    assert_eq!(r.put(APP, 1, b"aaaabbbb"), DRAWN);
+    assert!(is(&r.put(APP, 1, b"short"), ErrorCode::Io));
+    assert!(is(&r.end(APP, 1, PrintOutcome::Finished), ErrorCode::Io));
+    assert_eq!(locked(&r.paper).ended, [false]);
+    assert_eq!(r.told.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_jobs_of_a_system_server_end_with_it() {
+    let r = rig("reset", Way::Prints);
+    let other = "org.example.other";
+    r.open(APP, 1);
+    r.put(APP, 1, b"aaaabbbb");
+    r.open(other, 2);
+    r.print.reset();
+    assert_eq!(locked(&r.paper).ended, [false, false]);
+    assert!(is(&r.put(APP, 1, b"aaaabbbb"), ErrorCode::Invalid));
+    // The next one's numbers are free.
+    assert!(matches!(r.open(APP, 1), Reply::PrintSetup(_)));
+    assert_eq!(r.put(APP, 1, b"aaaabbbb"), DRAWN);
+    assert_eq!(r.end(APP, 1, PrintOutcome::Finished), Reply::Done);
 }
 
 #[test]

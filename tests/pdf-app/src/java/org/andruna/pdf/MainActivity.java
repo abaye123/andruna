@@ -191,6 +191,8 @@ public class MainActivity extends Activity {
         print("printed", false);
         print("closed", false);
         print("broken", true);
+        print("missing", false);
+        print("silent", false);
     }
 
     static final int[] COLORS = {0xffff0000, 0xff00ff00, 0xff0000ff};
@@ -236,10 +238,12 @@ public class MainActivity extends Activity {
 
     /** Three pages, their left halves in COLORS. */
     final class Pages extends PrintDocumentAdapter {
+        final String mName;
         final boolean mBroken;
         PrintedPdfDocument mDocument;
 
-        Pages(boolean broken) {
+        Pages(String name, boolean broken) {
+            mName = name;
             mBroken = broken;
         }
 
@@ -273,6 +277,10 @@ public class MainActivity extends Activity {
             for (PageRange r : pages) {
                 mAsked.append(' ').append(r.getStart()).append('-').append(r.getEnd());
             }
+            if (mName.equals("silent")) {
+                // Never answers.
+                return;
+            }
             for (int i = 0; i < COLORS.length; i++) {
                 for (PageRange r : pages) {
                     if (i >= r.getStart() && i <= r.getEnd()) {
@@ -296,7 +304,8 @@ public class MainActivity extends Activity {
                     callback.onWriteFailed(e.toString());
                     return;
                 }
-                callback.onWriteFinished(pages);
+                callback.onWriteFinished(mName.equals("missing")
+                        ? new PageRange[] {new PageRange(0, 0)} : pages);
             }).start();
         }
 
@@ -325,7 +334,7 @@ public class MainActivity extends Activity {
         PrintManager print = getSystemService(PrintManager.class);
         PrintJob[] job = new PrintJob[1];
         runOnUiThread(() -> {
-            PrintJob j = print.print(name, new Pages(broken), new PrintAttributes.Builder()
+            PrintJob j = print.print(name, new Pages(name, broken), new PrintAttributes.Builder()
                     .setMediaSize(PrintAttributes.MediaSize.ISO_A4.asLandscape()).build());
             synchronized (job) {
                 job[0] = j;
@@ -339,7 +348,8 @@ public class MainActivity extends Activity {
         }
         long end = System.currentTimeMillis() + 60_000;
         PrintJob j = job[0];
-        while (!(j.isCompleted() || j.isCancelled() || j.isFailed()) || !mFinished
+        boolean ends = !name.equals("silent");
+        while (ends && (!(j.isCompleted() || j.isCancelled() || j.isFailed()) || !mFinished)
                 || !mAsked.toString().contains("resumed")) {
             if (System.currentTimeMillis() > end) {
                 report("failed: " + name + " stays " + j.getInfo() + mAsked);

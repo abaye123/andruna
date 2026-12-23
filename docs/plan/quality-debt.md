@@ -2049,7 +2049,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Split permissions** (ADR 0134) - of what Android adds to an older app's
   requests, only notifications and reading for writing files are added.
   An app that targets API 32 or lower and looks for `READ_MEDIA_IMAGES` is
-  told that it does not have it. Proper: Android's list of split permissions,
+  told that it does not have it; only the app op of such a permission
+  answers as on Android. Proper: Android's list of split permissions,
   answered with the group. (crates/andruna-pkg/src/permissions.rs)
 - **YuvImage has no native code** (ADR 0076) - `compressToJpeg`, which older
   camera and barcode apps turn preview frames into pictures with, throws
