@@ -12,6 +12,7 @@
 pub mod app_world;
 pub mod camera_image;
 pub mod keyboard;
+pub mod printer;
 pub mod synthetic_camera;
 
 use std::path::{Path, PathBuf};

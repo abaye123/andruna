@@ -59,6 +59,7 @@ use andruna_sysd::supervisor::FrameworkRuntime;
 use andruna_sysd::{Activity, Layout, Supervisor};
 
 mod common;
+use common::printer::{H, TestPrinter, W};
 
 const PACKAGE: &str = "org.andruna.webview";
 /// MainActivity.HEADER.
@@ -1134,6 +1135,45 @@ fn a_webview_posts_exchanges_messages_and_captures_with_the_apps_consent() {
     }
     r.wait("msg-done", t);
     supervisor.shutdown();
+}
+
+#[test]
+fn a_page_of_a_webview_is_printed() {
+    let _run = LONG_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(env) = setup("webview-print") else {
+        return;
+    };
+    let printer = TestPrinter::default();
+    env.supervisor
+        .print()
+        .set_printer(Box::new(printer.clone()));
+    let apk =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
+    env.store.install(&[apk]).expect("install");
+    env.supervisor
+        .start_activity(PACKAGE, "org.andruna.webview.PrintActivity")
+        .expect("start");
+    let mut r = Reports {
+        log: env.log.clone(),
+        seen: 0,
+        base: env.base,
+        package: PACKAGE,
+    };
+    assert_eq!(
+        r.wait("print-done ", Duration::from_secs(120)),
+        "completed=true"
+    );
+    // Sheets 1 and 3 of the page's three were chosen: red and blue, as
+    // blue, green and red bytes, within the printer's margins or without.
+    let p = printer.0.lock().unwrap();
+    assert_eq!(p.asked.len(), 1);
+    assert_eq!(p.asked[0].title, "sheets");
+    assert_eq!(p.pages.len(), 2);
+    let middle = ((H / 2 * W + W / 2) * 4) as usize;
+    for (page, color) in p.pages.iter().zip([[0, 0, 255], [255, 0, 0]]) {
+        assert_eq!(page[middle..middle + 3], color);
+    }
+    assert_eq!(p.ended, [true]);
 }
 
 /// The first window of class `class` among the descendants of `parent`.

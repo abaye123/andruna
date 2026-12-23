@@ -105,7 +105,6 @@ public final class SystemServer {
         control.addPackageListener(locales::forgetPackage);
         s.put(LocaleManagerService.NAME, locales);
         s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
-        s.put(PrintManagerService.NAME, new PrintManagerService());
         s.put(TextServicesService.NAME, new TextServicesService());
         s.put(LegacyPermissionService.NAME, new LegacyPermissionService(control, packages));
         s.put(VibratorManagerService.NAME, new VibratorManagerService());
@@ -340,6 +339,10 @@ public final class SystemServer {
         atm.setPictureCapture(new PictureCapture(packages, uriGrants,
                 authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
                         Packages.USER, true)));
+        // Windows' printers (ADR 0242).
+        PrintManagerService printing = new PrintManagerService(packages, am.intentSenders());
+        atm.setPrinting(printing);
+        s.put(PrintManagerService.NAME, printing);
         control.addRemovalListener(installs::forgetPackage);
         control.addRemovalListener(pm.installer()::forgetPackage);
         // A click on a notification sends its content intent.

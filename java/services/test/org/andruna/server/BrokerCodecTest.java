@@ -189,6 +189,14 @@ public final class BrokerCodecTest {
                         && m.message.startsWith("INSTALL_FAILED_VERSION_DOWNGRADE"),
                         name + ": fields");
             }
+            if (name.equals("reply.print_setup")) {
+                BrokerCodec.PrintSetup p = m.print;
+                check(p.printer.equals("Office") && p.width == 8270 && p.height == 11690
+                        && p.left == 160 && p.bottom == 190 && p.dpi == 300
+                        && p.pixelWidth == 2481 && p.pixelHeight == 3507 && p.color
+                        && java.util.Arrays.equals(p.ranges, new int[] {0, 1, 4, 4}),
+                        name + ": fields");
+            }
             if (name.equals("reply.error")) {
                 check(m.errorCode == BrokerCodec.E_DENIED, name + ": fields");
             }

@@ -76,6 +76,7 @@ pub mod permissions;
 pub mod pictures;
 pub mod pkg;
 pub mod power;
+pub mod print;
 pub mod protection;
 pub mod proxy;
 pub mod regwatch;

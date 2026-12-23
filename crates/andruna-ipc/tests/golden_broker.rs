@@ -9,8 +9,8 @@ use andruna_ipc::account;
 use andruna_ipc::broker::{
     Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, DownloadArea,
     DownloadEvent, DownloadPart, DownloadRequest, ErrorCode, Fix, Grant, HelloState,
-    LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, Secret, decode_single,
-    doc_flags, fix_source, hello, passkey,
+    LocationAnswer, LocationMode, Message, Notice, PickAction, PrintOutcome, PrintSetup, Reply,
+    Secret, decode_single, doc_flags, fix_source, hello, passkey,
 };
 use andruna_ipc::contacts;
 use andruna_ipc::passwords;
@@ -267,6 +267,66 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             "call.take_picture",
             151,
             Message::Call(Call::TakePicture { caller: c.clone() }),
+        ),
+        (
+            "call.print_open",
+            180,
+            Message::Call(Call::PrintOpen {
+                caller: c.clone(),
+                job: 9,
+                title: "Notes".into(),
+                width: 11_690,
+                height: 8_270,
+                mono: true,
+            }),
+        ),
+        (
+            "call.print_page",
+            181,
+            Message::Call(Call::PrintPage {
+                caller: c.clone(),
+                job: 9,
+            }),
+        ),
+        (
+            "call.print_draw",
+            182,
+            Message::Call(Call::PrintDraw {
+                caller: c.clone(),
+                job: 9,
+            }),
+        ),
+        (
+            "call.print_end",
+            183,
+            Message::Call(Call::PrintEnd {
+                caller: c.clone(),
+                job: 9,
+                outcome: PrintOutcome::Failed,
+            }),
+        ),
+        (
+            "reply.print_setup",
+            180,
+            Message::Reply(Reply::PrintSetup(PrintSetup {
+                printer: "Office".into(),
+                width: 8_270,
+                height: 11_690,
+                left: 160,
+                top: 170,
+                right: 180,
+                bottom: 190,
+                dpi: 300,
+                pixel_width: 2_481,
+                pixel_height: 3_507,
+                color: true,
+                ranges: vec![(0, 1), (4, 4)],
+            })),
+        ),
+        (
+            "reply.print_drawn",
+            182,
+            Message::Reply(Reply::PrintDrawn { drawn: true }),
         ),
         (
             "reply.share_result",

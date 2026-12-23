@@ -406,6 +406,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         mPictureCapture = capture;
     }
 
+    private volatile PrintManagerService mPrinting;
+
+    /** Windows' print dialog for apps that print (ADR 0242). */
+    void setPrinting(PrintManagerService printing) {
+        mPrinting = printing;
+    }
+
     /** Answers KeyguardManager's credential confirmation with Windows Hello (ADR 0169). */
     void setConfirmCredential(ConfirmCredential confirm) {
         mConfirmCredential = confirm;
@@ -719,6 +726,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     mPackages != null
                             && mPackages.uid(AccountManagerService.MICROG) >= 0)) {
                 return chooseAccount(last);
+            }
+            if (all.size() == 1 && last.uid == android.os.Process.SYSTEM_UID
+                    && PrintManagerService.asks(last.intent)) {
+                return print(last);
             }
             if (all.size() == 1 && home(last)) {
                 return toHome(last);
@@ -1338,6 +1349,24 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 }
             }
         });
+        return ActivityManager.START_SUCCESS;
+    }
+
+    /**
+     * Opens Windows' print dialog for the app that sends the print
+     * manager's pending intent (ADR 0242), in front of its activity, which
+     * pauses until the document is written.
+     */
+    private int print(Start s) {
+        PrintManagerService printing = mPrinting;
+        PrintManagerService.Job job = printing != null ? printing.claim(s.intent, s.asker) : null;
+        // The print manager takes only an activity's request.
+        if (job == null || s.source == null || !hold(s.source)) {
+            cancelResult(s);
+            return ActivityManager.START_CANCELED;
+        }
+        ActivityRecord page = s.source;
+        printing.start(job, () -> release(page));
         return ActivityManager.START_SUCCESS;
     }
 

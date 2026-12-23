@@ -993,7 +993,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   hosts the WebView2 visual in the composition tree once a cross-process
   visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)
 - **WebView API gaps** - not backed by WebView2 yet: saved state, find in page,
-  printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
+  `capturePicture`, `goBackOrForward` beyond single steps (sent
   as repeated back or forward), DOM storage and database switches, text
   zoom, `clearCache` and `clearHistory` (no-ops), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
@@ -1692,7 +1692,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (java/services DownloadsProvider.java, crates/andruna-sysd/src/downloads, fix/download-manager)
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
-  (no media.metrics service runs); no printing through Windows;
+  (no media.metrics service runs);
   Windows' assistive technology is not bridged to accessibility;
   `ACTION_BATTERY_CHANGED` is current when read but
   not sent on changes; a change of an app's own locales reaches a process
@@ -1700,8 +1700,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process; an activity that handles `locale` gets the new resources but
   its `onConfigurationChanged` was not seen to run in the services test
   (the change was sent as an activity configuration change; the cause in
-  the client is not found yet). Proper: a
-  Windows print bridge, the battery broadcast on sysd's power
+  the client is not found yet). Proper:
+  the battery broadcast on sysd's power
   line, the process configuration sent to every process of the package,
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).
@@ -2038,3 +2038,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   only logged, and a later app of the same name would see the account.
   Proper: keep the app's signer with the choice.
   (crates/andruna-sysd/src/gms/, ui/)
+
+- **Printing** (ADR 0242) - no preview; pages are printed as pictures of at
+  most 300 dots per inch; the size `PrintManager.print` was given is only
+  the dialog's default, and per-page sizes are scaled to the paper; Windows'
+  dialog stays open when the app ends while it is shown. Proper: a preview in
+  Windows' own print window from pages the app renders, vector output
+  from a converter in the app's container, and closing the dialog.
+  (crates/andruna-sysd/src/print, PrintManagerService.java)
+- **YuvImage has no native code** (ADR 0076) - `compressToJpeg`, which older
+  camera and barcode apps turn preview frames into pictures with, throws
+  `UnsatisfiedLinkError`. Proper: its JPEG encoder on libjpeg-turbo,
+  without libultrahdr. (aosp/modules/hwui.cmake)

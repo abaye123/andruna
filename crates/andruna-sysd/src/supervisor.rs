@@ -219,6 +219,8 @@ pub struct Supervisor {
     downloads: std::sync::OnceLock<Arc<crate::downloads::Downloads>>,
     /// What apps share with Windows (ADR 0229).
     share: std::sync::OnceLock<Arc<crate::share::Share>>,
+    /// What apps print (ADR 0242).
+    print: std::sync::OnceLock<Arc<crate::print::Print>>,
     /// Pictures taken for apps (ADR 0240).
     pictures: std::sync::OnceLock<Arc<crate::pictures::Pictures>>,
 }
@@ -432,6 +434,7 @@ impl Supervisor {
             passwords: std::sync::OnceLock::new(),
             downloads: std::sync::OnceLock::new(),
             share: std::sync::OnceLock::new(),
+            print: std::sync::OnceLock::new(),
             pictures: std::sync::OnceLock::new(),
         })
     }
@@ -2207,6 +2210,33 @@ impl Supervisor {
             .clone()
     }
 
+    /// Windows' print dialog and printers for what apps print (ADR 0242).
+    pub fn print(self: &Arc<Self>) -> &Arc<crate::print::Print> {
+        self.print.get_or_init(|| {
+            let windows = self.windows.clone();
+            let me = Arc::downgrade(self);
+            Arc::new(crate::print::Print::new(
+                self.layout.root.join("system").join("print"),
+                Box::new(crate::print::WindowsPrinter),
+                crate::print::Hooks {
+                    window_of: Box::new(move |package| {
+                        let hwnd = windows
+                            .window_of(package)
+                            .and_then(|w| windows.native_window(w));
+                        // As the share sheet: the dialog opens in front.
+                        windows.take_foreground();
+                        hwnd
+                    }),
+                    failed: Box::new(move |package| {
+                        if let Some(s) = me.upgrade() {
+                            s.settings_notice(package, "print_failed");
+                        }
+                    }),
+                },
+            ))
+        })
+    }
+
     /// Windows' share sheet for what apps share (ADR 0229), over the app's
     /// window.
     pub fn share(self: &Arc<Self>) -> &Arc<crate::share::Share> {
@@ -2260,6 +2290,7 @@ impl Supervisor {
                 .with_downloads(self.downloads().clone())
                 .with_share(self.share().clone())
                 .with_pictures(self.pictures())
+                .with_print(self.print().clone())
                 .with_nfc_readers(self.nfc_readers())
                 .with_nsd_ledger(
                     self.layout

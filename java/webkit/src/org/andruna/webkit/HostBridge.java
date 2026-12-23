@@ -98,6 +98,19 @@ final class HostBridge {
         return nativeCall(command.toString().getBytes(StandardCharsets.UTF_8), data);
     }
 
+    /** The next bytes of the PDF made for {@code token} (command
+     *  {@code pdf}); null at its end, or when the rest is dropped. */
+    static byte[] pdf(long token, boolean drop) {
+        JSONObject c = op("pdfRead");
+        try {
+            c.put("token", token);
+            c.put("drop", drop);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        return call(c, null);
+    }
+
     /** A service worker client was set: every view offers its requests
      *  again or no longer. */
     static void interceptChanged() {

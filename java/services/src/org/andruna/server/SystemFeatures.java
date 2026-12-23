@@ -15,6 +15,8 @@ import android.util.ArrayMap;
  *       with the user's saved passwords (docs/decisions/0208).
  *   <li>{@code android.software.webview}: WebView on WebView2
  *       (docs/decisions/0116).
+ *   <li>{@code android.software.print}: printing through Windows' print
+ *       dialog (docs/decisions/0242).
  *   <li>{@code android.hardware.wifi}: when the PC has a Wi-Fi adapter
  *       (sysd's {@code wifi} line; the wifi service, ADR 0124) at the
  *       system server's start: features do not change while Android runs,
@@ -43,6 +45,7 @@ final class SystemFeatures {
     private static final String[] ALWAYS = {
         PackageManager.FEATURE_AUTOFILL,
         PackageManager.FEATURE_WEBVIEW,
+        PackageManager.FEATURE_PRINTING,
         PackageManager.FEATURE_LOCATION,
         PackageManager.FEATURE_LOCATION_NETWORK,
     };

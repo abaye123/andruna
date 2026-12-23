@@ -1,0 +1,465 @@
+Printing with the printers of Windows.
+
+Under ANDRUNA (docs/decisions/0242) there is no print spooler: the print
+service shows Windows' print dialog and then sends the adapter of the app's
+document a transaction of its own. The new hidden class
+android.print.AndrunaPrinting does the spooler's part in the app's process:
+it has the document laid out for the paper chosen and written, renders the
+pages of the PDF and gives them to the service as pixels. Nothing else of
+the adapter changes.
+
+--- /dev/null
++++ b/core/java/android/print/AndrunaPrinting.java
+@@ -0,0 +1,422 @@
++package android.print;
++
++import android.graphics.Bitmap;
++import android.graphics.Color;
++import android.graphics.Matrix;
++import android.graphics.pdf.PdfRenderer;
++import android.os.Bundle;
++import android.os.IBinder;
++import android.os.ICancellationSignal;
++import android.os.Parcel;
++import android.os.ParcelFileDescriptor;
++import android.os.RemoteException;
++import android.util.Log;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.channels.FileChannel;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++
++/**
++ * Prints a document of this process on the paper the user chose in Windows'
++ * print dialog (docs/decisions/0242): what Android's print spooler does with
++ * the app's {@link PrintDocumentAdapter}, in the app's own process.
++ *
++ * <p>The system's print service sends {@link #PRINT} to the adapter's binder
++ * once the user chose. The adapter lays the document out and writes its PDF
++ * into a file of the app's; the pages are rendered here, so nothing outside
++ * the app reads a PDF of the app's, and written as pixels into the files the
++ * service gives ({@link #PAGE}, {@link #DRAW}).
++ *
++ * @hide
++ */
++public final class AndrunaPrinting {
++    private static final String TAG = "AndrunaPrinting";
++
++    /** Of the transactions both ways. */
++    public static final String DESCRIPTOR = "org.andruna.IPrinting";
++    /**
++     * To the adapter: the session, the PrintAttributes, the width and height
++     * of the pages in pixels, and the ranges of pages chosen (first and last
++     * from 0; none: all). One way.
++     */
++    public static final int PRINT = IBinder.FIRST_CALL_TRANSACTION + 1000;
++    /** To the session: the document is written; its info and the pages printed. */
++    public static final int WRITTEN = IBinder.FIRST_CALL_TRANSACTION;
++    /** The file for the next page, or none when the job is over. */
++    public static final int PAGE = IBinder.FIRST_CALL_TRANSACTION + 1;
++    /** Prints the page written last: whether to go on. */
++    public static final int DRAW = IBinder.FIRST_CALL_TRANSACTION + 2;
++    /** The job is over: one of the outcomes below. One way. */
++    public static final int END = IBinder.FIRST_CALL_TRANSACTION + 3;
++
++    public static final int FINISHED = 0;
++    public static final int CANCELED = 1;
++    public static final int FAILED = 2;
++
++    /** Rows of pixels copied at a time. */
++    private static final int ROWS = 128;
++
++    private final IPrintDocumentAdapter mAdapter;
++    private final IBinder mSession;
++    private final File mCacheDir;
++    private final PrintAttributes mAttributes;
++    private final int mWidth;
++    private final int mHeight;
++    private final int[] mRanges;
++    private boolean mGone;
++    private boolean mAnswered;
++    private boolean mCanceled;
++    private CharSequence mError;
++    private PrintDocumentInfo mInfo;
++    private PageRange[] mWritten;
++
++    private AndrunaPrinting(IPrintDocumentAdapter adapter, File cacheDir, Parcel data) {
++        mAdapter = adapter;
++        mCacheDir = cacheDir;
++        mSession = data.readStrongBinder();
++        mAttributes = PrintAttributes.CREATOR.createFromParcel(data);
++        mWidth = data.readInt();
++        mHeight = data.readInt();
++        mRanges = data.createIntArray();
++    }
++
++    /** {@link #PRINT} arrived from the system for {@code adapter}. */
++    static void print(IPrintDocumentAdapter adapter, File cacheDir, Parcel data) {
++        data.enforceInterface(DESCRIPTOR);
++        AndrunaPrinting p = new AndrunaPrinting(adapter, cacheDir, data);
++        new Thread(p::run, "AndrunaPrinting").start();
++    }
++
++    private void run() {
++        int outcome = FAILED;
++        File file = null;
++        try {
++            file = File.createTempFile("print", ".pdf", mCacheDir);
++            try (ParcelFileDescriptor pdf = ParcelFileDescriptor.open(file,
++                    ParcelFileDescriptor.MODE_READ_WRITE)) {
++                boolean written;
++                mAdapter.start();
++                try {
++                    written = write(pdf);
++                } finally {
++                    // As when Android's print dialog closes: the activity may
++                    // go now, the document is in the file.
++                    mAdapter.finish();
++                }
++                if (written) {
++                    outcome = pages(pdf);
++                } else if (mCanceled) {
++                    outcome = CANCELED;
++                }
++            }
++        } catch (IOException | RemoteException | RuntimeException | OutOfMemoryError e) {
++            Log.e(TAG, "The document was not printed", e);
++        } catch (InterruptedException e) {
++            // Nobody interrupts this thread.
++            Log.e(TAG, "The document was not printed", e);
++        } finally {
++            if (file != null) {
++                file.delete();
++            }
++            end(outcome);
++        }
++    }
++
++    // --- the document -----------------------------------------------------------
++
++    /** Has the app lay the document out and write it. */
++    private boolean write(ParcelFileDescriptor pdf) throws RemoteException, InterruptedException {
++        mAdapter.setObserver(new IPrintDocumentAdapterObserver.Stub() {
++            @Override
++            public void onDestroy() {
++                synchronized (AndrunaPrinting.this) {
++                    mGone = true;
++                    AndrunaPrinting.this.notifyAll();
++                }
++            }
++        });
++        Bundle metadata = new Bundle();
++        metadata.putBoolean(PrintDocumentAdapter.EXTRA_PRINT_PREVIEW, false);
++        mAdapter.layout(new PrintAttributes.Builder().build(), mAttributes,
++                new ILayoutResultCallback.Stub() {
++                    @Override
++                    public void onLayoutStarted(ICancellationSignal cancellation, int sequence) {}
++
++                    @Override
++                    public void onLayoutFinished(PrintDocumentInfo info, boolean changed,
++                            int sequence) {
++                        answered(info, null, null, false);
++                    }
++
++                    @Override
++                    public void onLayoutFailed(CharSequence error, int sequence) {
++                        answered(null, null, error != null ? error : "", false);
++                    }
++
++                    @Override
++                    public void onLayoutCanceled(int sequence) {
++                        answered(null, null, null, true);
++                    }
++                }, metadata, 1);
++        if (!await("layout")) {
++            return false;
++        }
++        PageRange[] pages = wanted(mRanges, mInfo.getPageCount());
++        if (pages.length == 0) {
++            Log.w(TAG, "The document has none of the pages chosen");
++            return false;
++        }
++        // The callback closes the file it is given.
++        ParcelFileDescriptor out;
++        try {
++            out = pdf.dup();
++        } catch (IOException e) {
++            Log.w(TAG, "The document has no file", e);
++            return false;
++        }
++        mAdapter.write(pages, out, new IWriteResultCallback.Stub() {
++            @Override
++            public void onWriteStarted(ICancellationSignal cancellation, int sequence) {}
++
++            @Override
++            public void onWriteFinished(PageRange[] written, int sequence) {
++                answered(null, written, null, false);
++            }
++
++            @Override
++            public void onWriteFailed(CharSequence error, int sequence) {
++                answered(null, null, error != null ? error : "", false);
++            }
++
++            @Override
++            public void onWriteCanceled(int sequence) {
++                answered(null, null, null, true);
++            }
++        }, 2);
++        if (!await("write")) {
++            return false;
++        }
++        written(pages);
++        return true;
++    }
++
++    private synchronized void answered(PrintDocumentInfo info, PageRange[] written,
++            CharSequence error, boolean canceled) {
++        if (info != null) {
++            mInfo = info;
++        }
++        mWritten = written;
++        mError = error;
++        mCanceled = canceled;
++        mAnswered = true;
++        notifyAll();
++    }
++
++    /** Waits for the app, as long as its activity is there. */
++    private synchronized boolean await(String what) throws InterruptedException {
++        while (!mAnswered && !mGone) {
++            wait();
++        }
++        if (!mAnswered) {
++            Log.w(TAG, "The activity is gone before " + what + " was done");
++            return false;
++        }
++        mAnswered = false;
++        if (mError != null) {
++            Log.w(TAG, what + " failed: " + mError);
++        }
++        return mError == null && !mCanceled;
++    }
++
++    /**
++     * The pages to ask the app for: those of {@code ranges} (first and last,
++     * in order) a document of {@code count} pages has; {@code count} may be
++     * unknown.
++     */
++    static PageRange[] wanted(int[] ranges, int count) {
++        if (ranges.length == 0) {
++            return new PageRange[] {PageRange.ALL_PAGES};
++        }
++        int end = count > 0 ? count - 1 : Integer.MAX_VALUE;
++        List<PageRange> out = new ArrayList<>();
++        for (int i = 0; i + 1 < ranges.length; i += 2) {
++            if (ranges[i] <= end) {
++                out.add(new PageRange(ranges[i], Math.min(ranges[i + 1], end)));
++            }
++        }
++        return out.toArray(new PageRange[0]);
++    }
++
++    // --- the pages --------------------------------------------------------------
++
++    /**
++     * Which pages of the PDF to print: it has the pages {@code written}
++     * of the document, in order, of which {@code wanted} were asked for.
++     */
++    static int[] pagesOf(PageRange[] written, PageRange[] wanted, int count) {
++        PageRange[] in = written.clone();
++        Arrays.sort(in, (a, b) -> Integer.compare(a.getStart(), b.getStart()));
++        int[] out = new int[count];
++        int n = 0;
++        int range = 0;
++        long page = in.length > 0 ? in[0].getStart() : 0;
++        for (int i = 0; i < count && range < in.length; i++) {
++            for (PageRange w : wanted) {
++                if (page >= w.getStart() && page <= w.getEnd()) {
++                    out[n++] = i;
++                    break;
++                }
++            }
++            page++;
++            // Ranges that touch or lie within each other hold a page once.
++            while (range < in.length && page > in[range].getEnd()) {
++                range++;
++                if (range < in.length) {
++                    page = Math.max(page, in[range].getStart());
++                }
++            }
++        }
++        return Arrays.copyOf(out, n);
++    }
++
++    private int pages(ParcelFileDescriptor pdf) throws IOException, RemoteException {
++        PageRange[] written;
++        synchronized (this) {
++            written = mWritten;
++        }
++        if (written == null || written.length == 0) {
++            Log.w(TAG, "The app wrote no pages");
++            return FAILED;
++        }
++        // The renderer closes the file it is given.
++        try (PdfRenderer renderer = new PdfRenderer(pdf.dup())) {
++            int[] pages = pagesOf(written, wanted(mRanges, mInfo.getPageCount()),
++                    renderer.getPageCount());
++            if (pages.length == 0) {
++                Log.w(TAG, "The document has none of the pages chosen");
++                return FAILED;
++            }
++            Bitmap bitmap = Bitmap.createBitmap(mWidth, mHeight, Bitmap.Config.ARGB_8888);
++            try {
++                for (int i : pages) {
++                    render(renderer, i, bitmap);
++                    try (ParcelFileDescriptor out = page()) {
++                        if (out == null) {
++                            return CANCELED;
++                        }
++                        copy(bitmap, out);
++                    }
++                    if (!draw()) {
++                        // The service knows why.
++                        return FAILED;
++                    }
++                }
++            } finally {
++                bitmap.recycle();
++            }
++        }
++        return FINISHED;
++    }
++
++    /** The page over the whole paper, as large as it fits, in its middle. */
++    private static void render(PdfRenderer renderer, int index, Bitmap bitmap) {
++        bitmap.eraseColor(Color.WHITE);
++        try (PdfRenderer.Page page = renderer.openPage(index)) {
++            float scale = Math.min((float) bitmap.getWidth() / page.getWidth(),
++                    (float) bitmap.getHeight() / page.getHeight());
++            Matrix m = new Matrix();
++            m.setScale(scale, scale);
++            m.postTranslate((bitmap.getWidth() - page.getWidth() * scale) / 2,
++                    (bitmap.getHeight() - page.getHeight() * scale) / 2);
++            page.render(bitmap, null, m, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
++        }
++    }
++
++    /** The pixels as Windows takes them: blue, green, red and one more byte. */
++    private static void copy(Bitmap bitmap, ParcelFileDescriptor out) throws IOException {
++        int width = bitmap.getWidth();
++        int height = bitmap.getHeight();
++        int[] pixels = new int[width * Math.min(ROWS, height)];
++        ByteBuffer bytes = ByteBuffer.allocateDirect(pixels.length * 4)
++                .order(ByteOrder.LITTLE_ENDIAN);
++        try (FileOutputStream stream = new FileOutputStream(out.getFileDescriptor())) {
++            FileChannel channel = stream.getChannel();
++            for (int y = 0; y < height; y += ROWS) {
++                int rows = Math.min(ROWS, height - y);
++                bitmap.getPixels(pixels, 0, width, 0, y, width, rows);
++                bytes.clear();
++                bytes.asIntBuffer().put(pixels, 0, width * rows);
++                bytes.limit(width * rows * 4);
++                while (bytes.hasRemaining()) {
++                    channel.write(bytes);
++                }
++            }
++        }
++    }
++
++    // --- the session ------------------------------------------------------------
++
++    private void written(PageRange[] pages) throws RemoteException {
++        Parcel data = Parcel.obtain();
++        Parcel reply = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            data.writeInt(1);
++            mInfo.writeToParcel(data, 0);
++            data.writeTypedArray(pages, 0);
++            mSession.transact(WRITTEN, data, reply, 0);
++            reply.readException();
++        } finally {
++            reply.recycle();
++            data.recycle();
++        }
++    }
++
++    private ParcelFileDescriptor page() throws RemoteException {
++        Parcel data = Parcel.obtain();
++        Parcel reply = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            mSession.transact(PAGE, data, reply, 0);
++            reply.readException();
++            return reply.readInt() != 0
++                    ? ParcelFileDescriptor.CREATOR.createFromParcel(reply) : null;
++        } finally {
++            reply.recycle();
++            data.recycle();
++        }
++    }
++
++    private boolean draw() throws RemoteException {
++        Parcel data = Parcel.obtain();
++        Parcel reply = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            mSession.transact(DRAW, data, reply, 0);
++            reply.readException();
++            return reply.readInt() != 0;
++        } finally {
++            reply.recycle();
++            data.recycle();
++        }
++    }
++
++    private void end(int outcome) {
++        Parcel data = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            data.writeInt(outcome);
++            mSession.transact(END, data, null, IBinder.FLAG_ONEWAY);
++        } catch (RemoteException e) {
++            Log.w(TAG, "The print service is gone", e);
++        } finally {
++            data.recycle();
++        }
++    }
++}
+--- a/core/java/android/print/PrintManager.java
++++ b/core/java/android/print/PrintManager.java
+@@ -842,6 +842,27 @@
+             mActivity.getApplication().registerActivityLifecycleCallbacks(this);
+         }
+ 
++        // Andruna: the system's print service has the document printed on the
++        // paper chosen in Windows' print dialog, in this process.
++        @Override
++        public boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply,
++                int flags) throws RemoteException {
++            if (code != AndrunaPrinting.PRINT) {
++                return super.onTransact(code, data, reply, flags);
++            }
++            final Activity activity;
++            synchronized (mLock) {
++                activity = mActivity;
++            }
++            // Without an activity the document is not there any more; the
++            // adapter's methods do nothing then, and its observer says so.
++            if (android.os.Binder.getCallingUid() == android.os.Process.SYSTEM_UID) {
++                AndrunaPrinting.print(this, activity != null ? activity.getCacheDir() : null,
++                        data);
++            }
++            return true;
++        }
++
+         @Override
+         public void setObserver(IPrintDocumentAdapterObserver observer) {
+             final boolean destroyed;

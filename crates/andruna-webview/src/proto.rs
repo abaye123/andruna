@@ -266,6 +266,25 @@ pub enum Command {
         token: u64,
         script: String,
     },
+    /// The page as a PDF on a paper of this size, in inches (`margins`:
+    /// left, top, right, bottom), of the pages `pages` ("1-3,5"; empty:
+    /// all). Answered with a `pdf` event, whose bytes `pdfRead` gives.
+    Pdf {
+        id: u32,
+        token: u64,
+        width: f64,
+        height: f64,
+        margins: [f64; 4],
+        #[serde(default)]
+        pages: String,
+    },
+    /// The next bytes of the PDF made for `token`, answered at once;
+    /// nothing at its end. `drop`: the rest is not read.
+    PdfRead {
+        token: u64,
+        #[serde(default)]
+        drop: bool,
+    },
     Back {
         id: u32,
     },

@@ -101,6 +101,8 @@ pub struct Broker {
     contacts_changes: Option<ContactsWatch>,
     /// What apps share with Windows (ADR 0229).
     share: Option<Arc<crate::share::Share>>,
+    /// What apps print (ADR 0242).
+    print: Option<Arc<crate::print::Print>>,
     /// Pictures taken for apps (ADR 0240).
     pictures: Option<Arc<crate::pictures::Pictures>>,
     /// The channel served now: the last one opened.
@@ -219,6 +221,7 @@ impl Broker {
             contacts: None,
             contacts_changes: None,
             share: None,
+            print: None,
             pictures: None,
             current: Mutex::new(None),
         }
@@ -290,6 +293,12 @@ impl Broker {
     /// Serves the URI handoff to Windows' handlers too (ADR 0160).
     pub fn with_uri_handoff(mut self, uri: Arc<crate::uri::UriHandoff>) -> Self {
         self.uri = Some(uri);
+        self
+    }
+
+    /// Serves Windows' printers too (ADR 0242).
+    pub fn with_print(mut self, p: Arc<crate::print::Print>) -> Self {
+        self.print = Some(p);
         self
     }
 
@@ -384,7 +393,18 @@ impl Broker {
             Call::ShareWrite { caller, .. }
             | Call::Share { caller, .. }
             | Call::ShareAbandon { caller, .. }
-            | Call::TakePicture { caller } => caller,
+            | Call::TakePicture { caller }
+            | Call::PrintOpen { caller, .. }
+            | Call::PrintPage { caller, .. }
+            | Call::PrintDraw { caller, .. }
+            | Call::PrintEnd { caller, .. } => caller,
+        }
+    }
+
+    fn printing(&self, f: impl FnOnce(&crate::print::Print) -> Reply) -> Reply {
+        match &self.print {
+            Some(p) => f(p),
+            None => Reply::error(ErrorCode::Unsupported, "no printing in this sysd"),
         }
     }
 
@@ -734,6 +754,29 @@ impl Broker {
                 Some(s) => s.abandon(&caller, share),
                 None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
             },
+            Call::PrintOpen {
+                caller,
+                job,
+                title,
+                width,
+                height,
+                mono,
+            } => self.printing(|p| {
+                let request = crate::print::Request {
+                    title,
+                    width,
+                    height,
+                    mono,
+                };
+                p.open(&caller, job, request)
+            }),
+            Call::PrintPage { caller, job } => self.printing(|p| handle(p.page(&caller, job))),
+            Call::PrintDraw { caller, job } => self.printing(|p| p.draw(&caller, job)),
+            Call::PrintEnd {
+                caller,
+                job,
+                outcome,
+            } => self.printing(|p| p.end(&caller, job, outcome)),
             Call::TakePicture { caller } => match &self.pictures {
                 Some(p) => match p.take(&caller.package) {
                     Ok(Some(picture)) => handle(Ok(picture)),
