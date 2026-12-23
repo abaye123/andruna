@@ -99,6 +99,10 @@ public sealed partial class MainWindow : Window
                 Nav.SelectedItem = SettingsItem;
                 Navigate(typeof(SpecialAccessPage), null);
                 break;
+            case "accounts":
+                Nav.SelectedItem = SettingsItem;
+                Navigate(typeof(AccountsPage), null);
+                break;
             case "notices":
                 Nav.SelectedItem = SettingsItem;
                 Navigate(typeof(NoticesPage), null);
@@ -240,7 +244,7 @@ public sealed partial class MainWindow : Window
     {
         // Keep the selected menu item in step with the page shown (also after Back).
         _syncingSelection = true;
-        Nav.SelectedItem = e.SourcePageType == typeof(SettingsPage) || e.SourcePageType == typeof(NoticesPage) || e.SourcePageType == typeof(SpecialAccessPage) ? SettingsItem
+        Nav.SelectedItem = e.SourcePageType == typeof(SettingsPage) || e.SourcePageType == typeof(NoticesPage) || e.SourcePageType == typeof(SpecialAccessPage) || e.SourcePageType == typeof(AccountsPage) ? SettingsItem
             : e.SourcePageType == typeof(LibraryPage) || e.SourcePageType == typeof(GetAppsPage) ? LibraryItem
             : e.SourcePageType == typeof(DiagnosticsPage) ? DiagnosticsItem
             : e.SourcePageType == typeof(GooglePage) ? GoogleItem

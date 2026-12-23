@@ -741,6 +741,48 @@
   <data name="SpecialAccessUnreadTitle" xml:space="preserve">
     <value>לא ניתן היה לקרוא את הגישות של האפליקציות האלה</value>
   </data>
+  <data name="SettingsAccountsDescription" xml:space="preserve">
+    <value>חשבון ה-⁦Google⁩ שלכם והחשבונות של האפליקציות, אילו אפליקציות רואות אותם, והסרה של חשבון</value>
+  </data>
+  <data name="AccountsTitle" xml:space="preserve">
+    <value>חשבונות</value>
+  </data>
+  <data name="AccountsDescription" xml:space="preserve">
+    <value>אפליקציות יכולות לשמור כאן חשבון, כדי שתתחברו פעם אחת לכמה אפליקציות של אותו יצרן. אפליקציה רואה חשבון כשהוא שלה, כשהוא של אותו יצרן, או כשאתם או האפליקציה של החשבון אפשרתם לה.</value>
+  </data>
+  <data name="AccountsLoading" xml:space="preserve">
+    <value>קריאת החשבונות</value>
+  </data>
+  <data name="AccountsEmpty" xml:space="preserve">
+    <value>אין חשבונות.</value>
+  </data>
+  <data name="AccountsSeenBy" xml:space="preserve">
+    <value>אפליקציות שרואות את החשבון הזה</value>
+  </data>
+  <data name="AccountsHide" xml:space="preserve">
+    <value>ביטול הגישה</value>
+  </data>
+  <data name="AccountsRemove" xml:space="preserve">
+    <value>הסרה</value>
+  </data>
+  <data name="AccountsRemoveTitle" xml:space="preserve">
+    <value>להסיר את החשבון?</value>
+  </data>
+  <data name="AccountsRemoveMessage" xml:space="preserve">
+    <value>החשבון ⁨{0}⁩ של ⁨{1}⁩ יוסר מהמחשב הזה, יחד עם ההתחברות שלו, ולא יסונכרן יותר. החשבון עצמו נשאר אצל השירות, ותוכלו להתחבר שוב.</value>
+  </data>
+  <data name="AccountsRemoveGoogleMessage" xml:space="preserve">
+    <value>תנותקו מהחשבון ⁨{0}⁩ במחשב הזה, בכל האפליקציות. החשבון עצמו נשאר אצל ⁦Google⁩, ותוכלו להתחבר שוב.</value>
+  </data>
+  <data name="AccountsFailedTitle" xml:space="preserve">
+    <value>החשבון לא השתנה</value>
+  </data>
+  <data name="AccountAccessAsk" xml:space="preserve">
+    <value>לאפשר לאפליקציה ⁨{0}⁩ להשתמש בחשבון שלכם ב-⁨{1}⁩?</value>
+  </data>
+  <data name="AccountAccessDetail" xml:space="preserve">
+    <value>היא תוכל לפעול בשם ⁨{0}⁩ אצל השירות של ⁨{1}⁩. היא לא תקבל את הסיסמה שלכם.</value>
+  </data>
   <data name="GetAppsTitle" xml:space="preserve">
     <value>מאיפה משיגים אפליקציות</value>
   </data>

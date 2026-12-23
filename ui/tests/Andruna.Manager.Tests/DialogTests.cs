@@ -44,7 +44,7 @@ public class DialogGoldenTests
         { "request.set_manual_location_all_clear", SysdRequest.SetManualLocation(string.Empty, null) },
     };
 
-    private static readonly DialogBody Accounts = new DialogBody.Accounts(["user@example.org", "second@example.org"]);
+    private static readonly DialogBody Accounts = new DialogBody.Accounts(["user@example.org", "dana"], [string.Empty, "Notes"]);
 
     private static readonly DialogBody TakePicture = new DialogBody.TakePicture(@"C:\Users\user\AppData\Local\Andruna\system\captures\1a2b", true);
 
@@ -91,6 +91,7 @@ public class DialogGoldenTests
         { "response.pick_result_cancelled", new SysdResponse.PickResult(new PickOutcome(0, [])) },
         { "response.dialogs_camera_source", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(11, "com.example.bank", "Bank", string.Empty, new DialogBody.CameraSource("Integrated Camera")))) },
         { "response.dialogs_accounts", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(15, "com.example.mail", "Mail", string.Empty, Accounts))) },
+        { "response.dialogs_account_access", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(17, "com.example.tasks", "Tasks", string.Empty, new DialogBody.AccountAccess("dana", "Notes")))) },
         { "response.dialogs_take_picture", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(16, "com.example.chat", "Chat", string.Empty, TakePicture))) },
         { "response.dialogs_chooser", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(12, "com.example.bank", "Bank", string.Empty, Share))) },
         {
@@ -582,12 +583,25 @@ public class PermissionPromptTests
     public void Accounts_AnswerWithTheirNumber()
     {
         var p = AccountPrompt.For(
-            new SysdDialog(4, "com.example.mail", "Mail", string.Empty, new DialogBody.Accounts(["a@example.org", "b@example.org"])), Strings);
+            new SysdDialog(4, "com.example.mail", "Mail", string.Empty, new DialogBody.Accounts(["a@example.org", "b@example.org"], [string.Empty, "Notes"])), Strings);
         Assert.Contains("Mail", p.Heading, StringComparison.Ordinal);
         Assert.False(p.OfferAlways);
         Assert.Equal(["a@example.org", "b@example.org"], p.Entries.Select(e => e.Text));
         Assert.Equal([(ushort?)1, (ushort?)2], p.Entries.Select(e => p.Answer(e, false)));
-        Assert.DoesNotContain("example", new DialogBody.Accounts(["a@example.org"]).ToString(), StringComparison.Ordinal);
+        Assert.Equal(["AccountGoogle", "Notes"], p.Entries.Select(e => e.Detail));
+        Assert.DoesNotContain("example", new DialogBody.Accounts(["a@example.org"], [string.Empty]).ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AccessToAnAccount_NamesTheAppTheAccountAndItsApp()
+    {
+        var body = new DialogBody.AccountAccess("dana", "Notes");
+        var p = AccountPrompt.ForAccess(new SysdDialog(4, "com.example.tasks", "Tasks", string.Empty, body), Strings);
+        Assert.Equal("AccountAccessAsk:\u2068Tasks\u2069|\u2068Notes\u2069", p.Question);
+        Assert.Equal(["AccountAccessDetail:\u2068dana\u2069|\u2068Notes\u2069"], p.Details);
+        Assert.Equal([DialogChoice.Allow, DialogChoice.Deny], p.Buttons.Select(b => b.Choice));
+        Assert.False(p.OffersManualLocation);
+        Assert.DoesNotContain("dana", body.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]
