@@ -4,7 +4,7 @@
 //! process: a synchronous Media Foundation decoder (`MFTEnumEx`, Windows'
 //! own and those of installed codec extensions; the first one found must
 //! also activate), or one of the decoders in the process (Opus, Vorbis, raw
-//! PCM; ADR 0126). Nothing is listed that would fail to decode. Hardware
+//! PCM, ADR 0126; VP8, VP9, AV1, ADR 0257). Nothing is listed that would fail to decode. Hardware
 //! (asynchronous) transforms are not used yet (quality debt: MediaCodec on
 //! Media Foundation).
 
@@ -14,6 +14,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 
 use crate::mtype::{self, Kind};
+use crate::vdec::Video;
 
 /// Who decodes a type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub enum Engine {
     Opus,
     Vorbis,
     Raw,
+    Video(Video),
 }
 
 /// One entry of the list.
@@ -184,6 +186,9 @@ fn probe() -> Vec<CodecInfo> {
             "audio/opus" => Engine::Opus,
             "audio/vorbis" => Engine::Vorbis,
             "audio/raw" => Engine::Raw,
+            "video/x-vnd.on2.vp8" => Engine::Video(Video::Vp8),
+            "video/x-vnd.on2.vp9" => Engine::Video(Video::Vp9),
+            "video/av01" => Engine::Video(Video::Av1),
             _ => {
                 if !can_make(k) {
                     crate::log(false, format_args!("codecs: no decoder for {}", k.mime));

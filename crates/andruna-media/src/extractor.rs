@@ -587,6 +587,11 @@ impl MfDemux {
                 let sync = s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(1) != 0;
                 (v, sync)
             };
+            // The Matroska source marks every frame as one to start at.
+            let sync = match self.tracks[track].format.str(mf::MIME) {
+                Some(mime) => sync && crate::vdec::key_frame(mime, &data).unwrap_or(true),
+                None => sync,
+            };
             return Ok(Some(Sample {
                 track: track as i32,
                 time_us: ts / 10,

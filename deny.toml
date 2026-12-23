@@ -49,3 +49,5 @@ ignore = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# rav1d at a pinned revision until its next release (ADR 0257).
+allow-git = ["https://github.com/memorysafety/rav1d"]

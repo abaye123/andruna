@@ -1,5 +1,5 @@
 //! MediaCodec decoders: a Media Foundation transform, or a decoder in the
-//! process (Opus, Vorbis, raw PCM), on a worker thread of the codec's own.
+//! process (Opus, Vorbis, raw PCM, VP8, VP9, AV1), on a worker thread of the codec's own.
 //!
 //! Input is queued without waiting (the worker decodes it in order);
 //! output frames and format changes wait in a queue until the guest
@@ -26,6 +26,7 @@ use crate::codecs::{self, CodecInfo, Engine};
 use crate::errno;
 use crate::mformat::{self as mf, Format};
 use crate::mtype;
+use crate::vdec::{Colors, Pic, Standard, Video, VideoDecoder};
 use crate::worker::Worker;
 
 /// MediaCodec.BUFFER_FLAG_*.
@@ -283,6 +284,7 @@ fn make(info: &CodecInfo) -> Result<Box<dyn Decoder>, i32> {
         Engine::Opus => Box::new(OpusDecoder::default()),
         Engine::Vorbis => Box::new(VorbisDecoder::default()),
         Engine::Raw => Box::new(RawDecoder),
+        Engine::Video(v) => Box::new(ProcessVideo::new(v)),
     })
 }
 
@@ -806,6 +808,137 @@ impl Decoder for VorbisDecoder {
 
     fn flush(&mut self) {
         self.pwr = Some(lewton::audio::PreviousWindowRight::new());
+    }
+}
+
+/// VP8, VP9 and AV1 (ADR 0257).
+struct ProcessVideo {
+    video: Video,
+    dec: Option<VideoDecoder>,
+    /// The app's format: what the stream does not say about its colours.
+    given: Format,
+    /// AV1's configuration OBUs, put before the next input.
+    prefix: Vec<u8>,
+}
+
+impl ProcessVideo {
+    fn new(video: Video) -> ProcessVideo {
+        ProcessVideo {
+            video,
+            dec: None,
+            given: Format::new(),
+            prefix: Vec::new(),
+        }
+    }
+
+    /// The OBUs of an `av1C` record (AV1 in ISO base media files, 2.3.3).
+    /// The other formats' configuration says nothing their frames do not.
+    fn config(&mut self, csd: &[u8]) {
+        if self.video == Video::Av1 && csd.len() > 4 && csd[0] == 0x81 {
+            self.prefix = csd[4..].to_vec();
+        }
+    }
+
+    /// The output format of pictures of `width` x `height`.
+    fn format(&self, width: u32, height: u32, colors: Colors) -> Format {
+        let mut f = Format::new();
+        let (w, h) = (width as i32, height as i32);
+        f.set_str(mf::MIME, "video/raw");
+        f.set_int(mf::WIDTH, w);
+        f.set_int(mf::HEIGHT, h);
+        f.set_int(mf::STRIDE, width.next_multiple_of(2) as i32);
+        f.set_int(mf::SLICE_HEIGHT, height.next_multiple_of(2) as i32);
+        f.set_int(mf::COLOR_FORMAT, mf::COLOR_FORMAT_NV12);
+        f.set_int(mf::CROP_LEFT, 0);
+        f.set_int(mf::CROP_TOP, 0);
+        f.set_int(mf::CROP_RIGHT, w - 1);
+        f.set_int(mf::CROP_BOTTOM, h - 1);
+        let standard = match colors.standard {
+            Some(Standard::Bt709) => mf::COLOR_STANDARD_BT709,
+            Some(Standard::Bt601) => mf::COLOR_STANDARD_BT601_NTSC,
+            Some(Standard::Bt2020) => mf::COLOR_STANDARD_BT2020,
+            None => match self.given.int(mf::COLOR_STANDARD).filter(|&s| s > 0) {
+                Some(s) => s,
+                None if h >= 720 => mf::COLOR_STANDARD_BT709,
+                None => mf::COLOR_STANDARD_BT601_NTSC,
+            },
+        };
+        f.set_int(mf::COLOR_STANDARD, standard);
+        let range = match colors.full_range {
+            Some(true) => mf::COLOR_RANGE_FULL,
+            Some(false) => mf::COLOR_RANGE_LIMITED,
+            None => self
+                .given
+                .int(mf::COLOR_RANGE)
+                .filter(|&r| r > 0)
+                .unwrap_or(mf::COLOR_RANGE_LIMITED),
+        };
+        f.set_int(mf::COLOR_RANGE, range);
+        f
+    }
+
+    fn give(&self, pics: Vec<Pic>, out: &mut Sink) {
+        for p in pics {
+            let f = self.format(p.width, p.height, p.colors);
+            if f != out.format {
+                out.format_changed(f);
+            }
+            out.frame(p.nv12, p.time_us, 0);
+        }
+    }
+}
+
+impl Decoder for ProcessVideo {
+    fn configure(&mut self, f: &Format) -> Result<Format, i32> {
+        let side = |k| {
+            f.int(k)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|v| (1..=crate::vdec::MAX_SIDE).contains(v))
+                .ok_or(errno::EINVAL)
+        };
+        let (w, h) = (side(mf::WIDTH)?, side(mf::HEIGHT)?);
+        let low_latency = f.int("low-latency") == Some(1);
+        self.dec = Some(VideoDecoder::new(self.video, low_latency)?);
+        self.given = f.clone();
+        self.prefix.clear();
+        if let Some(c) = f.bytes("csd-0") {
+            self.config(c);
+        }
+        Ok(self.format(w, h, Colors::default()))
+    }
+
+    fn input(&mut self, data: &[u8], time_us: i64, flags: i32, out: &mut Sink) -> Result<(), i32> {
+        if flags & FLAG_CODEC_CONFIG != 0 {
+            self.config(data);
+            return Ok(());
+        }
+        let dec = self.dec.as_mut().ok_or(errno::EINVAL)?;
+        let mut pics = Vec::new();
+        let r = if self.prefix.is_empty() {
+            dec.decode(data, time_us, &mut pics)
+        } else {
+            let mut v = std::mem::take(&mut self.prefix);
+            v.extend_from_slice(data);
+            dec.decode(&v, time_us, &mut pics)
+        };
+        self.give(pics, out);
+        r
+    }
+
+    fn drain(&mut self, out: &mut Sink) -> Result<(), i32> {
+        let mut pics = Vec::new();
+        let r = match &mut self.dec {
+            Some(d) => d.drain(&mut pics),
+            None => Ok(()),
+        };
+        self.give(pics, out);
+        r
+    }
+
+    fn flush(&mut self) {
+        if let Some(d) = &mut self.dec {
+            d.flush();
+        }
     }
 }
 
