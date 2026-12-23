@@ -1462,7 +1462,7 @@ impl Store {
             rules: crate::permissions::RULES,
             local_network_implied: false,
         };
-        crate::permissions::imply_local_network(&mut rec);
+        crate::permissions::imply(&mut rec);
         if let Some(o) = &old {
             rec.runtime = crate::permissions::after_update(o, &rec);
         }

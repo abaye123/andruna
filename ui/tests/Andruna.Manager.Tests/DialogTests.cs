@@ -3,6 +3,7 @@ using Andruna.Manager.Core.Diagnostics;
 using Andruna.Manager.Core.Dialogs;
 using Andruna.Manager.Core.Events;
 using Andruna.Manager.Core.Sysd;
+using Andruna.Manager.Core.ViewModels;
 
 namespace Andruna.Manager.Tests;
 
@@ -532,6 +533,24 @@ public class PermissionPromptTests
         Assert.Equal(key + ":\u2068Example\u2069", p.Question);
         Assert.Empty(p.Details);
         Assert.Equal(("PermissionWindowTitle", "Example", "com.example.app", @"C:\x\icon.png"), (p.WindowTitle, p.Label, p.Package, p.IconPngPath));
+    }
+
+    [Fact]
+    public void BackgroundLocation_IsAQuestionOfItsOwnAndSaysAllTheTime()
+    {
+        const string group = "android.permission-group.BACKGROUND_LOCATION";
+        var p = PermissionPrompt.For(Dialog(group, false, "android.permission.ACCESS_BACKGROUND_LOCATION"), Strings);
+        Assert.Equal("PermissionAskBackgroundLocation:\u2068Example\u2069", p.Question);
+        Assert.Equal(["PermissionBackgroundLocationDetail"], p.Details);
+        Assert.Equal(["PermissionAllTheTime", "PermissionDeny"], p.Buttons.Select(b => b.Text));
+        Assert.Equal([DialogChoice.Allow, DialogChoice.Deny], p.Buttons.Select(b => b.Choice));
+        Assert.Empty(p.LocationNote);
+
+        // Its switch is not the location's.
+        var toggles = Permissions.Toggles([new(group, PermissionState.Off), new("android.permission-group.LOCATION", PermissionState.On)], Strings);
+        Assert.Equal([("Perm_ACCESS_BACKGROUND_LOCATION", false), ("PermGroupLocation", true)], toggles.Select(t => (t.Description, t.IsOn)));
+        Assert.False(Permissions.IsToggled("android.permission.ACCESS_BACKGROUND_LOCATION", [toggles[1]]));
+        Assert.True(Permissions.IsToggled("android.permission.ACCESS_BACKGROUND_LOCATION", [toggles[0]]));
     }
 
     [Fact]

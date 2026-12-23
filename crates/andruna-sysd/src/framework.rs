@@ -112,6 +112,9 @@
 //! @andruna process-state <package> <pid> <used|cached> <state>
 //!                                                     how important the process is now: cached when
 //!                                                     nobody needs it, with Android's PROCESS_STATE_*
+//! @andruna while-in-use <package> <pid> <uses|->      what the process may use now of `location`,
+//!                                                     `camera` and `microphone`, joined by commas
+//!                                                     (ADR 0248)
 //! @andruna focus <package> <task>                     an activity was started in a package whose window
 //!                                                     is open: bring it forward (ADR 0187)
 //! @andruna task-to-back <package> <task>              minimize the package's task window (ADR 0187)
@@ -186,6 +189,7 @@ use std::time::{Duration, Instant};
 
 use andruna_compositor::config::{ActivitySpec, RequestedOrientation, WindowLayout};
 
+use crate::apps::in_use::Uses;
 use crate::wm::{TaskChange, TaskDisplay};
 
 /// The system server's package name (the framework's own, as on Android).
@@ -310,6 +314,12 @@ pub enum Reply {
         pid: u32,
         cached: bool,
         state: i32,
+    },
+    /// `while-in-use <package> <pid> <uses>` (ADR 0248).
+    WhileInUse {
+        package: String,
+        pid: u32,
+        uses: Uses,
     },
     /// What a package's media session shows in Windows' media controls
     /// (ADR 0133).
@@ -866,6 +876,19 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 reason: reason.to_string(),
             }
         }
+        "while-in-use" => {
+            let package = w.next()?;
+            let pid = w.next()?.parse().ok()?;
+            let uses = Uses::parse(w.next()?)?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            Reply::WhileInUse {
+                package: package.to_string(),
+                pid,
+                uses,
+            }
+        }
         "process-state" => {
             let package = w.next()?;
             let pid = w.next()?.parse().ok()?;
@@ -1288,6 +1311,13 @@ pub enum ProcessRequest {
         package: String,
         pid: u32,
         cached: bool,
+    },
+    /// What the process may use now of the camera, the microphone and the
+    /// location (ADR 0248).
+    Uses {
+        package: String,
+        pid: u32,
+        uses: Uses,
     },
     /// The launch `seq` was refused (`failed`). `attached`: its process
     /// serves the system server already and goes on; else it has nothing to
@@ -1827,6 +1857,19 @@ impl SystemServer {
                     pid,
                     cached,
                 });
+                return;
+            }
+            Reply::WhileInUse { package, pid, uses } => {
+                drop(s);
+                crate::info!(
+                    "while_in_use",
+                    package = package,
+                    pid = pid,
+                    location = uses.location,
+                    camera = uses.camera,
+                    microphone = uses.microphone
+                );
+                self.process_request(ProcessRequest::Uses { package, pid, uses });
                 return;
             }
             Reply::PackageReset { package, dropped } => {
@@ -2675,6 +2718,18 @@ mod tests {
         assert!(parse_reply("@andruna kill-process a.b 7 package-changed").is_some());
         assert!(parse_reply("@andruna kill-process a.b 7 memory").is_some());
         assert_eq!(
+            parse_reply("@andruna while-in-use org.example.app 7 camera,microphone"),
+            Some(Reply::WhileInUse {
+                package: "org.example.app".into(),
+                pid: 7,
+                uses: Uses {
+                    location: false,
+                    camera: true,
+                    microphone: true
+                }
+            })
+        );
+        assert_eq!(
             parse_reply("@andruna process-state org.example.app 7 cached 19"),
             Some(Reply::ProcessState {
                 package: "org.example.app".into(),
@@ -2698,6 +2753,10 @@ mod tests {
             "@andruna kill-process a.b 7 idle extra",
             "@andruna stop-process org.example.app 7",
             "@andruna process-state org.example.app 7 idle 19",
+            "@andruna while-in-use org.example.app 7",
+            "@andruna while-in-use org.example.app 7 everything",
+            "@andruna while-in-use org.example.app x camera",
+            "@andruna while-in-use ..\\x 7 camera",
             "@andruna process-state ..\\x 7 used 2",
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");

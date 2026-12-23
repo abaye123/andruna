@@ -27,6 +27,7 @@
 mod artfix;
 pub mod bootimage;
 pub mod crash;
+pub mod in_use;
 pub mod store;
 mod win;
 
@@ -209,6 +210,8 @@ pub struct HostProcess {
     /// ([`StartContext::package_job`]).
     package_job: Option<Arc<crate::hardening::job::PackageJob>>,
     private_network: bool,
+    /// [`StartContext::in_use`].
+    pub in_use: Arc<in_use::InUse>,
     /// A question about the local network is on its way.
     asking_local: AtomicBool,
     to_host: Mutex<Option<File>>,
@@ -428,6 +431,8 @@ pub struct StartContext<'a> {
     /// Decides each camera the app opens (the package's `CAMERA` check,
     /// ADR 0151); `None`: the process gets no camera channel.
     pub camera: Option<CaptureCheck>,
+    /// What the app may use now, as the system server says (ADR 0248).
+    pub in_use: Arc<in_use::InUse>,
     /// An image the user chooses in place of a camera (ADR 0175); `None`:
     /// never.
     pub camera_images: Option<Arc<dyn andruna_media::camera_remote::ImageSource>>,
@@ -451,6 +456,7 @@ pub type UseSink = Arc<dyn Fn(bool) + Send + Sync>;
 struct CaptureHooks {
     package: String,
     on_use: Option<UseSink>,
+    uses: Arc<in_use::InUse>,
 }
 
 impl andruna_media::remote::Hooks for CaptureHooks {
@@ -473,15 +479,28 @@ impl andruna_media::remote::Hooks for CaptureHooks {
             f(active);
         }
     }
+
+    fn silenced(&self) -> Arc<AtomicBool> {
+        self.uses.microphone_blocked()
+    }
 }
 
 /// Logs what an app process does with the cameras, so a log shows whether
 /// an app only opens them (to read their parameters) or uses them.
 struct CameraHooks {
     package: String,
+    uses: Arc<in_use::InUse>,
 }
 
 impl andruna_media::camera_remote::Hooks for CameraHooks {
+    fn blocked(&self) -> Arc<AtomicBool> {
+        self.uses.camera_blocked()
+    }
+
+    fn ready(&self) -> bool {
+        self.uses.wait(|u| u.camera, in_use::SETTLE)
+    }
+
     fn used(&self, camera: &str, what: andruna_media::camera_remote::Use) {
         use andruna_media::camera_remote::Use;
         let p = &self.package;
@@ -808,6 +827,7 @@ pub fn start_host(
         let hooks = CaptureHooks {
             package: pkg.name.clone(),
             on_use: ctx.microphone_use.clone(),
+            uses: ctx.in_use.clone(),
         };
         let served = thread::Builder::new()
             .name(format!("capture-{}", p.pid))
@@ -839,6 +859,7 @@ pub fn start_host(
         let cameras = ctx.cameras.clone();
         let hooks = CameraHooks {
             package: pkg.name.clone(),
+            uses: ctx.in_use.clone(),
         };
         let served = thread::Builder::new()
             .name(format!("camera-{}", p.pid))
@@ -900,6 +921,7 @@ pub fn start_host(
         process: p,
         package_job,
         private_network: caps.contains(&appcontainer::Capability::PrivateNetworkClientServer),
+        in_use: ctx.in_use.clone(),
         asking_local: AtomicBool::new(false),
         to_host: Mutex::new(Some(File::from(std::os::windows::io::OwnedHandle::from(
             host_in_w,

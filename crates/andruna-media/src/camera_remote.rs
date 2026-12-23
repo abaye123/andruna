@@ -618,7 +618,7 @@ impl RemoteCamera {
             Err(e) => {
                 st.refused = matches!(
                     e,
-                    errno::ECANCELED | errno::EBUSY | errno::EACCES | errno::ENODEV
+                    errno::ECANCELED | errno::EBUSY | errno::EACCES | errno::EPERM | errno::ENODEV
                 );
                 e
             }
@@ -704,7 +704,9 @@ impl Drop for RemoteCamera {
 struct Served {
     /// Stops the capture when dropped. `None`: the stream waits for its
     /// first start, which asks the user and opens the device (ADR 0175).
-    capture: Option<Box<dyn Send>>,
+    capture: Slot,
+    /// The stream ended because the app was not in use any more.
+    ended: Arc<AtomicBool>,
     /// The device index.
     device: usize,
     started: Arc<AtomicBool>,
@@ -716,6 +718,32 @@ struct Served {
     want: Mode,
     /// Whether the frames are an image's ([`Choice::Image`]).
     image: bool,
+}
+
+/// The running capture of a stream; who takes it closes the device.
+type Slot = Arc<Mutex<Option<Box<dyn Send>>>>;
+
+fn take(slot: &Slot) -> Option<Box<dyn Send>> {
+    slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+impl Served {
+    fn captures(&self) -> bool {
+        self.capture
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    fn run(&self, capture: Box<dyn Send>) {
+        *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(capture);
+        // It ended before it was here.
+        if self.ended.load(Ordering::SeqCst)
+            && let Some(c) = take(&self.capture)
+        {
+            drop_apart(c);
+        }
+    }
 }
 
 /// Opens device captures for [`serve`]; the production one is
@@ -848,6 +876,21 @@ pub trait Hooks: Send + Sync {
     /// The app process used the camera `camera` (its name).
     fn used(&self, camera: &str, what: Use) {
         let _ = (camera, what);
+    }
+
+    /// While it is `true` the process may not use a camera, as Android
+    /// refuses one to an app that is not in use (ADR 0248): a stream does
+    /// not start, and one that runs ends as if the camera went away. Read
+    /// once, before the first open.
+    fn blocked(&self) -> Arc<AtomicBool> {
+        Arc::default()
+    }
+
+    /// Whether the process may use a camera now; an open that may not fails
+    /// with `EPERM`, and nobody is asked. May wait a little for an app that
+    /// is only just coming up.
+    fn ready(&self) -> bool {
+        !self.blocked().load(Ordering::SeqCst)
     }
 }
 
@@ -1053,6 +1096,7 @@ pub fn serve_with(
     hooks: &dyn Hooks,
 ) {
     let writer = Arc::new(Mutex::new(data));
+    let blocked = hooks.blocked();
     let mut streams: HashMap<u32, Served> = HashMap::new();
     let mut devices: Option<Vec<Device>> = None;
     let mut answers = Answers::default();
@@ -1100,6 +1144,8 @@ pub fn serve_with(
                     images,
                     devices: d,
                     writer: &writer,
+                    blocked: &blocked,
+                    hooks,
                 };
                 let r = open_served(id, body, &ctx, &streams, &mut answers);
                 match &r {
@@ -1118,7 +1164,7 @@ pub fn serve_with(
                             name_of(d, s.device),
                             Use::Opened {
                                 mode: s.mode,
-                                waits: s.capture.is_none(),
+                                waits: !s.captures(),
                             },
                         );
                     }
@@ -1158,10 +1204,17 @@ pub fn serve_with(
                         images,
                         devices: d,
                         writer: &writer,
+                        blocked: &blocked,
+                        hooks,
                     };
-                    let r = match s.capture {
-                        Some(_) => Ok(()),
-                        None => first_start(id, s, &ctx, &mut answers),
+                    let r = if s.ended.load(Ordering::SeqCst) {
+                        Err(errno::ENODEV)
+                    } else if blocked.load(Ordering::SeqCst) {
+                        Err(errno::EPERM)
+                    } else if s.captures() {
+                        Ok(())
+                    } else {
+                        first_start(id, s, &ctx, &mut answers)
                     };
                     let name = name_of(d, s.device);
                     match r {
@@ -1206,7 +1259,7 @@ pub fn serve_with(
                         }
                     });
                     // The next start opens what the new answer names.
-                    if changed && let Some(c) = s.capture.take() {
+                    if changed && let Some(c) = take(&s.capture) {
                         s.started.store(false, Ordering::SeqCst);
                         drop_apart(c);
                     }
@@ -1224,7 +1277,7 @@ pub fn serve_with(
             CLOSE => match streams.remove(&id) {
                 Some(s) => {
                     // A stream that never ran has no answer to end.
-                    if s.capture.is_some() {
+                    if s.captures() {
                         answers.closed(s.device, Instant::now());
                     }
                     let frames = s.sent.load(Ordering::SeqCst);
@@ -1241,7 +1294,7 @@ pub fn serve_with(
                     // Closing a device can take seconds (Media Foundation
                     // shuts the source down); the app and its next open do
                     // not wait for it.
-                    if let Some(c) = s.capture {
+                    if let Some(c) = take(&s.capture) {
                         drop_apart(c);
                     }
                     0
@@ -1277,6 +1330,8 @@ struct OpenContext<'a, A: Fn() -> bool> {
     images: &'a dyn ImageSource,
     devices: &'a [Device],
     writer: &'a Arc<Mutex<File>>,
+    blocked: &'a Arc<AtomicBool>,
+    hooks: &'a dyn Hooks,
 }
 
 impl<A: Fn() -> bool> OpenContext<'_, A> {
@@ -1341,6 +1396,9 @@ fn open_served<A: Fn() -> bool>(
     if waits && answers.refuses_open(index, Instant::now()) {
         return Err(errno::ECANCELED);
     }
+    if !ctx.hooks.ready() {
+        return Err(errno::EPERM);
+    }
     if !(ctx.allow)() {
         return Err(errno::EACCES);
     }
@@ -1351,7 +1409,8 @@ fn open_served<A: Fn() -> bool>(
         min_fps: fps,
     };
     let mut s = Served {
-        capture: None,
+        capture: Slot::default(),
+        ended: Arc::default(),
         device: index,
         started: Arc::new(AtomicBool::new(false)),
         sent: Arc::new(AtomicU32::new(0)),
@@ -1364,7 +1423,7 @@ fn open_served<A: Fn() -> bool>(
     }
     let choice = ctx.choose(index, device, answers);
     let (capture, mode) = connect(id, &s, device, &choice, ctx)?;
-    s.capture = Some(capture);
+    s.run(capture);
     s.mode = mode;
     s.image = matches!(choice, Choice::Image(_));
     answers.opened(index, choice);
@@ -1412,7 +1471,7 @@ fn first_start<A: Fn() -> bool>(
     });
     match opened {
         Ok(capture) => {
-            s.capture = Some(capture);
+            s.run(capture);
             s.image = matches!(choice, Choice::Image(_));
             Ok(())
         }
@@ -1438,8 +1497,28 @@ fn connect<A: Fn() -> bool>(
         ctx.writer.clone(),
         s.sent.clone(),
     );
+    let (blocked, ended) = (ctx.blocked.clone(), s.ended.clone());
+    let capture = Arc::downgrade(&s.capture);
+    let w4 = ctx.writer.clone();
     let mut seq = 0u32;
     let sink: crate::camera::Sink = Box::new(move |f| {
+        if ended.load(Ordering::SeqCst) {
+            return;
+        }
+        if blocked.load(Ordering::SeqCst) {
+            crate::log(
+                true,
+                format_args!("camera {id} ended: the app is not in use"),
+            );
+            ended.store(true, Ordering::SeqCst);
+            s2.store(false, Ordering::SeqCst);
+            let _ = send(&w4, &header(GONE, id));
+            // Not here: the capture waits for this call when it ends.
+            if let Some(c) = capture.upgrade().and_then(|c| take(&c)) {
+                drop_apart(c);
+            }
+            return;
+        }
         if s2.load(Ordering::SeqCst) {
             seq = seq.wrapping_add(1);
             if send_frame(&w2, id, seq, f) {

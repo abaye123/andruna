@@ -183,8 +183,7 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 "Consequences". Sensors: ADR 0167 (only the sensors Windows reports;
 "Consequences"). Bluetooth:
 ADR 0135 "Not yet". Location: ADR 0136 "Consequences" (not done: precise
-switch, geocoder, geofences, GNSS status; background location never
-granted). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps: native-libraries.md "Not
+switch, geocoder, geofences, GNSS status). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps: native-libraries.md "Not
 done"; ADR 0121 (Vulkan designed, not built); translation speed: ADR 0118
 amendment (merge 650747d: compute 5.5x to 3.8x native),
 native-libraries.md (first frames within the run-to-run spread). Alarms: ADR 0105, 0234. GPU choice:

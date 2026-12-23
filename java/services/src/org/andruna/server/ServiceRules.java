@@ -58,6 +58,10 @@ public final class ServiceRules {
 
     /** {@code ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION}. */
     static final int TYPE_LOCATION = 8;
+    /** {@code ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA}. */
+    static final int TYPE_CAMERA = 64;
+    /** {@code ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE}. */
+    static final int TYPE_MICROPHONE = 128;
     /** {@code Build.VERSION_CODES.UPSIDE_DOWN_CAKE}. */
     private static final int API_34 = 34;
     /** Build.VERSION_CODES.O, from which background starts are limited. */
@@ -66,26 +70,50 @@ public final class ServiceRules {
     /**
      * Whether an app targeting {@code targetSdk} may be in the foreground
      * with {@code type}, as Android 14's foreground service type policy
-     * decides it: a location service needs FOREGROUND_SERVICE_LOCATION and
-     * one of the location permissions ({@code holds} says which the app
-     * holds). The message of the SecurityException Android throws, or null
-     * when it may. Other types' prerequisites are not checked
+     * decides it for the location, the camera and the microphone: it needs
+     * the type's own permission and one of those that guard the data
+     * ({@code holds} says which the app holds), and as those are held only
+     * while the app is in use, the service has to be started then
+     * ({@code inUse}; for the location, ACCESS_BACKGROUND_LOCATION does
+     * instead). The message of the SecurityException Android throws, or
+     * null when it may. Other types' prerequisites are not checked
      * (docs/plan/quality-debt.md).
      */
     static String foregroundTypeDenial(int type, int targetSdk, String pkg,
-            java.util.function.Predicate<String> holds) {
-        if (targetSdk < API_34 || type <= 0 || (type & TYPE_LOCATION) == 0) {
+            java.util.function.Predicate<String> holds, boolean inUse) {
+        if (targetSdk < API_34 || type <= 0) {
             return null;
         }
-        String all = "android.permission.FOREGROUND_SERVICE_LOCATION";
-        String coarse = "android.permission.ACCESS_COARSE_LOCATION";
-        String fine = "android.permission.ACCESS_FINE_LOCATION";
-        if (holds.test(all) && (holds.test(coarse) || holds.test(fine))) {
+        String p = "android.permission.";
+        String d = null;
+        if ((type & TYPE_LOCATION) != 0) {
+            d = typeDenial("location", targetSdk, pkg, holds,
+                    inUse || holds.test(p + "ACCESS_BACKGROUND_LOCATION"),
+                    p + "FOREGROUND_SERVICE_LOCATION", p + "ACCESS_COARSE_LOCATION",
+                    p + "ACCESS_FINE_LOCATION");
+        }
+        if (d == null && (type & TYPE_CAMERA) != 0) {
+            d = typeDenial("camera", targetSdk, pkg, holds, inUse,
+                    p + "FOREGROUND_SERVICE_CAMERA", p + "CAMERA");
+        }
+        if (d == null && (type & TYPE_MICROPHONE) != 0) {
+            d = typeDenial("microphone", targetSdk, pkg, holds, inUse,
+                    p + "FOREGROUND_SERVICE_MICROPHONE", p + "RECORD_AUDIO");
+        }
+        return d;
+    }
+
+    private static String typeDenial(String type, int targetSdk, String pkg,
+            java.util.function.Predicate<String> holds, boolean usable, String all,
+            String... any) {
+        if (usable && holds.test(all) && java.util.Arrays.stream(any).anyMatch(holds)) {
             return null;
         }
-        return "Starting FGS with type location callerApp=" + pkg + " targetSDK=" + targetSdk
-                + " requires permissions: all of the permissions allOf=true [" + all + "]"
-                + "  any of the permissions allOf=false [" + coarse + ", " + fine + "] ";
+        return "Starting FGS with type " + type + " callerApp=" + pkg + " targetSDK="
+                + targetSdk + " requires permissions: all of the permissions allOf=true ["
+                + all + "]  any of the permissions allOf=false [" + String.join(", ", any)
+                + "]  and the app must be in the eligible state/exemptions to access the "
+                + "foreground only permission";
     }
 
     /**

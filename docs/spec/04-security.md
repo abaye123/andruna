@@ -65,9 +65,9 @@ user or as administrator.
 | --- | --- |
 | `INTERNET` | `internetClient`; see [Network access](#network-access) |
 | `ACCESS_LOCAL_NETWORK` with `INTERNET` | `privateNetworkClientServer`, and lx checks every local address ([ADR 0247](../decisions/0247-the-home-network-is-asked-for.md)) |
-| `CAMERA` | Brokered by sysd: the app never opens the camera device itself |
-| `RECORD_AUDIO` | Brokered by sysd: sysd captures the default microphone after the permission check and passes the frames; never loopback (see [Audio capture](#audio-capture)) |
-| `ACCESS_*_LOCATION` | Brokered by sysd; runtime permissions (ADR 0134), needed for Bluetooth scanning before API 31 |
+| `CAMERA` | Brokered by sysd: the app never opens the camera device itself, and has it only while it is in use ([ADR 0248](../decisions/0248-permissions-for-an-app-in-use.md)) |
+| `RECORD_AUDIO` | Brokered by sysd: sysd captures the default microphone after the permission check and passes the frames, silence while the app is not in use (ADR 0248); never loopback (see [Audio capture](#audio-capture)) |
+| `ACCESS_*_LOCATION` | Brokered by sysd; runtime permissions (ADR 0134), only while the app is in use unless the user allowed it all the time (ADR 0248); needed for Bluetooth scanning before API 31 |
 | `READ_CONTACTS`, `WRITE_CONTACTS` | Brokered by sysd, which reads Windows' contacts after the permission check (runtime permissions, ADR 0134); nothing is kept on disk or logged but counts, and nothing is written ([ADR 0231](../decisions/0231-contacts-from-windows.md)) |
 | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | Brokered by sysd: the system server checks them (runtime permissions, group NEARBY_DEVICES) and sysd uses the PC's radio; the app process never opens it ([ADR 0135](../decisions/0135-bluetooth-on-the-pcs-radio.md)) |
 | (none) Text to speech | Brokered by sysd, as Android asks no permission for it: Windows synthesizes the text into memory and the app gets the sound over a pipe; the text is not kept or logged ([ADR 0239](../decisions/0239-text-to-speech.md)) |

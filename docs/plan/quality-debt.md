@@ -1207,13 +1207,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   [activity-process-model.md](activity-process-model.md). (AppServices)
 - **Background start rules, the rest** - `startService` by an app that was
   in the background for a minute throws (API 26, ADR 0187 stage 8); a
-  location foreground service needs FOREGROUND_SERVICE_LOCATION and a
-  location permission (API 34, ServiceRules.foregroundTypeDenial). Not
+  location, camera or microphone foreground service needs the type's
+  permissions and a start while the app is in use (API 34, ADR 0248, ServiceRules.foregroundTypeDenial). Not
   applied: the limits on `startForegroundService` from the background (API
-  31), the permissions the other foreground service types need (API 34),
-  the while-in-use rule of a location, camera or microphone service
-  started from the background (API 30 and 34) and the time limits (API
-  35). Two cases are more open than a device's: an app in
+  31), the permissions the foreground service types other than location,
+  camera and microphone need (API 34) and the time limits (API 35). Two cases are more open than a device's: an app in
   its first background minute may start the services of another app that is
   idle, and a service started through a pending intent is not checked.
   The system packages on the power-save allowlist (microG, ADR 0218) may
@@ -2123,3 +2121,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   incoming connections on a Private network work only after the app's next
   start, and so does its WebView. Proper: datagram sockets made by sysd too,
   or an offer to start the app again. (crates/andruna-lx/src/inet)
+- **A page that records while its app is left** (ADR 0248) - WebView2 opens
+  the camera and the microphone of `getUserMedia` itself, so a page that
+  records goes on when the app is no longer in use. Proper: the WebView
+  host ends the page's capture when sysd says that the app is not in use.
+  (crates/andruna-webview/src/ui.rs)
+- **An app is not told that it hears silence** (ADR 0248) -
+  `AudioRecordingConfiguration.isClientSilenced` stays false. Proper: the
+  recording configurations carry the state of
+  `while-in-use`. (java/services AudioService)
+- **"Only this time" lasts until the process ends** - Android ends it a
+  minute after the app was left, unless a foreground service goes on.
+  Proper: a timer in sysd on `while-in-use`, which revokes and ends the
+  process as Android does. (crates/andruna-sysd/src/permissions.rs)

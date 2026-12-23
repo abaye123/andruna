@@ -19,8 +19,9 @@
 //! Windows can tell about the PC's position ([`Note`]), so the manager can
 //! offer to choose a location by hand. Precise location does not follow a
 //! grant of approximate location without a question (Android asks to
-//! upgrade), and background location is never granted to an app that asks
-//! at runtime: Andruna does not offer "Allow all the time".
+//! upgrade). The location, the microphone and the camera are for an app in
+//! use (ADR 0248); location all the time is a question and a switch of its
+//! own, asked only once the user allowed the location for good.
 //!
 //! The answers are stored in the package database (andruna-pkg's
 //! `RuntimeState`); the caller announces the package's new permission
@@ -155,11 +156,40 @@ fn holds(info: &RuntimeInfo, name: &str) -> bool {
     if name == rt::USE_FULL_SCREEN_INTENT {
         return false;
     }
+    if name == rt::BACKGROUND_LOCATION && !locates(info) {
+        return false;
+    }
     match rule(info, name) {
         Rule::Install => true,
         Rule::UntilRefused => info.state.not_refused(name),
         Rule::Ask => info.state.is_granted(name),
         Rule::Never => false,
+    }
+}
+
+/// Whether the package holds a location permission.
+fn locates(info: &RuntimeInfo) -> bool {
+    holds(info, rt::FINE_LOCATION) || holds(info, rt::COARSE_LOCATION)
+}
+
+/// Whether the user may allow the package the location all the time: it holds
+/// the location, and not only this time.
+fn may_locate_always(info: &RuntimeInfo) -> bool {
+    [rt::FINE_LOCATION, rt::COARSE_LOCATION]
+        .iter()
+        .any(|p| holds(info, p) && !info.state.once.iter().any(|o| o == p))
+}
+
+/// Whether `package` may have the location while it is not in use (ADR
+/// 0248).
+pub fn locates_always(store: &dyn PackageStore, package: &str) -> bool {
+    match store.runtime(package) {
+        Some(info) => holds(&info, rt::BACKGROUND_LOCATION),
+        None => store
+            .get(package)
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.permissions.iter().any(|p| p == rt::BACKGROUND_LOCATION)),
     }
 }
 
@@ -271,7 +301,16 @@ pub fn request(
             None => groups.push((group, vec![name.clone()])),
         }
     }
+    // After the location itself.
+    groups.sort_by_key(|(g, _)| *g == rt::BACKGROUND_LOCATION_GROUP);
     for (group, names) in groups {
+        if group == rt::BACKGROUND_LOCATION_GROUP
+            && !store
+                .runtime(package)
+                .is_some_and(|i| may_locate_always(&i))
+        {
+            continue;
+        }
         let one_time = rt::RUNTIME.iter().any(|q| q.group == group && q.one_time);
         let answer = ask(
             dialogs,
@@ -519,7 +558,8 @@ pub fn settings(info: &RuntimeInfo) -> Vec<PermissionSetting> {
             continue;
         }
         let names = members(info, group);
-        if names.is_empty() {
+        let needless = group == rt::BACKGROUND_LOCATION_GROUP && !may_locate_always(info);
+        if names.is_empty() || needless {
             continue;
         }
         let in_list = |l: &[String]| names.iter().any(|n| l.contains(n));
@@ -614,6 +654,10 @@ pub fn set(
                 }
                 out.ends_process |= had;
             }
+        }
+        // All the time was about the location the app had.
+        if name == rt::LOCATION_GROUP && !allowed {
+            s.revoke(rt::BACKGROUND_LOCATION);
         }
         out.changed
     });
@@ -1376,7 +1420,7 @@ mod tests {
             Duration::from_secs(5),
         );
         t.join().unwrap();
-        // Background location is not asked for, and not granted.
+        // All the time is not asked for after "only this time".
         assert_eq!(r.results, vec![true, true, false]);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
@@ -1388,6 +1432,77 @@ mod tests {
         assert!(seen[0].one_time);
         assert_eq!(seen[0].windows_location, WindowsLocation::NoPosition);
         assert_eq!(s.state().once, vec![FINE.to_string(), COARSE.to_string()]);
+    }
+
+    /// Location all the time (ADR 0248): its own question, after the
+    /// location and only when that was allowed for good; its own switch,
+    /// which the location's takes along.
+    #[test]
+    fn location_all_the_time_is_a_question_of_its_own() {
+        const APP: &str = "org.example.a";
+        const ALWAYS: &str = rt::BACKGROUND_LOCATION_GROUP;
+        let ask = |s: &Fake, answer, asked: &[&str]| {
+            let d = dialogs();
+            let (seen, t) = location_manager(&d, answer);
+            let asked: Vec<String> = asked.iter().map(|a| a.to_string()).collect();
+            let r = request(s, &d, APP, &asked, &no_note, Duration::from_secs(5));
+            t.join().unwrap();
+            let groups: Vec<(String, bool)> = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|p| (p.group.clone(), p.one_time))
+                .collect();
+            (r.results, groups)
+        };
+        let switches = |s: &Fake| -> Vec<(String, PermissionState)> {
+            settings(&s.runtime(APP).unwrap())
+                .into_iter()
+                .map(|p| (p.name, p.state))
+                .collect()
+        };
+        let (on, off) = (PermissionState::On, PermissionState::Off);
+        let location = rt::LOCATION_GROUP.to_string();
+        let always = ALWAYS.to_string();
+
+        // Alone, it is refused without a question.
+        let s = Fake::new(true, &[FINE, BACKGROUND]);
+        assert_eq!(ask(&s, choice::ALLOW, &[BACKGROUND]), (vec![false], vec![]));
+        assert_eq!(switches(&s), [(location.clone(), off)]);
+        // Both at once, in any order: the location first.
+        assert_eq!(
+            ask(&s, choice::ALLOW, &[BACKGROUND, FINE]),
+            (
+                vec![true, true],
+                vec![(location.clone(), true), (always.clone(), false)]
+            )
+        );
+        assert!(locates_always(&s, APP));
+        assert_eq!(switches(&s), [(location.clone(), on), (always.clone(), on)]);
+        // The switch of the location takes it along, and giving the location
+        // back does not give this back.
+        assert!(set(&s, APP, &location, false).unwrap().ends_process);
+        assert!(!locates_always(&s, APP));
+        assert_eq!(switches(&s), [(location.clone(), off)]);
+        set(&s, APP, &location, true).unwrap();
+        assert!(!locates_always(&s, APP));
+        assert_eq!(
+            switches(&s),
+            [(location.clone(), on), (always.clone(), off)]
+        );
+        set(&s, APP, ALWAYS, true).unwrap();
+        assert!(locates_always(&s, APP));
+        assert!(set(&s, APP, ALWAYS, false).unwrap().changed);
+        assert!(!locates_always(&s, APP) && locates(&s.runtime(APP).unwrap()));
+
+        // Refused: the location stays for when the app is in use.
+        let s = Fake::new(true, &[FINE, BACKGROUND]);
+        ask(&s, choice::ALLOW, &[FINE]);
+        assert_eq!(
+            ask(&s, choice::DENY, &[BACKGROUND]),
+            (vec![false], vec![(always, false)])
+        );
+        assert!(locates(&s.runtime(APP).unwrap()) && !locates_always(&s, APP));
     }
 
     #[test]

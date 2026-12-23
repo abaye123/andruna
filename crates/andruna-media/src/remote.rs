@@ -490,6 +490,13 @@ pub trait Hooks {
     fn in_use(&self, active: bool) {
         let _ = active;
     }
+
+    /// While it is `true` the process gets silence in place of what the
+    /// microphone hears, as Android gives an app that is not in use (ADR
+    /// 0248). Read once, before the first open.
+    fn silenced(&self) -> Arc<AtomicBool> {
+        Arc::default()
+    }
 }
 
 /// The hooks of [`serve`]: Windows' setting, nothing shown.
@@ -529,6 +536,7 @@ impl InUse<'_> {
 /// [`serve`] with the given hooks.
 pub fn serve_with(mut control: File, data: File, allow: impl Fn() -> bool, hooks: &dyn Hooks) {
     let writer = Arc::new(Mutex::new(data));
+    let silenced = hooks.silenced();
     let mut streams: HashMap<u32, Served> = HashMap::new();
     let mut use_ = InUse {
         running: Default::default(),
@@ -545,7 +553,7 @@ pub fn serve_with(mut control: File, data: File, allow: impl Fn() -> bool, hooks
         };
         let mut reply = header(REPLY, id);
         let status: i32 = match kind {
-            OPEN => match open_served(id, body, &allow, hooks, &writer, &streams) {
+            OPEN => match open_served(id, body, &allow, hooks, &silenced, &writer, &streams) {
                 Ok((s, info)) => {
                     streams.insert(id, s);
                     put(&mut reply, 0);
@@ -607,11 +615,24 @@ pub fn serve_with(mut control: File, data: File, allow: impl Fn() -> bool, hooks
     }
 }
 
+/// The `DATA` message with the captured `bytes`, or with as much silence.
+fn data_message(id: u32, bytes: &[u8], silenced: bool) -> Vec<u8> {
+    let mut m = header(DATA, id);
+    if silenced {
+        // Zero is silence in both encodings (16-bit and float).
+        m.resize(m.len() + bytes.len(), 0);
+    } else {
+        m.extend_from_slice(bytes);
+    }
+    m
+}
+
 fn open_served(
     id: u32,
     body: &[u8],
     allow: &impl Fn() -> bool,
     hooks: &dyn Hooks,
+    silenced: &Arc<AtomicBool>,
     writer: &Arc<Mutex<File>>,
     streams: &HashMap<u32, Served>,
 ) -> Result<(Served, Info), i32> {
@@ -649,6 +670,7 @@ fn open_served(
     let info = stream.info();
     let stop = Arc::new(AtomicBool::new(false));
     let (s2, stop2, w2) = (stream.clone(), stop.clone(), writer.clone());
+    let silenced = silenced.clone();
     let frame = stream.frame_bytes();
     let pump = std::thread::Builder::new()
         .name(format!("andruna-capture-{id}"))
@@ -670,8 +692,7 @@ fn open_served(
                     }
                     continue;
                 }
-                let mut m = header(DATA, id);
-                m.extend_from_slice(&buf[..n * frame]);
+                let m = data_message(id, &buf[..n * frame], silenced.load(Ordering::SeqCst));
                 if send(&w2, &m).is_err() {
                     break;
                 }
@@ -686,4 +707,24 @@ fn open_served(
         },
         info,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_that_is_not_in_use_gets_as_much_silence() {
+        let heard = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let on = data_message(7, &heard, false);
+        let off = data_message(7, &heard, true);
+        assert_eq!(on.len(), off.len());
+        let (head, body) = on.split_at(on.len() - heard.len());
+        assert_eq!(body, heard);
+        assert_eq!(off.split_at(head.len()), (head, &[0u8; 8][..]));
+        assert_eq!(
+            data_message(7, &[], true).len(),
+            data_message(7, &[], false).len()
+        );
+    }
 }

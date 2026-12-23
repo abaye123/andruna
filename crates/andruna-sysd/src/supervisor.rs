@@ -821,6 +821,16 @@ impl Supervisor {
                     }
                     return;
                 }
+                framework::ProcessRequest::Uses { package, pid, uses } => {
+                    if let Some(h) = me
+                        .upgrade()
+                        .and_then(|s| s.host(package))
+                        .filter(|h| h.pid == *pid)
+                    {
+                        h.in_use.set(*uses);
+                    }
+                    return;
+                }
                 framework::ProcessRequest::Refused { package, .. } => {
                     // Asked in the order of the lines: the system server
                     // may close the window with its next one.
@@ -860,7 +870,8 @@ impl Supervisor {
                             attached,
                             reason,
                         } => sup.start_refused(&package, seq, attached, windowed, &reason),
-                        framework::ProcessRequest::State { .. } => {}
+                        framework::ProcessRequest::State { .. }
+                        | framework::ProcessRequest::Uses { .. } => {}
                     }
                 });
         }));
@@ -1219,6 +1230,12 @@ impl Supervisor {
                 error = e
             );
         }
+    }
+
+    /// What `package`'s running process may use of the camera, the microphone
+    /// and the location now (ADR 0248).
+    pub fn uses_now(&self, package: &str) -> Option<crate::apps::in_use::Uses> {
+        self.host(package).map(|h| h.in_use.get())
     }
 
     /// Whether nobody needs `package`'s running process.
@@ -2480,6 +2497,16 @@ impl Supervisor {
         Access::None
     }
 
+    /// Whether `package` may have the location now: it is in use, or the user
+    /// allowed it all the time (ADR 0248).
+    fn locates_now(&self, package: &str) -> bool {
+        use crate::apps::in_use::SETTLE;
+        crate::permissions::locates_always(&*self.store, package)
+            || self
+                .host(package)
+                .is_some_and(|h| h.in_use.wait(|u| u.location, SETTLE))
+    }
+
     /// The `location` service's call for `caller` (ADR 0136).
     fn location_call(
         &self,
@@ -2508,6 +2535,14 @@ impl Supervisor {
             info!("location_served_by_other", package = caller.package);
             return Reply::Location(Default::default());
         }
+        // Not in use, and not allowed all the time: as Android, no position
+        // and no error (ADR 0248).
+        let mode = if mode != LocationMode::Status && !self.locates_now(&caller.package) {
+            info!("location_not_in_use", package = caller.package);
+            LocationMode::Status
+        } else {
+            mode
+        };
         let access = if mode == LocationMode::Status {
             // An app that requests location but does not hold it yet will
             // likely ask: the dialog's look at Windows starts now.
@@ -3575,6 +3610,13 @@ impl Supervisor {
             None
         };
         let layout = self.layout.clone();
+        // The system server says what an app may use now (ADR 0248); one
+        // without it is not limited.
+        let in_use = Arc::new(crate::apps::in_use::InUse::new(if fw.is_some() {
+            Default::default()
+        } else {
+            crate::apps::in_use::Uses::ALL
+        }));
         // Apps capture through sysd, after the RECORD_AUDIO check (ADR
         // 0134); the system server does not capture.
         let capture: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
@@ -3651,6 +3693,7 @@ impl Supervisor {
             icon: presentation.icon.as_deref(),
             capture,
             microphone_use,
+            in_use,
             camera,
             camera_images,
             cameras: self
@@ -3871,6 +3914,13 @@ impl Supervisor {
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
             server.app_ended(&r.package, r.start_seq, &end.describe());
+        }
+        // Nobody says any more what the apps may use.
+        if r.package == framework::SYSTEM_PACKAGE && !replaced {
+            let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+            for h in hosts.values() {
+                h.in_use.set(Default::default());
+            }
         }
         // "Only this time" ends with the process (ADR 0134): a write, so
         // what waits for the end of a launch is told before it.

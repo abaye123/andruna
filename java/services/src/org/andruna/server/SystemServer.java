@@ -162,6 +162,11 @@ public final class SystemServer {
                                 "system-settings.txt"))), uriGrants);
         AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
+        // The camera, the microphone and the location are for apps in use (ADR 0248).
+        ops.setInUse(am::mayUse);
+        am.setLocationUsableListener(location::usableAgain);
+        location.setUsable(uid -> ops.checkOperation(android.app.AppOpsManager.OP_COARSE_LOCATION,
+                uid, null) == android.app.AppOpsManager.MODE_ALLOWED);
         // Text to speech with Windows' voices, and engines that are apps
         // (ADR 0239).
         TextToSpeechManagerService speech = new TextToSpeechManagerService(control);

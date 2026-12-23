@@ -41,13 +41,19 @@ install dialog and on the app's page.
   location (within about 2 km). Andruna's service asks Windows for the
   position, so Windows' location setting applies too. When Windows has
   no position, you can choose one by hand; apps can see that a chosen
-  location was set by hand. Apps never get your location in the
-  background ("Allow all the time" is not offered).
+  location was set by hand. An app that wants your location also when you
+  are not using it asks separately ("Allow all the time"), and has a switch
+  of its own on its page.
 - **Nearby devices (Bluetooth).** Asked for the same way. Andruna's
   service uses the PC's Bluetooth for the app; apps cannot switch it on
   or off.
 - **Camera.** Asked for the same way. Andruna's service opens the camera
   for the app, so Windows' camera privacy setting applies too.
+- **Only while you use the app.** An app gets the camera, the microphone and
+  your location while its window is open. When you close it, it hears
+  silence, loses the camera and gets no location. A call or a recording goes
+  on when the app started it while you were using it and shows a notification
+  for it.
 - **Contacts.** Asked for with "Allow" and "Don't allow". An app you
   allow reads the contacts Windows keeps for you (those that apps on your
   PC added to Windows' contacts; many PCs have few or none). It cannot

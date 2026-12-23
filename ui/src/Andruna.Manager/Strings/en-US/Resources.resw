@@ -1038,6 +1038,9 @@
   <data name="Perm_BLUETOOTH_CONNECT" xml:space="preserve">
     <value>Connect to Bluetooth devices</value>
   </data>
+  <data name="Perm_ACCESS_BACKGROUND_LOCATION" xml:space="preserve">
+    <value>Use your location also when you are not using the app</value>
+  </data>
   <data name="Perm_ACCESS_LOCAL_NETWORK" xml:space="preserve">
     <value>Connect to devices on the home network</value>
   </data>
@@ -1373,6 +1376,15 @@
   </data>
   <data name="PermissionAskNearbyDevices" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to find, connect to and locate nearby devices?</value>
+  </data>
+  <data name="PermissionAskBackgroundLocation" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to access this computer's location also when you are not using it?</value>
+  </data>
+  <data name="PermissionBackgroundLocationDetail" xml:space="preserve">
+    <value>The app then gets your location after you close its window, for as long as it runs in the background. You can change this on the app's page.</value>
+  </data>
+  <data name="PermissionAllTheTime" xml:space="preserve">
+    <value>Allow all the time</value>
   </data>
   <data name="PermissionAskLocalNetwork" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to connect to devices on your home network?</value>

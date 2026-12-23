@@ -111,6 +111,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
 
         @Override
+        public void uses(int pid, int uses) {
+            usesChanged(pid, uses);
+        }
+
+        @Override
         public void trim(int pid, int level) {
             ProcessRecord p = procOf(pid);
             if (p != null) {
@@ -136,6 +141,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /** The uids of the apps the user hears. */
     private volatile java.util.function.Supplier<java.util.Set<Integer>> mAudible =
             java.util.Set::of;
+    /**
+     * Until when the services an app starts count as started while it is in
+     * use, after the user clicked its notification; by package.
+     */
+    private final Map<String, Long> mClicked = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Android's BackgroundStartPrivileges after a notification's intent last as long. */
+    private static final long CLICKED_MS = 10_000;
+    /** Told when a package may use the location again. */
+    private volatile java.util.function.Consumer<String> mLocationUsable = pkg -> { };
     private final Broadcasts mBroadcasts;
     /**
      * What to show in processes that got a window ({@code window-opened})
@@ -225,6 +239,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             }
 
             @Override
+            public void clicked(String packageName) {
+                mClicked.put(packageName, android.os.SystemClock.elapsedRealtime() + CLICKED_MS);
+            }
+
+            @Override
             public int startService(IntentSenders.Sender s, Intent intent) {
                 // As its creator: the service its intent names (explicit,
                 // or the first match in the named package).
@@ -236,7 +255,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 }
                 try {
                     return startServiceAs(cn, new Intent(intent).setComponent(cn), s.uid,
-                            "service") != null ? ActivityManager.START_SUCCESS
+                            "service", false, inUse(s.packageName)
+                                    || inUse(cn.getPackageName())) != null
+                                    ? ActivityManager.START_SUCCESS
                                     : ActivityManager.START_INTENT_NOT_RESOLVED;
                 } catch (SecurityException e) {
                     Slog.w(TAG, "pending intent of " + s.packageName + ": " + e.getMessage());
@@ -489,6 +510,54 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
         Control.reply("process-state " + p.packageName + " " + pid + " "
                 + (ProcessRanking.cached(state) ? "cached" : "used") + " " + state);
+    }
+
+    /** {@code pid} may use {@code uses} now: sysd, which captures for it, follows. */
+    private void usesChanged(int pid, int uses) {
+        ProcessRecord p = procOf(pid);
+        if (p == null) {
+            return;
+        }
+        Control.reply("while-in-use " + p.packageName + " " + pid + " "
+                + WhileInUse.words(uses));
+        if ((uses & WhileInUse.LOCATION) != 0) {
+            mLocationUsable.accept(p.packageName);
+        }
+    }
+
+    void setLocationUsableListener(java.util.function.Consumer<String> listener) {
+        mLocationUsable = listener;
+    }
+
+    /**
+     * Whether the app of {@code uid} may use what {@code uses} says now
+     * ({@link WhileInUse}); not one that does not run.
+     */
+    boolean mayUse(int uid, int uses) {
+        int pid = -1;
+        synchronized (mProcs) {
+            for (ProcessRecord p : mProcs.values()) {
+                if (p.uid == uid) {
+                    pid = p.pid;
+                }
+            }
+        }
+        return pid >= 0 && mStates.mayUse(pid, uses);
+    }
+
+    /**
+     * Whether a service {@code pkg} starts now may use the camera, the
+     * microphone and the location once it is in the foreground, as
+     * ActiveServices' shouldAllowFgsWhileInUsePermissionLocked: an activity
+     * of the app is in sight, or the user just clicked its notification.
+     */
+    private boolean inUse(String pkg) {
+        Long clicked = mClicked.get(pkg);
+        if (clicked != null && android.os.SystemClock.elapsedRealtime() < clicked) {
+            return true;
+        }
+        ProcessRecord p = pkg != null ? process(pkg) : null;
+        return p != null && mStates.visible(p.pid);
     }
 
     /**
@@ -1233,7 +1302,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         long ident = Binder.clearCallingIdentity();
         try {
             return startServiceAs(cn, new Intent(service).setComponent(cn), uid, "service",
-                    requireForeground);
+                    requireForeground, uid < android.os.Process.FIRST_APPLICATION_UID
+                            || inUse(callingPackage) || inUse(cn.getPackageName()));
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -1307,17 +1377,18 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     ComponentName startServiceAs(ComponentName cn, Intent service, int callerUid,
             String reason) {
-        return startServiceAs(cn, service, callerUid, reason, false);
+        return startServiceAs(cn, service, callerUid, reason, false, false);
     }
 
     /**
      * Starts the service {@code cn} for {@code callerUid}, checked as
      * ActiveServices does ({@link ServiceRules}); its process is started
-     * through sysd when it does not run (ADR 0104). The component, or null
-     * when there is no such service.
+     * through sysd when it does not run (ADR 0104); {@code inUse}: its
+     * start came from an app the user uses ({@link #inUse}). The component,
+     * or null when there is no such service.
      */
     ComponentName startServiceAs(ComponentName cn, Intent service, int callerUid,
-            String reason, boolean foreground) {
+            String reason, boolean foreground, boolean inUse) {
         if (mAppServices == null) {
             return null;
         }
@@ -1327,7 +1398,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
         checkServiceAccess(info, callerUid);
         ComponentName r = mAppServices.start(cn, service,
-                mUriGrants.needed(callerUid, cn.getPackageName(), service), foreground);
+                mUriGrants.needed(callerUid, cn.getPackageName(), service), foreground, inUse);
         ensureServiceProcess(cn.getPackageName(), reason);
         return r;
     }
@@ -1542,8 +1613,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             throw new android.app.MissingForegroundServiceTypeException(
                     "Starting FGS without a type  callerApp=" + pkg + " targetSDK=" + target);
         }
+        boolean inUse = mAppServices.startedInUse(className, token, inUse(pkg));
         String denial = ServiceRules.foregroundTypeDenial(type, target, pkg,
-                p -> Permissions.check(p, uid) == PackageManager.PERMISSION_GRANTED);
+                p -> Permissions.check(p, uid) == PackageManager.PERMISSION_GRANTED, inUse);
         if (denial != null) {
             throw new SecurityException(denial);
         }

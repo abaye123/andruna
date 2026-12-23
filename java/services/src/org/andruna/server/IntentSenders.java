@@ -54,6 +54,9 @@ public final class IntentSenders {
          * creator (a foreground service too: there is no foreground state).
          */
         int startService(Sender s, Intent intent);
+
+        /** The user clicked a notification of {@code packageName}, which sends its pending intent. */
+        void clicked(String packageName);
     }
 
     public void setTargets(Targets t) {
@@ -207,6 +210,9 @@ public final class IntentSenders {
             Targets t = mTargets;
             if (t == null) {
                 return ActivityManager.START_CANCELED;
+            }
+            if (by.user) {
+                t.clicked(packageName);
             }
             int r;
             switch (type) {

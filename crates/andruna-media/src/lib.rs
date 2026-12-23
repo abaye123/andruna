@@ -94,6 +94,7 @@ pub use stream::{Config, Direction, Info, State, Status, Stream};
 
 /// Errors are negative Linux errno values, as the guest side reports them.
 pub mod errno {
+    pub const EPERM: i32 = -1;
     pub const EIO: i32 = -5;
     pub const EAGAIN: i32 = -11;
     pub const ENOMEM: i32 = -12;
