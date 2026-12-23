@@ -92,7 +92,9 @@ impl Siblings {
 
     /// Writes what `/proc/<pid>` tells of this process, in its own slot or
     /// a free one (of a process that ended). `ENOSPC` when there is none.
-    fn enter(&self) -> SysResult<()> {
+    /// At its `first` entry a slot with its pid is of an ended process whose
+    /// pid Windows gave again: the signals in it were not for this one.
+    fn enter(&self, first: bool) -> SysResult<()> {
         let me = crate::process::getpid() as u32;
         let (uid, gid) = (crate::process::uid(), crate::process::gid());
         let comm = crate::fs::proc::thread_name(me);
@@ -110,7 +112,7 @@ impl Siblings {
                 })
                 .ok_or(Errno::ENOSPC)?;
             let s = &mut t.slots[at];
-            if s.pid != me {
+            if first || s.pid != me {
                 s.mail_len = 0;
             }
             s.pid = me;
@@ -216,7 +218,7 @@ pub fn join(scope: &str) -> SysResult<()> {
     let s = Siblings { scope, table };
     // Before the entry, which says that the process lives.
     let bell = Bell::create(&s.bell(crate::process::getpid() as u32))?;
-    s.enter()?;
+    s.enter(true)?;
     if SIBLINGS.set(s).is_err() {
         return Ok(());
     }
@@ -239,7 +241,7 @@ pub fn join(scope: &str) -> SysResult<()> {
 /// writes the one and then the other).
 pub(crate) fn renamed() {
     if let Some(s) = SIBLINGS.get() {
-        let _ = s.enter();
+        let _ = s.enter(false);
     }
 }
 
@@ -281,5 +283,38 @@ pub(crate) fn kill(pid: Option<u32>, info: SigInfo) -> SysResult<usize> {
     match failed {
         Some(e) if reached == 0 => Err(e),
         _ => Ok(reached),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(scope: &str) -> Siblings {
+        // SAFETY: as in `join`.
+        let table = unsafe { Shared::open(&format!("andruna-processes-test-{scope}")) }.unwrap();
+        Siblings {
+            scope: scope.to_string(),
+            table,
+        }
+    }
+
+    #[test]
+    fn a_process_does_not_get_the_signals_of_an_ended_one_with_its_pid() {
+        let me = crate::process::getpid() as u32;
+        let s = table(&format!("again-{me}"));
+        let _bell = Bell::create(&s.bell(me)).unwrap();
+        s.enter(true).unwrap();
+        let info = SigInfo {
+            si_signo: crate::linux::signal::SIGTERM,
+            ..Default::default()
+        };
+        s.post(me, info).unwrap();
+        // A change of name keeps what waits; the next process does not.
+        s.enter(false).unwrap();
+        assert_eq!(s.take().len(), 1);
+        s.post(me, info).unwrap();
+        s.enter(true).unwrap();
+        assert!(s.take().is_empty());
     }
 }
