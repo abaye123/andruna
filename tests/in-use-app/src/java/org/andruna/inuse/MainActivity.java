@@ -57,13 +57,21 @@ public class MainActivity extends Activity {
         new Thread(() -> script(app)).start();
     }
 
+    /** The activity's state was said once with everything allowed. */
+    private static final CountDownLatch sHadAll = new CountDownLatch(1);
+
     private void script(Context app) {
         try {
             preview(app);
             startForegroundService(new Intent(app, Recorder.class).putExtra(Recorder.TYPE,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE));
-            // The service is in the foreground before the activity goes.
+            // The service is in the foreground before the activity goes, and
+            // the app had everything: Windows' first answer about the
+            // location can take many seconds.
             Thread.sleep(3_000);
+            if (!sHadAll.await(100, TimeUnit.SECONDS)) {
+                say("failed: not everything in use");
+            }
             say("finish");
             runOnUiThread(this::finish);
             Thread.sleep(12_000);
@@ -144,7 +152,11 @@ public class MainActivity extends Activity {
                     + " location=" + located(app);
             if (!now.equals(said)) {
                 said = now;
-                say("now " + now + " open=" + open(app));
+                String open = open(app);
+                say("now " + now + " open=" + open);
+                if (now.endsWith("location=true") && open.equals("yes")) {
+                    sHadAll.countDown();
+                }
             }
             try {
                 Thread.sleep(200);

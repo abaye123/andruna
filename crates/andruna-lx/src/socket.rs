@@ -979,6 +979,16 @@ impl Socket {
             SO_RCVLOWAT => {
                 int()?;
             }
+            // As on Linux for a socket of any family; a local one uses no
+            // adapter.
+            SO_BINDTOIFINDEX => {
+                let v = u32::try_from(int()?).map_err(|_| Errno::EINVAL)?;
+                let known =
+                    || crate::sys::netif::adapters().is_ok_and(|l| l.iter().any(|a| a.index == v));
+                if v != 0 && !known() {
+                    return Err(Errno(crate::linux::errno::ENODEV));
+                }
+            }
             _ => return Err(Errno::ENOPROTOOPT),
         }
         Ok(())

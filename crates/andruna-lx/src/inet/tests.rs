@@ -1103,6 +1103,20 @@ fn a_chosen_adapter_that_is_gone_is_no_network() {
     }
 }
 
+/// `android_setsocknetwork` takes a local socket too, to no network and to
+/// one that is there.
+#[test]
+fn a_local_socket_takes_an_adapter_and_uses_none() {
+    let u = socket(1, SOCK_DGRAM);
+    assert_eq!(setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, 0), Ok(0));
+    assert_eq!(
+        setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, 0x7fff_0000),
+        Err(ENODEV)
+    );
+    assert_eq!(setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, -1), Err(EINVAL));
+    close(u);
+}
+
 #[test]
 fn a_socket_is_bound_to_an_adapter_that_is_there() {
     let _turn = lock(&PROCESS_WIDE);
