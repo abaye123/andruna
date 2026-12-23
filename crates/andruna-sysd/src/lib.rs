@@ -73,6 +73,7 @@ pub mod passkey;
 pub mod passwords;
 pub mod pending_resets;
 pub mod permissions;
+pub mod pictures;
 pub mod pkg;
 pub mod power;
 pub mod protection;

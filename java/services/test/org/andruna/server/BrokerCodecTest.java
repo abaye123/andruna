@@ -131,8 +131,14 @@ public final class BrokerCodecTest {
                         && m.area == BrokerCodec.AREA_SHARED
                         && m.path.equals("Download/app.apk") && m.title.length() == 8
                         && m.visibility == 1
-                        && m.mimeType.equals("application/vnd.android.package-archive"),
+                        && m.mimeType.equals("application/vnd.android.package-archive")
+                        && m.part.equals("Download/app-1.apk")
+                        && m.bytes == 0x1_0000_0002L && m.total == 0x2_0000_0003L
+                        && m.etag.equals("\"v1\"") && m.failed == 3,
                         name + ": fields");
+            }
+            if (name.equals("call.download_cancel")) {
+                check(m.downloadId == 12 && m.status == 196, name + ": fields");
             }
             if (name.equals("call.download_open")) {
                 check(m.area == BrokerCodec.AREA_CACHE && m.path.equals("app.apk")
@@ -142,7 +148,10 @@ public final class BrokerCodecTest {
                 check(m.kind == BrokerCodec.DOWNLOAD_EVENT && m.downloadId == 12
                         && m.name.equals("com.example.notes") && m.status == 404
                         && m.bytes == 0x1_0000_0001L && m.total == -1 && m.path.isEmpty()
-                        && m.mimeType.equals("text/html"), name + ": fields");
+                        && m.mimeType.equals("text/html")
+                        && m.uri.equals("https://example.org/moved.apk")
+                        && m.etag.equals("\"v2\"") && m.failed == 5 && m.retryAfter == 120,
+                        name + ": fields");
             }
             if (name.equals("call.share_write")) {
                 check(m.kind == BrokerCodec.SHARE_WRITE && m.request == 0x12345678L

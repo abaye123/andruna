@@ -20,23 +20,33 @@
 //! - Every end that is not a success is one of Android's statuses: the
 //!   HTTP status for 400 to 599, [`status::UNHANDLED_REDIRECT`],
 //!   [`status::UNHANDLED_HTTP_CODE`], [`status::HTTP_DATA_ERROR`] (the
-//!   connection failed or ended early), [`status::TOO_MANY_REDIRECTS`],
-//!   [`status::INSUFFICIENT_SPACE`], [`status::FILE_ERROR`]. A failed
-//!   download's file is deleted, as Android does.
-//! - A cancelled download ([`Downloads::cancel`], the app's `remove`)
-//!   stops at its next read and its partial file is deleted.
+//!   connection failed or ended early), [`status::CANNOT_RESUME`],
+//!   [`status::TOO_MANY_REDIRECTS`], [`status::INSUFFICIENT_SPACE`],
+//!   [`status::FILE_ERROR`]. A failed download's file is deleted, as
+//!   Android does.
+//! - A start is one attempt. A lost connection, a 500 or a 503 ends it
+//!   with [`status::WAITING_TO_RETRY`] and the partial file is kept; the
+//!   system server starts the next attempt, which goes on with `Range` and
+//!   `If-Match` ([`resume`], [`DownloadPart`]). The bytes told are on disk
+//!   before they are told.
+//! - A download stops at its next read when it is removed (its partial
+//!   file is deleted), paused (the file is kept and the end is told) or
+//!   when the system server that asked is gone (the file is kept).
 
 mod http;
+mod resume;
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use andruna_ipc::broker::{Caller, DownloadArea, DownloadEvent, DownloadRequest, ErrorCode, Reply};
+use andruna_ipc::broker::{
+    Caller, DownloadArea, DownloadEvent, DownloadPart, DownloadRequest, ErrorCode, Reply,
+};
 use andruna_ipc::{Notification, Progress};
 
 use crate::documents::shared::Place;
@@ -49,8 +59,12 @@ use crate::{info, warn};
 pub mod status {
     pub const PENDING: u16 = 190;
     pub const RUNNING: u16 = 192;
+    pub const WAITING_TO_RETRY: u16 = 194;
+    pub const WAITING_FOR_NETWORK: u16 = 195;
+    /// Waiting for an unmetered network.
+    pub const QUEUED_FOR_WIFI: u16 = 196;
     pub const SUCCESS: u16 = 200;
-    pub const CANCELED: u16 = 490;
+    pub const CANNOT_RESUME: u16 = 489;
     pub const FILE_ERROR: u16 = 492;
     pub const UNHANDLED_REDIRECT: u16 = 493;
     pub const UNHANDLED_HTTP_CODE: u16 = 494;
@@ -61,7 +75,12 @@ pub mod status {
     /// completed (no completion broadcast or notification).
     pub const INSUFFICIENT_SPACE: u16 = 198;
 
-    /// Whether the download ended (its thread is done).
+    /// Whether an attempt ended and another one is to come.
+    pub fn is_waiting(s: u16) -> bool {
+        matches!(s, WAITING_TO_RETRY | WAITING_FOR_NETWORK | QUEUED_FOR_WIFI)
+    }
+
+    /// Whether the download ended, with no further attempt.
     pub fn is_final(s: u16) -> bool {
         s == INSUFFICIENT_SPACE || is_completed(s)
     }
@@ -110,6 +129,17 @@ pub struct Url {
     pub port: u16,
     /// The path and query, from its `/`.
     pub path: String,
+}
+
+impl std::fmt::Display for Url {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let scheme = if self.secure { "https" } else { "http" };
+        write!(f, "{scheme}://{}", self.host)?;
+        if self.port != if self.secure { 443 } else { 80 } {
+            write!(f, ":{}", self.port)?;
+        }
+        f.write_str(&self.path)
+    }
 }
 
 impl Url {
@@ -415,11 +445,71 @@ fn is_redirect(code: u32) -> bool {
     matches!(code, 301 | 302 | 303 | 307 | 308)
 }
 
-/// One download being run.
+/// What a [`Job`] was told to do, beside a pause (the status it ends with).
+mod stop {
+    /// Nothing: it runs.
+    pub const NONE: u16 = 0;
+    /// The system server that asked is gone: the next one goes on.
+    pub const HALT: u16 = 1;
+    /// The download was removed.
+    pub const REMOVE: u16 = 2;
+}
+
+/// One attempt at a download.
 struct Job {
     caller: Caller,
     request: DownloadRequest,
-    cancel: AtomicBool,
+    /// One of [`stop`], or the status of a pause.
+    stop: AtomicU16,
+    /// The file being written. Whoever takes it deletes it, so a file of
+    /// the same name that comes later is left alone.
+    file: Mutex<Option<Place>>,
+    /// The attempt this one takes over from, which may still write.
+    after: Option<Arc<Job>>,
+    /// Its end was told: another attempt may be asked for. Set with
+    /// `file` held, so a removal comes before the end is told, and is not
+    /// told, or after, and deletes the file here.
+    ended: AtomicBool,
+    /// Set with the state's lock held, once nothing of it runs.
+    finished: AtomicBool,
+}
+
+impl Job {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) != stop::NONE
+    }
+
+    /// Whether it is still at work for the system server.
+    fn live(&self) -> bool {
+        !self.stopped() && !self.ended.load(Ordering::SeqCst)
+    }
+
+    /// Whether nobody waits for this attempt's outcome any more.
+    fn dropped(&self) -> bool {
+        matches!(self.stop.load(Ordering::SeqCst), stop::HALT | stop::REMOVE)
+    }
+
+    /// A removal stays one, and a halt is not turned into a pause.
+    fn tell_stop(&self, s: u16) {
+        let _ = self
+            .stop
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+                let over = match s {
+                    stop::REMOVE => true,
+                    stop::HALT => now != stop::REMOVE,
+                    _ => now == stop::NONE,
+                };
+                over.then_some(s)
+            });
+    }
+}
+
+/// Why an attempt ended without the whole file.
+enum Ended {
+    /// With one of Android's error statuses.
+    Failed(u16),
+    /// It was told to stop.
+    Stopped,
 }
 
 #[derive(Default)]
@@ -436,6 +526,23 @@ pub struct Downloads {
     sink: Mutex<Option<Sink>>,
     state: Mutex<State>,
     slots: Condvar,
+    /// The files attempts write now, with the download's id. Held while a
+    /// file is made, opened or deleted, after a job's `file`.
+    names: Mutex<HashMap<Name, u64>>,
+}
+
+/// A file's package, area and path, as Windows compares names.
+type Name = (String, u8, String);
+
+fn name_of(package: &str, area: DownloadArea, path: &str) -> Name {
+    (package.to_string(), area.to_u8(), path.to_lowercase())
+}
+
+impl Place {
+    /// The path as the system server names it.
+    fn full(&self) -> String {
+        format!("{}{}", self.prefix, self.path)
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -454,13 +561,33 @@ fn doc_reply(e: DocError) -> Reply {
     Reply::error(code, e.to_string())
 }
 
-/// How a run ended.
+/// How far a download is, as [`DownloadEvent`] tells it.
 struct End {
     status: u16,
     bytes: u64,
     total: i64,
     path: String,
     mime: String,
+    url: String,
+    etag: String,
+    failed: u32,
+    retry_after: u32,
+}
+
+impl End {
+    fn from(part: &DownloadPart) -> Self {
+        Self {
+            status: status::RUNNING,
+            bytes: part.bytes,
+            total: part.total,
+            path: part.path.clone(),
+            mime: String::new(),
+            url: String::new(),
+            etag: part.etag.clone(),
+            failed: part.failed,
+            retry_after: 0,
+        }
+    }
 }
 
 impl Downloads {
@@ -474,6 +601,7 @@ impl Downloads {
             sink: Mutex::new(None),
             state: Mutex::new(State::default()),
             slots: Condvar::new(),
+            names: Mutex::new(HashMap::new()),
         })
     }
 
@@ -496,8 +624,9 @@ impl Downloads {
         }
     }
 
-    /// Queues the caller's download: [`Reply::Done`], or an error for a
-    /// request it does not take.
+    /// Queues an attempt at the caller's download: [`Reply::Done`], also
+    /// when it runs already (the system server may ask again when it did
+    /// not hear the answer), or an error for a request it does not take.
     pub fn start(self: &Arc<Self>, caller: &Caller, request: DownloadRequest) -> Reply {
         if Url::parse(&request.url).is_none() {
             return Reply::error(ErrorCode::Invalid, "not an http or https URL");
@@ -515,72 +644,106 @@ impl Downloads {
         let ok = match request.area {
             DownloadArea::Shared => Self::path_ok(&caller.package, request.area, &request.path),
             DownloadArea::Cache => request.path.is_empty(),
-        };
+        } && (request.part.path.is_empty()
+            || Self::path_ok(&caller.package, request.area, &request.part.path));
         if !ok {
             return Reply::error(
                 ErrorCode::Invalid,
                 format!("`{}` is not a download destination", request.path),
             );
         }
-        let job = Arc::new(Job {
-            caller: caller.clone(),
-            request,
-            cancel: AtomicBool::new(false),
-        });
-        {
+        let key = (caller.package.clone(), request.id);
+        let job = {
             let mut st = lock(&self.state);
-            let key = (caller.package.clone(), job.request.id);
-            // One that is being cancelled (the system server that asked
-            // ended) gives way to the new one.
-            if st
-                .jobs
-                .get(&key)
-                .is_some_and(|j| !j.cancel.load(Ordering::SeqCst))
-            {
-                return Reply::error(ErrorCode::Invalid, "the download runs already");
+            let after = st.jobs.get(&key).cloned();
+            if after.as_ref().is_some_and(|j| j.live()) {
+                return Reply::Done;
             }
-            if st.jobs.keys().filter(|(p, _)| *p == caller.package).count() >= MAX_PER_APP {
+            let others = st
+                .jobs
+                .iter()
+                .filter(|(k, j)| k.0 == caller.package && **k != key && j.live());
+            if others.count() >= MAX_PER_APP {
                 return Reply::error(ErrorCode::Denied, "too many downloads");
             }
-            st.jobs.insert(key, job.clone());
-        }
+            let job = Arc::new(Job {
+                caller: caller.clone(),
+                request,
+                stop: AtomicU16::new(stop::NONE),
+                file: Mutex::new(None),
+                after,
+                ended: AtomicBool::new(false),
+                finished: AtomicBool::new(false),
+            });
+            st.jobs.insert(key.clone(), job.clone());
+            job
+        };
         let me = self.clone();
+        let mine = job.clone();
         let spawned = std::thread::Builder::new()
             .name("download".into())
-            .spawn(move || me.run(job));
+            .spawn(move || me.run(mine));
         match spawned {
             Ok(_) => Reply::Done,
-            Err(e) => Reply::error(ErrorCode::Io, format!("cannot start: {e}")),
+            Err(e) => {
+                let mut st = lock(&self.state);
+                match &job.after {
+                    // Still what a later attempt has to wait for.
+                    Some(j) if !j.finished.load(Ordering::SeqCst) => {
+                        st.jobs.insert(key, j.clone());
+                    }
+                    _ => {
+                        st.jobs.remove(&key);
+                    }
+                }
+                Reply::error(ErrorCode::Io, format!("cannot start: {e}"))
+            }
         }
     }
 
-    /// Stops the caller's download `id`; its partial file goes with it.
-    pub fn cancel(&self, caller: &Caller, id: u64) -> Reply {
-        if let Some(job) = lock(&self.state).jobs.get(&(caller.package.clone(), id)) {
-            job.cancel.store(true, Ordering::SeqCst);
+    /// Stops the caller's download `id`. With `pause` 0 it is removed: its
+    /// partial file goes with it and nothing more is told. Otherwise the
+    /// file is kept and the attempt ends with the status `pause`.
+    pub fn cancel(&self, caller: &Caller, id: u64, pause: u16) -> Reply {
+        let how = match pause {
+            0 => stop::REMOVE,
+            status::WAITING_FOR_NETWORK | status::QUEUED_FOR_WIFI => pause,
+            _ => return Reply::error(ErrorCode::Invalid, "not a status of a pause"),
+        };
+        let job = lock(&self.state)
+            .jobs
+            .get(&(caller.package.clone(), id))
+            .cloned();
+        if let Some(job) = job {
+            job.tell_stop(how);
             self.slots.notify_all();
+            if how == stop::REMOVE {
+                self.delete_file(&job, lock(&job.file).take());
+            }
         }
-        (self.notify)(Change::Removed {
-            package: caller.package.clone(),
-            id: notification_id(id),
-            tag: NOTIFICATION_TAG.into(),
-        });
+        if how == stop::REMOVE {
+            self.unshow(&caller.package, id);
+        }
         Reply::Done
     }
 
     /// Stops every download: the system server that asked is gone, and the
-    /// next one starts again what did not end.
+    /// next one goes on with what did not end.
     pub fn reset(&self) {
         let jobs: Vec<Arc<Job>> = lock(&self.state).jobs.values().cloned().collect();
         for j in jobs {
-            j.cancel.store(true, Ordering::SeqCst);
-            (self.notify)(Change::Removed {
-                package: j.caller.package.clone(),
-                id: notification_id(j.request.id),
-                tag: NOTIFICATION_TAG.into(),
-            });
+            j.tell_stop(stop::HALT);
+            self.unshow(&j.caller.package, j.request.id);
         }
         self.slots.notify_all();
+    }
+
+    fn unshow(&self, package: &str, id: u64) {
+        (self.notify)(Change::Removed {
+            package: package.to_string(),
+            id: notification_id(id),
+            tag: NOTIFICATION_TAG.into(),
+        });
     }
 
     /// Opens a downloaded file of the caller.
@@ -599,10 +762,25 @@ impl Downloads {
             .map_err(doc_reply)
     }
 
-    /// Deletes a downloaded file of the caller.
+    /// Deletes `file` of `job`.
+    fn delete_file(&self, job: &Job, file: Option<Place>) {
+        let Some(p) = file else { return };
+        let mut names = lock(&self.names);
+        if let Err(e) = p.delete() {
+            warn!("download_cleanup_failed", path = p.path, error = e);
+        }
+        names.remove(&name_of(&job.caller.package, job.request.area, &p.full()));
+    }
+
+    /// Deletes a downloaded file of the caller, but not one that a
+    /// download writes: a download that took the name since.
     pub fn delete(&self, caller: &Caller, area: DownloadArea, path: &str) -> Reply {
         if !Self::path_ok(&caller.package, area, path) {
             return Reply::error(ErrorCode::Invalid, "not a download's file");
+        }
+        let names = lock(&self.names);
+        if names.contains_key(&name_of(&caller.package, area, path)) {
+            return Reply::Done;
         }
         match self
             .place(&caller.package, area, path)
@@ -614,8 +792,12 @@ impl Downloads {
     }
 
     fn tell(&self, job: &Job, end: &End) {
+        // The sink first: a job of an earlier system server was told to
+        // stop before the next one's sink was set, so it never tells that.
         let sink = lock(&self.sink).clone();
-        if let Some(s) = sink {
+        if let Some(s) = sink
+            && !job.dropped()
+        {
             s(DownloadEvent {
                 id: job.request.id,
                 package: job.caller.package.clone(),
@@ -624,15 +806,24 @@ impl Downloads {
                 total: end.total,
                 path: end.path.clone(),
                 mime_type: end.mime.clone(),
+                url: end.url.clone(),
+                etag: end.etag.clone(),
+                failed: end.failed,
+                retry_after: end.retry_after,
             });
         }
     }
 
     /// Shows the notification of `job` as Android's DownloadNotifier: the
-    /// progress while it runs (visibility 0 and 1), the outcome when it
-    /// ended (1 and 3), nothing for 2.
+    /// progress while it runs and that it waits for an unmetered network
+    /// (visibility 0 and 1), the outcome when it ended (1 and 3), nothing
+    /// for 2 or while it waits otherwise.
     fn show(&self, job: &Job, end: &End) {
+        if job.dropped() {
+            return;
+        }
         let v = job.request.visibility;
+        let waits = status::is_waiting(end.status);
         let done = status::is_final(end.status);
         let shown = if done {
             status::is_completed(end.status)
@@ -642,23 +833,20 @@ impl Downloads {
                         | visibility::VISIBLE_NOTIFY_ONLY_COMPLETION
                 )
         } else {
-            matches!(
-                v,
-                visibility::VISIBLE | visibility::VISIBLE_NOTIFY_COMPLETED
-            )
+            (!waits || end.status == status::QUEUED_FOR_WIFI)
+                && matches!(
+                    v,
+                    visibility::VISIBLE | visibility::VISIBLE_NOTIFY_COMPLETED
+                )
         };
-        let package = job.caller.package.clone();
-        let id = notification_id(job.request.id);
         if !shown {
-            if done {
-                (self.notify)(Change::Removed {
-                    package,
-                    id,
-                    tag: NOTIFICATION_TAG.into(),
-                });
+            if done || waits {
+                self.unshow(&job.caller.package, job.request.id);
             }
             return;
         }
+        let package = job.caller.package.clone();
+        let id = notification_id(job.request.id);
         let lang = Lang::current();
         let title = if !job.request.title.is_empty() {
             job.request.title.clone()
@@ -674,6 +862,8 @@ impl Downloads {
                 "download_failed"
             };
             (text(lang, key, &[]), None, 3)
+        } else if waits {
+            (text(lang, "download_waiting", &[]), None, 2)
         } else if end.total > 0 {
             let per_mille = (end.bytes.min(end.total as u64) * 1000 / end.total as u64) as u16;
             let percent = (per_mille / 10).to_string();
@@ -714,210 +904,426 @@ impl Downloads {
 
     fn run(self: Arc<Self>, job: Arc<Job>) {
         let key = (job.caller.package.clone(), job.request.id);
-        // Wait for a slot.
         {
             let mut st = lock(&self.state);
-            while st.running >= MAX_RUNNING && !job.cancel.load(Ordering::SeqCst) {
-                st = self
-                    .slots
+            let wait = |st| {
+                self.slots
                     .wait_timeout(st, Duration::from_secs(1))
                     .map(|(g, _)| g)
-                    .unwrap_or_else(|e| e.into_inner().0);
+                    .unwrap_or_else(|e| e.into_inner().0)
+            };
+            // The attempt before may still be in a read, and writes the
+            // same file: also one that is stopped waits, for the next.
+            while job
+                .after
+                .as_ref()
+                .is_some_and(|j| !j.finished.load(Ordering::SeqCst))
+            {
+                st = wait(st);
+            }
+            while st.running >= MAX_RUNNING && !job.stopped() {
+                st = wait(st);
             }
             st.running += 1;
         }
-        let end = if job.cancel.load(Ordering::SeqCst) {
-            None
-        } else {
-            Some(self.transfer(&job))
-        };
-        {
-            let mut st = lock(&self.state);
-            st.running -= 1;
-            if st.jobs.get(&key).is_some_and(|j| Arc::ptr_eq(j, &job)) {
-                st.jobs.remove(&key);
-            }
-        }
-        self.slots.notify_all();
-        match end {
-            Some(end) if !job.cancel.load(Ordering::SeqCst) => {
+        let end = self.transfer(&job);
+        let dropped = {
+            let _file = lock(&job.file);
+            let dropped = job.dropped();
+            if !dropped {
                 info!(
                     "download_ended",
                     package = job.caller.package,
                     id = job.request.id,
                     status = end.status,
-                    bytes = end.bytes
+                    bytes = end.bytes,
+                    failed = end.failed
                 );
+                job.ended.store(true, Ordering::SeqCst);
                 self.show(&job, &end);
                 self.tell(&job, &end);
             }
-            _ => info!(
-                "download_cancelled",
+            dropped
+        };
+        if let Some(p) = &*lock(&job.file) {
+            lock(&self.names).remove(&name_of(&job.caller.package, job.request.area, &p.full()));
+        }
+        if dropped {
+            // One shown while it was being stopped.
+            self.unshow(&job.caller.package, job.request.id);
+            info!(
+                "download_stopped",
                 package = job.caller.package,
                 id = job.request.id
-            ),
+            );
         }
+        {
+            let mut st = lock(&self.state);
+            st.running -= 1;
+            job.finished.store(true, Ordering::SeqCst);
+            if st.jobs.get(&key).is_some_and(|j| Arc::ptr_eq(j, &job)) {
+                st.jobs.remove(&key);
+            }
+        }
+        self.slots.notify_all();
     }
 
-    /// Fetches the job's URL into its file; deletes the file unless it
-    /// succeeded.
+    /// One attempt at the job's URL. Its file is kept when the download
+    /// succeeded or another attempt is to come, else deleted.
     fn transfer(&self, job: &Job) -> End {
-        let mut end = End {
-            status: status::RUNNING,
-            bytes: 0,
-            total: -1,
-            path: String::new(),
-            mime: String::new(),
-        };
-        self.tell(job, &end);
-        self.show(job, &end);
-        let mut written: Option<Place> = None;
-        let status = self.fetch(job, &mut end, &mut written);
-        end.status = status;
-        if status != status::SUCCESS {
-            if let Some(p) = written.take()
-                && let Err(e) = p.delete()
-            {
-                warn!("download_cleanup_failed", path = p.path, error = e);
+        let mut end = End::from(&job.request.part);
+        if !job.stopped() {
+            self.tell(job, &end);
+            self.show(job, &end);
+        }
+        let mut progress = false;
+        match self.fetch(job, &mut end, &mut progress) {
+            Ok(()) => end.status = status::SUCCESS,
+            Err(Ended::Failed(s)) => {
+                (end.status, end.failed) =
+                    resume::after_failure(s, end.failed, progress, !end.etag.is_empty());
             }
+            Err(Ended::Stopped) => end.status = job.stop.load(Ordering::SeqCst),
+        }
+        if !job.dropped() && status::is_final(end.status) && end.status != status::SUCCESS {
+            let mut file = lock(&job.file);
+            // An attempt that got no answer has not opened its file.
+            let name = name_of(&job.caller.package, job.request.area, &end.path);
+            if file.is_none()
+                && !end.path.is_empty()
+                && !job.dropped()
+                && !lock(&self.names).contains_key(&name)
+            {
+                *file = self
+                    .place(&job.caller.package, job.request.area, &end.path)
+                    .ok();
+            }
+            self.delete_file(job, file.take());
             end.path.clear();
         }
         end
     }
 
-    fn fetch(&self, job: &Job, end: &mut End, written: &mut Option<Place>) -> u16 {
-        let Some(mut url) = Url::parse(&job.request.url) else {
-            return status::UNHANDLED_HTTP_CODE;
-        };
-        let mut redirects = 0;
-        let response = loop {
-            if job.cancel.load(Ordering::SeqCst) {
-                return status::CANCELED;
+    /// Opens the partial file earlier attempts left, with its size; `None`
+    /// when it is not there or cannot be it.
+    fn open_part(&self, job: &Job) -> Result<Option<(File, u64)>, Ended> {
+        let part = &job.request.part;
+        if part.path.is_empty() {
+            return Ok(None);
+        }
+        let mut slot = lock(&job.file);
+        if job.stopped() {
+            return Err(Ended::Stopped);
+        }
+        let mut names = lock(&self.names);
+        let name = name_of(&job.caller.package, job.request.area, &part.path);
+        if names.contains_key(&name) {
+            // The file was deleted and another download took the name.
+            return Ok(None);
+        }
+        let opened = self
+            .place(&job.caller.package, job.request.area, &part.path)
+            .and_then(|p| p.open("rw").map(|f| (p, f)));
+        match opened {
+            // Shorter than what was on disk: another file of that name.
+            Ok((_, (_, len))) if len > 0 && len < part.bytes => Ok(None),
+            Ok((p, f)) => {
+                names.insert(name, job.request.id);
+                *slot = Some(p);
+                Ok(Some(f))
             }
-            let r = match http::get(&url, &job.request.headers) {
-                Ok(r) => r,
-                Err(e) => {
-                    warn!("download_failed", id = job.request.id, error = e);
-                    return status::HTTP_DATA_ERROR;
-                }
-            };
-            if is_redirect(r.status) {
-                redirects += 1;
-                if redirects > MAX_REDIRECTS {
-                    return status::TOO_MANY_REDIRECTS;
-                }
-                match r.location().and_then(|l| url.join(&l)) {
-                    Some(next) => {
-                        url = next;
-                        continue;
-                    }
-                    None => return status::UNHANDLED_REDIRECT,
-                }
+            Err(DocError::NotFound | DocError::Invalid(_)) => Ok(None),
+            Err(e) => {
+                warn!("download_file_failed", path = part.path, error = e);
+                Err(Ended::Failed(status::FILE_ERROR))
             }
-            if r.status != 200 {
-                return status_of_http(r.status);
-            }
-            break r;
-        };
-        let length = response.content_length();
-        end.total = length.map_or(-1, |l| l.min(i64::MAX as u64) as i64);
-        end.mime = if job.request.mime_type.is_empty() {
-            response
-                .content_type()
-                .map(|t| normalize_mime(&t))
-                .unwrap_or_default()
-        } else {
-            job.request.mime_type.clone()
-        };
-        let wanted = match job.request.area {
-            DownloadArea::Shared => job.request.path.clone(),
-            DownloadArea::Cache => cache_name(
-                &url,
-                response.content_disposition().as_deref(),
-                response.content_location().as_deref(),
-                &end.mime,
-            ),
-        };
-        let mut place = match self.place(&job.caller.package, job.request.area, &wanted) {
+        }
+    }
+
+    /// Makes the file of a new download: `wanted`, or a numbered name when
+    /// that is taken.
+    fn new_file(&self, job: &Job, wanted: &str, end: &mut End) -> Result<File, Ended> {
+        let failed = Err(Ended::Failed(status::FILE_ERROR));
+        let mut slot = lock(&job.file);
+        if job.stopped() {
+            return Err(Ended::Stopped);
+        }
+        let mut place = match self.place(&job.caller.package, job.request.area, wanted) {
             Ok(p) => p,
             Err(e) => {
                 warn!("download_place_failed", path = wanted, error = e);
-                return status::FILE_ERROR;
+                return failed;
             }
         };
-        let root = place.root.clone();
-        let root = root.as_path();
-        if std::fs::create_dir_all(root).is_err() {
-            return status::FILE_ERROR;
-        }
-        let dir = root.join(&place.path);
-        let dir = dir.parent().unwrap_or(root);
-        if let (Some(len), Some(free)) = (length, disk::free(nearest_dir(dir, root)))
-            && len > free
-        {
-            return status::INSUFFICIENT_SPACE;
+        if std::fs::create_dir_all(&place.root).is_err() {
+            return failed;
         }
         // Never a file that is there, also one that comes this moment.
         let name = place.path.clone();
-        let mut made = None;
+        let mut names = lock(&self.names);
         for n in 0..1000 {
             place.path = numbered(&name, n);
+            let claim = name_of(&job.caller.package, job.request.area, &place.full());
+            if names.contains_key(&claim) {
+                continue;
+            }
             match place.create() {
                 Ok(f) => {
-                    made = Some(f);
-                    break;
+                    names.insert(claim, job.request.id);
+                    end.path = place.full();
+                    *slot = Some(place);
+                    return Ok(f);
                 }
                 Err(DocError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 // A folder of that name.
-                Err(_) if root.join(&place.path).is_dir() => {}
+                Err(_) if place.root.join(&place.path).is_dir() => {}
                 Err(e) => {
                     warn!("download_file_failed", path = place.path, error = e);
-                    return status::FILE_ERROR;
+                    return failed;
                 }
             }
         }
-        let Some(mut file) = made else {
-            return status::FILE_ERROR;
+        failed
+    }
+
+    /// Sends the request and follows redirects: the first answer that is
+    /// not one.
+    fn ask(
+        &self,
+        job: &Job,
+        end: &mut End,
+        resume: Option<(u64, &str)>,
+    ) -> Result<(Url, http::Response), Ended> {
+        let Some(mut url) = Url::parse(&job.request.url) else {
+            return Err(Ended::Failed(status::UNHANDLED_HTTP_CODE));
         };
-        let path = format!("{}{}", place.prefix, place.path);
-        *written = Some(place);
-        end.path = path;
+        let mut redirects = 0;
+        let mut for_good = true;
+        loop {
+            if job.stopped() {
+                return Err(Ended::Stopped);
+            }
+            let r = match http::get(&url, &job.request.headers, resume) {
+                Ok(r) => r,
+                Err(e) => {
+                    warn!("download_failed", id = job.request.id, error = e);
+                    return Err(Ended::Failed(status::HTTP_DATA_ERROR));
+                }
+            };
+            if !is_redirect(r.status) {
+                return Ok((url, r));
+            }
+            redirects += 1;
+            if redirects > MAX_REDIRECTS {
+                return Err(Ended::Failed(status::TOO_MANY_REDIRECTS));
+            }
+            url = r
+                .location()
+                .and_then(|l| url.join(&l))
+                .ok_or(Ended::Failed(status::UNHANDLED_REDIRECT))?;
+            // Later attempts go where the download moved to, as Android's.
+            for_good &= matches!(r.status, 301 | 308);
+            if for_good {
+                end.url = url.to_string();
+            }
+        }
+    }
+
+    fn fetch(&self, job: &Job, end: &mut End, progress: &mut bool) -> Result<(), Ended> {
+        let part = &job.request.part;
+        let failed = |s| Err(Ended::Failed(s));
+        if job.stopped() {
+            return Err(Ended::Stopped);
+        }
+        let mut old = self.open_part(job)?;
+        if old.is_none() {
+            // Not this download's any more.
+            end.path.clear();
+        }
+        let whole = part.bytes > 0 && u64::try_from(part.total) == Ok(part.bytes);
+        let resuming = part.bytes > 0
+            && old.as_ref().is_some_and(|(_, len)| *len >= part.bytes)
+            && (whole
+                || (!part.etag.is_empty() && (part.total < 0 || part.bytes < part.total as u64)));
+        if resuming && let Some((f, _)) = &mut old {
+            // What came after the last bytes told may not be on disk.
+            f.set_len(part.bytes)
+                .and_then(|()| f.seek(SeekFrom::Start(part.bytes)))
+                .map_err(|e| Ended::Failed(write_status(&e)))?;
+            if whole {
+                // Only its end was not told.
+                return f.sync_all().map_err(|e| Ended::Failed(write_status(&e)));
+            }
+        } else {
+            // Nothing to go on from, or no way to check it: from the
+            // beginning.
+            end.bytes = 0;
+            end.total = -1;
+            end.etag.clear();
+        }
+        let (url, response) = self.ask(
+            job,
+            end,
+            resuming.then_some((part.bytes, part.etag.as_str())),
+        )?;
+        match response.status {
+            200 if !resuming => {}
+            206 if resuming => {}
+            // The whole file, a part nobody asked for, another version, no
+            // such part: as Android's DownloadThread.
+            200 | 206 | 412 | 416 => return failed(status::CANNOT_RESUME),
+            503 => {
+                end.retry_after = resume::retry_after(response.retry_after().as_deref());
+                return failed(503);
+            }
+            s => return failed(status_of_http(s)),
+        }
+        let encoding = response.transfer_encoding();
+        let mut file = if resuming {
+            let Some(total) = resume::continues(
+                response.content_range().as_deref(),
+                response.etag().as_deref(),
+                part.bytes,
+                part.total,
+                &part.etag,
+            ) else {
+                warn!("download_part_does_not_fit", id = job.request.id);
+                return failed(status::CANNOT_RESUME);
+            };
+            end.total = total.min(i64::MAX as u64) as i64;
+            self.check_space(job, &end.path, total - part.bytes)?;
+            match old {
+                Some((f, _)) => f,
+                None => return failed(status::FILE_ERROR),
+            }
+        } else {
+            end.total = match (&encoding, response.content_length()) {
+                (None, Some(l)) => l.min(i64::MAX as u64) as i64,
+                _ => -1,
+            };
+            end.etag = resume::strong_etag(response.etag().as_deref()).unwrap_or_default();
+            end.mime = if job.request.mime_type.is_empty() {
+                response
+                    .content_type()
+                    .map(|t| normalize_mime(&t))
+                    .unwrap_or_default()
+            } else {
+                job.request.mime_type.clone()
+            };
+            if !resume::finish_known(
+                end.total,
+                encoding.as_deref(),
+                response.connection().as_deref(),
+            ) {
+                return failed(status::CANNOT_RESUME);
+            }
+            let wanted = match job.request.area {
+                DownloadArea::Shared => job.request.path.clone(),
+                DownloadArea::Cache => cache_name(
+                    &url,
+                    response.content_disposition().as_deref(),
+                    response.content_location().as_deref(),
+                    &end.mime,
+                ),
+            };
+            // What the old file holds is free before the new bytes come.
+            let held = old.as_ref().map_or(0, |(_, len)| *len);
+            let need = u64::try_from(end.total).unwrap_or(0);
+            self.check_space(job, &wanted, need.saturating_sub(held))?;
+            match old {
+                Some((f, _)) => {
+                    f.set_len(0).map_err(|e| Ended::Failed(write_status(&e)))?;
+                    f
+                }
+                None => self.new_file(job, &wanted, end)?,
+            }
+        };
         self.tell(job, end);
         self.show(job, end);
+        let mut on_disk = end.bytes;
+        let r = self.receive(job, &response, &mut file, end, progress, &mut on_disk);
+        match (r, file.sync_all()) {
+            (Ok(()), Err(e)) => {
+                end.bytes = on_disk;
+                return failed(write_status(&e));
+            }
+            (Err(e), Err(_)) => {
+                end.bytes = on_disk;
+                return Err(e);
+            }
+            (r, Ok(())) => r?,
+        }
+        end.total = end.bytes.min(i64::MAX as u64) as i64;
+        Ok(())
+    }
+
+    /// Writes the response's body to `file` and checks that the file has
+    /// the size announced. `on_disk` is what of it was synced.
+    fn receive(
+        &self,
+        job: &Job,
+        response: &http::Response,
+        file: &mut File,
+        end: &mut End,
+        progress: &mut bool,
+        on_disk: &mut u64,
+    ) -> Result<(), Ended> {
+        let failed = |s| Err(Ended::Failed(s));
+        let size = u64::try_from(end.total).ok();
         let mut buf = vec![0u8; 64 * 1024];
         let mut last = Instant::now();
         loop {
-            if job.cancel.load(Ordering::SeqCst) {
-                return status::CANCELED;
+            if job.stopped() {
+                return Err(Ended::Stopped);
             }
             let n = match response.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) => {
                     warn!("download_read_failed", id = job.request.id, error = e);
-                    return status::HTTP_DATA_ERROR;
+                    return failed(status::HTTP_DATA_ERROR);
                 }
             };
-            if let Err(e) = file.write_all(&buf[..n]) {
-                return write_status(&e);
+            if size.is_some_and(|s| end.bytes + n as u64 > s) {
+                return failed(status::CANNOT_RESUME);
             }
+            if let Err(e) = file.write_all(&buf[..n]) {
+                return failed(write_status(&e));
+            }
+            *progress = true;
             end.bytes += n as u64;
             if last.elapsed() >= PROGRESS_EVERY {
+                // The next attempt may go on from what is told now.
+                if let Err(e) = file.sync_data() {
+                    return failed(write_status(&e));
+                }
+                *on_disk = end.bytes;
                 last = Instant::now();
                 self.tell(job, end);
                 self.show(job, end);
             }
         }
-        if let Err(e) = file.flush().and_then(|()| file.sync_all()) {
-            return write_status(&e);
+        if size.is_some_and(|s| end.bytes != s) {
+            return failed(status::HTTP_DATA_ERROR);
         }
-        if let Some(len) = length
-            && end.bytes != len
-        {
-            return status::HTTP_DATA_ERROR;
+        Ok(())
+    }
+
+    /// Fails with [`status::INSUFFICIENT_SPACE`] when `need` bytes do not
+    /// fit where `path` is.
+    fn check_space(&self, job: &Job, path: &str, need: u64) -> Result<(), Ended> {
+        let Ok(p) = self.place(&job.caller.package, job.request.area, path) else {
+            return Ok(());
+        };
+        if std::fs::create_dir_all(&p.root).is_err() {
+            return Err(Ended::Failed(status::FILE_ERROR));
         }
-        end.total = end.bytes.min(i64::MAX as u64) as i64;
-        status::SUCCESS
+        let at = p.root.join(&p.path);
+        let dir = at.parent().unwrap_or(&p.root);
+        match disk::free(nearest_dir(dir, &p.root)) {
+            Some(free) if need > free => Err(Ended::Failed(status::INSUFFICIENT_SPACE)),
+            _ => Ok(()),
+        }
     }
 }
 

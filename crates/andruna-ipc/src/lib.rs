@@ -45,7 +45,7 @@ pub use proto::{
     Notification, NotificationAction, PROTOCOL_VERSION, PackageDetails, PackageInfo, PasswordApp,
     PasswordOwner, PasswordsRequest, PasswordsResponse, PermissionDialog, PermissionSetting,
     PermissionState, PickedDocument, PickerMode, Progress, Request, Response, RunState, RunningApp,
-    SavePasswordDialog, SavedSignIn, SignInOfferDialog, Status, TaskWindowState, UninstallDialog,
-    WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
+    SavePasswordDialog, SavedSignIn, SignInOfferDialog, Status, TakePictureDialog, TaskWindowState,
+    UninstallDialog, WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
 pub use sys::{Sid, process_is_app_container};

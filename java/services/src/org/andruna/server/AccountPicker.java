@@ -31,6 +31,10 @@ final class AccountPicker {
     private static final String GMS_ACTION = "com.google.android.gms.common.account.CHOOSE_ACCOUNT";
     private static final String GMS_TILES = GMS_ACTION + "_USERTILE";
 
+    /** That activity, for an app that names it. */
+    private static final ComponentName GMS_PAGE = new ComponentName(AccountManagerService.MICROG,
+            "org.microg.tools.AccountPickerActivity");
+
     // The extras of ChooseTypeAndAccountActivity, which is not public.
     private static final String ACCOUNTS = "allowableAccounts";
     private static final String TYPES = "allowableAccountTypes";
@@ -47,7 +51,13 @@ final class AccountPicker {
         if (page(intent)) {
             return true;
         }
-        return gms && intent != null && intent.getComponent() == null
+        if (!gms || intent == null) {
+            return false;
+        }
+        if (GMS_PAGE.equals(intent.getComponent())) {
+            return true;
+        }
+        return intent.getComponent() == null
                 && (GMS_ACTION.equals(intent.getAction()) || GMS_TILES.equals(intent.getAction()))
                 && (intent.getPackage() == null
                         || AccountManagerService.MICROG.equals(intent.getPackage()));

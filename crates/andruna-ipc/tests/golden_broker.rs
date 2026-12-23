@@ -8,9 +8,9 @@
 use andruna_ipc::account;
 use andruna_ipc::broker::{
     Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, DownloadArea,
-    DownloadEvent, DownloadRequest, ErrorCode, Fix, Grant, HelloState, LocationAnswer,
-    LocationMode, Message, Notice, PickAction, Reply, Secret, decode_single, doc_flags, fix_source,
-    hello, passkey,
+    DownloadEvent, DownloadPart, DownloadRequest, ErrorCode, Fix, Grant, HelloState,
+    LocationAnswer, LocationMode, Message, Notice, PickAction, Reply, Secret, decode_single,
+    doc_flags, fix_source, hello, passkey,
 };
 use andruna_ipc::contacts;
 use andruna_ipc::passwords;
@@ -265,6 +265,11 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             }),
         ),
         (
+            "call.take_picture",
+            151,
+            Message::Call(Call::TakePicture { caller: c.clone() }),
+        ),
+        (
             "reply.share_result",
             103,
             Message::Reply(Reply::ShareResult {
@@ -338,6 +343,13 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                     title: "\u{5d0}\u{5e4}\u{5dc}\u{5d9}\u{5e7}\u{5e6}\u{5d9}\u{5d4}".into(),
                     visibility: 1,
                     mime_type: "application/vnd.android.package-archive".into(),
+                    part: DownloadPart {
+                        path: "Download/app-1.apk".into(),
+                        bytes: 0x1_0000_0002,
+                        total: 0x2_0000_0003,
+                        etag: "\"v1\"".into(),
+                        failed: 3,
+                    },
                 },
             }),
         ),
@@ -347,6 +359,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Call(Call::DownloadCancel {
                 caller: c.clone(),
                 id: 12,
+                pause: 196,
             }),
         ),
         (
@@ -379,6 +392,10 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 total: -1,
                 path: String::new(),
                 mime_type: "text/html".into(),
+                url: "https://example.org/moved.apk".into(),
+                etag: "\"v2\"".into(),
+                failed: 5,
+                retry_after: 120,
             })),
         ),
         (

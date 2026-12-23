@@ -150,7 +150,7 @@ impl UserImages {
     }
 
     /// The file picker for an image, then the image (or cancel).
-    fn choose_image(&self) -> Choice {
+    pub(crate) fn choose_image(&self) -> Choice {
         let picker = FilePickerDialog {
             mode: PickerMode::Open,
             mime_types: vec!["image/*".into()],

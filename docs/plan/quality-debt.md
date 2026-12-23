@@ -745,12 +745,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the system server starts, so turning the setting on gives a PC without
   a camera `android.hardware.camera` only after Andruna restarts (the
   camera list follows the setting at each app start). Proper: the system
-  server re-reads the features when the setting changes. Apps that start
-  `ACTION_IMAGE_CAPTURE` still get no camera app (none is installed).
-  Proper: a capture activity that offers the same choice.
+  server re-reads the features when the setting changes.
   (`crates/andruna-media/src/camera_remote.rs`,
   `crates/andruna-sysd/src/camera_source.rs`,
   `crates/andruna-sysd/src/features.rs`)
+- **The camera window takes pictures only** - `ACTION_VIDEO_CAPTURE`
+  resolves to nothing, and a picture for a `file://` address (apps for
+  Android 6 and older) is refused before the window opens. The hint for the
+  front camera that some apps add is not read. Proper: record in the same
+  window, and write the file with the app's own access.
+  (`java/services/src/org/andruna/server/PictureCapture.java`,
+  `ui/src/Andruna.Manager/Notifications/TakePictureWindow.cs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
   classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing
@@ -988,17 +993,48 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (offset, scale) and cuts it by the opaque part of what is above, or
   hosts the WebView2 visual in the composition tree once a cross-process
   visual is available. (p6-webview2, p6-webview-ime-zorder, ADR 0116)
-- **WebView API gaps** - not backed by WebView2 yet: `postUrl` bodies
-  (loaded with GET), web message ports, saved state, find in page,
+- **WebView API gaps** - not backed by WebView2 yet: saved state, find in page,
   printing, `capturePicture`, `goBackOrForward` beyond single steps (sent
   as repeated back or forward), DOM storage and database switches, text
-  zoom, `clearCache` and `clearHistory` (no-ops), `onPermissionRequest`
-  (requests are denied), objects returned from JavaScript interface
+  zoom, `clearCache` and `clearHistory` (no-ops), objects returned from JavaScript interface
   methods (null), `file://` links written in pages (blocked: app files
   load from an https origin), a translucent `setBackgroundColor` (shown
   opaque: WebView2 takes only opaque or fully transparent base colors). Proper: implement each on the matching
-  WebView2 API (PostWebMessage, CallDevToolsProtocolMethod for find and
-  state, ClearBrowsingData). (p6-webview2, ADR 0117)
+  WebView2 API (CallDevToolsProtocolMethod for find and state,
+  ClearBrowsingData). (p6-webview2, ADR 0117)
+- **WebView message ports and POST** - ports carry strings only: a page's
+  message that is not a string (an ArrayBuffer, an object) is dropped with
+  a log line, as the framework's `WebMessage` holds text. The page's ends
+  live in a script of the host's in the page (`ports.js`): the page can
+  see the binding's name, and one that replaces `MessageChannel` or
+  `window.dispatchEvent` for itself breaks its own ports. androidx.webkit's
+  `WebMessageListener` and array buffer messages are not offered. A 307 or
+  308 redirect of a POST in a WebView whose client overrides
+  `shouldOverrideUrlLoading` is offered to the app and then goes on as a
+  GET (WebView2 does not tell the method of a redirected navigation);
+  without such a client it keeps its body. A target origin with a host
+  outside ASCII matches no page (the page's origin has its punycode form,
+  and Windows' own conversion maps some names to others). A message sent
+  while the app decides on the credentials of the next page is dropped:
+  WebView2 has already taken the page before it away, which Android still
+  shows. Proper: a WebView2 API for
+  message ports and for a navigation's method, should it offer them.
+  (crates/andruna-webview/src/ui/messages.rs, ADR 0117)
+- **A page's camera and microphone do not pass sysd** - after the app's
+  grant and its `CAMERA` / `RECORD_AUDIO` check in the provider, WebView2
+  captures itself, in the app's container, not through sysd's broker
+  (ADR 0134, 0151). So sysd shows no "is using the microphone" (ADR 0176),
+  the question and the chosen image in place of a camera (ADR 0175) do not
+  apply, the PC's own camera is used, and Windows' microphone switch is
+  left to the browser (sysd's check is not made). The permission check is
+  in the app's process, as strong as ADR 0114's bypass allows. An app
+  targeting an API level below 23 is refused, since sysd's question at the
+  first use would be skipped. Protected media and MIDI requests are denied
+  without `onPermissionRequest`. Tests use the browser's fake devices; a
+  real camera and microphone were not tried. Proper: sysd told of the
+  capture's start and end and asked before the grant, then frames from the
+  broker. (crates/andruna-webview/src/ui/permission.rs, java/webkit
+  MediaPermission, ADR 0117)
 - **WebView back/forward list and darkening** -
   `copyBackForwardList` is the list DevTools gives after each history
   change; until that answer arrives (it is asynchronous) the list is
@@ -1072,13 +1108,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the DevTools protocol (`Input.dispatchKeyEvent`; IME text through the
   WebView's `InputConnection`, but the IME sees no surrounding text: the
   page's field content is not reported back to it);
-  `onCreateWindow` is always told `isDialog` false; page permission
-  requests (camera, microphone) are denied without calling
-  `onPermissionRequest`; Alt+Left inside WebView2's own
+  `onCreateWindow` is always told `isDialog` false; Alt+Left inside WebView2's own
   window is turned into the back key but no test drives it (it needs real
   keyboard input in the foreground). Proper: stream chosen files from a
-  file handle, an IME connection for the WebView view, the permission
-  callbacks once WebView device access exists. (p6-webview-followups,
+  file handle, an IME connection for the WebView view. (p6-webview-followups,
   ADR 0117)
 - **WebView page geolocation by a page script** - `navigator.geolocation`
   is replaced at document creation by the provider's script
@@ -1539,12 +1572,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).
-- **A click on a notification from before a restart** - the active
-  notifications live in memory: a click on a Windows notification from
-  before the system server restarted opens the app, without the content
-  intent. A press on one of its buttons does the same, and a typed reply is
-  lost (ADR 0207). Proper: keep what a click needs with the notification, as
-  far as its PendingIntent can be made again. (ADR 0187 stage 3)
 - **Pipes between apps** - a pipe or socket pair lives inside one process,
   and Binder refuses to pass one (ADR 0025), so a provider that answers
   with a pipe (`ContentProvider.openPipeHelper`,
@@ -1640,12 +1667,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `OnFileOk`) and says how many the app takes. (Pickers.java,
   ui/src/Andruna.Manager.Core/Dialogs/WindowsFileDialog.cs)
 - **DownloadManager, first stage** (ADR 0220) - sysd downloads with
-  WinHTTP, but: no retry or back-off (a 500 or 503 is final, a lost
-  connection fails the download with `ERROR_HTTP_DATA_ERROR` instead of
-  waiting and retrying); a download that did not end when the system
-  server stopped starts again from byte 0 (no `Range` resume, no
-  ETag check); a running download is not paused when the PC's network
-  becomes metered or roaming (only pending ones wait); no network
+  WinHTTP and retries and resumes as Android (amendment of 2026-12-23),
+  but: the network is the PC's default one as Windows reports it, not
+  bound per download or app, and a size limit for metered networks
+  (Android's `download_manager_max_bytes_over_mobile`) does not exist;
+  a completion broadcast can come twice when the system server is killed
+  in the moment between sending it and writing that it was sent, or when
+  the disk refused the state before; a system server killed between the
+  making of a file and the writing of its row leaves a partial file (the
+  download takes a numbered name); a name Windows does not take (`a:b`)
+  fails the download, where Android replaces the characters; the id
+  of a removed download can be given again after a restart when it was
+  the highest one; no network
   security config check (cleartext is allowed for every app); the
   extension of a name taken from the URL or `Content-Disposition` is not
   reconciled with the media type; the destinations an app may not name
@@ -1655,10 +1688,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   scanning (`allowScanningByMediaScanner`), `setRequiresCharging` /
   `setRequiresDeviceIdle` (ignored: a PC is always on power for this),
   and `COLUMN_LOCAL_FILENAME` for apps that target below Android 7 (null)
-  are not done. Proper: Android's DownloadThread semantics: retry with
-  back-off and `Retry-After`, resume with `If-Match` and `Range`, pause on
-  network changes, the app's network security config. (java/services
-  DownloadsProvider.java, crates/andruna-sysd/src/downloads, fix/download-manager)
+  are not done. Proper: the app's network security config, ids that are
+  never given twice (Android's `AUTOINCREMENT`), and the items above.
+  (java/services DownloadsProvider.java, crates/andruna-sysd/src/downloads, fix/download-manager)
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (no media.metrics service runs); no printing through Windows;
@@ -2034,4 +2066,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   for an app but cannot see or take back the choice, short of signing out
   or uninstalling the app; Android has it in the account's settings.
   Proper: a list on the manager's Google page, with a switch per app.
+  Also: when the account file cannot be written at an uninstall, that is
+  only logged, and a later app of the same name would see the account.
+  Proper: keep the app's signer with the choice.
   (crates/andruna-sysd/src/gms/, ui/)

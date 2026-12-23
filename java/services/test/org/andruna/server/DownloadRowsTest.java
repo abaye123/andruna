@@ -89,6 +89,10 @@ public final class DownloadRowsTest {
         c.status = DownloadRows.STATUS_RUNNING;
         c.lastModified = 100;
         c.visibleInDownloadsUi = false;
+        c.etag = "\"v 1\"";
+        c.failed = 3;
+        c.retryAfter = 120;
+        c.announce = true;
         x.put(c);
         written();
 
@@ -103,6 +107,22 @@ public final class DownloadRowsTest {
         check(y.get(b.id).data() == null && !y.get(b.id).allowMetered, "b");
         DownloadRows.Row c2 = y.get(c.id);
         c2.path = "c.bin";
+        check(c2.etag.equals("\"v 1\"") && c2.failed == 3 && c2.retryAfter == 120
+                && c2.announce, "what a retry needs");
+        check(a2.etag == null && a2.failed == 0 && !a2.announce, "nothing to retry");
+        // A line written before downloads were resumed.
+        String line = DownloadRows.lines(List.of(c2)).get(0);
+        String[] w = line.split(" ", -1);
+        DownloadRows.Row before = DownloadRows.parse(
+                String.join(" ", java.util.Arrays.copyOf(w, 25)));
+        check(before.uri.equals(c2.uri) && before.lastModified == 100 && before.etag == null
+                && before.failed == 0 && !before.announce, "an old line");
+        try {
+            DownloadRows.parse(String.join(" ", java.util.Arrays.copyOf(w, 27)));
+            check(false, "a cut line is read");
+        } catch (IllegalArgumentException e) {
+            // Refused.
+        }
         check(c2.data().equals(DownloadRows.CACHE_DIR + "c.bin"), "cache data " + c2.data());
         check(y.create(1, "p").id == 4, "ids go on");
         check(a2.value("local_filename").equals(a2.value("_data"))
@@ -136,7 +156,9 @@ public final class DownloadRowsTest {
         written();
         check(new DownloadRows(file).all().size() == 1, "kept");
         check(DownloadRows.completed(404) && DownloadRows.completed(200)
-                && !DownloadRows.completed(198) && DownloadRows.unfinished(190), "statuses");
+                && !DownloadRows.completed(198) && DownloadRows.unfinished(190)
+                && DownloadRows.unfinished(194) && DownloadRows.waiting(196)
+                && !DownloadRows.waiting(192) && !DownloadRows.unfinished(489), "statuses");
         System.out.println("DownloadRowsTest: ok");
     }
 }

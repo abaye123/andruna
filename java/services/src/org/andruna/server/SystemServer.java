@@ -264,7 +264,8 @@ public final class SystemServer {
         DownloadsProvider downloads = new DownloadsProvider(control, content, uriGrants,
                 packages, new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "downloads.txt"));
-        downloads.setBroadcaster(am::sendSystemBroadcast);
+        // A broadcast needs the registered services.
+        whenRegistered.add(() -> downloads.setBroadcaster(am::sendSystemBroadcast));
         downloads.setOpener(atm::startForUser);
         am.addProvider(downloads);
         control.addPackageListener(downloads::forgetPackage);
@@ -349,6 +350,11 @@ public final class SystemServer {
         // Windows' share sheet (ADR 0229): what an app shares is read with
         // its access.
         atm.setWindowsShare(new WindowsShare(uriGrants,
+                authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
+                        Packages.USER, true)));
+        // The camera window for apps that ask the camera app for a picture
+        // (ADR 0240), which goes to an address of the app's.
+        atm.setPictureCapture(new PictureCapture(packages, uriGrants,
                 authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
                         Packages.USER, true)));
         control.addRemovalListener(installs::forgetPackage);

@@ -76,7 +76,7 @@ impl Authenticator {
 }
 
 /// What sysd knows of an installed package.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Identity {
     /// The Android uid sysd gave it.
     pub uid: Option<u32>,
@@ -256,19 +256,33 @@ impl GoogleServices {
             info!("account_not_offered", package = package, reason = "tier");
             return Ok(None);
         }
-        let mut offered = self.store.accounts();
-        offered.retain(|a| a.account_type == GOOGLE_ACCOUNT_TYPE && fits(a));
-        let chosen = if !offered.is_empty() {
-            let names: Vec<String> = offered.iter().map(|a| a.name.clone()).collect();
-            chooser(package, &names).and_then(|i| offered.into_iter().nth(i))
-        } else if self.has_account() {
-            // One account at a time, and the app wants another one.
-            chooser(package, &[]);
-            None
-        } else if self.can_sign_in() && self.sign_in_and_wait() == SignInOutcome::SignedIn {
-            self.google_account().filter(fits)
-        } else {
-            None
+        let asker = (self.hooks.identity)(package);
+        let mut waited = false;
+        let chosen = loop {
+            let mut offered = self.store.accounts();
+            offered.retain(|a| a.account_type == GOOGLE_ACCOUNT_TYPE && fits(a));
+            if !offered.is_empty() {
+                let names: Vec<String> = offered.iter().map(|a| a.name.clone()).collect();
+                break chooser(package, &names).and_then(|i| offered.into_iter().nth(i));
+            }
+            if self.has_account() {
+                // One account at a time, and the app wants another one.
+                chooser(package, &[]);
+                break None;
+            }
+            if waited || !self.can_sign_in() {
+                break None;
+            }
+            let (outcome, own) = self.sign_in_until_ended();
+            if outcome != SignInOutcome::SignedIn {
+                break None;
+            }
+            if own {
+                break self.google_account().filter(&fits);
+            }
+            // The user signed in for something else: they are asked
+            // whether this app gets the account.
+            waited = true;
         };
         info!(
             "account_choice",
@@ -278,18 +292,20 @@ impl GoogleServices {
         let Some(account) = chosen else {
             return Ok(None);
         };
-        // The user may have signed out meanwhile.
+        // The user may have signed out meanwhile, or uninstalled the app: the
+        // package is gone before what is kept for it is forgotten, so one
+        // still there is forgotten later.
         let kept = self
             .store
             .with(|a| match a.get_mut(&account) {
-                Some(e) => {
+                Some(e) if asker.is_some() && (self.hooks.identity)(package) == asker => {
                     let new = !e.visible_to(package);
                     if new {
                         e.show_to(package);
                     }
                     (true, new)
                 }
-                None => (false, false),
+                _ => (false, false),
             })
             .map_err(io_error)?;
         Ok(kept.then_some(account))
@@ -417,23 +433,25 @@ impl GoogleServices {
     /// Opens Google's sign-in page. Answers at once: running, or why it
     /// cannot (signed in already, no microG, no sign-in page).
     pub fn begin_sign_in(&self) -> GoogleAccountState {
+        self.open_sign_in().0
+    }
+
+    /// [`Self::begin_sign_in`], and whether this call opened the page.
+    fn open_sign_in(&self) -> (GoogleAccountState, bool) {
         if self.google_account().is_some() {
             self.update(|s| {
                 s.outcome = SignInOutcome::Failed;
                 s.message = "a Google account is signed in; sign out first".into();
             });
-            return self.state();
+            return (self.state(), false);
         }
-        {
-            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if s.sign_in == SignInState::Running {
-                drop(s);
-                return self.state();
-            }
+        let running = |s: &SignInState| *s == SignInState::Running;
+        if running(&self.state.lock().unwrap_or_else(|e| e.into_inner()).sign_in) {
+            return (self.state(), false);
         }
         if (self.hooks.identity)(&self.authenticator.package).is_none() {
             self.end_sign_in(SignInOutcome::Unavailable, "microG is not installed".into());
-            return self.state();
+            return (self.state(), false);
         }
         let driver = self
             .driver
@@ -445,20 +463,28 @@ impl GoogleServices {
                 SignInOutcome::Unavailable,
                 "this sysd cannot show the sign-in page".into(),
             );
-            return self.state();
+            return (self.state(), false);
         };
         // microG is enabled for the sign-in (the listener hears it) before
         // its sign-in screen starts.
+        let mut own = false;
         self.update(|s| {
-            s.sign_in = SignInState::Running;
-            s.message.clear();
+            // Two callers at once: one of them opens the page.
+            own = !running(&s.sign_in);
+            if own {
+                s.sign_in = SignInState::Running;
+                s.message.clear();
+            }
         });
+        if !own {
+            return (self.state(), false);
+        }
         info!("google_sign_in_started");
         if let Err(e) = driver.start() {
             warn!("google_sign_in_failed", reason = e);
             self.end_sign_in(SignInOutcome::Failed, e);
         }
-        self.state()
+        (self.state(), true)
     }
 
     /// Whether [`Self::begin_sign_in`] has a page to open.
@@ -478,11 +504,16 @@ impl GoogleServices {
     /// [`Self::begin_sign_in`], or the sign-in that runs already, until it
     /// ended (for an app that opened Android's "add an account" page).
     pub fn sign_in_and_wait(&self) -> SignInOutcome {
-        let mut s = self.begin_sign_in();
+        self.sign_in_until_ended().0
+    }
+
+    /// [`Self::sign_in_and_wait`], and whether this call opened the page.
+    fn sign_in_until_ended(&self) -> (SignInOutcome, bool) {
+        let (mut s, own) = self.open_sign_in();
         while s.sign_in == SignInState::Running {
             s = self.wait(s.seq, Duration::from_secs(60));
         }
-        s.outcome
+        (s.outcome, own)
     }
 
     /// Closes a running sign-in: it ends as cancelled.
@@ -640,10 +671,14 @@ impl GoogleServices {
             account::Request::List => {
                 // Without granted visibility an app sees no account
                 // (Android 8 and later): the user chose it for the app.
+                // Without Google services the device has none.
+                let off = role == Role::App && self.tier() != tiers::MICROG;
                 let v = self.store.read(|a| {
                     a.iter()
                         .filter(|(k, e)| {
-                            google(k) && (role != Role::App || e.visible_to(&caller.package))
+                            google(k)
+                                && !off
+                                && (role != Role::App || e.visible_to(&caller.package))
                         })
                         .map(|(k, _)| k.clone())
                         .collect()

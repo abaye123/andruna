@@ -462,6 +462,8 @@ public class MainActivity extends Activity {
             report("uri_market resolve=" + resolved(market) + " start=" + start(market));
             Intent sendto = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:a@example.org"))
                     .putExtra(Intent.EXTRA_SUBJECT, "Hi there");
+            Intent picture = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            report("image_capture resolve=" + resolved(picture) + " start=" + start(picture));
             report("uri_mailto resolve=" + resolved(sendto) + " start=" + start(sendto));
             // Windows Settings' page for the same settings (ADR 0186).
             Intent settings = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);

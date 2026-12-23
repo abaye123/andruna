@@ -8,12 +8,14 @@ use std::ffi::c_void;
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
     WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_CONTENT_DISPOSITION,
-    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_LOCATION, WINHTTP_QUERY_CONTENT_TYPE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
-    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_CONNECTION, WINHTTP_QUERY_CONTENT_DISPOSITION,
+    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_LOCATION, WINHTTP_QUERY_CONTENT_RANGE,
+    WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_QUERY_TRANSFER_ENCODING, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
+    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetTimeouts,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -57,8 +59,9 @@ pub struct Response {
 }
 
 /// Sends `GET url` with `headers` (`Name: value` each) and waits for the
-/// response's headers.
-pub fn get(url: &Url, headers: &[String]) -> Result<Response, String> {
+/// response's headers. `resume` asks for the rest of a file from a byte
+/// on, if it still has this `ETag`.
+pub fn get(url: &Url, headers: &[String], resume: Option<(u64, &str)>) -> Result<Response, String> {
     // SAFETY: a new session with the user's proxy settings; closed by its
     // Handle.
     let session = open(
@@ -128,6 +131,15 @@ pub fn get(url: &Url, headers: &[String]) -> Result<Response, String> {
         "Connection: close",
         WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
     )?;
+    if let Some((from, etag)) = resume {
+        for h in [format!("If-Match: {etag}"), format!("Range: bytes={from}-")] {
+            add_header(
+                &request,
+                &h,
+                WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+            )?;
+        }
+    }
     // SAFETY: a live request without a body.
     unsafe { WinHttpSendRequest(request.0, None, None, 0, 0, 0) }
         .map_err(|e| format!("send: {e}"))?;
@@ -196,6 +208,26 @@ impl Response {
             .ok()
     }
 
+    pub fn etag(&self) -> Option<String> {
+        self.header(WINHTTP_QUERY_ETAG)
+    }
+
+    pub fn content_range(&self) -> Option<String> {
+        self.header(WINHTTP_QUERY_CONTENT_RANGE)
+    }
+
+    pub fn retry_after(&self) -> Option<String> {
+        self.header(WINHTTP_QUERY_RETRY_AFTER)
+    }
+
+    pub fn transfer_encoding(&self) -> Option<String> {
+        self.header(WINHTTP_QUERY_TRANSFER_ENCODING)
+    }
+
+    pub fn connection(&self) -> Option<String> {
+        self.header(WINHTTP_QUERY_CONNECTION)
+    }
+
     pub fn content_type(&self) -> Option<String> {
         self.header(WINHTTP_QUERY_CONTENT_TYPE)
     }
@@ -210,13 +242,22 @@ impl Response {
 
     /// Reads the next part of the body into `buf`: 0 at its end.
     pub fn read(&self, buf: &mut [u8]) -> Result<usize, String> {
+        // Only what is there: a read that waits for a full buffer loses
+        // what came when the connection ends within a chunked body.
+        let mut there = 0u32;
+        // SAFETY: a live request with a response; `there` is a DWORD.
+        unsafe { WinHttpQueryDataAvailable(self.request.0, &mut there) }
+            .map_err(|e| format!("read: {e}"))?;
+        if there == 0 {
+            return Ok(0);
+        }
         let mut read = 0u32;
         // SAFETY: a live request; `buf` holds `buf.len()` bytes.
         unsafe {
             WinHttpReadData(
                 self.request.0,
                 buf.as_mut_ptr() as *mut c_void,
-                buf.len().min(u32::MAX as usize) as u32,
+                buf.len().min(there as usize) as u32,
                 &mut read,
             )
         }

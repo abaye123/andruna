@@ -570,11 +570,9 @@ impl Context {
             if let andruna_ipc::DialogBody::Chooser(d) = &mut body {
                 crate::chooser::describe(
                     d,
-                    &crate::l10n::text(
-                        crate::l10n::Lang::pick(&[locale.to_string()]),
-                        "share_with_windows",
-                        &[],
-                    ),
+                    |name| {
+                        crate::l10n::text(crate::l10n::Lang::pick(&[locale.to_string()]), name, &[])
+                    },
                     |package| pkg::label_and_icon(&self.store, package, locale),
                     |package, activity| pkg::activity_label(&self.store, package, activity, locale),
                 );
@@ -827,6 +825,7 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::Uninstall(_) => "uninstall",
         andruna_ipc::DialogBody::InstallFailed(_) => "install_failed",
         andruna_ipc::DialogBody::Accounts(_) => "accounts",
+        andruna_ipc::DialogBody::TakePicture(_) => "take_picture",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

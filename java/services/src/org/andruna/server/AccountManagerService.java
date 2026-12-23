@@ -139,7 +139,7 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
         AccountWire.Response r;
         try {
             r = ask(AccountWire.list());
-        } catch (IllegalStateException e) {
+        } catch (RuntimeException e) {
             BrokerCodec.Caller caller = Broker.caller(mControl, null);
             if (caller.packageName.equals(MICROG)
                     || caller.uid == android.os.Process.SYSTEM_UID) {

@@ -13,39 +13,14 @@ import java.util.List;
  * The PendingIntent alarms, kept across system server starts in the system
  * server's data (ADR 0234): Andruna stops when no app needs it, which on a
  * phone is sleep, not a reboot, so the alarms stay. Each record holds the
- * alarm with its time on the wall clock and what its pending intent sends,
- * the intents as parcel bytes (opaque here). The file is a
+ * alarm with its time on the wall clock and what its pending intent sends
+ * ({@link KeptIntent}). The file is a
  * {@link StateFile}. Plain Java, so the host tests run it.
  */
 final class AlarmStore {
     /** The file format's version. */
     static final int VERSION = 1;
     private static final int MAGIC = 0x414c524d; // "ALRM"
-    /** More than an intent can have crossed Binder with. */
-    private static final int MAX_BYTES = 1 << 20;
-
-    /**
-     * A pending intent: its creator (an app may set an alarm with another
-     * app's), type, request code, flags and intents.
-     */
-    static final class Sent {
-        final String packageName;
-        final int uid;
-        final int type;
-        final int requestCode;
-        final int flags;
-        final byte[] intents;
-
-        Sent(String packageName, int uid, int type, int requestCode, int flags, byte[] intents) {
-            this.packageName = packageName;
-            this.uid = uid;
-            this.type = type;
-            this.requestCode = requestCode;
-            this.flags = flags;
-            this.intents = intents;
-        }
-    }
-
     /** One alarm. */
     static final class Record {
         final String packageName;
@@ -57,14 +32,14 @@ final class AlarmStore {
         final long interval;
         /** {@link AlarmQueue.Start}'s ordinal. */
         final int start;
-        final Sent operation;
+        final KeptIntent operation;
         /** setAlarmClock's time, or -1 for another alarm. */
         final long clockMs;
         /** setAlarmClock's intent to show the alarm, or null. */
-        final Sent show;
+        final KeptIntent show;
 
         Record(String packageName, int uid, int type, long wallMs, long interval, int start,
-                Sent operation, long clockMs, Sent show) {
+                KeptIntent operation, long clockMs, KeptIntent show) {
             this.packageName = packageName;
             this.uid = uid;
             this.type = type;
@@ -102,8 +77,8 @@ final class AlarmStore {
             int n = in.readInt();
             for (int i = 0; i < n; i++) {
                 out.add(new Record(in.readUTF(), in.readInt(), in.readInt(), in.readLong(),
-                        in.readLong(), in.readInt(), sent(in), in.readLong(),
-                        in.readBoolean() ? sent(in) : null));
+                        in.readLong(), in.readInt(), KeptIntent.read(in), in.readLong(),
+                        in.readBoolean() ? KeptIntent.read(in) : null));
             }
         } catch (IOException e) {
             // A cut file: none of it is trusted.
@@ -123,36 +98,6 @@ final class AlarmStore {
         mFile.write(() -> bytes(alarms.get()));
     }
 
-    private static Sent sent(DataInputStream in) throws IOException {
-        String packageName = in.readUTF();
-        int uid = in.readInt();
-        int type = in.readInt();
-        int code = in.readInt();
-        int flags = in.readInt();
-        int len = in.readInt();
-        if (len < 0 || len > MAX_BYTES) {
-            throw new IOException("an intent of " + len + " bytes");
-        }
-        byte[] b = new byte[len];
-        in.readFully(b);
-        return new Sent(packageName, uid, type, code, flags, b);
-    }
-
-    private static void write(DataOutputStream out, Sent s) throws IOException {
-        out.writeUTF(s.packageName);
-        out.writeInt(s.uid);
-        out.writeInt(s.type);
-        out.writeInt(s.requestCode);
-        out.writeInt(s.flags);
-        out.writeInt(s.intents.length);
-        out.write(s.intents);
-    }
-
-    /** Whether {@code s} can be kept: a larger one would cost all the others. */
-    static boolean fits(Sent s) {
-        return s.intents.length <= MAX_BYTES;
-    }
-
     private static byte[] bytes(List<Record> records) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
@@ -166,11 +111,11 @@ final class AlarmStore {
                 out.writeLong(r.wallMs);
                 out.writeLong(r.interval);
                 out.writeInt(r.start);
-                write(out, r.operation);
+                r.operation.write(out);
                 out.writeLong(r.clockMs);
                 out.writeBoolean(r.show != null);
                 if (r.show != null) {
-                    write(out, r.show);
+                    r.show.write(out);
                 }
             }
         }

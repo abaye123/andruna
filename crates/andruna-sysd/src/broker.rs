@@ -103,6 +103,10 @@ pub struct Broker {
     speech: Option<Arc<crate::speech::SpeechService>>,
     /// What apps share with Windows (ADR 0229).
     share: Option<Arc<crate::share::Share>>,
+    /// Pictures taken for apps (ADR 0240).
+    pictures: Option<Arc<crate::pictures::Pictures>>,
+    /// The channel served now: the last one opened.
+    current: Mutex<Option<Arc<SeqPacket>>>,
 }
 
 pub use crate::documents::shared::SharedStorage;
@@ -218,6 +222,8 @@ impl Broker {
             contacts_changes: None,
             speech: None,
             share: None,
+            pictures: None,
+            current: Mutex::new(None),
         }
     }
 
@@ -293,6 +299,12 @@ impl Broker {
     /// Serves the URI handoff to Windows' handlers too (ADR 0160).
     pub fn with_uri_handoff(mut self, uri: Arc<crate::uri::UriHandoff>) -> Self {
         self.uri = Some(uri);
+        self
+    }
+
+    /// Serves the camera window too (ADR 0240).
+    pub fn with_pictures(mut self, p: Arc<crate::pictures::Pictures>) -> Self {
+        self.pictures = Some(p);
         self
     }
 
@@ -381,7 +393,8 @@ impl Broker {
             | Call::DownloadDelete { caller, .. } => caller,
             Call::ShareWrite { caller, .. }
             | Call::Share { caller, .. }
-            | Call::ShareAbandon { caller, .. } => caller,
+            | Call::ShareAbandon { caller, .. }
+            | Call::TakePicture { caller } => caller,
         }
     }
 
@@ -685,8 +698,8 @@ impl Broker {
                 Some(d) => d.start(&caller, request),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
             },
-            Call::DownloadCancel { caller, id } => match &self.downloads {
-                Some(d) => d.cancel(&caller, id),
+            Call::DownloadCancel { caller, id, pause } => match &self.downloads {
+                Some(d) => d.cancel(&caller, id, pause),
                 None => Reply::error(ErrorCode::Unsupported, "no downloads in this sysd"),
             },
             Call::DownloadOpen {
@@ -740,6 +753,14 @@ impl Broker {
                 Some(s) => s.abandon(&caller, share),
                 None => Reply::error(ErrorCode::Unsupported, "no share in this sysd"),
             },
+            Call::TakePicture { caller } => match &self.pictures {
+                Some(p) => match p.take(&caller.package) {
+                    Ok(Some(picture)) => handle(Ok(picture)),
+                    Ok(None) => Reply::Done,
+                    Err(e) => Reply::error(e.code(), e.to_string()),
+                },
+                None => Reply::error(ErrorCode::Unsupported, "no camera window in this sysd"),
+            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),
@@ -747,13 +768,43 @@ impl Broker {
         }
     }
 
-    /// Serves `channel` until the peer closes it. Returns the thread.
+    /// Ends what the system server behind the last channel left open.
+    fn end_channel(&self) {
+        fn take<T>(m: &Mutex<Option<T>>) -> Option<T> {
+            m.lock().unwrap_or_else(|e| e.into_inner()).take()
+        }
+        if let Some(s) = take(&self.bluetooth) {
+            s.reset();
+        }
+        if let Some(s) = take(&self.sensors) {
+            s.reset();
+        }
+        if let Some(s) = take(&self.nsd) {
+            s.reset();
+        }
+        if let Some(s) = take(&self.nfc) {
+            s.reset();
+        }
+        // The next system server starts again what did not end.
+        if let Some(d) = &self.downloads {
+            d.set_sink(None);
+            d.reset();
+        }
+    }
+
+    /// Serves `channel` until the peer closes it. Returns the thread. What
+    /// an earlier channel left open ends first: its thread may see only
+    /// later that its system server is gone.
     pub fn serve(
         self: &Arc<Self>,
         channel: SeqPacket,
         peer: Peer,
     ) -> io::Result<thread::JoinHandle<()>> {
         let channel = Arc::new(channel);
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if current.replace(channel.clone()).is_some() {
+            self.end_channel();
+        }
         let sender = Arc::new(Sender {
             channel: channel.clone(),
             lock: Mutex::new(()),
@@ -866,29 +917,13 @@ impl Broker {
                     }
                 }
             }
-            if let Some(bt) = me
-                .bluetooth
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
-                bt.reset();
+            let mut current = me.current.lock().unwrap_or_else(|e| e.into_inner());
+            // A later channel that is open already ended this one.
+            if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &channel)) {
+                *current = None;
+                me.end_channel();
             }
-            if let Some(s) = me.sensors.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                s.reset();
-            }
-            if let Some(s) = me.nsd.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                s.reset();
-            }
-            if let Some(s) = me.nfc.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                s.reset();
-            }
-            // The system server that asked is gone; the next one starts
-            // again what did not end.
-            if let Some(d) = &me.downloads {
-                d.set_sink(None);
-                d.reset();
-            }
+            drop(current);
             info!("broker_closed");
         })
     }

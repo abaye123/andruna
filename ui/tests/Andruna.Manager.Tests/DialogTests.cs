@@ -38,12 +38,15 @@ public class DialogGoldenTests
         { "request.request_dialog_camera_source", SysdRequest.RequestDialog("com.example.bank", new DialogBody.CameraSource("Integrated Camera"), 60_000) },
         { "request.request_dialog_chooser", SysdRequest.RequestDialog("com.example.bank", Share, 60_000) },
         { "request.request_dialog_accounts", SysdRequest.RequestDialog("com.example.mail", Accounts, 60_000) },
+        { "request.request_dialog_take_picture", SysdRequest.RequestDialog("com.example.chat", TakePicture, 60_000) },
         { "request.get_location_settings", SysdRequest.GetLocationSettings("com.example.maps") },
         { "request.set_manual_location_app", SysdRequest.SetManualLocation("com.example.maps", Haifa) },
         { "request.set_manual_location_all_clear", SysdRequest.SetManualLocation(string.Empty, null) },
     };
 
     private static readonly DialogBody Accounts = new DialogBody.Accounts(["user@example.org", "second@example.org"]);
+
+    private static readonly DialogBody TakePicture = new DialogBody.TakePicture(@"C:\Users\user\AppData\Local\Andruna\system\captures\1a2b", true);
 
     private static readonly DialogBody Share = new DialogBody.Chooser(
         "שתף",
@@ -88,6 +91,7 @@ public class DialogGoldenTests
         { "response.pick_result_cancelled", new SysdResponse.PickResult(new PickOutcome(0, [])) },
         { "response.dialogs_camera_source", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(11, "com.example.bank", "Bank", string.Empty, new DialogBody.CameraSource("Integrated Camera")))) },
         { "response.dialogs_accounts", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(15, "com.example.mail", "Mail", string.Empty, Accounts))) },
+        { "response.dialogs_take_picture", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(16, "com.example.chat", "Chat", string.Empty, TakePicture))) },
         { "response.dialogs_chooser", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(12, "com.example.bank", "Bank", string.Empty, Share))) },
         {
             "response.dialogs_install", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
@@ -240,6 +244,8 @@ internal sealed class RecordingDialogs : IDialogPresenter
     }
 
     public List<(DialogSession Session, InstallRequestPrompt Prompt)> Installs { get; } = [];
+
+    public void ShowTakePicture(DialogSession session, TakePicturePrompt prompt) => session.FinishPicked([Path.Combine(prompt.Folder, TakePicturePrompt.FileName)]);
 
     public void ShowInstallRequest(DialogSession session, InstallRequestPrompt prompt)
     {
@@ -582,6 +588,37 @@ public class PermissionPromptTests
         Assert.Equal(["a@example.org", "b@example.org"], p.Entries.Select(e => e.Text));
         Assert.Equal([(ushort?)1, (ushort?)2], p.Entries.Select(e => p.Answer(e, false)));
         Assert.DoesNotContain("example", new DialogBody.Accounts(["a@example.org"]).ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TakePicture_NamesTheApp()
+    {
+        var p = TakePicturePrompt.For(
+            new SysdDialog(4, "com.example.chat", "Chat", string.Empty, new DialogBody.TakePicture(@"C:\captures\1", false)), Strings);
+        Assert.Contains("Chat", p.Heading, StringComparison.Ordinal);
+        Assert.False(p.OfferImage);
+        Assert.Equal(@"C:\captures\1", p.Folder);
+    }
+
+    [Fact]
+    public void TakePicture_WithTheMostPixels()
+    {
+        CameraFormat[] formats = [new(640, 480, 30), new(1920, 1080, 5), new(1280, 720, 15), new(1280, 720, 30)];
+        Assert.Equal(3, TakePicturePrompt.Best(formats, live: true));
+        Assert.Equal(1, TakePicturePrompt.Best(formats, live: false));
+        Assert.Equal(0, TakePicturePrompt.Best([new(1920, 1080, 5)], live: true));
+        Assert.Equal(-1, TakePicturePrompt.Best([], live: true));
+    }
+
+    [Fact]
+    public void Chooser_OffersTheCameraBesideFiles()
+    {
+        var p = Chooser(string.Empty, false,
+            new ChooserTarget(string.Empty, "com.android.camera.CameraActivity", "Camera", string.Empty, string.Empty),
+            new ChooserTarget(string.Empty, "com.android.documentsui.picker.PickActivity", "Files", string.Empty, string.Empty));
+        Assert.Equal(["Camera", "Files"], p.Entries.Select(e => e.Text));
+        Assert.All(p.Entries, e => Assert.Empty(e.Detail));
+        Assert.Equal(2, p.Entries.Select(e => e.Glyph).Distinct().Count());
     }
 
     [Fact]

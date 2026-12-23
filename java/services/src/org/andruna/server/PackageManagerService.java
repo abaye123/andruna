@@ -347,6 +347,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         if (SpeechPackage.checksData(intent)) {
             return SpeechPackage.resolveCheck((int) flags);
         }
+        if (PictureCapture.takes(intent)) {
+            return PictureCapture.info();
+        }
         intent = Chooser.implicit(intent);
         ComponentName c = intent.getComponent();
         if (c == null && intent.getPackage() != null
@@ -531,6 +534,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
             // What startActivity does with it (ADR 0211).
             return new android.content.pm.ParceledListSlice<>(
                     List.of(InstallRequests.resolveInfo(intent, (int) flags)));
+        }
+        if (PictureCapture.takes(intent)) {
+            return new android.content.pm.ParceledListSlice<>(List.of(PictureCapture.info()));
         }
         boolean defaultOnly = (flags & android.content.pm.PackageManager.MATCH_DEFAULT_ONLY) != 0;
         List<ResolveInfo> out = mPackages.query(intent, resolvedType, (int) flags, false,

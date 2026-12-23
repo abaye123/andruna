@@ -133,6 +133,60 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
                 }
             }
         });
+        Thread t = new Thread(this::restoreIntents, "andruna-notification-intents");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** What the notifications from before send can be sent (or never will be). */
+    private final java.util.concurrent.CountDownLatch mRestored =
+            new java.util.concurrent.CountDownLatch(1);
+
+    /**
+     * Makes the pending intents of the notifications Windows shows from
+     * before again, as the apps get them: of the packages still installed
+     * with the uid they had.
+     */
+    private void restoreIntents() {
+        try {
+            mPackages.awaitKnown();
+            synchronized (this) {
+                for (NotificationState.App app : mApps.values()) {
+                    for (NotificationStore.Shown s : app.earlier.values()) {
+                        restore(s.content);
+                        s.presses.forEach(p -> restore(p.intent));
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "what notifications from before send is not restored", e);
+        } finally {
+            mRestored.countDown();
+        }
+    }
+
+    private void restore(KeptIntent k) {
+        if (k != null && mPackages.uid(k.packageName) == k.uid) {
+            k.sender = mIntentSenders.restore(k);
+        }
+    }
+
+    /** The notification from before with {@code tag} and {@code id}, or null. */
+    private NotificationStore.Shown earlier(String pkg, String tag, int id) {
+        try {
+            mRestored.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        synchronized (this) {
+            return app(pkg).earlier.get(key(tag, id));
+        }
+    }
+
+    private int send(String pkg, KeptIntent k, Intent fillIn) {
+        return k != null && k.sender != null
+                ? send(pkg, mPackages.uid(pkg), (IntentSenders.Sender) k.sender, fillIn)
+                : android.app.ActivityManager.START_CANCELED;
     }
 
     /** The kept state changed: it is written soon. */
@@ -230,8 +284,8 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     /**
      * The user clicked the notification {@code id} with {@code tag}: its
      * content intent is sent for the user, and with
-     * {@code FLAG_AUTO_CANCEL} it goes. One without a content intent, or
-     * posted before this system server started, opens its app.
+     * {@code FLAG_AUTO_CANCEL} it goes. One without a content intent opens
+     * its app.
      */
     /** Clicks on the notifications sysd shows for apps' downloads (ADR 0220). */
     private volatile java.util.function.BiConsumer<String, Integer> mDownloadClicks;
@@ -247,15 +301,26 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
             downloads.accept(pkg, id);
             return;
         }
+        NotificationStore.Shown before = earlier(pkg, tag, id);
         StatusBarNotification sbn;
         synchronized (this) {
             NotificationState.App app = app(pkg);
             sbn = app.active.get(NotificationState.key(tag, id));
-            if (sbn != null && (sbn.getNotification().flags & Notification.FLAG_AUTO_CANCEL) != 0
-                    && app.cancel(tag, id)) {
+            boolean goes = sbn != null
+                    ? (sbn.getNotification().flags & Notification.FLAG_AUTO_CANCEL) != 0
+                    : before != null && before.autoCancel;
+            if (goes && app.cancel(tag, id)) {
                 remove(pkg, tag, id);
                 changed();
             }
+        }
+        if (sbn == null && before != null) {
+            int r = send(pkg, before.content, null);
+            Slog.i(TAG, pkg + ": click on notification " + id + " from before: " + r);
+            if (r < 0) {
+                mOpener.open(pkg);
+            }
+            return;
         }
         PendingIntent pi = sbn != null ? sbn.getNotification().contentIntent : null;
         int r = pi != null ? send(sbn, pi, null) : android.app.ActivityManager.START_CANCELED;
@@ -276,9 +341,14 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
     @Override
     public void pressed(String pkg, int id, String tag, int index, int key, String text,
             boolean locked) {
+        NotificationStore.Shown before = earlier(pkg, tag, id);
         StatusBarNotification sbn;
         synchronized (this) {
             sbn = app(pkg).active.get(NotificationState.key(tag, id));
+        }
+        if (sbn == null && before != null) {
+            pressedBefore(pkg, before, index, key, text, locked);
+            return;
         }
         Notification.Action a = sbn != null
                 ? NotificationActions.find(sbn.getNotification(), index, key) : null;
@@ -300,6 +370,33 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
                 + send(sbn, a.actionIntent, NotificationActions.fillIn(a, text)) + ")");
     }
 
+    /** {@link #pressed} for a notification from before this system server. */
+    private void pressedBefore(String pkg, NotificationStore.Shown n, int index, int key,
+            String text, boolean locked) {
+        String what = pkg + ": action " + index + " of notification " + n.id + " from before";
+        for (NotificationStore.Press p : n.presses) {
+            if (p.index != index || p.key != key) {
+                continue;
+            }
+            if (locked && p.unlocked) {
+                Slog.i(TAG, what + " needs an unlocked session: not sent");
+                return;
+            }
+            if (text == null && p.input != null) {
+                Slog.i(TAG, what + " without its text: not sent");
+                return;
+            }
+            int r = send(pkg, p.intent, NotificationActions.fillIn(p, text));
+            Slog.i(TAG, what + ": " + r);
+            if (r < 0) {
+                mOpener.open(pkg);
+            }
+            return;
+        }
+        Slog.i(TAG, what + " is not known: opened");
+        mOpener.open(pkg);
+    }
+
     /**
      * Sends an intent of {@code sbn} for the user. A receiver or service it
      * names may start activities then only if the app targets less than
@@ -308,12 +405,14 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
      */
     private int send(StatusBarNotification sbn, PendingIntent pi, android.content.Intent fillIn) {
         IntentSenders.Sender s = IntentSenders.of(pi.getTarget());
-        if (s == null) {
-            return android.app.ActivityManager.START_CANCELED;
-        }
+        return s == null ? android.app.ActivityManager.START_CANCELED
+                : send(sbn.getPackageName(), sbn.getUid(), s, fillIn);
+    }
+
+    private int send(String pkg, int uid, IntentSenders.Sender s, Intent fillIn) {
         if (s.type == android.app.ActivityManager.INTENT_SENDER_ACTIVITY
-                || targetSdk(sbn.getPackageName()) < android.os.Build.VERSION_CODES.S) {
-            mOpener.touched(sbn.getUid());
+                || targetSdk(pkg) < Build.VERSION_CODES.S) {
+            mOpener.touched(uid);
         }
         IntentSenders.Caller user = new IntentSenders.Caller(android.os.Process.SYSTEM_UID);
         user.user = true;

@@ -618,6 +618,11 @@ internal static class TestWire
                 }
 
                 break;
+            case DialogBody.TakePicture t:
+                type = SysdWire.DialogType.TakePicture;
+                Str(t.Folder);
+                b.Add(t.Image ? (byte)1 : (byte)0);
+                break;
             case DialogBody.SignInOffer o:
                 type = SysdWire.DialogType.SignInOffer;
                 b.AddRange(BitConverter.GetBytes(o.Left));
@@ -741,6 +746,7 @@ internal static class TestWire
                 SysdWire.DialogType.CameraSource => new DialogBody.CameraSource(Str()),
                 SysdWire.DialogType.Chooser => Chooser(),
                 SysdWire.DialogType.Accounts => new DialogBody.Accounts(Strs()),
+                SysdWire.DialogType.TakePicture => new DialogBody.TakePicture(Str(), payload[at++] == 1),
                 _ => new DialogBody.Unknown(type),
             };
             at = end;
