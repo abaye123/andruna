@@ -37,6 +37,7 @@ pub mod diagnostics;
 pub mod dialogs;
 pub mod documents;
 pub mod downloads;
+pub mod drag;
 pub mod drive;
 
 pub mod cacerts;
