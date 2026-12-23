@@ -8973,7 +8973,9 @@ andruna-media's VP8, VP9 and AV1 decoders (Rust crates, ADR 0257)
     atomig, av-data, bitflags, byte-slice-cast, bytes, cfg-if, libc,
     lock_api, num-bigint, num-integer, num-rational, parking_lot,
     parking_lot_core, raw-cpuid, scopeguard, smallvec, static_assertions,
-    strum, to_method
+    strum
+
+  to_method 1.1.0 (CC0-1.0, dedicated to the public domain)
 
   zerocopy 0.7.35 (BSD-2-Clause, Apache-2.0 or MIT; used under MIT)
   Copyright 2023 The Fuchsia Authors

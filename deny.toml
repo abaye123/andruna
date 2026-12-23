@@ -23,6 +23,9 @@ allow = [
     "Unicode-3.0",
 ]
 confidence-threshold = 0.9
+# CC0-1.0 is a public domain dedication (allowed by ADR 0006); named per
+# crate, as it grants no patent rights.
+exceptions = [{ allow = ["CC0-1.0"], crate = "to_method" }]
 
 [licenses.private]
 # Workspace crates are our own code under AGPL-3.0-only (ADR 0018) and are
