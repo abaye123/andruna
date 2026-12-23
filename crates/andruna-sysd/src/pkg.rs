@@ -41,6 +41,7 @@ pub fn error_code(c: Code) -> ErrorCode {
         Code::PermissionDowngrade => ErrorCode::PermissionDowngrade,
         Code::NotInstalled => ErrorCode::NotInstalled,
         Code::Io | Code::Database | Code::CompileFailed | Code::Desktop => ErrorCode::InstallFailed,
+        Code::Busy => ErrorCode::Busy,
         Code::Cancelled => ErrorCode::Cancelled,
     }
 }

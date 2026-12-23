@@ -1502,3 +1502,31 @@ fn an_update_waits_for_a_held_apk_and_says_who_holds_it() {
         std::fs::read(&v2).unwrap()
     );
 }
+
+#[test]
+fn a_held_package_is_not_changed_and_others_are() {
+    let env = Env::new("hold");
+    let a = env.apk("a.apk", &ApkSpec::new("org.example.held"), key());
+    let b = env.apk("b.apk", &ApkSpec::new("org.example.other"), key());
+    let install = |p: &PathBuf| env.store.install(std::slice::from_ref(p));
+    assert_eq!(
+        env.store.hold("org.example.held").err().unwrap().code,
+        Code::NotInstalled
+    );
+    install(&a).unwrap();
+    let hold = env.store.hold("org.example.held").unwrap();
+    assert_eq!(hold.record.package, "org.example.held");
+    assert!(env.store.is_changing("org.example.held"));
+    // Neither a second holder nor an update nor an uninstall.
+    let busy = |e: andruna_pkg::Error| assert_eq!(e.code, Code::Busy, "{e}");
+    busy(env.store.hold("org.example.held").err().unwrap());
+    busy(install(&a).unwrap_err());
+    busy(env.store.uninstall("org.example.held", false).unwrap_err());
+    assert!(env.store.remove_code("org.example.held").is_err());
+    install(&b).unwrap();
+    env.store.uninstall("org.example.other", false).unwrap();
+    drop(hold);
+    assert!(!env.store.is_changing("org.example.held"));
+    install(&a).unwrap();
+    env.store.uninstall("org.example.held", false).unwrap();
+}
