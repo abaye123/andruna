@@ -9,6 +9,8 @@ import android.os.Parcel;
 import android.os.RemoteException;
 import android.util.Slog;
 import android.view.IWindow;
+import android.view.IWindowFocusObserver;
+import android.view.IWindowId;
 import android.view.IWindowSession;
 import android.view.InputChannel;
 import android.view.InsetsState;
@@ -49,7 +51,7 @@ import java.util.Map;
  * finishDrawing, remove, setOnBackInvokedCallbackInfo, onRectangleOnScreenRequested
  * (nothing acts on it), reportDropResult, dragRecipientEntered and
  * dragRecipientExited for drags from Windows (ADR 0241; an app's own drags,
- * performDrag, are not there). Other methods: Android's
+ * performDrag, are not there), getWindowId. Other methods: Android's
  * unsupported path.
  */
 public final class WindowSession extends UnsupportedIWindowSession
@@ -124,6 +126,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         long controlSurface = -1;
         int controlWidth;
         int controlHeight;
+        /** What getWindowId gives, the same object for the window's life; null until asked. */
+        IWindowId id;
 
         State(String packageName) {
             this.packageName = packageName;
@@ -187,8 +191,7 @@ public final class WindowSession extends UnsupportedIWindowSession
                 }
             }
         }
-        shown.sort(java.util.Comparator.comparingInt((State s) -> s.child >= 0 ? s.z : -1)
-                .reversed());
+        shown.sort(java.util.Comparator.comparingInt(WindowSession::layer).reversed());
         List<DragTargets.Window<IBinder>> out = new java.util.ArrayList<>();
         for (State s : shown) {
             Rect f = new Rect(s.frame);
@@ -197,6 +200,61 @@ public final class WindowSession extends UnsupportedIWindowSession
                     f.bottom, s.untouchable, s.modal));
         }
         return out;
+    }
+
+    /**
+     * The window's identity (View.getWindowId): transitions compare it to
+     * see whether two views share a window, without a null check. Focus
+     * observers are not told of changes (docs/plan/quality-debt.md).
+     */
+    @Override
+    public IWindowId getWindowId(IBinder window) {
+        synchronized (mStates) {
+            State s = mStates.get(window);
+            if (s == null) {
+                return null;
+            }
+            if (s.id == null) {
+                s.id = new IWindowId.Stub() {
+                    @Override
+                    public void registerFocusObserver(IWindowFocusObserver observer) {
+                    }
+
+                    @Override
+                    public void unregisterFocusObserver(IWindowFocusObserver observer) {
+                    }
+
+                    @Override
+                    public boolean isFocused() {
+                        return mControl.windowState(s.packageName) == Lifecycle.Window.FOCUSED
+                                && takesKeys(s);
+                    }
+                };
+            }
+            return s.id;
+        }
+    }
+
+    /** Whether {@code window} is the topmost shown window of its task that takes keys. */
+    private static boolean takesKeys(State window) {
+        State top = null;
+        synchronized (mStates) {
+            for (State s : mStates.values()) {
+                boolean focusable = s.attrs == null
+                        || (s.attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+                if (s.surface >= 0 && focusable && window.packageName != null
+                        && window.packageName.equals(s.packageName)
+                        && (top == null || layer(s) > layer(top))) {
+                    top = s;
+                }
+            }
+        }
+        return top == window;
+    }
+
+    /** A window's place in its task: the activity's window is below the others. */
+    private static int layer(State s) {
+        return s.child >= 0 ? s.z : -1;
     }
 
     /** The package of the caller's window {@code window}; an exception when it is not. */
@@ -283,7 +341,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         // In drawing order, bottom first: the activity's window, then the
         // further windows by their z order.
-        windows.sort(java.util.Comparator.comparingInt(s -> s.child >= 0 ? s.z : -1));
+        windows.sort(java.util.Comparator.comparingInt(WindowSession::layer));
         if (windows.isEmpty()) {
             return null;
         }

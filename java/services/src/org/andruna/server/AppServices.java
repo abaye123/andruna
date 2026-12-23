@@ -16,8 +16,10 @@ import android.util.Slog;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -100,6 +102,9 @@ public final class AppServices {
          * ({@link #START_FOREGROUND_MS}); 0 for none.
          */
         long foregroundDue;
+        /** When it was made, and when it was last started or bound (RunningServiceInfo). */
+        final long since = SystemClock.elapsedRealtime();
+        long lastActivity;
         /** The bound intents, by filter equality (IntentBindRecord). */
         final Map<Intent.FilterComparison, IntentBind> binds = new HashMap<>();
 
@@ -118,6 +123,17 @@ public final class AppServices {
                 }
             }
             return false;
+        }
+
+        /** How many connections it has, each counted once for all its bindings. */
+        int clients() {
+            Set<IBinder> conns = new HashSet<>();
+            for (IntentBind b : binds.values()) {
+                for (Connection c : b.connections) {
+                    conns.add(c.conn.asBinder());
+                }
+            }
+            return conns.size();
         }
 
         boolean wanted() {
@@ -541,6 +557,7 @@ public final class AppServices {
             inst = new Instance(component, info, p);
             mInstances.put(component, inst);
         }
+        inst.lastActivity = SystemClock.uptimeMillis();
         return inst;
     }
 
@@ -816,6 +833,37 @@ public final class AppServices {
     private static int targetSdk(ServiceInfo info) {
         return info.applicationInfo != null ? info.applicationInfo.targetSdkVersion
                 : Integer.MAX_VALUE;
+    }
+
+    /**
+     * The services that run in the processes of {@code uid}, at most
+     * {@code max}, as Android describes them to an app without
+     * REAL_GET_TASKS. Crashes of a service are not counted here.
+     */
+    synchronized List<ActivityManager.RunningServiceInfo> running(int uid, int max) {
+        List<ActivityManager.RunningServiceInfo> out = new ArrayList<>();
+        for (Instance inst : mInstances.values()) {
+            if (out.size() >= max) {
+                break;
+            }
+            if (inst.process == null || inst.process.uid != uid) {
+                continue;
+            }
+            ActivityManager.RunningServiceInfo i = new ActivityManager.RunningServiceInfo();
+            i.service = inst.component;
+            i.pid = inst.process.pid;
+            i.uid = uid;
+            i.process = inst.process.processName;
+            i.foreground = inst.foreground;
+            i.activeSince = inst.since;
+            i.started = inst.starts.started();
+            i.clientCount = inst.clients();
+            i.lastActivityTime = inst.lastActivity;
+            i.flags = (i.foreground ? ActivityManager.RunningServiceInfo.FLAG_FOREGROUND : 0)
+                    | (i.started ? ActivityManager.RunningServiceInfo.FLAG_STARTED : 0);
+            out.add(i);
+        }
+        return out;
     }
 
     /** What the services say about the processes {@code facts}, by pid. */

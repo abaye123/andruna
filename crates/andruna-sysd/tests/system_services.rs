@@ -707,6 +707,20 @@ fn with_inputd(r: &[String]) {
         "dex_load ok=true",
         // The default strategy from the input service (ADR 0154).
         "velocity_tracker moving_right=true",
+        // Calls that wait for the service's answer, or whose answer is
+        // never null on Android (AnsweredCalls.java, ADR 0052).
+        "geocoder from=0 name=0 at_once=true",
+        "health_stats measured=false other=SecurityException",
+        "keyguard_dismiss answer=error",
+        "prepare_credential password=prepared passkey=TYPE_NOT_SUPPORTED_ERROR",
+        "running_services pid=true process=true started=false foreground=false clients=1 \
+         since=true own=true none=0 gone=true",
+        "user_restrictions user=0 app=0 other=SecurityException",
+        "audio_routing routed=true listed=true",
+        "media_router2 routes=1 system=true named=true volume=true/15 released=false \
+         discovered=true",
+        "profiles own=true",
+        "window_id same=true",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }

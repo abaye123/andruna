@@ -850,6 +850,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
   no external focus policy; the duck ramp is 250 ms for every usage.
   Proper: as apps need them. (ADR 0115)
+- **MediaRouter2 after a change of the output** - a registered router hears
+  of a new default output with the next volume change, not with the change
+  itself. Proper: the audio port events (AudioPortEventHandler) in the
+  system server. (java/services MediaRouterService)
+- **WindowId focus observers** - `View.getWindowId` gives the window's
+  identity and its focus now; `WindowId.FocusObserver` is accepted and not
+  called. Proper: the task window's and its dialogs' focus changes from
+  WindowSession. (java/services WindowSession)
 - **Surround Opus** - Ogg Opus with channel mapping family 1 (more than two
   channels) fails as unsupported: the Opus crate does not export the
   multistream decoder. Proper: the multistream decoder. (ADR 0126)

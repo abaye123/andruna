@@ -1240,5 +1240,6 @@ public class MainActivity extends Activity {
             vt.recycle();
             return "moving_right=" + (x > 5000f);
         });
+        AnsweredCalls.run(this);
     }
 }

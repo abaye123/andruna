@@ -61,7 +61,7 @@ public final class SystemServer {
         control.addPackageListener(ops::forgetPackage);
         control.setOpsListener(ops::modesMayHaveChanged);
         s.put(PermissionCheckerService.NAME, new PermissionCheckerService(ops));
-        s.put(UserManagerService.NAME, new UserManagerService());
+        s.put(UserManagerService.NAME, new UserManagerService(control));
         ContentService content = new ContentService();
         s.put(ContentService.NAME, content);
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
@@ -117,7 +117,6 @@ public final class SystemServer {
         s.put(BatteryService.Properties.NAME, battery.properties());
         s.put(BatteryService.Stats.NAME, battery.stats());
         Broadcasts.setBatteryState(battery::stickyIntent);
-        s.put(MediaRouterService.NAME, new MediaRouterService());
         s.put(UsageStatsService.NAME, new UsageStatsService());
         s.put(TelephonyService.NAME, new TelephonyService());
         // Telephony state listeners, never notified (ADR 0147).
@@ -150,6 +149,7 @@ public final class SystemServer {
         s.put(ClipboardService.NAME, new ClipboardService(control, uriGrants));
         AudioService audio = new AudioService();
         s.put(AudioService.NAME, audio);
+        s.put(MediaRouterService.NAME, new MediaRouterService(audio));
         atm.setPickers(new Pickers(control, atm));
         atm.setPermissionRequests(new PermissionRequests(control, atm));
         atm.setConfirmCredential(new ConfirmCredential(control, atm, hello));

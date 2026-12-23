@@ -1,13 +1,17 @@
 package org.andruna.server;
 
 import android.media.AudioAttributes;
+import android.media.AudioDeviceAttributes;
+import android.media.AudioDevicePort;
 import android.media.AudioManager;
+import android.media.AudioPort;
 import android.media.AudioRoutesInfo;
 import android.media.AudioSystem;
 import android.media.IAudioFocusDispatcher;
 import android.content.Intent;
 import android.media.IAudioService;
 import android.media.IPlayer;
+import android.media.MediaRecorder;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -50,7 +54,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       any app has reported that it started and not that it stopped; the
  *       audio server runs
  *   <li>devices: no communication device; the route of the default output
- *       (speaker, headphones, HDMI or USB)
+ *       (speaker, headphones, HDMI or USB); every usage plays to Windows'
+ *       default output and every source records from its default input
  *   <li>audio focus: one stack across apps. A request is granted at once;
  *       the holder it replaces is told of its loss (permanent for GAIN and
  *       removed from the stack, transient for the transient requests);
@@ -199,6 +204,9 @@ public final class AudioService extends Binder {
                 break;
             case "getCommunicationDevice": getCommunicationDevice(data, reply); break;
             case "startWatchingRoutes": startWatchingRoutes(data, reply); break;
+            case "getDevicesForAttributesUnprotected":
+                getDevicesForAttributesUnprotected(data, reply);
+                break;
             case "getRingtonePlayer": getRingtonePlayer(data, reply); break;
             case "requestAudioFocus": requestAudioFocus(data, reply); break;
             case "abandonAudioFocus": abandonAudioFocus(data, reply); break;
@@ -458,12 +466,25 @@ public final class AudioService extends Binder {
         }
         if (v >= 0 && prev >= 0 && v != prev) {
             volumeChanged(AudioSystem.STREAM_MUSIC, prev, v);
+            mMusicVolumeListener.run();
         }
         if (mute != prevMute) {
             broadcast(new Intent(AudioManager.STREAM_MUTE_CHANGED_ACTION)
                     .putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioSystem.STREAM_MUSIC)
                     .putExtra(AudioManager.EXTRA_STREAM_VOLUME_MUTED, mute));
         }
+    }
+
+    /** Runs after the media volume changed. */
+    private volatile Runnable mMusicVolumeListener = () -> {};
+
+    void setMusicVolumeListener(Runnable listener) {
+        mMusicVolumeListener = listener;
+    }
+
+    /** The media volume, 0 to {@code MAX_STREAM_VOLUME[STREAM_MUSIC]}. */
+    int musicVolume() {
+        return volume(AudioSystem.STREAM_MUSIC);
     }
 
     /** Runs after a player started or stopped. */
@@ -787,6 +808,37 @@ public final class AudioService extends Binder {
         }
         reply.writeNoException();
         reply.writeTypedObject(r, RETURN);
+    }
+
+    /**
+     * AudioManager.getAudioDevicesForAttributes(attributes): the device they
+     * are routed to; none on a PC without one. Never null, which apps get as
+     * an exception.
+     */
+    public void getDevicesForAttributesUnprotected(Parcel data, Parcel reply) {
+        AudioAttributes aa = data.readTypedObject(AudioAttributes.CREATOR);
+        boolean input = aa != null
+                && aa.getCapturePreset() != MediaRecorder.AudioSource.AUDIO_SOURCE_INVALID;
+        AudioDeviceAttributes d = defaultDevice(input);
+        reply.writeNoException();
+        reply.writeTypedList(d != null ? List.of(d) : List.of());
+    }
+
+    /**
+     * Windows' default output or input, or null without one: the first port
+     * of its direction (crates/andruna-media/src/devices.rs lists it first).
+     */
+    static AudioDeviceAttributes defaultDevice(boolean input) {
+        ArrayList<AudioPort> ports = new ArrayList<>();
+        AudioSystem.listAudioPorts(ports, new int[1]);
+        for (AudioPort p : ports) {
+            if (p instanceof AudioDevicePort
+                    && p.role() == (input ? AudioPort.ROLE_SOURCE : AudioPort.ROLE_SINK)) {
+                AudioDevicePort d = (AudioDevicePort) p;
+                return new AudioDeviceAttributes(d.type(), d.address());
+            }
+        }
+        return null;
     }
 
     private static boolean connected(int device) {

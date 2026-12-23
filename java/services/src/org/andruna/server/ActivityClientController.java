@@ -20,6 +20,8 @@ import android.util.Slog;
 import android.view.Display;
 import android.window.SizeConfigurationBuckets;
 
+import com.android.internal.policy.IKeyguardDismissCallback;
+
 import org.andruna.server.gen.UnsupportedIActivityClientController;
 
 /**
@@ -39,7 +41,8 @@ import org.andruna.server.gen.UnsupportedIActivityClientController;
  * getLaunchedFromUid, getLaunchedFromPackage (told only to the same app),
  * reportSizeConfigurations, getDisplayId, setTaskDescription (kept; its
  * colors color the Windows title bar, ADR 0166), setRequestedOrientation and
- * getRequestedOrientation (the window letterboxes the activity).
+ * getRequestedOrientation (the window letterboxes the activity),
+ * dismissKeyguard (there is none).
  * Other methods: Android's
  * unsupported path.
  */
@@ -386,6 +389,24 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
     public int getRequestedOrientation(IBinder token) {
         ActivityTaskManagerService.ActivityRecord r = own(token);
         return r != null ? r.requestedOrientation : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+    }
+
+    /**
+     * requestDismissKeyguard: Windows' lock screen is not an app's to
+     * dismiss, and no app is shown over it. The answer is Android's with
+     * no keyguard showing, an error; an app waits for one.
+     */
+    @Override
+    public void dismissKeyguard(IBinder token, IKeyguardDismissCallback callback,
+            CharSequence message) {
+        if (callback == null) {
+            return;
+        }
+        try {
+            callback.onDismissError();
+        } catch (RemoteException e) {
+            Slog.w(TAG, "the app is gone: " + e.getMessage());
+        }
     }
 
     @Override

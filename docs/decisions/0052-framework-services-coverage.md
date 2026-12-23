@@ -55,6 +55,13 @@ context.
 - A method whose Android behavior is to throw (for example
   SecurityException for a missing permission) is not reproduced by the
   unsupported path; such methods must be implemented when apps reach them.
+- A method that answers through a callback, or whose answer is never null
+  on Android, is not covered by the unsupported path either: the app waits
+  for its timeout or gets an exception inside the framework. Such a method
+  is implemented with the answer Android gives a device without the feature
+  (no address from `Geocoder`, no measurement in a health snapshot, one
+  system route for `MediaRouter2`); `tests/services-app`'s `AnsweredCalls`
+  checks them.
 - Return values for void and one-way methods are what the caller expects
   anyway; for queries the default (null, 0) is what an app sees when a
   service has nothing, which the services' callers handle on Android.
