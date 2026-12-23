@@ -13,8 +13,8 @@ import org.andruna.server.gen.UnsupportedIUserManager;
  * unlocked while Andruna runs (Windows has unlocked the session).
  *
  * <p>Implemented: getUserInfo, getProfileIds, getUserSerialNumber, getUserHandle,
- * isUserRunning, isUserUnlocked, isUserUnlockingOrUnlocked. Other methods:
- * Android's unsupported path.
+ * isUserRunning, isUserUnlocked, isUserUnlockingOrUnlocked, isUserForeground,
+ * isAdminUser. Other methods: Android's unsupported path.
  */
 public final class UserManagerService extends UnsupportedIUserManager {
     public static final String NAME = "user";
@@ -77,6 +77,16 @@ public final class UserManagerService extends UnsupportedIUserManager {
 
     @Override
     public boolean isUserUnlockingOrUnlocked(int userId) {
+        return userId == Packages.USER;
+    }
+
+    @Override
+    public boolean isUserForeground(int userId) {
+        return userId == Packages.USER;
+    }
+
+    @Override
+    public boolean isAdminUser(int userId) {
         return userId == Packages.USER;
     }
 }

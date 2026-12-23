@@ -5,9 +5,12 @@ import android.os.Binder;
 import android.os.Environment;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.os.StatFs;
 import android.os.UserHandle;
 import android.os.storage.IStorageManager;
+import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
+import android.os.storage.VolumeInfo;
 
 import org.andruna.server.gen.UnsupportedIStorageManager;
 
@@ -38,7 +41,14 @@ import java.io.IOException;
  * others when it cannot make them. Only sysd can write in an app's data,
  * so it makes them, in the place of Android's vold.
  *
- * <p>Implemented: getVolumeList, getCacheQuotaBytes, mkdirs, fixupAppDir.
+ * <p>What an app can allocate is the free space of the Windows drive that
+ * holds the apps' data, less the share Android keeps free on a low disk
+ * ({@link JobConstraints#lowStorageBytes}). No other app's cache is deleted
+ * to make room, and none is counted (docs/plan/quality-debt.md).
+ *
+ * <p>Implemented: getVolumeList, getVolumes, getCacheQuotaBytes,
+ * getCacheSizeBytes, getAllocatableBytes, allocateBytes,
+ * isCeStorageUnlocked, mkdirs, fixupAppDir.
  * Other methods: Android's unsupported path.
  */
 public final class StorageManagerService extends UnsupportedIStorageManager {
@@ -154,5 +164,62 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
                     false /* allowMassStorage */, 0L /* maxFileSize */, new UserHandle(userId),
                     null /* uuid */, null /* fsUuid */, Environment.MEDIA_MOUNTED)
         };
+    }
+
+    /**
+     * The volumes below {@link #getVolumeList}'s: the data volume, and the
+     * emulated one on it that is shared storage. Neither has a file system
+     * UUID of its own, which is how {@code StorageManager.getUuidForPath}
+     * finds that a path of either is on {@code UUID_DEFAULT}.
+     */
+    @Override
+    public VolumeInfo[] getVolumes(int flags) {
+        VolumeInfo data = new VolumeInfo(VolumeInfo.ID_PRIVATE_INTERNAL, VolumeInfo.TYPE_PRIVATE,
+                null /* disk */, null /* partGuid */);
+        data.state = VolumeInfo.STATE_MOUNTED;
+        data.path = Environment.getDataDirectory().getAbsolutePath();
+        VolumeInfo shared = new VolumeInfo(VolumeInfo.ID_EMULATED_INTERNAL + ";" + Packages.USER,
+                VolumeInfo.TYPE_EMULATED, null /* disk */, null /* partGuid */);
+        shared.state = VolumeInfo.STATE_MOUNTED;
+        shared.path = volumeRoot();
+        shared.mountFlags = VolumeInfo.MOUNT_FLAG_PRIMARY | VolumeInfo.MOUNT_FLAG_VISIBLE_FOR_READ
+                | VolumeInfo.MOUNT_FLAG_VISIBLE_FOR_WRITE;
+        shared.mountUserId = Packages.USER;
+        return new VolumeInfo[] {data, shared};
+    }
+
+    /** The user of the Windows session is unlocked, and so is the storage. */
+    @Override
+    public boolean isCeStorageUnlocked(int userId) {
+        return userId == Packages.USER;
+    }
+
+    /** Not measured, as {@link StorageStatsService} answers for a package's sizes. */
+    @Override
+    public long getCacheSizeBytes(String volumeUuid, int uid) {
+        throw StorageStatsService.failed("the cache of uid " + uid + " is not measured");
+    }
+
+    @Override
+    public long getAllocatableBytes(String volumeUuid, int flags, String callingPackage) {
+        if ((flags & StorageManager.FLAG_ALLOCATE_AGGRESSIVE) != 0) {
+            throw new SecurityException("allocating the reserved space needs "
+                    + "android.permission.ALLOCATE_AGGRESSIVE");
+        }
+        StatFs data = StorageStatsService.volume(volumeUuid);
+        if ((flags & StorageManager.FLAG_ALLOCATE_CACHE_ONLY) != 0) {
+            return 0;
+        }
+        return Math.max(0, data.getAvailableBytes()
+                - JobConstraints.lowStorageBytes(data.getTotalBytes()));
+    }
+
+    @Override
+    public void allocateBytes(String volumeUuid, long bytes, int flags, String callingPackage) {
+        long room = getAllocatableBytes(volumeUuid, flags, callingPackage);
+        if (bytes > room) {
+            throw StorageStatsService.failed("Failed to allocate " + bytes + " because only "
+                    + room + " allocatable");
+        }
     }
 }

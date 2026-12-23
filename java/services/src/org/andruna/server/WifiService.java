@@ -51,6 +51,10 @@ import java.util.Map;
  *       PC's network adapters do not filter multicast as a phone's Wi-Fi
  *       does to save power, so multicast reaches apps with or without a
  *       lock.
+ *   <li>Signal levels: Android's scale, 0 to 4, for any strength an app
+ *       asks about.
+ *   <li>Bands: 2.4 GHz, as Android's own default says; Andruna does not
+ *       ask Windows which others the adapter has, and reports none.
  *   <li>setWifiEnabled: false (apps targeting Q and later get false on
  *       Android too; Windows owns the radio).
  * </ul>
@@ -321,5 +325,26 @@ public final class WifiService extends UnsupportedIWifiManager {
         synchronized (mLocks) {
             return mLocks.size();
         }
+    }
+
+    /** Android's config_wifiRssiLevelThresholds: the strengths (dBm) levels 1 to 4 begin at. */
+    private static final int[] RSSI_LEVELS = {-88, -77, -66, -55};
+
+    /**
+     * RssiUtil.calculateSignalLevel. WifiManager.getMaxSignalLevel asks it
+     * too, and apps divide by that.
+     */
+    @Override
+    public int calculateSignalLevel(int rssi) {
+        int level = 0;
+        while (level < RSSI_LEVELS.length && rssi >= RSSI_LEVELS[level]) {
+            level++;
+        }
+        return level;
+    }
+
+    @Override
+    public boolean is24GHzBandSupported() {
+        return true;
     }
 }

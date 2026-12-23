@@ -819,6 +819,42 @@ public final class Packages {
         return out;
     }
 
+    /**
+     * The providers with an authority of every installed package, or of the
+     * process {@code processName} of {@code uid} when it is not null, those
+     * with {@code metaDataKey} in their metadata when that is not null;
+     * highest {@code initOrder} first (PackageManager.queryContentProviders).
+     */
+    List<ProviderInfo> contentProviders(String processName, int uid, int flags,
+            String metaDataKey) {
+        List<ProviderInfo> out = new ArrayList<>();
+        for (String name : mControl.packageNames()) {
+            PackageParser.Package p = get(name);
+            if (p == null || p.providers.isEmpty()) {
+                continue;
+            }
+            ApplicationInfo ai = applicationInfo(name, flags);
+            if (ai == null || processName != null && ai.uid != uid) {
+                continue;
+            }
+            for (PackageParser.Provider pr : p.providers) {
+                String proc = pr.info.processName != null ? pr.info.processName : ai.processName;
+                if (pr.info.authority == null || !enabled(name, pr.info, flags)
+                        || processName != null && !processName.equals(proc)
+                        || metaDataKey != null && (pr.metaData == null
+                                || !pr.metaData.containsKey(metaDataKey))) {
+                    continue;
+                }
+                ProviderInfo pi = provider(pr, flags, ai);
+                if (pi != null) {
+                    out.add(pi);
+                }
+            }
+        }
+        ProviderOrder.sort(out, pi -> pi.initOrder);
+        return out;
+    }
+
     private ProviderInfo provider(PackageParser.Provider pr, int flags, ApplicationInfo ai) {
         ProviderInfo pi = PackageParser.generateProviderInfo(pr, flags,
                 FrameworkPackageUserState.DEFAULT, USER);

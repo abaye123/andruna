@@ -1939,7 +1939,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the `IOException` they declare, also for the caller's own package. Proper:
   sysd measures the package's code, data and cache directories (with a
   cache, the walk is slow) and answers through the broker channel.
+  `StorageManager.getCacheSizeBytes` fails the same way.
   (java/services/src/org/andruna/server/StorageStatsService.java)
+- **No cache is cleared for an app that allocates space** - Android deletes
+  other apps' cached files above their quota to make room for
+  `StorageManager.allocateBytes`, and counts them in `getAllocatableBytes`.
+  Here only the free space of the Windows drive counts, and the request
+  fails when it is not enough. Proper: with the sizes above, sysd clears the
+  caches of apps that are not running.
+  (java/services/src/org/andruna/server/StorageManagerService.java)
+- **A virtual display is display 0** - `DisplayManager.createVirtualDisplay`
+  is not implemented, and its 0 is a valid display: the app gets a
+  `VirtualDisplay` whose display is the default one, and nothing is drawn on
+  its surface. Proper: a display of the app's own whose windows the
+  compositor draws on that surface; until then null, Android's answer when a
+  display cannot be created, once it is known what an app that shows a
+  presentation on it does then.
+  (java/services/src/org/andruna/server/DisplayManagerService.java)
+- **The Wi-Fi adapter's bands are not known** - an app is told 2.4 GHz only
+  (`WifiManager.is5GHzBandSupported` is false on every PC). Proper: the
+  adapter's physical types from Windows, in sysd's `wifi` line.
+  (java/services/src/org/andruna/server/WifiService.java)
 
 ## Saved passwords (ADR 0208, stage 1)
 

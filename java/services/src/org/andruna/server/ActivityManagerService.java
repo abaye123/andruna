@@ -1774,6 +1774,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         return Packages.USER;
     }
 
+    /** The one user runs, unlocked, while Andruna does ({@link UserManagerService}). */
+    @Override
+    public boolean isUserRunning(int userId, int flags) {
+        return userId == Packages.USER && (flags & ActivityManager.FLAG_AND_LOCKED) == 0;
+    }
+
     @Override
     public void setRenderThread(int tid) {
         // Scheduling priority of the render thread: Windows schedules it.

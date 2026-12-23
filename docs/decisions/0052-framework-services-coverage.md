@@ -58,3 +58,19 @@ context.
 - Return values for void and one-way methods are what the caller expects
   anyway; for queries the default (null, 0) is what an app sees when a
   service has nothing, which the services' callers handle on Android.
+
+## Amendment, 2026-12-23
+For some queries the default is not "nothing" but a wrong fact, and the
+caller has no way to tell. `StorageManager.getAllocatableBytes` said that
+the disk is full, `getPackageUid` that every package (one that is not
+installed too) runs as uid 0, `getTargetSdkVersion` that it targets
+nothing, `isDefaultNetworkActive` that the network sleeps,
+`UserManager.isUserForeground` and `isAdminUser` that the user is neither;
+`WifiManager.getMaxSignalLevel` was 0, which apps divide by, and
+`canPackageQuery(String, String)` read the first element of an empty
+array.
+
+- A public method whose default is such a fact is implemented, or listed in
+  docs/plan/quality-debt.md, also before an app's log shows it.
+- `crates/andruna-sysd/tests/answers_app.rs` asks these questions as an app
+  does and compares every answer with Android's.
