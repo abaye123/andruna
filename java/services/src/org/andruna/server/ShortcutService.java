@@ -3,6 +3,7 @@ package org.andruna.server;
 import android.app.ActivityManager;
 import android.content.Intent;
 import android.content.IntentSender;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.IShortcutService;
 import android.content.pm.PackageParser;
 import android.content.pm.ParceledListSlice;
@@ -242,7 +243,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
         Resources res = null;
         for (ShortcutInfo s : manifest(pkg).values()) {
             if (s.isEnabled() && !line.full()) {
-                res = res != null ? res : resources(p, pkg);
+                res = res != null ? res : resources(pkg);
                 line.add(s.getId(), label(s, res), NotificationCodec.resourceIcon(
                         pkg, s.getIconResourceId()));
             }
@@ -264,7 +265,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
                 break;
             }
             if (s.getShortLabel() == null && s.getShortLabelResourceId() != 0 && res == null) {
-                res = resources(p, pkg);
+                res = resources(pkg);
             }
             String icon = s.getIcon() == null && restored.contains(s) ? ShortcutLine.KEPT
                     : mImages.icon(s.getIcon(), pkg, uid);
@@ -287,11 +288,16 @@ public final class ShortcutService extends UnsupportedIShortcutService {
     }
 
     /** The app's resources in its own languages, or null. */
-    private static Resources resources(PackageParser.Package p, String pkg) {
+    private Resources resources(String pkg) {
+        // Not the parsed package's, which has no paths of its files yet.
+        ApplicationInfo app = mPackages.applicationInfo(pkg, 0);
+        if (app == null) {
+            return null;
+        }
         Configuration c = new Configuration(Resources.getSystem().getConfiguration());
         c.setLocales(LocaleList.getDefault());
         try {
-            return Translucency.resources(p.applicationInfo,
+            return Translucency.resources(app,
                     LocaleManagerService.configure(c, pkg));
         } catch (IOException | RuntimeException e) {
             Slog.w(TAG, "cannot read the resources of " + pkg, e);
@@ -308,7 +314,7 @@ public final class ShortcutService extends UnsupportedIShortcutService {
             }
         }
         PackageParser.Package p = mPackages.get(pkg);
-        Resources res = p != null ? resources(p, pkg) : null;
+        Resources res = p != null ? resources(pkg) : null;
         if (res == null) {
             return Map.of();
         }

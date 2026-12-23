@@ -2155,6 +2155,10 @@ impl Supervisor {
         let Some(server) = self.system_server() else {
             return false;
         };
+        // Before the first line: the server reads the new files at once.
+        if self.sees(package) {
+            self.grant_code_to_system(package);
+        }
         let announced = server
             .package_changed(package)
             .and_then(|_| self.announce_new_package(&server, package))
@@ -2176,10 +2180,7 @@ impl Supervisor {
         let Some(uid) = p.uid else {
             return Ok(false);
         };
-        let code = self.layout.app_dir().join(&p.name);
-        if let Err(e) = crate::appcontainer::grant_system(&code) {
-            warn!("grant_system_failed", dir = code.display(), error = e);
-        }
+        self.grant_code_to_system(&p.name);
         server.announce(
             &p.name,
             uid,
@@ -2191,6 +2192,14 @@ impl Supervisor {
         server.announce_installer(&p.name, self.store.installer(&p.name).as_deref())?;
         self.announce_links(server, &p.name);
         Ok(true)
+    }
+
+    /// Lets the system server read `package`'s code directory.
+    fn grant_code_to_system(&self, package: &str) {
+        let code = self.layout.app_dir().join(package);
+        if let Err(e) = crate::appcontainer::grant_system(&code) {
+            warn!("grant_system_failed", dir = code.display(), error = e);
+        }
     }
 
     /// Whether the supervisor sees `package` (installed, and not hidden).
