@@ -33,6 +33,7 @@ import java.util.Map;
  * notification-click &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt;
  * notification-action &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt; &lt;index&gt; &lt;key&gt; locked|unlocked &lt;text in hex|-&gt;
  * packages-known   every installed package was told (at the start)
+ * shortcut-open &lt;package&gt; &lt;id in hex&gt;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;package&gt; &lt;pid&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * start-failed &lt;package&gt; &lt;reason...&gt;
@@ -944,6 +945,21 @@ public final class Control {
         if (w.length > 0 && w[0].equals("notification-action")) {
             return applyNotificationAction(w);
         }
+        if (w.length > 0 && w[0].equals("shortcut-open")) {
+            java.util.function.BiConsumer<String, String> l = mShortcuts;
+            String id = null;
+            try {
+                id = w.length == 3 ? unhex(w[2]) : null;
+            } catch (IllegalArgumentException e) {
+                // Not an id.
+            }
+            if (l == null || id == null || id.isEmpty()) {
+                return false;
+            }
+            String chosen = id;
+            press(() -> l.accept(w[1], chosen), "andruna-shortcut");
+            return true;
+        }
         return applyLocked(w);
     }
 
@@ -957,6 +973,13 @@ public final class Control {
          */
         void pressed(String packageName, int id, String tag, int index, int key, String text,
                 boolean locked);
+    }
+
+    private volatile java.util.function.BiConsumer<String, String> mShortcuts;
+
+    /** {@code l} opens the shortcut the user chose: its package and id (ADR 0251). */
+    void setShortcuts(java.util.function.BiConsumer<String, String> l) {
+        mShortcuts = l;
     }
 
     private volatile ClickListener mClicks;

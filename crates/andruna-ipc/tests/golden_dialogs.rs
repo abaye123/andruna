@@ -7,7 +7,7 @@
 
 use andruna_ipc::{
     AccountAccessDialog, AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget,
-    CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog, InstallDialog,
+    CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog, FrameImageDialog, InstallDialog,
     InstallFailedDialog, LocationUses, ManualLocation, PermissionDialog, PickedDocument,
     PickerMode, Request, Response, TakePictureDialog, UninstallDialog, WindowsLocation, choice,
 };
@@ -190,6 +190,15 @@ fn requests() -> Vec<(&'static str, u32, Request)> {
             },
         ),
         (
+            "request.request_dialog_frame_image",
+            48,
+            Request::RequestDialog {
+                package: "com.example.bank".into(),
+                body: frame_image(),
+                timeout_ms: 60_000,
+            },
+        ),
+        (
             "request.get_location_settings",
             40,
             Request::GetLocationSettings {
@@ -213,6 +222,14 @@ fn requests() -> Vec<(&'static str, u32, Request)> {
             },
         ),
     ]
+}
+
+fn frame_image() -> DialogBody {
+    DialogBody::FrameImage(FrameImageDialog {
+        path: r"C:\Users\user\AppData\Local\Andruna\system\framing\1a2b.jpg".into(),
+        width: 1920,
+        height: 1080,
+    })
 }
 
 fn take_picture() -> DialogBody {
@@ -273,6 +290,20 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                     label: "Chat".into(),
                     icon_png: String::new(),
                     body: take_picture(),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_frame_image",
+            49,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 17,
+                    package: "com.example.bank".into(),
+                    label: "Bank".into(),
+                    icon_png: String::new(),
+                    body: frame_image(),
                 }),
             },
         ),

@@ -38,6 +38,7 @@ pub mod diagnostics;
 pub mod dialogs;
 pub mod documents;
 pub mod downloads;
+pub mod drag;
 pub mod drive;
 
 pub mod cacerts;
@@ -87,6 +88,7 @@ pub mod secret_file;
 pub mod serial;
 pub mod server;
 pub mod share;
+pub mod shortcuts;
 pub mod speech;
 pub mod state_file;
 pub mod supervisor;
@@ -172,6 +174,11 @@ impl Layout {
     /// Installed packages: `app\<package>\`.
     pub fn app_dir(&self) -> PathBuf {
         self.root.join("app")
+    }
+
+    /// The icons of apps' own shortcuts ([`crate::shortcuts`]).
+    pub fn shortcuts_dir(&self) -> PathBuf {
+        self.root.join("shortcuts")
     }
 
     /// Missing-function counters: `diagnostics\<package>.missing`.
@@ -686,7 +693,7 @@ pub fn framework_files(system: &std::path::Path) -> Result<(), String> {
 /// uninstall entries, so it never touches the user's real Start menu,
 /// desktop or registry.
 pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg::store::Store> {
-    use andruna_pkg::desktop::Desktop;
+    use andruna_pkg::desktop::{Desktop, JumpLists};
     use andruna_pkg::store::{Store, StoreConfig};
     let exe_dir = std::env::current_exe()?
         .parent()
@@ -720,6 +727,7 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
             desktop_dir: Some(layout.root.join("desktop")),
             uninstall_root: None,
             launch_exe,
+            jump_lists: JumpLists::Links,
         })
     };
     Store::open(cfg).map_err(|e| std::io::Error::other(format!("package store: {e}")))
@@ -935,6 +943,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         art_root = host.art_root.display()
     );
     let layout_root = layout.root.clone();
+    camera_source::clean(&layout.root.join("system"));
     let store = Arc::new(open_store(&layout, cfg.root.is_none())?);
     let packages = Box::new(apps::store::DatabaseStore::new(
         store.clone(),

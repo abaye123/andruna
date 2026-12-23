@@ -287,6 +287,7 @@ public class Screenshots
                              ("take-picture", new DialogBody.TakePicture(work, true)),
                              ("accounts", new DialogBody.Accounts(["someone@example.org", "dana"], [string.Empty, language == "hebrew" ? "פתקים" : "Notes"])),
                              ("account-access", new DialogBody.AccountAccess("dana", language == "hebrew" ? "פתקים" : "Notes")),
+                             ("frame-image", new DialogBody.FrameImage(WriteIcon(Path.Combine(work, "framed.png"), 0x00838F), 1280, 720)),
                          })
                 {
                     Volatile.Write(ref nextDialog, body);

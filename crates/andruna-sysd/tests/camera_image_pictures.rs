@@ -47,10 +47,10 @@ impl ImageSource for Picks {
     fn offers_image(&self) -> bool {
         true
     }
-    fn ask(&self, _camera: &str) -> Choice {
+    fn ask(&self, _camera: &str, _frame: (u32, u32)) -> Choice {
         unreachable!("no PC camera")
     }
-    fn pick(&self) -> Choice {
+    fn pick(&self, _frame: (u32, u32)) -> Choice {
         let n = self.picked.fetch_add(1, Ordering::SeqCst) as usize;
         match self.images.get(n) {
             Some(i) => Choice::Image(i.clone()),

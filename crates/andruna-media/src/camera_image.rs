@@ -83,6 +83,83 @@ impl Image {
     }
 }
 
+/// The part of an image the user framed for an app (ADR 0252): the image
+/// turned clockwise by `turns` quarters, then a rectangle of it in units of
+/// 1/[`Framing::UNIT`] of its width and height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Framing {
+    pub turns: u8,
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Framing {
+    pub const UNIT: u32 = 65536;
+
+    /// Reads `<turns> <left> <top> <width> <height>`, as the manager's
+    /// window writes it; `None` when it is not a part of an image.
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut n = s.split(' ').map(|w| w.parse::<u32>().ok());
+        let turns = n.next()??;
+        let mut next = || n.next()?.filter(|v| *v <= Self::UNIT);
+        let f = Self {
+            turns: u8::try_from(turns).ok().filter(|t| *t < 4)?,
+            left: next()?,
+            top: next()?,
+            width: next().filter(|w| *w > 0)?,
+            height: next().filter(|h| *h > 0)?,
+        };
+        let inside = f.left + f.width <= Self::UNIT && f.top + f.height <= Self::UNIT;
+        (inside && n.next().is_none()).then_some(f)
+    }
+
+    /// That part of `img`, at least a pixel.
+    pub fn of(&self, img: &Image) -> Image {
+        // The EXIF orientations that turn by 90, 180 and 270 degrees.
+        let turned = orient(img, [1, 6, 3, 8][usize::from(self.turns & 3)]);
+        let span = |at: u32, len: u32, n: u32| {
+            let px = |v: u32| u64::from(v) * u64::from(n);
+            let unit = u64::from(Self::UNIT);
+            let from = ((px(at) / unit) as u32).min(n - 1);
+            let to = (px(at + len).div_ceil(unit) as u32).clamp(from + 1, n);
+            (from, to - from)
+        };
+        let (x, w) = span(self.left, self.width, turned.width);
+        let (y, h) = span(self.top, self.height, turned.height);
+        if (w, h) == (turned.width, turned.height) {
+            return turned;
+        }
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for row in y..y + h {
+            let at = ((row * turned.width + x) * 4) as usize;
+            bgra.extend_from_slice(&turned.bgra[at..at + (w * 4) as usize]);
+        }
+        Image {
+            width: w,
+            height: h,
+            bgra,
+        }
+    }
+}
+
+/// `img` as a JPEG of at most `side` pixels a side, for showing it.
+pub fn preview(img: &Image, side: u32) -> Result<Vec<u8>, i32> {
+    let long = img.width.max(img.height).max(1);
+    // The encoder takes even sizes.
+    let scaled = |n: u32| {
+        let s = if long > side {
+            (u64::from(n) * u64::from(side) / u64::from(long)) as u32
+        } else {
+            n
+        };
+        (s & !1).max(2)
+    };
+    let (w, h) = (scaled(img.width), scaled(img.height));
+    crate::camera::jpeg(&letterbox_nv12(img, w, h), w, h, 85)
+}
+
 /// Decodes an image file's bytes and turns it upright by its EXIF
 /// orientation. Errors: `EFBIG` for more than [`MAX_FILE_BYTES`] bytes or
 /// too many pixels, `EINVAL` for bytes no installed codec reads (not an
@@ -553,6 +630,50 @@ mod tests {
         let img = coords(5, 3);
         let back = decode(&bmp(&img)).expect("decodes");
         assert_eq!(back, img);
+    }
+
+    #[test]
+    fn a_framing_is_a_part_of_the_image() {
+        let whole = Framing::parse("0 0 0 65536 65536").unwrap();
+        for bad in [
+            "",
+            "0 0 0 65536",
+            "4 0 0 65536 65536",
+            "0 1 0 65536 65536",
+            "0 0 0 0 65536",
+            "0 0 0 65536 65536 1",
+            "0 -1 0 9 9",
+            "0 0 0 4294967295 4294967295",
+            "0 0  0 65536 65536",
+        ] {
+            assert_eq!(Framing::parse(bad), None, "{bad:?}");
+        }
+        let img = coords(8, 4);
+        assert_eq!(whole.of(&img), img);
+        // The right half, the lower half.
+        let part = Framing::parse("0 32768 32768 32768 32768")
+            .unwrap()
+            .of(&img);
+        assert_eq!((part.width, part.height), (4, 2));
+        assert_eq!(part.pixel(0, 0), img.pixel(4, 2));
+        assert_eq!(part.pixel(3, 1), img.pixel(7, 3));
+        // Turned a quarter clockwise, the top is what was at the left.
+        let top = Framing::parse("1 0 0 65536 16384").unwrap().of(&img);
+        assert_eq!((top.width, top.height), (4, 2));
+        assert_eq!(top.pixel(0, 0), img.pixel(0, 3));
+        assert_eq!(top.pixel(3, 0), img.pixel(0, 0));
+        // However small, there is a pixel, also at the far corner.
+        let one = Framing::parse("2 65535 65535 1 1").unwrap().of(&img);
+        assert_eq!((one.width, one.height), (1, 1));
+        assert_eq!(one.pixel(0, 0), img.pixel(0, 0));
+    }
+
+    #[test]
+    fn a_preview_has_the_images_shape() {
+        let shown = decode(&preview(&coords(200, 101), 100).unwrap()).unwrap();
+        assert_eq!((shown.width, shown.height), (100, 50));
+        let shown = decode(&preview(&coords(7, 1), 100).unwrap()).unwrap();
+        assert_eq!((shown.width, shown.height), (6, 2));
     }
 
     #[test]

@@ -82,6 +82,25 @@ public final class UriGrantTableTest {
         check(has(t, PHOTO, READ) && !has(t, PHOTO, WRITE), "grantUriPermission stays");
     }
 
+    /** An owner lets go of one address (a drop's permissions) and keeps the others. */
+    private static void oneAddressOfAnOwner() {
+        UriGrantTable t = new UriGrantTable(null);
+        Object activity = new Object();
+        UriGrantTable.Address a = new UriGrantTable.Address("content://d/1", "d", List.of("1"));
+        UriGrantTable.Address b = new UriGrantTable.Address("content://d/2", "d", List.of("2"));
+        for (UriGrantTable.Address x : List.of(a, b)) {
+            t.grant("s", 1000, "android", "com.example.b", 10002, x, UriGrantTable.READ,
+                    activity, 7);
+        }
+        t.end(activity, a);
+        check(t.find(10002, a, UriGrantTable.READ) == null, "the released address is gone");
+        check(t.find(10002, b, UriGrantTable.READ) != null, "the other address stays");
+        check(t.find(10002, b, UriGrantTable.WRITE) == null, "it is not writable");
+        t.end(activity, a);
+        t.end(activity);
+        check(t.find(10002, b, UriGrantTable.READ) == null, "it ends with its owner");
+    }
+
     private static void prefixes() {
         UriGrantTable t = new UriGrantTable(null);
         grant(t, PHOTOS, READ | PREFIX, null, 0);
@@ -172,6 +191,7 @@ public final class UriGrantTableTest {
         dir.mkdirs();
         File file = new File(dir, "uri-grants.txt");
         owners();
+        oneAddressOfAnOwner();
         prefixes();
         revoking();
         persisted(file);

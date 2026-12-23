@@ -114,6 +114,17 @@ pub trait PackageStore: Send + Sync {
         None
     }
 
+    /// Shows the app's own shortcuts in its jump list (ADR 0251); false
+    /// where there is none. The default: there is none.
+    fn set_jump_list(
+        &self,
+        package: &str,
+        items: &[andruna_pkg::desktop::JumpItem],
+    ) -> io::Result<bool> {
+        let _ = (package, items);
+        Ok(false)
+    }
+
     /// The names of every installed package (the system server learns
     /// them all at its start). The default: none.
     fn names(&self) -> Vec<String> {
@@ -508,6 +519,16 @@ pub fn from_database(
 }
 
 impl PackageStore for DatabaseStore {
+    fn set_jump_list(
+        &self,
+        package: &str,
+        items: &[andruna_pkg::desktop::JumpItem],
+    ) -> io::Result<bool> {
+        self.db
+            .set_jump_list(package, items)
+            .map_err(|e| io::Error::other(e.to_string()))
+    }
+
     fn names(&self) -> Vec<String> {
         let shown = self.microg.shown();
         self.db

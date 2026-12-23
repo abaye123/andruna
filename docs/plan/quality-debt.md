@@ -546,16 +546,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   shuffle, repeat and the queue; controls for background playback without
   a window; and the user's music, pictures and videos indexed through
   sysd. (ADR 0128, ADR 0133)
-- **Shortcuts** - the `shortcut` service keeps an app's dynamic shortcuts
-  across system server starts (shortcuts.bin in its data), but without
-  their bitmap icons (a bitmap cannot be written as parcel bytes; Android
-  saves them as files); nothing shows them, manifest shortcuts
-  (`android.app.shortcuts`) are not read (the system server has no app
-  resources loader), pinning is unsupported. Proper: icons saved as
-  files; manifest shortcuts parsed from the app's resources; the
-  shortcuts (and pinned ones) mapped to the app's taskbar and Start menu
-  jump list (the jump list code is in andruna-compositor, the shell side
-  of the window). (ShortcutService, p3-app-sweep-headless)
+- **Shortcuts** - an app's manifest and dynamic shortcuts are in its jump
+  list (ADR 0251), but pinning is unsupported
+  (`isRequestPinItemSupported` is false), share targets of the shortcuts
+  file are not read, the limit counts dynamic shortcuts per package and not
+  with the manifest's per activity, and a list of an app that did not run
+  since Andruna, or Windows' language, changed is the earlier one. Proper:
+  a pin request asks the user and makes a Start menu shortcut to
+  `--shortcut <id>`; share targets in the share sheet (ADR 0229); Android's
+  limit per activity. (ShortcutService, ManifestShortcuts)
 - **Jobs** - `jobscheduler` starts an app's process for a ready job
   (`start-process <package> job`), persists jobs with `isPersisted`
   (jobs.bin in the system server's data), and decides charging and
@@ -2120,3 +2119,35 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   input endpoint that does so lets a blocking `AudioRecord.read` wait until
   the app stops it. Proper: silence in its place, as Android's audio service
   gives. (crates/andruna-media/src/stream.rs)
+
+## Drags from Windows (ADR 0241)
+
+- **No drags out of an app or between apps** - `IWindowSession.performDrag`
+  is not implemented, so `View.startDragAndDrop` returns false, also for a
+  drag inside the app's own window (reordering a list, for example). Proper:
+  the drag's touches from the input path and its shadow as a surface, in the
+  app's window first; then an OLE drag source in sysd, with files from the
+  app's providers. (java/services/src/org/andruna/server/WindowSession.java,
+  DragDrop.java, crates/andruna-sysd/src/drag/)
+- **Folders are not taken** - Proper: a tree address with the drop, if apps
+  turn out to read one. (crates/andruna-sysd/src/drag/mod.rs `describe`)
+- **Content that is no file on the disk** - a picture dragged out of a web
+  page, an attachment out of a mail program (`FileContents`), arrives as its
+  text or HTML or not at all. Files a program deletes right after the drop
+  are gone when the app reads them late. Proper: sysd copies both to a file
+  of its own that ends with the drop's permissions.
+  (crates/andruna-sysd/src/drag/win.rs `offer`)
+- **Elevated programs** - a drag from a program run as administrator was not
+  measured. When its process's token or its mouse capture cannot be read, the
+  drag is not taken. (crates/andruna-sysd/src/drag/win.rs)
+- **Dropped files stay granted to the system** - sysd keeps a record per
+  dropped file until it ends; no app reaches it once its permissions ended.
+  Proper: the system server tells sysd when the last grant of a drop ends.
+  (crates/andruna-sysd/src/documents/mod.rs, DragDrop.java)
+- **One thread for all drags** - while a program takes long to give the
+  files of a drop, or hangs in it, no other drag reaches an app. Proper: a
+  thread per drag. (crates/andruna-sysd/src/drag/win.rs)
+- **The disk is asked while Windows drags** - sysd looks whether each file is
+  a folder when the drag comes over a window; on a network drive that does
+  not answer, the drag stops for that time. Proper: ask on another thread and
+  answer when it is known. (crates/andruna-sysd/src/drag/mod.rs)

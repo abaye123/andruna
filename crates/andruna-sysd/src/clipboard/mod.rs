@@ -20,7 +20,7 @@
 //! `CF_DIB`) becomes an item whose URI is
 //! `content://org.andruna.clipboard/image/<sequence>`, opened with
 //! [`Clipboard::open_image`]. Files copied in Explorer are not offered
-//! (drag and drop, D-16, covers files).
+//! (dragging them onto the app gives them to it, ADR 0241).
 //!
 //! While the Windows clipboard still holds what an app set (the same
 //! sequence number), readers get the app's `ClipData` itself, with its

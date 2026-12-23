@@ -55,7 +55,7 @@ pub enum IconSource {
 }
 
 impl IconSource {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         let (kind, rest) = s.split_once(':')?;
         let image = |adaptive| {
             Some(Self::Image {
@@ -250,8 +250,8 @@ fn run(rx: Receiver<Change>, mut icons: Icons, publish: impl Fn(EventKind)) {
     }
 }
 
-/// Draws notifications' logos.
-struct Icons {
+/// Draws notifications' logos, and what else an `<icon>` names.
+pub(crate) struct Icons {
     app_dir: PathBuf,
     framework: PathBuf,
     /// Drawn resources by package, its APK's time and the resource; `None`
@@ -260,7 +260,7 @@ struct Icons {
 }
 
 impl Icons {
-    fn new(app_dir: PathBuf, framework: PathBuf) -> Self {
+    pub(crate) fn new(app_dir: PathBuf, framework: PathBuf) -> Self {
         Self {
             app_dir,
             framework,
@@ -291,7 +291,7 @@ impl Icons {
         }
     }
 
-    fn raster(&mut self, source: &IconSource) -> Option<Raster> {
+    pub(crate) fn raster(&mut self, source: &IconSource) -> Option<Raster> {
         match source {
             IconSource::Image { bytes, adaptive } => {
                 let r = draw::image(bytes)?;

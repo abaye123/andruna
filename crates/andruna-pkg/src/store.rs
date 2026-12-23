@@ -32,7 +32,7 @@ use crate::arsc::ResTable;
 use crate::bundle::{self, DeviceSpec, StagedObb};
 use crate::compile::{Compiler, Outcome};
 use crate::db::{Database, Launcher, PackageRecord};
-use crate::desktop::{Desktop, LauncherShortcut};
+use crate::desktop::{Desktop, JumpItem, LauncherShortcut};
 use crate::error::{Code, Error, Result};
 use crate::hooks::{InstallHooks, InstalledPackage};
 use crate::progress::{self, InstallObserver, NoObserver, Progress, Step, Tracker};
@@ -1038,6 +1038,21 @@ impl Store {
             .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))
     }
 
+    /// Shows the app's own shortcuts in its jump list (ADR 0251); false
+    /// when this store has none (tests, another instance than the
+    /// product's) or the package is not one the user opens.
+    pub fn set_jump_list(&self, package: &str, items: &[JumpItem]) -> Result<bool> {
+        let Some(d) = &self.cfg.desktop else {
+            return Ok(false);
+        };
+        let rec = self.get(package).filter(|r| !r.system);
+        let items = if rec.is_some() { items } else { &[] };
+        let icon = rec
+            .filter(|r| r.has_icon)
+            .map(|_| self.app_dir(package).join("icon.ico"));
+        d.set_jump_list(package, items, icon.as_deref())
+    }
+
     /// Whether the app has its shortcut on the desktop (ADR 0243); `None`
     /// when it can have none: it opens no window, or it is one of Andruna's
     /// own.
@@ -1763,6 +1778,7 @@ impl Store {
             if let Some(p) = on_desktop {
                 let _ = d.remove_from_desktop(package, &p);
             }
+            let _ = d.set_jump_list(package, &[], None);
         }
         self.cfg.hooks.removed(&rec, keep_data);
         let _ = std::fs::remove_dir_all(&trash);

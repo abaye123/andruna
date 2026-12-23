@@ -247,6 +247,18 @@ pub fn compose(small: Option<&Raster>, large: Option<&Raster>, color: u32) -> Op
     out.encode_png().ok()
 }
 
+/// `r` as an `.ico` file, for the shell (an app's shortcut, ADR 0251).
+pub fn ico(r: &Raster) -> Option<Vec<u8>> {
+    let mut images = Vec::new();
+    for size in super::ICO_SIZES.into_iter().filter(|s| *s <= 64) {
+        let mut out = Pixmap::new(size, size)?;
+        let all = Rect::from_xywh(0.0, 0.0, size as f32, size as f32)?;
+        draw_fitted(&mut out, &r.0, all)?;
+        images.push((size, out.encode_png().ok()?));
+    }
+    Some(super::encode_ico(&images))
+}
+
 /// `png` (the app's icon as installed) at the logo's size, for a
 /// notification whose own icons cannot be shown.
 pub fn app_icon(png: &[u8]) -> Option<Vec<u8>> {

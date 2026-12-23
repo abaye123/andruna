@@ -40,6 +40,7 @@
 //!                                                     screen, or that activity; ADR 0187)
 //! notification-click <package> <id> <tag hex|->       the user clicked that notification (ADR 0187)
 //! notification-action <package> <id> <tag hex|-> <index> <key> <locked|unlocked> <text hex|->
+//! shortcut-open <package> <id hex>               the user chose that shortcut of the app (ADR 0251)
 //!                                                     the user pressed that button of it, with the
 //!                                                     text they typed (ADR 0207)
 //! process-exit <package> <pid> <seq> <code> <cause> <text|->
@@ -121,6 +122,9 @@
 //!                                                     activity, or none (ADR 0166)
 //! @andruna link <seq> delivered <package> | start <package> <activity> | choose <package,...> | none
 //!                                                     what became of an open-link (ADR 0199)
+//! @andruna shortcuts <package> [<id hex>:<label hex>:<icon>]...
+//!                                                     the app's own shortcuts, for its jump list
+//!                                                     (ADR 0251, [`crate::shortcuts`])
 //! @andruna components-changed <package>               the package's enabled states changed (ADR 0199)
 //! ```
 //!
@@ -258,6 +262,8 @@ pub enum Reply {
     Broker(Result<(), String>),
     /// An app posted or updated a notification (ADR 0096).
     Notify(Box<crate::notifications::Posted>),
+    /// The shortcuts an app shows now (ADR 0251).
+    Shortcuts(Box<crate::shortcuts::Shown>),
     /// An app cancelled a notification.
     Unnotify {
         package: String,
@@ -733,6 +739,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             spec: parse_activity(&mut w)?,
         },
         "notify" => Reply::Notify(Box::new(crate::notifications::parse_posted(&mut w)?)),
+        "shortcuts" => Reply::Shortcuts(Box::new(crate::shortcuts::parse(&mut w)?)),
         "media-session" => {
             let package = w.next()?;
             if !andruna_ipc::is_valid_package_name(package) {
@@ -1111,6 +1118,11 @@ pub fn notification_click_line(package: &str, id: i32, tag: &str) -> String {
     format!("notification-click {package} {id} {}\n", hex_word(tag))
 }
 
+/// The control line saying the user chose the shortcut `id` of `package`.
+pub fn shortcut_open_line(package: &str, id: &str) -> String {
+    format!("shortcut-open {package} {}\n", hex_word(id))
+}
+
 /// A free-text word of a line: its bytes in hex, `-` when empty.
 fn hex_word(s: &str) -> String {
     if s.is_empty() {
@@ -1256,6 +1268,8 @@ pub type ActivityHandler = Box<dyn Fn(&str, ActivitySpec) -> ActivityApplied + S
 /// Receives the system server's notification events (ADR 0096): sysd
 /// publishes them to its event stream, which the manager shows.
 pub type NotificationHandler = Box<dyn Fn(crate::notifications::Change) + Send + Sync>;
+/// Takes the shortcuts an app shows (ADR 0251).
+pub type ShortcutsHandler = Box<dyn Fn(crate::shortcuts::Shown) + Send + Sync>;
 /// Takes what the packages' media sessions show (ADR 0133).
 pub type MediaHandler = Box<dyn Fn(MediaUpdate) + Send + Sync>;
 
@@ -1435,6 +1449,7 @@ pub struct SystemServer {
     on_activity: Mutex<Option<ActivityHandler>>,
     /// Notifications go here (the event stream).
     on_notification: Mutex<Option<NotificationHandler>>,
+    on_shortcuts: Mutex<Option<ShortcutsHandler>>,
     on_media: Mutex<Option<MediaHandler>>,
     on_alarms: Mutex<Option<AlarmsHandler>>,
     /// Text toasts go here (the window manager's toast bubble).
@@ -1470,6 +1485,7 @@ impl SystemServer {
             requests: Mutex::new(None),
             on_activity: Mutex::new(None),
             on_notification: Mutex::new(None),
+            on_shortcuts: Mutex::new(None),
             on_media: Mutex::new(None),
             on_alarms: Mutex::new(None),
             on_toast: Mutex::new(None),
@@ -1749,6 +1765,18 @@ impl SystemServer {
                 self.notification(crate::notifications::Change::Posted(n));
                 return;
             }
+            Reply::Shortcuts(shown) => {
+                drop(s);
+                if let Some(h) = self
+                    .on_shortcuts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                {
+                    h(*shown);
+                }
+                return;
+            }
             Reply::Unnotify { package, id, tag } => {
                 drop(s);
                 self.notification(crate::notifications::Change::Removed { package, id, tag });
@@ -2017,6 +2045,11 @@ impl SystemServer {
         *self.on_alarms.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
     }
 
+    /// Where the shortcuts of apps go (their jump lists).
+    pub fn set_shortcuts_handler(&self, h: ShortcutsHandler) {
+        *self.on_shortcuts.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
     pub fn set_media_handler(&self, h: MediaHandler) {
         *self.on_media.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
     }
@@ -2089,6 +2122,11 @@ impl SystemServer {
     /// The user clicked the notification `id` with `tag` of `package`.
     pub fn notification_clicked(&self, package: &str, id: i32, tag: &str) -> io::Result<()> {
         self.send(&notification_click_line(package, id, tag))
+    }
+
+    /// The user chose the shortcut `id` of `package` in its jump list.
+    pub fn open_shortcut(&self, package: &str, id: &str) -> io::Result<()> {
+        self.send(&shortcut_open_line(package, id))
     }
 
     /// The user pressed a button of a notification of `package`.

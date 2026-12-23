@@ -73,6 +73,9 @@ off by default. While it is on:
   answer holds until the app closes the camera. **Cancel** gives the app a
   camera error; if it keeps trying, Andruna does not ask again until it
   has stopped for a few seconds.
+- After you choose an image, a window shows it in the camera's frame. Zoom
+  in, drag it and turn it until the cheque or the page fills the frame,
+  then **Use this picture**. The app gets what the frame shows.
 - Apps also see one more camera, "Andruna image", even on a PC without a
   camera. Starting it goes straight to the file dialog.
 - The app still needs the camera permission, asked for as before the

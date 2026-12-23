@@ -210,6 +210,14 @@ public abstract record DialogBody
     public sealed record TakePicture(string Folder, bool Image) : DialogBody;
 
     /// <summary>
+    /// Lets the user frame the image they chose in place of a camera (type
+    /// 14, ADR 0252): <paramref name="Path"/> is a JPEG of it, and
+    /// <paramref name="Width"/> by <paramref name="Height"/> the shape of
+    /// what the app gets (0 by 0: the image's own).
+    /// </summary>
+    public sealed record FrameImage(string Path, uint Width, uint Height) : DialogBody;
+
+    /// <summary>
     /// Whether to save what the user signed in with (type 7, ADR 0208), or,
     /// with <paramref name="Update"/>, to replace the saved password of the
     /// same user name. The password is not here.

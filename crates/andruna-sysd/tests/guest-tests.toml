@@ -32,6 +32,7 @@ apps = [
     "process_states",
     "server",
     "servicemanager",
+    "shortcuts",
     "special_access",
     "tasks",
 ]
@@ -46,6 +47,7 @@ services = [
     "contacts_app",
     "download_app",
     "download_resume",
+    "drag_in",
     "exit_records",
     "hello_app",
     "ime_uid",

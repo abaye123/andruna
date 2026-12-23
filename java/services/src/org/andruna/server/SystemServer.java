@@ -77,7 +77,7 @@ public final class SystemServer {
         s.put(WifiService.NAME, new WifiService(control));
         // TrafficStats and NetworkStatsManager (ADR 0155).
         s.put(NetworkStatsService.NAME, new NetworkStatsService(control));
-        // Apps' dynamic shortcuts, kept across runs in the system server's data.
+        // Apps' shortcuts; the dynamic ones are kept across runs in the system server's data.
         ShortcutService shortcuts = new ShortcutService(packages, new ShortcutStore(
                 new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "shortcuts.bin")));
@@ -101,7 +101,10 @@ public final class SystemServer {
         LocaleManagerService locales = new LocaleManagerService(control, new AppLocales(
                 new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "app-locales.txt")));
-        locales.setChangeListener(atm::onAppLocalesChanged);
+        locales.setChangeListener(pkg -> {
+            atm.onAppLocalesChanged(pkg);
+            shortcuts.publish(pkg);
+        });
         control.addPackageListener(locales::forgetPackage);
         s.put(LocaleManagerService.NAME, locales);
         s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
@@ -126,7 +129,6 @@ public final class SystemServer {
         s.put(LauncherAppsService.NAME, new LauncherAppsService(control, packages));
         s.put(DeviceIdleControllerService.NAME, new DeviceIdleControllerService());
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
-        s.put(WindowManagerService.NAME, new WindowManagerService(display, control, hello));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(InputManagerService.NAME, new InputManagerService());
         s.put(KeystoreService.NAME, new KeystoreService(control));
@@ -137,6 +139,12 @@ public final class SystemServer {
         control.addPackageListener(uriGrants::forgetPackage);
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control, uriGrants));
         atm.setUriGrants(uriGrants);
+        // Files and text dragged from Windows onto apps' windows (ADR 0241).
+        DragDrop drags = new DragDrop(packages, uriGrants, atm::record,
+                WindowSession::dropWindows);
+        drags.start();
+        s.put(WindowManagerService.NAME,
+                new WindowManagerService(display, control, hello, drags));
         s.put(ClipboardService.NAME, new ClipboardService(control, uriGrants));
         AudioService audio = new AudioService();
         s.put(AudioService.NAME, audio);
@@ -187,6 +195,7 @@ public final class SystemServer {
             packages.forget(pkg);
             am.broadcasts().packageFilesChanged(pkg);
             content.packagesChanged();
+            shortcuts.packageFilesChanged(pkg);
         });
         // Why app processes ended, kept across runs in the system server's
         // data, forgotten when the package is uninstalled (ADR 0187).
@@ -407,6 +416,25 @@ public final class SystemServer {
                 atm.inOrder(r);
             }
         });
+        // The app's own shortcuts in its jump list (ADR 0251).
+        shortcuts.start(new NotificationImages(
+                authority -> am.getContentProvider(null, Packages.FRAMEWORK, authority,
+                        Packages.USER, true)),
+                new ShortcutService.Starter() {
+                    @Override
+                    public int start(int uid, String packageName,
+                            android.content.Intent[] intents) {
+                        return atm.startForUser(uid, packageName, intents);
+                    }
+
+                    @Override
+                    public void open(String packageName) {
+                        atm.openApp(packageName, null, false);
+                    }
+                });
+        control.setShortcuts(shortcuts::open);
+        // What this version of Andruna, or Windows' language now, shows.
+        am.setAppCreatedListener(shortcuts::publish);
         control.setClickListener(nms);
         control.addPackageListener(nms::forgetPackage);
         control.addRemovalListener(nms::packageRemoved);

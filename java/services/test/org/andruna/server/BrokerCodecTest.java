@@ -58,6 +58,20 @@ public final class BrokerCodecTest {
                 check(m.kind == BrokerCodec.LOCATION_CHANGED
                         && m.name.equals("com.example.maps"), name + ": fields");
             }
+            if (name.equals("call.drag_accept")) {
+                check(m.kind == BrokerCodec.DRAG_ACCEPT && m.drag == 0x1_0000_0002L && m.flag,
+                        name + ": fields");
+            }
+            if (name.equals("notice.drag_enter")) {
+                check(m.kind == BrokerCodec.DRAG && m.action == BrokerCodec.DRAG_ENTER
+                        && m.name.equals("com.example.notes") && m.x == -3 && m.y == 640
+                        && m.clip.items.isEmpty() && m.clip.mimeTypes.size() == 1,
+                        name + ": fields");
+            }
+            if (name.equals("notice.drag_drop")) {
+                check(m.action == BrokerCodec.DRAG_DROP && m.x == 14 && m.y == 15
+                        && m.clip.items.size() == 2, name + ": fields");
+            }
             if (name.equals("notice.clip_changed")) {
                 check(m.callers.size() == 2 && m.callers.get(1).uid == 10_050, name + ": fields");
             }

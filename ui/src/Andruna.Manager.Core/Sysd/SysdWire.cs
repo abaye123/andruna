@@ -161,6 +161,7 @@ public static class SysdWire
         public const ushort Accounts = 11;
         public const ushort TakePicture = 12;
         public const ushort AccountAccess = 13;
+        public const ushort FrameImage = 14;
         public const ushort SavePassword = 7;
         public const ushort Install = 8;
         public const ushort Uninstall = 9;
@@ -533,6 +534,12 @@ public static class SysdWire
                     type = DialogType.TakePicture;
                     b.Str(t.Folder);
                     b.U8(t.Image ? (byte)1 : (byte)0);
+                    break;
+                case DialogBody.FrameImage f:
+                    type = DialogType.FrameImage;
+                    b.Str(f.Path);
+                    b.U32(f.Width);
+                    b.U32(f.Height);
                     break;
                 case DialogBody.SignInOffer o:
                     type = DialogType.SignInOffer;
@@ -1051,6 +1058,7 @@ public static class SysdWire
                 DialogType.Accounts => new DialogBody.Accounts(body.StrList(), body.StrList()),
                 DialogType.AccountAccess => new DialogBody.AccountAccess(body.Str(), body.Str()),
                 DialogType.TakePicture => new DialogBody.TakePicture(body.Str(), body.Bool()),
+                DialogType.FrameImage => new DialogBody.FrameImage(body.Str(), body.U32(), body.U32()),
                 DialogType.SignInOffer => new DialogBody.SignInOffer(body.I32(), body.I32(), body.U32(), body.U32(), body.Bool(), body.StrList()),
                 DialogType.SavePassword => new DialogBody.SavePassword(body.Str(), body.Bool()),
                 DialogType.Install => new DialogBody.Install(body.Str(), body.Str(), body.Str(), body.Str(), body.U64(), body.Str(), body.U64(), body.StrList(), body.StrList()),

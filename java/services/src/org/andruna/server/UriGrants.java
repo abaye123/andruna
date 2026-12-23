@@ -343,6 +343,31 @@ public final class UriGrants {
         give(given, n, 0);
     }
 
+    /** Who holds the documents of a drop in sysd (crates/andruna-sysd drag). */
+    private static final String DROP_HOLDER = "android";
+
+    /**
+     * The app {@code pkg} takes the access to documents dropped on it (ADR
+     * 0241), for reading, until {@code owner} in the process {@code pid}
+     * ends or lets go of them ({@link #endDropped}).
+     */
+    void giveDropped(String pkg, int uid, List<Uri> uris, Object owner, int pid) {
+        for (Uri uri : uris) {
+            ProviderInfo pi = provider(uri.getAuthority());
+            if (pi == null) {
+                continue;
+            }
+            mTable.grant(pi.packageName, Process.SYSTEM_UID, DROP_HOLDER, pkg, uid,
+                    address(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION, owner, pid);
+        }
+    }
+
+    void endDropped(List<Uri> uris, Object owner) {
+        for (Uri uri : uris) {
+            mTable.end(owner, address(uri));
+        }
+    }
+
     /** The activity or service start {@code owner} ended. */
     void end(Object owner) {
         mTable.end(owner);

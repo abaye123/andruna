@@ -133,6 +133,9 @@ pub struct Supervisor {
     /// on first use ([`Supervisor::clipboard`]).
     clipboard: Arc<Clipboard>,
     clipboard_wired: Once,
+    /// Drags from Windows onto apps' windows (ADR 0241); watched for from
+    /// first use ([`Supervisor::drags`]).
+    drags: std::sync::OnceLock<Arc<crate::drag::Drags>>,
     /// The Android Keystore (ADR 0091), opened by [`Supervisor::keystore`]'s
     /// `start` at sysd start.
     keystore: Arc<crate::keystore::KeystoreService>,
@@ -388,6 +391,7 @@ impl Supervisor {
                 layout_root.join("cache").join("clipboard"),
             )),
             clipboard_wired: Once::new(),
+            drags: std::sync::OnceLock::new(),
             uri_handoff: Arc::new(
                 crate::uri::UriHandoff::default()
                     .with_events(layout_root.join("cache").join("events")),
@@ -736,6 +740,22 @@ impl Supervisor {
         )
         .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
         server.set_notification_handler(Box::new(move |change| notifications.apply(change)));
+        // The apps' own shortcuts in their jump lists (ADR 0251).
+        let me = Arc::downgrade(self);
+        let shortcuts = crate::shortcuts::Presenter::start(
+            self.layout.app_dir(),
+            self.config
+                .art_root
+                .join("framework")
+                .join("framework-res.apk"),
+            self.layout.shortcuts_dir(),
+            Box::new(move |package, items| {
+                me.upgrade()
+                    .map_or(Ok(false), |sup| sup.store.set_jump_list(package, items))
+            }),
+        )
+        .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
+        server.set_shortcuts_handler(Box::new(move |shown| shortcuts.apply(shown)));
         // The packages' media sessions on Windows' media transport
         // controls; Windows' buttons go back to the session as media keys
         // (ADR 0133).
@@ -1630,6 +1650,33 @@ impl Supervisor {
         self.package_for_pid(pid)
     }
 
+    /// Drags from Windows onto apps' windows, whoever owns those (ADR
+    /// 0241).
+    pub fn drags(self: &Arc<Self>) -> &Arc<crate::drag::Drags> {
+        self.drags.get_or_init(|| {
+            let drags = crate::drag::Drags::new(self.documents.clone());
+            let watched = drags.clone();
+            let windows = Arc::downgrade(&self.windows);
+            let started = std::thread::Builder::new()
+                .name("drags".into())
+                .spawn(move || {
+                    let targets = Box::new(move || {
+                        windows
+                            .upgrade()
+                            .map(|w| w.drop_targets())
+                            .unwrap_or_default()
+                    });
+                    if let Err(e) = crate::drag::win::run(watched, targets, || {}) {
+                        warn!("drags_not_watched", error = e);
+                    }
+                });
+            if let Err(e) = started {
+                warn!("drags_not_watched", error = e);
+            }
+            drags
+        })
+    }
+
     /// The clipboard service. Apps read it only while their window has
     /// the focus.
     pub fn clipboard(self: &Arc<Self>) -> &Arc<Clipboard> {
@@ -2340,6 +2387,7 @@ impl Supervisor {
                 .with_downloads(self.downloads().clone())
                 .with_share(self.share().clone())
                 .with_pictures(self.pictures())
+                .with_drags(self.drags().clone())
                 .with_print(self.print().clone())
                 .with_nfc_readers(self.nfc_readers())
                 .with_speech(self.speech.clone())
@@ -2821,28 +2869,7 @@ impl Supervisor {
         request: &str,
         tell: impl FnOnce(&framework::SystemServer) -> std::io::Result<()>,
     ) -> Result<(u32, bool), Failure> {
-        if !is_valid_package_name(package) {
-            return Err(Failure::new(
-                ErrorCode::InvalidPackageName,
-                format!("`{package}` is not a valid package name"),
-            ));
-        }
-        // Without a system server it is started: it knows what the
-        // notification sends from before (ADR 0207).
-        let server = self.system_server().or_else(|| {
-            let installed = matches!(self.store.get_installed(package), Ok(Some(_)));
-            let server = installed.then(|| self.start_system_server())?;
-            server
-                .inspect_err(|e| {
-                    warn!(
-                        "notification_click_without_server",
-                        package = package,
-                        error = e.message
-                    )
-                })
-                .ok()
-        });
-        if let Some(server) = server {
+        if let Some(server) = self.server_for_click(package)? {
             match tell(&server) {
                 Ok(()) => {
                     info!(
@@ -2857,6 +2884,66 @@ impl Supervisor {
             }
         }
         self.start_from(package, None, &StartOrigin::client(request, client_pid))
+    }
+
+    /// The user chose the shortcut `id` of `package` in its jump list
+    /// (ADR 0251): the system server starts its intents as the app's, or
+    /// opens the app when it does not have that shortcut any more. Returns
+    /// as [`Supervisor::click_notification`].
+    pub fn open_shortcut(
+        self: &Arc<Self>,
+        package: &str,
+        id: &str,
+        client_pid: Option<u32>,
+    ) -> Result<(u32, bool), Failure> {
+        if id.is_empty() || id.len() > crate::shortcuts::MAX_ID {
+            return Err(Failure::new(
+                ErrorCode::Malformed,
+                "not the id of a shortcut".to_string(),
+            ));
+        }
+        if let Some(server) = self.server_for_click(package)? {
+            match server.open_shortcut(package, id) {
+                Ok(()) => {
+                    // Without the id, which may name a person.
+                    info!("shortcut_opened", package = package);
+                    return Ok((self.host_pid(package).unwrap_or(0), true));
+                }
+                Err(e) => warn!("shortcut_open_failed", package = package, error = e),
+            }
+        }
+        self.start_from(
+            package,
+            None,
+            &StartOrigin::client("OpenShortcut", client_pid),
+        )
+    }
+
+    /// The system server, started when it does not run, to tell of what the
+    /// user clicked in the shell for `package`; `None` when it does not
+    /// start or the package is not installed.
+    fn server_for_click(
+        self: &Arc<Self>,
+        package: &str,
+    ) -> Result<Option<Arc<framework::SystemServer>>, Failure> {
+        if !is_valid_package_name(package) {
+            return Err(Failure::new(
+                ErrorCode::InvalidPackageName,
+                format!("`{package}` is not a valid package name"),
+            ));
+        }
+        if !matches!(self.store.get_installed(package), Ok(Some(_))) {
+            return Ok(None);
+        }
+        // It knows what notifications and shortcuts send from before
+        // (ADR 0207, ADR 0251).
+        Ok(self.system_server().or_else(|| {
+            self.start_system_server()
+                .inspect_err(|e| {
+                    warn!("click_without_server", package = package, error = e.message)
+                })
+                .ok()
+        }))
     }
 
     /// Starts `package`'s process without a task window, for background

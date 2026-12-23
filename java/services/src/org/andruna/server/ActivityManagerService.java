@@ -1601,6 +1601,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
+    private volatile java.util.function.Consumer<String> mAppCreated = pkg -> {};
+
+    /** {@code l} hears of a package whose application was created. */
+    void setAppCreatedListener(java.util.function.Consumer<String> l) {
+        mAppCreated = l;
+    }
+
     @Override
     public void finishAttachApplication(long startSeq, long timestampApplicationOnCreateNs) {
         // ActivityThread calls this after Application.onCreate returned
@@ -1612,6 +1619,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         Slog.i(TAG, "application of start sequence " + startSeq + " created");
         if (pkg != null) {
             Control.reply("created " + pkg + " " + Binder.getCallingPid() + " " + startSeq);
+            mAppCreated.accept(pkg);
         }
     }
 

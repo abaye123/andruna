@@ -378,6 +378,24 @@
   <data name="CameraSourceCancel" xml:space="preserve">
     <value>ביטול</value>
   </data>
+  <data name="FrameImageWindowTitle" xml:space="preserve">
+    <value>התאמת התמונה</value>
+  </data>
+  <data name="FrameImageHeading" xml:space="preserve">
+    <value>התמונה עבור &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="FrameImageHint" xml:space="preserve">
+    <value>אפשר להגדיל ולגרור את התמונה, עד שהמסגרת מראה בדיוק את מה שהאפליקציה צריכה לראות.</value>
+  </data>
+  <data name="FrameImageName" xml:space="preserve">
+    <value>התמונה במסגרת. מזיזים אותה עם מקשי החצים, ומגדילים ומקטינים עם פלוס ומינוס.</value>
+  </data>
+  <data name="FrameImageZoom" xml:space="preserve">
+    <value>הגדלה</value>
+  </data>
+  <data name="FrameImageTurn" xml:space="preserve">
+    <value>סיבוב</value>
+  </data>
   <data name="TakePictureWindowTitle" xml:space="preserve">
     <value>צילום תמונה</value>
   </data>
