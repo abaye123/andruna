@@ -2,6 +2,7 @@ package org.andruna.server;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -10,6 +11,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The rows of the download manager's provider (ADR 0220), kept across runs
@@ -20,12 +22,19 @@ import java.util.Map;
  * andruna-downloads 1
  * &lt;id&gt; &lt;uid&gt; &lt;field&gt;... (strings as UTF-8 hex, "~" for none)
  * </pre>
+ * The last four fields (the ETag, the failures, a 503's delay, the
+ * broadcast that is due) came later; a line without them is read too.
  *
  * <p>The columns are Downloads.Impl's and DownloadManager's own names for
  * them ({@link Row#value}). Plain Java, so the host tests run it.
  */
 public final class DownloadRows {
     private static final String HEADER = "andruna-downloads 1";
+    /** The fields of a line, and of one written before downloads were resumed. */
+    private static final int FIELDS = 29;
+    private static final int FIELDS_BEFORE_RESUME = 25;
+    /** How old the progress on disk may be (Constants.MIN_PROGRESS_TIME). */
+    static final long PROGRESS_MS = 2_000;
 
     // Downloads.Impl's columns.
     static final String ID = "_id";
@@ -69,6 +78,7 @@ public final class DownloadRows {
     // Downloads.Impl.STATUS_*.
     static final int STATUS_PENDING = 190;
     static final int STATUS_RUNNING = 192;
+    static final int STATUS_WAITING_TO_RETRY = 194;
     static final int STATUS_WAITING_FOR_NETWORK = 195;
     static final int STATUS_QUEUED_FOR_WIFI = 196;
     static final int STATUS_INSUFFICIENT_SPACE_ERROR = 198;
@@ -89,8 +99,13 @@ public final class DownloadRows {
 
     /** Whether a download with {@code status} has not ended and is to run. */
     static boolean unfinished(int status) {
-        return status == STATUS_PENDING || status == STATUS_RUNNING
-                || status == STATUS_WAITING_FOR_NETWORK || status == STATUS_QUEUED_FOR_WIFI;
+        return status == STATUS_PENDING || status == STATUS_RUNNING || waiting(status);
+    }
+
+    /** Whether an attempt ended and the download goes on later. */
+    static boolean waiting(int status) {
+        return status == STATUS_WAITING_TO_RETRY || status == STATUS_WAITING_FOR_NETWORK
+                || status == STATUS_QUEUED_FOR_WIFI;
     }
 
     /** One download. */
@@ -126,6 +141,18 @@ public final class DownloadRows {
         /** The app's path of its shared storage ({@code /sdcard/}). */
         public String sharedRoot = "/sdcard/";
         public long lastModified;
+        /** The ETag of what the file holds, or null: then it is not resumed. */
+        public String etag;
+        /** Attempts that failed since the last one that got data. */
+        public int failed;
+        /** Seconds the last 503 asked to wait; 0 before one. */
+        public int retryAfter;
+        /** Whether ACTION_DOWNLOAD_COMPLETE is still to be sent. */
+        public boolean announce;
+        /** When the next attempt is due, by the monotonic clock (ms); not kept. */
+        long retryAt;
+        /** When the row was last kept, by the monotonic clock (ms); not kept. */
+        private long mKeptAt;
 
         public Row(long id, int uid, String packageName) {
             this.id = id;
@@ -139,6 +166,41 @@ public final class DownloadRows {
                 return null;
             }
             return (area == 0 ? sharedRoot : CACHE_DIR) + path;
+        }
+
+        /**
+         * Takes what sysd told of the download at {@code now} (the wall
+         * clock), with {@code status} for its status; whether the row is to
+         * be kept now ({@code ms}: the monotonic clock). Progress is kept
+         * every {@link #PROGRESS_MS}: a restart goes on from what is kept.
+         */
+        boolean apply(BrokerCodec.Message m, int status, long now, long ms) {
+            String newPath = m.path.isEmpty() ? null : m.path;
+            String newTag = m.etag.isEmpty() ? null : m.etag;
+            boolean keep = status != STATUS_RUNNING || this.status != status
+                    || !Objects.equals(path, newPath) || !Objects.equals(etag, newTag)
+                    || m.bytes < currentBytes || ms - mKeptAt >= PROGRESS_MS;
+            this.status = status;
+            currentBytes = m.bytes;
+            totalBytes = m.total;
+            path = newPath;
+            etag = newTag;
+            failed = m.failed;
+            if (m.retryAfter > 0) {
+                retryAfter = m.retryAfter;
+            }
+            if (!m.uri.isEmpty()) {
+                uri = m.uri;
+            }
+            if (!appMimeType && !m.mimeType.isEmpty()) {
+                mimeType = m.mimeType;
+            }
+            lastModified = now;
+            announce = completed(status);
+            if (keep) {
+                mKeptAt = ms;
+            }
+            return keep;
         }
 
         /** The column {@code column}, by Downloads.Impl's or DownloadManager's name. */
@@ -251,6 +313,11 @@ public final class DownloadRows {
         mFile.write(this::bytes);
     }
 
+    /** Waits until the rows are on disk. Not called with this locked. */
+    void sync() throws IOException {
+        mFile.sync();
+    }
+
     /** Whether there was such a row. */
     public synchronized boolean remove(long id) {
         if (mRows.remove(id) == null) {
@@ -299,13 +366,15 @@ public final class DownloadRows {
                 Integer.toString(r.mediaScanned), Integer.toString(r.flags),
                 Integer.toString(r.status), Long.toString(r.currentBytes),
                 Long.toString(r.totalBytes), Integer.toString(r.area), enc(r.path),
-                enc(r.sharedRoot), Long.toString(r.lastModified));
+                enc(r.sharedRoot), Long.toString(r.lastModified), enc(r.etag),
+                Integer.toString(r.failed), Integer.toString(r.retryAfter),
+                r.announce ? "1" : "0");
     }
 
     static Row parse(String line) {
         String[] w = line.split(" ", -1);
-        if (w.length != 25) {
-            throw new IllegalArgumentException("a download has 25 fields");
+        if (w.length != FIELDS && w.length != FIELDS_BEFORE_RESUME) {
+            throw new IllegalArgumentException("a download has " + FIELDS + " fields");
         }
         Row r = new Row(Long.parseLong(w[0]), Integer.parseInt(w[1]), dec(w[2]));
         r.uri = dec(w[3]);
@@ -332,6 +401,12 @@ public final class DownloadRows {
         r.path = dec(w[22]);
         r.sharedRoot = dec(w[23]);
         r.lastModified = Long.parseLong(w[24]);
+        if (w.length == FIELDS) {
+            r.etag = dec(w[25]);
+            r.failed = Integer.parseInt(w[26]);
+            r.retryAfter = Integer.parseInt(w[27]);
+            r.announce = w[28].equals("1");
+        }
         if (r.packageName == null || r.uri == null || r.sharedRoot == null) {
             throw new IllegalArgumentException("a download without its package or URI");
         }
