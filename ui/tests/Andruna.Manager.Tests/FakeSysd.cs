@@ -435,6 +435,26 @@ internal static class TestWire
                 body.Add(shortcut.Available ? (byte)1 : (byte)0);
                 body.Add(shortcut.Present ? (byte)1 : (byte)0);
                 break;
+            case SysdResponse.AppNetwork { Value: var net }:
+                kind = SysdWire.Kind.AppNetwork;
+                body.Add((byte)net.Mode);
+                Str(net.Host);
+                body.Add((byte)net.Port);
+                body.Add((byte)(net.Port >> 8));
+                Str(net.User);
+                body.Add(net.HasPassword ? (byte)1 : (byte)0);
+                Str(net.Adapter);
+                Str(net.AdapterName);
+                body.Add(net.FallBack ? (byte)1 : (byte)0);
+                body.Add(net.Connected ? (byte)1 : (byte)0);
+                U32((uint)net.Adapters.Count);
+                foreach (var a in net.Adapters)
+                {
+                    Str(a.Id);
+                    Str(a.Name);
+                }
+
+                break;
             case SysdResponse.SiteLinks { Value: var sites }:
                 kind = SysdWire.Kind.SiteLinks;
                 body.Add(sites.On ? (byte)1 : (byte)0);
@@ -834,6 +854,12 @@ internal static class TestWire
             SysdWire.Kind.AllowSavingPasswords => new SysdRequest(kind) { Passwords = new() { Ids = [U64()] } },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
+            SysdWire.Kind.GetAppNetwork => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetAppProxy => new SysdRequest(kind, Str())
+            {
+                Proxy = new((ProxyMode)payload[at++], Str(), (ushort)(payload[at++] | (payload[at++] << 8)), Str(), payload[at++] == 1 ? Str() : null),
+            },
+            SysdWire.Kind.SetAppAdapter => new SysdRequest(kind, Str()) { Adapter = Str(), Allowed = payload[at++] == 1 },
             SysdWire.Kind.GetSiteLinks or SysdWire.Kind.CheckSiteLinks => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetDesktopShortcut or SysdWire.Kind.SetSiteLinks => new SysdRequest(kind, Str()) { Allowed = payload[at++] == 1 },
             SysdWire.Kind.GetDesktopShortcut or SysdWire.Kind.GetAppLinks or SysdWire.Kind.StopApp => new SysdRequest(kind, Str()),

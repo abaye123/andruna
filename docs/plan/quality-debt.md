@@ -2173,3 +2173,28 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   a folder when the drag comes over a window; on a network drive that does
   not answer, the drag stops for that time. Proper: ask on another thread and
   answer when it is known. (crates/andruna-sysd/src/drag/mod.rs)
+
+## An app's own proxy and adapter (ADR 0250)
+
+- **What passes a chosen adapter by** - programs an app starts, Windows'
+  name lookups, WebRTC in web pages and native code that calls Windows
+  directly use the adapter Windows chooses. Proper: hand the choice to child
+  processes, a resolver bound to the adapter (`DnsQueryEx` with an interface
+  index), and a filter per container SID, which needs an administrator.
+  (crates/andruna-lx/src/inet/route.rs)
+- **WebView's proxy at the next start** - the browser takes it on its command
+  line. Proper: restart the browser when no page is open, or say on the page
+  that the app has to start again. (crates/andruna-webview/src/ui.rs)
+- **Legacy broadcasts are the PC's** - `CONNECTIVITY_ACTION` tells every app
+  about the default network, also one tied to another adapter; the queries
+  answer right. Proper: a broadcast per app. (java/services
+  NetworkCallbacks.java, ConnectivityService.java)
+- **Own proxies are HTTP only** - no SOCKS, no script per app, and only the
+  Basic login. Proper: Digest and Negotiate in sysd; SOCKS behind the same
+  address. (crates/andruna-sysd/src/app_proxy.rs)
+- **Windows' proxy change is told to every app** - an app with a proxy of its
+  own gets Windows' in the `PROXY_CHANGE_ACTION` broadcast and its own right
+  after. Proper: a broadcast per app. (java/services SystemServer.java)
+- **A process that does not read** - a test for a process that stops reading
+  sysd's channel (it must not hold up other apps) needs a process of its own.
+  (crates/andruna-sysd/src/apps/mod.rs `post`)

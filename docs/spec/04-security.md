@@ -169,6 +169,14 @@ through lx's system call dispatch, the path guest code takes);
   runs in the app's process: native code that calls Windows directly gets
   past it there. Devices of a Public network cannot connect to an app's
   servers.
+- **An app's own proxy and adapter**
+  ([ADR 0250](../decisions/0250-an-app-s-own-proxy-and-adapter.md)) are the
+  user's settings, not a boundary: native code that calls Windows directly
+  passes both by. sysd carries the connections to the proxy and adds its
+  login, which the app never has. It connects only for a process whose token
+  has the internet, checks the local network's permission at the address it
+  reached, never connects to this PC for an app beyond the proxy the user
+  named, and refuses while the choice cannot be read.
 - **Loopback** works within a package: a process reaches its own
   listening sockets and those of the package's other processes on
   `127.0.0.1`, `::1` and the wildcard addresses. Loopback to or from

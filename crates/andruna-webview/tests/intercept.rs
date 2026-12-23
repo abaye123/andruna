@@ -425,6 +425,7 @@ fn requests_are_offered_to_the_app_and_its_responses_served() {
     assert!(configure(Config {
         user_data: root.join("app_webview"),
         parent: Parent::None,
+        proxy: Default::default(),
     }));
     let port443 = watch_443();
     let http = http_server();

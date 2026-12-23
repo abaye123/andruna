@@ -88,6 +88,7 @@ fn a_webview_is_created_as_a_child_of_the_window_the_app_owns() {
     assert!(configure(Config {
         user_data: root.join("app_webview"),
         parent: Parent::Window(task),
+        proxy: Default::default(),
     }));
     let web = Host::get();
     web.send(

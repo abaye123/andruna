@@ -70,7 +70,8 @@ public final class NetworkState {
 
     /**
      * The networks of a {@code network} line split into words, the default
-     * one first; null for a line that is not one.
+     * one first, or of a {@code network-others} line, where no network
+     * carries another; null for a line that is not one.
      */
     public static List<NetworkState> parse(String[] w) {
         try {
@@ -83,7 +84,7 @@ public final class NetworkState {
             for (int i = n - 1; i >= 0; i--) {
                 int at = 2 + i * FIELDS;
                 // Only a VPN is carried by the network after it.
-                boolean vpn = w[at + 4].equals("vpn");
+                boolean vpn = w[at + 4].equals("vpn") && w[0].equals("network");
                 NetworkState s = new NetworkState(w, at, vpn ? below : null);
                 out.add(0, s);
                 below = s;

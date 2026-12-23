@@ -189,6 +189,15 @@ public class ServiceConnectionTests
         public Task<SysdResult<AppLinksInfo>> GetAppLinksAsync(string package, CancellationToken ct = default) =>
             (current() ?? Nothing).GetAppLinksAsync(package, ct);
 
+        public Task<SysdResult<AppNetworkInfo>> GetAppNetworkAsync(string package, CancellationToken ct = default) =>
+            (current() ?? Nothing).GetAppNetworkAsync(package, ct);
+
+        public Task<SysdResult<AppNetworkInfo>> SetAppProxyAsync(string package, AppProxy proxy, CancellationToken ct = default) =>
+            (current() ?? Nothing).SetAppProxyAsync(package, proxy, ct);
+
+        public Task<SysdResult<AppNetworkInfo>> SetAppAdapterAsync(string package, string id, bool fallBack, CancellationToken ct = default) =>
+            (current() ?? Nothing).SetAppAdapterAsync(package, id, fallBack, ct);
+
         public Task<SysdResult<SiteLinksInfo>> GetSiteLinksAsync(string package, CancellationToken ct = default) =>
             (current() ?? Nothing).GetSiteLinksAsync(package, ct);
 

@@ -25,6 +25,8 @@
 pub mod activity;
 pub mod alarms;
 pub mod app_installs;
+pub mod app_network;
+pub mod app_proxy;
 pub mod appcontainer;
 pub mod apps;
 pub mod binder;

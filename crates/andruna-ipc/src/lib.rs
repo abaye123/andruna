@@ -49,4 +49,5 @@ pub use proto::{
     SiteLink, SiteState, Status, TakePictureDialog, TaskWindowState, UninstallDialog,
     WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
+pub use proto::{AdapterInfo, AppNetworkState, ProxyMode};
 pub use sys::{Sid, process_is_app_container};

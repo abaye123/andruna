@@ -154,6 +154,14 @@ impl Sock {
         s.map(Self::wrap).map_err(|_| last_error())
     }
 
+    /// The socket as a stream of Rust's, which owns it from here on.
+    pub fn into_stream(self) -> std::net::TcpStream {
+        use std::os::windows::io::FromRawSocket;
+        let raw = self.current.swap(ws::INVALID_SOCKET.0, Ordering::AcqRel);
+        // SAFETY: a live socket this value owned and no longer has.
+        unsafe { std::net::TcpStream::from_raw_socket(raw as u64) }
+    }
+
     /// Puts `other`'s socket behind this value. The one that was there
     /// stays open, unused, until this value is dropped, so that calls
     /// another thread makes on it at the same time see a live socket.

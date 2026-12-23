@@ -1719,6 +1719,81 @@
   <data name="AppStopFailedTitle" xml:space="preserve">
     <value>האפליקציה לא נעצרה</value>
   </data>
+  <data name="AppSectionNetwork" xml:space="preserve">
+    <value>רשת</value>
+  </data>
+  <data name="AppProxy" xml:space="preserve">
+    <value>שרת פרוקסי</value>
+  </data>
+  <data name="AppProxyDescription" xml:space="preserve">
+    <value>האפליקציה ודפי האינטרנט שבתוכה מונחים להשתמש בו. חלקים באפליקציה שמתחברים בעצמם, למשל בחלק מהמשחקים והשיחות, יכולים לעקוף אותו. בדפי אינטרנט השינוי חל בהפעלה הבאה של האפליקציה.</value>
+  </data>
+  <data name="AppProxyWindows" xml:space="preserve">
+    <value>כמו ב-&#x2066;Windows&#x2069;</value>
+  </data>
+  <data name="AppProxyNone" xml:space="preserve">
+    <value>בלי פרוקסי</value>
+  </data>
+  <data name="AppProxyOwn" xml:space="preserve">
+    <value>פרוקסי משלה</value>
+  </data>
+  <data name="AppProxyHost" xml:space="preserve">
+    <value>כתובת של פרוקסי &#x2066;HTTP&#x2069;</value>
+  </data>
+  <data name="AppProxyPort" xml:space="preserve">
+    <value>יציאה (פורט)</value>
+  </data>
+  <data name="AppProxyUser" xml:space="preserve">
+    <value>שם משתמש (לא חובה)</value>
+  </data>
+  <data name="AppProxyPassword" xml:space="preserve">
+    <value>סיסמה (לא חובה)</value>
+  </data>
+  <data name="AppProxyPasswordKept" xml:space="preserve">
+    <value>שמורה. אפשר להקליד כדי להחליף.</value>
+  </data>
+  <data name="AppProxySave" xml:space="preserve">
+    <value>שמירת הפרוקסי</value>
+  </data>
+  <data name="AppProxyNotSaved" xml:space="preserve">
+    <value>לא בשימוש עד שיישמר.</value>
+  </data>
+  <data name="AppProxyUnreadable" xml:space="preserve">
+    <value>אי אפשר לקרוא את הבחירה השמורה, ולכן האפליקציה לא יכולה להתחבר דרך פרוקסי. צריך לבחור שוב.</value>
+  </data>
+  <data name="AppProxyInvalid" xml:space="preserve">
+    <value>צריך להזין כתובת, ויציאה בין 1 ל-65535.</value>
+  </data>
+  <data name="AppProxySavedTitle" xml:space="preserve">
+    <value>הפרוקסי נשמר</value>
+  </data>
+  <data name="AppProxyPasswordAgain" xml:space="preserve">
+    <value>הסיסמה הוסרה, כי הכתובת, היציאה או שם המשתמש השתנו. אם הפרוקסי דורש סיסמה, צריך להזין אותה שוב.</value>
+  </data>
+  <data name="AppNetworkFailedTitle" xml:space="preserve">
+    <value>הרשת לא שונתה</value>
+  </data>
+  <data name="AppAdapter" xml:space="preserve">
+    <value>מתאם רשת</value>
+  </data>
+  <data name="AppAdapterDescription" xml:space="preserve">
+    <value>חיבורים חדשים של האפליקציה יוצאים דרכו. תוכניות שהאפליקציה מפעילה ושיחות בדפי אינטרנט יכולות להשתמש במתאם אחר. זו אינה חסימה מפני אפליקציה שרוצה לעקוף.</value>
+  </data>
+  <data name="AppAdapterAutomatic" xml:space="preserve">
+    <value>אוטומטי</value>
+  </data>
+  <data name="AppAdapterNotConnected" xml:space="preserve">
+    <value>לא מחובר: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppAdapterFallBack" xml:space="preserve">
+    <value>להשתמש ברשת אחרת כשהמתאם לא מחובר</value>
+  </data>
+  <data name="AppAdapterGone" xml:space="preserve">
+    <value>המתאם לא מחובר: לאפליקציה אין רשת.</value>
+  </data>
+  <data name="AppAdapterGoneFallsBack" xml:space="preserve">
+    <value>המתאם לא מחובר: האפליקציה משתמשת ברשת ש-&#x2066;Windows&#x2069; בוחר.</value>
+  </data>
   <data name="AppSectionSites" xml:space="preserve">
     <value>אתרים</value>
   </data>

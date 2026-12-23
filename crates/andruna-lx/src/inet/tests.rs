@@ -422,6 +422,7 @@ fn duplicate_for_test(s: &std::net::TcpStream) -> Vec<u8> {
 /// nobody: nothing may be sent to it.
 #[test]
 fn the_local_network_needs_an_answer() {
+    let _turn = lock(&PROCESS_WIDE);
     assert!(local::set_gate(Box::new(TestGate)));
     let answer = |a| GATE.lock().unwrap().0 = a;
     let lan: SocketAddr = "10.255.255.1:9".parse().unwrap();
@@ -1069,4 +1070,59 @@ fn a_java_datagram_socket_opens_and_joins_groups() {
         setopt(tcp, IPPROTO_IP, IP_MULTICAST_ALL, 0),
         Err(ENOPROTOOPT)
     );
+}
+
+/// Held by the tests that change what holds for the whole process and look
+/// at addresses outside the PC.
+pub(super) static PROCESS_WIDE: Mutex<()> = Mutex::new(());
+
+#[test]
+fn a_chosen_adapter_that_is_gone_is_no_network() {
+    let _turn = lock(&PROCESS_WIDE);
+    let u = socket(2, SOCK_DGRAM);
+    let t = socket(2, SOCK_STREAM);
+    let t6 = socket(10, SOCK_STREAM);
+    let l = socket(2, SOCK_STREAM);
+    bind(l, &v4([127, 0, 0, 1], 0)).unwrap();
+    sys(Sysno::Listen, [i64::from(l), 1, 0, 0, 0, 0]).unwrap();
+    let here = name(l, false).unwrap().port();
+    // TEST-NET-1 and its IPv4-mapped form: no host has them.
+    let far = v4([192, 0, 2, 1], 9);
+    let mapped = v6(Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped(), 9);
+    route::set_user(route::Route::Gone);
+    assert_eq!(connect(t, &far), Err(ENETUNREACH));
+    assert_eq!(connect(t6, &mapped), Err(ENETUNREACH));
+    assert_eq!(sendto(u, b"x", &far), Err(ENETUNREACH));
+    assert_eq!(connect(u, &far), Err(ENETUNREACH));
+    // The PC itself is there.
+    let here = connect(t, &v4([127, 0, 0, 1], here));
+    route::set_user(route::Route::Auto);
+    here.unwrap();
+    for fd in [u, t, t6, l] {
+        close(fd);
+    }
+}
+
+#[test]
+fn a_socket_is_bound_to_an_adapter_that_is_there() {
+    let _turn = lock(&PROCESS_WIDE);
+    let u = socket(2, SOCK_DGRAM);
+    assert_eq!(getopt(u, SOL_SOCKET, SO_BINDTOIFINDEX), Ok(0));
+    assert_eq!(setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, -1), Err(EINVAL));
+    assert_eq!(
+        setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, 0x7fff_0000),
+        Err(ENODEV)
+    );
+    let list = crate::sys::netif::adapters().unwrap();
+    let index = list.iter().find(|a| a.up).unwrap().index as i32;
+    setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, index).unwrap();
+    assert_eq!(getopt(u, SOL_SOCKET, SO_BINDTOIFINDEX), Ok(index));
+    // The process's own is apart, and another socket has it.
+    setopt(u, SOL_SOCKET, SO_PROCESS_BINDTOIFINDEX, index).unwrap();
+    let now = route::process();
+    setopt(u, SOL_SOCKET, SO_PROCESS_BINDTOIFINDEX, 0).unwrap();
+    assert_eq!((now, route::process()), (index as u32, 0));
+    setopt(u, SOL_SOCKET, SO_BINDTOIFINDEX, 0).unwrap();
+    assert_eq!(getopt(u, SOL_SOCKET, SO_BINDTOIFINDEX), Ok(0));
+    close(u);
 }

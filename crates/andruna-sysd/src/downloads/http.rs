@@ -7,7 +7,8 @@ use std::ffi::c_void;
 use std::net::SocketAddr;
 
 use windows::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
     WINHTTP_CONNECTION_INFO, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE,
     WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_CONNECTION_INFO, WINHTTP_OPTION_DISABLE_FEATURE,
     WINHTTP_QUERY_CONNECTION, WINHTTP_QUERY_CONTENT_DISPOSITION, WINHTTP_QUERY_CONTENT_LENGTH,
@@ -62,22 +63,37 @@ pub struct Response {
     pub status: u32,
 }
 
+/// The proxy of a request.
+#[derive(Clone, Copy, Debug)]
+pub enum Proxy {
+    Windows,
+    None,
+    /// For every address but the PC's own, which WinHTTP connects to itself.
+    At(std::net::SocketAddrV4),
+}
+
 /// Sends `GET url` with `headers` (`Name: value` each) and waits for the
 /// response's headers. `resume` asks for the rest of a file from a byte
 /// on, if it still has this `ETag`.
-pub fn get(url: &Url, headers: &[String], resume: Option<(u64, &str)>) -> Result<Response, String> {
-    // SAFETY: a new session with the user's proxy settings; closed by its
-    // Handle.
+pub fn get(
+    url: &Url,
+    headers: &[String],
+    resume: Option<(u64, &str)>,
+    proxy: Proxy,
+) -> Result<Response, String> {
+    let at = match proxy {
+        Proxy::At(a) => HSTRING::from(a.to_string()),
+        _ => HSTRING::new(),
+    };
+    let (access, name) = match proxy {
+        Proxy::Windows => (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null()),
+        Proxy::None => (WINHTTP_ACCESS_TYPE_NO_PROXY, PCWSTR::null()),
+        Proxy::At(_) => (WINHTTP_ACCESS_TYPE_NAMED_PROXY, PCWSTR(at.as_ptr())),
+    };
+    // SAFETY: a new session; the proxy's name outlives the call; closed by
+    // its Handle.
     let session = open(
-        unsafe {
-            WinHttpOpen(
-                w!("Andruna"),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            )
-        },
+        unsafe { WinHttpOpen(w!("Andruna"), access, name, PCWSTR::null(), 0) },
         "session",
     )?;
     // SAFETY: a live session handle.

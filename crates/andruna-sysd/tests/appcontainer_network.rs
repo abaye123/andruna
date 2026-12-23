@@ -649,6 +649,8 @@ impl Child {
                         family.parse().unwrap(),
                         target,
                         false,
+                        true,
+                        None,
                     ) {
                         Ok(info) => format!(
                             "connected ok {}",
@@ -1014,8 +1016,8 @@ fn a_local_proxy_is_the_only_loopback_endpoint_outside() {
     // sysd's own check, whatever the app asks.
     // Also with the local network allowed: this PC is not a device of it.
     let other_target = format!("127.0.0.1:{other_port}");
-    let refused =
-        [false, true].map(|lan| andruna_sysd::proxy::connect_for(c.p.pid, 2, &other_target, lan));
+    let refused = [false, true]
+        .map(|lan| andruna_sysd::proxy::connect_for(c.p.pid, 2, &other_target, lan, true, None));
     c.finish();
     expect(&r, &probes, &probes[0], "ok", 5000);
     expect(&r, &probes, &probes[1], "ok", 5000);

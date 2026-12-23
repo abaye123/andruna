@@ -143,6 +143,9 @@ pub struct Supervisor {
     uri_handoff: Arc<crate::uri::UriHandoff>,
     /// The links Windows hands to apps (ADR 0199), set by sysd's start.
     app_links: std::sync::OnceLock<Arc<crate::links::AppLinks>>,
+    app_networks: std::sync::OnceLock<crate::app_network::AppNetworks>,
+    /// How many connections each app has through sysd now.
+    app_ways: Mutex<HashMap<String, Arc<std::sync::atomic::AtomicUsize>>>,
     site_links: std::sync::OnceLock<Arc<crate::site_links::SiteLinks>>,
     /// The apps' folders in the user's folders (ADR 0236).
     user_folders: std::sync::OnceLock<crate::user_folders::UserFolders>,
@@ -402,6 +405,8 @@ impl Supervisor {
                     .with_events(layout_root.join("cache").join("events")),
             ),
             app_links: std::sync::OnceLock::new(),
+            app_networks: std::sync::OnceLock::new(),
+            app_ways: Mutex::default(),
             site_links: std::sync::OnceLock::new(),
             user_folders: std::sync::OnceLock::new(),
             alarms: std::sync::OnceLock::new(),
@@ -709,7 +714,9 @@ impl Supervisor {
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
-        let _ = self.network().with_current(|w, n| server.network_now(w, n));
+        let _ = self
+            .network()
+            .with_current(|w, n, o| server.network_now(w, n, o));
         // The launched activity's window attributes go to its task window;
         // the system server gets the window's monitor and configuration
         // back before it launches the activity (ADR 0088).
@@ -984,7 +991,14 @@ impl Supervisor {
         }
         // Network changes reach it from here on; one since its first lines
         // is in this one (the same networks again change nothing).
-        let _ = self.network().with_current(|w, n| server.network_now(w, n));
+        let _ = self
+            .network()
+            .with_current(|w, n, o| server.network_now(w, n, o));
+        self.network().with_all(|all| {
+            for name in self.app_networks().packages() {
+                self.announce_app_network(&server, &name, all);
+            }
+        });
         self.wire_locales();
         let _ = server.locales_changed(&crate::locales::current());
         let _ = server.clock_changed(crate::locales::clock());
@@ -2304,6 +2318,7 @@ impl Supervisor {
     pub fn downloads(self: &Arc<Self>) -> &Arc<crate::downloads::Downloads> {
         self.downloads.get_or_init(|| {
             let (me, lan) = (Arc::downgrade(self), Arc::downgrade(self));
+            let way = Arc::downgrade(self);
             crate::downloads::Downloads::new(
                 self.shared_storage(),
                 self.layout.root.join("system").join("downloads"),
@@ -2315,6 +2330,7 @@ impl Supervisor {
                 Box::new(move |package| {
                     lan.upgrade().is_some_and(|s| s.use_local_network(package))
                 }),
+                Box::new(move |package| way.upgrade().ok_or(111)?.download_way(package)),
             )
         })
     }
@@ -2825,7 +2841,7 @@ impl Supervisor {
 
     /// The first use of the local network by the process `h`: tells it the
     /// answer.
-    fn ask_local_network(&self, h: &HostProcess) {
+    fn ask_local_network(&self, h: &Arc<HostProcess>) {
         self.local_network_for(&h.package, h.pid);
         self.tell_local_network(h, true);
     }
@@ -2865,7 +2881,7 @@ impl Supervisor {
 
     /// Tells the process `h` what it may do on the local network now; a
     /// refusal only as an `answer`, since the user may still be asked.
-    fn tell_local_network(&self, h: &HostProcess, answer: bool) {
+    fn tell_local_network(&self, h: &Arc<HostProcess>, answer: bool) {
         use andruna_ipc::host::LocalAccess;
         let _order = self.local_told.lock().unwrap_or_else(|e| e.into_inner());
         let a = match (self.holds_local_network(&h.package), h.private_network()) {
@@ -3513,11 +3529,138 @@ impl Supervisor {
                 .unwrap_or_else(|| Arc::new(crate::network::win::WindowsNetwork::default()));
             let me = Arc::downgrade(self);
             crate::network::Monitor::start(source, move |change| {
-                if let Some(s) = me.upgrade().and_then(|s| s.system_server()) {
+                let Some(me) = me.upgrade() else { return };
+                if let crate::network::Change::Settled(all) = change {
+                    me.tell_app_networks(all);
+                } else if let Some(s) = me.system_server() {
                     let _ = s.network_changed(change);
                 }
             })
         })
+    }
+
+    /// What the user chose for each app's network (ADR 0250).
+    pub fn app_networks(&self) -> &crate::app_network::AppNetworks {
+        self.app_networks.get_or_init(|| {
+            crate::app_network::AppNetworks::new(self.layout.root.join("system").join("network"))
+        })
+    }
+
+    /// The adapters the user can choose from now.
+    pub fn network_adapters(self: &Arc<Self>) -> Vec<crate::network::Adapter> {
+        self.network().with_all(crate::network::adapters_of)
+    }
+
+    /// The user changed `package`'s proxy or adapter: tells its process and
+    /// the system server.
+    pub fn app_network_changed(self: &Arc<Self>, package: &str) {
+        self.network()
+            .with_all(|all| self.tell_app_network(package, all));
+    }
+
+    /// The PC's networks changed: tells the apps with a choice of their own.
+    fn tell_app_networks(&self, all: &[crate::network::Network]) {
+        for name in self.app_networks().packages() {
+            self.tell_app_network(&name, all);
+        }
+    }
+
+    fn tell_app_network(&self, package: &str, all: &[crate::network::Network]) {
+        self.tell_host(package, all);
+        if let Some(server) = self.system_server() {
+            self.announce_app_network(&server, package, all);
+        }
+    }
+
+    /// Tells the process of `package`, if one runs.
+    fn tell_host(&self, package: &str, all: &[crate::network::Network]) {
+        if let Some(h) = self.host(package) {
+            let t = self.app_networks().told(
+                package,
+                &crate::network::adapters_of(all),
+                crate::proxy::local_endpoints(),
+            );
+            h.send_network(t);
+        }
+    }
+
+    /// Tells `server` which network and proxy `package` has.
+    fn announce_app_network(
+        &self,
+        server: &SystemServer,
+        package: &str,
+        all: &[crate::network::Network],
+    ) {
+        let (network, proxy) = self.app_networks().announced(package, all);
+        if let Err(e) = server.announce_network(package, network, proxy) {
+            warn!("app_network_not_announced", package = package, error = e);
+        }
+    }
+
+    /// How a connection of `package` through sysd goes on now, or the Linux
+    /// errno of the refusal.
+    fn app_way(self: &Arc<Self>, package: &str) -> Result<crate::app_proxy::Way, i32> {
+        use crate::app_network::Proxy;
+        use crate::app_proxy::{Upstream, Way};
+        let upstream = match self.app_networks().proxy(package) {
+            Proxy::Own(o) => Upstream::Proxy(o),
+            Proxy::Windows => Upstream::Direct {
+                windows_proxy: true,
+            },
+            Proxy::None => Upstream::Direct {
+                windows_proxy: false,
+            },
+            Proxy::Unreadable => return Err(111), // ECONNREFUSED
+        };
+        Ok(Way {
+            upstream,
+            route: self.app_networks().route(package, &self.network_adapters()),
+            local_network: self.holds_local_network(package),
+            open: self
+                .app_ways
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(package.to_string())
+                .or_default()
+                .clone(),
+        })
+    }
+
+    /// The way of a download sysd makes for `package`.
+    fn download_way(self: &Arc<Self>, package: &str) -> Result<crate::downloads::Via, i32> {
+        use crate::app_network::{Proxy, Route};
+        use crate::downloads::Via;
+        let n = self.app_networks();
+        match (n.proxy(package), n.route(package, &self.network_adapters())) {
+            (Proxy::Windows, Route::Auto) => Ok(Via::Windows),
+            (Proxy::None, Route::Auto) => Ok(Via::Direct),
+            _ => self.app_way(package).map(Via::Way),
+        }
+    }
+
+    fn network_hooks(self: &Arc<Self>, package: &str) -> crate::apps::NetworkHooks {
+        let me = || (Arc::downgrade(self), package.to_string());
+        let (told, way, windows) = (me(), me(), me());
+        crate::apps::NetworkHooks {
+            told: Arc::new(move || match told.0.upgrade() {
+                Some(s) => s.app_networks().told(
+                    &told.1,
+                    &s.network_adapters(),
+                    crate::proxy::local_endpoints(),
+                ),
+                None => crate::app_network::Told {
+                    local_proxies: Vec::new(),
+                    route: crate::app_network::Route::Gone,
+                    web_proxy: andruna_ipc::host::WebProxy::Windows,
+                },
+            }),
+            way: Arc::new(move || way.0.upgrade().ok_or(111)?.app_way(&way.1)),
+            windows: Arc::new(move || {
+                windows.0.upgrade().is_some_and(|s| {
+                    s.app_networks().proxy(&windows.1) == crate::app_network::Proxy::Windows
+                })
+            }),
+        }
     }
 
     /// Passes Windows' proxy changes on (ADR 0148): the loopback endpoints
@@ -3536,9 +3679,15 @@ impl Supervisor {
                 .values()
                 .cloned()
                 .collect();
-            for h in hosts {
-                let _ = h.send_local_proxies(endpoints);
-            }
+            sup.network().with_all(|all| {
+                let adapters = crate::network::adapters_of(all);
+                for h in hosts {
+                    let t = sup
+                        .app_networks()
+                        .told(&h.package, &adapters, endpoints.to_vec());
+                    h.send_network(t);
+                }
+            });
             if let Some(s) = sup.system_server() {
                 let _ = s.proxy_changed(settings);
             }
@@ -3824,6 +3973,7 @@ impl Supervisor {
         let ctx = StartContext {
             layout: &layout,
             local_network: Some(local_network),
+            network: Some(self.network_hooks(&pkg.name)),
             config: &self.config,
             job: self.job.handle(),
             boot_image: boot.as_deref(),
@@ -3912,6 +4062,11 @@ impl Supervisor {
             hosts.insert(package.to_string(), h);
         } else {
             self.windows.close_package(package, Some(pid));
+        }
+        drop(hosts);
+        // What changed since its assignment found no process to tell.
+        if !gone && package != framework::SYSTEM_PACKAGE {
+            self.network().with_all(|all| self.tell_host(package, all));
         }
         Ok((pid, false))
     }

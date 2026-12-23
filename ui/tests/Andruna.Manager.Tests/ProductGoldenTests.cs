@@ -7,7 +7,8 @@ namespace Andruna.Manager.Tests;
 /// The manager's codec for the package manager messages (golden file
 /// <c>v1-pkg.txt</c>) and the event and diagnostics messages
 /// (<c>v1-events.txt</c>), those about links (<c>v1-links.txt</c>), permissions
-/// (<c>v1-permissions.txt</c>) and running apps (<c>v1-running.txt</c>), written by
+/// (<c>v1-permissions.txt</c>), running apps (<c>v1-running.txt</c>) and an app's
+/// proxy and adapter (<c>v1-network.txt</c>), written by
 /// the Rust encoder in crates/andruna-ipc.
 /// </summary>
 public class ProductGoldenTests
@@ -15,7 +16,7 @@ public class ProductGoldenTests
     private static string Fixture(string name, [CallerFilePath] string here = "") => Path.GetFullPath(Path.Combine(
         Path.GetDirectoryName(here)!, "..", "..", "..", "crates", "andruna-ipc", "tests", "golden", name));
 
-    private static readonly Dictionary<string, (uint Id, byte[] Payload)> Golden = new[] { "v1-pkg.txt", "v1-events.txt", "v1-links.txt", "v1-permissions.txt", "v1-running.txt" }
+    private static readonly Dictionary<string, (uint Id, byte[] Payload)> Golden = new[] { "v1-pkg.txt", "v1-events.txt", "v1-links.txt", "v1-permissions.txt", "v1-running.txt", "v1-network.txt" }
         .SelectMany(f => File.ReadAllLines(Fixture(f)))
         .Where(l => l.Length > 0 && !l.StartsWith('#'))
         .Select(l => l.Split(' '))
@@ -43,6 +44,10 @@ public class ProductGoldenTests
         { "request.get_site_links", SysdRequest.GetSiteLinks("com.example.app") },
         { "request.set_site_links", SysdRequest.SetSiteLinks("com.example.app", false) },
         { "request.check_site_links", SysdRequest.CheckSiteLinks("com.example.app") },
+        { "request.get_app_network", SysdRequest.GetAppNetwork("com.example.app") },
+        { "request.set_app_proxy", SysdRequest.SetAppProxy("com.example.app", new(ProxyMode.Own, "proxy.example", 3128, "me", "s3cret")) },
+        { "request.set_app_proxy_keep", SysdRequest.SetAppProxy("com.example.app", new(ProxyMode.Own, "proxy.example", 3128, "me", null)) },
+        { "request.set_app_adapter", SysdRequest.SetAppAdapter("com.example.app", "{A1}", true) },
         { "request.set_app_links", SysdRequest.SetAppLinks("com.example.app", LinkChoice.On) },
         { "request.list_running_apps", SysdRequest.ListRunningApps() },
         { "request.stop_app", SysdRequest.StopApp("com.example.app") },
@@ -71,6 +76,14 @@ public class ProductGoldenTests
         { "response.install_cancel_noted", new SysdResponse.InstallCancelNoted(true) },
         { "response.installer_source", new SysdResponse.InstallerSource(new InstallerSourceInfo(InstallerChoice.On, false, 4012, string.Concat(Enumerable.Repeat("ab", 32)))) },
         { "response.desktop_shortcut", new SysdResponse.DesktopShortcut(new DesktopShortcutInfo(true, false)) },
+        {
+            "response.app_network", new SysdResponse.AppNetwork(new AppNetworkInfo(
+                ProxyMode.Own, "proxy.example", 3128, "me", true, "{A1}", "Work VPN", true, false, [new("{B2}", "Wi-Fi")]))
+        },
+        {
+            "response.app_network_unreadable", new SysdResponse.AppNetwork(new AppNetworkInfo(
+                ProxyMode.Unreadable, "proxy.example", 3128, "me", true, "{A1}", "Work VPN", true, false, []))
+        },
         {
             "response.site_links", new SysdResponse.SiteLinks(new SiteLinksInfo(true, true, [
                 new("example.com", SiteState.Verified), new("*.example.org", SiteState.Refused),

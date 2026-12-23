@@ -71,6 +71,37 @@ public sealed partial class AppPage : Page
         }
     }
 
+    private async void OnProxyChosen(object sender, SelectionChangedEventArgs e)
+    {
+        // Only the user's choice differs from the state it is bound to.
+        if (sender is ComboBox { SelectedIndex: >= 0 } c && c.SelectedIndex != Vm.ProxyIndex)
+        {
+            await Vm.SetProxyIndexAsync(c.SelectedIndex);
+            c.SelectedIndex = Vm.ProxyIndex;
+        }
+    }
+
+    private async void OnSaveProxyClick(object sender, RoutedEventArgs e) => await Vm.SaveProxyAsync();
+
+    private async void OnAdapterChosen(object sender, SelectionChangedEventArgs e)
+    {
+        // A new list of adapters clears the choice for a moment.
+        if (sender is ComboBox { SelectedIndex: >= 0 } c && c.SelectedIndex != Vm.AdapterIndex)
+        {
+            await Vm.SetAdapterIndexAsync(c.SelectedIndex);
+            c.SelectedIndex = Vm.AdapterIndex;
+        }
+    }
+
+    private async void OnFallBackClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox c)
+        {
+            await Vm.SetFallsBackAsync(c.IsChecked == true);
+            c.IsChecked = Vm.FallsBack;
+        }
+    }
+
     private async void OnCheckSites(object sender, RoutedEventArgs e) => await Vm.CheckSitesAsync();
 
     private async void OnSitesToggled(object sender, RoutedEventArgs e)

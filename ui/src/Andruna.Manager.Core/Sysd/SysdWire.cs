@@ -76,6 +76,9 @@ public static class SysdWire
         public const ushort GetSiteLinks = 0x0093;
         public const ushort SetSiteLinks = 0x0094;
         public const ushort CheckSiteLinks = 0x0095;
+        public const ushort GetAppNetwork = 0x00F0;
+        public const ushort SetAppProxy = 0x00F1;
+        public const ushort SetAppAdapter = 0x00F2;
         public const ushort GetPermissions = 0x00B0;
         public const ushort SetPermission = 0x00B1;
 
@@ -127,6 +130,7 @@ public static class SysdWire
         public const ushort DesktopShortcut = 0x8072;
         public const ushort AppLinks = 0x8090;
         public const ushort SiteLinks = 0x8093;
+        public const ushort AppNetwork = 0x80F0;
         public const ushort Permissions = 0x80B0;
         public const ushort RunningApps = 0x80C0;
         public const ushort GoogleAccount = 0x8080;
@@ -217,7 +221,27 @@ public static class SysdWire
                 w.Str(request.Package ?? string.Empty);
                 w.U8(request.Allowed ? (byte)1 : (byte)0);
                 break;
+            case Kind.SetAppProxy:
+                var proxy = request.Proxy ?? new AppProxy(ProxyMode.Windows, string.Empty, 0, string.Empty, null);
+                w.Str(request.Package ?? string.Empty);
+                w.U8((byte)proxy.Mode);
+                w.Str(proxy.Host);
+                w.U16(proxy.Port);
+                w.Str(proxy.User);
+                w.U8(proxy.Password is null ? (byte)0 : (byte)1);
+                if (proxy.Password is not null)
+                {
+                    w.Str(proxy.Password);
+                }
+
+                break;
+            case Kind.SetAppAdapter:
+                w.Str(request.Package ?? string.Empty);
+                w.Str(request.Adapter ?? string.Empty);
+                w.U8(request.Allowed ? (byte)1 : (byte)0);
+                break;
             case Kind.GetDesktopShortcut:
+            case Kind.GetAppNetwork:
             case Kind.GetAppLinks:
             case Kind.GetSiteLinks:
             case Kind.CheckSiteLinks:
@@ -366,6 +390,8 @@ public static class SysdWire
             Kind.InstallerSource => new SysdResponse.InstallerSource(new InstallerSourceInfo(
                 (InstallerChoice)r.U8(), r.Bool(), r.U64(), r.Str())),
             Kind.DesktopShortcut => new SysdResponse.DesktopShortcut(new DesktopShortcutInfo(r.Bool(), r.Bool())),
+            Kind.AppNetwork => new SysdResponse.AppNetwork(new AppNetworkInfo(
+                (ProxyMode)r.U8(), r.Str(), r.U16(), r.Str(), r.Bool(), r.Str(), r.Str(), r.Bool(), r.Bool(), r.Adapters())),
             Kind.SiteLinks => new SysdResponse.SiteLinks(new SiteLinksInfo(r.Bool(), r.Bool(), r.SiteLinks())),
             Kind.AppLinks => new SysdResponse.AppLinks(new AppLinksInfo((LinkChoice)r.U8(), r.AppLinks())),
             Kind.Permissions => new SysdResponse.Permissions(r.Permissions()),
@@ -803,6 +829,19 @@ public static class SysdWire
             return list;
         }
 
+        public IReadOnlyList<AdapterInfo> Adapters()
+        {
+            // The length prefixes of the id and the name.
+            var n = Count(4);
+            var list = new List<AdapterInfo>(n);
+            for (var i = 0; i < n; i++)
+            {
+                list.Add(new AdapterInfo(Str(), Str()));
+            }
+
+            return list;
+        }
+
         public IReadOnlyList<SiteLink> SiteLinks()
         {
             // A host's length prefix and its state: at least 3 bytes.
@@ -1183,6 +1222,19 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
 
     public static SysdRequest GetAppLinks(string package) => new(SysdWire.Kind.GetAppLinks, package);
 
+    /// <summary>SetAppProxy's proxy.</summary>
+    public AppProxy? Proxy { get; init; }
+
+    /// <summary>SetAppAdapter's adapter.</summary>
+    public string? Adapter { get; init; }
+
+    public static SysdRequest GetAppNetwork(string package) => new(SysdWire.Kind.GetAppNetwork, package);
+
+    public static SysdRequest SetAppProxy(string package, AppProxy proxy) => new(SysdWire.Kind.SetAppProxy, package) { Proxy = proxy };
+
+    public static SysdRequest SetAppAdapter(string package, string id, bool fallBack) =>
+        new(SysdWire.Kind.SetAppAdapter, package) { Adapter = id, Allowed = fallBack };
+
     public static SysdRequest GetSiteLinks(string package) => new(SysdWire.Kind.GetSiteLinks, package);
 
     public static SysdRequest SetSiteLinks(string package, bool on) => new(SysdWire.Kind.SetSiteLinks, package) { Allowed = on };
@@ -1349,6 +1401,9 @@ public abstract record SysdResponse
 
     /// <summary>GetDesktopShortcut's and SetDesktopShortcut's answer (0x8072).</summary>
     public sealed record DesktopShortcut(DesktopShortcutInfo Value) : SysdResponse;
+
+    /// <summary>GetAppNetwork's, SetAppProxy's and SetAppAdapter's answer (0x80F0).</summary>
+    public sealed record AppNetwork(AppNetworkInfo Value) : SysdResponse;
 
     /// <summary>GetSiteLinks's, SetSiteLinks's and CheckSiteLinks's answer (0x8093).</summary>
     public sealed record SiteLinks(SiteLinksInfo Value) : SysdResponse;

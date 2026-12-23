@@ -269,6 +269,7 @@ fn pages_are_darkened_as_the_apps_theme_and_settings_say() {
     assert!(configure(Config {
         user_data: root.join("app_webview"),
         parent: Parent::None,
+        proxy: Default::default(),
     }));
     let mut d = Driver {
         host: Host::get(),

@@ -71,6 +71,25 @@ pub struct Link {
     pub dns: Vec<IpAddr>,
     /// The DNS search domain, empty for none.
     pub domain: String,
+    /// The adapter as Windows and the user know it.
+    pub id: Adapter,
+}
+
+/// An adapter internet traffic can go through, for the user to choose
+/// (ADR 0250).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Adapter {
+    /// Windows' identifier, which stays with it.
+    pub id: String,
+    /// Windows' name of the connection.
+    pub name: String,
+    /// Its interface index now.
+    pub index: u32,
+}
+
+/// The adapters of `networks`.
+pub fn adapters_of(networks: &[Network]) -> Vec<Adapter> {
+    networks.iter().map(|n| n.link.id.clone()).collect()
 }
 
 /// The PC's network state at one moment.
@@ -79,6 +98,9 @@ pub struct Snapshot {
     /// The network internet traffic goes through, then, when it is a VPN,
     /// the one that carries it. Empty without a network.
     pub links: Vec<Link>,
+    /// The other connected networks that lead out of the PC, which an app
+    /// uses only when it or the user asks for them (ADR 0250).
+    pub others: Vec<Link>,
     /// Every adapter that is connected and has a default gateway.
     pub connected: Vec<u64>,
     /// The Wi-Fi adapter, used or not (ADR 0124).
@@ -92,6 +114,12 @@ pub enum Change<'a> {
     /// change: an app that hears of a Wi-Fi network finds its address.
     Wifi(&'a WifiState),
     Networks(&'a [Network]),
+    /// The other networks ([`Snapshot::others`]). Told before the networks
+    /// of the same change, so that one that is no longer
+    /// the default is known here when it leaves them.
+    Others(&'a [Network]),
+    /// After all of a change: every network, the default one first.
+    Settled(&'a [Network]),
 }
 
 /// Where the state comes from: Windows, or a script in tests.
@@ -119,6 +147,7 @@ const LAST_ID: u32 = 65535;
 pub struct Tracker {
     next: u32,
     networks: Vec<Network>,
+    others: Vec<Network>,
 }
 
 impl Default for Tracker {
@@ -126,6 +155,7 @@ impl Default for Tracker {
         Self {
             next: FIRST_ID,
             networks: Vec::new(),
+            others: Vec::new(),
         }
     }
 }
@@ -136,11 +166,50 @@ impl Tracker {
         &self.networks
     }
 
+    /// The other ones ([`Snapshot::others`]).
+    pub fn others(&self) -> &[Network] {
+        &self.others
+    }
+
+    fn all(&self) -> Vec<Network> {
+        self.networks.iter().chain(&self.others).cloned().collect()
+    }
+
+    /// Takes the other networks of `s`; whether they changed. After
+    /// [`Self::update`].
+    pub fn update_others(&mut self, s: &Snapshot, before: &[Network]) -> bool {
+        let old = std::mem::take(&mut self.others);
+        let mut now: Vec<Network> = Vec::new();
+        for link in &s.others {
+            let known = old
+                .iter()
+                .chain(before)
+                .find(|n| n.link.adapter == link.adapter)
+                .map(|n| n.id)
+                .filter(|id| self.networks.iter().all(|n| n.id != *id));
+            let id = known.unwrap_or_else(|| {
+                loop {
+                    let id = self.id();
+                    if now.iter().chain(&old).all(|n| n.id != id) {
+                        break id;
+                    }
+                }
+            });
+            now.push(Network {
+                id,
+                link: link.clone(),
+            });
+        }
+        let changed = now != old;
+        self.others = now;
+        changed
+    }
+
     fn id(&mut self) -> u32 {
         loop {
             let id = self.next;
             self.next = if id == LAST_ID { FIRST_ID } else { id + 1 };
-            if self.networks.iter().all(|n| n.id != id) {
+            if self.networks.iter().chain(&self.others).all(|n| n.id != id) {
                 return id;
             }
         }
@@ -160,8 +229,10 @@ impl Tracker {
         for link in &s.links {
             let id = old
                 .iter()
+                .chain(&self.others)
                 .find(|n| n.link.adapter == link.adapter)
-                .map_or_else(|| self.id(), |n| n.id);
+                .map(|n| n.id);
+            let id = id.unwrap_or_else(|| self.id());
             now.push(Network {
                 id,
                 link: link.clone(),
@@ -199,7 +270,17 @@ fn list<T: ToString>(v: impl IntoIterator<Item = T>) -> String {
 /// <transport> <interface> <mtu> <address/prefix,...|-> <gateway,...|->
 /// <dns,...|-> <domain|->`, the default network first.
 pub fn line(networks: &[Network]) -> String {
-    let mut out = format!("network {}", networks.len());
+    list_line("network", networks)
+}
+
+/// The control line of the other networks, `network-others`, in the same
+/// form.
+pub fn others_line(networks: &[Network]) -> String {
+    list_line("network-others", networks)
+}
+
+fn list_line(kind: &str, networks: &[Network]) -> String {
+    let mut out = format!("{kind} {}", networks.len());
     for Network { id, link: l } in networks {
         let domain = if l.domain.is_empty() || l.domain.contains(char::is_whitespace) {
             "-"
@@ -339,6 +420,7 @@ impl Monitor {
             let mut s = lock(&m.state);
             s.wifi = now.wifi;
             s.tracker.update(&now);
+            s.tracker.update_others(&now, &[]);
             log(s.tracker.networks(), "start");
         }
         let (signal, me) = (m.signal.clone(), Arc::downgrade(&m));
@@ -356,9 +438,33 @@ impl Monitor {
                         s.wifi = now.wifi;
                         listener(Change::Wifi(&s.wifi));
                     }
-                    for networks in s.tracker.update(&now) {
+                    let before = s.tracker.networks().to_vec();
+                    let others_before = s.tracker.others().to_vec();
+                    let lists = s.tracker.update(&now);
+                    let others = s.tracker.update_others(&now, &before);
+                    let changed = others || !lists.is_empty();
+                    // One that becomes the default stays known here until
+                    // it is, so that it is at no moment in neither.
+                    let promoted: Vec<Network> = (s.tracker.networks().iter())
+                        .filter(|n| others_before.iter().any(|o| o.id == n.id))
+                        .cloned()
+                        .collect();
+                    if !promoted.is_empty() {
+                        let mut both = s.tracker.others().to_vec();
+                        both.extend(promoted.iter().cloned());
+                        listener(Change::Others(&both));
+                    } else if others {
+                        listener(Change::Others(s.tracker.others()));
+                    }
+                    for networks in lists {
                         log(&networks, "change");
                         listener(Change::Networks(&networks));
+                    }
+                    if !promoted.is_empty() {
+                        listener(Change::Others(s.tracker.others()));
+                    }
+                    if changed {
+                        listener(Change::Settled(&s.tracker.all()));
                     }
                 }
             });
@@ -370,9 +476,15 @@ impl Monitor {
 
     /// Calls `f` with the Wi-Fi adapter and the networks now; no change is
     /// told meanwhile.
-    pub fn with_current<R>(&self, f: impl FnOnce(&WifiState, &[Network]) -> R) -> R {
+    pub fn with_current<R>(&self, f: impl FnOnce(&WifiState, &[Network], &[Network]) -> R) -> R {
         let s = lock(&self.state);
-        f(&s.wifi, s.tracker.networks())
+        f(&s.wifi, s.tracker.networks(), s.tracker.others())
+    }
+
+    /// Calls `f` with every network now; no change is told meanwhile.
+    pub fn with_all<R>(&self, f: impl FnOnce(&[Network]) -> R) -> R {
+        let s = lock(&self.state);
+        f(&s.tracker.all())
     }
 }
 
@@ -417,6 +529,7 @@ mod tests {
             gateways: vec!["192.168.1.1".parse().unwrap()],
             dns: vec!["192.168.1.1".parse().unwrap()],
             domain: String::new(),
+            id: Adapter::default(),
         }
     }
 
@@ -433,6 +546,44 @@ mod tests {
             .iter()
             .map(|l| l.iter().map(|n| n.id).collect())
             .collect()
+    }
+
+    /// A cable beside Wi-Fi: each is in one list, with the same id.
+    #[test]
+    fn a_network_that_is_not_the_default_keeps_its_id() {
+        let mut t = Tracker::default();
+        let (wifi, cable, vpn) = (
+            link(1, Transport::Wifi),
+            link(2, Transport::Ethernet),
+            link(3, Transport::Vpn),
+        );
+        let mut step = |links: &[&Link], others: &[&Link]| {
+            let own = |l: &[&Link]| l.iter().map(|x| (*x).clone()).collect::<Vec<_>>();
+            let s = Snapshot {
+                links: own(links),
+                others: own(others),
+                ..Default::default()
+            };
+            let before = t.networks().to_vec();
+            t.update(&s);
+            let changed = t.update_others(&s, &before);
+            let ids = |n: &[Network]| n.iter().map(|n| n.id).collect::<Vec<_>>();
+            (ids(t.networks()), ids(t.others()), changed)
+        };
+        assert_eq!(step(&[&wifi], &[]), (vec![100], vec![], false));
+        let r = step(&[&wifi], &[&cable, &vpn]);
+        assert_eq!(r, (vec![100], vec![101, 102], true));
+        let r = step(&[&wifi], &[&cable, &vpn]);
+        assert_eq!(r, (vec![100], vec![101, 102], false));
+        // The cable becomes the default, and back.
+        let r = step(&[&cable], &[&wifi, &vpn]);
+        assert_eq!(r, (vec![101], vec![100, 102], true));
+        let r = step(&[&wifi], &[&cable]);
+        assert_eq!(r, (vec![100], vec![101], true));
+        // Gone and back is a new network.
+        assert_eq!(step(&[&wifi], &[]), (vec![100], vec![], true));
+        assert_eq!(step(&[&wifi], &[&vpn]).1, [103]);
+        assert_eq!(step(&[], &[]), (vec![], vec![], true));
     }
 
     #[test]
@@ -527,6 +678,46 @@ mod tests {
     }
 
     #[test]
+    fn a_network_that_becomes_the_default_is_at_no_moment_gone() {
+        let pc = Arc::new(Script::default());
+        let (wifi, cable) = (link(1, Transport::Wifi), link(2, Transport::Ethernet));
+        let set = |default: &Link, other: &Link| {
+            let mut s = lock(&pc.0);
+            s.0 = state(vec![default.clone()], &[1, 2]);
+            s.0.others = vec![other.clone()];
+            if let Some(s) = s.1.as_ref() {
+                s.raise();
+            }
+        };
+        set(&wifi, &cable);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let m = Monitor::start(pc.clone(), move |c| {
+            let ids = |n: &[Network]| n.iter().map(|n| n.id).collect::<Vec<_>>();
+            let _ = tx.send(match c {
+                Change::Networks(n) => (Some(ids(n)), None),
+                Change::Others(n) => (None, Some(ids(n))),
+                _ => (None, None),
+            });
+        });
+        let (mut networks, mut others) = m.with_current(|_, n, o| (vec![n[0].id], vec![o[0].id]));
+        assert_eq!((&networks, &others), (&vec![100], &vec![101]));
+        set(&cable, &wifi);
+        loop {
+            match rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                (None, None) => break,
+                (n, o) => {
+                    networks = n.unwrap_or(networks);
+                    others = o.unwrap_or(others);
+                }
+            }
+            for id in [100, 101] {
+                assert!(networks.contains(&id) || others.contains(&id), "{id}");
+            }
+        }
+        assert_eq!((networks, others), (vec![101], vec![100]));
+    }
+
+    #[test]
     fn the_wifi_adapter_is_followed_without_a_network_change() {
         use crate::wifi::Link as Adapter;
         let pc = Arc::new(Script::default());
@@ -535,9 +726,11 @@ mod tests {
             let _ = tx.send(match c {
                 Change::Wifi(w) => format!("{:?}", w.link),
                 Change::Networks(n) => format!("{} networks", n.len()),
+                Change::Others(n) => format!("{} others", n.len()),
+                Change::Settled(n) => format!("{} in all", n.len()),
             });
         });
-        assert_eq!(m.with_current(|w, _| w.link), Adapter::Absent);
+        assert_eq!(m.with_current(|w, _, _| w.link), Adapter::Absent);
         let set = |adapter, links: Vec<Link>| {
             let mut s = lock(&pc.0);
             s.0 = state(links, &[]);
@@ -548,11 +741,13 @@ mod tests {
         // Plugged in, connected (the adapter first), removed.
         set(Adapter::Disconnected, vec![]);
         assert_eq!(next(), "Disconnected");
-        assert_eq!(m.with_current(|w, _| w.link), Adapter::Disconnected);
+        assert_eq!(m.with_current(|w, _, _| w.link), Adapter::Disconnected);
         set(Adapter::Connected, vec![link(1, Transport::Wifi)]);
         assert_eq!([next(), next()], ["Connected", "1 networks"]);
+        assert_eq!(next(), "1 in all");
         set(Adapter::Absent, vec![]);
         assert_eq!([next(), next()], ["Absent", "0 networks"]);
+        assert_eq!(next(), "0 in all");
         // The same state again is no change.
         set(Adapter::Absent, vec![]);
         assert!(rx.recv_timeout(SETTLE * 4).is_err());

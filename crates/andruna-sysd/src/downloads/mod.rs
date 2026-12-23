@@ -526,6 +526,7 @@ pub struct Downloads {
     cache: PathBuf,
     notify: Notify,
     local_network: LocalNetwork,
+    way: DownloadWay,
     sink: Mutex<Option<Sink>>,
     state: Mutex<State>,
     slots: Condvar,
@@ -548,10 +549,31 @@ fn is_local_host(url: &Url) -> bool {
         .is_ok_and(|mut l| l.any(|a| local::is_local(&a)))
 }
 
-/// Whether Windows has no proxy that may be used.
-fn direct() -> bool {
-    let s = crate::proxy::current();
-    s.proxy.is_none() && s.pac.is_none()
+/// How a download leaves the PC (ADR 0250).
+pub enum Via {
+    /// Through Windows' proxy, when it has one.
+    Windows,
+    Direct,
+    /// As the app's own connections do.
+    Way(crate::app_proxy::Way),
+}
+
+/// The way of a package's downloads now, or the Linux errno of the refusal.
+pub type DownloadWay = Box<dyn Fn(&str) -> Result<Via, i32> + Send + Sync>;
+
+impl Via {
+    /// Whether the other end of a connection is the site itself.
+    fn direct(&self) -> bool {
+        match self {
+            Self::Windows => {
+                let s = crate::proxy::current();
+                s.proxy.is_none() && s.pac.is_none()
+            }
+            Self::Direct => true,
+            // The other end is sysd, which looks at the address itself.
+            Self::Way(_) => false,
+        }
+    }
 }
 
 /// A file's package, area and path, as Windows compares names.
@@ -622,12 +644,14 @@ impl Downloads {
         cache: PathBuf,
         notify: Notify,
         local_network: LocalNetwork,
+        way: DownloadWay,
     ) -> Arc<Self> {
         Arc::new(Self {
             shared,
             cache,
             notify,
             local_network,
+            way,
             sink: Mutex::new(None),
             state: Mutex::new(State::default()),
             slots: Condvar::new(),
@@ -1146,7 +1170,23 @@ impl Downloads {
                     return refused("the local network");
                 }
             }
-            let r = match http::get(&url, &job.request.headers, resume) {
+            let via = match (self.way)(&job.caller.package) {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!("download_no_way", id = job.request.id, errno = e);
+                    return Err(Ended::Failed(status::HTTP_DATA_ERROR));
+                }
+            };
+            let sent = match &via {
+                Via::Windows => http::get(&url, &job.request.headers, resume, http::Proxy::Windows),
+                Via::Direct => http::get(&url, &job.request.headers, resume, http::Proxy::None),
+                Via::Way(w) => crate::app_proxy::bridge(w.clone())
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| {
+                        http::get(&url, &job.request.headers, resume, http::Proxy::At(b.at))
+                    }),
+            };
+            let r = match sent {
                 Ok(r) => r,
                 Err(e) => {
                     warn!("download_failed", id = job.request.id, error = e);
@@ -1157,7 +1197,7 @@ impl Downloads {
             // other end is the proxy.
             if allowed.is_none()
                 && r.remote().is_none_or(|a| local::is_local(&a))
-                && direct()
+                && via.direct()
                 && !(self.local_network)(&job.caller.package)
             {
                 return refused("the local network, by another address");

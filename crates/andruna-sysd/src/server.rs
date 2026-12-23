@@ -461,6 +461,9 @@ impl Context {
             Request::SetDesktopShortcut { package, on } => {
                 crate::pkg::desktop_shortcut(&self.store, &package, Some(on))
             }
+            Request::GetAppNetwork { .. }
+            | Request::SetAppProxy { .. }
+            | Request::SetAppAdapter { .. } => crate::app_network::handle(self, req, peer_pid),
             Request::GetSiteLinks { .. }
             | Request::SetSiteLinks { .. }
             | Request::CheckSiteLinks { .. } => crate::site_links::handle(self, req, peer_pid),

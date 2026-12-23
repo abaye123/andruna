@@ -119,6 +119,7 @@ impl View {
         assert!(configure(Config {
             user_data: root.join("app_webview"),
             parent: Parent::None,
+            proxy: Default::default(),
         }));
         let mut v = View {
             host: Host::get(),

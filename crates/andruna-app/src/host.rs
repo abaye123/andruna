@@ -223,6 +223,43 @@ impl Gate for SysdGate {
     }
 }
 
+/// The adapter of the app's connections (ADR 0250).
+fn set_route(r: host::Route) {
+    use andruna_lx::inet::route;
+    route::set_user(match r {
+        host::Route::Auto => route::Route::Auto,
+        host::Route::Adapter(i) => route::Route::Adapter(i),
+        host::Route::Gone => route::Route::Gone,
+    });
+}
+
+/// The proxy of the process's WebViews (ADR 0250).
+fn web_proxy(p: &host::WebProxy) -> andruna_webview::Proxy {
+    use andruna_webview::Proxy;
+    let through = match p {
+        host::WebProxy::Windows => return Proxy::Windows,
+        host::WebProxy::None => return Proxy::None,
+        host::WebProxy::Through(e) => e.parse::<SocketAddr>().ok(),
+    };
+    let port = through.ok_or("no address".to_string()).and_then(|to| {
+        crate::web_way::start(std::sync::Arc::new(move || {
+            let info = ask_sysd_to_connect(2, to)
+                .inspect_err(|e| eprintln!("andruna-app: a WebView connection: errno {e}"))
+                .ok()?;
+            andruna_lx::inet::stream_of(&info)
+        }))
+        .map_err(|e| e.to_string())
+    });
+    match port {
+        Ok(p) => Proxy::Loopback(p),
+        // No way out is not the way past the user's choice.
+        Err(e) => {
+            eprintln!("andruna-app: the WebViews have no way out: {e}");
+            Proxy::Unavailable
+        }
+    }
+}
+
 fn on_connected(id: u32, result: Result<Vec<u8>, i32>) {
     let tx = PENDING
         .lock()
@@ -238,6 +275,7 @@ fn on_connected(id: u32, result: Result<Vec<u8>, i32>) {
 /// local network as sysd says (ADR 0247).
 fn enable_network(a: &Attach) {
     set_local_proxies(&a.local_proxies);
+    set_route(a.route);
     andruna_lx::inet::set_loopback_connector(Box::new(connect_through_sysd));
     if a.local_network {
         LOCAL_NETWORK.set(LocalAccess::Allowed);
@@ -724,7 +762,7 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
         } else {
             host::WEBVIEW_PROFILE
         };
-        crate::configure_webview(Path::new(&a.data_dir), profile);
+        crate::configure_webview(Path::new(&a.data_dir), profile, web_proxy(&a.web_proxy));
         andruna_webview::host::set_local_network(|| {
             matches!(
                 LOCAL_NETWORK.access(Ask::No, Duration::ZERO),
@@ -765,6 +803,7 @@ fn run_attached(p: crate::Plan, mut from_sysd: File) -> Result<std::convert::Inf
                     }
                     Ok(Some(ToHost::Attach(_))) => continue,
                     Ok(Some(ToHost::LocalProxies(v))) => set_local_proxies(&v),
+                    Ok(Some(ToHost::Route(r))) => set_route(r),
                     Ok(Some(ToHost::Window { read, write })) => open_next_window(read, write),
                     Ok(Some(ToHost::Connected { id, result })) => on_connected(id, result),
                     Ok(Some(ToHost::LocalNetwork(a))) => LOCAL_NETWORK.set(a),
@@ -807,6 +846,8 @@ mod tests {
             local_proxies: vec![],
             google_sign_in: false,
             local_network: false,
+            route: host::Route::Auto,
+            web_proxy: host::WebProxy::Windows,
         }
     }
 

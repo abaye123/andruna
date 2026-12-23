@@ -182,9 +182,19 @@ fn point_to_point(a: &Adapter) -> bool {
 /// How long the list of adapters is used again.
 const ADAPTERS_FOR: Duration = Duration::from_secs(1);
 
+/// Calls `f` with the PC's adapters, as they were within [`ADAPTERS_FOR`];
+/// `None` when they cannot be read.
+fn with_adapters<R>(f: impl FnOnce(Option<&[Adapter]>) -> R) -> R {
+    static CACHE: Mutex<Option<(Instant, Vec<Adapter>)>> = Mutex::new(None);
+    let mut c = lock(&CACHE);
+    if c.as_ref().is_none_or(|(at, _)| at.elapsed() > ADAPTERS_FOR) {
+        *c = netif::adapters().ok().map(|a| (Instant::now(), a));
+    }
+    f(c.as_ref().map(|(_, a)| a.as_slice()))
+}
+
 /// [`is_local_with`] the PC's adapters as they are now.
 pub fn is_local(target: &SocketAddr) -> bool {
-    static CACHE: Mutex<Option<(Instant, Vec<Adapter>)>> = Mutex::new(None);
     let ip = target.ip().to_canonical();
     // The common case needs no look at the adapters.
     if let IpAddr::V4(a) = ip
@@ -192,21 +202,23 @@ pub fn is_local(target: &SocketAddr) -> bool {
     {
         return false;
     }
-    let mut c = lock(&CACHE);
-    if c.as_ref().is_none_or(|(at, _)| at.elapsed() > ADAPTERS_FOR) {
-        *c = netif::adapters().ok().map(|a| (Instant::now(), a));
-    }
-    is_local_with(target, c.as_ref().map(|(_, a)| a.as_slice()))
+    with_adapters(|a| is_local_with(target, a))
+}
+
+/// [`is_own`] for each packet: the adapters may be a second old.
+pub fn is_own_lately(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_loopback() || ip.is_unspecified() || with_adapters(|l| own_among(ip, l))
+}
+
+fn own_among(ip: IpAddr, adapters: Option<&[Adapter]>) -> bool {
+    adapters.is_none_or(|l| l.iter().any(|a| a.addresses.iter().any(|(o, _)| *o == ip)))
 }
 
 /// Whether `ip` is an address of this PC; an error counts as yes.
 pub fn is_own(ip: IpAddr) -> bool {
     let ip = ip.to_canonical();
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || netif::adapters().map_or(true, |l| {
-            l.iter().any(|a| a.addresses.iter().any(|(o, _)| *o == ip))
-        })
+    ip.is_loopback() || ip.is_unspecified() || own_among(ip, netif::adapters().ok().as_deref())
 }
 
 #[cfg(test)]

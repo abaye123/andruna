@@ -184,6 +184,7 @@ fn downloads_and_http_authentication_go_to_the_app() {
     assert!(configure(Config {
         user_data: root.join("app_webview"),
         parent: Parent::None,
+        proxy: Default::default(),
     }));
     let (tx, requests) = std::sync::mpsc::channel();
     let port = http_server(tx);

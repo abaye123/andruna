@@ -43,7 +43,7 @@ use std::io::{self, Read, Write};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 7;
+pub const HOST_PROTOCOL_VERSION: u16 = 8;
 
 /// The folder in a package's data directory with its WebViews' profile
 /// (WebView2's user data folder).
@@ -63,6 +63,7 @@ mod kind {
     pub const CONNECTED: u16 = 0x0104;
     pub const WINDOW: u16 = 0x0105;
     pub const LOCAL_ACCESS: u16 = 0x0106;
+    pub const ROUTE: u16 = 0x0107;
 
     pub const HELLO: u16 = 0x0181;
     pub const RUNNING: u16 = 0x0182;
@@ -179,6 +180,55 @@ pub struct Attach {
     /// The process may use the local network (ADR 0247), and its token says
     /// so. Without it, the first use asks sysd ([`FromHost::LocalNetwork`]).
     pub local_network: bool,
+    /// Which adapter the process's connections use (ADR 0250).
+    pub route: Route,
+    /// The proxy of its WebViews.
+    pub web_proxy: WebProxy,
+}
+
+/// Which adapter of the PC a process's connections use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Route {
+    /// The one Windows chooses.
+    #[default]
+    Auto,
+    /// The one with this interface index.
+    Adapter(u32),
+    /// The user chose one that is not connected, and no other.
+    Gone,
+}
+
+impl Route {
+    fn write(self, w: &mut W) {
+        let (kind, index) = match self {
+            Self::Auto => (0, 0),
+            Self::Adapter(i) => (1, i),
+            Self::Gone => (2, 0),
+        };
+        w.u8(kind);
+        w.u32(index);
+    }
+
+    fn read(r: &mut R<'_>) -> Result<Self, DecodeError> {
+        let (kind, index) = (r.u8()?, r.u32()?);
+        Ok(match kind {
+            0 => Self::Auto,
+            1 => Self::Adapter(index),
+            2 => Self::Gone,
+            v => return Err(DecodeError::UnknownKind(u16::from(v))),
+        })
+    }
+}
+
+/// The proxy of a process's WebViews, for as long as it runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum WebProxy {
+    /// The one in Windows' settings.
+    #[default]
+    Windows,
+    None,
+    /// The app's way out through sysd, one of [`Attach::local_proxies`].
+    Through(String),
 }
 
 /// What a process may do on the local network ([`ToHost::LocalNetwork`]).
@@ -213,6 +263,8 @@ pub enum ToHost {
         read: u64,
         write: u64,
     },
+    /// Which adapter the process's connections use from now on.
+    Route(Route),
     /// Whether the process may use the local network from now on: the
     /// answer to [`FromHost::LocalNetwork`], or the user changed it.
     LocalNetwork(LocalAccess),
@@ -495,6 +547,11 @@ impl ToHost {
                 w.u64(*write);
                 w.0
             }
+            Self::Route(r) => {
+                let mut w = W::new(kind::ROUTE);
+                r.write(&mut w);
+                w.0
+            }
             Self::LocalNetwork(a) => {
                 let mut w = W::new(kind::LOCAL_ACCESS);
                 w.u8(match a {
@@ -570,6 +627,14 @@ impl ToHost {
                 w.strs(&a.local_proxies);
                 w.u8(u8::from(a.google_sign_in));
                 w.u8(u8::from(a.local_network));
+                a.route.write(&mut w);
+                let (kind, through) = match &a.web_proxy {
+                    WebProxy::Windows => (0, ""),
+                    WebProxy::None => (1, ""),
+                    WebProxy::Through(e) => (2, e.as_str()),
+                };
+                w.u8(kind);
+                w.str(through);
                 w.0
             }
         }
@@ -594,6 +659,7 @@ impl ToHost {
                 read: r.u64()?,
                 write: r.u64()?,
             },
+            kind::ROUTE => Self::Route(Route::read(&mut r)?),
             kind::LOCAL_ACCESS => Self::LocalNetwork(match r.u8()? {
                 0 => LocalAccess::Refused,
                 1 => LocalAccess::Allowed,
@@ -672,6 +738,13 @@ impl ToHost {
                 let local_proxies = r.strs()?;
                 let google_sign_in = r.bool()?;
                 let local_network = r.bool()?;
+                let route = Route::read(&mut r)?;
+                let web_proxy = match (r.u8()?, r.str()?) {
+                    (0, _) => WebProxy::Windows,
+                    (1, _) => WebProxy::None,
+                    (2, e) => WebProxy::Through(e),
+                    (v, _) => return Err(DecodeError::UnknownKind(u16::from(v))),
+                };
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -689,6 +762,8 @@ impl ToHost {
                     local_proxies,
                     google_sign_in,
                     local_network,
+                    route,
+                    web_proxy,
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -873,6 +948,16 @@ mod tests {
             local_proxies: vec!["127.0.0.1:8888".into(), "[::1]:8888".into()],
             google_sign_in: boot,
             local_network: !boot,
+            route: if boot {
+                Route::Adapter(17)
+            } else {
+                Route::Gone
+            },
+            web_proxy: if boot {
+                WebProxy::Through("127.83.0.1:3128".into())
+            } else {
+                WebProxy::None
+            },
         }))
     }
 
@@ -887,6 +972,9 @@ mod tests {
             ToHost::LocalNetwork(LocalAccess::Refused),
             ToHost::LocalNetwork(LocalAccess::Allowed),
             ToHost::LocalNetwork(LocalAccess::ThroughSysd),
+            ToHost::Route(Route::Auto),
+            ToHost::Route(Route::Adapter(5)),
+            ToHost::Route(Route::Gone),
             ToHost::LocalProxies(vec![]),
             ToHost::LocalProxies(vec!["127.0.0.1:3128".into()]),
             ToHost::Connected {

@@ -103,6 +103,7 @@ fn link(adapter: u64, transport: Transport, interface: &str, address: &str) -> L
         gateways: vec!["192.168.1.1".parse().unwrap()],
         dns: vec!["192.168.1.1".parse().unwrap()],
         domain: String::new(),
+        id: Default::default(),
     }
 }
 
@@ -328,7 +329,7 @@ fn network_changes_reach_apps() {
     );
     println!("connected: all callbacks within {:?}", t.elapsed());
     app.expect("sent", &["WIFI CONNECTED none=false"]);
-    app.state("100 [wifi] wlan0 2 WIFI CONNECTED metered=false all=1 bind=true,false");
+    app.state("100 [wifi] wlan0 2 WIFI CONNECTED metered=false all=1 bind=false,false");
     app.expect("job", &[]);
 
     // The internet check passes: capabilities only, and the job starts.
@@ -361,23 +362,27 @@ fn network_changes_reach_apps() {
     );
     app.expect("job", &["stop 7"]);
     app.state(
-        "100 [wifi validated metered] wlan0 2 WIFI CONNECTED metered=true all=1 bind=true,false",
+        "100 [wifi validated metered] wlan0 2 WIFI CONNECTED metered=true all=1 bind=false,false",
     );
 
-    // A notification without a change, and another address.
+    // A notification without a change, and another address: one the PC has,
+    // so that there is an adapter to bind the process to (ADR 0250).
     pc.set(&[&wifi], &[]);
     app.expect("cb", &[]);
-    wifi.addresses = vec![("192.168.1.8".parse().unwrap(), 24)];
+    wifi.addresses = vec![("127.0.0.1".parse().unwrap(), 24)];
     pc.set(&[&wifi], &[]);
     app.expect(
         "cb",
         &[
-            "default link 100 wlan0 [192.168.1.8/24]",
-            "wifi link 100 wlan0 [192.168.1.8/24]",
-            "any link 100 wlan0 [192.168.1.8/24]",
+            "default link 100 wlan0 [127.0.0.1/24]",
+            "wifi link 100 wlan0 [127.0.0.1/24]",
+            "any link 100 wlan0 [127.0.0.1/24]",
         ],
     );
     app.expect("sent", &[]);
+    app.state(
+        "100 [wifi validated metered] wlan0 2 WIFI CONNECTED metered=true all=1 bind=true,false",
+    );
 
     // A cable beside Wi-Fi: the new network first, then the old one goes.
     let cable = link(2, Transport::Ethernet, "eth0", "10.0.0.7");
@@ -419,7 +424,7 @@ fn network_changes_reach_apps() {
     );
     app.expect("sent", &["VPN CONNECTED none=false"]);
     app.state(
-        "102 [ethernet+vpn validated] tun0 2 ETHERNET CONNECTED metered=false all=2 bind=true,false",
+        "102 [ethernet+vpn validated] tun0 2 ETHERNET CONNECTED metered=false all=2 bind=false,false",
     );
 
     // Everything goes.
@@ -445,13 +450,13 @@ fn network_changes_reach_apps() {
         &[
             "default available 103",
             "default caps 103 wifi validated",
-            "default link 103 wlan0 [192.168.1.8/24]",
+            "default link 103 wlan0 [127.0.0.1/24]",
             "wifi available 103",
             "wifi caps 103 wifi validated",
-            "wifi link 103 wlan0 [192.168.1.8/24]",
+            "wifi link 103 wlan0 [127.0.0.1/24]",
             "any available 103",
             "any caps 103 wifi validated",
-            "any link 103 wlan0 [192.168.1.8/24]",
+            "any link 103 wlan0 [127.0.0.1/24]",
         ],
     );
     app.expect("sent", &["WIFI CONNECTED none=false"]);

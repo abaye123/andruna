@@ -33,6 +33,14 @@ install dialog and on the app's page.
   Apps made for Android 17 or later ask you the first time; older apps may
   use it, as on a phone. The app's page has a switch for both. When you turn
   it off, a running app is closed.
+- **Proxy and network adapter.** The app's page lets you choose both for one
+  app. An app follows a proxy only where it uses Android's own web
+  functions: games, calls and other connections it opens by itself can pass
+  it by, as on a phone. The adapter applies to new connections. Neither is a
+  lock against an app that wants to get around it. When the adapter you chose
+  is not connected, the app has no network, unless you allowed it to use
+  another. A proxy password is stored encrypted for your Windows user, and
+  the app does not get it.
 - **Microphone.** Andruna asks you in a dialog the first time an app
   wants it, and Windows' own privacy settings for Andruna apply as well:
   both must allow it. Andruna's service opens the microphone for the app;

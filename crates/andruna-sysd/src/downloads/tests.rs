@@ -220,6 +220,10 @@ impl Drop for Fixture {
 }
 
 fn fixture(name: &str) -> Fixture {
+    fixture_with(name, Box::new(|_| Ok(Via::Windows)))
+}
+
+fn fixture_with(name: &str, way: DownloadWay) -> Fixture {
     let dir = std::env::temp_dir().join(format!("andruna-downloads-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -233,6 +237,7 @@ fn fixture(name: &str) -> Fixture {
             let _ = lock(&ntx).send(c);
         }),
         Box::new(|_| false),
+        way,
     );
     let (tx, events) = channel();
     let tx = Mutex::new(tx);
@@ -783,7 +788,7 @@ fn a_download_whose_end_was_not_told_needs_no_request() {
     std::fs::write(dir.join("w.bin"), b"0123456789").unwrap();
     let mut r = request(
         61,
-        "http://127.0.0.1:1/none".into(),
+        "http://site.invalid/none".into(),
         DownloadArea::Shared,
         "Download/w.bin",
     );
@@ -1253,4 +1258,57 @@ fn a_device_of_the_home_network_is_refused_also_behind_a_redirect() {
         assert!(last.path.is_empty(), "{url}");
         assert!(t.elapsed() < Duration::from_secs(10), "{url}");
     }
+}
+
+/// The app's proxy (ADR 0250) makes its downloads too, and what cannot be
+/// read makes none.
+#[test]
+fn a_download_takes_the_app_s_own_way() {
+    use crate::app_network::{Own, Route};
+    use crate::app_proxy::{Upstream, Way};
+    // The proxy; the site has no address.
+    let (tx, asked) = channel();
+    let tx = Mutex::new(tx);
+    let port = serve(move |target, head| {
+        let _ = lock(&tx).send(format!("{target}\n{}", head.join("\n")));
+        Answer::Redirect("http://site.invalid/last".into())
+    });
+    let own = Own {
+        host: "127.0.0.1".into(),
+        port,
+        login: Some(("me".into(), "s3cret".into())),
+    };
+    let way = Way {
+        upstream: Upstream::Proxy(own),
+        route: Route::Auto,
+        local_network: false,
+        open: Default::default(),
+    };
+    let f = fixture_with("own-way", Box::new(move |_| Ok(Via::Way(way.clone()))));
+    let r = request(
+        70,
+        "http://site.invalid/first".into(),
+        DownloadArea::Cache,
+        "",
+    );
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    until_end(&f, 70);
+    let heads: Vec<String> = asked.try_iter().collect();
+    assert!(heads.len() > 1, "{heads:?}");
+    assert!(
+        heads[0].starts_with("http://site.invalid/first\n"),
+        "{heads:?}"
+    );
+    for h in &heads {
+        assert!(h.contains("Proxy-Authorization: Basic bWU6czNjcmV0"), "{h}");
+    }
+    let f = fixture_with("no-way", Box::new(|_| Err(111)));
+    let url = format!("http://127.0.0.1:{port}/direct");
+    let r = request(71, url, DownloadArea::Cache, "");
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    assert_eq!(
+        until_end(&f, 71).pop().unwrap().status,
+        status::WAITING_TO_RETRY
+    );
+    assert!(asked.try_iter().next().is_none());
 }

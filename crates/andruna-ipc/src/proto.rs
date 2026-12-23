@@ -28,6 +28,7 @@ pub mod google;
 mod install;
 pub mod links;
 mod location;
+pub mod network;
 mod passwords;
 pub mod permissions;
 pub mod running;
@@ -48,6 +49,7 @@ pub use links::{AppLink, LinkApp, LinkState, SiteLink, SiteState};
 pub use location::{
     LocationUses, MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation,
 };
+pub use network::{AdapterInfo, AppNetworkState, ProxyMode};
 pub use passwords::{PasswordApp, PasswordOwner, PasswordsRequest, PasswordsResponse, SavedSignIn};
 pub use permissions::{PermissionSetting, PermissionState};
 pub use running::{RunState, RunningApp};
@@ -162,6 +164,12 @@ mod kind {
     // 0x00D0..=0x00DF (responses 0x80D0..=0x80DF): the saved passwords
     // (ADR 0208). See proto/passwords.rs, which has the kinds.
 
+    // 0x00F0..=0x00FE (responses 0x80F0..=0x80FE): an app's proxy and
+    // adapter (ADR 0250). See proto/network.rs.
+    pub const GET_APP_NETWORK: u16 = 0x00F0;
+    pub const SET_APP_PROXY: u16 = 0x00F1;
+    pub const SET_APP_ADAPTER: u16 = 0x00F2;
+
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
     pub const STARTED: u16 = 0x8003;
@@ -196,6 +204,7 @@ mod kind {
     pub const SITE_LINKS: u16 = 0x8093;
     pub const PERMISSIONS: u16 = 0x80B0;
     pub const RUNNING_APPS: u16 = 0x80C0;
+    pub const APP_NETWORK: u16 = 0x80F0;
     pub const ERROR: u16 = 0x80FF;
 }
 
@@ -533,6 +542,25 @@ pub enum Request {
     /// Reads the sites again; answered at once with
     /// [`Response::SiteLinks`]. Not from an app process.
     CheckSiteLinks { package: String },
+    /// The package's proxy and adapter (ADR 0250); answered with
+    /// [`Response::AppNetwork`], as the two that change them. Not from an
+    /// app process.
+    GetAppNetwork { package: String },
+    /// Sets the package's proxy; `password` `None` keeps the one there is.
+    SetAppProxy {
+        package: String,
+        mode: ProxyMode,
+        host: String,
+        port: u16,
+        user: String,
+        password: Option<crate::account::Secret>,
+    },
+    /// Sets the package's adapter; an empty `id` is Windows' choice.
+    SetAppAdapter {
+        package: String,
+        id: String,
+        fall_back: bool,
+    },
     /// What the user allowed the package (ADR 0203); answered with
     /// [`Response::Permissions`].
     GetPermissions { package: String },
@@ -754,6 +782,8 @@ pub enum Response {
         checking: bool,
         links: Vec<SiteLink>,
     },
+    /// The answer to [`Request::GetAppNetwork`] and the two that change it.
+    AppNetwork(AppNetworkState),
     /// The answer to [`Request::GetPermissions`] and
     /// [`Request::SetPermission`].
     Permissions {
@@ -1412,6 +1442,42 @@ impl Request {
                 w.str(package);
                 w
             }
+            Self::GetAppNetwork { package } => {
+                let mut w = Writer::new(kind::GET_APP_NETWORK, id);
+                w.str(package);
+                w
+            }
+            Self::SetAppProxy {
+                package,
+                mode,
+                host,
+                port,
+                user,
+                password,
+            } => {
+                let mut w = Writer::new(kind::SET_APP_PROXY, id);
+                w.str(package);
+                w.u8(mode.to_u8());
+                w.str(host);
+                w.u16(*port);
+                w.str(user);
+                w.u8(u8::from(password.is_some()));
+                if let Some(p) = password {
+                    w.str(&String::from_utf8_lossy(p.expose()));
+                }
+                w
+            }
+            Self::SetAppAdapter {
+                package,
+                id: adapter,
+                fall_back,
+            } => {
+                let mut w = Writer::new(kind::SET_APP_ADAPTER, id);
+                w.str(package);
+                w.str(adapter);
+                w.u8(u8::from(*fall_back));
+                w
+            }
             Self::GetPermissions { package } => {
                 let mut w = Writer::new(kind::GET_PERMISSIONS, id);
                 w.str(package);
@@ -1580,6 +1646,24 @@ impl Request {
                 on: r.bool()?,
             },
             kind::CHECK_SITE_LINKS => Self::CheckSiteLinks { package: r.str()? },
+            kind::GET_APP_NETWORK => Self::GetAppNetwork { package: r.str()? },
+            kind::SET_APP_PROXY => Self::SetAppProxy {
+                package: r.str()?,
+                mode: ProxyMode::from_u8(r.u8()?),
+                host: r.str()?,
+                port: r.u16()?,
+                user: r.str()?,
+                password: if r.bool()? {
+                    Some(r.str()?.as_str().into())
+                } else {
+                    None
+                },
+            },
+            kind::SET_APP_ADAPTER => Self::SetAppAdapter {
+                package: r.str()?,
+                id: r.str()?,
+                fall_back: r.bool()?,
+            },
             kind::GET_PERMISSIONS => Self::GetPermissions { package: r.str()? },
             kind::SET_PERMISSION => Self::SetPermission {
                 package: r.str()?,
@@ -1837,6 +1921,11 @@ impl Response {
                 links::write_sites(&mut w, links);
                 w
             }
+            Self::AppNetwork(s) => {
+                let mut w = Writer::new(kind::APP_NETWORK, id);
+                network::write(&mut w, s);
+                w
+            }
             Self::Permissions { settings } => {
                 let mut w = Writer::new(kind::PERMISSIONS, id);
                 permissions::write(&mut w, settings);
@@ -2021,6 +2110,7 @@ impl Response {
                 checking: r.bool()?,
                 links: links::read_sites(&mut r)?,
             },
+            kind::APP_NETWORK => Self::AppNetwork(network::read(&mut r)?),
             kind::PERMISSIONS => Self::Permissions {
                 settings: permissions::read(&mut r)?,
             },

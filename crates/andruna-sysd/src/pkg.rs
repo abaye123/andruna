@@ -338,6 +338,9 @@ pub fn uninstall_with(
             if let Some(l) = supervisor.site_links() {
                 l.forget(package);
             }
+            // And the proxy and the adapter it had (ADR 0250).
+            supervisor.app_networks().forget(package);
+            supervisor.app_network_changed(package);
             // Nothing opens with it by itself any more (ADR 0187).
             if let Err(e) = supervisor.defaults().forget(package) {
                 warn!(

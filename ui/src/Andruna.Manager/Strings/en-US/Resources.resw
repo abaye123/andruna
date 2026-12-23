@@ -1733,6 +1733,81 @@
   <data name="AppStopFailedTitle" xml:space="preserve">
     <value>The app was not stopped</value>
   </data>
+  <data name="AppSectionNetwork" xml:space="preserve">
+    <value>Network</value>
+  </data>
+  <data name="AppProxy" xml:space="preserve">
+    <value>Proxy</value>
+  </data>
+  <data name="AppProxyDescription" xml:space="preserve">
+    <value>The app and its web pages are told to use it. Parts of an app that connect by themselves, such as some games and calls, can pass it by. Web pages change when the app starts again.</value>
+  </data>
+  <data name="AppProxyWindows" xml:space="preserve">
+    <value>As in Windows</value>
+  </data>
+  <data name="AppProxyNone" xml:space="preserve">
+    <value>No proxy</value>
+  </data>
+  <data name="AppProxyOwn" xml:space="preserve">
+    <value>Own proxy</value>
+  </data>
+  <data name="AppProxyHost" xml:space="preserve">
+    <value>Address of an HTTP proxy</value>
+  </data>
+  <data name="AppProxyPort" xml:space="preserve">
+    <value>Port</value>
+  </data>
+  <data name="AppProxyUser" xml:space="preserve">
+    <value>User name (optional)</value>
+  </data>
+  <data name="AppProxyPassword" xml:space="preserve">
+    <value>Password (optional)</value>
+  </data>
+  <data name="AppProxyPasswordKept" xml:space="preserve">
+    <value>Saved. Type to replace it.</value>
+  </data>
+  <data name="AppProxySave" xml:space="preserve">
+    <value>Save proxy</value>
+  </data>
+  <data name="AppProxyNotSaved" xml:space="preserve">
+    <value>Not in use until it is saved.</value>
+  </data>
+  <data name="AppProxyUnreadable" xml:space="preserve">
+    <value>The saved choice cannot be read, so the app cannot connect through a proxy. Choose again.</value>
+  </data>
+  <data name="AppProxyInvalid" xml:space="preserve">
+    <value>Enter an address and a port between 1 and 65535.</value>
+  </data>
+  <data name="AppProxySavedTitle" xml:space="preserve">
+    <value>The proxy was saved</value>
+  </data>
+  <data name="AppProxyPasswordAgain" xml:space="preserve">
+    <value>The password was removed, as the address, the port or the user name changed. Enter it again if the proxy needs one.</value>
+  </data>
+  <data name="AppNetworkFailedTitle" xml:space="preserve">
+    <value>The network was not changed</value>
+  </data>
+  <data name="AppAdapter" xml:space="preserve">
+    <value>Network adapter</value>
+  </data>
+  <data name="AppAdapterDescription" xml:space="preserve">
+    <value>New connections of the app go out through it. Programs an app starts and calls in web pages can use another. This is no lock against an app that wants to pass it by.</value>
+  </data>
+  <data name="AppAdapterAutomatic" xml:space="preserve">
+    <value>Automatic</value>
+  </data>
+  <data name="AppAdapterNotConnected" xml:space="preserve">
+    <value>&#x2066;{0}&#x2069; (not connected)</value>
+  </data>
+  <data name="AppAdapterFallBack" xml:space="preserve">
+    <value>Use another network while this one is not connected</value>
+  </data>
+  <data name="AppAdapterGone" xml:space="preserve">
+    <value>It is not connected: the app has no network.</value>
+  </data>
+  <data name="AppAdapterGoneFallsBack" xml:space="preserve">
+    <value>It is not connected: the app uses the network Windows chooses.</value>
+  </data>
   <data name="AppSectionSites" xml:space="preserve">
     <value>Websites</value>
   </data>

@@ -15,6 +15,9 @@
 //! andruna-system 2                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <n> <network>...        (the networks apps have, crate::network::line)
+//! network-others <n> <network>... (the PC's other ones, ADR 0250)
+//! package-network <name> <network id|auto|none> <windows|none|own> <host|-> <port>
+//!                                                     the user's choices for the package (ADR 0250)
 //! locales <tag,...>                                   the user's languages changed (ADR 0139)
 //! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
 //! wifi <absent|disconnected|connected> <ipv4|->     the PC's Wi-Fi adapter (ADR 0124)
@@ -2257,6 +2260,16 @@ impl SystemServer {
         self.send(&package_links_line(package, links))
     }
 
+    /// Tells the system server which network and proxy `package` has.
+    pub fn announce_network(
+        &self,
+        package: &str,
+        network: crate::app_network::Network,
+        proxy: crate::app_network::Shown,
+    ) -> io::Result<()> {
+        self.send(&crate::app_network::line(package, network, proxy))
+    }
+
     /// Tells the services to forget `package`: its data was cleared, or it
     /// was removed (`removed`).
     pub fn reset_package(&self, package: &str, removed: bool) -> io::Result<()> {
@@ -2392,6 +2405,8 @@ impl SystemServer {
                 self.send(&crate::wifi::line(wifi))
             }
             Change::Networks(networks) => self.send(&crate::network::line(networks)),
+            Change::Others(networks) => self.send(&crate::network::others_line(networks)),
+            Change::Settled(_) => Ok(()),
         }
     }
 
@@ -2401,9 +2416,11 @@ impl SystemServer {
         &self,
         wifi: &crate::wifi::WifiState,
         networks: &[crate::network::Network],
+        others: &[crate::network::Network],
     ) -> io::Result<()> {
         use crate::network::Change;
         self.network_changed(Change::Wifi(wifi))?;
+        self.network_changed(Change::Others(others))?;
         self.network_changed(Change::Networks(networks))
     }
 
@@ -3388,16 +3405,19 @@ mod tests {
             )
             .unwrap(),
         );
-        s.network_now(&Default::default(), &[]).unwrap();
+        s.network_now(&Default::default(), &[], &[]).unwrap();
         s.launch(1, "com.example.app", 10_001, Some(".Main"), false)
             .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
-        for _ in 0..START_LINES + 3 {
+        for _ in 0..START_LINES + 4 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
         assert!(text.starts_with("andruna-system 2\ndisplay "), "{text}");
-        assert!(text.contains("\nwifi absent -\nnetwork 0\n"), "{text}");
+        assert!(
+            text.contains("\nwifi absent -\nnetwork-others 0\nnetwork 0\n"),
+            "{text}"
+        );
         assert!(
             text.ends_with("\nlaunch 1 com.example.app 10001 .Main\n"),
             "{text}"

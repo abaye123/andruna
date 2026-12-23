@@ -96,6 +96,7 @@
 pub mod dns;
 pub mod ifaces;
 pub mod local;
+pub mod route;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -111,10 +112,10 @@ use crate::linux::stat::{S_IFSOCK, StatData};
 use crate::pipe::raise_sigpipe;
 use crate::socket::{
     MSG_DONTWAIT, MSG_NOSIGNAL, MSG_OOB, MSG_PEEK, MSG_TRUNC, MSG_WAITALL, SHUT_RD, SHUT_RDWR,
-    SHUT_WR, SO_ACCEPTCONN, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE, SO_LINGER, SO_PROTOCOL, SO_RCVBUF,
-    SO_RCVBUFFORCE, SO_RCVLOWAT, SO_RCVTIMEO, SO_REUSEADDR, SO_SNDBUF, SO_SNDBUFFORCE, SO_SNDLOWAT,
-    SO_SNDTIMEO, SO_TYPE, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_NONBLOCK, SOCK_RAW, SOCK_STREAM,
-    SOCK_TYPE_MASK, SOL_SOCKET,
+    SHUT_WR, SO_ACCEPTCONN, SO_BINDTOIFINDEX, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE, SO_LINGER,
+    SO_PROCESS_BINDTOIFINDEX, SO_PROTOCOL, SO_RCVBUF, SO_RCVBUFFORCE, SO_RCVLOWAT, SO_RCVTIMEO,
+    SO_REUSEADDR, SO_SNDBUF, SO_SNDBUFFORCE, SO_SNDLOWAT, SO_SNDTIMEO, SO_TYPE, SOCK_CLOEXEC,
+    SOCK_DGRAM, SOCK_NONBLOCK, SOCK_RAW, SOCK_STREAM, SOCK_TYPE_MASK, SOL_SOCKET,
 };
 use crate::sys::OwnedHandle;
 use crate::sys::net::{self as os, Sock, WOULDBLOCK, WsaError, fd as fdev, pollbits};
@@ -393,6 +394,23 @@ struct State {
     /// `SO_SNDBUF` / `SO_RCVBUF` as set (Linux's doubled values).
     sndbuf: Option<i32>,
     rcvbuf: Option<i32>,
+    /// `SO_BINDTOIFINDEX`, 0 for none.
+    bound_if: u32,
+    /// The adapter the Windows socket is pointed at ([`route`]).
+    set_if: u32,
+}
+
+/// The connection sysd duplicated into this process (the
+/// `WSAPROTOCOL_INFOW` bytes), for the host process's own use.
+pub fn stream_of(info: &[u8]) -> Option<std::net::TcpStream> {
+    Sock::from_protocol_info(info).ok().map(Sock::into_stream)
+}
+
+/// Why a connection did not start.
+enum Failed {
+    /// Its adapter is gone.
+    Route(Errno),
+    Windows(WsaError),
 }
 
 #[derive(Debug)]
@@ -540,6 +558,18 @@ impl Inner {
         Ok(())
     }
 
+    /// Points the socket at the adapter for `target` ([`route`]).
+    fn route(&self, st: &mut State, target: &SocketAddr) -> SysResult<()> {
+        route::apply(&self.sock, st.bound_if, &mut st.set_if, target)
+    }
+
+    fn connect_routed(&self, st: &mut State, target: &SocketAddr) -> Result<(), Failed> {
+        self.route(st, target).map_err(Failed::Route)?;
+        self.sock
+            .connect(&win_sockaddr(target))
+            .map_err(Failed::Windows)
+    }
+
     /// Connects to the local network when the user or sysd has answered; the
     /// connection is in progress until then.
     fn connect_later(self: &Arc<Self>, target: SocketAddr) -> SysResult<()> {
@@ -591,16 +621,17 @@ impl Inner {
                 if st.phase != Phase::Asking {
                     return;
                 }
-                match self.sock.connect(&win_sockaddr(target)) {
+                match self.connect_routed(&mut st, target) {
                     Ok(()) => {
                         st.phase = Phase::Connected;
                         None
                     }
-                    Err(WOULDBLOCK) => {
+                    Err(Failed::Windows(WOULDBLOCK)) => {
                         st.phase = Phase::Connecting;
                         None
                     }
-                    Err(e) => Some(errno_of(e)),
+                    Err(Failed::Route(e)) => Some(e),
+                    Err(Failed::Windows(e)) => Some(errno_of(e)),
                 }
             }
             Err(e) => Some(Errno(e)),
@@ -822,6 +853,7 @@ impl InetSocket {
             let mut st = lock(&i.st);
             match target {
                 Some(a) => {
+                    i.route(&mut st, &a)?;
                     i.sock.connect(&win_sockaddr(&a)).map_err(errno_of)?;
                     st.udp_peer = true;
                     st.udp_to = Some(a);
@@ -887,7 +919,7 @@ impl InetSocket {
                 // takes Windows' SYN retries (seconds).
                 let _ = i.sock.no_syn_retransmissions();
             }
-            match i.sock.connect(&win_sockaddr(&target)) {
+            match i.connect_routed(&mut st, &target) {
                 Ok(()) => {
                     st.phase = Phase::Connected;
                     drop(st);
@@ -895,14 +927,15 @@ impl InetSocket {
                     waitq::notify();
                     return Ok(());
                 }
-                Err(WOULDBLOCK) => {
+                Err(Failed::Windows(WOULDBLOCK)) => {
                     st.phase = Phase::Connecting;
                     st.so_error = 0;
                     st.peer_closed = false;
                     st.reset = false;
                     st.reset_reported = false;
                 }
-                Err(e) => return Err(errno_of(e)),
+                Err(Failed::Route(e)) => return Err(e),
+                Err(Failed::Windows(e)) => return Err(errno_of(e)),
             }
         }
         i.changed();
@@ -1075,6 +1108,9 @@ impl InetSocket {
                 )
             {
                 return Err(Errno::EPERM);
+            }
+            if let Some(a) = &peer {
+                i.route(&mut lock(&i.st), a)?;
             }
             let to = dest.map(|a| win_sockaddr(&a));
             return waitq::wait_until(deadline, || {
@@ -1504,6 +1540,7 @@ impl InetSocket {
             }
             (SOL_SOCKET, SO_RCVTIMEO) => Ok(timeval_bytes(st.rcvtimeo)),
             (SOL_SOCKET, SO_SNDTIMEO) => Ok(timeval_bytes(st.sndtimeo)),
+            (SOL_SOCKET, SO_BINDTOIFINDEX) => Ok(int_bytes(st.bound_if as i32)),
             (SOL_SOCKET, SO_RCVLOWAT | SO_SNDLOWAT) => Ok(int_bytes(1)),
             (IPPROTO_IP, IP_MULTICAST_IF) if !i.stream() => {
                 drop(st);
@@ -1618,6 +1655,20 @@ impl InetSocket {
             }
             (SOL_SOCKET, SO_SNDTIMEO) => {
                 lock(&i.st).sndtimeo = timeval_arg(val)?;
+                Ok(())
+            }
+            (SOL_SOCKET, SO_BINDTOIFINDEX | SO_PROCESS_BINDTOIFINDEX) => {
+                let v = u32::try_from(int_arg(val, false)?).map_err(|_| Errno::EINVAL)?;
+                if v != 0
+                    && !crate::sys::netif::adapters().is_ok_and(|l| l.iter().any(|a| a.index == v))
+                {
+                    return Err(Errno(le::ENODEV));
+                }
+                if opt == SO_BINDTOIFINDEX {
+                    lock(&i.st).bound_if = v;
+                } else {
+                    route::set_process(v);
+                }
                 Ok(())
             }
             (SOL_SOCKET, SO_RCVLOWAT) => match int_arg(val, false)? {

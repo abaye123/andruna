@@ -42,6 +42,19 @@ pub enum Parent {
     Window(isize),
 }
 
+/// The proxy the browser uses for as long as the process runs (ADR 0250).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Proxy {
+    /// The one in Windows' settings.
+    #[default]
+    Windows,
+    None,
+    /// An HTTP proxy this process has at that port of the loopback.
+    Loopback(u16),
+    /// There should be one and is not: nothing is reached.
+    Unavailable,
+}
+
 /// The process's WebView configuration, set by andruna-app at start.
 pub struct Config {
     /// WebView2's user data folder: the app's own data directory
@@ -49,6 +62,7 @@ pub struct Config {
     pub user_data: PathBuf,
     /// Where host windows go until [`set_parent`] changes it.
     pub parent: Parent,
+    pub proxy: Proxy,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();

@@ -48,7 +48,7 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use crate::host::{ContentArea, Parent, Shared};
+use crate::host::{ContentArea, Parent, Proxy, Shared};
 use crate::progress::{self, Progress};
 use crate::proto::{self, Bounds, Command, Settings};
 use crate::url;
@@ -85,7 +85,18 @@ pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhos
 /// such an address is stopped by the browser's own check of pages that
 /// reach into the local network, and by the process's token where Windows
 /// enforces it.
-fn browser_arguments(local_network: bool) -> String {
+fn browser_arguments(local_network: bool, proxy: Proxy) -> String {
+    let hosts = host_rules(local_network);
+    match proxy {
+        Proxy::Windows => hosts,
+        Proxy::None => format!("{hosts} --no-proxy-server"),
+        Proxy::Loopback(p) => format!("{hosts} --proxy-server=http://127.0.0.1:{p}"),
+        // The discard port: a proxy that never answers, not none.
+        Proxy::Unavailable => format!("{hosts} --proxy-server=http://127.0.0.1:9"),
+    }
+}
+
+fn host_rules(local_network: bool) -> String {
     if local_network {
         return BROWSER_ARGUMENTS.into();
     }
@@ -693,7 +704,7 @@ fn ensure_environment() {
         // SAFETY: setter of the options object made above.
         unsafe { options.set_language(l) };
     }
-    let arguments = browser_arguments(crate::host::local_network());
+    let arguments = browser_arguments(crate::host::local_network(), cfg.proxy);
     // SAFETY: setter of the options object made above.
     unsafe { options.set_additional_browser_arguments(arguments) };
     let folder = hs(&cfg.user_data.display().to_string());
@@ -2804,9 +2815,13 @@ mod tests {
     }
 
     #[test]
-    fn the_local_network_does_not_resolve_when_refused() {
-        assert_eq!(browser_arguments(true), BROWSER_ARGUMENTS);
-        let a = browser_arguments(false);
+    fn the_browser_gets_the_app_s_network() {
+        let of = |proxy| browser_arguments(true, proxy);
+        assert_eq!(of(Proxy::Windows), BROWSER_ARGUMENTS);
+        assert!(of(Proxy::None).ends_with(" --no-proxy-server"));
+        assert!(of(Proxy::Loopback(4000)).ends_with(" --proxy-server=http://127.0.0.1:4000"));
+        assert!(of(Proxy::Unavailable).contains(" --proxy-server="));
+        let a = browser_arguments(false, Proxy::Windows);
         for h in [
             "10.*.*.*",
             "192.168.*.*",

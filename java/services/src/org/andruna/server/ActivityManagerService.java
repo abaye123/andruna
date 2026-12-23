@@ -617,13 +617,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /**
      * Windows' proxy changed (ADR 0148): every app process reloads its
      * proxy (IApplicationThread.updateHttpProxy) and PROXY_CHANGE_ACTION
-     * goes out with the new ProxyInfo, as on Android.
+     * goes out with the new ProxyInfo, as on Android. With a package, only
+     * that app's changed (ADR 0250).
      */
-    public void proxyChanged(android.net.ProxyInfo info) {
+    public void proxyChanged(String packageName, android.net.ProxyInfo info) {
         java.util.List<IApplicationThread> apps = new java.util.ArrayList<>();
         synchronized (mProcs) {
             for (ProcessRecord p : mProcs.values()) {
-                apps.add(p.thread);
+                if (packageName == null || packageName.equals(p.packageName)) {
+                    apps.add(p.thread);
+                }
             }
         }
         for (IApplicationThread app : apps) {
@@ -636,6 +639,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         Intent i = new Intent(android.net.Proxy.PROXY_CHANGE_ACTION);
         i.addFlags(Intent.FLAG_RECEIVER_REPLACE_PENDING);
         i.putExtra(android.net.Proxy.EXTRA_PROXY_INFO, info);
+        i.setPackage(packageName);
         sendSystemBroadcast(i);
     }
 

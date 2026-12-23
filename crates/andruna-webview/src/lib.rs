@@ -62,7 +62,7 @@ mod ui;
 pub mod url;
 
 pub use host::{
-    Adopter, Config, ContentArea, Host, Parent, configure, is_configured, set_occluders,
+    Adopter, Config, ContentArea, Host, Parent, Proxy, configure, is_configured, set_occluders,
     set_parent, set_task_layout,
 };
 

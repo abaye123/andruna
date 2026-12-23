@@ -291,8 +291,19 @@ public final class SystemServer {
         // Windows' proxy changes reach running apps (ADR 0148).
         Control.setProxyListener(() -> {
             connectivity.proxyChanged();
-            am.proxyChanged(ConnectivityService.proxyInfo(control.proxy()));
+            am.proxyChanged(null, ConnectivityService.proxyInfo(control.proxy()));
+            // The broadcast said Windows' to every app.
+            for (String p : control.packagesWithOwnProxy()) {
+                am.proxyChanged(p, ConnectivityService.proxyInfo(control.proxyOf(p)));
+            }
         });
+        // The user chose another adapter or proxy for one app (ADR 0250).
+        control.setAppNetworkListener((p, proxy) -> new Thread(() -> {
+            connectivity.appChanged(p, proxy);
+            if (proxy) {
+                am.proxyChanged(p, ConnectivityService.proxyInfo(control.proxyOf(p)));
+            }
+        }, "andruna-app-network").start());
         // CONNECTIVITY_ACTION on network changes (ADR 0188). The networks
         // are known by now, and a broadcast parses the packages to find its
         // receivers, which asks the registered permission manager.
