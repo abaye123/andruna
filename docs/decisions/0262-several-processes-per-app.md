@@ -1,8 +1,9 @@
 # 0262 - Several processes per app
 
 **Status:** proposed. Supporting `android:process` is the maintainer's wish;
-the design and the open points below wait for his word. Built so far: only
-the keys (stage 2). Every package still runs in one process, its main one.
+the design and the open points below wait for his word. Built so far: the
+keys (stage 2) and the processes of services, receivers, providers and jobs
+(stage 3). Activities and isolated services still run in the main process.
 
 ## Context
 An Android app can give a component a process of its own
@@ -38,28 +39,69 @@ name of the process everywhere, in sysd and in the system server.
 1. SQLite's locks between two processes.
 2. **The keys, without a change of behavior (built).** sysd refuses to start
    any other process, and the activity manager refuses one that attaches.
-3. Services, receivers, providers and jobs in their own process; clients and
-   results of ordered broadcasts by process; `Process.killProcess` of a
-   sibling, `/proc` and shared futexes.
+3. **Services, receivers, providers and jobs in their own process (built)**;
+   clients and results of ordered broadcasts by process;
+   `Process.killProcess` of a sibling, `/proc` and shared futexes.
 4. Activities in another process; the web view's data directory suffix.
 5. Isolated services: an id of 99000 to 99999, an AppContainer of their own,
    no permissions, nothing allowed by default.
 6. Stream sockets between processes.
 7. Descriptors over sockets, sequenced packets and datagrams.
 
+## Stage 3, as built
+- **Starts.** The system server asks for a process by its key
+  (`start-process`), sysd starts one at a time and answers a second request
+  with the process that runs. A process is known from the moment its start
+  begins: a stop, an update or an uninstall that comes then ends it, and what
+  was asked for before the stop starts nothing after it.
+- **Ends.** Each process ends for itself: its services come back as Android
+  brings them back, and two crashes in a minute count by process. A process
+  beside the main one that crashes leaves its record, under its own name, and
+  no dialog. The end of the main process does not end the others.
+- **Providers** are made once, in their own process; another process of the
+  app gets them through Binder. With `android:multiprocess` each process of
+  the app makes its own.
+- **Limits, in one place** (`crates/andruna-sysd/src/process_limits.rs`,
+  told to the system server at its start):
+
+  | Limit | Value | Beyond it |
+  |---|---|---|
+  | App processes in all | 32 | The start is refused |
+  | Cached processes in all | 4 | The one unused for longest ends |
+  | Cached processes of one app | 2 | The same, of that app |
+  | Private memory of the cached processes beside main ones | 512 MB | The same, of those |
+
+  As before, a cached process ends after ten minutes, or when Windows is
+  short of memory. Whether an app is idle is asked of all its processes.
+- **Siblings.** The processes of an app find each other through a table in
+  their AppContainer's own namespace (`andruna_lx::sibling`). A signal is
+  queued in the process it is for, so its handlers and masks hold;
+  `/proc/<pid>` of a sibling has `cmdline`, `comm`, `stat` and `status`. A
+  futex wait on shared memory looks at the word every 10 ms, because a wake
+  does not cross processes.
+- **Web view.** The first process that uses it holds a lock on
+  `app_webview/webview_data.lock`; another gets Android's exception (only a
+  log line when the app targets an API below 28), with a
+  `setDataDirectorySuffix` too until stage 4.
+
 ## Open, for the maintainer
 | Question | Proposed |
 |---|---|
 | An activity of another process: a window of its own, or the app's main one | Its own, opened where the main one is. One window drawn by two processes needs a hand-over that no part has today |
-| How many cached processes | A limit per app besides the one for all, and a cap on memory; 32 processes in all stay the limit |
+| How many cached processes | A limit per app besides the one for all, and a cap on memory; 32 processes in all stay the limit. Stage 3 has the values above until he decides |
 | The container of an isolated process | A new one for each run, so nothing is left for the next |
 | A web view in a second process without `setDataDirectorySuffix` | It fails, as on Android |
 | `window_owner=sysd`, the fallback of [ADR 0172](0172-app-owned-window.md) | It gets no activities in other processes |
 
 ## Consequences
-- Nothing an app or a user sees changed with stage 2. The tests build two
-  processes of one package by hand; no guest ran with two.
-- An app that needs its second process still does not get it.
+- Nothing an app or a user sees changed with stage 2.
+- With stage 3 an app whose manifest names processes uses more memory: each
+  is a whole runtime. microG can have three beside its main one:
+  `:persistent` with the push connection, `com.google.android.gms.unstable`,
+  and `:ui` for its one service there, while the activities of `:ui` stay in
+  the main one until stage 4.
+- A service of `:ui` that shares static state with that process's activities
+  does not find them there until stage 4.
 - Not known yet: whether an isolated container can read the runtime it needs,
   what a container per run costs at start, and whether several processes can
   share one web view data directory.

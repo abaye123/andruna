@@ -21,8 +21,9 @@
 //!    status if it sent one, the process exit code, and a crash report
 //!    from standard error ([`crash`]) when it did not end cleanly.
 //!
-//! The supervisor ([`crate::supervisor`]) keeps one process per package
-//! and publishes crashes as events.
+//! The supervisor ([`crate::supervisor`]) keeps the processes of the
+//! packages, one for each process name (ADR 0262), and publishes crashes as
+//! events.
 
 mod artfix;
 pub mod bootimage;

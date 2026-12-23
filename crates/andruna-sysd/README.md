@@ -44,7 +44,7 @@ What exists now:
   view into it, resumes it, sends the assignment over the host channel
   (`andruna_ipc::host`), logs its standard output and error, and builds
   an exit report (status, crash report from standard error). Start,
-  focus, stop, one process per package. See
+  focus, stop, one process for each process name of a package. See
   [app lifecycle](../../docs/plan/phase2/app-lifecycle.md).
 - **What a package runs** comes from a `PackageStore`: the package
   database (`DatabaseStore`, APKs start through the framework entry, which

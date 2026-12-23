@@ -2278,10 +2278,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   so the binding to a text to speech engine is held for the app's main
   process. Proper: find the process by the callback the app sends.
   (java/services ActivityManagerService.java `bindSpeechEngine`)
-- **Idle is asked by process** - whether an app may start a service from the
-  background follows the calling process; Android asks about the app's uid.
-  Right while an app has one process. (java/services
-  ActivityManagerService.java `refusedInBackground`)
-- **Results of ordered broadcasts go to the main process** of the sender, not
-  to the one that sent it. Right while there is no other.
-  (java/services Broadcasts.java `done`)
+- **Activities and isolated services run in the main process** whatever the
+  manifest says, until stages 4 and 5. An app whose service shares static
+  state with an activity of the same named process does not find it there.
+  (java/services Packages.java `process`)
+- **A web view's data directory has no suffix** - every process of an app has
+  the same browser profile, so a second process gets Android's exception
+  also after `WebView.setDataDirectorySuffix`. Proper: a profile for each
+  suffix, stage 4. (java/webkit DataDirLock.java,
+  crates/andruna-app/src/host.rs `start_framework`)
+- **A futex wake does not reach other processes** - a wait on shared memory
+  looks at the word every 10 ms instead (every millisecond at first), and
+  `FUTEX_WAKE` does not count waiters elsewhere. A wake without a change of
+  the word is missed. PI futexes know their own process only. Proper: a queue
+  of waiters in the siblings' table, by a key that travels with the shared
+  memory. (crates/andruna-lx/src/futex.rs)
+- **Memory of a cached process is read once**, when it becomes cached; one
+  that grows while it is cached counts with the old figure.
+  (crates/andruna-sysd/src/supervisor.rs `set_cached`)
+- **killBackgroundProcesses spares a process with a window**, also a
+  minimized one: Android ends it and keeps its task, which a window on the PC
+  cannot show. (java/services ActivityManagerService.java)

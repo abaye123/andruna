@@ -428,7 +428,10 @@ The system server decides, sysd executes and reports. Both ends of the
 control channel ship together, so a line is added without a transition
 period. The table is as planned: since version 3 of the protocol a line about
 a process carries `<package> <process> <pid>` instead of the package
-([ADR 0262](../decisions/0262-several-processes-per-app.md)). New lines are documented in fw's module comment and in Control.
+([ADR 0262](../decisions/0262-several-processes-per-app.md)). Since its stage
+3, services, receivers, providers and jobs run in the process their manifest
+names; `process-limits` and `process-memory` tell the system server what to
+keep. New lines are documented in fw's module comment and in Control.
 `<task>` is 1 until stage 9 gives a package more than one window.
 
 | Line | Direction | Meaning | Stage |
@@ -992,7 +995,9 @@ Findings and corrections:
   `isolatedProcess` and `bindIsolatedService` instances get one in a
   container without the package's data and a uid of the isolated range.
   sysd's `hosts` is keyed by process name.
-- Needs its own ADR: the isolated container is a security boundary.
+- Its ADR is [0262](../decisions/0262-several-processes-per-app.md), which has
+  stages of its own. Built: services, receivers, providers and jobs. Not
+  built: activities and isolated services.
 
 ## 5. Debt entries
 
