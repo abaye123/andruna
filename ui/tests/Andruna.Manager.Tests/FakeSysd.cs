@@ -430,6 +430,11 @@ internal static class TestWire
                 U64(src.VersionCode);
                 Str(src.Signers);
                 break;
+            case SysdResponse.DesktopShortcut { Value: var shortcut }:
+                kind = SysdWire.Kind.DesktopShortcut;
+                body.Add(shortcut.Available ? (byte)1 : (byte)0);
+                body.Add(shortcut.Present ? (byte)1 : (byte)0);
+                break;
             case SysdResponse.AppLinks { Value: var links }:
                 kind = SysdWire.Kind.AppLinks;
                 body.Add((byte)links.Choice);
@@ -810,7 +815,8 @@ internal static class TestWire
             SysdWire.Kind.AllowSavingPasswords => new SysdRequest(kind) { Passwords = new() { Ids = [U64()] } },
             SysdWire.Kind.GetInstallerSource => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetInstallerSource => new SysdRequest(kind, Str()) { InstallerChoice = (InstallerChoice)payload[at++] },
-            SysdWire.Kind.GetAppLinks or SysdWire.Kind.StopApp => new SysdRequest(kind, Str()),
+            SysdWire.Kind.SetDesktopShortcut => new SysdRequest(kind, Str()) { Allowed = payload[at++] == 1 },
+            SysdWire.Kind.GetDesktopShortcut or SysdWire.Kind.GetAppLinks or SysdWire.Kind.StopApp => new SysdRequest(kind, Str()),
             SysdWire.Kind.GetPermissions => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetPermission => new SysdRequest(kind, Str()) { Permission = Str(), Allowed = payload[at++] == 1 },
             SysdWire.Kind.SetAppLinks => new SysdRequest(kind, Str()) { LinkChoice = (LinkChoice)payload[at++] },

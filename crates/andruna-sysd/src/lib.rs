@@ -679,8 +679,9 @@ pub fn framework_files(system: &std::path::Path) -> Result<(), String> {
 
 /// Opens the package store. The product (no `--root`) integrates with the
 /// user's Start menu and "Installed apps"; a development or test root
-/// writes shortcuts to `<root>\start-menu` and no uninstall entries, so it
-/// never touches the user's real Start menu or registry.
+/// writes shortcuts to `<root>\start-menu` and `<root>\desktop` and no
+/// uninstall entries, so it never touches the user's real Start menu,
+/// desktop or registry.
 pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg::store::Store> {
     use andruna_pkg::desktop::Desktop;
     use andruna_pkg::store::{Store, StoreConfig};
@@ -713,6 +714,7 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
     } else {
         Some(Desktop {
             shortcuts_dir: layout.root.join("start-menu"),
+            desktop_dir: Some(layout.root.join("desktop")),
             uninstall_root: None,
             launch_exe,
         })

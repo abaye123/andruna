@@ -69,6 +69,8 @@ public static class SysdWire
         // 0x0070..=0x007F: the installer of record the user set (ADR 0174).
         public const ushort GetInstallerSource = 0x0070;
         public const ushort SetInstallerSource = 0x0071;
+        public const ushort GetDesktopShortcut = 0x0072;
+        public const ushort SetDesktopShortcut = 0x0073;
         public const ushort GetAppLinks = 0x0090;
         public const ushort SetAppLinks = 0x0091;
         public const ushort GetPermissions = 0x00B0;
@@ -119,6 +121,7 @@ public static class SysdWire
         public const ushort InstallProgress = 0x8061;
         public const ushort InstallCancelNoted = 0x8062;
         public const ushort InstallerSource = 0x8070;
+        public const ushort DesktopShortcut = 0x8072;
         public const ushort AppLinks = 0x8090;
         public const ushort Permissions = 0x80B0;
         public const ushort RunningApps = 0x80C0;
@@ -204,6 +207,11 @@ public static class SysdWire
                 w.Str(request.Package ?? string.Empty);
                 w.U8((byte)request.InstallerChoice);
                 break;
+            case Kind.SetDesktopShortcut:
+                w.Str(request.Package ?? string.Empty);
+                w.U8(request.Allowed ? (byte)1 : (byte)0);
+                break;
+            case Kind.GetDesktopShortcut:
             case Kind.GetAppLinks:
             case Kind.StopApp:
                 w.Str(request.Package ?? string.Empty);
@@ -349,6 +357,7 @@ public static class SysdWire
             Kind.InstallCancelNoted => new SysdResponse.InstallCancelNoted(r.Bool()),
             Kind.InstallerSource => new SysdResponse.InstallerSource(new InstallerSourceInfo(
                 (InstallerChoice)r.U8(), r.Bool(), r.U64(), r.Str())),
+            Kind.DesktopShortcut => new SysdResponse.DesktopShortcut(new DesktopShortcutInfo(r.Bool(), r.Bool())),
             Kind.AppLinks => new SysdResponse.AppLinks(new AppLinksInfo((LinkChoice)r.U8(), r.AppLinks())),
             Kind.Permissions => new SysdResponse.Permissions(r.Permissions()),
             Kind.RunningApps => new SysdResponse.RunningApps(r.RunningApps()),
@@ -1133,6 +1142,11 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     public static SysdRequest SetInstallerSource(string package, InstallerChoice choice) =>
         new(SysdWire.Kind.SetInstallerSource, package) { InstallerChoice = choice };
 
+    public static SysdRequest GetDesktopShortcut(string package) => new(SysdWire.Kind.GetDesktopShortcut, package);
+
+    public static SysdRequest SetDesktopShortcut(string package, bool on) =>
+        new(SysdWire.Kind.SetDesktopShortcut, package) { Allowed = on };
+
     public static SysdRequest GetPermissions(string package) => new(SysdWire.Kind.GetPermissions, package);
 
     public static SysdRequest SetPermission(string package, string name, bool allowed) =>
@@ -1297,6 +1311,9 @@ public abstract record SysdResponse
 
     /// <summary>GetInstallerSource's and SetInstallerSource's answer (0x8070).</summary>
     public sealed record InstallerSource(InstallerSourceInfo Value) : SysdResponse;
+
+    /// <summary>GetDesktopShortcut's and SetDesktopShortcut's answer (0x8072).</summary>
+    public sealed record DesktopShortcut(DesktopShortcutInfo Value) : SysdResponse;
 
     /// <summary>GetAppLinks's and SetAppLinks's answer (0x8090).</summary>
     public sealed record AppLinks(AppLinksInfo Value) : SysdResponse;

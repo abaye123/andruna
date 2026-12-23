@@ -182,6 +182,8 @@ pub struct Store {
     /// The package whose files that is; `settled` tells when it ends.
     replacing: Mutex<Option<String>>,
     settled: Condvar,
+    /// Held while a shortcut on the desktop is made or removed.
+    on_desktop: Mutex<()>,
     /// The framework's resource table, read at the first install.
     framework: std::sync::OnceLock<Option<ResTable>>,
 }
@@ -531,6 +533,7 @@ impl Store {
             files: Mutex::new(()),
             replacing: Mutex::new(None),
             settled: Condvar::new(),
+            on_desktop: Mutex::new(()),
             framework: std::sync::OnceLock::new(),
         };
         store.clean_leftovers();
@@ -1021,6 +1024,70 @@ impl Store {
             .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))
     }
 
+    /// Whether the app has its shortcut on the desktop (ADR 0243); `None`
+    /// when it can have none: it opens no window, or it is one of Andruna's
+    /// own.
+    pub fn desktop_shortcut(&self, package: &str) -> Result<Option<bool>> {
+        let rec = self
+            .get(package)
+            .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
+        let Some(d) = &self.cfg.desktop else {
+            return Ok(None);
+        };
+        if rec.system || rec.launchers.is_empty() || d.desktop_dir.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(
+            rec.desktop_shortcut
+                .as_deref()
+                .is_some_and(|p| d.is_on_desktop(package, p)),
+        ))
+    }
+
+    /// Puts the app's shortcut on the desktop or removes it; the answer is
+    /// [`Store::desktop_shortcut`]'s. Does not wait for installs.
+    pub fn set_desktop_shortcut(&self, package: &str, on: bool) -> Result<Option<bool>> {
+        let _one = self.on_desktop.lock().unwrap_or_else(|p| p.into_inner());
+        let state = self.desktop_shortcut(package)?;
+        let (Some(d), Some(rec)) = (&self.cfg.desktop, self.get(package)) else {
+            return Ok(state);
+        };
+        if on {
+            if state != Some(false) {
+                return Ok(state);
+            }
+            let first = &rec.launchers[0];
+            let label = |l: &[(String, String)]| apk::label_for(l, &self.cfg.ui_locale);
+            let name = label(&first.labels)
+                .or_else(|| label(&rec.labels))
+                .unwrap_or_else(|| package.to_string());
+            let icon = rec.has_icon.then(|| self.app_dir(package).join("icon.ico"));
+            let launcher = LauncherShortcut {
+                activity: &first.activity,
+                name,
+                primary: true,
+            };
+            let path = d.add_to_desktop(package, &launcher, icon.as_deref())?;
+            let kept = self.db.update(package, |r| {
+                r.desktop_shortcut = Some(path.clone());
+                true
+            });
+            // Uninstalled meanwhile, or not written: no shortcut that
+            // nothing removes later.
+            if !matches!(kept, Ok(Some(_))) {
+                let _ = d.remove_from_desktop(package, &path);
+                kept?;
+            }
+        } else if let Some(p) = &rec.desktop_shortcut {
+            d.remove_from_desktop(package, p)?;
+            self.db.update(package, |r| {
+                r.desktop_shortcut = None;
+                true
+            })?;
+        }
+        self.desktop_shortcut(package)
+    }
+
     /// Parses and verifies an APK set without installing it.
     pub fn inspect(&self, paths: &[PathBuf], locale: &str) -> Result<Inspection> {
         let dir = self
@@ -1384,6 +1451,7 @@ impl Store {
             has_icon,
             compile: compile.as_str().into(),
             uninstall_key: None,
+            desktop_shortcut: None,
             runtime: Default::default(),
             // Once Andruna's, an update by the user keeps it so.
             system: system || old.as_ref().is_some_and(|o| o.system),
@@ -1542,6 +1610,13 @@ impl Store {
             }
         };
         t.mark("database");
+        // Nothing left to open from the desktop.
+        if rec.desktop_shortcut.is_some() && (rec.system || rec.launchers.is_empty()) {
+            match self.set_desktop_shortcut(&package, false) {
+                Ok(_) => rec.desktop_shortcut = None,
+                Err(e) => warnings.push(format!("desktop shortcut: {e}")),
+            }
+        }
         swap.old.commit();
         swap.new.commit();
         obbs.commit();
@@ -1643,12 +1718,16 @@ impl Store {
                 }
             }
         }
-        if let Err(e) = self.db.remove(package) {
-            moves.undo();
-            let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
-            let _ = std::fs::remove_dir_all(&trash);
-            return Err(e);
-        }
+        let on_desktop = match self.db.remove(package) {
+            // As it is now: the user can have changed it since `rec`.
+            Ok(last) => last.and_then(|r| r.desktop_shortcut),
+            Err(e) => {
+                moves.undo();
+                let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
+                let _ = std::fs::remove_dir_all(&trash);
+                return Err(e);
+            }
+        };
         moves.commit();
         if stayed.is_empty() {
             let _ = std::fs::remove_dir_all(&app_dir);
@@ -1664,6 +1743,9 @@ impl Store {
             );
             if let Some(k) = &rec.uninstall_key {
                 d.remove_uninstall_entry(k);
+            }
+            if let Some(p) = on_desktop {
+                let _ = d.remove_from_desktop(package, &p);
             }
         }
         self.cfg.hooks.removed(&rec, keep_data);

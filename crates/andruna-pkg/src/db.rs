@@ -82,6 +82,9 @@ pub struct PackageRecord {
     /// The registry key of the uninstall entry, if one was written.
     #[serde(default)]
     pub uninstall_key: Option<String>,
+    /// The shortcut the user asked for on the desktop (ADR 0243).
+    #[serde(default)]
+    pub desktop_shortcut: Option<PathBuf>,
     /// The user's answers for the runtime permissions (ADR 0134).
     #[serde(default)]
     pub runtime: crate::permissions::RuntimeState,
@@ -234,11 +237,13 @@ impl Database {
     }
 
     /// Inserts the record of an installed or updated package and returns
-    /// it: the user's answers given since the install began are kept.
+    /// it: the user's answers given since the install began are kept, and
+    /// so is the shortcut on the desktop.
     pub fn put(&self, mut rec: PackageRecord) -> Result<PackageRecord> {
         self.change(|doc| {
             if let Some(now) = doc.packages.get(&rec.package) {
                 rec.runtime = crate::permissions::after_update(now, &rec);
+                rec.desktop_shortcut = now.desktop_shortcut.clone();
             }
             doc.next_uid = doc.next_uid.max(rec.uid + 1);
             doc.packages.insert(rec.package.clone(), rec.clone());
@@ -339,6 +344,7 @@ pub(crate) mod tests {
             has_icon: false,
             compile: "compiled".into(),
             uninstall_key: None,
+            desktop_shortcut: None,
             runtime: Default::default(),
             system: false,
             links: None,

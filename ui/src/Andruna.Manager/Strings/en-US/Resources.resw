@@ -918,6 +918,12 @@
   <data name="InstallLinksFailed" xml:space="preserve">
     <value>Links in the browser could not be set to open it; you can turn them on from the app's page.</value>
   </data>
+  <data name="InstallDesktop" xml:space="preserve">
+    <value>Put a shortcut on the desktop</value>
+  </data>
+  <data name="InstallDesktopFailed" xml:space="preserve">
+    <value>A shortcut could not be put on the desktop; you can add one from the app's page.</value>
+  </data>
   <data name="InstallTrustNote" xml:space="preserve">
     <value>Install apps only from sources you trust. Andruna checked that the file wasn't changed since the developer signed it.</value>
   </data>
@@ -986,6 +992,15 @@
   </data>
   <data name="AppPinButton" xml:space="preserve">
     <value>Pin to Start</value>
+  </data>
+  <data name="AppDesktopAdd" xml:space="preserve">
+    <value>Add to desktop</value>
+  </data>
+  <data name="AppDesktopRemove" xml:space="preserve">
+    <value>Remove from desktop</value>
+  </data>
+  <data name="AppDesktopFailedTitle" xml:space="preserve">
+    <value>The desktop shortcut could not be changed</value>
   </data>
   <data name="AppPinTitle" xml:space="preserve">
     <value>Ready to pin</value>

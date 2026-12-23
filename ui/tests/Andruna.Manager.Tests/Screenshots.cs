@@ -142,6 +142,7 @@ public class Screenshots
             SysdWire.Kind.ListRunningApps => TestWire.Encode(new SysdResponse.RunningApps([new("com.example.notes", RunState.Background)]), id),
             SysdWire.Kind.GetPermissions => TestWire.Encode(new SysdResponse.Permissions([
                 new("android.permission-group.CAMERA", PermissionState.On), new("android.permission.SYSTEM_ALERT_WINDOW", PermissionState.Off)]), id),
+            SysdWire.Kind.GetDesktopShortcut => TestWire.Encode(new SysdResponse.DesktopShortcut(new(true, false)), id),
             SysdWire.Kind.GetAppLinks => TestWire.Encode(new SysdResponse.AppLinks(new AppLinksInfo(LinkChoice.On, [
                 new("com.example.notes", LinkState.Registered), new("notes", LinkState.Taken)])), id),
             SysdWire.Kind.WaitEvents when req.After == ulong.MaxValue => TestWire.Encode(new SysdResponse.Events(new SysdEventBatch(7, 3, false, [])), id),

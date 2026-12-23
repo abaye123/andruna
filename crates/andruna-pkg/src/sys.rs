@@ -35,7 +35,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
-    FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
+    FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    ShellLink,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 
@@ -274,9 +275,18 @@ pub fn read_shortcut(path: &Path) -> io::Result<Shortcut> {
 
 /// The user's Start menu `Programs` folder.
 pub fn programs_folder() -> io::Result<std::path::PathBuf> {
+    known_folder(&FOLDERID_Programs)
+}
+
+/// The user's desktop folder (in OneDrive where the user keeps it there).
+pub fn desktop_folder() -> io::Result<std::path::PathBuf> {
+    known_folder(&FOLDERID_Desktop)
+}
+
+fn known_folder(id: &windows::core::GUID) -> io::Result<std::path::PathBuf> {
     // SAFETY: the returned string is CoTaskMemAlloc'd and freed here.
     unsafe {
-        let p = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None).map_err(to_io)?;
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(to_io)?;
         let s = p.to_string();
         CoTaskMemFree(Some(p.0 as *const c_void));
         Ok(std::path::PathBuf::from(s.map_err(io::Error::other)?))

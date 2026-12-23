@@ -121,6 +121,9 @@ mod kind {
     // the user set (ADR 0174).
     pub const GET_INSTALLER_SOURCE: u16 = 0x0070;
     pub const SET_INSTALLER_SOURCE: u16 = 0x0071;
+    // The app's shortcut on the desktop (ADR 0243).
+    pub const GET_DESKTOP_SHORTCUT: u16 = 0x0072;
+    pub const SET_DESKTOP_SHORTCUT: u16 = 0x0073;
 
     // 0x0080..=0x008F (responses 0x8080..=0x808F): the Google account
     // (ADR 0180, ADR 0181). See proto/google.rs.
@@ -182,6 +185,7 @@ mod kind {
     pub const INSTALL_PROGRESS: u16 = 0x8061;
     pub const INSTALL_CANCEL_NOTED: u16 = 0x8062;
     pub const INSTALLER_SOURCE: u16 = 0x8070;
+    pub const DESKTOP_SHORTCUT: u16 = 0x8072;
     pub const GOOGLE_ACCOUNT: u16 = 0x8080;
     pub const APP_LINKS: u16 = 0x8090;
     pub const LINK_OPENED: u16 = 0x8092;
@@ -480,6 +484,11 @@ pub enum Request {
     /// decides), [`INSTALLER_ON`] or [`INSTALLER_OFF`]; answered with
     /// [`Response::InstallerSource`].
     SetInstallerSource { package: String, choice: u8 },
+    /// Whether the app has a shortcut on the desktop (ADR 0243); answered
+    /// with [`Response::DesktopShortcut`].
+    GetDesktopShortcut { package: String },
+    /// Makes or removes it; answered with [`Response::DesktopShortcut`].
+    SetDesktopShortcut { package: String, on: bool },
     /// The Google account and tier (ADR 0181): answered with
     /// [`Response::GoogleAccount`]. From the management app only.
     GetGoogleAccount,
@@ -702,6 +711,13 @@ pub enum Response {
         listed: bool,
         version_code: u64,
         signers: String,
+    },
+    /// The answer to [`Request::GetDesktopShortcut`] and
+    /// [`Request::SetDesktopShortcut`]: whether the app can have a shortcut
+    /// on the desktop (it has a launcher activity), and whether it has one.
+    DesktopShortcut {
+        available: bool,
+        present: bool,
     },
     /// The answer to the Google account requests: e-mail, picture, tier
     /// and sign-in state; never a token.
@@ -1322,6 +1338,17 @@ impl Request {
                 w.u8(*choice);
                 w
             }
+            Self::GetDesktopShortcut { package } => {
+                let mut w = Writer::new(kind::GET_DESKTOP_SHORTCUT, id);
+                w.str(package);
+                w
+            }
+            Self::SetDesktopShortcut { package, on } => {
+                let mut w = Writer::new(kind::SET_DESKTOP_SHORTCUT, id);
+                w.str(package);
+                w.u8(u8::from(*on));
+                w
+            }
             Self::GetAppLinks { package } => {
                 let mut w = Writer::new(kind::GET_APP_LINKS, id);
                 w.str(package);
@@ -1480,6 +1507,11 @@ impl Request {
             kind::SET_INSTALLER_SOURCE => Self::SetInstallerSource {
                 package: r.str()?,
                 choice: r.u8()?,
+            },
+            kind::GET_DESKTOP_SHORTCUT => Self::GetDesktopShortcut { package: r.str()? },
+            kind::SET_DESKTOP_SHORTCUT => Self::SetDesktopShortcut {
+                package: r.str()?,
+                on: r.bool()?,
             },
             kind::GET_APP_LINKS => Self::GetAppLinks { package: r.str()? },
             kind::SET_APP_LINKS => Self::SetAppLinks {
@@ -1720,6 +1752,12 @@ impl Response {
                 w.str(signers);
                 w
             }
+            Self::DesktopShortcut { available, present } => {
+                let mut w = Writer::new(kind::DESKTOP_SHORTCUT, id);
+                w.u8(u8::from(*available));
+                w.u8(u8::from(*present));
+                w
+            }
             Self::AppLinks { choice, links } => {
                 let mut w = Writer::new(kind::APP_LINKS, id);
                 w.u8(*choice);
@@ -1896,6 +1934,10 @@ impl Response {
                 listed: r.bool()?,
                 version_code: r.u64()?,
                 signers: r.str()?,
+            },
+            kind::DESKTOP_SHORTCUT => Self::DesktopShortcut {
+                available: r.bool()?,
+                present: r.bool()?,
             },
             kind::APP_LINKS => Self::AppLinks {
                 choice: r.u8()?,

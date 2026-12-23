@@ -198,6 +198,12 @@ public class ServiceConnectionTests
         public Task<SysdResult<IReadOnlyList<RunningApp>>> StopAppAsync(string package, CancellationToken ct = default) =>
             (current() ?? Nothing).StopAppAsync(package, ct);
 
+        public Task<SysdResult<DesktopShortcutInfo>> GetDesktopShortcutAsync(string package, CancellationToken ct = default) =>
+            (current() ?? Nothing).GetDesktopShortcutAsync(package, ct);
+
+        public Task<SysdResult<DesktopShortcutInfo>> SetDesktopShortcutAsync(string package, bool on, CancellationToken ct = default) =>
+            (current() ?? Nothing).SetDesktopShortcutAsync(package, on, ct);
+
         public Task<SysdResult<InstallerSourceInfo>> GetInstallerSourceAsync(string package, CancellationToken ct = default) =>
             (current() ?? Nothing).GetInstallerSourceAsync(package, ct);
 
