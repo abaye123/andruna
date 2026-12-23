@@ -136,12 +136,9 @@ final class Chooser {
         if (Pickers.action(target) == 0) {
             return null;
         }
-        for (Intent i : intents(intent, Intent.EXTRA_INITIAL_INTENTS)) {
-            if (PictureCapture.takes(i)) {
-                return null;
-            }
-        }
-        return target;
+        List<Intent> others = new ArrayList<>(intents(intent, Intent.EXTRA_INITIAL_INTENTS));
+        others.addAll(intents(intent, Intent.EXTRA_ALTERNATE_INTENTS));
+        return others.stream().anyMatch(PictureCapture::takes) ? null : target;
     }
 
     /**

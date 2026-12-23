@@ -37,7 +37,8 @@ public final class IntentSenders {
 
     private final List<Sender> mSenders = new ArrayList<>();
     private volatile Targets mTargets;
-    private volatile java.util.function.Consumer<Sender> mChanged = s -> { };
+    private final List<java.util.function.Consumer<Sender>> mListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
 
     /** Where sent pending intents go (the activity manager). */
     public interface Targets {
@@ -61,10 +62,15 @@ public final class IntentSenders {
 
     /**
      * {@code c} gets a pending intent that is gone (cancelled, or sent once)
-     * or whose extras changed; it must not wait.
+     * or whose extras changed; it must not wait, nor take a lock of its own:
+     * it may be called with this object's held.
      */
-    public void setChangeListener(java.util.function.Consumer<Sender> c) {
-        mChanged = c;
+    public void addChangeListener(java.util.function.Consumer<Sender> c) {
+        mListeners.add(c);
+    }
+
+    private void tell(Sender s) {
+        mListeners.forEach(c -> c.accept(s));
     }
 
     /** Who sends a pending intent, and what it wants of the activity. */
@@ -94,6 +100,8 @@ public final class IntentSenders {
         public final int flags;
         private Intent[] mIntents;
         private boolean mCanceled;
+        /** See {@link #spend}. */
+        private volatile boolean mSpent;
 
         Sender(int type, String packageName, int uid, int requestCode, Intent[] intents,
                 int flags) {
@@ -120,6 +128,16 @@ public final class IntentSenders {
 
         public synchronized boolean canceled() {
             return mCanceled;
+        }
+
+        /**
+         * A one-shot one is about to be sent: it is not kept any more
+         * ({@link #keep}), so what is on the disk before it is sent does not
+         * bring it back.
+         */
+        boolean spend() {
+            mSpent = (flags & PendingIntent.FLAG_ONE_SHOT) != 0;
+            return mSpent;
         }
 
         synchronized void cancel() {
@@ -226,7 +244,7 @@ public final class IntentSenders {
 
     private synchronized void remove(Sender s) {
         mSenders.remove(s);
-        mChanged.accept(s);
+        tell(s);
     }
 
     /**
@@ -245,7 +263,7 @@ public final class IntentSenders {
         }
         for (Sender s : gone) {
             s.cancel();
-            mChanged.accept(s);
+            tell(s);
         }
         return java.util.Map.of("pending_intents", gone.size());
     }
@@ -281,7 +299,7 @@ public final class IntentSenders {
             } else {
                 if ((flags & PendingIntent.FLAG_UPDATE_CURRENT) != 0) {
                     existing.updateExtras(copies);
-                    mChanged.accept(existing);
+                    tell(existing);
                 }
                 return existing;
             }
@@ -297,7 +315,7 @@ public final class IntentSenders {
      */
     static KeptIntent keep(IIntentSender token) {
         Sender s = of(token);
-        if (s == null || s.canceled()) {
+        if (s == null || s.canceled() || s.mSpent) {
             return null;
         }
         android.os.Parcel p = android.os.Parcel.obtain();

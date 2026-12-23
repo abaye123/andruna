@@ -1176,6 +1176,38 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
+     * {@code FLAG_ACTIVITY_FORWARD_RESULT} of a start that a dialog
+     * answers: the result goes to whom its source answers to. False when it
+     * asks for a result too.
+     */
+    private boolean forwardResult(Start s) {
+        if ((s.intent.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT) == 0 || s.source == null) {
+            return true;
+        }
+        synchronized (this) {
+            if (s.requestCode >= 0) {
+                cancelResult(s);
+                return false;
+            }
+            s.result = s.source.resultTo;
+            s.resultWho = s.source.resultWho;
+            s.requestCode = s.source.requestCode;
+            s.source.resultTo = null;
+        }
+        return true;
+    }
+
+    /**
+     * The app that gets the answer of {@code s}: its result's, which is not
+     * the one that starts it when that is a pending intent of another app.
+     */
+    private static BrokerCodec.Caller answered(Start s) {
+        return s.result != null
+                ? new BrokerCodec.Caller(s.result.uid, s.result.component.getPackageName())
+                : new BrokerCodec.Caller(s.uid, s.packageName);
+    }
+
+    /**
      * Lets the user choose an account for the app of {@code s} (ADR 0238),
      * in front of its activity, which pauses meanwhile. The app that gets
      * the answer is the one the user is asked about: another one than the
@@ -1189,25 +1221,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             cancelResult(s);
             return ActivityManager.START_ABORTED;
         }
-        if ((s.intent.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT) != 0 && s.source != null) {
-            synchronized (this) {
-                if (s.requestCode >= 0) {
-                    cancelResult(s);
-                    return ActivityManager.START_FORWARD_AND_REQUEST_CONFLICT;
-                }
-                s.result = s.source.resultTo;
-                s.resultWho = s.source.resultWho;
-                s.requestCode = s.source.requestCode;
-                s.source.resultTo = null;
-            }
+        if (!forwardResult(s)) {
+            return ActivityManager.START_FORWARD_AND_REQUEST_CONFLICT;
         }
         ActivityRecord top = s.source != null ? s.source : topOf(s.uid);
         // One that finishes meanwhile is not waited for.
         ActivityRecord page = top != null && hold(top) ? top : null;
-        BrokerCodec.Caller asker = s.result != null
-                ? new BrokerCodec.Caller(s.result.uid, s.result.component.getPackageName())
-                : new BrokerCodec.Caller(s.uid, s.packageName);
-        AccountPicker.ask(asker, s.intent, data -> {
+        AccountPicker.ask(answered(s), s.intent, data -> {
             try {
                 if (s.result != null) {
                     deliverResult(s.result, s.resultWho, s.requestCode,
@@ -1276,10 +1296,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * answer needs an activity, as {@link Pickers} says.
      */
     private int pick(Start s) {
+        if (!forwardResult(s)) {
+            return ActivityManager.START_FORWARD_AND_REQUEST_CONFLICT;
+        }
         if (mPickers == null || s.result == null) {
             return ActivityManager.START_CLASS_NOT_FOUND;
         }
-        return mPickers.start(new BrokerCodec.Caller(s.uid, s.packageName), s.intent, s.type,
+        return mPickers.start(answered(s), s.intent, s.type,
                 s.result, s.resultWho, s.requestCode);
     }
 
@@ -1293,6 +1316,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             cancelResult(s);
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }
+        if (!forwardResult(s)) {
+            return ActivityManager.START_FORWARD_AND_REQUEST_CONFLICT;
+        }
         boolean thrown = s.origin == Origin.APP && !s.chosen;
         try {
             String denied = capture.denied(s.uid, s.packageName, s.intent);
@@ -1304,7 +1330,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 throw new SecurityException(denied);
             }
             capture.checkOutput(s.uid, s.intent);
-        } catch (SecurityException e) {
+        } catch (RuntimeException e) {
+            // Also extras that cannot be read.
             if (thrown) {
                 throw e;
             }

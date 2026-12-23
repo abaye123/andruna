@@ -201,6 +201,8 @@ pub struct RuntimeInfo {
     pub asks_at_runtime: bool,
     /// The API level it targets.
     pub target_sdk: u32,
+    /// Whether it is a package Andruna ships (microG).
+    pub own: bool,
     pub state: RuntimeState,
 }
 
@@ -544,6 +546,7 @@ impl PackageStore for DatabaseStore {
         Some(RuntimeInfo {
             asks_at_runtime: andruna_pkg::permissions::asks_at_runtime(&r),
             target_sdk: r.target_sdk,
+            own: andruna_pkg::permissions::is_own(&r),
             requested: r.permissions,
             refused: self.db.refused(package),
             declared: self.db.declared_dangerous(package),

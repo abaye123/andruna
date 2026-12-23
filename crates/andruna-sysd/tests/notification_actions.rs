@@ -116,13 +116,17 @@ fn a_press_sends_the_actions_intent() {
     let Some(world) = World::new("notify-actions") else {
         return;
     };
-    assert_eq!(world.install("notification-app/notify.apk"), PACKAGE);
+    assert_eq!(
+        world.install_notifying("notification-app/notify.apk"),
+        PACKAGE
+    );
     let supervisor = world.supervisor();
     let t = Test { world, supervisor };
     t.supervisor
         .start_activity(PACKAGE, "org.andruna.notify.ActionsActivity")
         .expect("start");
     let dana = t.posted("Dana");
+    let once = t.posted("Once");
     let posted = Instant::now();
     // Android's three, without the one that has no title, then the
     // suggested one.
@@ -241,6 +245,17 @@ fn a_press_sends_the_actions_intent() {
             .click_notification(PACKAGE, dana.id, &dana.tag, None)
             .expect("click")
     };
+    // A one-shot intent is sent once, also when Andruna ends right after:
+    // the second press only opens the app.
+    let ready = count(&t, "ready");
+    t.press(&once, "Pay", "");
+    t.report("action once");
+    t.supervisor.shutdown();
+    t.supervisor = t.world.supervisor();
+    t.press(&once, "Pay", "");
+    until(&t, "ready", ready + 1);
+    assert_eq!(count(&t, "action once"), 1);
+
     let ready = count(&t, "ready");
     click(&t);
     t.report("thread content");

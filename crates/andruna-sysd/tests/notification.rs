@@ -75,7 +75,10 @@ fn app_notifications_are_published_and_outlive_the_system_server() {
     let Some(world) = World::new("notify") else {
         return;
     };
-    assert_eq!(world.install("notification-app/notify.apk"), PACKAGE);
+    assert_eq!(
+        world.install_notifying("notification-app/notify.apk"),
+        PACKAGE
+    );
 
     let supervisor = world.supervisor();
     let t = Instant::now();

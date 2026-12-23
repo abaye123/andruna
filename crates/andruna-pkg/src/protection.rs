@@ -65,7 +65,7 @@ const GRANTED_TO_MICROG: &[&str] = &["android.permission.UPDATE_APP_OPS_STATS"];
 
 /// Whether `rec` is microG: its name, signed by its certificate alone (the
 /// check that Google's certificate is presented by, ADR 0179).
-fn is_microg(rec: &PackageRecord) -> bool {
+pub(crate) fn is_microg(rec: &PackageRecord) -> bool {
     rec.package == MICROG_PACKAGE && rec.signing.signers == [MICROG_SIGNER]
 }
 
@@ -102,6 +102,18 @@ fn parse_platform(text: &str) -> HashMap<&str, u32> {
             Some((name, u32::from_str_radix(level.trim(), 16).ok()?))
         })
         .collect()
+}
+
+/// The platform's `dangerous` permissions, sorted.
+#[cfg(test)]
+pub(crate) fn dangerous() -> impl Iterator<Item = &'static str> {
+    let mut all: Vec<_> = platform()
+        .iter()
+        .filter(|(_, l)| **l & BASE == DANGEROUS)
+        .map(|(n, _)| *n)
+        .collect();
+    all.sort_unstable();
+    all.into_iter()
 }
 
 /// The owner of a permission that is not the platform's.
@@ -438,7 +450,7 @@ mod tests {
     fn platform_permissions_follow_the_platforms_levels() {
         let names = [
             "android.permission.INTERNET",
-            "android.permission.READ_CALENDAR",
+            "android.permission.READ_SYNC_SETTINGS",
             "android.permission.SCHEDULE_EXACT_ALARM",
             "android.permission.SYSTEM_ALERT_WINDOW",
             "android.permission.WRITE_SETTINGS",

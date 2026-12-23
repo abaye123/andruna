@@ -536,6 +536,7 @@ impl Store {
         store.clean_leftovers();
         store.finish_removals();
         store.read_missing_declarations()?;
+        store.db.update_all(crate::permissions::adopt)?;
         store.extract_missing_translated_libraries()?;
         Ok(store)
     }
@@ -1350,7 +1351,11 @@ impl Store {
             abi: set.abi.clone(),
             has_code: m.has_code,
             launchers,
-            permissions: m.permissions.iter().map(|p| p.name.clone()).collect(),
+            permissions: {
+                let mut p = m.permissions.iter().map(|p| p.name.clone()).collect();
+                crate::permissions::add_implied(m.target_sdk, &mut p);
+                p
+            },
             declared: Some(declared),
             installed_ms: old.as_ref().map(|o| o.installed_ms).unwrap_or(now),
             updated_ms: now,
@@ -1358,15 +1363,18 @@ impl Store {
             has_icon,
             compile: compile.as_str().into(),
             uninstall_key: None,
-            runtime: old.as_ref().map(|o| o.runtime.clone()).unwrap_or_default(),
+            runtime: Default::default(),
             // Once Andruna's, an update by the user keeps it so.
             system: system || old.as_ref().is_some_and(|o| o.system),
             links: Some(pres.links.clone()),
             // The caller of an install by an app sets it afterwards.
             installer: None,
             rings: Some(crate::permissions::rings(m)),
+            rules: crate::permissions::RULES,
         };
-        rec.runtime.retain_requested(&rec.permissions);
+        if let Some(o) = &old {
+            rec.runtime = crate::permissions::after_update(o, &rec);
+        }
         t.mark("record");
 
         // Swap the files: the previous version aside, the new one in.

@@ -2018,4 +2018,31 @@
   <data name="InstallFailedOk" xml:space="preserve">
     <value>OK</value>
   </data>
+  <data name="PermGroupCalendar" xml:space="preserve">
+    <value>Read and change your calendar</value>
+  </data>
+  <data name="PermGroupStorage" xml:space="preserve">
+    <value>Read and change files in shared storage</value>
+  </data>
+  <data name="PermGroupPhotos" xml:space="preserve">
+    <value>Read your photos and videos</value>
+  </data>
+  <data name="PermGroupMusic" xml:space="preserve">
+    <value>Read your music and audio files</value>
+  </data>
+  <data name="PermGroupPhone" xml:space="preserve">
+    <value>Make and manage phone calls</value>
+  </data>
+  <data name="PermGroupCallLog" xml:space="preserve">
+    <value>Read and change the call log</value>
+  </data>
+  <data name="PermGroupSms" xml:space="preserve">
+    <value>Send and read text messages</value>
+  </data>
+  <data name="PermGroupSensors" xml:space="preserve">
+    <value>Read body sensors</value>
+  </data>
+  <data name="PermGroupActivity" xml:space="preserve">
+    <value>Recognize your physical activity</value>
+  </data>
 </root>

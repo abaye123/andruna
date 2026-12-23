@@ -105,6 +105,10 @@ pub struct PackageRecord {
     /// before this was recorded ([`crate::store::Store::write_missing_links`]).
     #[serde(default)]
     pub rings: Option<bool>,
+    /// The version of the permission rules the record follows
+    /// ([`crate::permissions::adopt`]).
+    #[serde(default)]
+    pub rules: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -234,8 +238,7 @@ impl Database {
     pub fn put(&self, mut rec: PackageRecord) -> Result<PackageRecord> {
         self.change(|doc| {
             if let Some(now) = doc.packages.get(&rec.package) {
-                rec.runtime = now.runtime.clone();
-                rec.runtime.retain_requested(&rec.permissions);
+                rec.runtime = crate::permissions::after_update(now, &rec);
             }
             doc.next_uid = doc.next_uid.max(rec.uid + 1);
             doc.packages.insert(rec.package.clone(), rec.clone());
@@ -341,6 +344,7 @@ pub(crate) mod tests {
             links: None,
             installer: None,
             rings: None,
+            rules: crate::permissions::RULES,
         }
     }
 

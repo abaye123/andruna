@@ -87,6 +87,35 @@ final class NotificationState {
             return out;
         }
 
+        /** Whether a click on one of its notifications, or a button of one, sends {@code s}. */
+        boolean sends(IntentSenders.Sender s) {
+            for (NotificationStore.Shown e : earlier.values()) {
+                if (e.content != null && e.content.sender == s) {
+                    return true;
+                }
+                for (NotificationStore.Press p : e.presses) {
+                    if (p.intent.sender == s) {
+                        return true;
+                    }
+                }
+            }
+            for (StatusBarNotification n : active.values()) {
+                Notification of = n.getNotification();
+                if (of.contentIntent != null && of.contentIntent.getTarget() == s) {
+                    return true;
+                }
+                if (of.actions == null) {
+                    continue;
+                }
+                for (Notification.Action a : of.actions) {
+                    if (a.actionIntent != null && a.actionIntent.getTarget() == s) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         void posted(StatusBarNotification sbn) {
             String key = key(sbn.getTag(), sbn.getId());
             earlier.remove(key);
@@ -273,6 +302,7 @@ final class NotificationState {
             }
             List<NotificationStore.Shown> shown = a.shown(true);
             k.shown.addAll(shown.subList(Math.max(0, shown.size() - MAX_SHOWN), shown.size()));
+            NotificationStore.limit(k.shown);
             out.put(pkg, k);
         });
         return out;

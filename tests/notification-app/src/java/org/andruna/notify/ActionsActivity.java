@@ -50,6 +50,11 @@ public class ActionsActivity extends Activity {
                         broadcast(this, "map")).setContextual(true)
                         .setAuthenticationRequired(true).build())
                 .build());
+        nm.notify("once", ID, builder(this, "Once")
+                .addAction(action("Pay", PendingIntent.getBroadcast(this, 6,
+                        new Intent("once").setClass(this, ActionReceiver.class),
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT)).build())
+                .build());
         MainActivity.step("posted");
         finish();
     }

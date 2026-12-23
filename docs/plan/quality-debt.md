@@ -681,14 +681,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   default input. Proper: the
   missing encoders in the process, video through the camera broker.
   (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
-- **Runtime permissions only for some groups** - `RUNTIME` lists the
-  microphone, the camera, nearby devices, location and contacts; the other dangerous
-  permissions an app requests are still granted at install, so the
-  manager's app page has no switch for them; permission change listeners are
-  not called. An app below API 23 holds its permissions from install and has
-  a switch only for what it was asked about at its first use. Proper:
-  the rest as their brokers come, and their switches.
-  (ADR 0134, ADR 0135, ADR 0203)
+- **Runtime permissions** (ADR 0134) - permission change listeners are not
+  called; "select photos" (`READ_MEDIA_VISUAL_USER_SELECTED`) is not offered,
+  only all or none; an app targeting API 32 or lower has its notifications on
+  without the question Android asks at its first channel. An app below API 23
+  holds its permissions from install and has a switch only for what it was
+  asked about at its first use. Proper: each of these as on Android.
+  (andruna-pkg `permissions::rule`, andruna-sysd `permissions`)
 - **No game controllers** - connected controllers do not reach apps:
   there is no gamepad input, so `android.hardware.gamepad` is not
   declared even when the PC has one. Proper: controller input (XInput /

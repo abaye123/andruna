@@ -133,6 +133,9 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
                 }
             }
         });
+        // A pending intent of theirs that was sent once, cancelled or changed
+        // is not kept as it was. On the work thread: it takes the lock.
+        mIntentSenders.addChangeListener(s -> mWork.execute(() -> senderChanged(s)));
         Thread t = new Thread(this::restoreIntents, "andruna-notification-intents");
         t.setDaemon(true);
         t.start();
@@ -165,8 +168,21 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         }
     }
 
+    private synchronized void senderChanged(IntentSenders.Sender s) {
+        for (NotificationState.App app : mApps.values()) {
+            if (app.sends(s)) {
+                changed();
+                return;
+            }
+        }
+    }
+
+    /** Packages reset before {@link #mRestored}: their intents stay gone. */
+    private final java.util.Set<String> mForgotten = new java.util.HashSet<>();
+
     private void restore(KeptIntent k) {
-        if (k != null && mPackages.uid(k.packageName) == k.uid) {
+        if (k != null && !mForgotten.contains(k.packageName)
+                && mPackages.uid(k.packageName) == k.uid) {
             k.sender = mIntentSenders.restore(k);
         }
     }
@@ -305,6 +321,9 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         StatusBarNotification sbn;
         synchronized (this) {
             NotificationState.App app = app(pkg);
+            // Again, now with the lock held until it goes: of two clicks at
+            // once only one finds it.
+            before = app.earlier.get(key(tag, id));
             sbn = app.active.get(NotificationState.key(tag, id));
             boolean goes = sbn != null
                     ? (sbn.getNotification().flags & Notification.FLAG_AUTO_CANCEL) != 0
@@ -409,6 +428,9 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
                 : send(sbn.getPackageName(), sbn.getUid(), s, fillIn);
     }
 
+    /** How long a press waits for the disk. */
+    private static final long SPENT_MS = 3_000;
+
     private int send(String pkg, int uid, IntentSenders.Sender s, Intent fillIn) {
         if (s.type == android.app.ActivityManager.INTENT_SENDER_ACTIVITY
                 || targetSdk(pkg) < Build.VERSION_CODES.S) {
@@ -416,6 +438,14 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         }
         IntentSenders.Caller user = new IntentSenders.Caller(android.os.Process.SYSTEM_UID);
         user.user = true;
+        if (s.spend()) {
+            // First on the disk: a system server that ends now does not send
+            // it again at the next press.
+            changed();
+            if (!StateWriter.SYSTEM.flush(SPENT_MS)) {
+                Slog.w(TAG, pkg + ": a one-shot intent is sent before that is kept");
+            }
+        }
         return s.dispatch(0, fillIn, null, null, null, user);
     }
 
@@ -531,6 +561,9 @@ public final class NotificationManagerService extends UnsupportedINotificationMa
         int channels;
         List<NotificationStore.Shown> shown;
         synchronized (this) {
+            if (mRestored.getCount() > 0) {
+                mForgotten.add(pkg);
+            }
             NotificationState.App app = mApps.remove(pkg);
             if (app == null) {
                 return Map.of();

@@ -2004,4 +2004,31 @@
   <data name="InstallFailedOk" xml:space="preserve">
     <value>אישור</value>
   </data>
+  <data name="PermGroupCalendar" xml:space="preserve">
+    <value>קריאת היומן ושינויו</value>
+  </data>
+  <data name="PermGroupStorage" xml:space="preserve">
+    <value>קריאה ושינוי של קבצים באחסון המשותף</value>
+  </data>
+  <data name="PermGroupPhotos" xml:space="preserve">
+    <value>קריאת התמונות והסרטונים</value>
+  </data>
+  <data name="PermGroupMusic" xml:space="preserve">
+    <value>קריאת המוזיקה וקובצי האודיו</value>
+  </data>
+  <data name="PermGroupPhone" xml:space="preserve">
+    <value>ביצוע שיחות טלפון וניהולן</value>
+  </data>
+  <data name="PermGroupCallLog" xml:space="preserve">
+    <value>קריאת יומן השיחות ושינויו</value>
+  </data>
+  <data name="PermGroupSms" xml:space="preserve">
+    <value>שליחה וקריאה של הודעות טקסט</value>
+  </data>
+  <data name="PermGroupSensors" xml:space="preserve">
+    <value>קריאת חיישני גוף</value>
+  </data>
+  <data name="PermGroupActivity" xml:space="preserve">
+    <value>זיהוי הפעילות הגופנית</value>
+  </data>
 </root>

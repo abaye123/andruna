@@ -502,7 +502,9 @@ public final class UriGrants {
         if (allowsGrants(pi, uri)) {
             return true;
         }
-        if (!pi.exported || pi.writePermission != null) {
+        // Another app's provider may look at who calls: the system server,
+        // which it lets in, writes there only by a grant.
+        if (pi.applicationInfo.uid != uid || !pi.exported || pi.writePermission != null) {
             return false;
         }
         for (PathPermission p : pi.pathPermissions != null ? pi.pathPermissions
