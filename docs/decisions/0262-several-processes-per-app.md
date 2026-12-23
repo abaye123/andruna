@@ -1,9 +1,10 @@
 # 0262 - Several processes per app
 
-**Status:** proposed. Supporting `android:process` is the maintainer's wish;
-the design and the open points below wait for his word. Built so far: the
-keys (stage 2) and the processes of services, receivers, providers and jobs
-(stage 3). Activities and isolated services still run in the main process.
+**Status:** proposed, until the maintainer's review. Supporting
+`android:process` is the maintainer's wish, and the points that were open are
+decided (2026-12-24, below). Built so far: the keys (stage 2) and the
+processes of services, receivers, providers and jobs (stage 3). Activities
+and isolated services still run in the main process.
 
 ## Context
 An Android app can give a component a process of its own
@@ -84,14 +85,14 @@ name of the process everywhere, in sysd and in the system server.
   log line when the app targets an API below 28), with a
   `setDataDirectorySuffix` too until stage 4.
 
-## Open, for the maintainer
-| Question | Proposed |
+## Decided by the maintainer on 2026-12-24
+| Question | Decision |
 |---|---|
 | An activity of another process: a window of its own, or the app's main one | Its own, opened where the main one is. One window drawn by two processes needs a hand-over that no part has today |
-| How many cached processes | A limit per app besides the one for all, and a cap on memory; 32 processes in all stay the limit. Stage 3 has the values above until he decides |
+| How many cached processes | A limit per app besides the one for all, and a cap on memory; 32 processes in all stay the limit |
 | The container of an isolated process | A new one for each run, so nothing is left for the next |
 | A web view in a second process without `setDataDirectorySuffix` | It fails, as on Android |
-| `window_owner=sysd`, the fallback of [ADR 0172](0172-app-owned-window.md) | It gets no activities in other processes |
+| `window_owner=sysd`, the fallback of [ADR 0172](0172-app-owned-window.md) | Not supported: it gets no activities in other processes |
 
 ## Consequences
 - Nothing an app or a user sees changed with stage 2.
