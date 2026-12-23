@@ -891,9 +891,10 @@ impl Supervisor {
                             if let Err(e) = started {
                                 warn!(
                                     "background_start_failed",
-                                    process = key,
+                                    package = key.package,
                                     reason = reason,
-                                    error = e.message
+                                    error = e.message,
+                                    process = key
                                 );
                                 sup.tell_start_failed(&key, &e);
                             }
@@ -3348,7 +3349,12 @@ impl Supervisor {
         if let Some(s) = server
             && let Err(err) = s.start_failed(key, &e.message)
         {
-            warn!("start_failed_not_told", process = key, error = err);
+            warn!(
+                "start_failed_not_told",
+                package = key.package,
+                error = err,
+                process = key
+            );
         }
     }
 
@@ -3359,7 +3365,12 @@ impl Supervisor {
         let h = self.processes().host_of_run(run);
         match &h {
             Some(h) => h.stopping(StopCause::Requested),
-            None => info!("kill_process_ignored", process = run.key, pid = run.pid),
+            None => info!(
+                "kill_process_ignored",
+                package = run.key.package,
+                pid = run.pid,
+                process = run.key
+            ),
         }
         h
     }
@@ -4250,10 +4261,12 @@ impl Supervisor {
             this.ended(h, r)
         });
         self.early_uses.begin(&ctx.key);
+        self.processes().starts(&ctx.key);
         let h = match apps::start_host(&ctx, pkg, activity, on_exit) {
             Ok(h) => h,
             Err(e) => {
                 self.early_uses.end(&ctx.key, 0);
+                self.processes().start_failed(&ctx.key);
                 // A host that was created ends through `ended`, which
                 // balances the count; one that never existed does not.
                 if counted && matches!(e, StartError::Launch(_)) {
@@ -4456,6 +4469,11 @@ impl Supervisor {
                 h.in_use.set(Default::default());
             }
             self.early_uses.unsay();
+        }
+        if left.none() {
+            // No picture for a report before the next process says that it
+            // has no secure window (ADR 0261).
+            self.windows.forget_secure_of(package);
         }
         // "Only this time" ends with the app's last process (ADR 0134): a
         // write, so what waits for the end of a launch is told before it.

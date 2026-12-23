@@ -142,6 +142,8 @@ pub struct Processes<H = HostProcess> {
     running: HashMap<ProcessKey, Entry<H>>,
     /// The newest last.
     ended: HashMap<ProcessKey, Vec<ExitReport>>,
+    /// Being started: its lines can come before [`Processes::add`].
+    starting: HashSet<ProcessKey>,
 }
 
 impl<H> Default for Processes<H> {
@@ -149,14 +151,26 @@ impl<H> Default for Processes<H> {
         Self {
             running: HashMap::new(),
             ended: HashMap::new(),
+            starting: HashSet::new(),
         }
     }
 }
 
 impl<H: Hosted> Processes<H> {
+    /// A run of `key` begins to start: [`Self::add`] or
+    /// [`Self::start_failed`] follows.
+    pub fn starts(&mut self, key: &ProcessKey) {
+        self.starting.insert(key.clone());
+    }
+
+    pub fn start_failed(&mut self, key: &ProcessKey) {
+        self.starting.remove(key);
+    }
+
     /// `host` is started. False when it ended before this: it is not among
     /// the running ones then.
     pub fn add(&mut self, host: Arc<H>, background: bool) -> bool {
+        self.starting.remove(host.key());
         let gone = self
             .ended
             .get(host.key())
@@ -270,10 +284,12 @@ impl<H: Hosted> Processes<H> {
 
     /// Whether `run` is known to be over: it ended, or another run of the
     /// process took its place. What is said of it then is for nobody. Not so
-    /// for one that is not known: its start may not be finished here.
+    /// for one that is not known, nor while a run of the process starts:
+    /// Windows may have given it the id of an ended one.
     pub fn is_over(&self, run: &Run) -> bool {
         match self.host(&run.key) {
             Some(h) => h.pid() != run.pid,
+            None if self.starting.contains(&run.key) => false,
             None => {
                 let ends = self.ended.get(&run.key);
                 ends.is_some_and(|e| e.iter().any(|r| r.pid == run.pid))
@@ -541,6 +557,13 @@ mod tests {
         p.remove(&old);
         p.record(end(&old));
         assert!(p.is_over(&main(1)) && !p.is_over(&main(3)) && !p.is_over(&side(2)));
+        // The next run may have its id, which is not known before the start
+        // is finished.
+        p.starts(&main(1).key);
+        assert!(!p.is_over(&main(1)));
+        p.start_failed(&main(1).key);
+        assert!(p.is_over(&main(1)));
+        p.starts(&main(1).key);
         p.add(host("a.b", "a.b", 3, 3), false);
         assert!(p.is_over(&main(1)) && p.host_of_run(&main(1)).is_none());
         assert_eq!(p.host_of_run(&main(3)).unwrap().pid, 3);

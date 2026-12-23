@@ -1864,8 +1864,8 @@ impl SystemServer {
                 crate::warn!(
                     "launch_failed",
                     package = key.package,
-                    seq = seq,
-                    reason = reason
+                    reason = reason,
+                    seq = seq
                 );
                 // Not for a process no launch was for (`failed android`),
                 // and not for a launch that a newer one followed.
@@ -1951,7 +1951,12 @@ impl SystemServer {
             }
             Reply::StartProcess { key, reason } => {
                 drop(s);
-                crate::info!("background_start", process = key, reason = reason);
+                crate::info!(
+                    "background_start",
+                    package = key.package,
+                    reason = reason,
+                    process = key
+                );
                 self.process_request(ProcessRequest::Start { key, reason });
                 return;
             }

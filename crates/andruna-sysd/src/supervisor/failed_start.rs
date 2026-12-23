@@ -57,7 +57,12 @@ impl Supervisor {
                 }
             });
         if let Err(e) = spawned {
-            warn!("start_not_watched", process = key, error = e);
+            warn!(
+                "start_not_watched",
+                package = key.package,
+                error = e,
+                process = key
+            );
         }
     }
 
