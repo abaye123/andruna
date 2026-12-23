@@ -562,6 +562,41 @@ impl SeqPacket {
         }
     }
 
+    /// Waits until a message can be received, and takes nothing.
+    /// `Err(Closed)` when the peer is gone or this end was shut down.
+    pub fn wait_message(&self) -> Result<(), Error> {
+        if self.shut.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        let ev = self.read_event.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ov = OVERLAPPED {
+            hEvent: raw(&ev),
+            ..Default::default()
+        };
+        let mut none = [0u8; 0];
+        self.hook();
+        // SAFETY: an overlapped read of no bytes, which a message ends with
+        // ERROR_MORE_DATA and stays; `ov` outlives it (it is waited for, or
+        // cancelled and waited for).
+        let mut r = unsafe { ReadFile(self.h(), Some(&mut none), None, Some(&mut ov)) };
+        if let Err(e) = &r
+            && e.code() == ERROR_IO_PENDING.to_hresult()
+        {
+            if self.wait(&ev, INFINITE) != Woke::Io {
+                self.cancel(&ov);
+                return Err(Error::Closed);
+            }
+            let mut n = 0u32;
+            // SAFETY: as above; the read has ended.
+            r = unsafe { GetOverlappedResult(self.h(), &ov, &mut n, false) };
+        }
+        match r {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() => Ok(()),
+            Err(e) => Err(win_err(e)),
+        }
+    }
+
     fn discard_rest(&self, ev: &OwnedHandle) {
         let mut chunk = vec![0u8; 4096];
         loop {
@@ -628,6 +663,37 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::time::Instant;
+
+    #[test]
+    fn waiting_for_a_message_takes_nothing() {
+        let (a, b) = SeqPacket::pair().unwrap();
+        a.send(b"first", Send::Block).unwrap();
+        a.send(b"second", Send::Block).unwrap();
+        b.wait_message().unwrap();
+        b.wait_message().unwrap();
+        assert_eq!(b.recv(None).unwrap(), b"first");
+        assert_eq!(b.recv(None).unwrap(), b"second");
+        let t = std::thread::spawn(move || {
+            b.wait_message().unwrap();
+            assert!(b.has_message().unwrap());
+            assert_eq!(b.recv(None).unwrap(), b"late");
+            assert!(matches!(b.wait_message(), Err(Error::Closed)));
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        a.send(b"late", Send::Block).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        drop(a);
+        t.join().unwrap();
+
+        let (a, b) = SeqPacket::pair().unwrap();
+        let b = Arc::new(b);
+        let b2 = b.clone();
+        let t = std::thread::spawn(move || b2.wait_message());
+        std::thread::sleep(Duration::from_millis(50));
+        b.shutdown();
+        assert!(matches!(t.join().unwrap(), Err(Error::Closed)));
+        drop(a);
+    }
 
     #[test]
     fn a_contained_process_names_its_pipes_under_local() {

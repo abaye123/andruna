@@ -490,7 +490,7 @@ pub unsafe fn adopt(h: windows::Win32::Foundation::HANDLE, write: bool) -> Arc<O
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fs;
 
@@ -582,7 +582,7 @@ mod tests {
     /// What Binder does with a descriptor passed to another process: the
     /// receiver gets a duplicate of the handle. Both are in this process
     /// here, which the code cannot tell.
-    fn pass(fd: i32) -> i32 {
+    pub(crate) fn pass(fd: i32) -> i32 {
         use windows::Win32::Foundation::*;
         use windows::Win32::System::Threading::GetCurrentProcess;
         let f = FDS.get(fd).unwrap();

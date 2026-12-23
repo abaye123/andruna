@@ -20,8 +20,18 @@ fetch while it is read, gave the other app a FileNotFoundException.
 - **The receiver moves nothing until it uses the end.** A process that only
   passes an end on (as the system server) passes the same handle.
 - **A connected `SOCK_SEQPACKET` socket** (a reliable pipe's status channel)
-  becomes a message-mode pipe with the same bridge as an `InputChannel`
-  (ADR 0053).
+  becomes a message-mode pipe, also bridged from its first use only. Both
+  sides are lx, and mark each message with what it is. So a receive that
+  finds nothing and may not wait first asks the other process for all it sent
+  before (1 s at most): the status of a reliable pipe is there when the data
+  has ended. Messages for a passed end that nobody used come back to the
+  copies of it that are left. Shutting down the writing side ends the other
+  side's reads and leaves the way back open.
+- **The sender says what a handle is**, in the high half of the Binder
+  object's value. The receiver does not ask the handle: a call on a pipe of
+  another process, even for its type, can be made to wait by that process and
+  would hold up a Binder thread, of the system server too. A false claim gives
+  a descriptor that fails when it is used.
 - **A pipe used within one process costs what it did**, and has Linux's exact
   behavior. Only a passed one has the deviations listed in
   `crates/andruna-lx/src/pipe.rs`: more data fits in it than 64 KiB, a writer
@@ -40,6 +50,11 @@ fetch while it is read, gave the other app a FileNotFoundException.
 
 ## Consequences
 - A pipe end in use between two processes has a thread on each side.
+- What a copy of a passed socket end took and did not read is lost when that
+  copy closes; on Linux another copy would read it.
+- Asking for what was sent before reaches one process: when a process in the
+  middle has used the end and passes messages on through another socket, a
+  receive that may not wait can miss what is still on its way there.
 - Stream and datagram socket pairs are still refused, and descriptors are not
   passed over a bridged socket (quality debt).
 - Tests: `crates/andruna-lx/src/pipe.rs` and `hostsock.rs`,

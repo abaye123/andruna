@@ -225,7 +225,7 @@ impl P {
 
     fn wr_cap(&self, tid: i32, w: W, cap: usize) -> Vec<Br> {
         // SAFETY: the data pointers of `w` point into `w.keep`.
-        let packed = unsafe { pack::pack(&w.bytes, &mut |fd| Some(fd as u32)) }.unwrap();
+        let packed = unsafe { pack::pack(&w.bytes, &mut |fd| Some(u64::from(fd as u32))) }.unwrap();
         let r = self
             .b
             .write_read(self.id, tid, &packed.bytes, cap, true, false)
@@ -914,7 +914,7 @@ impl P {
     /// One write_read_park; the write stream must be consumed whole.
     fn park(&self, tid: i32, w: W, sink: &Arc<Sink>) -> Park {
         // SAFETY: the data pointers of `w` point into `w.keep`.
-        let packed = unsafe { pack::pack(&w.bytes, &mut |fd| Some(fd as u32)) }.unwrap();
+        let packed = unsafe { pack::pack(&w.bytes, &mut |fd| Some(u64::from(fd as u32))) }.unwrap();
         self.b
             .write_read_park(self.id, tid, &packed.bytes, 256, true, false, sink.clone())
             .unwrap()
