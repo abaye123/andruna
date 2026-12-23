@@ -9,6 +9,7 @@
 //! drag source, which drops by itself.
 
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -89,6 +90,17 @@ fn a_drag_from_another_process_reaches_the_window_it_is_over() {
     let _log = Log(dir.clone());
 
     ole::make_desktop();
+    // Whether Windows gives a drag to another process's plain drop target
+    // here at all, without any of sysd's part. The CI's Windows Server is
+    // asked this way.
+    let plain = ole::Plain::open(400, 300, true);
+    drag(file);
+    plain.close();
+    if ole::ENTERS.load(Ordering::Relaxed) == 0 {
+        eprintln!("SKIPPED: OLE delivers no drag between processes here");
+        return;
+    }
+
     let documents = Arc::new(Documents::new(
         dir.join("state"),
         Arc::new(Dialogs::new(Box::new(|_| true))),

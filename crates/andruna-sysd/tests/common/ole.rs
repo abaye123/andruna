@@ -170,6 +170,9 @@ fn describe(d: Ref<'_, IDataObject>) -> String {
     }
 }
 
+/// Drags that came over a plain drop target of this process.
+pub static ENTERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 #[implement(IDropTarget)]
 struct Target {
     overs: Cell<u32>,
@@ -183,6 +186,7 @@ impl IDropTarget_Impl for Target_Impl {
         _p: &POINTL,
         e: *mut DROPEFFECT,
     ) -> Result<()> {
+        ENTERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         println!("enter by {}", caller());
         println!("enter {}", describe(d));
         // SAFETY: OLE's out pointer.
