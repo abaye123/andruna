@@ -14,7 +14,7 @@
 # data, its shortcut and its window choice. With -Launch (needs the guest:
 # cargo xtask stage-dev), Open starts the app and the uninstall happens
 # while it runs. Then, in Hebrew, reporting: a crash dialog's Send report on
-# a manager without a main window, the report dialogs, saving the report to
+# a manager without a main window, the report page, saving the report to
 # a file, a sent report and a failed send, against a report worker this
 # script plays on the loopback address (-ReportOnly: only these steps).
 # Any failed check ends the script with an error.
@@ -91,6 +91,9 @@ function Invoke-El($e) {
     if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); return }
     if ($e.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); return }
     throw "cannot invoke '$($e.Current.Name)'"
+}
+function Expand-El($e) {
+    $e.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
 }
 function Texts($root) {
     $root.FindAll($TS::Descendants, (Cond $A::ControlTypeProperty $CT::Text)) | ForEach-Object { $_.Current.Name }
@@ -347,8 +350,8 @@ try {
     # Reporting (ADR 0161) in Hebrew, against a private sysd that takes test
     # dialogs and a report worker played by this script on the loopback
     # address: a crash dialog's Send report on a manager without a main
-    # window (the window opens for the report), the report dialogs, saving
-    # the report to a file from them, a sent report, and a send that fails.
+    # window (the window opens for the report), the report page (ADR 0261),
+    # saving the report to a file, a sent report, and a send that fails.
     Step 'report a crash in Hebrew'
     Stop-Ours
     Set-Content -Path (Join-Path $Out 'manager.json') -Value '{ "language": "hebrew", "theme": "light" }'
@@ -367,22 +370,22 @@ try {
     Invoke-El (Find-Id $crashWindow 'CrashSend')
     Check ((Read-DialogChoice $request) -eq 3) 'sysd got the choice Send report'
 
-    # The main window opens with the description dialog.
+    # The main window opens with the report page.
     $w = Wait-Until { $A::RootElement.FindAll($TS::Children, (Cond $A::ProcessIdProperty $p.Id)) |
-        Where-Object { $_.FindFirst($TS::Descendants, (Cond $A::AutomationIdProperty 'SendDescription')) } | Select-Object -First 1 } 'the report dialog' 60
+        Where-Object { $_.FindFirst($TS::Descendants, (Cond $A::AutomationIdProperty 'SendDescription')) } | Select-Object -First 1 } 'the report page' 60
     Check (-not $p.HasExited) 'the manager is running after Send report'
     $hebrew = -join ([char[]](0x5D4, 0x5D0, 0x5E4, 0x5DC, 0x5D9, 0x5E7, 0x5E6, 0x5D9, 0x5D4, 0x20, 0x5E0, 0x5E1, 0x5D2, 0x5E8, 0x5D4))
     Set-Text (Find-Id $w 'SendDescription') $hebrew
     Snap 'report-describe-he'
-    Invoke-El (Find-Id $w 'PrimaryButton')
+    Expand-El (Find-Id $w 'ReportPreviewExpander')
     Find-Id $w 'SendPreview' | Out-Null
     $reports = Join-Path $Root 'diagnostics\reports'
     $before = @(Get-ChildItem $reports -Filter *.zip -ErrorAction SilentlyContinue).Count
     Invoke-El (Find-Id $w 'SaveReportToFile')
     Wait-Until { @(Get-ChildItem $reports -Filter *.zip -ErrorAction SilentlyContinue).Count -gt $before } 'the saved report' | Out-Null
-    Check $true 'the report dialog saved the report to a file'
+    Check $true 'the report page saved the report to a file'
     Snap 'report-review-he'
-    Invoke-El (Find-Id $w 'PrimaryButton')
+    Invoke-El (Find-Id $w 'ReportSend')
     Find-Id $w 'SentIssueLink' 60 | Out-Null
     $sent = Wait-Until { $worker.State.Bodies | Select-Object -Last 1 } 'the report at the worker'
     # The JSON escapes non-ASCII characters.
@@ -392,11 +395,10 @@ try {
 
     Step 'report a problem that cannot be sent'
     $worker.State.Status = 500
-    Invoke-El (Find-Id $w 'ReportProblem')
+    Invoke-El (Find-Id $w 'NavReport')
     Set-Text (Find-Id $w 'SendDescription') ($hebrew + ' ' + $hebrew)
-    Invoke-El (Find-Id $w 'PrimaryButton')
-    Find-Id $w 'SendPreview' | Out-Null
-    Invoke-El (Find-Id $w 'PrimaryButton')
+    Invoke-El (Find-Id $w 'ReportSend')
+    Wait-Until { $worker.State.Bodies.Count -gt 1 } 'the second report at the worker' | Out-Null
     $before = @(Get-ChildItem $reports -Filter *.zip).Count
     Invoke-El (Find-Id $w 'SaveReportToFile' 60)
     Wait-Until { @(Get-ChildItem $reports -Filter *.zip).Count -gt $before } 'the report saved after the failed send' | Out-Null
