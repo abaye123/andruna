@@ -1081,7 +1081,7 @@ fn downloads_at_once_do_not_mix() {
 #[test]
 fn the_attempt_before_lets_go_of_the_file_first() {
     let f = fixture("after");
-    let whole = body(10, 100_000);
+    let whole = body(10, 600_000);
     let sent = whole.clone();
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -1094,13 +1094,19 @@ fn the_attempt_before_lets_go_of_the_file_first() {
                 let mut h = String::new();
                 while r.read_line(&mut h).unwrap_or(0) != 0 && !h.ends_with("\r\n\r\n") {}
                 if n > 0 {
-                    let _ = c.write_all(&part_of(&sent, 50_000, "\"v1\"", sent.len()));
+                    let _ = c.write_all(&part_of(&sent, 300_000, "\"v1\"", sent.len()));
                     return;
                 }
-                // Hangs in the middle, then sends something else.
-                let _ = c.write_all(&cut(&sent, 50_000, "ETag: \"v1\"\r\n"));
+                // Wrong after what the next attempt starts from, so that
+                // any late write of this one shows; hangs in the middle.
+                let mut wrong = sent.clone();
+                wrong[300_000..].fill(0xee);
+                for p in cut(&wrong, 400_000, "ETag: \"v1\"\r\n").chunks(8192) {
+                    let _ = c.write_all(p);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 std::thread::sleep(Duration::from_millis(1_500));
-                let _ = c.write_all(&[0xee; 50_000]);
+                let _ = c.write_all(&[0xee; 200_000]);
             });
         }
     });
@@ -1113,16 +1119,23 @@ fn the_attempt_before_lets_go_of_the_file_first() {
     f.downloads.start(&caller(), r.clone());
     let file = sdcard(&f).join("Download/l.bin");
     let t = Instant::now();
-    while std::fs::metadata(&file).map_or(0, |m| m.len()) < 50_000 {
+    // Until it waits in a read: nothing more comes for a while.
+    let mut len = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let now = std::fs::metadata(&file).map_or(0, |m| m.len());
+        if now == len && now >= 300_000 {
+            break;
+        }
+        len = now;
         assert!(t.elapsed() < Duration::from_secs(10), "no data");
-        std::thread::sleep(Duration::from_millis(20));
     }
     f.downloads.reset();
     let mut r = r;
     r.part = DownloadPart {
         path: "Download/l.bin".into(),
-        bytes: 50_000,
-        total: 100_000,
+        bytes: 300_000,
+        total: 600_000,
         etag: "\"v1\"".into(),
         failed: 0,
     };
