@@ -254,13 +254,17 @@ fn refused(e: andruna_pkg::Error) -> Response {
 }
 
 pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
-    uninstall_with(
+    let r = uninstall_with(
         &ctx.store,
         &ctx.supervisor,
         &ctx.layout.root,
         package,
         keep_data,
-    )
+    );
+    if matches!(r, Response::Uninstalled) {
+        crate::microg::install_after_removal(&ctx.store, &ctx.supervisor, package);
+    }
+    r
 }
 
 /// `GetDesktopShortcut` and `SetDesktopShortcut` (`on` given, ADR 0243).
