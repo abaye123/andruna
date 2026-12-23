@@ -37,10 +37,13 @@ public class DialogGoldenTests
         { "request.finish_picker", SysdRequest.FinishPicker(9, [@"C:\Users\user\Pictures\a.png", @"C:\Users\user\Pictures\תמונה.jpg"]) },
         { "request.request_dialog_camera_source", SysdRequest.RequestDialog("com.example.bank", new DialogBody.CameraSource("Integrated Camera"), 60_000) },
         { "request.request_dialog_chooser", SysdRequest.RequestDialog("com.example.bank", Share, 60_000) },
+        { "request.request_dialog_accounts", SysdRequest.RequestDialog("com.example.mail", Accounts, 60_000) },
         { "request.get_location_settings", SysdRequest.GetLocationSettings("com.example.maps") },
         { "request.set_manual_location_app", SysdRequest.SetManualLocation("com.example.maps", Haifa) },
         { "request.set_manual_location_all_clear", SysdRequest.SetManualLocation(string.Empty, null) },
     };
+
+    private static readonly DialogBody Accounts = new DialogBody.Accounts(["user@example.org", "second@example.org"]);
 
     private static readonly DialogBody Share = new DialogBody.Chooser(
         "שתף",
@@ -84,6 +87,7 @@ public class DialogGoldenTests
         },
         { "response.pick_result_cancelled", new SysdResponse.PickResult(new PickOutcome(0, [])) },
         { "response.dialogs_camera_source", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(11, "com.example.bank", "Bank", string.Empty, new DialogBody.CameraSource("Integrated Camera")))) },
+        { "response.dialogs_accounts", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(15, "com.example.mail", "Mail", string.Empty, Accounts))) },
         { "response.dialogs_chooser", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(12, "com.example.bank", "Bank", string.Empty, Share))) },
         {
             "response.dialogs_install", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
@@ -566,6 +570,18 @@ public class PermissionPromptTests
         Assert.Null(p.Answer(p.Entries[1], true));
         Assert.Equal((ushort)2, p.Answer(p.Entries[1], false));
         Assert.False(Chooser(string.Empty, true, Outlook).OfferAlways);
+    }
+
+    [Fact]
+    public void Accounts_AnswerWithTheirNumber()
+    {
+        var p = AccountPrompt.For(
+            new SysdDialog(4, "com.example.mail", "Mail", string.Empty, new DialogBody.Accounts(["a@example.org", "b@example.org"])), Strings);
+        Assert.Contains("Mail", p.Heading, StringComparison.Ordinal);
+        Assert.False(p.OfferAlways);
+        Assert.Equal(["a@example.org", "b@example.org"], p.Entries.Select(e => e.Text));
+        Assert.Equal([(ushort?)1, (ushort?)2], p.Entries.Select(e => p.Answer(e, false)));
+        Assert.DoesNotContain("example", new DialogBody.Accounts(["a@example.org"]).ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

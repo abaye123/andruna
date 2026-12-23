@@ -6,10 +6,10 @@
 //! rewrites it after an intended change.
 
 use andruna_ipc::{
-    CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog, DialogBody, ErrorCode,
-    FilePickerDialog, InstallDialog, InstallFailedDialog, LocationUses, ManualLocation,
-    PermissionDialog, PickedDocument, PickerMode, Request, Response, UninstallDialog,
-    WindowsLocation, choice,
+    AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog,
+    DialogBody, ErrorCode, FilePickerDialog, InstallDialog, InstallFailedDialog, LocationUses,
+    ManualLocation, PermissionDialog, PickedDocument, PickerMode, Request, Response,
+    UninstallDialog, WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -172,6 +172,15 @@ fn requests() -> Vec<(&'static str, u32, Request)> {
             },
         ),
         (
+            "request.request_dialog_accounts",
+            43,
+            Request::RequestDialog {
+                package: "com.example.mail".into(),
+                body: accounts(),
+                timeout_ms: 60_000,
+            },
+        ),
+        (
             "request.get_location_settings",
             40,
             Request::GetLocationSettings {
@@ -197,8 +206,28 @@ fn requests() -> Vec<(&'static str, u32, Request)> {
     ]
 }
 
+fn accounts() -> DialogBody {
+    DialogBody::Accounts(AccountsDialog {
+        names: vec!["user@example.org".into(), "second@example.org".into()],
+    })
+}
+
 fn responses() -> Vec<(&'static str, u32, Response)> {
     vec![
+        (
+            "response.dialogs_accounts",
+            44,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 15,
+                    package: "com.example.mail".into(),
+                    label: "Mail".into(),
+                    icon_png: String::new(),
+                    body: accounts(),
+                }),
+            },
+        ),
         (
             "response.dialogs_permission",
             20,

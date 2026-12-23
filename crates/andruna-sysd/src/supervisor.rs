@@ -1804,6 +1804,17 @@ impl Supervisor {
             .show_toast(package, text, Duration::from_secs(6));
     }
 
+    /// Forgets that `package`, now uninstalled, sees the user's account,
+    /// and its tokens.
+    pub(crate) fn forget_account_of(&self, package: &str) -> std::io::Result<()> {
+        match self.google.get() {
+            Some(g) => g.forget_package(package),
+            // Not used yet: only the file has them.
+            None => crate::gms::store::AccountStore::new(&self.layout.root.join("system"))
+                .forget_package(package),
+        }
+    }
+
     /// The Google account, its tokens and the tier (ADR 0181, ADR 0182).
     pub fn google(self: &Arc<Self>) -> &Arc<crate::gms::GoogleServices> {
         self.google.get_or_init(|| {
@@ -1846,6 +1857,31 @@ impl Supervisor {
                     .join("google-sign-in-profile"),
             );
             g.set_driver(Arc::new(sign_in));
+            let me4 = Arc::downgrade(self);
+            g.set_chooser(Box::new(move |package, names| {
+                let s = me4.upgrade()?;
+                if names.is_empty() {
+                    s.settings_notice(package, "settings_account_exists");
+                    return None;
+                }
+                let body = andruna_ipc::DialogBody::Accounts(andruna_ipc::AccountsDialog {
+                    names: names.to_vec(),
+                });
+                match s
+                    .dialogs
+                    .request(package, body, crate::permissions::DIALOG_TIMEOUT)
+                {
+                    Ok(o) => usize::from(o.choice).checked_sub(1),
+                    Err(e) => {
+                        warn!(
+                            "account_dialog_failed",
+                            package = package,
+                            error = format!("{e:?}")
+                        );
+                        None
+                    }
+                }
+            }));
             g.set_microg_listener(Box::new(move |on| {
                 if let Some(s) = me3.upgrade() {
                     s.microg_switched(on);

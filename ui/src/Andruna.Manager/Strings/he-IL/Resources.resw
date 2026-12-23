@@ -378,6 +378,15 @@
   <data name="CameraSourceCancel" xml:space="preserve">
     <value>ביטול</value>
   </data>
+  <data name="AccountWindowTitle" xml:space="preserve">
+    <value>בחירת חשבון</value>
+  </data>
+  <data name="AccountHeading" xml:space="preserve">
+    <value>בחירת חשבון עבור ⁨{0}⁩</value>
+  </data>
+  <data name="AccountGoogle" xml:space="preserve">
+    <value>חשבון ⁨Google⁩</value>
+  </data>
   <data name="ChooserWindowTitle" xml:space="preserve">
     <value>בחירת אפליקציה</value>
   </data>

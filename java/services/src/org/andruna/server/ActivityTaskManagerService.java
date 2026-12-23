@@ -708,6 +708,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     && InstallRequests.kind(last.intent, last.type) != InstallRules.NONE) {
                 return startInstallRequest(last);
             }
+            if (all.size() == 1 && last.packageName != null && AccountPicker.matches(last.intent,
+                    mPackages != null
+                            && mPackages.uid(AccountManagerService.MICROG) >= 0)) {
+                return chooseAccount(last);
+            }
             if (all.size() == 1 && home(last)) {
                 return toHome(last);
             }
@@ -1141,6 +1146,49 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 : topOf(s.uid);
         return mInstallRequests.start(s.uid, s.packageName, s.intent, s.type, page, s.result,
                 s.resultWho, s.requestCode);
+    }
+
+    /**
+     * Lets the user choose an account for the app of {@code s} (ADR 0238),
+     * in front of its activity, which pauses meanwhile.
+     */
+    private int chooseAccount(Start s) {
+        if (!allowed(s)) {
+            Slog.w(TAG, "startActivity " + Links.describe(s.intent) + " from " + s.packageName
+                    + " in the background: not started");
+            cancelResult(s);
+            return ActivityManager.START_ABORTED;
+        }
+        if ((s.intent.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT) != 0 && s.source != null) {
+            synchronized (this) {
+                if (s.requestCode >= 0) {
+                    cancelResult(s);
+                    return ActivityManager.START_FORWARD_AND_REQUEST_CONFLICT;
+                }
+                s.result = s.source.resultTo;
+                s.resultWho = s.source.resultWho;
+                s.requestCode = s.source.requestCode;
+                s.source.resultTo = null;
+            }
+        }
+        ActivityRecord page = s.source != null ? s.source : topOf(s.uid);
+        if (page != null && !hold(page)) {
+            cancelResult(s);
+            return ActivityManager.START_CANCELED;
+        }
+        AccountPicker.ask(new BrokerCodec.Caller(s.uid, s.packageName), s.intent, data -> {
+            try {
+                if (s.result != null) {
+                    deliverResult(s.result, s.resultWho, s.requestCode,
+                            data != null ? Activity.RESULT_OK : Activity.RESULT_CANCELED, data);
+                }
+            } finally {
+                if (page != null) {
+                    release(page);
+                }
+            }
+        });
+        return ActivityManager.START_SUCCESS;
     }
 
     /**

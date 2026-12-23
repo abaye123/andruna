@@ -331,6 +331,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         if (InstallRequests.kind(intent, resolvedType) != InstallRules.NONE) {
             return InstallRequests.resolveInfo(intent, (int) flags);
         }
+        if (AccountPicker.page(intent)) {
+            return AccountPicker.info();
+        }
         if (Pickers.action(intent) != 0) {
             return Pickers.info();
         }
@@ -505,6 +508,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
             String resolvedType, long flags, int userId) {
         if (Chooser.matches(intent)) {
             return new android.content.pm.ParceledListSlice<>(List.of(Chooser.info(true)));
+        }
+        if (AccountPicker.page(intent)) {
+            return new android.content.pm.ParceledListSlice<>(List.of(AccountPicker.info()));
         }
         if (InstallRequests.kind(intent, resolvedType) != InstallRules.NONE) {
             // What startActivity does with it (ADR 0211).

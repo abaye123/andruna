@@ -259,6 +259,10 @@ public sealed class DialogPump(
                 Track(session);
                 presenter.ShowChooser(session, ChooserPrompt.For(d, strings));
                 break;
+            case DialogBody.Accounts:
+                Track(session);
+                presenter.ShowChooser(session, AccountPrompt.For(d, strings));
+                break;
             case DialogBody.SignInOffer offer:
                 Track(session);
                 presenter.ShowSignInOffer(session, offer);

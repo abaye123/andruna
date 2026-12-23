@@ -271,6 +271,7 @@ public class Screenshots
                              ("chooser-share", new DialogBody.Chooser(language == "hebrew" ? "שיתוף הפתק" : "Share the note", [chat, status, notes], false)),
                              ("chooser-open", new DialogBody.Chooser(string.Empty, [notes, Target("com.example.bank", "Bank", "הבנק", 0x00838F), windows], true)),
                              ("chooser-none", new DialogBody.Chooser(string.Empty, [], false)),
+                             ("accounts", new DialogBody.Accounts(["someone@example.org"])),
                          })
                 {
                     Volatile.Write(ref nextDialog, body);

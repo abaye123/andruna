@@ -9,7 +9,11 @@ namespace Andruna.Manager.Core.Dialogs;
 /// <param name="Detail">What the app calls this activity, or that it is a Windows app; may be empty.</param>
 /// <param name="Choice">The answer that names it.</param>
 /// <param name="CanAlways">It can be kept ("Always"); its app's page clears that.</param>
-public sealed record ChooserEntry(string Text, string Detail, string IconPngPath, ushort Choice, bool CanAlways);
+public sealed record ChooserEntry(string Text, string Detail, string IconPngPath, ushort Choice, bool CanAlways)
+{
+    /// <summary>What is drawn without an icon (Segoe Fluent Icons).</summary>
+    public string Glyph { get; init; } = "\uE8A7";
+}
 
 /// <summary>
 /// The chooser as the user reads it (ADR 0187): the app's own title, or

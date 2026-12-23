@@ -174,7 +174,7 @@ internal sealed class ChooserWindow : Window
         var row = new Grid { ColumnSpacing = 12 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.Children.Add(Icon(entry.IconPngPath));
+        row.Children.Add(Icon(entry));
 
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = entry.Text, TextTrimming = TextTrimming.CharacterEllipsis });
@@ -206,8 +206,8 @@ internal sealed class ChooserWindow : Window
         return button;
     }
 
-    private static FrameworkElement Icon(string png) =>
-        !string.IsNullOrEmpty(png) && File.Exists(png)
-            ? new Image { Source = new BitmapImage(new Uri(png)) { DecodePixelWidth = 64 }, Width = 32, Height = 32 }
-            : new FontIcon { Glyph = "\uE8A7", FontSize = 24 };
+    private static FrameworkElement Icon(ChooserEntry entry) =>
+        !string.IsNullOrEmpty(entry.IconPngPath) && File.Exists(entry.IconPngPath)
+            ? new Image { Source = new BitmapImage(new Uri(entry.IconPngPath)) { DecodePixelWidth = 64 }, Width = 32, Height = 32 }
+            : new FontIcon { Glyph = entry.Glyph, FontSize = 24 };
 }

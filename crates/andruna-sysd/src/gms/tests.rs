@@ -197,12 +197,10 @@ fn the_master_token_is_stored_encrypted_and_read_back_by_microg_only() {
         },
     );
     assert_eq!(user_data, Err(ErrorCode::Denied));
-    // Every app may list it (the system server applies Android's
-    // visibility rules), only Google accounts are kept.
-    assert_eq!(
-        call(&again, &caller(APP_A), account::Request::List),
-        Ok(account::Response::Accounts(vec![account()]))
-    );
+    // An app sees it once the user chose it; only Google accounts are
+    // kept.
+    assert_eq!(list(&again, APP_A), vec![]);
+    assert_eq!(list(&again, MICROG_PACKAGE), vec![account()]);
     let other = call(
         &again,
         &caller(MICROG_PACKAGE),
@@ -549,6 +547,146 @@ fn the_shipped_authenticator_is_microg_signed_by_the_pinned_key() {
     assert_eq!(a.package, MICROG_PACKAGE);
     assert_eq!(a.signers, [crate::microg::pin().signer]);
     assert!(!a.signers[0].is_empty());
+}
+
+fn list(g: &GoogleServices, package: &str) -> Vec<Account> {
+    match call(g, &caller(package), account::Request::List) {
+        Ok(account::Response::Accounts(v)) => v,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn choose(
+    g: &GoogleServices,
+    package: &str,
+    accounts: Option<Vec<Account>>,
+    types: Option<&[&str]>,
+) -> Vec<Account> {
+    let types = types.map(|t| t.iter().map(|t| t.to_string()).collect());
+    match call(
+        g,
+        &caller(package),
+        account::Request::Choose { accounts, types },
+    ) {
+        Ok(account::Response::Accounts(v)) => v,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_app_sees_the_account_the_user_chose_for_it() {
+    let f = fixture("choose");
+    add(&f.google).unwrap();
+    // Nobody to ask: no account.
+    assert_eq!(choose(&f.google, APP_A, None, None), vec![]);
+    let answer = Arc::new(Mutex::new(None::<usize>));
+    let asked = Arc::new(Mutex::new(Vec::<(String, Vec<String>)>::new()));
+    let (a, q) = (answer.clone(), asked.clone());
+    f.google.set_chooser(Box::new(move |p, names| {
+        q.lock().unwrap().push((p.into(), names.to_vec()));
+        *a.lock().unwrap()
+    }));
+    let one = vec![account()];
+    // Closed without a choice.
+    assert_eq!(
+        choose(&f.google, APP_A, None, Some(&["com.google"])),
+        vec![]
+    );
+    assert_eq!(list(&f.google, APP_A), vec![]);
+    // An answer that is none.
+    *answer.lock().unwrap() = Some(3);
+    assert_eq!(choose(&f.google, APP_A, None, None), vec![]);
+    // Chosen, twice: seen by that app alone, also by the next sysd.
+    *answer.lock().unwrap() = Some(0);
+    assert_eq!(choose(&f.google, APP_A, None, None), one);
+    assert_eq!(choose(&f.google, APP_A, Some(one.clone()), None), one);
+    assert_eq!(list(&f.google, APP_A), one);
+    assert_eq!(list(&f.google, APP_B), vec![]);
+    let kept = store::AccountStore::new(&f.dir.join("system"));
+    assert!(kept.read(|a| a[&account()].visible_to(APP_A) && !a[&account()].visible_to(APP_B)));
+    assert_eq!(asked.lock().unwrap().len(), 4);
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(p, n)| p == APP_A && n == &[account().name])
+    );
+    asked.lock().unwrap().clear();
+    // What is no Google account is not asked for.
+    assert_eq!(
+        choose(&f.google, APP_B, None, Some(&["com.example"])),
+        vec![]
+    );
+    assert_eq!(choose(&f.google, APP_B, Some(vec![]), None), vec![]);
+    assert_eq!(asked.lock().unwrap().len(), 0);
+    // Another account than the one there is: said, not offered.
+    let other = Account::new("other@example.org", GOOGLE_ACCOUNT_TYPE);
+    assert_eq!(choose(&f.google, APP_B, Some(vec![other]), None), vec![]);
+    assert_eq!(asked.lock().unwrap()[..], [(APP_B.to_string(), vec![])]);
+    assert_eq!(list(&f.google, APP_B), vec![]);
+    // An app cannot make itself see the account, or forget by a guess.
+    let c = caller(APP_B);
+    let own = account::Request::SetToken {
+        account: account(),
+        token_type: store::VISIBLE.into(),
+        package: APP_B.into(),
+        token: Some("1".into()),
+    };
+    assert_eq!(call(&f.google, &c, own), Err(ErrorCode::Invalid));
+    let read = account::Request::Token {
+        account: account(),
+        token_type: store::VISIBLE.into(),
+        package: APP_A.into(),
+    };
+    assert_eq!(value(call(&f.google, &caller(APP_A), read)), None);
+    call(
+        &f.google,
+        &caller(MICROG_PACKAGE),
+        account::Request::Invalidate {
+            account_type: GOOGLE_ACCOUNT_TYPE.into(),
+            token: "1".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(list(&f.google, APP_A), one);
+    // Uninstalled: the next app of this name does not see it.
+    f.google.forget_package(APP_A).unwrap();
+    assert_eq!(list(&f.google, APP_A), vec![]);
+    // No Google services: not offered.
+    asked.lock().unwrap().clear();
+    f.google.set_tier(tiers::NONE).unwrap();
+    assert_eq!(choose(&f.google, APP_A, None, None), vec![]);
+    assert_eq!(asked.lock().unwrap().len(), 0);
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn without_an_account_the_choice_is_the_sign_in() {
+    let f = fixture("choose-sign-in");
+    f.google
+        .set_chooser(Box::new(|_, _| panic!("there is nothing to choose")));
+    f.google.set_driver(Arc::new(Page::default()));
+    let waits = |end: &(dyn Fn() + Sync)| {
+        std::thread::scope(|s| {
+            let t = s.spawn(|| choose(&f.google, APP_A, None, None));
+            let until = Instant::now() + Duration::from_secs(10);
+            while f.google.state().sign_in != SignInState::Running {
+                assert!(Instant::now() < until, "no sign-in started");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            end();
+            t.join().unwrap()
+        })
+    };
+    assert_eq!(waits(&|| f.google.sign_in_closed(None)), vec![]);
+    let added = waits(&|| {
+        add(&f.google).unwrap();
+    });
+    assert_eq!(added, vec![account()]);
+    assert_eq!(list(&f.google, APP_A), vec![account()]);
+    assert_eq!(list(&f.google, APP_B), vec![]);
+    let _ = std::fs::remove_dir_all(&f.dir);
 }
 
 #[test]

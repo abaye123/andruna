@@ -64,6 +64,7 @@ mod dialog_type {
     pub const INSTALL: u16 = 8;
     pub const UNINSTALL: u16 = 9;
     pub const INSTALL_FAILED: u16 = 10;
+    pub const ACCOUNTS: u16 = 11;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -108,6 +109,11 @@ pub mod choice {
 
     /// Sign-in offer: the user name `index` (its number is one more).
     pub fn sign_in(index: u16) -> u16 {
+        index + 1
+    }
+
+    /// Accounts: the account `index` (its number is one more).
+    pub fn account(index: u16) -> u16 {
         index + 1
     }
 
@@ -378,6 +384,22 @@ pub struct InstallFailedDialog {
     pub status: i32,
 }
 
+/// Which of the user's accounts the app gets (type 11, ADR 0238).
+/// Answered with [`choice::account`] or [`choice::DISMISSED`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccountsDialog {
+    /// The accounts' names (e-mail addresses), in the order offered.
+    pub names: Vec<String>,
+}
+
+impl fmt::Debug for AccountsDialog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountsDialog")
+            .field("names", &self.names.len())
+            .finish()
+    }
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -401,6 +423,8 @@ pub enum DialogBody {
     Uninstall(UninstallDialog),
     /// Type 10.
     InstallFailed(InstallFailedDialog),
+    /// Type 11.
+    Accounts(AccountsDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -429,6 +453,7 @@ impl DialogBody {
             Self::Install(_) => matches!(c, choice::DISMISSED | choice::INSTALL),
             Self::Uninstall(_) => matches!(c, choice::DISMISSED | choice::UNINSTALL),
             Self::InstallFailed(_) => c == choice::DISMISSED,
+            Self::Accounts(d) => usize::from(c) <= d.names.len(),
             Self::Unknown(_) => c == choice::DISMISSED,
         }
     }
@@ -536,6 +561,10 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.u32(d.status as u32);
             dialog_type::INSTALL_FAILED
         }
+        DialogBody::Accounts(d) => {
+            body.strs(&d.names);
+            dialog_type::ACCOUNTS
+        }
         // Never produced by a server; written with an empty body.
         DialogBody::Unknown(t) => *t,
     };
@@ -598,6 +627,7 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
                 offer_always,
             })
         }
+        dialog_type::ACCOUNTS => DialogBody::Accounts(AccountsDialog { names: b.strs()? }),
         dialog_type::SIGN_IN_OFFER => DialogBody::SignInOffer(SignInOfferDialog {
             left: b.i32()?,
             top: b.i32()?,

@@ -314,6 +314,11 @@ pub fn uninstall_with(
                     error = e
                 );
             }
+            // A package of the same name is not the app the user chose
+            // their account for (ADR 0238).
+            if let Err(e) = supervisor.forget_account_of(package) {
+                warn!("account_not_forgotten", package = package, error = e);
+            }
             // Its keystore keys go with its data (kept with the data, so
             // a reinstall can still decrypt what the app encrypted), and
             // so do its window size choices (ADR 0109).

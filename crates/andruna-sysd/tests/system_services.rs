@@ -32,6 +32,7 @@ use andruna_sysd::{Activity, Layout, Supervisor};
 
 mod common;
 
+const ACCOUNT: &str = "user@example.org";
 const PACKAGE: &str = "org.andruna.services";
 const ALL_FILES: &str = "android.permission.MANAGE_EXTERNAL_STORAGE";
 
@@ -138,6 +139,17 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
             )
             .expect("andruna_inputd starts")
         });
+    // The user's Google account, made up: apps see it once it was chosen.
+    andruna_sysd::gms::store::AccountStore::new(&root.join("system"))
+        .with(|a| {
+            a.clear();
+            a.insert(
+                andruna_ipc::account::Account::new(ACCOUNT, "com.google"),
+                Default::default(),
+            );
+            ((), true)
+        })
+        .expect("the account is kept");
     let store = Arc::new(andruna_sysd::open_store(&layout, false).unwrap());
     let supervisor = Arc::new(
         Supervisor::with(
@@ -196,11 +208,25 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
     let end = Instant::now() + Duration::from_secs(180);
     let me = std::process::id();
     let mut dialogs = 0;
+    let mut account_dialogs = 0;
     let r = loop {
         // The all files access dialog, answered as the manager would.
         let (_, claimed) = supervisor.dialogs().wait(me, Duration::from_millis(50));
         if let Some(c) = claimed {
             assert_eq!(c.package, PACKAGE);
+            if let DialogBody::Accounts(a) = &c.body {
+                assert_eq!(a.names, [ACCOUNT]);
+                // Closed the first time, chosen the second.
+                let answer = if account_dialogs == 0 {
+                    choice::DISMISSED
+                } else {
+                    choice::account(0)
+                };
+                account_dialogs += 1;
+                supervisor.dialogs().shown(me, c.id).unwrap();
+                supervisor.dialogs().finish(me, c.id, answer).unwrap();
+                continue;
+            }
             let DialogBody::Permission(p) = &c.body else {
                 panic!("not a permission dialog: {:?}", c.body);
             };
@@ -224,6 +250,19 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
     for l in &r {
         println!("  {l}");
     }
+    let accounts: Vec<_> = r
+        .iter()
+        .filter(|l| l.starts_with("choose_account "))
+        .collect();
+    assert_eq!(
+        accounts,
+        [
+            "choose_account resolve=android sees=0",
+            "choose_account code=0 name=null type=null sees=0",
+            "choose_account resolve=android sees=0",
+            &format!("choose_account code=-1 name={ACCOUNT} type=com.google sees=1"),
+        ]
+    );
     uri_handoff(&r, &opened);
     assert_eq!(
         *told.lock().unwrap(),

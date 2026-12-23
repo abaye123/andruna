@@ -132,6 +132,10 @@ struct State {
     message: String,
 }
 
+/// Lets the user choose one of the accounts with these names for a
+/// package: its index. Without names it says why there is none.
+pub type AccountChooser = Box<dyn Fn(&str, &[String]) -> Option<usize> + Send + Sync>;
+
 type Listener = Box<dyn Fn(bool) + Send + Sync>;
 type Sink = Box<dyn Fn() + Send + Sync>;
 
@@ -146,6 +150,7 @@ pub struct GoogleServices {
     driver: Mutex<Option<Arc<dyn SignInDriver>>>,
     microg_listener: Mutex<Option<Listener>>,
     accounts_changed: Mutex<Option<Sink>>,
+    chooser: std::sync::OnceLock<AccountChooser>,
 }
 
 /// The time as microG keeps a token's end: seconds since 1970.
@@ -196,6 +201,7 @@ impl GoogleServices {
             driver: Mutex::new(None),
             microg_listener: Mutex::new(None),
             accounts_changed: Mutex::new(None),
+            chooser: std::sync::OnceLock::new(),
         })
     }
 
@@ -221,6 +227,72 @@ impl GoogleServices {
             .accounts_changed
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// What asks the user which account an app gets; kept from the first
+    /// call.
+    pub fn set_chooser(&self, f: AccountChooser) {
+        let _ = self.chooser.set(f);
+    }
+
+    /// [`store::AccountStore::forget_package`].
+    pub fn forget_package(&self, package: &str) -> std::io::Result<()> {
+        self.store.forget_package(package)
+    }
+
+    /// The user chooses an account for `package` among those `fits`
+    /// allows; with none signed in, after Google's sign-in.
+    fn choose_account(
+        &self,
+        package: &str,
+        wants_google: bool,
+        fits: impl Fn(&Account) -> bool,
+    ) -> Result<Option<Account>, Reply> {
+        let Some(chooser) = self.chooser.get().filter(|_| wants_google) else {
+            return Ok(None);
+        };
+        if self.tier() != tiers::MICROG {
+            // The user has no Google services: no app gets their account.
+            info!("account_not_offered", package = package, reason = "tier");
+            return Ok(None);
+        }
+        let mut offered = self.store.accounts();
+        offered.retain(|a| a.account_type == GOOGLE_ACCOUNT_TYPE && fits(a));
+        let chosen = if !offered.is_empty() {
+            let names: Vec<String> = offered.iter().map(|a| a.name.clone()).collect();
+            chooser(package, &names).and_then(|i| offered.into_iter().nth(i))
+        } else if self.has_account() {
+            // One account at a time, and the app wants another one.
+            chooser(package, &[]);
+            None
+        } else if self.can_sign_in() && self.sign_in_and_wait() == SignInOutcome::SignedIn {
+            self.google_account().filter(fits)
+        } else {
+            None
+        };
+        info!(
+            "account_choice",
+            package = package,
+            chosen = chosen.is_some()
+        );
+        let Some(account) = chosen else {
+            return Ok(None);
+        };
+        // The user may have signed out meanwhile.
+        let kept = self
+            .store
+            .with(|a| match a.get_mut(&account) {
+                Some(e) => {
+                    let new = !e.visible_to(package);
+                    if new {
+                        e.show_to(package);
+                    }
+                    (true, new)
+                }
+                None => (false, false),
+            })
+            .map_err(io_error)?;
+        Ok(kept.then_some(account))
     }
 
     /// The tier kept on disk: the user's choice, else microG.
@@ -566,9 +638,31 @@ impl GoogleServices {
         };
         match req {
             account::Request::List => {
-                let mut v = self.store.accounts();
-                v.retain(google);
+                // Without granted visibility an app sees no account
+                // (Android 8 and later): the user chose it for the app.
+                let v = self.store.read(|a| {
+                    a.iter()
+                        .filter(|(k, e)| {
+                            google(k) && (role != Role::App || e.visible_to(&caller.package))
+                        })
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                });
                 answer(account::Response::Accounts(v))
+            }
+            account::Request::Choose { accounts, types } => {
+                if role == Role::System {
+                    return error(ErrorCode::Denied, "an account is chosen for an app");
+                }
+                let wants_google = types
+                    .as_ref()
+                    .is_none_or(|t| t.iter().any(|t| t == GOOGLE_ACCOUNT_TYPE))
+                    && accounts.as_ref().is_none_or(|a| a.iter().any(google));
+                let fits = |a: &Account| accounts.as_ref().is_none_or(|v| v.contains(a));
+                match self.choose_account(&caller.package, wants_google, fits) {
+                    Ok(a) => answer(account::Response::Accounts(a.into_iter().collect())),
+                    Err(r) => r,
+                }
             }
             account::Request::Add {
                 account,
@@ -699,6 +793,9 @@ impl GoogleServices {
                         "an app reads only the tokens issued for it",
                     );
                 }
+                if token_type == store::VISIBLE {
+                    return answer(account::Response::Value(None));
+                }
                 let now = now_s();
                 let key = (package, token_type);
                 let kept = self.store.read(|a| {
@@ -741,6 +838,9 @@ impl GoogleServices {
                 if !andruna_ipc::is_valid_package_name(&package) {
                     return error(ErrorCode::Invalid, "not a package name");
                 }
+                if token_type == store::VISIBLE {
+                    return error(ErrorCode::Invalid, "not a token type");
+                }
                 match self.store.with(|a| match a.get_mut(&account) {
                     None => (false, false),
                     Some(e) => {
@@ -777,8 +877,9 @@ impl GoogleServices {
                             continue;
                         }
                         let before = e.tokens.len();
-                        e.tokens
-                            .retain(|(pkg, _), t| t != &token || (!auth && pkg != &own));
+                        e.tokens.retain(|(pkg, ty), t| {
+                            t != &token || (!auth && pkg != &own) || ty == store::VISIBLE
+                        });
                         n += before - e.tokens.len();
                     }
                     ((), n > 0)

@@ -1,5 +1,6 @@
 package org.andruna.services;
 
+import android.accounts.AccountManager;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AppOpsManager;
@@ -618,6 +619,20 @@ public class MainActivity extends Activity {
 
     static final int ALL_FILES_REQUEST = 7;
     static final int ADD_ACCOUNT_REQUEST = 8;
+    static final int CHOOSE_ACCOUNT_REQUEST = 9;
+    int mAccountsClosed;
+
+    private int accounts() {
+        return AccountManager.get(this).getAccountsByType("com.google").length;
+    }
+
+    private void chooseAccount() {
+        Intent choose = AccountManager.newChooseAccountIntent(null, null,
+                new String[] {"com.google"}, null, null, null, null);
+        report("choose_account resolve=" + resolved(choose) + " sees=" + accounts());
+        startActivityForResult(choose, CHOOSE_ACCOUNT_REQUEST);
+    }
+
     boolean mAwaitingResume;
     boolean mResultSeen;
     long mAccountAsked;
@@ -627,6 +642,21 @@ public class MainActivity extends Activity {
         if (requestCode == ADD_ACCOUNT_REQUEST) {
             report("add_account_result code=" + resultCode + " waited="
                     + (android.os.SystemClock.uptimeMillis() - mAccountAsked >= 1000));
+            // The app sees the account once the user chose it (ADR 0238).
+            // The first question is closed without a choice.
+            chooseAccount();
+            return;
+        }
+        if (requestCode == CHOOSE_ACCOUNT_REQUEST) {
+            report("choose_account code=" + resultCode + " name="
+                    + (data != null ? data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) : null)
+                    + " type="
+                    + (data != null ? data.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE) : null)
+                    + " sees=" + accounts());
+            if (resultCode == RESULT_CANCELED && ++mAccountsClosed < 2) {
+                chooseAccount();
+                return;
+            }
             report("done");
             finish();
             return;

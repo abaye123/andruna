@@ -148,6 +148,7 @@ public static class SysdWire
         public const ushort CameraSource = 4;
         public const ushort Chooser = 5;
         public const ushort SignInOffer = 6;
+        public const ushort Accounts = 11;
         public const ushort SavePassword = 7;
         public const ushort Install = 8;
         public const ushort Uninstall = 9;
@@ -488,6 +489,10 @@ public static class SysdWire
                         b.Str(t.IconPngPath);
                     }
 
+                    break;
+                case DialogBody.Accounts a:
+                    type = DialogType.Accounts;
+                    b.Strs(a.Names);
                     break;
                 case DialogBody.SignInOffer o:
                     type = DialogType.SignInOffer;
@@ -980,6 +985,7 @@ public static class SysdWire
                 DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)body.U8(), body.StrList(), body.StrList(), body.Bool(), body.Str(), body.Str()),
                 DialogType.CameraSource => new DialogBody.CameraSource(body.Str()),
                 DialogType.Chooser => body.ChooserOf(),
+                DialogType.Accounts => new DialogBody.Accounts(body.StrList()),
                 DialogType.SignInOffer => new DialogBody.SignInOffer(body.I32(), body.I32(), body.U32(), body.U32(), body.Bool(), body.StrList()),
                 DialogType.SavePassword => new DialogBody.SavePassword(body.Str(), body.Bool()),
                 DialogType.Install => new DialogBody.Install(body.Str(), body.Str(), body.Str(), body.Str(), body.U64(), body.Str(), body.U64(), body.StrList(), body.StrList()),

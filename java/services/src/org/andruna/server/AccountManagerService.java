@@ -134,13 +134,21 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
 
     /** The accounts of {@code type} (null: all) the caller sees. */
     private Account[] visible(String type) {
-        BrokerCodec.Caller caller = Broker.caller(mControl, null);
-        // Without granted visibility an app sees no account (Android 8+);
+        // sysd answers an app with what the user chose for it (ADR 0238);
         // the authenticator and the system see the accounts.
-        if (!caller.packageName.equals(MICROG) && caller.uid != android.os.Process.SYSTEM_UID) {
+        AccountWire.Response r;
+        try {
+            r = ask(AccountWire.list());
+        } catch (IllegalStateException e) {
+            BrokerCodec.Caller caller = Broker.caller(mControl, null);
+            if (caller.packageName.equals(MICROG)
+                    || caller.uid == android.os.Process.SYSTEM_UID) {
+                throw e;
+            }
+            // An app that sees no account must not end over it.
+            Slog.w(TAG, "accounts of " + caller.packageName + ": " + e.getMessage());
             return new Account[0];
         }
-        AccountWire.Response r = ask(AccountWire.list());
         List<Account> out = new ArrayList<>();
         if (r != null && r.accounts != null) {
             for (AccountWire.Account a : r.accounts) {

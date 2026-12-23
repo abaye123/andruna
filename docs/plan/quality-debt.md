@@ -1998,3 +1998,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **A reader connected after the start** - without a reader at the start
   NFC comes only with the next start of the system server. Proper: tell
   the user in the manager and offer the restart. (NfcService.java)
+
+- **Which apps see the account** (ADR 0238) - the user chooses the account
+  for an app but cannot see or take back the choice, short of signing out
+  or uninstalling the app; Android has it in the account's settings.
+  Proper: a list on the manager's Google page, with a switch per app.
+  (crates/andruna-sysd/src/gms/, ui/)

@@ -378,6 +378,15 @@
   <data name="CameraSourceCancel" xml:space="preserve">
     <value>Cancel</value>
   </data>
+  <data name="AccountWindowTitle" xml:space="preserve">
+    <value>Choose an account</value>
+  </data>
+  <data name="AccountHeading" xml:space="preserve">
+    <value>Choose an account for ⁨{0}⁩</value>
+  </data>
+  <data name="AccountGoogle" xml:space="preserve">
+    <value>Google Account</value>
+  </data>
   <data name="ChooserWindowTitle" xml:space="preserve">
     <value>Choose an app</value>
   </data>

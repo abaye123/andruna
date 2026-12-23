@@ -609,6 +609,15 @@ internal static class TestWire
                 }
 
                 break;
+            case DialogBody.Accounts a:
+                type = SysdWire.DialogType.Accounts;
+                b.AddRange(BitConverter.GetBytes((uint)a.Names.Count));
+                foreach (var s in a.Names)
+                {
+                    Str(s);
+                }
+
+                break;
             case DialogBody.SignInOffer o:
                 type = SysdWire.DialogType.SignInOffer;
                 b.AddRange(BitConverter.GetBytes(o.Left));
@@ -731,6 +740,7 @@ internal static class TestWire
                 SysdWire.DialogType.FilePicker => new DialogBody.FilePicker((PickerMode)payload[at++], Strs(), Strs(), payload[at++] == 1, Str(), Str()),
                 SysdWire.DialogType.CameraSource => new DialogBody.CameraSource(Str()),
                 SysdWire.DialogType.Chooser => Chooser(),
+                SysdWire.DialogType.Accounts => new DialogBody.Accounts(Strs()),
                 _ => new DialogBody.Unknown(type),
             };
             at = end;

@@ -29,6 +29,7 @@
 //! | 6 | Token | account, str token type, str package |
 //! | 7 | SetToken | account, str token type, str package, optional secret token |
 //! | 8 | Invalidate | str account type, secret token |
+//! | 9 | Choose | optional list of accounts, optional list of str types |
 //!
 //! An account is `str name, str type`. Responses: `0x81` Done, `0x82`
 //! Accounts (a list of accounts), `0x83` Value (an optional secret).
@@ -54,6 +55,7 @@ mod op {
     pub const TOKEN: u8 = 6;
     pub const SET_TOKEN: u8 = 7;
     pub const INVALIDATE: u8 = 8;
+    pub const CHOOSE: u8 = 9;
 
     pub const DONE: u8 = 0x81;
     pub const ACCOUNTS: u8 = 0x82;
@@ -125,7 +127,7 @@ impl Account {
 /// An account operation of the system server's account manager.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// The accounts sysd keeps: [`Response::Accounts`].
+    /// The accounts the caller sees: [`Response::Accounts`].
     List,
     /// `addAccountExplicitly` by the account's authenticator: the account,
     /// its password (for a Google account, the master token) and its user
@@ -168,6 +170,14 @@ pub enum Request {
     /// own package's tokens; every package's for the authenticator).
     /// [`Response::Done`].
     Invalidate { account_type: String, token: Secret },
+    /// The user chooses an account for the caller (ADR 0238), among
+    /// `accounts` and of `types` (`None`: any). Answered when they did:
+    /// [`Response::Accounts`] with the one chosen, which the caller sees
+    /// from then on, or with none.
+    Choose {
+        accounts: Option<Vec<Account>>,
+        types: Option<Vec<String>>,
+    },
 }
 
 /// sysd's answer to a [`Request`].
@@ -348,6 +358,19 @@ impl Request {
                 w.str(account_type);
                 w.secret(token);
             }
+            Self::Choose { accounts, types } => {
+                w.u8(op::CHOOSE);
+                w.u8(u8::from(accounts.is_some()));
+                if let Some(v) = accounts {
+                    w.u32(v.len() as u32);
+                    v.iter().for_each(|a| w.account(a));
+                }
+                w.u8(u8::from(types.is_some()));
+                if let Some(v) = types {
+                    w.u32(v.len() as u32);
+                    v.iter().for_each(|t| w.str(t));
+                }
+            }
         }
         Secret(std::mem::take(&mut w.0))
     }
@@ -396,6 +419,20 @@ impl Request {
             op::INVALIDATE => Self::Invalidate {
                 account_type: r.str()?,
                 token: r.secret()?,
+            },
+            op::CHOOSE => Self::Choose {
+                accounts: if r.bool()? {
+                    let n = r.count(8)?;
+                    Some((0..n).map(|_| r.account()).collect::<Result<_, _>>()?)
+                } else {
+                    None
+                },
+                types: if r.bool()? {
+                    let n = r.count(4)?;
+                    Some((0..n).map(|_| r.str()).collect::<Result<_, _>>()?)
+                } else {
+                    None
+                },
             },
             k => return Err(DecodeError::UnknownKind(u16::from(k))),
         };

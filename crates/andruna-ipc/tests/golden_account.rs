@@ -74,6 +74,20 @@ fn requests() -> Vec<(&'static str, Request)> {
                 token: Secret::from("ya29.MADE-UP"),
             },
         ),
+        (
+            "request.choose",
+            Request::Choose {
+                accounts: Some(vec![account()]),
+                types: Some(vec!["com.google".into(), "com.example".into()]),
+            },
+        ),
+        (
+            "request.choose_any",
+            Request::Choose {
+                accounts: None,
+                types: None,
+            },
+        ),
     ]
 }
 

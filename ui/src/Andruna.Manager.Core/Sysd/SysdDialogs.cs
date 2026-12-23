@@ -173,6 +173,20 @@ public abstract record DialogBody
     }
 
     /// <summary>
+    /// Which of the user's accounts the app gets (type 11, ADR 0238).
+    /// Answered with the account's number, from 1.
+    /// </summary>
+    public sealed record Accounts(IReadOnlyList<string> Names) : DialogBody
+    {
+        public bool Equals(Accounts? other) => other is not null && Names.SequenceEqual(other.Names);
+
+        public override int GetHashCode() => Names.Count;
+
+        // Addresses are in no log.
+        public override string ToString() => $"Accounts {{ {Names.Count} }}";
+    }
+
+    /// <summary>
     /// Whether to save what the user signed in with (type 7, ADR 0208), or,
     /// with <paramref name="Update"/>, to replace the saved password of the
     /// same user name. The password is not here.
