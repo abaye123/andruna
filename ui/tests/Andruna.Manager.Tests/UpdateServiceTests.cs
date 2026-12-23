@@ -569,6 +569,17 @@ public sealed class UpdateServiceTests(StandInInstallers installers) : IClassFix
         Assert.Equal(new InstallOutcomeNotice(Next, UpdateFailure.None), updated.Status.Notice);
         await updated.DismissNoticeAsync();
         Assert.Null(updated.Status.Notice);
+
+        // Windows may hold the file of a process that just ended; what is left then goes at a later start.
+        var last = updated;
+        for (var starts = 0; starts < 50 && Directory.GetFiles(Folder, "*.exe").Length > 0; starts++)
+        {
+            await Task.Delay(100);
+            Stop(last);
+            last = Start(current: Next);
+            await last.TickAsync();
+        }
+
         Assert.Empty(Directory.GetFiles(Folder, "*.exe"));
     }
 
