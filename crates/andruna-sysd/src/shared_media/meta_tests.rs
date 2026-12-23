@@ -320,7 +320,7 @@ fn fuzz_damaged_files() {
         }
         let i = of(&b).info;
         assert!(i.width <= MAX_SIDE && i.height <= MAX_SIDE);
-        assert!(i.orientation % 90 == 0 && i.orientation < 360);
+        assert!(i.orientation.is_multiple_of(90) && i.orientation < 360);
         assert!(i.duration_ms <= MAX_DURATION_MS);
         assert!(i.title.chars().count() <= MAX_TEXT);
     }

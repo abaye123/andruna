@@ -667,7 +667,7 @@ impl UserFolders {
                     MAPPED.iter().find_map(|(d, b, suffix)| {
                         let theirs = format!("{}{suffix}", entry.name);
                         (*b == base && theirs.to_lowercase() == name.to_lowercase())
-                            .then(|| (*d, package, entry))
+                            .then_some((*d, package, entry))
                     })
                 });
                 let folder = match known {
