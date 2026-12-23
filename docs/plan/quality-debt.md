@@ -1455,13 +1455,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `avatar_png`; the account store keeps no picture yet. Proper: microG
   hands the picture it fetched to sysd with the account (user data), and
   sysd answers it. (gms/account-store, ADR 0181)
-- **Account manager without authenticator sessions** - the system
-  server's `account` service answers `getAuthToken` only with a token
-  microG already issued for the calling app, and grants no account
-  visibility to apps other than microG (they see no account). Proper: bind
-  microG's authenticator service for new tokens, `addAccount` and
-  `confirmCredentials`, and keep per-package visibility in sysd's account
-  store. (gms/account-manager, ADR 0181)
+- **Google tokens without microG's session** (ADR 0181, 0245) -
+  `getAuthToken` for the Google account answers only with a token microG
+  already issued for the calling app, and `addAccount` opens Andruna's
+  sign-in; the sessions of ADR 0245 are used for the accounts of apps.
+  Proper: bind microG's authenticator for new tokens too.
+  (AccountManagerService.java)
+- **Account manager calls not there** (ADR 0245) - `startAddAccountSession`,
+  `startUpdateCredentialsSession`, `finishSession`,
+  `isCredentialsUpdateSuggested` and `getAuthTokenLabel` answer "not
+  supported"; the authenticator's cache for credentials is empty; the time
+  of the last authentication is not kept; the question about a token does
+  not show the token's label. Proper: the same sessions with the encrypted
+  bundle Android gives. (AccountManagerService.java)
+- **Sync's back-off is not kept** (ADR 0246) - after a restart a failing
+  sync is tried again at once, and the notification about too many
+  deletions is not shown (the sync stops, as Android's does before the
+  user answers). Proper: keep the back-off with the state, and the
+  notification. (SyncEngine.java, SyncService.java)
 
 - **Installer of record: no detection or suggestion dialog yet** (ADR
   0174) - the setting, its storage, the curated list, the exact
@@ -2077,14 +2088,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   NFC comes only with the next start of the system server. Proper: tell
   the user in the manager and offer the restart. (NfcService.java)
 
-- **Which apps see the account** (ADR 0238) - the user chooses the account
-  for an app but cannot see or take back the choice, short of signing out
-  or uninstalling the app; Android has it in the account's settings.
-  Proper: a list on the manager's Google page, with a switch per app.
-  Also: when the account file cannot be written at an uninstall, that is
-  only logged, and a later app of the same name would see the account.
-  Proper: keep the app's signer with the choice.
-  (crates/andruna-sysd/src/gms/, ui/)
+- **The Google account's viewers are kept by name** (ADR 0238) - when the
+  account file cannot be written at an uninstall, that is only logged, and
+  a later app of the same name would see the account. Proper: keep the
+  app's signer with the choice, as the accounts of apps keep the uid.
+  (crates/andruna-sysd/src/gms/)
 
 - **Printing** (ADR 0242) - no preview; pages are printed as pictures of at
   most 300 dots per inch; the size `PrintManager.print` was given is only

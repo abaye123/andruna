@@ -692,7 +692,7 @@ fn the_user_chooses_among_every_kind_of_account() {
     };
     f.accounts.google.call(&microg, &add.encode());
     let noa = Account::new("noa", TYPE);
-    assert_eq!(choose(None, None), [google.clone()]);
+    assert_eq!(choose(None, None), std::slice::from_ref(&google));
     assert_eq!(
         f.user.asked.lock().unwrap().pop().unwrap(),
         format!("{STRANGER}: user@example.org,noa | ,App {AUTH}")

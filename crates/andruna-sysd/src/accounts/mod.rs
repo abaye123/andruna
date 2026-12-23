@@ -60,6 +60,7 @@ const LEGACY_VISIBLE: &str = "android:accounts:key_legacy_visible";
 const LEGACY_NOT_VISIBLE: &str = "android:accounts:key_legacy_not_visible";
 
 type Choose = Box<dyn Fn(&str, &[String], &[String]) -> Option<usize> + Send + Sync>;
+type Grant = Box<dyn Fn(&str, &str, &str) -> bool + Send + Sync>;
 
 /// What the service needs from the rest of sysd.
 pub struct Hooks {
@@ -71,7 +72,7 @@ pub struct Hooks {
     pub choose: Choose,
     /// Asks the user whether a package gets tokens of the account with this
     /// name of the app with this label.
-    pub grant: Box<dyn Fn(&str, &str, &str) -> bool + Send + Sync>,
+    pub grant: Grant,
 }
 
 /// An account as the management app lists it.

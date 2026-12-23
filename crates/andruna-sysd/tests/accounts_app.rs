@@ -75,7 +75,10 @@ fn run(sup: &Arc<Supervisor>, log: &Path, package: &str, last: &str, answers: &[
                 panic!("not the question about an account: {:?}", c.body);
             };
             assert_eq!(c.package, package);
-            assert_eq!((d.account.as_str(), d.app.as_str()), ("noa", "Accounts owner"));
+            assert_eq!(
+                (d.account.as_str(), d.app.as_str()),
+                ("noa", "Accounts owner")
+            );
             let answer = answers.next().expect("one question too many");
             sup.dialogs().shown(me, c.id).unwrap();
             sup.dialogs().finish(me, c.id, *answer).unwrap();
