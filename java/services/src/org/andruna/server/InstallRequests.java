@@ -248,7 +248,7 @@ final class InstallRequests {
                 mIntents.put(session, r.caller);
             }
             try {
-                mInstaller.ready();
+                mInstaller.tryReady();
                 o = file ? copyFile(r.caller, uri, session) : copy(r.caller, uri, session);
                 if (o == null) {
                     o = commit(r.caller, session, true, List.of(

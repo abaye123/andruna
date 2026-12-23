@@ -93,7 +93,7 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
         mRequests = requests;
         requests.setInstaller(this);
         // Files nobody claims go also when no app asks for its sessions.
-        Thread t = new Thread(this::ready, "andruna-install-sessions");
+        Thread t = new Thread(this::tryReady, "andruna-install-sessions");
         t.setDaemon(true);
         t.start();
     }
@@ -101,18 +101,32 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
     private void load() {
         synchronized (mLoadLock) {
             if (!mLoaded) {
-                mLoaded = true;
-                for (String lost : mSessions.load()) {
-                    Slog.w(TAG, lost);
+                try {
+                    for (String lost : mSessions.load()) {
+                        Slog.w(TAG, lost);
+                    }
+                } catch (IOException e) {
+                    throw new IllegalStateException("The install sessions cannot be read now", e);
                 }
+                mLoaded = true;
             }
+        }
+    }
+
+    /** {@link #ready} for what needs no session: a failure is told only. */
+    void tryReady() {
+        try {
+            ready();
+        } catch (IllegalStateException e) {
+            Slog.w(TAG, e.getMessage() + ": " + e.getCause());
         }
     }
 
     /**
      * Before the first use of a session: the kept ones are read, and sysd
      * said which still have their files. When it cannot be asked, that is
-     * tried again at the next use.
+     * tried again at the next use. Fails while the kept ones cannot be
+     * read: sysd is not told that there are none.
      */
     void ready() {
         load();
@@ -130,6 +144,8 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
                 for (InstallSessions.Entry e : mSessions.retain(kept, requests.sync(kept))) {
                     Slog.w(TAG, "session " + e.id + " of " + e.packageName
                             + " is dropped: its files or its app are gone");
+                    // Its own can be there when another of its install's are gone.
+                    InstallRequests.abandonQuietly(caller(e), e.id);
                 }
                 mSynced = true;
             } catch (IOException | RuntimeException e) {
@@ -528,8 +544,15 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
     }
 
     private void abandon(InstallSessions.Entry s) {
-        mSessions.checkAbandon(s);
-        abandoned(mSessions.end(s));
+        List<InstallSessions.Entry> all = mSessions.abandon(s);
+        abandoned(all);
+        // Its commit has a result too, as on Android. While the user is
+        // asked, finished() sends the one of that answer.
+        if (!all.isEmpty() && s.receiver != null) {
+            InstallRequests.sendStatus((IntentSender) s.receiver, s.uid, s.id,
+                    new InstallRequests.Outcome(PackageManager.INSTALL_FAILED_ABORTED, null,
+                            "Session was abandoned"), false);
+        }
     }
 
     /** Their apps, or Android, gave these up: their files go. */
@@ -587,7 +610,13 @@ public final class PackageInstallerService extends UnsupportedIPackageInstaller 
 
     /** A package was removed: its sessions go too. */
     Map<String, Integer> forgetPackage(String packageName) {
-        load();
+        try {
+            load();
+        } catch (IllegalStateException e) {
+            // sysd says later that the app of these is gone.
+            Slog.w(TAG, e.getMessage() + ": " + e.getCause());
+            return Map.of("install-sessions", 0);
+        }
         List<InstallSessions.Entry> gone = mSessions.forget(packageName);
         abandoned(gone);
         return Map.of("install-sessions", gone.size());

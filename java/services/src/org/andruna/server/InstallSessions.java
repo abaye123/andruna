@@ -43,8 +43,8 @@ final class InstallSessions {
     /** The file format's version. */
     static final int VERSION = 1;
     private static final int MAGIC = 0x494e5354; // "INST"
-    /** The largest record that is written, and believed. */
-    private static final int MAX_RECORD = 4 << 20;
+    /** Most splits a session removes: as many as it can have files (sysd). */
+    static final int MAX_REMOVED = 64;
 
     /** What the app asked for (PackageInstaller.SessionParams), as far as it is used. */
     static final class Params {
@@ -189,6 +189,9 @@ final class InstallSessions {
                 || !split.matches("[A-Za-z0-9._-]+")) {
             throw new IllegalArgumentException("Invalid marker: " + split + ".removed");
         }
+        if (!e.removed.contains(split) && e.removed.size() >= MAX_REMOVED) {
+            throw new IllegalStateException("Too many splits to remove");
+        }
         if (e.removed.add(split)) {
             changed(e);
         }
@@ -307,9 +310,13 @@ final class InstallSessions {
         return e;
     }
 
-    /** {@code e} may be abandoned by its app: not a child on its own. */
-    synchronized void checkAbandon(Entry e) {
+    /**
+     * The app gives {@code e} up: it ends as {@link #end} says, or, while
+     * the user is asked or the install runs, not now but with that answer.
+     */
+    synchronized List<Entry> abandon(Entry e) {
         checkNotChild(e, "abandon");
+        return e.asking ? List.of() : end(e);
     }
 
     /**
@@ -527,11 +534,13 @@ final class InstallSessions {
 
     /**
      * Takes the sessions kept by the last system server; returns what was
-     * left out and why, a line each, for the log.
+     * left out and why, a line each, for the log. Fails when there is a
+     * file that cannot be read now: then nothing is known, and no session
+     * may be made, which would write over it.
      */
-    synchronized List<String> load() {
+    synchronized List<String> load() throws IOException {
         List<String> told = new ArrayList<>();
-        byte[] kept = mFile.read();
+        byte[] kept = mFile.readOrFail();
         if (kept == null) {
             return told;
         }
@@ -548,7 +557,7 @@ final class InstallSessions {
             for (int i = 0; i < n; i++) {
                 int length = in.readInt();
                 int sum = in.readInt();
-                if (length < 0 || length > MAX_RECORD || length > in.available()) {
+                if (length < 0 || length > in.available()) {
                     throw new IOException("cut at session " + (i + 1) + " of " + n);
                 }
                 byte[] record = in.readNBytes(length);

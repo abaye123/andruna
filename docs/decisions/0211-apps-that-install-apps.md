@@ -134,7 +134,15 @@ apps, is one question to the user.
   limit. An app writes through its own descriptor without a check until
   the next `openWrite` or the commit.
 - `openWrite` from an offset gives a descriptor that only appends there.
-  Writing in the middle of a file is refused with an IOException.
+  Bytes of a known length in the middle of a file are refused with an
+  IOException. With an unknown length what follows the offset is cut off,
+  for an app that goes on with a file it wrote only in part; Android keeps
+  it until it is written over.
+- `abandon` of a committed session sends its receiver
+  `STATUS_FAILURE_ABORTED`, as on Android. While the user is asked it
+  waits for the answer, whose result is the one sent.
+- When the kept sessions cannot be read at the moment, sessions fail
+  (IllegalStateException) until they can; nothing is deleted meanwhile.
 
 Invariants, each with a test:
 1. An app acts only on its own sessions.

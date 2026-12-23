@@ -93,7 +93,23 @@ public final class InstallSessionsTest {
         eq(s.confirming(5, 10002) == null, true, "another app's confirmation");
         check(s.confirming(5, 10001) == e, "the confirmation");
         eq(s.confirming(5, 10001) == null, true, "the confirmation started twice");
+        eq(ids(s.abandon(e)), List.of(), "not abandoned while the user is asked");
+        check(s.get(5) == e, "it is there until the answer");
         eq(ids(s.end(e)), List.of(5), "the end");
+        InstallSessions.Entry given = s.create(6, "org.a", 10001, params(false));
+        s.commit(given, first);
+        eq(ids(s.abandon(given)), List.of(6), "abandoned before the question");
+        eq(ids(s.abandon(given)), List.of(), "abandoned again");
+        eq(s.confirming(6, 10001) == null, true, "nothing to confirm then");
+        InstallSessions.Entry many = s.create(7, "org.a", 10001, params(false));
+        many.params.appPackageName = "org.x";
+        for (int i = 0; i < InstallSessions.MAX_REMOVED; i++) {
+            s.removeSplit(many, "s" + i);
+        }
+        s.removeSplit(many, "s0");
+        refused(IllegalStateException.class, () -> s.removeSplit(many, "more"),
+                "one more split to remove");
+        s.end(many);
         eq(ids(s.end(e)), List.of(), "the end again");
         refused(SecurityException.class, () -> s.commit(e, first), "a commit after the end");
         // The most one app has; another one is not in its way.
@@ -131,7 +147,7 @@ public final class InstallSessionsTest {
         s.addChild(p, 2);
         refused(IllegalStateException.class, () -> s.commit(a, "r"), "the commit of a child");
         refused(IllegalStateException.class, () -> s.seal(a), "the seal of a child");
-        refused(IllegalStateException.class, () -> s.checkAbandon(a), "the abandon of a child");
+        refused(IllegalStateException.class, () -> s.abandon(a), "the abandon of a child");
         eq(s.commit(p, "r"), true, "the commit");
         refused(SecurityException.class, () -> s.checkOpen(a, "openWrite"),
                 "a write to a child after it");
@@ -280,6 +296,25 @@ public final class InstallSessionsTest {
         byte[] length = good.clone();
         length[at.get(2)] = 0x7f;
         eq(after(f, length), List.of(1, 2), "a wrong length");
+        // A large record is not a wrong one.
+        InstallSessions large = open(new File(f.getParentFile(), "large.bin"));
+        InstallSessions.Params icon = params(false);
+        icon.appIcon = new byte[5 << 20];
+        large.create(1, "org.a", 10001, icon);
+        large.create(2, "org.b", 10002, params(false));
+        large.sync();
+        InstallSessions again = open(new File(f.getParentFile(), "large.bin"));
+        eq(again.load(), List.of(), "nothing of a large one is lost");
+        eq(ids(again.all()), List.of(1, 2), "nor of the ones after it");
+        // A file that is there and cannot be read is not an empty one.
+        File locked = new File(f.getParentFile(), "locked.bin");
+        locked.mkdirs();
+        try {
+            open(locked).load();
+            check(false, "an unreadable file was taken for none");
+        } catch (java.io.IOException e) {
+            check(e.getMessage().contains("cannot read"), "why: " + e);
+        }
         eq(after(f, new byte[0]), List.of(), "an empty file");
         eq(after(f, new byte[4096]), List.of(), "zeros");
         // Any one byte: no exception, and never a session nobody made.

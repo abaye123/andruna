@@ -196,10 +196,20 @@ fn result(status: i32, package: &str, message: impl Into<String>) -> Reply {
     }
 }
 
+/// The file `rel` in the folder `dir` of the app's directory `data`.
+fn below(data: &Path, dir: &str, rel: &str) -> Result<(File, u64), DocError> {
+    // `..` must not lead out of `dir` either.
+    if rel.split(['/', '\\']).any(|c| c == "..") {
+        return Err(DocError::Denied);
+    }
+    Place::new(data.into(), &format!("{dir}{rel}")).open("r")
+}
+
 /// An app's own file at the guest path `path`, for reading: below `data`,
 /// the app's data directory as Windows has it, or where `shared` says that
 /// a path in its shared storage is. Any other path is refused, and so is a
-/// link that leads out.
+/// link that leads out, also one in the place of a folder above the storage
+/// or the private files: the app can change everything in `data`.
 pub fn open_own(
     data: &Path,
     package: &str,
@@ -215,9 +225,7 @@ pub fn open_own(
     if let Some(rel) = SHARED.iter().find_map(|p| path.strip_prefix(p)) {
         return match shared(rel).and_then(|p| p.open("r")) {
             // Where apps wrote by the fixed path.
-            Err(DocError::NotFound) => {
-                Place::new(data.join("storage").join("emulated").join("0"), rel).open("r")
-            }
+            Err(DocError::NotFound) => below(data, "storage/emulated/0/", rel),
             r => r,
         };
     }
@@ -231,8 +239,7 @@ pub fn open_own(
             .and_then(|r| r.strip_prefix(package))
             .and_then(|r| r.strip_prefix('/'));
         if let Some(rel) = rel {
-            let root = data.join("data").join(dir).join("0").join(package);
-            return Place::new(root, rel).open("r");
+            return below(data, &format!("data/{dir}/0/{package}/"), rel);
         }
     }
     Err(DocError::Denied)
@@ -700,7 +707,16 @@ impl AppInstalls {
                     .map_err(|e| result(status::INTERNAL_ERROR, &about, e))?;
             }
         }
-        let running = |p: &str| self.host.running(p);
+        // Asked once no start of the app can come: one that came since the
+        // stop above, while another app was prepared, is stopped again.
+        let running = |p: &str| {
+            if self.host.running(p)
+                && let Err(e) = self.host.stop(p)
+            {
+                warn!("app_install_not_stopped", package = p, error = e);
+            }
+            self.host.running(p)
+        };
         let done = crate::pkg::install_parts(&self.store, &wanted, &running, &caller.package);
         drop(held);
         match done {

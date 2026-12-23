@@ -71,6 +71,8 @@ fn spec(package: &str, version: u32) -> ApkSpec {
 struct Seen {
     denied: Mutex<Vec<String>>,
     running: Mutex<Vec<String>>,
+    /// An app someone starts again after its first stop.
+    comes_back: Mutex<Option<String>>,
     log: Mutex<Vec<String>>,
 }
 
@@ -95,7 +97,15 @@ impl Host for TestHost {
             .lock()
             .unwrap()
             .push(format!("stop {package}"));
-        self.seen.running.lock().unwrap().retain(|p| p != package);
+        let mut running = self.seen.running.lock().unwrap();
+        running.retain(|p| p != package);
+        let back = self
+            .seen
+            .comes_back
+            .lock()
+            .unwrap()
+            .take_if(|p| p == package);
+        running.extend(back);
         Ok(())
     }
     fn running(&self, package: &str) -> bool {
@@ -419,6 +429,17 @@ fn several_apps_are_asked_about_and_installed_together() {
     assert_eq!((env.version(APP), env.version(EXTRA)), (Some(2), Some(1)));
     assert!(env.staged().is_empty());
 
+    // One that starts again before its files are replaced is stopped again.
+    env.write(STORE, 11, "base.apk", &apk(&spec(APP, 3), 0));
+    env.write(STORE, 12, "base.apk", &apk(&spec(EXTRA, 2), 1));
+    env.seen.running.lock().unwrap().push(EXTRA.into());
+    *env.seen.comes_back.lock().unwrap() = Some(EXTRA.into());
+    let asked = env.answer(choice::INSTALL);
+    let o = env.commit(STORE, 10, &parts);
+    asked.join().unwrap();
+    assert_eq!(o.status, 1, "{o:?}");
+    assert_eq!((env.version(APP), env.version(EXTRA)), (Some(3), Some(2)));
+
     // No children, too many, the same one twice.
     assert_ne!(env.commit(STORE, 10, &[]).status, 1);
     let many: Vec<InstallPart> = (0..9).map(part).collect();
@@ -647,6 +668,31 @@ fn a_file_address_is_read_from_the_apps_own_files_only() {
         ("/sdcard/none.apk".into(), BrokerError::NotFound),
     ] {
         assert_eq!(code(env.installs.copy(&c, 1, &path)), want, "{path}");
+    }
+    // A link in the place of a folder above the storage or the data.
+    let link = |at: &Path, to: &Path| {
+        std::fs::remove_dir_all(at).unwrap();
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(at)
+            .arg(to)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let elsewhere = env.root.join("elsewhere");
+    put(elsewhere.join("0").join("d.apk"), b"other's");
+    put(elsewhere.join("0").join(me).join("d.apk"), b"other's");
+    let emulated = data.join("storage").join("emulated");
+    let user = data.join("data").join("user");
+    if link(&emulated, &elsewhere) && link(&user, &elsewhere) {
+        for path in ["/sdcard/d.apk".into(), format!("/data/user/0/{me}/d.apk")] {
+            let got = code(env.installs.copy(&c, 1, &path));
+            assert_eq!(got, BrokerError::Denied, "{path}");
+        }
+        std::fs::remove_dir(&emulated).unwrap();
+        std::fs::remove_dir(&user).unwrap();
+    } else {
+        eprintln!("skipped: no junction");
     }
     // A directory link the app made leads out of its storage.
     let link = data.join("sdcard").join("link");
