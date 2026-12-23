@@ -15,6 +15,7 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.media.MediaPlayer;
+import android.media.MediaRecorder;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
@@ -68,6 +69,7 @@ import java.util.concurrent.TimeUnit;
  *   <li>that stream in a file of MediaMuxer, read by the extractor;</li>
  *   <li>an encoder's input surface, drawn with OpenGL ES at given times,
  *       and a persistent one, drawn with a Canvas;</li>
+ *   <li>MediaRecorder's surface (a video without sound), with a pause;</li>
  *   <li>the clip on a MediaPlayer (no Surface): duration, video size, the
  *       time to completion, seekTo after the end and playing from there,
  *       then looping (no completion while it loops, one after looping is
@@ -121,6 +123,7 @@ public class MainActivity extends Activity {
         encodeVideo();
         encodeSurface(false);
         encodeSurface(true);
+        record();
         player(false);
         player(true);
     }
@@ -536,7 +539,7 @@ public class MainActivity extends Activity {
     }
 
     /** Top left gray(i), top right red, below blue. */
-    String drawGl(Surface s) {
+    String drawGl(Surface s, long start) {
         EGLDisplay d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
         int[] v = new int[2];
         EGL14.eglInitialize(d, v, 0, v, 1);
@@ -558,7 +561,7 @@ public class MainActivity extends Activity {
             clear(80, 60, 80, 60, 1, 0, 0);
             float g = gray(i) / 255f;
             clear(0, 60, 80, 60, g, g, g);
-            ok &= EGLExt.eglPresentationTimeANDROID(d, w, surfaceTime(i) * 1000);
+            ok &= EGLExt.eglPresentationTimeANDROID(d, w, (start + i * 40_000L) * 1000);
             ok &= EGL14.eglSwapBuffers(d, w);
         }
         EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
@@ -595,6 +598,68 @@ public class MainActivity extends Activity {
         return worst;
     }
 
+    static MediaRecorder recorder(File file) throws Exception {
+        MediaRecorder r = new MediaRecorder();
+        r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        r.setVideoSize(160, 120);
+        r.setVideoFrameRate(25);
+        r.setVideoEncodingBitRate(1000000);
+        r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+        r.setOrientationHint(90);
+        r.setOutputFile(file.getPath());
+        return r;
+    }
+
+    void record() throws Exception {
+        File file = new File(getFilesDir(), "recorded.mp4");
+        MediaRecorder r = recorder(file);
+        String refused = thrown(r::getSurface);
+        r.setCaptureRate(5);
+        MediaRecorder lapse = r;
+        refused += " " + thrown(() -> { lapse.prepare(); return null; });
+        r.release();
+        // Nothing drawn: no file, as stop says.
+        r = recorder(file);
+        r.prepare();
+        r.start();
+        MediaRecorder empty = r;
+        refused += " " + thrown(() -> { empty.stop(); return null; });
+        r.release();
+
+        r = recorder(file);
+        r.prepare();
+        Surface s = r.getSurface();
+        r.start();
+        String drawn = drawGl(s, System.nanoTime() / 1000);
+        Thread.sleep(700);
+        r.pause();
+        drawn += " " + drawGl(s, System.nanoTime() / 1000);
+        Thread.sleep(1000);
+        r.resume();
+        drawn += " " + drawGl(s, System.nanoTime() / 1000);
+        r.stop();
+        r.release();
+        s.release();
+
+        MediaExtractor ex = new MediaExtractor();
+        ex.setDataSource(file.getPath());
+        MediaFormat f = ex.getTrackFormat(0);
+        ex.selectTrack(0);
+        List<Long> times = new ArrayList<>();
+        while (ex.getSampleTime() >= 0) {
+            times.add(ex.getSampleTime());
+            ex.advance();
+        }
+        long gap = 0;
+        for (int i = 1; i < times.size(); i++) gap = Math.max(gap, times.get(i) - times.get(i - 1));
+        report("recorded " + times.size() + " tracks " + ex.getTrackCount() + " drawn " + drawn
+                + " rotation " + f.getInteger("rotation-degrees") + " size "
+                + f.getInteger(MediaFormat.KEY_WIDTH) + "x" + f.getInteger(MediaFormat.KEY_HEIGHT)
+                + " pause " + (gap < 900_000 ? "out" : "in " + gap) + " refuses " + refused);
+        ex.release();
+    }
+
     void encodeSurface(boolean persistent) throws Exception {
         String tag = persistent ? "persistent surface " : "input surface ";
         MediaFormat f = encoderFormat(160);
@@ -616,7 +681,7 @@ public class MainActivity extends Activity {
             s = enc.createInputSurface();
         }
         enc.start();
-        String drawn = persistent ? drawCanvas(s) : drawGl(s);
+        String drawn = persistent ? drawCanvas(s) : drawGl(s, surfaceTime(0));
         enc.signalEndOfInputStream();
         MediaCodec dec = null;
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();

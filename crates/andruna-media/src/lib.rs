@@ -76,6 +76,7 @@ pub mod host_codec;
 pub mod host_mux;
 pub mod host_recorder;
 pub mod mformat;
+pub mod movie;
 pub mod mtype;
 pub mod mux;
 pub mod oggdec;

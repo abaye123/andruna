@@ -1174,6 +1174,11 @@ void registerEach(JNIEnv* env, jclass cls, const JNINativeMethod* m, size_t n) {
 
 }  // namespace
 
+std::shared_ptr<InputSurface> persistentInputSurface(JNIEnv* env, jobject surface) {
+    std::shared_ptr<InputSurface>* s = persistentOf(env, surface);
+    return s != nullptr ? *s : nullptr;
+}
+
 int registerMediaCodec(JNIEnv* env) {
     jclass cls = env->FindClass("android/media/MediaCodec");
     jclass info = env->FindClass("android/media/MediaCodec$BufferInfo");

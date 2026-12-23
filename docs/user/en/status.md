@@ -88,9 +88,9 @@ DirGo also in ADR 0140. -->
 | Graphics | Apps that draw through `SurfaceView`, `GLSurfaceView` or `TextureView`, or with OpenGL ES from native code, show their content in the window. |
 | Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. On a precision touchpad, pinching zooms and two fingers scroll. For games that take only touch, the arrow keys can steer the game's on-screen stick (off by default, on the app's page). |
 | Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC, FLAC, Ogg Vorbis and Opus). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; media apps pause or lower their sound for each other as on a phone. |
-| Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC when its Windows extension is installed) and with Andruna's own for VP8, VP9 and AV1, on every PC, from files and from the internet; video plays in the app's window. |
+| Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC when its Windows extension is installed) and with Andruna's own for VP8, VP9 and AV1, on every PC, from files and from the internet; video plays in the app's window. Apps can also make video and sound files (H.264 and AAC in MP4), for example to shorten a video before sending it. |
 | PDF documents | Apps that show PDF documents in their own viewer (with Android's `PdfRenderer`: invoices, tickets, manuals, statements) show the pages inside the app, rendered on your PC as on a phone. |
-| Camera | Apps see your PC's cameras (front and back) after you allow the camera, through Android's older camera interface and the newer one (Camera2, CameraX): preview, analysing frames and taking pictures. Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
+| Camera | Apps see your PC's cameras (front and back) after you allow the camera, through Android's older camera interface and the newer one (Camera2, CameraX): preview, analysing frames, taking pictures and recording video. Andruna asks with the same dialog as for the microphone. Pictures an app saves to the shared Pictures or DCIM folders are kept in that app's shared storage. Windows' camera privacy setting for desktop apps applies. |
 | Camera: an image from your PC | When you turn on **Allow choosing an image from the PC instead of taking a photo** (Settings, Camera; off by default), apps that take photos, for example of a cheque or a document, can get an image file you choose instead. Andruna asks when an app starts a camera ("Use the camera", "Choose an image"), and offers one more camera, "Andruna image", also on a PC without a camera. The app gets only the picture, never the file. Some apps check that a live camera is used and will still refuse. |
 | Shared storage | Each app has shared storage of its own, inside its data. An app that asks for access to all files gets it only after you allow it in Andruna's dialog. |
 | Microphone | Apps can record from your PC's microphone after you allow it: Andruna asks with an Android-style dialog ("While using the app", "Only this time", "Don't allow") the first time an app asks. |
@@ -139,7 +139,7 @@ Wi-Fi: ADR 0124 (SSID and BSSID redacted, no scans). Power: ADR 0123.
 Keys: ADR 0091. Clipboard and file picker: ADR 0073, 0074, 0090. Clear
 data: merges 7a60ac4, 4bfa0b8. Isolation: ADR 0100, 0101, 0134.
 Problem reports: ui/README.md "Diagnostics", merge ca1182a. Idle stop:
-ADR 0132. Video and media: ADR 0150. PDF documents: ADR 0168
+ADR 0132. Video and media: ADR 0150, 0257, 0258, 0259. PDF documents: ADR 0168
 (crates/andruna-sysd/tests/pdf_app.rs). Camera: ADR 0151; media store:
 ADR 0128 amendment; Camera2: ADR 0156
 (crates/andruna-sysd/tests/camera2_app.rs). An image in place of a
@@ -158,7 +158,7 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 | Area | State in this version | Planned |
 | --- | --- | --- |
 | **Google services: gaps** | Through microG, on by default: push messages and fused location, and with a Google account Google sign-in and licence checks. Without an account microG still registers the PC with Google ([Privacy](privacy.md)). Google's own Play services and Play Store are not offered; Play Integrity, SafetyNet, Play Billing and Widevine do not work, so most banking and payment apps that rely on them refuse. | Later |
-| Camera: gaps | Video recording, choosing a point to focus on, flash and zoom are not there yet. A camera without a focus motor, like most built-in ones, has a fixed focus. | Phase 6 |
+| Camera: gaps | Choosing a point to focus on, flash, zoom and time-lapse video are not there yet. A camera without a focus motor, like most built-in ones, has a fixed focus. | Phase 6 |
 | Links: gaps | Links from Windows open an Android app only through the app's own link scheme (for example the return from a sign-in in the browser), after the browser asks. Web addresses (https) open in the browser, not in the app. | Later |
 | Downloads: gaps | A download that breaks off starts again from the beginning or fails; it is not resumed. There is no Downloads app. | Later |
 | Sharing: gaps | Windows programs cannot share to Android apps yet. | Later |

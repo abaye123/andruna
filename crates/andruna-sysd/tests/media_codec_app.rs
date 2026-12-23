@@ -277,6 +277,14 @@ fn an_app_decodes_and_plays_audio_and_video() {
         "persistent surface drawn ok encoded 15 times ok decoded 15 color error ok"
     );
 
+    // MediaRecorder's surface: what is drawn while it is paused, and the
+    // paused time, are not in the file.
+    assert_eq!(
+        find("recorded "),
+        "recorded 30 tracks 1 drawn ok ok ok rotation 90 size 160x120 pause out \
+         refuses IllegalStateException IOException RuntimeException"
+    );
+
     // MediaPlayer: the size and duration, then the clip at its own pace.
     let p = find("player duration ");
     assert!(p.ends_with(" size 160x120"), "{p}");

@@ -13,6 +13,8 @@ use std::time::Duration;
 use andruna_linker::host::guard;
 
 use crate::errno;
+use crate::mformat::Format;
+use crate::movie::VideoConfig;
 use crate::recorder::{Recorder, RecorderConfig};
 
 /// `struct andruna_recorder_config`.
@@ -27,6 +29,12 @@ pub struct RecorderConfigC {
     pub bit_rate: u32,
     pub max_duration_ms: i64,
     pub max_file_bytes: i64,
+    pub video: u32,
+    pub silent: u32,
+    pub rotation: i32,
+    pub has_location: u32,
+    pub latitude: i32,
+    pub longitude: i32,
 }
 
 /// `struct andruna_recorder_info`: what the file gets.
@@ -40,7 +48,9 @@ pub struct RecorderInfoC {
 }
 
 const _: () = {
-    assert!(size_of::<RecorderConfigC>() == 40);
+    assert!(size_of::<RecorderConfigC>() == 64);
+    assert!(std::mem::offset_of!(RecorderConfigC, video) == 40);
+    assert!(std::mem::offset_of!(RecorderConfigC, longitude) == 60);
     assert!(std::mem::offset_of!(RecorderConfigC, bit_rate) == 20);
     assert!(std::mem::offset_of!(RecorderConfigC, max_duration_ms) == 24);
     assert!(std::mem::offset_of!(RecorderConfigC, max_file_bytes) == 32);
@@ -69,6 +79,11 @@ pub fn prepare(c: &RecorderConfigC) -> Result<(u64, RecorderInfoC), i32> {
         bit_rate: c.bit_rate,
         max_duration_ms: c.max_duration_ms,
         max_file_bytes: c.max_file_bytes,
+        video: (c.video != 0).then_some(VideoConfig {
+            rotation: c.rotation,
+            location: (c.has_location != 0).then_some((c.latitude, c.longitude)),
+        }),
+        silent: c.silent != 0,
     })?;
     let p = r.params();
     let info = RecorderInfoC {
@@ -199,6 +214,54 @@ gfn! {
 }
 
 gfn! {
+    /// `int32_t andruna_recorder_video_format(uint64_t, const uint8_t*
+    /// format, uint32_t bytes)`: the video encoder's output format, before
+    /// its first picture.
+    ///
+    /// # Safety
+    ///
+    /// `format` holds `bytes` bytes.
+    pub unsafe fn recorder_video_format(h: u64, format: *const u8, bytes: u32) -> i32 {
+        guard(errno::EIO, || {
+            let Some(r) = get(h) else {
+                return errno::EINVAL;
+            };
+            if format.is_null() {
+                return errno::EINVAL;
+            }
+            // SAFETY: this function's contract.
+            let b = unsafe { std::slice::from_raw_parts(format, bytes as usize) };
+            let Some(f) = Format::decode(b) else {
+                return errno::EINVAL;
+            };
+            r.video_format(f).err().unwrap_or(0)
+        })
+    }
+}
+
+gfn! {
+    /// `int32_t andruna_recorder_video(uint64_t, const void* data, uint32_t
+    /// bytes, int64_t time_us, uint32_t flags)`: an encoded picture.
+    ///
+    /// # Safety
+    ///
+    /// `data` holds `bytes` bytes.
+    pub unsafe fn recorder_video(h: u64, data: *const u8, bytes: u32, time_us: i64, flags: u32) -> i32 {
+        guard(errno::EIO, || {
+            let Some(r) = get(h) else {
+                return errno::EINVAL;
+            };
+            if data.is_null() || bytes == 0 {
+                return 0;
+            }
+            // SAFETY: this function's contract.
+            let b = unsafe { std::slice::from_raw_parts(data, bytes as usize) };
+            r.video(b, time_us, flags as i32).err().unwrap_or(0)
+        })
+    }
+}
+
+gfn! {
     /// `int32_t andruna_recorder_max_amplitude(uint64_t)`: the largest
     /// sample magnitude since the last call.
     ///
@@ -266,6 +329,11 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
             "andruna_recorder_max_amplitude",
             recorder_max_amplitude as usize as u64,
         ),
+        (
+            "andruna_recorder_video_format",
+            recorder_video_format as usize as u64,
+        ),
+        ("andruna_recorder_video", recorder_video as usize as u64),
         ("andruna_recorder_event", recorder_event as usize as u64),
         ("andruna_recorder_close", recorder_close as usize as u64),
     ]

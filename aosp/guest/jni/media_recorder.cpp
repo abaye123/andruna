@@ -1,4 +1,4 @@
-// Andruna: android.media.MediaRecorder's natives for audio (ADR 0176), on
+// Andruna: android.media.MediaRecorder's natives (ADR 0176, ADR 0259), on
 // the host's recorder (aosp/guest/media/andruna_recorder.h): the default
 // microphone, captured by sysd after the package's RECORD_AUDIO check,
 // encoded by Windows Media Foundation.
@@ -30,9 +30,20 @@
 //                       _MAX_FILESIZE_REACHED; MEDIA_RECORDER_ERROR_UNKNOWN
 //                       when the microphone goes away while recording or
 //                       the file cannot be written
-// A video source fails in prepare with IOException (no video recording
-// yet, quality debt).
+// Video (MPEG_4 or THREE_GPP, with or without sound):
+//   setVideoSource      SURFACE: pictures drawn into getSurface(), or into
+//                       a persistent surface given with setInputSurface;
+//                       CAMERA: those of the android.hardware.Camera given
+//                       with setCamera, its preview scaled and cropped
+//   setVideoEncoder     H264 (or DEFAULT), HEVC when the PC has an encoder
+//   setVideoSize, setVideoFrameRate, video-param-encoding-bitrate,
+//   -i-frames-interval, -rotation-angle-degrees, param-geotag-*
+//   setPreviewDisplay   with CAMERA: the preview start() shows when the
+//                       camera has none
+// Anything else, and time lapse (setCaptureRate), fails in prepare with
+// IOException.
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -41,6 +52,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <android/log.h>
@@ -50,7 +62,9 @@
 #include <string>
 #include <vector>
 
+#include "andruna_camera_record.h"
 #include "andruna_recorder.h"
+#include "input_surface.h"
 #include "media_common.h"
 
 namespace andruna_media {
@@ -60,6 +74,26 @@ constexpr const char* kTag = "MediaRecorder-JNI";
 constexpr jint MEDIA_RECORDER_EVENT_ERROR = 1;
 constexpr jint MEDIA_RECORDER_EVENT_INFO = 2;
 constexpr jint MEDIA_RECORDER_ERROR_UNKNOWN = 1;
+
+constexpr jint VIDEO_SOURCE_DEFAULT = 0;
+constexpr jint VIDEO_SOURCE_CAMERA = 1;
+constexpr jint VIDEO_SOURCE_SURFACE = 2;
+constexpr int32_t COLOR_FormatSurface = 0x7F000789;
+// How long stop waits for the last pictures of the encoder.
+constexpr int kDrainMs = 10000;
+
+// What setVideo* and the video parameters ask for; the defaults are
+// StagefrightRecorder's.
+struct Video {
+    jint source = VIDEO_SOURCE_DEFAULT;
+    jint encoder = 0;
+    int32_t width = 176, height = 144;
+    int32_t frameRate = 0;
+    int32_t bitRate = 192000;
+    int32_t keyInterval = 1;
+    bool latitude = false, longitude = false;
+    bool timeLapse = false;
+};
 
 enum class State { Initial, SourceSet, FormatSet, Prepared, Recording, Paused };
 
@@ -79,6 +113,21 @@ struct Recorder {
     pthread_t events{};
     bool eventsRunning = false;
     std::atomic<bool> stopEvents{false};
+
+    Video wants;
+    std::shared_ptr<InputSurface> persistent;  // setInputSurface's
+    jobject camera = nullptr;                  // global: setCamera's
+    jobject preview = nullptr;                 // global: setPreviewDisplay's
+    // From prepare on.
+    uint64_t encoder = 0;
+    std::shared_ptr<InputSurface> input;
+    pthread_t drain{};
+    bool drainRunning = false;
+    std::atomic<int64_t> drainUntilMs{0};  // 0: as long as it takes
+    std::atomic<int32_t> videoError{0};
+    bool cameraRuns = false;
+    int64_t startUs = 0;  // when the recording began, later by its pauses
+    int64_t pausedUs = 0;
 };
 
 jfieldID gContext;  // MediaRecorder.mNativeContext
@@ -102,6 +151,27 @@ void illegalState(JNIEnv* env, const char* what) {
 void resetConfig(Recorder* r) {
     r->cfg = andruna_recorder_config{};
     r->cfg.size = sizeof(r->cfg);
+}
+
+int64_t nowUs() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return int64_t(t.tv_sec) * 1000000 + t.tv_nsec / 1000;
+}
+
+// The legacy camera's recording (jni/camera_legacy.cpp).
+andruna_camera_record_fn cameraRecord() {
+    static const auto fn = [] {
+        void* lib = dlopen("libandroid_runtime.so", RTLD_NOW | RTLD_NOLOAD);
+        return reinterpret_cast<andruna_camera_record_fn>(
+                lib != nullptr ? dlsym(lib, "andruna_camera_record") : nullptr);
+    }();
+    return fn;
+}
+
+void dropRef(JNIEnv* env, jobject* o) {
+    if (*o != nullptr) env->DeleteGlobalRef(*o);
+    *o = nullptr;
 }
 
 // Writes all of `data` at `offset`; 0 or an errno value.
@@ -144,9 +214,9 @@ void* eventMain(void* p) {
     while (!r->stopEvents.load()) {
         int32_t e = andruna_recorder_event(r->handle, 200ll * 1000000);
         writeOut(r);
-        if (e == 0 && r->writeError != 0 && !failed) {
+        if (e == 0 && !failed && (r->writeError != 0 || r->videoError.load() != 0)) {
             failed = true;
-            e = -r->writeError;
+            e = r->writeError != 0 ? -r->writeError : r->videoError.load();
         }
         if (e == 0) continue;
         if (!env || !r->weakRef) continue;
@@ -171,21 +241,119 @@ void stopEventThread(Recorder* r) {
     r->stopEvents = false;
 }
 
+// The encoder's output, until its end.
+void* drainMain(void* p) {
+    auto* r = static_cast<Recorder*>(p);
+    std::vector<uint8_t> buf(256 * 1024);
+    for (;;) {
+        const int64_t until = r->drainUntilMs.load();
+        if (until != 0 && nowUs() / 1000 > until) {
+            r->videoError = -ETIMEDOUT;
+            break;
+        }
+        andruna_codec_buffer b{};
+        b.size = sizeof b;
+        int32_t n = andruna_codec_dequeue(r->encoder, buf.data(), uint32_t(buf.size()), 100000, &b);
+        if (n == -ENOSPC && b.bytes > buf.size()) {
+            buf.resize(b.bytes);
+            continue;
+        }
+        if (n == ANDRUNA_CODEC_NONE) continue;
+        if (n == ANDRUNA_CODEC_FORMAT_CHANGED) {
+            int32_t len = andruna_codec_format(r->encoder, 0, nullptr, 0);
+            std::vector<uint8_t> f(size_t(len > 0 ? len : 0));
+            andruna_codec_format(r->encoder, 0, f.data(), uint32_t(f.size()));
+            n = andruna_recorder_video_format(r->handle, f.data(), uint32_t(f.size()));
+        } else if (n == ANDRUNA_CODEC_BUFFER) {
+            n = andruna_recorder_video(r->handle, buf.data(), b.bytes, b.time_us, b.flags);
+            if (n == 0 && (b.flags & ANDRUNA_CODEC_FLAG_END_OF_STREAM) != 0) break;
+        }
+        if (n < 0) {
+            r->videoError = n;
+            break;
+        }
+    }
+    return nullptr;
+}
+
+// No picture comes any more; those that came are in the host's recorder.
+void endPictures(JNIEnv* env, Recorder* r) {
+    if (r->cameraRuns) {
+        cameraRecord()(env, r->camera, nullptr, nullptr, 0, 0);
+        r->cameraRuns = false;
+    }
+    if (!r->drainRunning) return;
+    r->input->endOfStream();
+    r->drainUntilMs = nowUs() / 1000 + kDrainMs;
+    pthread_join(r->drain, nullptr);
+    r->drainRunning = false;
+}
+
+void closeVideo(Recorder* r) {
+    if (r->input) r->input->detach();
+    r->input.reset();
+    if (r->encoder != 0) andruna_codec_close(r->encoder);
+    r->encoder = 0;
+    r->drainUntilMs = 0;
+    r->videoError = 0;
+}
+
+// The encoder and its input surface; 0 or a negative errno.
+int32_t openVideo(Recorder* r) {
+    const Video& v = r->wants;
+    const char* mime = v.encoder == 0 || v.encoder == 2 ? "video/avc"
+                       : v.encoder == 5                 ? "video/hevc"
+                                                        : nullptr;
+    if (mime == nullptr || v.timeLapse || !andruna_codec_available() ||
+        andruna_recorder_video == nullptr) {
+        return -EOPNOTSUPP;
+    }
+    int32_t e = andruna_codec_create(mime, ANDRUNA_CODEC_ENCODER, &r->encoder);
+    if (e != 0) return e;
+    Bytes f;
+    putString(f, "mime", mime);
+    putInt(f, "width", v.width);
+    putInt(f, "height", v.height);
+    putInt(f, "bitrate", v.bitRate);
+    putInt(f, "frame-rate", v.frameRate > 0 ? v.frameRate : 30);
+    putInt(f, "i-frame-interval", v.keyInterval);
+    putInt(f, "color-format", COLOR_FormatSurface);
+    e = andruna_codec_configure(r->encoder, f.data(), uint32_t(f.size()));
+    if (e != 0) return e;
+    const int32_t n = andruna_codec_format(r->encoder, 1, nullptr, 0);
+    Bytes in(size_t(n > 0 ? n : 0));
+    andruna_codec_format(r->encoder, 1, in.data(), uint32_t(in.size()));
+    r->input = r->persistent ? r->persistent : InputSurface::create(v.width, v.height);
+    if (!r->input) return -EOPNOTSUPP;
+    r->input->attach(r->encoder, InputSurface::layoutOf(in));
+    // Pictures before start are taken, so that no producer waits, and
+    // left out.
+    r->input->suspend(true);
+    r->input->run(true);
+    return 0;
+}
+
 // Closes the host recorder. The file of a recording not stopped ends, as
 // Android's reset and release do.
-void closeHost(Recorder* r) {
-    if (r->handle == 0) return;
+void closeHost(JNIEnv* env, Recorder* r) {
+    endPictures(env, r);
+    if (r->handle == 0) return closeVideo(r);
     stopEventThread(r);
     if (r->state == State::Recording || r->state == State::Paused) {
         andruna_recorder_stop(r->handle, nullptr);
         writeOut(r);
     }
+    closeVideo(r);
     andruna_recorder_close(r->handle);
     r->handle = 0;
 }
 
-void resetAll(Recorder* r) {
-    closeHost(r);
+void resetAll(JNIEnv* env, Recorder* r) {
+    closeHost(env, r);
+    r->wants = Video{};
+    r->persistent.reset();
+    dropRef(env, &r->camera);
+    dropRef(env, &r->preview);
     if (r->fd >= 0) close(r->fd);
     r->fd = -1;
     r->appended = 0;
@@ -204,17 +372,13 @@ void nativeSetup(JNIEnv* env, jobject thiz, jobject weakThis, jstring, jobject) 
     env->SetLongField(thiz, gContext, reinterpret_cast<jlong>(r));
 }
 
-void nativeSetupStrings(JNIEnv* env, jobject thiz, jobject weakThis, jstring a, jstring) {
-    nativeSetup(env, thiz, weakThis, a, nullptr);
-}
-
 void nativeRelease(JNIEnv* env, jobject thiz) {
     Recorder* r = recorderOf(env, thiz);
     if (!r) return;
     env->SetLongField(thiz, gContext, 0);
     {
         std::lock_guard<std::mutex> l(r->m);
-        resetAll(r);
+        resetAll(env, r);
     }
     if (r->weakRef) env->DeleteGlobalRef(r->weakRef);
     delete r;
@@ -224,7 +388,7 @@ void nativeReset(JNIEnv* env, jobject thiz) {
     Recorder* r = need(env, thiz);
     if (!r) return;
     std::lock_guard<std::mutex> l(r->m);
-    resetAll(r);
+    resetAll(env, r);
 }
 
 void setAudioSource(JNIEnv* env, jobject thiz, jint) {
@@ -238,14 +402,19 @@ void setAudioSource(JNIEnv* env, jobject thiz, jint) {
     r->state = State::SourceSet;
 }
 
-void setVideoSource(JNIEnv* env, jobject thiz, jint) {
+void setVideoSource(JNIEnv* env, jobject thiz, jint source) {
     Recorder* r = need(env, thiz);
     if (!r) return;
     std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::Initial && r->state != State::SourceSet) {
         return illegalState(env, "setVideoSource called in an invalid state");
     }
+    if (source < VIDEO_SOURCE_DEFAULT || source > VIDEO_SOURCE_SURFACE) {
+        jniThrowException(env, "java/lang/RuntimeException", "setVideoSource failed.");
+        return;
+    }
     r->video = true;
+    r->wants.source = source;
     r->state = State::SourceSet;
 }
 
@@ -270,21 +439,43 @@ void setAudioEncoder(JNIEnv* env, jobject thiz, jint encoder) {
     r->cfg.audio_encoder = uint32_t(encoder);
 }
 
-void setVideoEncoder(JNIEnv* env, jobject thiz, jint) {
+void setVideoEncoder(JNIEnv* env, jobject thiz, jint encoder) {
     Recorder* r = need(env, thiz);
     if (!r) return;
     std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::FormatSet) {
         return illegalState(env, "setVideoEncoder called in an invalid state");
     }
+    r->wants.encoder = encoder;
 }
 
-void setVideoIgnored(JNIEnv* env, jobject thiz, jint, jint) {
-    need(env, thiz);
+void setVideoSize(JNIEnv* env, jobject thiz, jint width, jint height) {
+    Recorder* r = need(env, thiz);
+    if (!r) return;
+    std::lock_guard<std::mutex> l(r->m);
+    if (r->state != State::FormatSet) {
+        return illegalState(env, "setVideoSize called in an invalid state");
+    }
+    if (width <= 0 || height <= 0) {
+        jniThrowException(env, "java/lang/RuntimeException", "setVideoSize failed.");
+        return;
+    }
+    r->wants.width = width;
+    r->wants.height = height;
 }
 
-void setVideoFrameRate(JNIEnv* env, jobject thiz, jint) {
-    need(env, thiz);
+void setVideoFrameRate(JNIEnv* env, jobject thiz, jint rate) {
+    Recorder* r = need(env, thiz);
+    if (!r) return;
+    std::lock_guard<std::mutex> l(r->m);
+    if (r->state != State::FormatSet) {
+        return illegalState(env, "setVideoFrameRate called in an invalid state");
+    }
+    if (rate <= 0 || rate > 240) {
+        jniThrowException(env, "java/lang/RuntimeException", "setVideoFrameRate failed.");
+        return;
+    }
+    r->wants.frameRate = rate;
 }
 
 // "key=value" parameters (MediaRecorder's Java setters send them).
@@ -320,8 +511,22 @@ void setParameter(JNIEnv* env, jobject thiz, jstring params) {
             r->cfg.max_duration_ms = v;
         } else if (key == "max-filesize") {
             r->cfg.max_file_bytes = v;
+        } else if (key == "video-param-encoding-bitrate") {
+            if (v > 0) r->wants.bitRate = int32_t(v);
+        } else if (key == "video-param-i-frames-interval") {
+            r->wants.keyInterval = int32_t(v);
+        } else if (key == "video-param-rotation-angle-degrees") {
+            r->cfg.rotation = int32_t(v);
+        } else if (key == "param-geotag-latitude") {
+            r->cfg.latitude = int32_t(v);
+            r->wants.latitude = true;
+        } else if (key == "param-geotag-longitude") {
+            r->cfg.longitude = int32_t(v);
+            r->wants.longitude = true;
+        } else if (key == "time-lapse-enable") {
+            r->wants.timeLapse = v != 0;
         }
-        // Video, location, time lapse and other keys: nothing records them.
+        // The encoder's profile and level and other keys are not used.
     }
 }
 
@@ -340,6 +545,7 @@ void setMaxFileSize(JNIEnv* env, jobject thiz, jlong bytes) {
 }
 
 jfieldID gDescriptor;  // FileDescriptor.descriptor
+jfieldID gSurface;     // MediaRecorder.mSurface
 
 void setOutputFile(JNIEnv* env, jobject thiz, jobject fileDescriptor) {
     Recorder* r = need(env, thiz);
@@ -371,12 +577,13 @@ void prepare(JNIEnv* env, jobject thiz) {
     if (r->state != State::FormatSet || r->fd < 0) {
         return illegalState(env, "prepare called in an invalid state");
     }
-    if (r->video) {
-        __android_log_print(ANDROID_LOG_WARN, kTag, "video recording is not supported");
-        jniThrowException(env, "java/io/IOException", "prepare failed: no video recording");
+    if (!r->audio && !r->video) return illegalState(env, "no source");
+    const bool camera = r->video && r->wants.source != VIDEO_SOURCE_SURFACE;
+    if (camera && (r->camera == nullptr || cameraRecord() == nullptr)) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "no camera was given with setCamera");
+        jniThrowException(env, "java/io/IOException", "prepare failed: no camera");
         return;
     }
-    if (!r->audio) return illegalState(env, "no audio source");
     if (!andruna_recorder_available()) {
         jniThrowException(env, "java/io/IOException", "prepare failed: no recorder");
         return;
@@ -384,7 +591,27 @@ void prepare(JNIEnv* env, jobject thiz) {
     andruna_recorder_info info{};
     info.size = sizeof(info);
     uint64_t h = 0;
-    int32_t e = andruna_recorder_prepare(&r->cfg, &info, &h);
+    int32_t e = r->video ? openVideo(r) : 0;
+    if (e != 0) {
+        closeVideo(r);
+        __android_log_print(ANDROID_LOG_WARN, kTag, "no video encoder for %dx%d, format %d (%d)",
+                            r->wants.width, r->wants.height, r->wants.encoder, e);
+        jniThrowException(env, "java/io/IOException", "prepare failed.");
+        return;
+    }
+    r->cfg.video = r->video;
+    r->cfg.silent = !r->audio;
+    r->cfg.has_location = r->wants.latitude && r->wants.longitude;
+    if (camera) {
+        dropRef(env, &r->preview);
+        jobject s = env->GetObjectField(thiz, gSurface);
+        if (s != nullptr) {
+            r->preview = env->NewGlobalRef(s);
+            env->DeleteLocalRef(s);
+        }
+    }
+    e = andruna_recorder_prepare(&r->cfg, &info, &h);
+    if (e != 0) closeVideo(r);
     if (e == -EACCES) {
         __android_log_print(ANDROID_LOG_WARN, kTag,
                             "cannot record: RECORD_AUDIO not granted or the microphone is off");
@@ -413,7 +640,30 @@ void start(JNIEnv* env, jobject thiz) {
     if (ftruncate(r->fd, 0) != 0 && errno != EINVAL && errno != ESPIPE) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "cannot truncate the output file (%d)", errno);
     }
-    if (andruna_recorder_start(r->handle) != 0) return illegalState(env, "start failed.");
+    if (r->video) {
+        r->drainRunning = pthread_create(&r->drain, nullptr, drainMain, r) == 0;
+        if (!r->drainRunning) return illegalState(env, "start failed.");
+    }
+    if (andruna_recorder_start(r->handle) != 0) {
+        endPictures(env, r);
+        return illegalState(env, "start failed.");
+    }
+    if (r->video) {
+        r->startUs = nowUs();
+        r->input->startAt(r->startUs);
+        if (r->wants.source != VIDEO_SOURCE_SURFACE) {
+            ANativeWindow* w = r->input->window();
+            const int e = cameraRecord()(env, r->camera, r->preview, w, r->wants.width,
+                                         r->wants.height);
+            r->cameraRuns = e == 0;
+            if (e != 0) {
+                __android_log_print(ANDROID_LOG_WARN, kTag, "the camera does not record (%d)", e);
+                andruna_recorder_pause(r->handle);
+                endPictures(env, r);
+                return illegalState(env, "start failed.");
+            }
+        }
+    }
     r->stopEvents = false;
     r->eventsRunning = pthread_create(&r->events, nullptr, eventMain, r) == 0;
     r->state = State::Recording;
@@ -425,6 +675,10 @@ void pauseRec(JNIEnv* env, jobject thiz) {
     std::lock_guard<std::mutex> l(r->m);
     if (r->state == State::Paused) return;
     if (r->state != State::Recording) return illegalState(env, "pause called in an invalid state");
+    if (r->video) {
+        r->pausedUs = nowUs();
+        r->input->suspend(true);
+    }
     andruna_recorder_pause(r->handle);
     r->state = State::Paused;
 }
@@ -436,6 +690,10 @@ void resumeRec(JNIEnv* env, jobject thiz) {
     if (r->state == State::Recording) return;
     if (r->state != State::Paused) return illegalState(env, "resume called in an invalid state");
     if (andruna_recorder_start(r->handle) != 0) return illegalState(env, "resume failed.");
+    if (r->video) {
+        r->startUs += nowUs() - r->pausedUs;
+        r->input->startAt(r->startUs);
+    }
     r->state = State::Recording;
 }
 
@@ -446,15 +704,17 @@ void stop(JNIEnv* env, jobject thiz) {
     if (r->state != State::Recording && r->state != State::Paused) {
         return illegalState(env, "stop called in an invalid state");
     }
+    endPictures(env, r);
     stopEventThread(r);
     int32_t e = andruna_recorder_stop(r->handle, nullptr);
     writeOut(r);
     if (e == 0) e = -r->writeError;
+    if (e == 0) e = r->videoError.load();
     bool ok = e == 0;
     if (!ok) __android_log_print(ANDROID_LOG_WARN, kTag, "stop failed (error %d)", e);
     r->state = State::Initial;
     // As Android: after stop the recorder is back in its initial state.
-    resetAll(r);
+    resetAll(env, r);
     if (!ok) jniThrowException(env, "java/lang/RuntimeException", "stop failed.");
 }
 
@@ -471,18 +731,37 @@ jint getMaxAmplitude(JNIEnv* env, jobject thiz) {
 }
 
 jobject getSurface(JNIEnv* env, jobject thiz) {
-    if (need(env, thiz)) illegalState(env, "no video source");
-    return nullptr;
-}
-
-void setInputSurface(JNIEnv* env, jobject thiz, jobject) {
-    if (need(env, thiz)) {
-        jniThrowException(env, "java/lang/IllegalArgumentException", "no video recording");
+    Recorder* r = need(env, thiz);
+    if (!r) return nullptr;
+    std::lock_guard<std::mutex> l(r->m);
+    // As Android: from prepare to stop, and not a persistent one.
+    if (!r->input || r->persistent || r->wants.source != VIDEO_SOURCE_SURFACE) {
+        illegalState(env, "failed to get surface");
+        return nullptr;
     }
+    return r->input->object(env);
 }
 
-void setCamera(JNIEnv* env, jobject thiz, jobject) {
-    need(env, thiz);
+void setInputSurface(JNIEnv* env, jobject thiz, jobject surface) {
+    Recorder* r = need(env, thiz);
+    if (!r) return;
+    std::lock_guard<std::mutex> l(r->m);
+    std::shared_ptr<InputSurface> s = persistentInputSurface(env, surface);
+    if (!s) {
+        jniThrowException(env, "java/lang/IllegalArgumentException", "not a PersistentSurface");
+        return;
+    }
+    if (r->handle != 0) return illegalState(env, "setInputSurface called after prepare");
+    r->persistent = std::move(s);
+}
+
+void setCamera(JNIEnv* env, jobject thiz, jobject camera) {
+    Recorder* r = need(env, thiz);
+    if (!r) return;
+    std::lock_guard<std::mutex> l(r->m);
+    if (r->handle != 0) return illegalState(env, "setCamera called after prepare");
+    dropRef(env, &r->camera);
+    if (camera != nullptr) r->camera = env->NewGlobalRef(camera);
 }
 
 jobject getMetrics(JNIEnv* env, jobject) {
@@ -550,18 +829,15 @@ const JNINativeMethod kMethods[] = {
         M("native_init", "()V", nativeInit),
         M("native_setup", "(Ljava/lang/Object;Ljava/lang/String;Landroid/os/Parcel;)V",
           nativeSetup),
-        M("native_setup", "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)V",
-          nativeSetupStrings),
         M("native_finalize", "()V", nativeRelease),
         M("native_release", "()V", nativeRelease),
-        M("release", "()V", nativeRelease),
         M("native_reset", "()V", nativeReset),
         M("setAudioSource", "(I)V", setAudioSource),
         M("setVideoSource", "(I)V", setVideoSource),
         M("setOutputFormat", "(I)V", setOutputFormat),
         M("setAudioEncoder", "(I)V", setAudioEncoder),
         M("setVideoEncoder", "(I)V", setVideoEncoder),
-        M("setVideoSize", "(II)V", setVideoIgnored),
+        M("setVideoSize", "(II)V", setVideoSize),
         M("setVideoFrameRate", "(I)V", setVideoFrameRate),
         M("setParameter", "(Ljava/lang/String;)V", setParameter),
         M("setMaxDuration", "(I)V", setMaxDuration),
@@ -617,7 +893,8 @@ int registerMediaRecorder(JNIEnv* env) {
     gDescriptor = env->GetFieldID(fdClass, "descriptor", "I");
     gPost = env->GetStaticMethodID(cls, "postEventFromNative",
                                    "(Ljava/lang/Object;IIILjava/lang/Object;)V");
-    if (!gContext || !gDescriptor || !gPost) {
+    gSurface = env->GetFieldID(cls, "mSurface", "Landroid/view/Surface;");
+    if (!gContext || !gDescriptor || !gPost || !gSurface) {
         env->ExceptionClear();
         __android_log_print(ANDROID_LOG_ERROR, kTag, "MediaRecorder's fields changed");
         return -1;

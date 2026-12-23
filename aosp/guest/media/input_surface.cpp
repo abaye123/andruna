@@ -109,6 +109,13 @@ void InputSurface::offset(int64_t us) {
     offset_ = us;
 }
 
+void InputSurface::startAt(int64_t us) {
+    std::lock_guard<std::mutex> g(mu_);
+    offset_ = -us;
+    if (last_ < 0) last_ = -1;
+    suspended_ = false;
+}
+
 bool InputSurface::endOfStream() {
     std::lock_guard<std::mutex> g(mu_);
     if (codec_ == 0) return false;

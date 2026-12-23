@@ -14,6 +14,11 @@
 //! two differ (B frames) the file says by how much (`ctts`), and an edit
 //! list keeps the presentation where the app put it.
 //!
+//! A file of [`Muxer::recording`] (ADR 0259) is one that plays while it is
+//! written, as `recfile`'s (ADR 0235): after the `free` box comes a `moov`
+//! without samples, then a fragment at each [`Muxer::flush`]. `stop` makes
+//! the ordinary file of it.
+//!
 //! No I/O and no Windows calls here.
 
 use crate::codec::{FLAG_CODEC_CONFIG, FLAG_END_OF_STREAM, FLAG_KEY_FRAME};
@@ -70,6 +75,10 @@ struct Track {
     chunks: Vec<Chunk>,
     /// When the last sample ends, if the app said so.
     end_us: Option<i64>,
+    /// In a recording: the bytes of the samples from `flushed` on, which
+    /// are not in the file yet.
+    pending: Vec<u8>,
+    flushed: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +100,8 @@ pub struct Muxer {
     /// Where the `mdat` header goes.
     header: u64,
     last: Option<usize>,
+    /// A recording's fragments so far.
+    fragments: Option<u32>,
     out: Vec<FileWrite>,
 }
 
@@ -109,8 +120,18 @@ impl Muxer {
             len: 0,
             header: 0,
             last: None,
+            fragments: None,
             out: Vec::new(),
         })
+    }
+
+    /// A file that plays up to its last fragment at any time. Its tracks
+    /// have all their decoders need before `start`, their samples' times
+    /// count from the start of the recording, and video has no B frames.
+    pub fn recording(output_format: u32) -> Result<Muxer, i32> {
+        let mut m = Muxer::new(output_format)?;
+        m.fragments = Some(0);
+        Ok(m)
     }
 
     /// The new track's index.
@@ -156,6 +177,8 @@ impl Muxer {
             samples: Vec::new(),
             chunks: Vec::new(),
             end_us: None,
+            pending: Vec::new(),
+            flushed: 0,
         });
         Ok(self.tracks.len() - 1)
     }
@@ -185,11 +208,23 @@ impl Muxer {
         if self.state != State::Adding || self.tracks.is_empty() {
             return Err(errno::EINVAL);
         }
+        let live = self.fragments.is_some();
+        if live && self.tracks.iter().any(|t| t.sample_entry().is_none()) {
+            return Err(errno::EINVAL);
+        }
         let brand: &[u8; 4] = if self.three_gpp { b"3gp4" } else { b"mp42" };
-        let ftyp = [&brand[..], &[0; 4], b"isom", brand].concat();
+        let mut ftyp = [&brand[..], &[0; 4], b"isom", brand].concat();
+        if live {
+            // Fragments whose offsets count from their `moof`.
+            ftyp.extend(b"iso5");
+        }
         self.append(boxed(b"ftyp", &ftyp));
         self.header = self.len;
         self.append(boxed(b"free", &[0; 8]));
+        if live {
+            let (moov, _) = self.moov(true);
+            self.append(moov);
+        }
         self.state = State::Started;
         Ok(())
     }
@@ -237,6 +272,10 @@ impl Muxer {
             time_us,
             key: flags & FLAG_KEY_FRAME != 0,
         });
+        if self.fragments.is_some() {
+            t.pending.extend(bytes);
+            return Ok(());
+        }
         match t.chunks.last_mut() {
             Some(c) if self.last == Some(track) => c.samples += 1,
             _ => t.chunks.push(Chunk {
@@ -249,27 +288,111 @@ impl Muxer {
         Ok(())
     }
 
+    /// Puts the samples a recording has so far into its file, as a
+    /// fragment.
+    pub fn flush(&mut self) {
+        let Some(n) = self.fragments else {
+            return;
+        };
+        if self.state != State::Started || self.tracks.iter().all(|t| t.pending.is_empty()) {
+            return;
+        }
+        // Its length does not depend on the offsets in it.
+        let head = self.moof(n + 1, 0).len() as u32 + 8;
+        let mut b = self.moof(n + 1, head);
+        let mut data = Vec::new();
+        for t in &mut self.tracks {
+            if t.pending.is_empty() {
+                continue;
+            }
+            t.chunks.push(Chunk {
+                offset: self.len + u64::from(head) + data.len() as u64,
+                samples: (t.samples.len() - t.flushed) as u32,
+            });
+            t.flushed = t.samples.len();
+            data.append(&mut t.pending);
+        }
+        b.extend(boxed(b"mdat", &data));
+        self.fragments = Some(n + 1);
+        self.append(b);
+    }
+
+    fn moof(&self, number: u32, mut data_offset: u32) -> Vec<u8> {
+        let mut b = full(b"mfhd", 0, 0, &be(&[number]));
+        for (id, t) in (1u32..).zip(&self.tracks) {
+            if !t.pending.is_empty() {
+                b.extend(t.traf(id, data_offset));
+                data_offset += t.pending.len() as u32;
+            }
+        }
+        boxed(b"moof", &b)
+    }
+
+    /// The file's length so far.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// About how long the file is when it ends now, its index included.
+    pub fn size_if_ended(&self) -> u64 {
+        let tracks: u64 = self
+            .tracks
+            .iter()
+            .map(|t| {
+                // Size, time and key frame of a picture, size of a sound.
+                let each = if t.kind.video() { 16 } else { 4 };
+                1000 + t.pending.len() as u64
+                    + each * t.samples.len() as u64
+                    + 20 * (t.chunks.len() as u64 + 1)
+            })
+            .sum();
+        self.len + tracks
+    }
+
     /// Ends the file. A track without samples, or without the data its
     /// decoder needs, is an error and is left out; the others are kept.
     pub fn stop(&mut self) -> Result<(), i32> {
         if self.state != State::Started {
             return Err(errno::EINVAL);
         }
+        self.flush();
         self.state = State::Stopped;
+        let mut header = 1u32.to_be_bytes().to_vec();
+        header.extend(b"mdat");
+        header.extend((self.len - self.header).to_be_bytes());
+        let (moov, ids) = self.moov(false);
+        self.append(moov);
+        // The last write: from here on the file is a movie.
+        self.out.push(FileWrite {
+            offset: self.header,
+            data: header,
+        });
+        if ids as usize == self.tracks.len() {
+            Ok(())
+        } else {
+            Err(errno::EIO)
+        }
+    }
+
+    /// The `moov` with every sample, and how many tracks it has; `empty`:
+    /// of a recording that begins, for the fragments that follow it.
+    fn moov(&self, empty: bool) -> (Vec<u8>, u32) {
         let start = self
             .tracks
             .iter()
             .flat_map(|t| t.samples.iter().map(|s| s.time_us))
-            .min();
-        let mut header = 1u32.to_be_bytes().to_vec();
-        header.extend(b"mdat");
-        header.extend((self.len - self.header).to_be_bytes());
+            .min()
+            .or(empty.then_some(0));
         let mut traks = Vec::new();
         let mut movie = 0;
         let mut ids = 0;
         for t in &self.tracks {
             if let (Some(start), Some(entry)) = (start, t.sample_entry())
-                && !t.samples.is_empty()
+                && (empty || !t.samples.is_empty())
             {
                 ids += 1;
                 let (trak, duration) = t.trak(ids, start, self.rotation, &entry);
@@ -283,6 +406,13 @@ impl Muxer {
         rest.extend(be(&[ids + 1]));
         let mut b = timed(b"mvhd", 0, &[MOVIE_SCALE as u32], movie, &rest);
         b.extend(traks);
+        if empty {
+            let trex = |id| full(b"trex", 0, 0, &be(&[id, 1, 0, 0, 0]));
+            b.extend(boxed(
+                b"mvex",
+                &(1..=ids).flat_map(trex).collect::<Vec<u8>>(),
+            ));
+        }
         if let Some((lat, lon)) = self.location {
             // ISO 6709, language "und".
             let of = |v: i32, w: usize| {
@@ -295,17 +425,7 @@ impl Muxer {
             x.extend(s.as_bytes());
             b.extend(boxed(b"udta", &boxed(b"\xa9xyz", &x)));
         }
-        self.append(boxed(b"moov", &b));
-        // The last write: from here on the file is a movie.
-        self.out.push(FileWrite {
-            offset: self.header,
-            data: header,
-        });
-        if ids as usize == self.tracks.len() {
-            Ok(())
-        } else {
-            Err(errno::EIO)
-        }
+        (boxed(b"moov", &b), ids)
     }
 
     /// The writes since the last call, to be done in order.
@@ -405,6 +525,13 @@ struct Times {
 
 impl Track {
     fn times(&self) -> Times {
+        if self.samples.is_empty() {
+            return Times {
+                deltas: Vec::new(),
+                offsets: Vec::new(),
+                first: 0,
+            };
+        }
         let first = self.samples.iter().map(|s| s.time_us).min().unwrap_or(0);
         let scale = i128::from(self.scale);
         let ticks = |us: i64| (i128::from(us) - i128::from(first)) * scale;
@@ -466,6 +593,44 @@ impl Track {
                 first: 0,
             }
         }
+    }
+
+    /// The samples not in the file yet, in a fragment: each has its length,
+    /// size and flags.
+    fn traf(&self, id: u32, data_offset: u32) -> Vec<u8> {
+        let new = &self.samples[self.flushed..];
+        let at = |s: &Sample| {
+            let t = i128::from(s.time_us.max(0)) * i128::from(self.scale);
+            ((t + 500_000) / 1_000_000) as u64
+        };
+        let mut run = be(&[new.len() as u32, data_offset]);
+        let mut long = self
+            .frame_length()
+            .map_or(self.scale / self.frame_rate(), |l| l as u32);
+        for (i, s) in new.iter().enumerate() {
+            if let Some(next) = new.get(i + 1) {
+                long = at(next).saturating_sub(at(s)) as u32;
+            }
+            // Depends on no other sample, or is no sync sample and does.
+            let flags = if s.key || !self.kind.video() {
+                0x0200_0000
+            } else {
+                0x0101_0000
+            };
+            run.extend(be(&[long, s.size, flags]));
+        }
+        let time = new.first().map_or(0, at);
+        boxed(
+            b"traf",
+            &[
+                // default-base-is-moof
+                full(b"tfhd", 0, 0x02_0000, &be(&[id])),
+                full(b"tfdt", 1, 0, &time.to_be_bytes()),
+                // The data's offset; length, size and flags of each.
+                full(b"trun", 0, 0x701, &run),
+            ]
+            .concat(),
+        )
     }
 
     fn frame_rate(&self) -> u32 {
@@ -863,6 +1028,8 @@ mod tests {
                 .collect(),
             chunks: Vec::new(),
             end_us: None,
+            pending: Vec::new(),
+            flushed: 0,
         }
     }
 

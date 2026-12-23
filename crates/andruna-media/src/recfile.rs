@@ -50,9 +50,7 @@ pub struct FileBuilder {
     params: Params,
     /// The file's length so far.
     len: u64,
-    /// Bytes of the elementary stream not yet a whole frame.
-    partial: Vec<u8>,
-    amr_magic_seen: bool,
+    split: Splitter,
     /// The frames of the fragment being filled.
     fragment: Vec<u8>,
     in_fragment: u32,
@@ -71,8 +69,7 @@ impl FileBuilder {
             codec,
             params,
             len: 0,
-            partial: vec![],
-            amr_magic_seen: false,
+            split: Splitter::new(codec),
             fragment: vec![],
             in_fragment: 0,
             free_at: 0,
@@ -102,33 +99,16 @@ impl FileBuilder {
             self.append(bytes.to_vec());
             return Ok(());
         }
-        self.partial.extend_from_slice(bytes);
-        let all = std::mem::take(&mut self.partial);
-        let mut at = 0;
-        if self.codec == Codec::AmrNb && !self.amr_magic_seen {
-            if all.len() < AMR_MAGIC.len() {
-                self.partial = all;
-                return Ok(());
-            }
-            if !all.starts_with(AMR_MAGIC) {
-                return Err(errno::EIO);
-            }
-            self.amr_magic_seen = true;
-            at = AMR_MAGIC.len();
-        }
-        while let Some((header, whole)) = next_frame(self.codec, &all[at..])? {
-            self.fragment
-                .extend_from_slice(&all[at + header..at + whole]);
-            self.sizes.push((whole - header) as u32);
+        for f in self.split.push(bytes)? {
+            self.fragment.extend_from_slice(&f);
+            self.sizes.push(f.len() as u32);
             self.in_fragment += 1;
-            at += whole;
             if u64::from(self.in_fragment) * u64::from(self.samples_per_frame())
                 >= u64::from(self.params.rate)
             {
                 self.flush();
             }
         }
-        self.partial = all[at..].to_vec();
         Ok(())
     }
 
@@ -404,12 +384,9 @@ impl FileBuilder {
         b.extend((p.rate << 16).to_be_bytes());
         match self.codec {
             Codec::Aac => {
-                // AudioSpecificConfig: AAC-LC, the rate's index, channels.
-                let index: u16 = if p.rate == 44_100 { 4 } else { 3 };
-                let config = (2u16 << 11) | (index << 7) | ((p.channels as u16) << 3);
                 let mut decoder = vec![0x40, 0x15, 0, 0, 0];
                 decoder.extend(be(&[p.bit_rate, p.bit_rate]));
-                decoder.extend(descriptor(5, &config.to_be_bytes()));
+                decoder.extend(descriptor(5, &aac_config(p)));
                 let mut es = vec![0, 0, 0];
                 es.extend(descriptor(4, &decoder));
                 es.extend(descriptor(6, &[2]));
@@ -425,6 +402,57 @@ impl FileBuilder {
             }
         }
     }
+}
+
+/// The frames of an elementary stream (ADTS AAC, raw AMR-NB), as an MPEG-4
+/// file has them.
+pub struct Splitter {
+    codec: Codec,
+    /// Bytes not yet a whole frame.
+    partial: Vec<u8>,
+    amr_magic_seen: bool,
+}
+
+impl Splitter {
+    pub fn new(codec: Codec) -> Splitter {
+        Splitter {
+            codec,
+            partial: vec![],
+            amr_magic_seen: false,
+        }
+    }
+
+    /// The frames that are whole with these bytes. `EIO` when they are no
+    /// such stream.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, i32> {
+        self.partial.extend_from_slice(bytes);
+        let all = std::mem::take(&mut self.partial);
+        let mut at = 0;
+        if self.codec == Codec::AmrNb && !self.amr_magic_seen {
+            if all.len() < AMR_MAGIC.len() {
+                self.partial = all;
+                return Ok(vec![]);
+            }
+            if !all.starts_with(AMR_MAGIC) {
+                return Err(errno::EIO);
+            }
+            self.amr_magic_seen = true;
+            at = AMR_MAGIC.len();
+        }
+        let mut frames = vec![];
+        while let Some((header, whole)) = next_frame(self.codec, &all[at..])? {
+            frames.push(all[at + header..at + whole].to_vec());
+            at += whole;
+        }
+        self.partial = all[at..].to_vec();
+        Ok(frames)
+    }
+}
+
+/// AudioSpecificConfig: AAC-LC, the rate's index, channels.
+pub fn aac_config(p: Params) -> [u8; 2] {
+    let index: u16 = if p.rate == 44_100 { 4 } else { 3 };
+    ((2u16 << 11) | (index << 7) | ((p.channels as u16) << 3)).to_be_bytes()
 }
 
 /// The next frame at the start of `b`: the bytes left out of an MPEG-4

@@ -669,14 +669,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Windows processes it (no unprocessed source, no echo cancellation of
   Andruna's own output). Each capture is a sysd stream plus one copy and
   a pipe hop per period. Proper: each as an app needs it. (ADR 0134)
-- **MediaRecorder: audio only** - MediaRecorder records
+- **MediaRecorder's gaps** - MediaRecorder records
   AAC (MPEG-4, 3GPP, ADTS) and AMR-NB (3GPP, raw) from the default
-  microphone (ADR 0176, ADR 0235). `setNextOutputFile`, video
-  sources, AMR-WB, HE-AAC, Opus and Vorbis fail (IllegalStateException
+  microphone (ADR 0176, ADR 0235), and video with either (ADR
+  0259). `setNextOutputFile`, time lapse (`setCaptureRate`),
+  H.263, MPEG-4 and VP8 video, AMR-WB, HE-AAC, Opus and Vorbis fail (IllegalStateException
   or `prepare`'s IOException); rates and bit rates are rounded to what
   Windows' AAC encoder takes; routing (`setPreferredDevice`) keeps the
-  default input. Proper: the
-  missing encoders in the process, video through the camera broker.
+  default input. A `CAMERA` source without `setCamera` opens no camera of
+  its own, and its video is made of preview frames through an RGBA copy.
+  Pictures have the PC clock's times and sound those of its samples, so a
+  long recording drifts where the two clocks differ. Proper: the missing
+  encoders in the process, the camera's NV12 frames straight to the
+  encoder at the video's size, the capture's own times for the sound.
   (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
 - **Runtime permissions** (ADR 0134) - permission change listeners are not
   called; "select photos" (`READ_MEDIA_VISUAL_USER_SELECTED`) is not offered,
@@ -704,11 +709,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`aosp/guest/jni/image_reader.cpp`, `aosp/guest/jni/camera2_device.cpp`,
   `patches/frameworks/base/0009-camera2-in-process-camera-service.patch`)
 - **Camera gaps** - a picture's EXIF block has its orientation only: no
-  thumbnail, time, size or camera name; there is no video recording
-  (`MediaRecorder` has no camera source, `CamcorderProfile` lists none), and draws the preview with the
+  thumbnail, time, size or camera name; the preview is drawn with the
   CPU (a 720p NV12 to RGBA conversion per frame in the app process).
-  Proper: the rest of EXIF and thumbnails in the host's encoder, a video
-  source for the encoder, and a GPU conversion into the preview buffer.
+  Proper: the rest of EXIF and thumbnails in the host's encoder, and a GPU conversion into the preview buffer.
   A camera Media Foundation reads slowly (5 to 9 frames in 15 s from a
   laptop camera in a dim room, where DirectShow got 10 a second; ADR
   0151) is slow in apps too. Proper: find which part of the camera's

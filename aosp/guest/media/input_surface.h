@@ -45,6 +45,10 @@ public:
     // MediaCodec.PARAMETER_KEY_SUSPEND and _OFFSET_TIME.
     void suspend(bool on);
     void offset(int64_t us);
+    // For a recording: picture times count from `us` (CLOCK_MONOTONIC), and
+    // earlier pictures are left out. Later calls (after a pause) move the
+    // start on.
+    void startAt(int64_t us);
     // MediaCodec.signalEndOfInputStream: later pictures are dropped. False
     // when there is no codec.
     bool endOfStream();

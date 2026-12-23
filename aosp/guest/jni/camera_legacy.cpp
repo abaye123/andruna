@@ -44,6 +44,7 @@
 #include <thread>
 #include <vector>
 
+#include "andruna_camera_record.h"
 #include "andruna_jni.h"
 #include "camera_common.h"
 
@@ -140,6 +141,16 @@ struct Context {
     std::vector<uint8_t> drawBuf;
     int drawWidth = 0, drawHeight = 0;
     bool drawPending = false;
+    // MediaRecorder's window, on a thread of its own as well: a busy
+    // encoder delays no preview (ADR 0259).
+    std::thread recordThread;
+    std::mutex recordLock;
+    std::condition_variable recordWake;
+    ANativeWindow* recordWindow = nullptr;
+    int recordWidth = 0, recordHeight = 0;
+    std::vector<uint8_t> recordBuf;
+    int recordFrameWidth = 0, recordFrameHeight = 0;
+    bool recordPending = false;
     std::atomic<bool> running{false};
     std::atomic<bool> previewing{false};
     bool released = false;
@@ -383,6 +394,16 @@ void previewLoop(Context* c) {
             }
             break;
         }
+        {
+            std::lock_guard<std::mutex> d(c->recordLock);
+            if (c->recordWindow != nullptr) {
+                c->recordBuf.assign(frame.begin(), frame.begin() + n);
+                c->recordFrameWidth = static_cast<int>(info.width);
+                c->recordFrameHeight = static_cast<int>(info.height);
+                c->recordPending = true;
+                c->recordWake.notify_one();
+            }
+        }
         std::lock_guard<std::mutex> g(c->lock);
         if (c->window != nullptr) {
             std::lock_guard<std::mutex> d(c->drawLock);
@@ -427,6 +448,73 @@ void drawLoop(Context* c) {
         if (window == nullptr) continue;
         drawFrame(window, frame.data(), w, h, orientation,
                   c->camera->info.facing == ANDRUNA_CAMERA_FACING_FRONT);
+        releaseWindow(window);
+    }
+}
+
+// The middle of an NV12 frame in the shape of width x height.
+void cropTo(std::vector<uint8_t>* frame, int* w, int* h, int width, int height) {
+    int cw = *w, ch = *h;
+    if (static_cast<int64_t>(cw) * height > static_cast<int64_t>(ch) * width) {
+        cw = static_cast<int>(static_cast<int64_t>(ch) * width / height);
+    } else {
+        ch = static_cast<int>(static_cast<int64_t>(cw) * height / width);
+    }
+    cw = std::max(2, cw & ~1);
+    ch = std::max(2, ch & ~1);
+    if (cw == *w && ch == *h) return;
+    const int x = (*w - cw) / 2 & ~1, y = (*h - ch) / 2 & ~1;
+    std::vector<uint8_t> out(static_cast<size_t>(cw) * ch * 3 / 2);
+    const uint8_t* uv = frame->data() + static_cast<size_t>(*w) * *h;
+    for (int i = 0; i < ch; i++) {
+        memcpy(&out[static_cast<size_t>(i) * cw],
+               frame->data() + static_cast<size_t>(y + i) * *w + x, cw);
+    }
+    for (int i = 0; i < ch / 2; i++) {
+        memcpy(&out[static_cast<size_t>(ch + i) * cw], uv + static_cast<size_t>(y / 2 + i) * *w + x,
+               cw);
+    }
+    frame->swap(out);
+    *w = cw;
+    *h = ch;
+}
+
+void recordLoop(Context* c) {
+    std::vector<uint8_t> frame;
+    for (;;) {
+        int w, h, width, height;
+        ANativeWindow* window;
+        {
+            std::unique_lock<std::mutex> d(c->recordLock);
+            c->recordWake.wait(d, [c] { return c->recordPending || c->recordWindow == nullptr; });
+            if (c->recordWindow == nullptr) return;
+            frame.swap(c->recordBuf);
+            w = c->recordFrameWidth;
+            h = c->recordFrameHeight;
+            width = c->recordWidth;
+            height = c->recordHeight;
+            c->recordPending = false;
+            window = c->recordWindow;
+            window->common.incRef(&window->common);
+        }
+        cropTo(&frame, &w, &h, width, height);
+        drawFrame(window, frame.data(), w, h, 0, false);
+        releaseWindow(window);
+    }
+}
+
+void stopRecording(Context* c) {
+    ANativeWindow* window;
+    {
+        std::lock_guard<std::mutex> d(c->recordLock);
+        window = c->recordWindow;
+        c->recordWindow = nullptr;
+        c->recordPending = false;
+        c->recordWake.notify_all();
+    }
+    if (c->recordThread.joinable()) c->recordThread.join();
+    if (window != nullptr) {
+        disconnectWindow(window);
         releaseWindow(window);
     }
 }
@@ -525,6 +613,7 @@ void release(JNIEnv* env, jobject thiz) {
     if (c == nullptr) return;
     env->SetLongField(thiz, gFields.context, 0);
     stopPreview(c);
+    stopRecording(c);
     if (c->handle != 0) andruna_camera_close(c->handle);
     setWindow(c, nullptr, nullptr, env);
     for (jbyteArray b : c->buffers) env->DeleteGlobalRef(b);
@@ -840,27 +929,88 @@ const JNINativeMethod kMethods[] = {
 // ---- CamcorderProfile and CameraProfile ---------------------------------
 //
 // The media profiles of the cameras (libmedia_jni's MediaProfiles natives
-// in AOSP). Andruna records no video from a camera yet (quality debt), so
-// no camera has a camcorder profile, as on a device whose cameras do not
-// record; the JPEG quality levels are AOSP's defaults for a device without
-// media_profiles.xml.
+// in AOSP): the usual video sizes among each camera's, H.264 and AAC in
+// MPEG-4 (ADR 0259), no time lapse or high speed. The JPEG quality levels
+// are AOSP's defaults for a device without media_profiles.xml.
 
 namespace profiles {
 
 void nativeInit(JNIEnv*, jclass) {}
 
-jboolean hasCamcorderProfile(JNIEnv*, jclass, jint, jint) {
-    return JNI_FALSE;
+struct Profile {
+    int quality, width, height, bitRate, frameRate;
+};
+
+constexpr int QUALITY_LOW = 0, QUALITY_HIGH = 1;
+// From small to large. 480P is 720x480 or 640x480.
+constexpr Profile kProfiles[] = {
+        {7, 320, 240, 600000, 0},      {3, 352, 288, 800000, 0},
+        {9, 640, 480, 2500000, 0},     {4, 640, 480, 2500000, 0},
+        {4, 720, 480, 3000000, 0},     {5, 1280, 720, 8000000, 0},
+        {6, 1920, 1080, 14000000, 0},  {8, 3840, 2160, 42000000, 0},
+};
+constexpr int kDuration = 60, MPEG_4 = 2, H264 = 2, AAC = 3;
+constexpr int kAudioBitRate = 128000, kAudioRate = 48000, kAudioChannels = 1;
+
+bool profileOf(jint cameraId, jint quality, Profile* out) {
+    const auto all = legacyCameras();
+    if (cameraId < 0 || static_cast<size_t>(cameraId) >= all.size()) return false;
+    bool found = false;
+    for (const Profile& p : kProfiles) {
+        if (quality > QUALITY_HIGH && p.quality != quality) continue;
+        for (const auto& m : all[cameraId]->modes) {
+            if (static_cast<int>(m.width) != p.width || static_cast<int>(m.height) != p.height) {
+                continue;
+            }
+            if (quality == QUALITY_LOW && found) return true;
+            *out = p;
+            out->frameRate = std::clamp<int>(m.max_fps, 1, 30);
+            found = true;
+            break;
+        }
+    }
+    return found;
 }
 
-jobject getCamcorderProfile(JNIEnv* env, jclass, jint, jint) {
-    // What AOSP does when a camera has no profile at that quality.
-    jniThrowRuntimeException(env, "Error retrieving camcorder profile params");
-    return nullptr;
+jboolean hasCamcorderProfile(JNIEnv*, jclass, jint cameraId, jint quality) {
+    Profile p;
+    return profileOf(cameraId, quality, &p) ? JNI_TRUE : JNI_FALSE;
 }
 
-jobject getCamcorderProfiles(JNIEnv*, jclass, jint, jint, jboolean) {
-    return nullptr;
+jobject getCamcorderProfile(JNIEnv* env, jclass cls, jint cameraId, jint quality) {
+    Profile p;
+    if (!profileOf(cameraId, quality, &p)) {
+        // What AOSP does when a camera has no profile at that quality.
+        jniThrowRuntimeException(env, "Error retrieving camcorder profile params");
+        return nullptr;
+    }
+    jmethodID make = env->GetMethodID(cls, "<init>", "(IIIIIIIIIIII)V");
+    if (make == nullptr) return nullptr;
+    return env->NewObject(cls, make, kDuration, quality, MPEG_4, H264, p.bitRate, p.frameRate,
+                          p.width, p.height, AAC, kAudioBitRate, kAudioRate, kAudioChannels);
+}
+
+jobject getCamcorderProfiles(JNIEnv* env, jclass, jint cameraId, jint quality, jboolean) {
+    Profile p;
+    if (!profileOf(cameraId, quality, &p)) return nullptr;
+    jclass video = env->FindClass("android/media/EncoderProfiles$VideoProfile");
+    jclass audio = env->FindClass("android/media/EncoderProfiles$AudioProfile");
+    jclass all = env->FindClass("android/media/EncoderProfiles");
+    if (video == nullptr || audio == nullptr || all == nullptr) return nullptr;
+    // No particular codec profile (-1); 4:2:0 (0), 8 bits, no HDR (0).
+    jobject v = env->NewObject(video, env->GetMethodID(video, "<init>", "(IIIIIIIII)V"), H264,
+                               p.width, p.height, p.frameRate, p.bitRate, -1, 0, 8, 0);
+    jobject a = env->NewObject(audio, env->GetMethodID(audio, "<init>", "(IIIII)V"), AAC,
+                               kAudioChannels, kAudioRate, kAudioBitRate, -1);
+    if (v == nullptr || a == nullptr) return nullptr;
+    jobjectArray vs = env->NewObjectArray(1, video, v);
+    jobjectArray as = env->NewObjectArray(1, audio, a);
+    if (vs == nullptr || as == nullptr) return nullptr;
+    return env->NewObject(all,
+                          env->GetMethodID(all, "<init>",
+                                           "(II[Landroid/media/EncoderProfiles$VideoProfile;"
+                                           "[Landroid/media/EncoderProfiles$AudioProfile;)V"),
+                          kDuration, MPEG_4, vs, as);
 }
 
 constexpr jint kJpegQuality[] = {70, 80, 90};  // low, medium, high
@@ -897,6 +1047,36 @@ const JNINativeMethod kCamera[] = {
 };
 
 }  // namespace profiles
+
+extern "C" __attribute__((visibility("default"))) int andruna_camera_record(
+        JNIEnv* env, jobject camera, jobject preview, ANativeWindow* window, int width,
+        int height) {
+    Context* c = camera != nullptr ? context(env, camera) : nullptr;
+    if (c == nullptr) {
+        if (window != nullptr) releaseWindow(window);
+        return -ENODEV;
+    }
+    stopRecording(c);
+    if (window == nullptr) return 0;
+    {
+        std::lock_guard<std::mutex> d(c->recordLock);
+        c->recordWindow = window;
+        c->recordWidth = width;
+        c->recordHeight = height;
+    }
+    c->recordThread = std::thread(recordLoop, c);
+    if (!c->previewing.load()) {
+        if (preview != nullptr && c->window == nullptr) {
+            setWindow(c, surfaceWindow(env, preview), nullptr, env);
+        }
+        const int r = startPreview(c);
+        if (r != 0) {
+            stopRecording(c);
+            return r;
+        }
+    }
+    return 0;
+}
 
 int register_andruna_camera_legacy(JNIEnv* env) {
     andrunaRegisterNatives(env, "android/media/CamcorderProfile", profiles::kCamcorder,

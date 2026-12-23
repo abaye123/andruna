@@ -304,6 +304,26 @@ fn camera_is_asked_for_and_captured_through_sysd() {
             "NV21, a focus mode: {back}"
         );
         assert!(!back.contains("focused=never"), "autoFocus answers: {back}");
+        // MediaRecorder with the camera as its source (ADR 0259).
+        let video = find(&seen, "recorded ");
+        assert!(num(video, "frames") >= 2, "a video: {video}");
+        assert!(video.contains(" profiles=true "), "{video}");
+        let word = |key: &str| {
+            let w = video.split(' ').find_map(|w| w.strip_prefix(key));
+            w.unwrap_or_else(|| panic!("no {key} in {video}"))
+                .to_string()
+        };
+        assert_eq!(word("size="), word("profile="), "{video}");
+        if !real {
+            // The 1280x720 preview has the 4:3 picture between black bars;
+            // the 4:3 video of it is cropped to the picture, which the
+            // 640x480 preview showed.
+            assert!(
+                (num(video, "luma") - num(back, "luma")).abs() <= 8,
+                "the video shows the camera: {video}, {back}"
+            );
+            assert!(num(video, "preview") < num(video, "luma") - 20, "{video}");
+        }
         // A preview frame through YuvImage.compressToJpeg shows the frame.
         assert!(back.contains(" yuv=true,"), "{back}");
         let yuv = back.split(" yuv=true,").nth(1).unwrap();
@@ -498,9 +518,9 @@ fn camera_is_asked_for_and_captured_through_sysd() {
             pickers: 0
         }
     );
-    // The back camera twice (the preview's size, the picture's), the front
-    // one once; none for the probe.
-    assert_eq!(cameras.opened(), opened + 3);
+    // The back camera three times (the preview's size, the picture's, the
+    // video), the front one once; none for the probe.
+    assert_eq!(cameras.opened(), opened + 4);
 
     // Cancel: the legacy API's own error, and the fallback to the next
     // camera gets it without another question.
@@ -520,7 +540,9 @@ fn camera_is_asked_for_and_captured_through_sysd() {
             pickers: 0
         }
     );
-    assert_eq!(cameras.opened(), opened + 3);
+    // The video's open comes right after the Cancel and is refused with it.
+    assert!(find(&seen, "recorded ").contains("Camera initialization failed"));
+    assert_eq!(cameras.opened(), opened + 4);
     let log = std::fs::read_to_string(&log_file).unwrap().split_off(start);
     // Three for the probe, then each camera again at the default size and at
     // the preview size the app sets.
