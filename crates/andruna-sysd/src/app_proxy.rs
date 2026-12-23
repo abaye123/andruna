@@ -66,6 +66,9 @@ pub struct Way {
     pub route: Route,
     /// Whether the app may use the local network.
     pub local_network: bool,
+    /// Whether it may lead to this PC itself: a download's, which sysd makes
+    /// as before the app had a way of its own.
+    pub this_pc: bool,
     /// The app's open connections.
     pub open: Arc<AtomicUsize>,
 }
@@ -101,7 +104,7 @@ pub fn open(pid: u32, family: i32, way: Way) -> Result<Vec<u8>, i32> {
         .name("app-proxy".into())
         .spawn(move || {
             let _count = count;
-            if let Err(e) = serve(app, upstream, &way) {
+            if let Err(e) = serve(app, upstream, &way, false) {
                 info!("app_proxy_ended", pid = pid, reason = e);
             }
         })
@@ -159,7 +162,7 @@ pub fn bridge(way: Way) -> io::Result<Bridge> {
                                 }
                                 Upstream::Direct { .. } => None,
                             };
-                            if let Err(e) = serve(s, upstream, &way) {
+                            if let Err(e) = serve(s, upstream, &way, true) {
                                 info!("app_proxy_ended", reason = e);
                             }
                         });
@@ -188,6 +191,52 @@ fn pair(pid: u32, family: i32) -> Result<(Vec<u8>, TcpStream), i32> {
     Err(EIO)
 }
 
+/// The addresses of `host` now.
+pub(crate) fn addresses(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    use std::net::ToSocketAddrs;
+    #[cfg(test)]
+    if let Some(l) = test_names::next(host) {
+        return match l {
+            l if l.is_empty() => Err(io::ErrorKind::NotFound.into()),
+            l => Ok(l.into_iter().map(|a| SocketAddr::new(a, port)).collect()),
+        };
+    }
+    Ok((host, port).to_socket_addrs()?.collect())
+}
+
+/// Names whose addresses a test decides, lookup by lookup.
+#[cfg(test)]
+pub(crate) mod test_names {
+    use std::collections::{HashMap, VecDeque};
+    use std::net::IpAddr;
+    use std::sync::Mutex;
+
+    type Answers = VecDeque<Vec<IpAddr>>;
+    static NAMES: Mutex<Option<HashMap<String, Answers>>> = Mutex::new(None);
+
+    /// The answers to the next lookups of `host`; an empty one fails.
+    pub fn set(host: &str, answers: &[&[&str]]) {
+        let answers = answers
+            .iter()
+            .map(|l| l.iter().map(|a| a.parse().unwrap()).collect())
+            .collect();
+        let mut n = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        n.get_or_insert_default().insert(host.into(), answers);
+    }
+
+    /// How many answers of `host` were not asked for.
+    pub fn left(host: &str) -> usize {
+        let n = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        n.as_ref().and_then(|n| n.get(host)).map_or(0, |l| l.len())
+    }
+
+    pub fn next(host: &str) -> Option<Vec<IpAddr>> {
+        let mut n = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        let l = n.as_mut()?.get_mut(host)?;
+        Some(l.pop_front().unwrap_or_default())
+    }
+}
+
 /// Connects to `host` through `route`, to the first address that `may` be
 /// reached and answers.
 fn connect(
@@ -196,13 +245,12 @@ fn connect(
     route: Route,
     may: impl Fn(&SocketAddr) -> bool,
 ) -> Result<TcpStream, i32> {
-    use std::net::ToSocketAddrs;
     let index = match route {
         Route::Auto => None,
         Route::Adapter(i) => Some(i),
         Route::Gone => return Err(ENETUNREACH),
     };
-    let found = (host, port).to_socket_addrs().map_err(|_| EHOSTUNREACH)?;
+    let found = addresses(host, port).map_err(|_| EHOSTUNREACH)?;
     let mut last = EHOSTUNREACH;
     for a in found {
         if !may(&a) {
@@ -217,15 +265,28 @@ fn connect(
     Err(last)
 }
 
-/// Whether a request of an app may go to `a`: never to this PC, and to the
-/// local network only with its permission.
-fn reachable(a: &SocketAddr, local_network: bool) -> bool {
+/// Whether a request of an app may go to `a`: to this PC only along a way
+/// that leads there, and to the local network only with its permission.
+fn reachable(a: &SocketAddr, local_network: bool, this_pc: bool) -> bool {
     let ip = a.ip().to_canonical();
     let a = SocketAddr::new(ip, a.port());
-    !ip.is_multicast() && !local::is_own(ip) && (local_network || !local::is_local(&a))
+    if ip.is_multicast() {
+        return false;
+    }
+    if local::is_own(ip) {
+        return this_pc;
+    }
+    local_network || !local::is_local(&a)
 }
 
-fn serve(mut app: TcpStream, upstream: Option<TcpStream>, way: &Way) -> io::Result<()> {
+/// Serves one connection. For sysd's own (`bridged`) a connection that could
+/// not be made is one that ends, not an answer that a site could give.
+fn serve(
+    mut app: TcpStream,
+    upstream: Option<TcpStream>,
+    way: &Way,
+    bridged: bool,
+) -> io::Result<()> {
     let auth = match (&way.upstream, upstream) {
         (Upstream::Proxy(p), Some(up)) => match &p.login {
             // Nothing to add: what the app says goes on as it is.
@@ -274,12 +335,17 @@ fn serve(mut app: TcpStream, upstream: Option<TcpStream>, way: &Way) -> io::Resu
     };
     let connected = match &via {
         Some((h, p)) => connect(h, *p, way.route, |_| true),
-        None => connect(&host, port, way.route, |a| reachable(a, way.local_network)),
+        None => connect(&host, port, way.route, |a| {
+            reachable(a, way.local_network, way.this_pc)
+        }),
     };
     let mut up = match connected {
         Ok(up) => up,
         Err(e) => {
             info!("app_way_out_failed", errno = e);
+            if bridged {
+                return Ok(());
+            }
             return refuse(&mut app, "502 Bad Gateway");
         }
     };
@@ -509,6 +575,7 @@ mod tests {
             upstream,
             route: Route::Auto,
             local_network: false,
+            this_pc: false,
             open: Arc::default(),
         }
     }
@@ -699,9 +766,11 @@ mod tests {
         }
         assert!(l.accept().is_err());
         let lan: SocketAddr = "10.255.255.1:80".parse().unwrap();
-        assert!(reachable(&lan, true) && !reachable(&lan, false));
-        assert!(!reachable(&"127.0.0.1:80".parse().unwrap(), true));
-        assert!(!reachable(&"[ff02::1]:80".parse().unwrap(), true));
+        assert!(reachable(&lan, true, false) && !reachable(&lan, false, false));
+        assert!(!reachable(&"127.0.0.1:80".parse().unwrap(), true, false));
+        assert!(!reachable(&lan, false, true));
+        assert!(reachable(&"127.0.0.1:80".parse().unwrap(), false, true));
+        assert!(!reachable(&"[ff02::1]:80".parse().unwrap(), true, true));
     }
 
     #[test]

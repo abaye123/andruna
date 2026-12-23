@@ -107,9 +107,22 @@ fn host_rules(local_network: bool) -> String {
         // Four parts: not a name such as `10.example`.
         h.push_str(&".*".repeat(3 - h.matches('.').count()));
     }
-    // Only an address has a colon; the names of the local network.
-    hosts.extend(["fe8", "fe9", "fea", "feb", "fc", "fd"].map(|p| format!("{p}*:*")));
-    hosts.push("*.local".into());
+    // The same addresses in IPv6 form (`::ffff:a.b.c.d`), as the browser
+    // writes them: two groups without leading zeros. `?` is one character
+    // or none.
+    let mapped = ["a??", "c0a8", "a9fe", "ac1?"].map(String::from);
+    let shared = (0x644..0x648).map(|n| format!("{n:x}?"));
+    hosts.extend(
+        mapped
+            .into_iter()
+            .chain(shared)
+            .map(|g| format!("::ffff:{g}:*")),
+    );
+    // A rule is held against the host and against `host:port`: only an
+    // address has two colons.
+    hosts.extend(["fe8", "fe9", "fea", "feb", "fc", "fd"].map(|p| format!("{p}*:*:*")));
+    // The names of the local network, also written as complete ones.
+    hosts.extend(["*.local", "*.local."].map(String::from));
     let rules: String = hosts
         .iter()
         .map(|h| format!("MAP {h} ~NOTFOUND, "))
@@ -2830,8 +2843,8 @@ mod tests {
             "172.31.*.*",
             "100.64.*.*",
             "100.127.*.*",
-            "fe8*:*",
-            "fd*:*",
+            "fe8*:*:*",
+            "fd*:*:*",
             "*.local",
             "localhost:80",
         ] {
@@ -2840,6 +2853,109 @@ mod tests {
         assert!(!a.contains("MAP 172.32") && !a.contains("MAP 100.128"));
         assert!(a.starts_with("--host-resolver-rules=\"MAP 10."));
         assert!(a.ends_with("\" --disable-breakpad"));
+    }
+
+    /// Chromium's `base::MatchPattern`, without its escapes.
+    fn matches(s: &[u8], p: &[u8]) -> bool {
+        match p.split_first() {
+            None => s.is_empty(),
+            Some((b'*', r)) => (0..=s.len()).any(|i| matches(&s[i..], r)),
+            Some((b'?', r)) => matches(s, r) || (!s.is_empty() && matches(&s[1..], r)),
+            Some((c, r)) => s.first() == Some(c) && matches(&s[1..], r),
+        }
+    }
+
+    /// Whether the browser started with `arguments` looks `host` up, by
+    /// Chromium's `HostMappingRules::RewriteHost`: a rule is held against
+    /// the host (an IPv6 address without brackets) and against `host:port`.
+    fn looked_up(arguments: &str, host: &str, port: u16) -> bool {
+        let rules = arguments
+            .split_once("--host-resolver-rules=\"")
+            .and_then(|(_, r)| r.split_once('"'))
+            .unwrap()
+            .0;
+        let with_port = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        !rules.split(',').any(|r| {
+            let parts: Vec<&str> = r.trim().split(' ').collect();
+            let ["MAP", pattern, "~NOTFOUND"] = parts[..] else {
+                panic!("{r}")
+            };
+            [host, &with_port]
+                .iter()
+                .any(|h| matches(h.as_bytes(), pattern.as_bytes()))
+        })
+    }
+
+    #[test]
+    fn the_rules_stop_the_local_network_in_every_form_and_nothing_else() {
+        let refused = browser_arguments(false, Proxy::Windows);
+        let allowed = browser_arguments(true, Proxy::Windows);
+        let mapped = |a: &str| {
+            // As the browser writes it: hexadecimal groups.
+            let [a, b, c, d] = a.parse::<std::net::Ipv4Addr>().unwrap().octets();
+            let (hi, lo) = (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]));
+            format!("::ffff:{hi:x}:{lo:x}")
+        };
+        let v4 = [
+            "10.0.0.1",
+            "10.255.255.255",
+            "192.168.0.0",
+            "192.168.1.10",
+            "169.254.7.7",
+            "172.16.0.1",
+            "172.31.255.1",
+            "100.64.0.1",
+            "100.127.255.255",
+        ];
+        let v4 = v4.iter().flat_map(|a| [a.to_string(), mapped(a)]);
+        let other = [
+            "printer.local",
+            "printer.local.",
+            "a.b.local.",
+            "fe80::1",
+            "febf::1",
+            "fc00::1",
+            "fd12:3456::9",
+        ];
+        for h in v4.chain(other.map(String::from)) {
+            for port in [80, 443, 631] {
+                assert!(!looked_up(&refused, &h, port), "{h}:{port}");
+                assert!(looked_up(&allowed, &h, port), "{h}:{port}");
+            }
+        }
+        let v4 = [
+            "9.9.9.9",
+            "11.0.0.1",
+            "192.169.0.1",
+            "172.15.0.1",
+            "172.32.0.1",
+        ];
+        let more = ["100.63.0.1", "100.128.0.1", "161.35.0.1", "172.1.2.3"];
+        let v4 = v4
+            .iter()
+            .chain(&more)
+            .flat_map(|a| [a.to_string(), mapped(a)]);
+        let names = [
+            "fcbarcelona.com",
+            "fdic.gov",
+            "fe80.example",
+            "local.example",
+            "notlocal",
+            "10.example.com",
+            "2001:db8::fd00",
+            "2606:4700::1111",
+        ];
+        for h in v4.chain(names.map(String::from)) {
+            for port in [80, 443] {
+                assert!(looked_up(&refused, &h, port), "{h}:{port}");
+            }
+        }
+        assert!(!looked_up(&allowed, "localhost", 80));
+        assert!(looked_up(&allowed, "localhost", 8080));
     }
 
     #[test]

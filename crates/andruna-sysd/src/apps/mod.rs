@@ -37,7 +37,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -216,6 +216,8 @@ pub struct HostProcess {
     pub in_use: Arc<in_use::InUse>,
     /// A question about the local network is on its way.
     asking_local: AtomicBool,
+    /// The connections sysd is making for it ([`connect_apart`]).
+    connecting: Arc<AtomicUsize>,
     to_host: Mutex<Option<File>>,
     start: Instant,
     /// [`ExitReport::start_seq`].
@@ -1013,6 +1015,7 @@ pub fn start_host(
         internet: caps.contains(&appcontainer::Capability::InternetClient),
         in_use: ctx.in_use.clone(),
         asking_local: AtomicBool::new(false),
+        connecting: Arc::default(),
         to_host: Mutex::new(Some(File::from(std::os::windows::io::OwnedHandle::from(
             host_in_w,
         )))),
@@ -1273,28 +1276,38 @@ fn spawn_channel(
                     }
                     FromHost::Connect { id, family, target } => {
                         drop(p);
-                        let h = h.clone();
                         let held = local_network.as_ref().map(|l| l.held.clone());
                         let network = network.clone();
-                        let _ = thread::Builder::new()
-                            .name("local-proxy-connect".into())
-                            .spawn(move || {
+                        let (me, answered) = (h.clone(), h.clone());
+                        connect_apart(
+                            &h.connecting,
+                            |work| {
+                                thread::Builder::new()
+                                    .name("local-proxy-connect".into())
+                                    .spawn(work)
+                                    .map(drop)
+                            },
+                            move || {
                                 let held = held.is_some_and(|f| f());
                                 let result = NetworkHooks::connect(
                                     network.as_ref(),
-                                    &h,
+                                    &me,
                                     family,
                                     &target,
                                     held,
                                 );
                                 info!(
                                     "local_proxy_connect",
-                                    package = h.package,
+                                    package = me.package,
                                     target = target,
                                     ok = result.is_ok()
                                 );
-                                let _ = h.send(&ToHost::Connected { id, result });
-                            });
+                                result
+                            },
+                            move |result| {
+                                let _ = answered.send(&ToHost::Connected { id, result });
+                            },
+                        );
                         continue;
                     }
                 }
@@ -1305,6 +1318,45 @@ fn spawn_channel(
             h.changed.notify_all();
         })
         .ok()
+}
+
+/// The most connections sysd makes for one process at a time. An app that
+/// looks for devices tries the 254 addresses of a network at once.
+const MAX_CONNECTING: usize = 256;
+
+/// Makes a connection (`work`) on a thread that `spawn` starts and gives
+/// `answer` its result: always one, at once when there are too many or no
+/// thread is to be had, since the app's thread waits for it.
+fn connect_apart<R: Send + 'static>(
+    connecting: &Arc<AtomicUsize>,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+    work: impl FnOnce() -> Result<R, i32> + Send + 'static,
+    answer: impl Fn(Result<R, i32>) + Clone + Send + 'static,
+) {
+    const EAGAIN: i32 = 11;
+    const EMFILE: i32 = 24;
+    /// Counted until dropped, also by a thread that did not start.
+    struct Count(Arc<AtomicUsize>);
+    impl Drop for Count {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let count = Count(connecting.clone());
+    if connecting.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTING {
+        drop(count);
+        return answer(Err(EMFILE));
+    }
+    let told = answer.clone();
+    let started = spawn(Box::new(move || {
+        let r = work();
+        drop(count);
+        told(r);
+    }));
+    if let Err(e) = started {
+        warn!("connect_not_started", error = e);
+        answer(Err(EAGAIN));
+    }
 }
 
 /// Longest output line of an app.
@@ -1388,4 +1440,51 @@ fn spawn_output(
             }
         })
         .ok()
+}
+
+#[cfg(test)]
+mod connect_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn on_a_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        thread::Builder::new().spawn(work).map(drop)
+    }
+
+    /// The app's thread waits for the answer, so there is always one.
+    #[test]
+    fn every_connection_is_answered_and_their_number_is_bounded() {
+        let connecting = Arc::new(AtomicUsize::new(0));
+        let (tx, answers) = mpsc::channel();
+        let answer = move |r: Result<u32, i32>| tx.send(r).unwrap();
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        for i in 0..MAX_CONNECTING as u32 {
+            let wait = wait.clone();
+            let work = move || {
+                let _ = wait.lock().unwrap().recv();
+                Ok(i)
+            };
+            connect_apart(&connecting, on_a_thread, work, answer.clone());
+        }
+        assert!(answers.try_recv().is_err());
+        // One more: at once, without a thread.
+        let none = |_: Box<dyn FnOnce() + Send>| -> io::Result<()> { panic!("a thread") };
+        connect_apart(&connecting, none, || Ok(0), answer.clone());
+        assert_eq!(answers.try_recv(), Ok(Err(24)));
+        drop(go);
+        let mut got: Vec<u32> = (0..MAX_CONNECTING)
+            .map(|_| answers.recv().unwrap().unwrap())
+            .collect();
+        got.sort_unstable();
+        assert!(got.into_iter().eq(0..MAX_CONNECTING as u32));
+        assert_eq!(connecting.load(Ordering::SeqCst), 0);
+        // No thread to be had: an answer too, and nothing stays counted.
+        let fails = |_: Box<dyn FnOnce() + Send>| Err(io::ErrorKind::OutOfMemory.into());
+        connect_apart(&connecting, fails, || Ok(0), answer.clone());
+        assert_eq!(answers.try_recv(), Ok(Err(11)));
+        assert_eq!(connecting.load(Ordering::SeqCst), 0);
+        connect_apart(&connecting, on_a_thread, || Ok(5), answer);
+        assert_eq!(answers.recv(), Ok(Ok(5)));
+    }
 }

@@ -235,6 +235,44 @@ pub struct Requested {
     pub changed: bool,
 }
 
+/// How often the user refused `package` the local network.
+pub fn local_network_refusals(store: &dyn PackageStore, package: &str) -> u32 {
+    store
+        .runtime(package)
+        .map_or(0, |i| u32::from(i.state.denials(rt::LOCAL_NETWORK)))
+}
+
+/// [`request`] after a wait that began when the local network had been
+/// refused `refusals` times: refused since, by the question of a connection,
+/// it is not asked for once more right after.
+pub fn request_after(
+    store: &dyn PackageStore,
+    dialogs: &Dialogs,
+    package: &str,
+    asked: &[String],
+    refusals: u32,
+    note: Note<'_>,
+    timeout: Duration,
+) -> Requested {
+    if local_network_refusals(store, package) <= refusals {
+        return request(store, dialogs, package, asked, note, timeout);
+    }
+    let rest: Vec<String> = asked
+        .iter()
+        .filter(|p| *p != rt::LOCAL_NETWORK)
+        .cloned()
+        .collect();
+    let r = request(store, dialogs, package, &rest, note, timeout);
+    let mut results = r.results.into_iter();
+    Requested {
+        results: asked
+            .iter()
+            .map(|p| p != rt::LOCAL_NETWORK && results.next().unwrap_or(false))
+            .collect(),
+        changed: r.changed,
+    }
+}
+
 /// Answers `requestPermissions` for `package` (see the module
 /// documentation).
 pub fn request(
@@ -1542,5 +1580,52 @@ mod tests {
             )
             .allowed
         );
+    }
+
+    /// An app from before runtime permissions never asks, so location all
+    /// the time is off until the user turns the switch on (ADR 0248).
+    #[test]
+    fn an_old_app_has_the_location_all_the_time_only_by_its_switch() {
+        const APP: &str = "org.example.a";
+        let s = Fake::new(false, &[FINE, BACKGROUND]);
+        let switch = || {
+            settings(&s.runtime(APP).unwrap())
+                .into_iter()
+                .find(|p| p.name == rt::BACKGROUND_LOCATION_GROUP)
+                .map(|p| p.state)
+        };
+        assert!(!locates_always(&s, APP));
+        assert_eq!(switch(), Some(PermissionState::Off));
+        set(&s, APP, rt::BACKGROUND_LOCATION_GROUP, true).unwrap();
+        assert!(locates_always(&s, APP));
+        assert_eq!(switch(), Some(PermissionState::On));
+        set(&s, APP, rt::BACKGROUND_LOCATION_GROUP, false).unwrap();
+        assert!(!locates_always(&s, APP));
+    }
+
+    /// The question of a connection was refused while a request of the app
+    /// for the same waited for it: that was the answer.
+    #[test]
+    fn a_refusal_during_the_wait_is_not_asked_again() {
+        const APP: &str = "org.example.a";
+        const NET: &str = rt::LOCAL_NETWORK;
+        let s = Fake::new(true, &[NET, MIC]);
+        let asked = [NET.to_string(), MIC.to_string()];
+        let before = local_network_refusals(&s, APP);
+        assert!(record(&s, APP, &[NET.to_string()], Answer::Deny));
+        let wait = Duration::from_secs(5);
+        let d = dialogs();
+        let (seen, t) = location_manager(&d, choice::ALLOW);
+        let r = request_after(&s, &d, APP, &asked, before, &no_note, wait);
+        t.join().unwrap();
+        assert_eq!(r.results, [false, true]);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // A request that comes later is a question of its own, as on Android.
+        let before = local_network_refusals(&s, APP);
+        let (seen, t) = location_manager(&d, choice::ALLOW);
+        let r = request_after(&s, &d, APP, &asked, before, &no_note, wait);
+        t.join().unwrap();
+        assert_eq!(r.results, [true, true]);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

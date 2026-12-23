@@ -1282,6 +1282,7 @@ fn a_download_takes_the_app_s_own_way() {
         upstream: Upstream::Proxy(own),
         route: Route::Auto,
         local_network: false,
+        this_pc: false,
         open: Default::default(),
     };
     let f = fixture_with("own-way", Box::new(move |_| Ok(Via::Way(way.clone()))));
@@ -1311,4 +1312,74 @@ fn a_download_takes_the_app_s_own_way() {
         status::WAITING_TO_RETRY
     );
     assert!(asked.try_iter().next().is_none());
+}
+
+/// What a name leads to is checked where it is connected to (ADR 0247),
+/// whatever proxy Windows looks for: a name that turns to a device of the
+/// home network between the two lookups, or that did not resolve at the
+/// first, reaches nothing.
+#[test]
+fn a_name_that_turns_to_the_home_network_is_refused() {
+    use crate::app_proxy::test_names;
+    use crate::proxy::{Source, WinConfig, set_source};
+    const HOME: &[&str] = &["10.255.255.1"];
+    let cases: [(&str, &[&str], fn() -> Via); 4] = [
+        ("turns.invalid", &["203.0.113.9"], || Via::Windows),
+        ("fails-first.invalid", &[], || Via::Windows),
+        ("turns-direct.invalid", &["203.0.113.9"], || Via::Direct),
+        ("fails-direct.invalid", &[], || Via::Direct),
+    ];
+    // Windows looks for a proxy and there is none: a direct connection.
+    set_source(Source::Fixed(WinConfig {
+        auto_detect: true,
+        ..WinConfig::default()
+    }));
+    assert!(crate::proxy::current().pac.is_some());
+    for (i, (host, first, via)) in cases.into_iter().enumerate() {
+        let f = fixture_with(host, Box::new(move |_| Ok(via())));
+        test_names::set(host, &[first, HOME]);
+        let id = 80 + i as u64;
+        let r = request(id, format!("http://{host}/x"), DownloadArea::Cache, "");
+        assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+        let last = until_end(&f, id).pop().unwrap();
+        assert_eq!(last.status, status::WAITING_TO_RETRY, "{host}");
+        assert!(last.path.is_empty(), "{host}");
+        // The connection went by sysd's own lookup, not by one of WinHTTP.
+        assert_eq!(test_names::left(host), 0, "{host}");
+    }
+    set_source(Source::Fixed(WinConfig::default()));
+}
+
+/// An app that was not asked for the home network downloads from everywhere
+/// else, and a server that does not answer is no answer of a server.
+#[test]
+fn a_checked_download_arrives_or_waits() {
+    use crate::app_proxy::test_names;
+    let f = fixture_with("checked", Box::new(|_| Ok(Via::Direct)));
+    let whole = body(7, 300_000);
+    let sent = whole.clone();
+    let port = serve(move |_, _| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", sent.len());
+        Answer::Raw([head.into_bytes(), sent.clone()].concat())
+    });
+    test_names::set("site.invalid", &[&["127.0.0.1"], &["127.0.0.1"]]);
+    let url = format!("http://site.invalid:{port}/f");
+    let r = request(90, url, DownloadArea::Shared, "Download/f.bin");
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    assert_eq!(until_end(&f, 90).pop().unwrap().status, status::SUCCESS);
+    assert_eq!(test_names::left("site.invalid"), 0);
+    let got = std::fs::read(sdcard(&f).join("Download").join("f.bin")).unwrap();
+    assert!(got == whole);
+
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = closed.local_addr().unwrap().port();
+    drop(closed);
+    test_names::set("dead.invalid", &[&["127.0.0.1"], &["127.0.0.1"]]);
+    let url = format!("http://dead.invalid:{dead}/f");
+    let r = request(91, url, DownloadArea::Cache, "");
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    assert_eq!(
+        until_end(&f, 91).pop().unwrap().status,
+        status::WAITING_TO_RETRY
+    );
 }

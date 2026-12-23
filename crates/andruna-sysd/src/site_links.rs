@@ -101,6 +101,22 @@ struct State {
     /// The packages whose sites are to be read, the running one first.
     queue: VecDeque<String>,
     working: bool,
+    /// The file is there but could not be read: what the user turned off is
+    /// not known, so every app's links are off, and nothing is written over
+    /// it before [`SiteLinks::sync`] put it aside.
+    lost: bool,
+}
+
+impl State {
+    fn entry(&mut self, package: &str) -> &mut Entry {
+        let off = self.lost;
+        self.entries
+            .entry(package.to_string())
+            .or_insert_with(|| Entry {
+                off,
+                ..Entry::default()
+            })
+    }
 }
 
 /// What a package's links do, for the system server.
@@ -121,6 +137,9 @@ pub struct SiteLinks {
     /// Told the package whose [`SiteLinks::verified`] may have changed.
     changed: Changed,
     state: Mutex<State>,
+    /// Held while the system server is told, from the look at the state on:
+    /// the last it hears is the newest.
+    telling: Mutex<()>,
 }
 
 /// Whether the asset links in `json` give the links of their site to
@@ -131,14 +150,16 @@ pub fn gives_links(json: &str, package: &str, signers: &[String]) -> bool {
 
 impl SiteLinks {
     pub fn new(path: PathBuf, apps: Apps, sites: Arc<dyn Sites>, changed: Changed) -> Arc<Self> {
-        let entries = match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                // Nothing is verified then; the sites are read again.
-                warn!("site_links_unreadable", error = e);
-                BTreeMap::new()
-            }),
-            Err(_) => BTreeMap::new(),
+        let read = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e.to_string()),
         };
+        let lost = read.is_err();
+        let entries = read.unwrap_or_else(|e| {
+            warn!("site_links_unreadable", error = e);
+            BTreeMap::new()
+        });
         Arc::new(Self {
             path,
             apps,
@@ -146,8 +167,10 @@ impl SiteLinks {
             changed,
             state: Mutex::new(State {
                 entries,
+                lost,
                 ..State::default()
             }),
+            telling: Mutex::new(()),
         })
     }
 
@@ -165,6 +188,32 @@ impl SiteLinks {
     }
 
     fn save(&self, st: &State) -> std::io::Result<()> {
+        if st.lost {
+            return Err(std::io::Error::other("the kept file cannot be read"));
+        }
+        self.write(st)
+    }
+
+    /// Where a file that could not be read is kept.
+    fn aside(&self) -> PathBuf {
+        self.path.with_extension("damaged.json")
+    }
+
+    /// After a file that could not be read: a copy of it, then a new one in
+    /// which the links of every app that has some are off.
+    fn recover(&self, st: &mut State, apps: &[App]) {
+        for a in apps.iter().filter(|a| !a.hosts.is_empty()) {
+            st.entry(&a.package);
+        }
+        let done = std::fs::copy(&self.path, self.aside()).and_then(|_| self.write(st));
+        match done {
+            Ok(()) => st.lost = false,
+            // As it is, until the next time.
+            Err(e) => warn!("site_links_not_put_aside", error = e),
+        }
+    }
+
+    fn write(&self, st: &State) -> std::io::Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -189,6 +238,9 @@ impl SiteLinks {
             // Under the lock, so that of two calls the later one has the
             // newer apps.
             let apps = (self.apps)();
+            if st.lost {
+                self.recover(&mut st, &apps);
+            }
             let names: BTreeSet<&String> = apps.iter().map(|a| &a.package).collect();
             let before = st.entries.len();
             st.entries.retain(|p, _| names.contains(p));
@@ -201,7 +253,7 @@ impl SiteLinks {
                 if known.is_some_and(|e| e.checked == Some(a.updated_ms)) {
                     continue;
                 }
-                let e = st.entries.entry(a.package.clone()).or_default();
+                let e = st.entry(&a.package);
                 e.checked = None;
                 let same = e.signers == a.signers;
                 e.signers = a.signers.clone();
@@ -310,7 +362,7 @@ impl SiteLinks {
         if self.app(package).as_ref() != Some(&app) {
             return;
         }
-        let e = st.entries.entry(package.to_string()).or_default();
+        let e = st.entry(package);
         let same = e.signers == app.signers;
         let mut hosts = BTreeMap::new();
         for h in &app.hosts {
@@ -338,7 +390,7 @@ impl SiteLinks {
     pub fn set_on(&self, package: &str, on: bool) -> std::io::Result<()> {
         {
             let mut st = self.lock();
-            let e = st.entries.entry(package.to_string()).or_default();
+            let e = st.entry(package);
             let before = std::mem::replace(&mut e.off, !on);
             if let Err(err) = self.save(&st) {
                 // What is not kept is not said to be.
@@ -381,11 +433,20 @@ impl SiteLinks {
         })
     }
 
+    /// Gives `send` what [`SiteLinks::verified`] says of `package`, in the
+    /// order of the changes.
+    pub fn tell(&self, package: &str, send: impl FnOnce(&Verified)) {
+        let _order = self.telling.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(v) = self.verified(package) {
+            send(&v);
+        }
+    }
+
     fn describe(&self, app: &App) -> Response {
         let st = self.lock();
         let e = st.entries.get(&app.package);
         Response::SiteLinks {
-            on: e.is_none_or(|e| !e.off),
+            on: e.map_or(!st.lost, |e| !e.off),
             checking: st.queue.contains(&app.package),
             links: app
                 .hosts
@@ -694,6 +755,77 @@ mod tests {
         let v = r.links.verified("a.b").unwrap();
         assert!(v.on);
         assert_eq!(v.hosts, [""; 0]);
+    }
+
+    /// What the user turned off is not known any more: everything is off, and
+    /// the file is kept.
+    #[test]
+    fn a_file_that_cannot_be_read_turns_no_link_on() {
+        let both = vec![app("a.b", 1, &["x.example"]), app("c.d", 1, &["z.example"])];
+        let r = Rig::new("damaged", both.clone());
+        r.web.put("x.example", Ok(statement("a.b", CERT)));
+        r.web.put("z.example", Ok(statement("c.d", CERT)));
+        r.sync();
+        r.links.set_on("a.b", false).unwrap();
+        let path = r.dir.join("site-links.json");
+        let mut cut = std::fs::read(&path).unwrap();
+        cut.truncate(cut.len() / 2);
+        std::fs::write(&path, &cut).unwrap();
+        let on = |l: &Arc<SiteLinks>, p: &str| l.verified(p).is_some_and(|v| v.on);
+
+        let again = Rig::open(&r.dir, &r.apps, &r.web);
+        let Response::SiteLinks { on: shown, .. } = again.describe(&both[0]) else {
+            panic!()
+        };
+        assert!(!shown);
+        // Not written over before it is put aside.
+        assert!(again.set_on("c.d", true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), cut);
+        again.sync();
+        assert!(again.wait_idle(Duration::from_secs(20)));
+        assert!(!on(&again, "a.b") && !on(&again, "c.d"));
+        assert_eq!(std::fs::read(again.aside()).unwrap(), cut);
+        // The user decides again, an app installed later is on as always,
+        // and all of it is kept.
+        again.set_on("c.d", true).unwrap();
+        r.apps.lock().unwrap().push(app("e.f", 1, &["w.example"]));
+        again.sync();
+        assert!(again.wait_idle(Duration::from_secs(20)));
+        let third = Rig::open(&r.dir, &r.apps, &r.web);
+        assert!(!on(&third, "a.b") && on(&third, "c.d") && on(&third, "e.f"));
+
+        // One that is there and cannot even be opened stays as it is.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let fourth = Rig::open(&r.dir, &r.apps, &r.web);
+        fourth.sync();
+        assert!(fourth.wait_idle(Duration::from_secs(20)));
+        assert!(!on(&fourth, "a.b") && !on(&fourth, "c.d") && !on(&fourth, "e.f"));
+        assert!(fourth.set_on("c.d", true).is_err());
+        assert!(path.is_dir());
+    }
+
+    /// One thread has looked and not yet told when another changes the
+    /// switch and tells: the last word is the switch as it is.
+    #[test]
+    fn the_last_told_is_the_newest() {
+        let r = Rig::new("told", vec![app("a.b", 1, &["x.example"])]);
+        r.sync();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (looked, has_looked) = std::sync::mpsc::channel();
+        let (l, t) = (r.links.clone(), told.clone());
+        let slow = std::thread::spawn(move || {
+            l.tell("a.b", |v| {
+                looked.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                t.lock().unwrap().push(v.on);
+            });
+        });
+        has_looked.recv().unwrap();
+        r.links.set_on("a.b", false).unwrap();
+        r.links.tell("a.b", |v| told.lock().unwrap().push(v.on));
+        slow.join().unwrap();
+        assert_eq!(*told.lock().unwrap(), [true, false]);
     }
 
     #[test]

@@ -539,14 +539,13 @@ pub struct Downloads {
 /// that is due.
 pub type LocalNetwork = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// Whether `url` names a device of the local network now. A name that does
-/// not resolve is not one: then there is no connection, or a proxy makes it.
+/// Whether `url` names a device of the local network now: then the user is
+/// asked. Only for the question; what is connected to is checked again
+/// ([`Via::checked`]), so a name that does not resolve, or does so
+/// otherwise a moment later, reaches no device.
 fn is_local_host(url: &Url) -> bool {
-    use std::net::ToSocketAddrs;
     let host = url.host.trim_start_matches('[').trim_end_matches(']');
-    (host, url.port)
-        .to_socket_addrs()
-        .is_ok_and(|mut l| l.any(|a| local::is_local(&a)))
+    crate::app_proxy::addresses(host, url.port).is_ok_and(|l| l.iter().any(local::is_local))
 }
 
 /// How a download leaves the PC (ADR 0250).
@@ -562,16 +561,26 @@ pub enum Via {
 pub type DownloadWay = Box<dyn Fn(&str) -> Result<Via, i32> + Send + Sync>;
 
 impl Via {
-    /// Whether the other end of a connection is the site itself.
-    fn direct(&self) -> bool {
+    /// The way of an app that may not use the local network, or was not
+    /// asked: sysd looks a name up once and connects only to an address it
+    /// checked, or to the proxy. `None` for one that needs no check.
+    fn checked(&self, local_network: bool) -> Option<crate::app_proxy::Way> {
+        use crate::app_proxy::{Upstream, Way};
+        let direct = |windows_proxy| Way {
+            upstream: Upstream::Direct { windows_proxy },
+            route: crate::app_network::Route::Auto,
+            local_network: false,
+            this_pc: true,
+            open: Default::default(),
+        };
         match self {
-            Self::Windows => {
-                let s = crate::proxy::current();
-                s.proxy.is_none() && s.pac.is_none()
-            }
-            Self::Direct => true,
-            // The other end is sysd, which looks at the address itself.
-            Self::Way(_) => false,
+            // It looks at the address itself.
+            Self::Way(w) => Some(w.clone()),
+            _ if local_network => None,
+            // Whatever Windows' settings are: whether a proxy is used is
+            // decided for this address, by the one that connects.
+            Self::Windows => Some(direct(true)),
+            Self::Direct => Some(direct(false)),
         }
     }
 }
@@ -1163,12 +1172,9 @@ impl Downloads {
                 warn!("download_refused", id = job.request.id, reason = why);
                 Err(Ended::Failed(status::HTTP_DATA_ERROR))
             };
-            let mut allowed = None;
-            if is_local_host(&url) {
-                allowed = Some((self.local_network)(&job.caller.package));
-                if allowed == Some(false) {
-                    return refused("the local network");
-                }
+            let local = is_local_host(&url);
+            if local && !(self.local_network)(&job.caller.package) {
+                return refused("the local network");
             }
             let via = match (self.way)(&job.caller.package) {
                 Ok(v) => v,
@@ -1177,14 +1183,13 @@ impl Downloads {
                     return Err(Ended::Failed(status::HTTP_DATA_ERROR));
                 }
             };
-            let sent = match &via {
-                Via::Windows => http::get(&url, &job.request.headers, resume, http::Proxy::Windows),
-                Via::Direct => http::get(&url, &job.request.headers, resume, http::Proxy::None),
-                Via::Way(w) => crate::app_proxy::bridge(w.clone())
+            let get = |proxy| http::get(&url, &job.request.headers, resume, proxy);
+            let sent = match (via.checked(local), &via) {
+                (Some(w), _) => crate::app_proxy::bridge(w)
                     .map_err(|e| e.to_string())
-                    .and_then(|b| {
-                        http::get(&url, &job.request.headers, resume, http::Proxy::At(b.at))
-                    }),
+                    .and_then(|b| get(http::Proxy::At(b.at))),
+                (None, Via::Direct) => get(http::Proxy::None),
+                (None, _) => get(http::Proxy::Windows),
             };
             let r = match sent {
                 Ok(r) => r,
@@ -1193,14 +1198,9 @@ impl Downloads {
                     return Err(Ended::Failed(status::HTTP_DATA_ERROR));
                 }
             };
-            // The name may have led elsewhere this time. Through a proxy the
-            // other end is the proxy.
-            if allowed.is_none()
-                && r.remote().is_none_or(|a| local::is_local(&a))
-                && via.direct()
-                && !(self.local_network)(&job.caller.package)
-            {
-                return refused("the local network, by another address");
+            // WinHTTP connects to this PC itself; everywhere else sysd did.
+            if !local && !r.remote().is_some_and(|a| local::is_own(a.ip())) {
+                return refused("a connection past the check");
             }
             if !is_redirect(r.status) {
                 return Ok((url, r));

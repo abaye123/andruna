@@ -196,6 +196,8 @@ pub struct Supervisor {
     local_turns: Mutex<HashMap<String, Arc<Mutex<Option<u32>>>>>,
     /// Keeps what processes are told about the local network in order.
     local_told: Mutex<()>,
+    /// `while-in-use` lines of processes whose start is not finished here.
+    early_uses: crate::apps::in_use::Early,
     /// Whether changes of the user's languages are passed on (ADR 0139).
     locales_wired: AtomicBool,
     /// The PC's network, followed from the first system server start on
@@ -441,6 +443,7 @@ impl Supervisor {
             proxy_wired: AtomicBool::new(false),
             local_turns: Mutex::new(HashMap::new()),
             local_told: Mutex::new(()),
+            early_uses: Default::default(),
             locales_wired: AtomicBool::new(false),
             network: std::sync::OnceLock::new(),
             network_source: Mutex::new(None),
@@ -855,12 +858,8 @@ impl Supervisor {
                     return;
                 }
                 framework::ProcessRequest::Uses { package, pid, uses } => {
-                    if let Some(h) = me
-                        .upgrade()
-                        .and_then(|s| s.host(package))
-                        .filter(|h| h.pid == *pid)
-                    {
-                        h.in_use.set(*uses);
+                    if let Some(s) = me.upgrade() {
+                        s.set_uses(package, *pid, *uses);
                     }
                     return;
                 }
@@ -1858,11 +1857,14 @@ impl Supervisor {
 
     /// Tells `server` which links of the web open `package`.
     fn announce_links(&self, server: &SystemServer, package: &str) {
-        if let Some(v) = self.site_links().and_then(|l| l.verified(package))
-            && let Err(e) = server.announce_links(package, &v)
-        {
-            warn!("links_not_announced", package = package, error = e);
-        }
+        let Some(links) = self.site_links() else {
+            return;
+        };
+        links.tell(package, |v| {
+            if let Err(e) = server.announce_links(package, v) {
+                warn!("links_not_announced", package = package, error = e);
+            }
+        });
     }
 
     pub fn app_links(&self) -> Option<Arc<crate::links::AppLinks>> {
@@ -2664,6 +2666,16 @@ impl Supervisor {
         Access::None
     }
 
+    /// What the process `pid` of `package` may use from now on (ADR 0248).
+    fn set_uses(&self, package: &str, pid: u32, uses: crate::apps::in_use::Uses) {
+        let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        match hosts.get(package).filter(|h| h.pid == pid) {
+            Some(h) => h.in_use.set(uses),
+            // Its start is not finished here: kept until it is.
+            None => self.early_uses.said(package, pid, uses),
+        }
+    }
+
     /// Whether `package` may have the location now: it is in use, or the user
     /// allowed it all the time (ADR 0248).
     fn locates_now(&self, package: &str) -> bool {
@@ -2672,6 +2684,29 @@ impl Supervisor {
             || self
                 .host(package)
                 .is_some_and(|h| h.in_use.wait(|u| u.location, SETTLE))
+    }
+
+    /// What `package` may have of the location at this moment: nothing is
+    /// waited for and nobody is asked.
+    fn location_still(&self, package: &str) -> crate::location::Access {
+        use crate::location::Access;
+        use andruna_pkg::permissions::{COARSE_LOCATION, FINE_LOCATION};
+        let in_use = crate::permissions::locates_always(&*self.store, package)
+            || self.host(package).is_some_and(|h| h.in_use.get().location);
+        if !in_use {
+            return Access::None;
+        }
+        let Some(info) = self.store.runtime(package) else {
+            return self.location_access(package);
+        };
+        let has = |n: &str| info.requested.iter().any(|p| p == n) && info.state.is_granted(n);
+        if has(FINE_LOCATION) {
+            Access::Fine
+        } else if has(COARSE_LOCATION) {
+            Access::Coarse
+        } else {
+            Access::None
+        }
     }
 
     /// The `location` service's call for `caller` (ADR 0136).
@@ -2746,6 +2781,7 @@ impl Supervisor {
             satellite,
             Duration::from_millis(u64::from(max_age_ms)),
             Duration::from_millis(u64::from(timeout_ms)),
+            &|| self.location_still(&caller.package),
         );
         // The task window's location indicator follows the app's use (ADR
         // 0145): a request for a position turns it on for the request's
@@ -2783,7 +2819,9 @@ impl Supervisor {
     /// what needs asking, stores the answers and tells the system server
     /// the package's new permissions.
     pub fn request_permissions(&self, package: &str, asked: &[String]) -> Vec<bool> {
-        // Not while a connection of the app asks the same.
+        // Not while a connection of the app asks the same; a refusal there
+        // meanwhile is the answer here too.
+        let refusals = crate::permissions::local_network_refusals(&*self.store, package);
         let turn = asked
             .iter()
             .any(|p| p == andruna_pkg::permissions::LOCAL_NETWORK)
@@ -2792,11 +2830,12 @@ impl Supervisor {
             .as_ref()
             .map(|t| t.lock().unwrap_or_else(|e| e.into_inner()));
         let note = |package: &str, group: &str| self.windows_note(package, group);
-        let r = crate::permissions::request(
+        let r = crate::permissions::request_after(
             &*self.store,
             &self.dialogs,
             package,
             asked,
+            refusals,
             &note,
             crate::permissions::DIALOG_TIMEOUT,
         );
@@ -3690,6 +3729,7 @@ impl Supervisor {
             upstream,
             route: self.app_networks().route(package, &self.network_adapters()),
             local_network: self.holds_local_network(package),
+            this_pc: false,
             open: self
                 .app_ways
                 .lock()
@@ -4083,9 +4123,11 @@ impl Supervisor {
             }
             this.ended(h, r)
         });
+        self.early_uses.begin(package);
         let h = match apps::start_host(&ctx, pkg, activity, on_exit) {
             Ok(h) => h,
             Err(e) => {
+                self.early_uses.end(package, 0);
                 // A host that was created ends through `ended`, which
                 // balances the count; one that never existed does not.
                 if counted && matches!(e, StartError::Launch(_)) {
@@ -4132,6 +4174,10 @@ impl Supervisor {
             .unwrap_or_else(|e| e.into_inner())
             .get(package)
             .is_some_and(|r| r.pid == pid);
+        // Under the lock: a later line finds the process.
+        if let Some(u) = self.early_uses.end(package, pid) {
+            h.in_use.set(u);
+        }
         if !gone {
             hosts.insert(package.to_string(), h);
         } else {
@@ -4291,6 +4337,7 @@ impl Supervisor {
             for h in hosts.values() {
                 h.in_use.set(Default::default());
             }
+            self.early_uses.unsay();
         }
         // "Only this time" ends with the process (ADR 0134): a write, so
         // what waits for the end of a launch is told before it.

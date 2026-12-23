@@ -1341,6 +1341,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   their own switches on the app's page, and the check of the connected
   address that downloads have. (crates/andruna-sysd/src/site_links.rs,
   java/services DomainRules)
+- **One app's slow sites delay the others'** (ADR 0249) - one thread reads
+  the sites, all of an app before the next app's. An app that names many
+  hosts that answer slowly, but do answer, holds up the links of the apps
+  after it; until then those links open the browser. Proper: one site of each
+  app in turn, with a time budget for each app and a limit on the hosts.
+  (crates/andruna-sysd/src/site_links.rs `run`, `read_sites`)
 
 - **Vsync of a process without a window** - an app process started for
   background work serves its Choreographer from a timer at the primary
@@ -2217,6 +2223,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Windows' proxy change is told to every app** - an app with a proxy of its
   own gets Windows' in the `PROXY_CHANGE_ACTION` broadcast and its own right
   after. Proper: a broadcast per app. (java/services SystemServer.java)
+- **Only the first proxy of a list for checked downloads** - a download of an
+  app that was not asked for the home network is connected by sysd
+  (`app_proxy::bridge`), which takes the first entry of a script's answer;
+  when that proxy is down the download waits instead of trying the next.
+  Proper: go through the list. (crates/andruna-sysd/src/app_proxy.rs `serve`)
 - **A process that does not read** - a test for a process that stops reading
   sysd's channel (it must not hold up other apps) needs a process of its own.
   (crates/andruna-sysd/src/apps/mod.rs `post`)

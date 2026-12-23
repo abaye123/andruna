@@ -127,8 +127,21 @@ public final class WhileInUseTest {
         same(w.of(1), 0, "another process of the same id");
     }
 
+    private static void during() {
+        boolean[] may = {true};
+        int[] asked = {0};
+        same(WhileInUse.during(() -> may[0], () -> "here"), "here", "in use");
+        same(WhileInUse.during(() -> may[0], () -> {
+            may[0] = false;
+            return "here";
+        }), null, "left while it was looked for");
+        same(WhileInUse.during(() -> may[0], () -> ++asked[0]), null, "not in use");
+        same(asked[0], 0, "not even looked for");
+    }
+
     public static void main(String[] args) {
         own();
+        during();
         types();
         clients();
         settling();

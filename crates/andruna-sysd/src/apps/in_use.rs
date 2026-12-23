@@ -5,6 +5,7 @@
 //! `while-in-use` lines; sysd, which captures and locates for apps, applies
 //! it. Until a line says so, a process may use none of them.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -106,6 +107,45 @@ impl InUse {
     }
 }
 
+/// What was said of processes that are starting: the system server knows a
+/// process as soon as it runs, sysd's list of them only once its start is
+/// finished. Kept for a package between [`Early::begin`] and [`Early::end`]
+/// only, so nothing is left for a later process with the same id.
+#[derive(Debug, Default)]
+pub struct Early {
+    starting: Mutex<HashMap<String, Option<(u32, Uses)>>>,
+}
+
+impl Early {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<(u32, Uses)>>> {
+        self.starting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A process of `package` is about to be made.
+    pub fn begin(&self, package: &str) {
+        self.lock().insert(package.into(), None);
+    }
+
+    /// The process `pid` of `package`, which is not in the list, may use
+    /// `uses`; the last word counts.
+    pub fn said(&self, package: &str, pid: u32, uses: Uses) {
+        if let Some(e) = self.lock().get_mut(package) {
+            *e = Some((pid, uses));
+        }
+    }
+
+    /// The start is finished: what was said of the process `pid`.
+    pub fn end(&self, package: &str, pid: u32) -> Option<Uses> {
+        let (p, uses) = self.lock().remove(package)??;
+        (p == pid).then_some(uses)
+    }
+
+    /// The system server ended: what it said holds no more.
+    pub fn unsay(&self) {
+        self.lock().values_mut().for_each(|e| *e = None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +162,31 @@ mod tests {
         for bad in ["", "all", "camera,", "camera,camera", "-,camera", "Camera"] {
             assert_eq!(Uses::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn what_is_said_before_the_start_is_finished_is_kept() {
+        let microphone = Uses::parse("microphone").unwrap();
+        let e = Early::default();
+        // Nothing starts: a line of a process that is gone.
+        e.said("a.b", 7, Uses::ALL);
+        e.begin("a.b");
+        e.begin("c.d");
+        assert_eq!(e.end("a.b", 7), None);
+        // The last word, and only of that process and app.
+        e.begin("a.b");
+        e.said("a.b", 8, Uses::ALL);
+        e.said("a.b", 8, microphone);
+        assert_eq!(e.end("c.d", 8), None);
+        assert_eq!(e.end("a.b", 8), Some(microphone));
+        assert_eq!(e.end("a.b", 8), None);
+        e.begin("a.b");
+        e.said("a.b", 9, Uses::ALL);
+        assert_eq!(e.end("a.b", 10), None);
+        e.begin("a.b");
+        e.said("a.b", 11, Uses::ALL);
+        e.unsay();
+        assert_eq!(e.end("a.b", 11), None);
     }
 
     #[test]

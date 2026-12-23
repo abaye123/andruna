@@ -539,12 +539,16 @@ public final class LocationManagerService extends UnsupportedILocationManager {
 
     // --- positions -------------------------------------------------------------
 
-    /** Throws as Android does when the caller holds neither location permission. */
-    private static void enforceLocationPermission(int uid) {
-        if (Permissions.check(Manifest.permission.ACCESS_FINE_LOCATION, uid)
+    private static boolean holdsLocation(int uid) {
+        return Permissions.check(Manifest.permission.ACCESS_FINE_LOCATION, uid)
                 == PackageManager.PERMISSION_GRANTED
                 || Permissions.check(Manifest.permission.ACCESS_COARSE_LOCATION, uid)
-                == PackageManager.PERMISSION_GRANTED) {
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Throws as Android does when the caller holds neither location permission. */
+    private static void enforceLocationPermission(int uid) {
+        if (holdsLocation(uid)) {
             return;
         }
         throw new SecurityException("uid " + uid + " does not have "
@@ -588,13 +592,17 @@ public final class LocationManagerService extends UnsupportedILocationManager {
 
     /**
      * A position for {@code caller} from sysd, or null; also null for an app
-     * that is not in use, as on Android (ADR 0248; sysd checks it too).
+     * that is not in use, as on Android (ADR 0248; sysd checks it too). It can
+     * take a minute, so both are looked at again once it is there.
      */
     private Location fetch(BrokerCodec.Caller caller, String provider, int mode,
             long maxAgeMs, long timeoutMs) {
-        if (!mUsable.test(caller.uid)) {
-            return null;
-        }
+        return WhileInUse.during(() -> mUsable.test(caller.uid) && holdsLocation(caller.uid),
+                () -> ask(caller, provider, mode, maxAgeMs, timeoutMs));
+    }
+
+    private Location ask(BrokerCodec.Caller caller, String provider, int mode,
+            long maxAgeMs, long timeoutMs) {
         try {
             BrokerCodec.Message r = call(caller, mode,
                     satellite(provider, status(caller).gnss), maxAgeMs, timeoutMs);

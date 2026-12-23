@@ -61,5 +61,8 @@ site names (ADR 0199). Nothing here changes that.
   resolves to the home network; it learns nothing but "confirmed".
 - An app installed while the PC is offline has unconfirmed links until the
   user checks again or it is updated. The app's page says which.
+- When the kept file cannot be read, what the user turned off is not known:
+  the links of every installed app are off until the user turns them on, and
+  the file is kept beside the new one (`site-links.damaged.json`).
 - Not done (quality-debt): `include` statements, `relation_extensions`
   (dynamic rules), the user's own choice of unverified hosts.

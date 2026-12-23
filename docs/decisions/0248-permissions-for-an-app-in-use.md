@@ -61,6 +61,12 @@ permissions hold only while the app is in use. AOSP's rules at the pinned tag
   type hears silence now, as on a phone.
 - A process without the framework (Andruna's tools and tests) has no
   activities and is not limited.
+- What a foreground service may use is decided when it is started and stays
+  until the service is destroyed, as Android keeps it: one that was started
+  in use keeps the microphone for as long as it runs, however long ago the
+  app was left. Its notification says that it runs.
+- A position is given only if the app may still have it when Windows has
+  found it, which can take a minute.
 - "Only this time" ends with the app's process, not a minute after it was
   left as on Android.
 - Not covered: a WebView page that records keeps the microphone or the camera

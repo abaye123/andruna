@@ -2,6 +2,8 @@ package org.andruna.server;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Which app processes may use the camera, the microphone and the location
@@ -127,6 +129,15 @@ final class WhileInUse {
             next = Math.min(next, e.losesAt);
         }
         return next;
+    }
+
+    /**
+     * What {@code work}, which can take long, gives; null unless the app
+     * {@code may} have it both before and after.
+     */
+    static <T> T during(BooleanSupplier may, Supplier<T> work) {
+        T r = may.getAsBoolean() ? work.get() : null;
+        return r != null && may.getAsBoolean() ? r : null;
     }
 
     /** {@code uses} as sysd reads them: words joined by commas, "-" for none. */

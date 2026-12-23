@@ -55,10 +55,13 @@ are fixed when it starts.
   cannot be read make every IPv6 address local. A refused connection fails
   with `ETIMEDOUT` at once instead of after minutes.
 - **What sysd does for an app follows the same answer**: `NsdManager`
-  (`FAILURE_PERMISSION_DENIED`), and downloads, for each redirect and for the
-  address that was really reached.
+  (`FAILURE_PERMISSION_DENIED`), and downloads, for each redirect. For an app
+  that was not allowed sysd looks a download's name up once, checks the
+  addresses and connects to one of them itself, so a name that changes its
+  address reaches no device and no request is sent before the check. sysd
+  makes at most 256 connections for a process at a time.
 - **WebView**: without the permission, literal addresses of the local network
-  and `*.local` do not resolve in the app's browser.
+  (also as `::ffff:a.b.c.d`) and `*.local` do not resolve in the app's browser.
 - **The proxy of the PC** stays reachable when its address is local, through
   sysd: without it an app that is refused would have no internet.
 

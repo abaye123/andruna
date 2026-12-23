@@ -144,6 +144,11 @@ pub fn rule(target_sdk: u32, own: bool, declared: bool, name: &str) -> Rule {
     if name == POST_NOTIFICATIONS && (own || target_sdk < TIRAMISU) {
         return Rule::UntilRefused;
     }
+    // Off until the user turns it on, also for an app that never asks
+    // (ADR 0248).
+    if name == BACKGROUND_LOCATION && !own {
+        return Rule::Ask;
+    }
     if target_sdk < RUNTIME_PERMISSIONS_SDK {
         return Rule::Install;
     }
@@ -916,7 +921,7 @@ mod tests {
         assert_eq!(granted(&r), vec![NET, COARSE_LOCATION, BACKGROUND_LOCATION]);
         // An app from before API 29 requests it without saying so, and has
         // it only once the user says so.
-        for (sdk, asks) in [(28, true), (29, false)] {
+        for (sdk, asks) in [(22, true), (28, true), (29, false)] {
             let mut old = rec(sdk, &[COARSE_LOCATION]);
             old.runtime.grant(COARSE_LOCATION, false);
             assert_eq!(imply(&mut old), asks);
@@ -1069,6 +1074,7 @@ mod tests {
             (32, READ_EXTERNAL_STORAGE, Rule::Ask),
             (33, READ_EXTERNAL_STORAGE, Rule::Never),
             (33, WRITE_EXTERNAL_STORAGE, Rule::Never),
+            (22, BACKGROUND_LOCATION, Rule::Ask),
             (34, BACKGROUND_LOCATION, Rule::Ask),
             (36, NET, Rule::Install),
         ] {
