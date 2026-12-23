@@ -156,3 +156,28 @@ regional format too:
 
 Test: `crates/andruna-sysd/tests/live_locales.rs`; Windows' own settings
 were read, and not changed, to test it.
+
+## Amendment, 2026-12-23: services of things the device has nothing of
+
+Comparing Android's own list of managers (`SystemServiceRegistry`) with the
+services registered here found eight more that every phone has. Their
+managers were null, and an app that uses one ends. They are registered now
+and answer as a phone with nothing to report
+(`java/services` `EmptyServices`):
+- `crossprofileapps`: no other profile.
+- `sensor_privacy`: no switch that turns the camera or the microphone off
+  for all apps. Windows' privacy settings refuse the device itself.
+- `usb`: nothing plugged in; the USB features are not declared.
+- `vpn_management`: no app is the VPN. The question that
+  `VpnService.prepare` hands an app is declined without a screen, as in
+  [ADR 0215](0215-role-and-device-admin-requests-declined.md).
+- `game`: a game runs in the standard mode.
+- `grammatical_inflection`: no form of address set by the user.
+- `dropbox`: takes no records and has none.
+- `file_integrity`: no fs-verity.
+
+Left null: `media_metrics`, which media libraries check;
+`domain_verification`, which belongs with an app's web links
+([ADR 0199](0199-links-from-windows-open-the-app.md)); `performance_hint`,
+whose manager is native; and the services of managers that the SDK does not
+offer to apps.

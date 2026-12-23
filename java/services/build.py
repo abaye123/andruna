@@ -104,6 +104,15 @@ INTERFACES = [
     "android.app.usage.IUsageStatsManager",
     "com.android.internal.telephony.ITelephony",
     "com.android.internal.telephony.ITelephonyRegistry",
+    # What this device has nothing of (ADR 0139, EmptyServices).
+    "android.content.pm.ICrossProfileApps",
+    "android.hardware.ISensorPrivacyManager",
+    "android.hardware.usb.IUsbManager",
+    "android.net.IVpnManager",
+    "android.app.IGameManagerService",
+    "android.app.IGrammaticalInflectionManager",
+    "com.android.internal.os.IDropBoxManagerService",
+    "android.security.IFileIntegrityService",
     # The WebView provider (ADR 0144).
     "android.webkit.IWebViewUpdateService",
     "android.hardware.biometrics.IAuthService",

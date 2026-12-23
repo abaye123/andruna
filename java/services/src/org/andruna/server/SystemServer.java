@@ -111,6 +111,7 @@ public final class SystemServer {
         s.put(LocaleManagerService.NAME, locales);
         s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
         s.put(TextServicesService.NAME, new TextServicesService());
+        EmptyServices.addTo(s, control, packages);
         s.put(LegacyPermissionService.NAME, new LegacyPermissionService(control, packages));
         s.put(VibratorManagerService.NAME, new VibratorManagerService());
         BatteryService battery = new BatteryService(control);

@@ -721,6 +721,16 @@ fn with_inputd(r: &[String]) {
          discovered=true",
         "profiles own=true",
         "window_id same=true",
+        // Managers of what this device has nothing of, never null on a
+        // phone (EmptyManagers.java, ADR 0139).
+        "cross_profile targets=0 can=false/false other=SecurityException",
+        "sensor_privacy camera=false microphone=false",
+        "usb devices=0 accessories=null",
+        "vpn asks=true answer=0",
+        "game mode=1",
+        "grammar own=0",
+        "dropbox enabled=false entry=null",
+        "fs_verity supported=false",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }
