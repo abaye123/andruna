@@ -63,6 +63,13 @@ struct State {
     sources: Vec<Weak<hostpipe::Reader>>,
 }
 
+impl State {
+    /// How many bytes fit. (`give_back` can fill a pipe over its capacity.)
+    fn free(&self) -> usize {
+        PIPE_CAPACITY.saturating_sub(self.buf.len())
+    }
+}
+
 #[derive(Debug)]
 struct Shared {
     state: Mutex<State>,
@@ -143,6 +150,68 @@ impl PipeEnd {
         let mine = Arc::new(mine);
         *side = Side::Host(mine.clone());
         Ok(mine)
+    }
+
+    /// Whether `other` is an end of the same pipe.
+    pub(crate) fn same_pipe(&self, other: &PipeEnd) -> SysResult<bool> {
+        Ok(Arc::ptr_eq(&self.local()?.shared, &other.local()?.shared))
+    }
+
+    /// Waits until something fits into the pipe; how much does.
+    pub(crate) fn room(&self, nonblock: bool) -> SysResult<usize> {
+        let l = self.local()?;
+        let r = waitq::wait_until(None, || {
+            let s = lock(&l.shared.state);
+            match s.free() {
+                _ if s.readers == 0 => Err(Errno::EPIPE),
+                0 if nonblock => Err(Errno::EAGAIN),
+                0 => Ok(None),
+                n => Ok(Some(n)),
+            }
+        });
+        if r == Err(Errno::EPIPE) {
+            raise_sigpipe();
+        }
+        r
+    }
+
+    /// Puts all of `data` in, for which there was [`Self::room`]; another
+    /// writer may have been quicker, so the pipe can get fuller than it
+    /// should.
+    pub(crate) fn put(&self, data: &[u8]) -> SysResult<()> {
+        let l = self.local()?;
+        {
+            let mut s = lock(&l.shared.state);
+            if s.readers > 0 {
+                s.buf.extend(data);
+                drop(s);
+                l.shared.changed();
+                return Ok(());
+            }
+        }
+        raise_sigpipe();
+        Err(Errno::EPIPE)
+    }
+
+    /// Reads what is there, up to the length of `buf` (0 at the end).
+    pub(crate) fn take(&self, buf: UserBuf, nonblock: bool) -> SysResult<usize> {
+        self.local()?.shared.read(buf, nonblock)
+    }
+
+    /// Puts bytes just taken back to the front.
+    pub(crate) fn give_back(&self, data: &[u8]) -> SysResult<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let l = self.local()?;
+        {
+            let mut s = lock(&l.shared.state);
+            for b in data.iter().rev() {
+                s.buf.push_front(*b);
+            }
+        }
+        l.shared.changed();
+        Ok(())
     }
 }
 
@@ -312,7 +381,7 @@ impl Shared {
                 if s.readers == 0 {
                     return Err(Errno::EPIPE);
                 }
-                let free = PIPE_CAPACITY - s.buf.len();
+                let free = s.free();
                 let left = len - done;
                 // Atomic writes wait for room for all of it.
                 let need = if left <= PIPE_BUF { left } else { 1 };
@@ -400,7 +469,7 @@ impl FileOps for PipeEnd {
         let s = lock(&l.shared.state);
         if self.write {
             let mut ev = 0;
-            if PIPE_CAPACITY - s.buf.len() >= PIPE_BUF {
+            if s.free() >= PIPE_BUF {
                 ev |= POLLOUT | POLLWRNORM;
             }
             if s.readers == 0 {

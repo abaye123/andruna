@@ -62,6 +62,7 @@ const MAP: &[(u32, u32)] = &[
     (44, 138),  // fstatfs
     (45, 76),   // truncate
     (46, 77),   // ftruncate
+    (47, 285),  // fallocate
     (48, 269),  // faccessat
     (49, 80),   // chdir
     (50, 81),   // fchdir
@@ -80,13 +81,19 @@ const MAP: &[(u32, u32)] = &[
     (66, 20),   // writev
     (67, 17),   // pread64
     (68, 18),   // pwrite64
+    (69, 295),  // preadv
+    (70, 296),  // pwritev
+    (71, 40),   // sendfile
     (72, 270),  // pselect6
     (73, 271),  // ppoll
+    (76, 275),  // splice
     (78, 267),  // readlinkat
     (79, 262),  // newfstatat
     (80, 5),    // fstat
+    (81, 162),  // sync
     (82, 74),   // fsync
     (83, 75),   // fdatasync
+    (84, 277),  // sync_file_range
     (85, 283),  // timerfd_create
     (86, 286),  // timerfd_settime
     (87, 287),  // timerfd_gettime
@@ -169,10 +176,12 @@ const MAP: &[(u32, u32)] = &[
     (210, 48),  // shutdown
     (211, 46),  // sendmsg
     (212, 47),  // recvmsg
+    (213, 187), // readahead
     (214, 12),  // brk
     (215, 11),  // munmap
     (216, 25),  // mremap
     (222, 9),   // mmap
+    (223, 221), // fadvise64
     (226, 10),  // mprotect
     (227, 26),  // msync
     (232, 27),  // mincore
@@ -182,11 +191,15 @@ const MAP: &[(u32, u32)] = &[
     (242, 288), // accept4
     (260, 61),  // wait4
     (261, 302), // prlimit64
+    (267, 306), // syncfs
     (270, 310), // process_vm_readv
     (276, 316), // renameat2
     (278, 318), // getrandom
     (279, 319), // memfd_create
     (283, 324), // membarrier
+    (285, 326), // copy_file_range
+    (286, 327), // preadv2
+    (287, 328), // pwritev2
     (436, 436), // close_range
     (439, 439), // faccessat2
     (441, 441), // epoll_pwait2

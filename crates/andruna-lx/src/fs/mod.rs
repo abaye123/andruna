@@ -14,6 +14,7 @@
 //! - `O_TMPFILE` files exist under a hidden name for an instant before the
 //!   name is removed, and cannot be given a name later (`linkat`).
 
+pub mod data;
 pub mod dev;
 pub mod file;
 pub mod locks;
@@ -27,6 +28,7 @@ pub mod shared;
 pub mod statfs;
 pub mod stream;
 pub mod times;
+pub mod transfer;
 pub mod xattr;
 
 pub use modes::{fchmod, fchmodat, fchown, fchownat, umask};
